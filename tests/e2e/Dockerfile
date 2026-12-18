@@ -71,6 +71,11 @@ RUN set -eu; \
 RUN python3 -m pip install --no-cache-dir --no-deps torchmetrics==1.8.2 lightning-utilities==0.15.2 \
     && python3 -m pip install --no-cache-dir --no-deps --target /opt/inferrsi/turbo-reference diffusers==0.42.0
 
+# Keep the image's Ascend-compatible NumPy while resolving ONNX and ml_dtypes.
+RUN python3 -m pip install --no-cache-dir \
+    "numpy==$(python3 -c 'import numpy; print(numpy.__version__)')" \
+    's3tokenizer==0.3.0' 'hyperpyyaml>=1.2.0' 'onnx>=1.16.0'
+
 ARG TURBO_TEST_URL
 ARG QWEN_REVISION
 ARG VLLM_OMNI_COMMIT
@@ -107,6 +112,15 @@ RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh set -eu; \
             test -f "$suite/tests/e2e/accuracy/qwen_image_21/run_accuracy.py"; \
             printf '%s\n' "$QWEN_REVISION" > "$suite/revision"; \
         fi; \
+    fi
+
+# Check the actual lazy Code2Wav import without requiring an NPU on the builder.
+# Only this process uses the CANN development libraries.
+RUN if [ -n "$VLLM_OMNI_COMMIT" ]; then \
+        cd /workspace/vllm-omni && \
+        TORCH_DEVICE_BACKEND_AUTOLOAD=0 VLLM_PLUGINS="" OMP_NUM_THREADS=1 \
+        LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/usr/local/Ascend/cann/aarch64-linux/devlib" \
+        python3 -c 'import onnx; from vllm_omni.model_executor.models.step_audio2.step_audio2_token2wav import StepAudio2Token2WavCore; from vllm_omni.model_executor.models.minicpmo_4_5.minicpmo_4_5_code2wav import MiniCPMO45Code2Wav'; \
     fi
 
 ENTRYPOINT []

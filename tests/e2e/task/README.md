@@ -133,10 +133,23 @@ the packaged group. The Qwen4 search measures its own baseline.
 Each task has four jobs. Strong uses the pipeline's `INFERRSI_CODEX_MODEL`,
 weak uses the shared weak model in `test-nightly.yml`. Set different models.
 Both need `INFERRSI_CODEX_BASE_URL` and access to the `YIBU_API_KEY` secret.
-The controller owns the packaged session, four rounds and independent final.
+The controller owns the packaged session, up to four rounds and independent final.
 Direct Codex gets the task, retained source and measurement feedback with
 managed knowledge off. The RSI arm also retrieves guidance with Find and Read.
 Both use the same task evaluator. Neither publishes an upstream PR.
+
+Before measuring the baseline, both arms test the read-only Codex sandbox.
+Each round replays the retained source separately under Ascend msprof.
+The replay covers startup as well as inference. Its summed operator durations
+may overlap and are diagnostic only. The agent must cite the current evidence
+ID before proposing a cumulative patch. Each job uploads a redacted agent log,
+metrics with a stop reason, and a prefixed `round-profile-<round>.json` per replay.
+The runner retries missing operator timings once and streams measurement logs.
+A target hit does not stop search. All four rounds run before independent
+retesting of the best retained candidate when the budget and execution permit.
+If search is interrupted, only a session eligible for finalization with a
+retained candidate can fall back to retesting. Pending work goes through
+session recovery before continuing. Unconfirmed cleanup blocks further work.
 
 Each diagnosis or proposal gets up to three response attempts within the
 original call deadline. Invalid JSON, missing or blank fields and unchanged

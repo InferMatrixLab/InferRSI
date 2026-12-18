@@ -9,10 +9,8 @@ import shutil
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from threading import Event, Thread
 
 import pytest
 from agent_measurement import (
@@ -22,6 +20,7 @@ from agent_measurement import (
     redact_log_line,
     run_agent,
     save_agent_log,
+    stream_measurement_logs,
 )
 from optimization_artifacts import metric_prefix, optimization_metrics, record_metrics
 from qwen_accuracy import check_turbo
@@ -78,55 +77,7 @@ def _stream_upstream_logs(campaign, *attempt_patterns):
         for pattern in attempt_patterns
         for suffix in ("*/*/pytest.log", "*/stderr.log")
     ]
-    return _stream_measurement_logs(campaign, patterns, private_log_values())
-
-
-@contextmanager
-def _stream_measurement_logs(campaign, patterns, private_values, *, profile_errors=None):
-    campaign = campaign.resolve()
-    offsets = {}
-    stop = Event()
-
-    def drain(*, complete=False):
-        for pattern in patterns:
-            for log in sorted(campaign.glob(pattern)):
-                try:
-                    if (log.is_symlink() or not log.is_file()
-                            or not log.resolve().is_relative_to(campaign)):
-                        continue
-                    with log.open("rb") as stream:
-                        stream.seek(offsets.get(log, 0))
-                        while line := stream.readline():
-                            if not complete and not line.endswith(b"\n"):
-                                break
-                            if log not in offsets:
-                                print(f"\nMeasurement log 路 {log.relative_to(campaign)}")
-                            text = line.decode("utf-8", errors="replace")
-                            clean = redact_log_line(text, private_values)
-                            print(clean, end="", flush=True)
-                            retry = log.relative_to(campaign).parts[0] == "retry"
-                            warning = "profiler.py:" in text and (
-                                "[ERROR]" in text or "[WARNING]" in text
-                            )
-                            if profile_errors and (retry or warning):
-                                with profile_errors.open("a", encoding="utf-8") as errors:
-                                    errors.write(f"{log.relative_to(campaign)} {clean}")
-                            offsets[log] = stream.tell()
-                except OSError:
-                    continue
-
-    def monitor():
-        while not stop.wait(1):
-            drain()
-
-    reader = Thread(target=monitor, daemon=True)
-    reader.start()
-    try:
-        yield
-    finally:
-        stop.set()
-        reader.join()
-        drain(complete=True)
+    return stream_measurement_logs(campaign, patterns, private_log_values())
 
 
 def _verified_task(config_path, token):
@@ -489,7 +440,7 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
         output = tmp_path / "round-profiling" / evidence_id
         output.mkdir(parents=True)
         profile_result = output / "summary.json"
-        with stage("profile"), _stream_measurement_logs(
+        with stage("profile"), stream_measurement_logs(
             output, ["*/pytest.log", "retry/*/pytest.log"], private_log_values(),
             profile_errors=artifact_directory / f"profile-{evidence_id}.log",
         ):

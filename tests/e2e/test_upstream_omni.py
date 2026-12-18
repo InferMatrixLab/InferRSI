@@ -8,9 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from agent_measurement import _ready_for_retest
+from agent_measurement import _ready_for_retest, stream_measurement_logs
 from optimization_artifacts import metric_prefix
-from test_agent_optimization import _stream_measurement_logs
 
 from inferrsi.benchmark.omni_http import omni_profile, trial, upstream_omni
 from inferrsi.benchmark.omni_http.trial import compare_metrics, performance_gate
@@ -35,7 +34,7 @@ def test_profile_retry_log_redacts_and_preserves_diagnostics(tmp_path):
     output = tmp_path / "profile.log"
     retry = tmp_path / "retry/edit/pytest.log"
     retry.parent.mkdir(parents=True)
-    with _stream_measurement_logs(
+    with stream_measurement_logs(
         tmp_path, ["retry/*/pytest.log"], ["private-marker"], profile_errors=output,
     ):
         retry.write_text("Failed to start service: private-marker")

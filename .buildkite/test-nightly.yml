@@ -107,6 +107,7 @@ steps:
           - QWEN4_TTFT_MODEL
     weak_model: "gpt-5.2"
     benchmark_job:
+      agent_sandbox: true
       timeout_in_minutes: 780
       secrets: [YIBU_API_KEY]
       command: >-
@@ -115,4 +116,5 @@ steps:
       artifact_paths:
         - "buildkite-artifacts/*_optimization-metrics.json"
         - "buildkite-artifacts/*_agent.log"
+        - "buildkite-artifacts/*_round-profile-*.json"
     steps: []

@@ -1,17 +1,21 @@
 import json
 import os
+import runpy
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from subprocess import CalledProcessError, CompletedProcess
 
 import agent_measurement
+import benchmark_profile
 import optimization_artifacts
 import pytest
+import test_benchmark_optimization as packaged
 from agent_measurement import _measurement_args
 from test_agent_optimization import _turn_summary
-from test_benchmark_optimization import ask
+from test_benchmark_optimization import _settle, _validated_reply, ask
 
 from inferrsi.apps.cli.arguments import parser
 from inferrsi.harness import manager
@@ -40,6 +44,154 @@ def test_query_retry_keeps_deadline_and_redacts_log(tmp_path, monkeypatch):
                                      private_values=["test-secret"])
     assert "test-secret" not in output.read_text()
     assert "query" in output.read_text()
+
+
+def test_benchmark_jobs_share_omni_sandbox():
+    uploader = Path(__file__).resolve().parents[2] / ".buildkite/upload_pipeline.py"
+    pipeline = runpy.run_path(str(uploader))["pipeline_for"]({})
+    jobs = [job for group in pipeline["steps"] for job in group["steps"]]
+
+    def options(job):
+        assert "agent_sandbox" not in job
+        return next(config["security-opts"] for plugin in job["plugins"]
+                    for name, config in plugin.items() if name.startswith("docker#"))
+
+    expected = options(next(job for job in jobs if job["key"] == "qwen-image-agent-a2"))
+    arms = [job for job in jobs if "BENCHMARK_MODE" in job.get("env", {})]
+    assert expected and len(arms) == 8
+    assert all(options(job) == expected for job in arms)
+
+
+def test_retry_codex_exit_and_invalid_patch(tmp_path, monkeypatch):
+    calls = []
+    patch = repr("diff --git a/file b/file\n")
+
+    def run(argv, **kwargs):
+        calls.append(kwargs["timeout"])
+        if len(calls) == 1:
+            raise CalledProcessError(1, argv)
+        Path(argv[-2]).write_text(json.dumps({"source": "''" if len(calls) == 2 else patch}))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    result = ask(tmp_path, tmp_path, "propose", ["source"], ["codex"], {},
+                 time.monotonic() + 60, retained="old")
+    assert result["source"] == patch
+    assert 0 < calls[2] <= calls[1] <= calls[0] <= 60
+
+
+@pytest.mark.parametrize("task", ["qwen4-35b-ttft-npu", "vllm-omni-qwen-image-npu"])
+def test_retained_profile_retries_in_isolation_and_requires_citation(tmp_path, monkeypatch, task):
+    retained = tmp_path / "best.py"
+    retained.write_text("''")
+    artifact = tmp_path / "profile.json"
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        assert command[0] == "msprof"
+        assert ("evaluate" in command) == task.startswith("qwen4")
+        assert command[command.index("--candidate") + 1] == str(retained)
+        output = Path(command[-1])
+        output.mkdir()
+        (output / "result.json").write_text("{}")
+        if len(calls) == 2:
+            trace = Path(command[1].split("=", 1)[1]) / "op_summary_1.csv"
+            trace.write_text("Op Name,Task Duration(us)\nMatMul,5\nMatMul,7\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    profile = benchmark_profile.profile_retained(
+        task, "--repo /source", retained, 2, artifact, time.monotonic() + 60)
+    assert calls[0][-1] != calls[1][-1]
+    assert json.loads(artifact.read_bytes())["kernels"][0]["total_us"] == 12
+    response = tmp_path / "diagnosis.json"
+    response.write_text('{"bottleneck":"old trace"}')
+    with pytest.raises(ValueError, match="Cite"):
+        _validated_reply(response, ["bottleneck"], None, profile["evidence_id"])
+
+
+def test_recovery_checks_committed_state_without_replaying_round():
+    calls = []
+    state = {"state": "active", "completed_rounds": 0, "pending": {"id": 1}}
+
+    def cli(_, action, *args):
+        calls.append(action)
+        if action == "recover":
+            state.update(pending=None, completed_rounds=1)
+        return state
+
+    report = {}
+    _settle(cli, [], nullcontext, report)
+    assert calls == ["status", "recover", "status"]
+    assert report["rounds"] == 1
+    state.update(cleanup_unconfirmed=True)
+    with pytest.raises(RuntimeError, match="cannot safely continue"):
+        _settle(cli, [], nullcontext, report)
+    assert calls[-2:] == ["status", "status"]
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, interrupted):
+    monkeypatch.setenv("YIBU_API_KEY", "test")
+    monkeypatch.setenv("QWEN4_TTFT_REPO", str(tmp_path))
+    monkeypatch.setattr(packaged, "codex_command", lambda *args: ["codex"])
+    monkeypatch.setattr(packaged, "_check_sandbox", lambda *args: None)
+    monkeypatch.setattr(packaged, "prepare", lambda *args: ("--repo /src", "timing", tmp_path))
+    baseline = tmp_path / "original"
+    baseline.write_text("''")
+    candidate = tmp_path / "candidate.py"
+    profiles = []
+    actions = []
+    report = {}
+    cli = parser()
+
+    def profile(task, args, snapshot, index, output, deadline):
+        profiles.append(snapshot.read_text())
+        return {"evidence_id": f"r{index}", "kernels": []}
+
+    def ask(*args, **kwargs):
+        if interrupted and len(profiles) == 2:
+            raise CalledProcessError(1, ["codex"])
+        return {"bottleneck": "r1", "source": "updated", "hypothesis": "h", "strategy": "s"}
+
+    def execute(argv, **kwargs):
+        command = argv[3:]
+        if command[0] == "export":
+            delivery = tmp_path / "delivery"
+            delivery.mkdir()
+            (delivery / "campaign-result.json").write_text(
+                '{"outcome":{"kind":"improved"},"benchmark_metrics":{}}')
+            return b"{}"
+        cli.parse_args(command)
+        actions.append(command[1])
+        if command[1] == "start":
+            assert command[command.index("--round-mode") + 1] == "up_to"
+            return json.dumps({"task_instructions": str(baseline), "round_limit": 4,
+                               "working_candidate": str(candidate), "completed_rounds": 0,
+                               "best": {"path": str(baseline)}})
+        if command[1] == "status":
+            return json.dumps({
+                "state": "active", "can_finalize": True, "completed_rounds": actions.count("round"),
+                "best": {"kind": "candidate", "path": str(candidate)},
+                "latest_observation": {"selection": {"outcome": "adopted"},
+                                       "assessment": {"target_met": True, "verdict": "PASS"}},
+            })
+        if command[1] == "final":
+            assert command[-1] == report["stop_reason"]
+        return b"{}"
+
+    monkeypatch.setattr(packaged, "profile_retained", profile)
+    monkeypatch.setattr(packaged, "ask", ask)
+    monkeypatch.setattr(subprocess, "check_output", execute)
+    records = {"final": {"assessment": {"verdict": "PASS", "target_met": True}}}
+    monkeypatch.setattr(packaged, "read_session_records", lambda _: ({}, records, {}))
+    packaged.search("qwen4-35b-ttft-npu", "direct", tmp_path, report, nullcontext,
+                    str(tmp_path), tmp_path, "test_")
+    assert actions.count("final") == 1
+    assert actions.count("round") == (1 if interrupted else 4)
+    assert profiles == ["''"] + ["updated"] * (1 if interrupted else 3)
+    if not interrupted:
+        assert report["stop_reason"] == "round_budget_exhausted"
+    assert report["status"] == "improved"
 
 
 def test_invalid_proposals_stop_before_measurement(tmp_path, monkeypatch):

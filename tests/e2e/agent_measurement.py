@@ -6,9 +6,58 @@ import os
 import subprocess
 import tempfile
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from threading import Event, Thread
 from uuid import uuid4
+
+
+@contextmanager
+def stream_measurement_logs(campaign, patterns, private_values, *, profile_errors=None):
+    campaign = campaign.resolve()
+    offsets = {}
+    stop = Event()
+
+    def drain(*, complete=False):
+        for pattern in patterns:
+            for log in sorted(campaign.glob(pattern)):
+                try:
+                    if (log.is_symlink() or not log.is_file()
+                            or not log.resolve().is_relative_to(campaign)):
+                        continue
+                    with log.open("rb") as stream:
+                        stream.seek(offsets.get(log, 0))
+                        while line := stream.readline():
+                            if not complete and not line.endswith(b"\n"):
+                                break
+                            if log not in offsets:
+                                print(f"\nMeasurement log 路 {log.relative_to(campaign)}")
+                            text = line.decode("utf-8", errors="replace")
+                            clean = redact_log_line(text, private_values)
+                            print(clean, end="", flush=True)
+                            retry = log.relative_to(campaign).parts[0] == "retry"
+                            warning = "profiler.py:" in text and (
+                                "[ERROR]" in text or "[WARNING]" in text
+                            )
+                            if profile_errors and (retry or warning):
+                                with profile_errors.open("a", encoding="utf-8") as errors:
+                                    errors.write(f"{log.relative_to(campaign)} {clean}")
+                            offsets[log] = stream.tell()
+                except OSError:
+                    continue
+
+    def monitor():
+        while not stop.wait(1):
+            drain()
+
+    reader = Thread(target=monitor, daemon=True)
+    reader.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        reader.join()
+        drain(complete=True)
 
 
 def codex_command(command, environment):

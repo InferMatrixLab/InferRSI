@@ -1,5 +1,6 @@
 """Run one independent packaged benchmark arm on an allocated worker."""
 
+import ast
 import json
 import os
 import re
@@ -11,7 +12,14 @@ import time
 from pathlib import Path
 
 import pytest
-from agent_measurement import codex_command, codex_usage, private_log_values, save_agent_log
+from agent_measurement import (
+    codex_command,
+    codex_usage,
+    private_log_values,
+    save_agent_log,
+    stream_measurement_logs,
+)
+from benchmark_profile import profile_retained
 from optimization_artifacts import metric_prefix, record_metrics
 
 from inferrsi.benchmark import registry
@@ -32,7 +40,7 @@ def prepare_http(root, manifest, repo, model):
     return shlex.join([*args, "--reference", str(reference)]), summary, repo
 
 
-def prepare(task, root, environment, report):
+def prepare(task, root, environment, report, repo):
     if not registry.has_iterative_protocol(task):
         raise ValueError(f"{task} does not provide iterative evaluation")
     bypass = environment.get("no_proxy") or environment.get("NO_PROXY", "")
@@ -46,13 +54,11 @@ def prepare(task, root, environment, report):
         token = os.environ.pop("HF_TOKEN", None)
         model = snapshot_download(manifest["model"], revision=manifest["model_revision"],
                                   allow_patterns=list(manifest["model_sha256"]), token=token)
-        return prepare_http(root, manifest, Path("/opt/source"), Path(model).resolve())
+        return prepare_http(root, manifest, repo, Path(model).resolve())
     if task == "qwen4-35b-ttft-npu":
         image = environment["QWEN4_TTFT_IMAGE"]
         if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", image):
             raise ValueError("QWEN4_TTFT_IMAGE must identify an immutable image by digest")
-        source = environment.get("QWEN4_TTFT_REPO", "/workspace/vllm-ascend")
-        repo = Path(source).resolve(strict=True)
         revision = Path("/opt/inferrsi/vllm-ascend.commit").read_text(encoding="ascii").strip()
         gates = json.loads((Path(__file__).parent / "qwen4_ttft/acceptance.json").read_bytes())
         report.update(baseline_revision=revision, image_digest=image.split("@")[1], gates=gates)
@@ -78,7 +84,22 @@ def prepare(task, root, environment, report):
     raise ValueError(f"No preparation adapter for {task}")
 
 
-def _validated_reply(response, fields, retained):
+def _check_sandbox(repo, home, log):
+    # Use the actual Codex launcher without a provider, credentials or an API call.
+    env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
+    env["CODEX_HOME"] = str(home)
+    with log.open("ab") as stream:
+        check = subprocess.run(
+            ["codex", "-c", 'sandbox_mode="read-only"', "-c",
+             'shell_environment_policy.inherit="none"', "sandbox", "--",
+             "/usr/bin/head", "-c", "1", "pyproject.toml"],
+            cwd=repo, env=env, stdout=subprocess.DEVNULL, stderr=stream, timeout=30,
+        )
+    if check.returncode:
+        raise RuntimeError("Codex sandbox cannot read the checkout. See the agent log.")
+
+
+def _validated_reply(response, fields, retained, evidence_id=None):
     try:
         reply = json.loads(response.read_bytes())
     except (FileNotFoundError, ValueError):
@@ -89,12 +110,22 @@ def _validated_reply(response, fields, retained):
         value = reply.get(field)
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"Provide a non-blank string for {field}.")
-    if retained is not None and reply["source"].strip() == retained.strip():
-        raise ValueError("The candidate is unchanged. Return a modified implementation.")
+    if evidence_id and evidence_id not in reply["bottleneck"]:
+        raise ValueError(f"Cite {evidence_id} in the bottleneck analysis.")
+    if retained is not None:
+        if reply["source"].strip() == retained.strip():
+            raise ValueError("The candidate is unchanged. Return a modified implementation.")
+        try:
+            patch = ast.literal_eval(reply["source"].strip())
+        except (SyntaxError, ValueError, RecursionError):
+            patch = None
+        if not isinstance(patch, str) or not patch.startswith("diff --git "):
+            raise ValueError("Encode a nonempty cumulative Git diff as one Python string literal.")
     return reply
 
 
-def ask(root, cwd, prompt, fields, command, environment, deadline, *, retained=None):
+def ask(root, cwd, prompt, fields, command, environment, deadline, *,
+        retained=None, evidence_id=None):
     schema = root / "schema.json"
     response = root / "reply.json"
     schema.write_text(json.dumps({
@@ -110,14 +141,23 @@ def ask(root, cwd, prompt, fields, command, environment, deadline, *, retained=N
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(command, 3600)
-            subprocess.run(
-                [*command, "--output-schema", str(schema), "--output-last-message", str(response),
-                 "-"],
-                input=(prompt + feedback).encode(), stdout=log, stderr=subprocess.STDOUT,
-                cwd=cwd, check=True, timeout=remaining, env=environment,
-            )
             try:
-                return _validated_reply(response, fields, retained)
+                subprocess.run(
+                    [*command, "--output-schema", str(schema),
+                     "--output-last-message", str(response), "-"],
+                    input=(prompt + feedback).encode(), stdout=log, stderr=subprocess.STDOUT,
+                    cwd=cwd, check=True, timeout=remaining, env=environment,
+                )
+            except subprocess.CalledProcessError as error:
+                message = f"Codex attempt {attempt}/3 exited with code {error.returncode}"
+                print(message, flush=True)
+                log.write(f"\n[pytest] {message}\n".encode())
+                log.flush()
+                if attempt == 3 or error.returncode < 0:
+                    raise
+                continue
+            try:
+                return _validated_reply(response, fields, retained, evidence_id)
             except ValueError as error:
                 message = f"Agent response {attempt}/3 rejected: {error}"
                 print(message, flush=True)
@@ -128,7 +168,21 @@ def ask(root, cwd, prompt, fields, command, environment, deadline, *, retained=N
                 feedback = f"\nPrevious response rejected. {error} Return all required fields."
 
 
-def search(task, mode, root, report, stage):
+def _settle(cli, binding, stage, report):
+    state = cli("session", "status", *binding)
+    if state.get("pending") and not state.get("cleanup_unconfirmed"):
+        with stage("resume"):
+            cli("session", "recover", *binding)
+            state = cli("session", "status", *binding)
+    report["session_state"] = state["state"]
+    report["rounds"] = state["completed_rounds"]
+    if state.get("pending") or state.get("cleanup_unconfirmed") or state["state"] == "blocked":
+        report["stop_reason"] = "session_requires_recovery"
+        raise RuntimeError(f"Session cannot safely continue: {state.get('next_action')}")
+    return state
+
+
+def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
     if mode not in ("rsi", "direct"):
         raise ValueError("Expected rsi or direct")
     # Keep provider credentials out of every measurement and candidate process.
@@ -136,14 +190,19 @@ def search(task, mode, root, report, stage):
     agent_env = {name: os.environ[name] for name in (
         "PATH", "HOME", "LANG", "INFERRSI_CODEX_BASE_URL", "INFERRSI_CODEX_MODEL",
     ) if name in os.environ}
-    agent_env.update(YIBU_API_KEY=key, CODEX_HOME=str(root / "codex"))
-    (root / "codex").mkdir()
+    agent_env.update(YIBU_API_KEY=key, CODEX_HOME=codex_home)
     command = codex_command([
         "codex", "-c", 'shell_environment_policy.inherit="none"', "exec",
         "--json", "--skip-git-repo-check", "--sandbox", "read-only",
     ], agent_env)
+    source = ("/opt/source" if task == QWEN_HTTP else
+              os.environ.get("QWEN4_TTFT_REPO", "/workspace/vllm-ascend"))
+    repo = Path(source).resolve(strict=True)
+    report["sandbox_verified"] = False
+    _check_sandbox(repo, codex_home, root / "agent.jsonl")
+    report["sandbox_verified"] = True
     with stage("baseline"):
-        args, evidence, cwd = prepare(task, root, os.environ, report)
+        args, evidence, cwd = prepare(task, root, os.environ, report, repo)
     session = root / "session"
     deadline = time.monotonic() + 600 * 60
 
@@ -154,63 +213,104 @@ def search(task, mode, root, report, stage):
         )
         return json.loads(output)
 
-    def request(prompt, fields, *, retained=None):
+    def request(prompt, fields, *, retained=None, evidence_id=None):
         return ask(root, cwd, prompt, fields, command, agent_env, deadline - 5400,
-                   retained=retained)
+                   retained=retained, evidence_id=evidence_id)
 
     binding = ["--session", str(session)]
+    # Allow a shorter session only for interruption recovery. A target hit never stops search.
     state = cli("session", "start", "benchmark", task, *binding, "--condition", mode,
                 "--knowledge", "on" if mode == "rsi" else "off",
-                "--evaluation-args", args, "--rounds", "4", "--max-minutes", "600",
+                "--evaluation-args", args, "--round-mode", "up_to", "--rounds", "4",
+                "--max-minutes", "600",
                 "--evaluation-timeout-seconds", "5400")
     instructions = Path(state["task_instructions"]).read_text(encoding="utf-8")
     candidate = Path(state["working_candidate"])
     history = []
+    report["profiles"] = []
     for index in range(state["round_limit"]):
         print(f"{task} {mode} round {index + 1}", flush=True)
-        with stage("optimization"):
-            retained = (session / state["best"]["path"]).read_text(encoding="utf-8")
-            context = (
-                "Optimize only the supplied task. The evaluator handles all measurements. "
-                "Do not invoke InferRSI or consult other solutions. "
-                "Inspect target source as needed.\n"
-                f"{instructions}\nCurrent retained candidate.py:\n{retained}\n"
-                f"Measured baseline:\n{evidence}\nPrevious attempts:\n{json.dumps(history)}"
-            )
-            fields = ["bottleneck"] + (["query"] if mode == "rsi" else [])
-            instruction = "\nIdentify the current bottleneck citing measurements."
-            if mode == "rsi":
-                instruction += (
-                    " Provide a non-empty query naming the bottleneck and a specific optimization "
-                    "technique. The controller will search the knowledge base using this query."
+        try:
+            snapshot = session / state["best"]["path"]
+            artifact = artifacts / f"{prefix}round-profile-{index + 1}.json"
+            with stage("profile"):
+                profile = profile_retained(task, args, snapshot, index + 1, artifact,
+                                           deadline - 5400)
+            report["profiles"].append(profile["evidence_id"])
+            with stage("optimization"):
+                retained = snapshot.read_text(encoding="utf-8")
+                trace = json.dumps(profile["kernels"])
+                context = (
+                    "Optimize only the supplied task. The evaluator handles all measurements. "
+                    "Do not invoke InferRSI or consult other solutions. "
+                    "Inspect the read-only checkout. Return source as a single Python string "
+                    "literal encoding a cumulative Git diff against the original checkout. "
+                    "Do not modify or stage files in the checkout.\n"
+                    f"{instructions}\nCurrent retained candidate.py:\n{retained}\n"
+                    f"Current diagnostic msprof replay {profile['evidence_id']} (includes startup, "
+                    f"not acceptance timing). Operator counts and summed microseconds: {trace}\n"
+                    f"Measured baseline:\n{evidence}\nPrevious attempts:\n{json.dumps(history)}"
                 )
-            diagnosis = request(context + instruction, fields)
-            summary = root / "measurement.txt"
-            summary.write_text(evidence + "\n" + json.dumps(history), encoding="utf-8")
-            cli("session", "diagnose", *binding, "--bottleneck", diagnosis["bottleneck"],
-                "--evidence", str(summary))
-            refs = []
-            context += "\nDiagnosis: " + diagnosis["bottleneck"]
-            if mode == "rsi":
-                hits = cli("find", diagnosis["query"], *binding, "--limit", "1")
-                if hits["items"]:
-                    read = cli(*hits["items"][0]["read_args"])
-                    refs = ["--knowledge-ref", read["reference"]["path"]]
-                    context += "\nRetrieved guidance: " + json.dumps(read["content"])
-            proposed = request(context + "\nReturn the complete new candidate.py as source, "
-                               "including all retained changes. "
-                               "Follow the task's encoding exactly.",
-                               ["source", "hypothesis", "strategy"], retained=retained)
-            candidate.write_text(proposed["source"], encoding="utf-8")
-        with stage("round"):
-            cli("session", "round", *binding, "--candidate", str(candidate),
-                "--hypothesis", proposed["hypothesis"], "--strategy", proposed["strategy"], *refs)
-        state = cli("session", "status", *binding)
+                fields = ["bottleneck"] + (["query"] if mode == "rsi" else [])
+                instruction = (
+                    f"\nBefore proposing changes, diagnose the retained implementation. Cite "
+                    f"{profile['evidence_id']} and operator names and times from this replay in "
+                    "bottleneck. Distinguish startup from steady-state costs."
+                )
+                if mode == "rsi":
+                    instruction += (
+                        " Provide a query naming the bottleneck and a specific optimization "
+                        "technique. The controller will search the knowledge base using this query."
+                    )
+                diagnosis = request(context + instruction, fields,
+                                    evidence_id=profile["evidence_id"])
+                summary = root / "measurement.txt"
+                measurement = {"baseline": evidence, "history": history, "profile": profile}
+                summary.write_text(json.dumps(measurement), encoding="utf-8")
+                cli("session", "diagnose", *binding, "--bottleneck", diagnosis["bottleneck"],
+                    "--evidence", str(summary))
+                refs = []
+                context += "\nDiagnosis: " + diagnosis["bottleneck"]
+                if mode == "rsi":
+                    hits = cli("find", diagnosis["query"], *binding, "--limit", "1")
+                    if hits["items"]:
+                        read = cli(*hits["items"][0]["read_args"])
+                        refs = ["--knowledge-ref", read["reference"]["path"]]
+                        context += "\nRetrieved guidance: " + json.dumps(read["content"])
+                proposed = request(context + "\nReturn the complete new candidate.py as source, "
+                                   "including all retained changes. "
+                                   "Follow the task's encoding exactly.",
+                                   ["source", "hypothesis", "strategy"], retained=retained)
+                candidate.write_text(proposed["source"], encoding="utf-8")
+        except (subprocess.SubprocessError, TimeoutError, ValueError) as error:
+            state = _settle(cli, binding, stage, report)
+            report["stop_reason"] = f"search_interrupted:{type(error).__name__}"
+            if not state["can_finalize"] or state["best"]["kind"] != "candidate":
+                raise
+            print("Search interrupted. Independently retesting the retained candidate.", flush=True)
+            break
+        before = state["completed_rounds"]
+        try:
+            with stage("round"):
+                cli("session", "round", *binding, "--candidate", str(candidate),
+                    "--hypothesis", proposed["hypothesis"],
+                    "--strategy", proposed["strategy"], *refs)
+        except (subprocess.SubprocessError, json.JSONDecodeError):
+            state = _settle(cli, binding, stage, report)
+            if state["completed_rounds"] == before:
+                report["stop_reason"] = "round_not_committed"
+                if not state["can_finalize"] or state["best"]["kind"] != "candidate":
+                    raise
+                break
+        else:
+            state = _settle(cli, binding, stage, report)
         history.append({"hypothesis": proposed["hypothesis"],
                         "result": state["latest_observation"]})
-        report["rounds"] = state["completed_rounds"]
+    else:
+        report["stop_reason"] = "round_budget_exhausted"
+    print(f"Search stopped: {report['stop_reason']}", flush=True)
     with stage("final"):
-        cli("session", "final", *binding)
+        cli("session", "final", *binding, "--reason", report["stop_reason"])
     delivery = root / "delivery"
     with stage("export"):
         cli("export", "--input", str(session), "--output", str(delivery))
@@ -245,10 +345,17 @@ def test_benchmark_optimization():
               "status": "inconclusive"}
     if task == QWEN_HTTP:
         report["profile"] = "910B4_1-cpu-offload"
-    with record_metrics(path, report) as stage, tempfile.TemporaryDirectory() as directory:
+    # Codex refuses to create its Linux sandbox helpers under /tmp.
+    with (
+        record_metrics(path, report) as stage,
+        tempfile.TemporaryDirectory() as directory,
+        tempfile.TemporaryDirectory(dir=Path.home(), prefix=".codex-ci-") as codex_home,
+    ):
         root = Path(directory)
         try:
-            search(task, mode, root, report, stage)
+            patterns = ["**/server.log", "**/stdout.log", "**/stderr.log", "**/pytest.log"]
+            with stream_measurement_logs(root, patterns, secrets):
+                search(task, mode, root, report, stage, codex_home, output, prefix)
         finally:
             log = root / "agent.jsonl"
             save_agent_log(log, output / f"{prefix}agent.log", private_values=secrets)
