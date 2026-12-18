@@ -9,6 +9,7 @@ import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.knowledge.catalog import authored_records, search_knowledge
+from inferrsi.knowledge.skill_catalog import skill_registrations
 from tests.knowledge.skill_inventory import skill_owners
 
 PACKAGE = Path(__file__).resolve().parents[2] / "src/inferrsi"
@@ -173,8 +174,10 @@ def test_library_root_exposes_task_routing_and_supporting_categories():
     assert {row["skill"] for row in manifest["sources"]} == {
         repo.replace("_", "-") for repo in REPOSITORIES
     }
-    registry = json.loads((LIBRARY / "skill-index.json").read_bytes())["skills"]
-    assert {name: row["path"] for name, row in registry.items()} == skill_owners(LIBRARY)
+    assert {
+        name: directory.relative_to(LIBRARY).as_posix()
+        for name, (directory, _) in skill_registrations(LIBRARY).items()
+    } == skill_owners(LIBRARY)
     entries = set(LIBRARY.rglob("SKILL.md"))
     nested = {p for p in entries if "sub-skills" in p.relative_to(LIBRARY).parts}
     assert nested == {
