@@ -54,11 +54,14 @@ metadata:
             "block/elevator.c",
             "block/fops.c",
             "include/linux/blkdev.h",
-            "drivers/nvme/host/pci.c"
+            "drivers/nvme/host/pci.c",
+            "block/blk-mq.c",
+            "io_uring/rsrc.c",
+            "io_uring/io_uring.c"
           ],
           "readset": "references/sources.md",
           "license": "GPL-2.0",
-          "scope": "Linux v6.12 blk-mq architecture, elevator default selection, queue sysfs implementation (including ignored queue/io_poll writes vs nvme.poll_queues), O_DIRECT alignment enforcement in block/fops.c, and block stat counters directly inspected; no host I/O benchmark executed."
+          "scope": "Linux v6.12 blk-mq architecture, elevator default selection, queue sysfs implementation (including ignored queue/io_poll writes and BLK_FEAT_POLL in block/blk-mq.c vs nvme.poll_queues), O_DIRECT alignment enforcement (blkdev_dio_invalid in block/fops.c), block stat counters, io_uring/rsrc.c io_buffer_validate (-EFAULT >1 GiB vs -ENOMEM RLIMIT_MEMLOCK), and io_uring/io_uring.c io_uring_create setup flag checks directly inspected; no host I/O benchmark executed."
         }
       ],
       "applicability": {
@@ -67,7 +70,7 @@ metadata:
         "workload": "Model-weight loading and KV-offload SSD spills",
         "excluded_mechanisms": [
           "Distributed parallel filesystems (Lustre/GPFS/Weka) server-side tuning",
-          "GPUDirect Storage (cuFile/nvidia_fs) kernel module internals (covered by pd-disaggregated-kv-transfer)",
+          "GPUDirect Storage (cuFile/nvidia_fs) kernel module internals",
           "Vendor-specific NVMe firmware or hardware SLC-cache sizing",
           "Windows/macOS stacks"
         ]

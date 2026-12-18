@@ -18,8 +18,9 @@ GitHub API against the two pinned upstream commits below on 2026-12-17. No NVMe
    - **Inspected paths:** `COPYING`, `Documentation/block/blk-mq.rst`,
      `Documentation/block/switching-sched.rst`, `Documentation/block/stat.rst`,
      `Documentation/ABI/stable/sysfs-block`, `block/blk-sysfs.c`,
-     `block/elevator.c`, `block/fops.c`, `include/linux/blkdev.h`,
-     `drivers/nvme/host/pci.c`.
+     `block/blk-mq.c`, `block/elevator.c`, `block/fops.c`,
+     `include/linux/blkdev.h`, `drivers/nvme/host/pci.c`,
+     `io_uring/rsrc.c`, `io_uring/io_uring.c`.
 
 ## Path audit and external boundaries
 
