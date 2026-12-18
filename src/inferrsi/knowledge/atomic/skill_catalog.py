@@ -156,12 +156,12 @@ def _indexed_directories(root: Path) -> dict[str, Path] | None:
 
 def skill_registrations(root: Path) -> dict[str, tuple[Path, str | None]]:
     """Resolve reviewed registrations and any new owners in a source checkout."""
-    from ._skill_owners import verified_documents
+    from ._skill_owners import _documents
 
-    return _registrations(root, verified_documents)
+    return _registrations(root, _documents, inventory=True)
 
 
-def _registrations(root: Path, discover) -> dict[str, tuple[Path, str | None]]:
+def _registrations(root: Path, discover, *, inventory: bool) -> dict[str, tuple[Path, str | None]]:
     from ._skill_owners import checkout_project, checkout_registrations
 
     root = root.resolve()
@@ -170,7 +170,7 @@ def _registrations(root: Path, discover) -> dict[str, tuple[Path, str | None]]:
     indexed = _indexed_skills(root)
     if indexed is not None:
         if checkout_project(root) is not None:
-            return checkout_registrations(root, indexed, discover(root))
+            return checkout_registrations(root, indexed, discover(root), inventory=inventory)
         return indexed
     return {
         path.parent.name: (_directory(root, path.parent.name, path.parent.name), None)

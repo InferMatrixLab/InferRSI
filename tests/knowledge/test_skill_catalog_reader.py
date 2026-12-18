@@ -249,6 +249,39 @@ def test_missing_only_committed_addition_cannot_restore_the_reviewed_catalog(
 
 
 @pytest.mark.parametrize("library", ["checkout"], indirect=True)
+@pytest.mark.parametrize("operation", ["collect", "identities", "owners", "cases"])
+def test_checkout_inventory_rejects_missing_committed_entries(library, operation):
+    (library / OWNER / "SKILL.md").unlink()
+    reader = KnowledgeReader(skill_root=library, include_package=False)
+    with pytest.raises(ValueError, match="input paths differ"):
+        if operation == "collect":
+            reader.collect(kind="skill", include_package=False)
+        else:
+            getattr(reader, operation)()
+
+
+@pytest.mark.parametrize("library", ["checkout"], indirect=True)
+def test_collect_checks_one_fresh_inventory_after_targeted_reads(library, monkeypatch):
+    reader = KnowledgeReader(skill_root=library, include_package=False)
+    calls = []
+    run = _skill_owners._git
+
+    def capture(project, *args):
+        calls.append(args[0])
+        return run(project, *args)
+
+    monkeypatch.setattr(_skill_owners, "_git", capture)
+    reader.read("checkout:prefetch")
+    assert not calls
+    result = reader.collect(kind="skill", include_package=False)
+    assert len(result["items"]) == 2
+    assert calls == ["ls-tree"]
+    (library / OWNER / "SKILL.md").unlink()
+    with pytest.raises(ValueError, match="input paths differ"):
+        reader.identities()
+
+
+@pytest.mark.parametrize("library", ["checkout"], indirect=True)
 def test_no_yaml_fallback_still_checks_for_missing_owners(library, project, monkeypatch):
     candidate(library / "playbooks/another")
     commit(project)
@@ -308,6 +341,40 @@ def test_discovery_reuse_still_rechecks_live_entries_and_registration(library):
         reader.read(ref)
 
 
+@pytest.mark.parametrize("staged", [False, True])
+@pytest.mark.parametrize("change", ["add", "edit", "delete"])
+def test_router_drift_cannot_hide_a_committed_engine(project, staged, change):
+    root = project / builder.LIBRARY
+    builder._write(root / "_compiled", builder.build_index(project, commit(project)))
+    owner = root / "systems/engines/runner"
+    candidate(owner, backend="common")
+    manifest = root / _skill_owners.ROUTES
+    if change != "add":
+        manifest.parent.mkdir(parents=True)
+        manifest.write_bytes(b'{"sources":[]}')
+    commit(project)
+    if change == "delete":
+        manifest.unlink()
+        manifest.parent.rmdir()
+        manifest.parent.parent.rmdir()
+    else:
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_bytes(b'{"sources":[{"skill":"runner"}]}')
+
+    for missing in (False, True):
+        if missing:
+            (owner / "SKILL.md").unlink()
+        if staged:
+            git(project, "add", ".")
+        with pytest.raises(ValueError, match="differ from the source revision"):
+            list(source_catalog.skill_views(root))
+        with pytest.raises(ValueError, match="differ from the source revision"):
+            skill_catalog.skill_registrations(root)
+        reader = KnowledgeReader(skill_root=root, include_package=False)
+        with pytest.raises(ValueError, match="differ from the source revision"):
+            reader.identities()
+
+
 def test_router_and_sub_skill_entries_are_not_checkout_owners(project, monkeypatch):
     source = project / builder.LIBRARY
     revision = commit(project)
@@ -319,10 +386,13 @@ def test_router_and_sub_skill_entries_are_not_checkout_owners(project, monkeypat
     for directory in excluded:
         candidate(directory)
     (research / "references").mkdir()
-    (research / "references/source-manifest.json").write_text(
-        '{"sources":[{"skill":"runner"}]}', encoding="utf-8",
-    )
+    manifest = source / _skill_owners.ROUTES
+    manifest.write_bytes(b'{"sources":[{"skill":"runner"}]}\n')
+    (project / ".gitattributes").write_bytes(b"source-manifest.json text eol=crlf\n")
     commit(project)
+    manifest.unlink()
+    git(project, "checkout", "--", manifest.relative_to(project).as_posix())
+    assert b"\r\n" in manifest.read_bytes()
     for directory in excluded:
         (directory / "SKILL.md").unlink()
 

@@ -132,7 +132,7 @@ def checkout_catalog(root: Path) -> dict[str, str] | None:
     project = checkout_project(root)
     if project is None or not (project / ".git").exists():
         return None
-    paths, added = preview_owners(root)
+    paths, routes, added = preview_owners(root)
     try:
         if added:
             return build_catalog(project, "HEAD")
@@ -142,5 +142,5 @@ def checkout_catalog(root: Path) -> dict[str, str] | None:
     except (OSError, subprocess.CalledProcessError) as error:
         raise ValueError("Cannot verify checkout skill inputs with Git >= 2.45") from error
     # The full builder already checked HEAD. Cover both historical fallbacks here.
-    check_head_owners(root, paths)
+    check_head_owners(root, paths, routes)
     return None

@@ -944,31 +944,35 @@ class KnowledgeReader:
 
     def _owners(self, package_ids: Iterable[str]) -> dict[str, list[str]]:
         result = {identity: ["package"] for identity in package_ids}
-        for identity in self._checkout_identities():
+        for identity in self._identities_in(self._checkout_directories(inventory=True)):
             result.setdefault(identity, []).append("checkout")
         if self.store is not None:
             for identity in self.store.identities():
                 result.setdefault(identity, []).append("store")
         return result
 
-    def _checkout_registrations(self, root: Path) -> dict[str, tuple[Path, str | None]]:
+    def _checkout_registrations(
+        self, root: Path, *, inventory: bool = False,
+    ) -> dict[str, tuple[Path, str | None]]:
         from ._skill_owners import _documents
         from .skill_catalog import _registrations
 
-        # Hold only discovery paths. Recheck the registry, directories and inputs on every read.
-        if self._checkout_documents is None:
+        # Inventories verify fresh paths once. Per-hit reads reuse only those paths,
+        # rechecking the registry, directories and inputs on every read.
+        if inventory or self._checkout_documents is None:
             self._checkout_documents = lru_cache(maxsize=1)(_documents)
-        return _registrations(root, self._checkout_documents)
+        return _registrations(root, self._checkout_documents, inventory=inventory)
 
-    def _checkout_directories(self) -> dict[str, Path]:
-        current = self._checkout_registrations(self._skill_files)
+    def _checkout_directories(self, *, inventory: bool = False) -> dict[str, Path]:
+        if self.skill_root is None:
+            return {}
+        current = self._checkout_registrations(self._skill_files, inventory=inventory)
         return {name: directory for name, (directory, _) in current.items()}
 
     def _checkout_identities(self) -> list[str]:
-        if self.skill_root is None:
-            return []
-        # Enumeration reads registered names. Collect validates metadata per item.
-        directories = self._checkout_directories()
+        return self._identities_in(self._checkout_directories())
+
+    def _identities_in(self, directories: dict[str, Path]) -> list[str]:
         identities = [*directories, *self._cases(directories)]
         if len(set(identities)) != len(identities):
             raise IdentityError("collision", "Duplicate identity inside the checkout")
@@ -1013,7 +1017,7 @@ class KnowledgeReader:
         The discovery `read` and `collect` resolve against, exposed so a caller
         ranking cases cannot drift from the rule that decides whether they open.
         """
-        return self._cases()
+        return self._cases(self._checkout_directories(inventory=True))
 
     def _cases(self, directories: dict[str, Path] | None = None) -> dict[str, Path]:
         result = {}

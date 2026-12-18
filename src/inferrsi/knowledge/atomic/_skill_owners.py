@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -26,6 +27,7 @@ from .source_catalog import BACKENDS, _skill_search_source
 GIT_READ = ("git", "--no-replace-objects", "--no-lazy-fetch")
 RESEARCH = Path("workflows/research/inference-engine-research")
 ROUTES = RESEARCH / "references/source-manifest.json"
+ROUTE_INPUT = f"{LIBRARY}/{ROUTES.as_posix()}"
 
 
 @dataclass
@@ -36,10 +38,19 @@ class Owners:
     dependencies: set[Path]
 
 
-def _routers(root: Path) -> set[Path]:
+def _route_source(root: Path) -> bytes | None:
     if not (root / RESEARCH).exists():
+        return None
+    try:
+        return (root / ROUTES).read_bytes()
+    except FileNotFoundError as error:
+        raise ValueError(f"Missing skill router source: {ROUTES}") from error
+
+
+def _routers(source: bytes | None) -> set[Path]:
+    if source is None:
         return set()
-    manifest = json.loads((root / ROUTES).read_bytes())
+    manifest = json.loads(source)
     routers = {RESEARCH}
     for row in manifest["sources"]:
         name = row["skill"]
@@ -95,9 +106,9 @@ def checkout_project(root: Path) -> Path | None:
 
 
 def _owner_paths(
-    root: Path, reviewed: set[Path], documents: set[Path],
+    routes: bytes | None, reviewed: set[Path], documents: set[Path],
 ) -> tuple[dict[str, Path], set[Path]]:
-    routers = _routers(root)
+    routers = _routers(routes)
     dependencies = {ROUTES} if routers else set()
     paths = reviewed.copy()
     for relative in documents:
@@ -126,45 +137,71 @@ def _git(project: Path, *args: str) -> bytes:
     ).stdout
 
 
-def check_head_owners(root: Path, owners: set[Path]) -> None:
+def _matches_routes(project: Path, source: bytes | None, oid: str | None) -> bool:
+    """Compare the manifest with the same tree, allowing Git's CRLF checkout."""
+    if source is None or oid is None:
+        return source is None and oid is None
+
+    def blob(data: bytes) -> str:
+        algorithm = "sha1" if len(oid) == 40 else "sha256"
+        header = f"blob {len(data)}\0".encode()
+        return hashlib.new(algorithm, header + data, usedforsecurity=False).hexdigest()
+
+    return blob(source) == oid or (
+        b"\r\n" in source and blob(source.replace(b"\r\n", b"\n")) == oid
+        and _git(project, "hash-object", "--", ROUTE_INPUT).decode().strip() == oid
+    )
+
+
+def check_head_owners(root: Path, owners: set[Path], routes: bytes | None) -> None:
     """Deleting the last addition must not make the reviewed index look complete."""
     project = checkout_project(root)
     if project is None or not (project / ".git").exists():
         return
+    documents = set()
+    oid = None
     try:
-        tree = _git(project, "ls-tree", "-rz", "--name-only", "HEAD", "--", LIBRARY)
+        tree = _git(project, "ls-tree", "-rz", "HEAD", "--", LIBRARY)
+        for row in tree.decode().split("\0"):
+            if not row:
+                continue
+            info, path = row.split("\t", 1)
+            if path.endswith("/SKILL.md"):
+                documents.add(Path(path).parent.relative_to(LIBRARY))
+            elif path == ROUTE_INPUT:
+                if not info.startswith("100"):
+                    raise ValueError(f"Unsupported skill source: {path}")
+                oid = info.split()[-1]
+        if not _matches_routes(project, routes, oid):
+            raise ValueError(f"Skill inputs differ from the source revision: {ROUTES}")
     except (OSError, subprocess.CalledProcessError) as error:
         raise ValueError("Cannot verify checkout skill inputs with Git >= 2.45") from error
-    documents = {
-        Path(path).parent.relative_to(LIBRARY)
-        for path in tree.decode().split("\0") if path.endswith("/SKILL.md")
-    }
-    tracked, _ = _owner_paths(root, set(), documents)
+    tracked, _ = _owner_paths(routes, set(), documents)
     if not owners.issuperset(tracked.values()):
         raise ValueError("Skill input paths differ from the source revision; commit sources first")
 
 
-def verified_documents(root: Path) -> set[Path]:
-    """An inventory must account for committed owners missing from the live tree."""
-    documents = _documents(root)
-    check_head_owners(root, documents)
-    return documents
-
-
-def preview_owners(root: Path) -> tuple[set[Path], bool]:
+def preview_owners(root: Path) -> tuple[set[Path], bytes | None, bool]:
     """Discover paths and whether new candidates need the full builder."""
     reviewed = json.loads((root / "skill-index.json").read_bytes())["skills"]
+    documents = _documents(root)
+    routes = _route_source(root)
     paths, _ = _owner_paths(
-        root, {Path(row["path"]) for row in reviewed.values()}, _documents(root),
+        routes, {Path(row["path"]) for row in reviewed.values()}, documents,
     )
-    return set(paths.values()), paths.keys() != reviewed.keys()
+    return set(paths.values()), routes, paths.keys() != reviewed.keys()
 
 
-def checkout_registrations(root: Path, reviewed: dict, documents: set[Path]) -> dict:
+def checkout_registrations(
+    root: Path, reviewed: dict, documents: set[Path], *, inventory: bool,
+) -> dict:
     """Find can preview the embedded JSON scope without parsing the YAML header."""
+    routes = _route_source(root)
     paths, _ = _owner_paths(
-        root, {path.relative_to(root) for path, _ in reviewed.values()}, documents,
+        routes, {path.relative_to(root) for path, _ in reviewed.values()}, documents,
     )
+    if inventory:
+        check_head_owners(root, set(paths.values()), routes)
     registrations = reviewed.copy()
     for name, relative in paths.items():
         if name not in reviewed:
@@ -182,7 +219,7 @@ def discover(root: Path) -> Owners:
     if reviewed is None:
         raise ValueError("Missing reviewed skill-index.json")
     paths, dependencies = _owner_paths(
-        root, {path.relative_to(root) for path, _ in reviewed.values()}, documents,
+        _route_source(root), {path.relative_to(root) for path, _ in reviewed.values()}, documents,
     )
     entries, headers, metadata = {}, {}, {}
     for name, relative in paths.items():
