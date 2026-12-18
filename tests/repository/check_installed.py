@@ -228,6 +228,11 @@ def local_skill_paths(source):
     return expected
 
 
+def catalog_hash(data):
+    raw = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
 def check_skill_membership(library, checkout):
     source = Path(checkout) / "knowledge/data/skill_library" if checkout else library
     inventory = os.environ.get("INFERRSI_SKILL_INVENTORY")
@@ -254,8 +259,40 @@ def check_skill_membership(library, checkout):
                 resource = directory.joinpath(*path.split("/"))
                 assert resource.is_file(), (name, path)
                 assert hashlib.sha256(resource.read_bytes()).hexdigest() == digest, (name, path)
+    generated = {}
     if checkout:
-        assert registry == json.loads((source / "skill-index.json").read_bytes())["skills"]
+        revision = subprocess.check_output(
+            ["git", "-C", str(Path(checkout).parents[1]), "rev-parse", "HEAD"], text=True,
+        ).strip()
+        reviewed = json.loads((source / "skill-index.json").read_bytes())["skills"]
+        for name, row in reviewed.items():
+            assert registry.get(name) == row, name
+        expected_registry, inputs = registry, compiled
+        if inventory:
+            expected_registry = {name: row["registration"] for name, row in frozen.items()}
+            inputs = {name: row["inputs"] for name, row in frozen.items()}
+            # The builder orders Git paths by spelling, independent of host case rules.
+            for item in inputs.values():
+                item["files"] = dict(sorted(item["files"].items()))
+        digest = catalog_hash({"schema_version": 1, "skills": expected_registry})
+        manifest = {
+            "schema_version": 2,
+            "repository": "https://github.com/InferMatrixLab/InferRSI",
+            "source_revision": revision,
+            "registry": {
+                "path": f"{LIBRARY}/skill-index.json",
+                "sha256": hashlib.sha256((source / "skill-index.json").read_bytes()).hexdigest(),
+            },
+            "derived_registry_sha256": digest,
+        }
+        generated = {
+            "skill-index.json": digest,
+            "_compiled/inputs.json": catalog_hash(inputs),
+            "_compiled/_provenance.json": catalog_hash(manifest),
+        }
+        for path, fingerprint in generated.items():
+            raw = library.joinpath(*path.split("/")).read_bytes()
+            assert hashlib.sha256(raw).hexdigest() == fingerprint, path
     records = search_knowledge(repo="inferrsi", limit=len(expected) + 1)
     assert sorted((r["title"], r["backend"]) for r in records) == sorted(
         (name, row["backend"]) for name, row in registry.items()
@@ -264,12 +301,12 @@ def check_skill_membership(library, checkout):
         for record in records:
             name = record["title"]
             assert record["skill_metadata"]["status"] == frozen[name]["status"], name
-    return registry, records
+    return registry, records, generated
 
 
 def check_legacy_knowledge(checkout):
     library = resource("data/skill_library")
-    registry, skill_index = check_skill_membership(library, checkout)
+    registry, skill_index, generated = check_skill_membership(library, checkout)
     # A development wheel carries the author files. It has no release grant
     # that would allow whole-Record reads or unscoped recommendations.
     records = authored_records(library)
@@ -523,7 +560,15 @@ def check_legacy_knowledge(checkout):
     assert all(not record["verification"]["locally_verified"] for record in qwen_tts)
     for record in skill_index:
         for relative, expected_hash in record["source_files"].items():
-            pinned = resource(relative)
+            if relative == f"{LIBRARY}/skill-index.json":
+                if checkout:
+                    pinned = Path(checkout) / "knowledge/data/skill_library/skill-index.json"
+                else:
+                    raw = library.joinpath("_compiled", "_provenance.json").read_bytes()
+                    assert expected_hash == json.loads(raw)["registry"]["sha256"]
+                    continue
+            else:
+                pinned = resource(relative)
             assert pinned.is_file(), relative
             data = pinned.read_bytes()
             digest = hashlib.sha256(data).hexdigest()
@@ -986,6 +1031,8 @@ def check_legacy_knowledge(checkout):
         expected.update(
             _inventory(Path(checkout) / "resources" / "repo_packs", "resources/repo_packs")
         )
+        for path, digest in generated.items():
+            expected[f"knowledge/data/skill_library/{path}"] = digest
         only_installed = sorted(set(inventory) - set(expected))[:8]
         only_checkout = sorted(set(expected) - set(inventory))[:8]
         changed = sorted(
