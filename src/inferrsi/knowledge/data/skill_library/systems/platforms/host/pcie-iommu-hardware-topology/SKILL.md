@@ -171,9 +171,13 @@ exact kernel allowlists, boot-parameter parsers, and sysfs ABI details.
 2. **IOMMU translation mode (security-gated):** `iommu=pt` /
    `iommu.passthrough=1` sets default domain `IOMMU_DOMAIN_IDENTITY` (zero DMA
    isolation); `iommu=nopt` / `iommu.passthrough=0` uses translated domains
-   (`IOMMU_DOMAIN_DMA` if `iommu.strict=1`, else `IOMMU_DOMAIN_DMA_FQ`).
-   Explicit `iommu=pt` bypasses the kernel's memory-encryption safeguard (which
-   only checks CONFIG defaults) and disables AMD SEV-SNP (`drivers/iommu/amd/init.c`).
+   whose TLB invalidation policy is initialized from build config
+   `CONFIG_IOMMU_DEFAULT_DMA_STRICT` (`drivers/iommu/iommu.c:44`) and overridden
+   by `iommu.strict=0|1` — selecting `IOMMU_DOMAIN_DMA_FQ` only when the
+   effective policy is lazy (`!iommu_dma_strict`, `iommu.c:205-208`) and
+   `IOMMU_DOMAIN_DMA` when strict. Explicit `iommu=pt` bypasses the kernel's
+   memory-encryption safeguard (which only checks CONFIG defaults) and disables
+   AMD SEV-SNP (`drivers/iommu/amd/init.c`).
 3. **ACS redirect (security-gated):** `pci=disable_acs_redir=<BDF>[;...]` or
    `pci=config_acs=<bits>@<BDF>` are boot-time parameters that remove device
    isolation and can merge IOMMU groups (`kernel-parameters.txt`). Require
