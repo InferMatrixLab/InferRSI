@@ -102,7 +102,7 @@ metadata:
       "recommendations": [
         "Verify active transport explicitly after initialization: check isTcpOnly(), getTransport('rdma'), getLocalTopologyString(), and target segment protocol in Mooncake, or queryXferBackend() and NIXL_UCX_* / UCX_TLS settings in NIXL before attributing latency to RDMA.",
         "Pin NIC-GPU locality with MC_RDMA_NIC_SELECTION=local (fail-closed) or aligned peer-rail affinity (observing mutually exclusive env combinations) in Mooncake, and verify NET_DEVICES / MAX_HCA_PER_GPU in NIXL UCX; pre-register KV slabs at initialization and avoid concurrent enableMemoryRegistrationReuse() or incompatible nvmeof/barex reuse assumptions.",
-        "Enforce terminal completion and drain gates before buffer reuse or decode consumption (allCompleted + all_drained in Mooncake; getXferStatus != NIXL_IN_PROG before releaseXferReq in NIXL), and validate L0 byte parity, L1 transfer rate vs NIC line rate, and L4 TTFT/TPOT under matched P/D ratio."
+        "Enforce separate consumption and buffer-reuse gates (Mooncake: allCompleted + all_drained; NIXL: hand KV to decode only on getXferStatus == NIXL_SUCCESS, reject failed terminal transfers, and return buffers to the pool only after releaseXferReq itself returns NIXL_SUCCESS), and validate L0 byte parity, L1 transfer rate vs NIC line rate, and L4 TTFT/TPOT under matched P/D ratio."
       ],
       "validation_plan": [
         "L0 byte parity: transfer deterministic patterns across the real P/D path and memcmp/hash every KV block on decode against prefill, covering max_mr_size chunk boundaries, each selected NIC, zero-key HCA slots under MC_RDMA_NIC_SELECTION=local, non-power-of-two block sizes, and GDS file readback.",
@@ -207,8 +207,12 @@ Separate control-plane registration stalls, fabric locality faults, and queue co
      `BatchCleanupDeferred` means in-flight work may still access buffers.
      `sendNotifyByID` RDMA success means queued on the notify QP, not delivered.
    - **NIXL:** `postXferReq` returns `NIXL_IN_PROG` or `NIXL_SUCCESS`; poll
-     `getXferStatus` until non-`NIXL_IN_PROG`. `releaseXferReq` refuses active
-     handles (`NIXL_ERR_REPOST_ACTIVE`) and never cancels. `genNotif` is
+     `getXferStatus` until terminal (`!= NIXL_IN_PROG`), but hand KV data to
+     decode **only** on `NIXL_SUCCESS` and reject failed terminal states (`< 0`).
+     Separately, `releaseXferReq` never cancels, refuses active handles, and can
+     still return `NIXL_ERR_REPOST_ACTIVE` if the backend `releaseReqH` defers or
+     refuses release even after a terminal status; return buffers to the pool
+     only after `releaseXferReq` returns `NIXL_SUCCESS`. `genNotif` is
      independent of data arrival unless attached to a posted request.
 
 ## 3. Configure and optimize
