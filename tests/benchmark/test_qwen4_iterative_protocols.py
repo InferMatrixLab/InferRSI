@@ -12,7 +12,9 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -357,7 +359,9 @@ server.server_close()
 
 
 _FAKE_PD_PROXY = """
+import errno
 import json
+import os
 import re
 import signal
 import sys
@@ -503,6 +507,16 @@ class Handler(BaseHTTPRequestHandler):
 class ReusableServer(ThreadingHTTPServer):
     allow_reuse_address = True
     request_queue_size = 64
+
+    def server_bind(self):
+        try:
+            super().server_bind()
+        except OSError as exc:
+            attempt = os.environ.get("INFERRSI_TEST_PD_BIND_ATTEMPT")
+            if exc.errno != errno.EADDRINUSE or not attempt:
+                raise
+            print(f"PD proxy EADDRINUSE attempt={attempt} port={port}", file=sys.stderr, flush=True)
+            raise SystemExit(73) from exc
 
 
 server = ReusableServer((host, port), Handler)
@@ -739,13 +753,9 @@ def _build_pd_fixture(
     )
     assert "policy_sha256" in json.loads(prep.stdout)
 
-    ports = [_free_port() for _ in range(5)]
-    while len(set(ports)) != 5:
-        ports = [_free_port() for _ in range(5)]
-    proxy_p, pref_p, dec_p, pref_kv, dec_kv = ports
     base_ident = tmp_path / "base-pd-identity.json"
     base_trial = tmp_path / "base-pd-trial"
-    srv = subprocess.Popen(
+    with _pd_reference(
         [
             sys.executable,
             str(prepared / "baseline.py"),
@@ -753,16 +763,6 @@ def _build_pd_fixture(
             str(model),
             "--host",
             "127.0.0.1",
-            "--proxy-port",
-            str(proxy_p),
-            "--prefill-port",
-            str(pref_p),
-            "--decode-port",
-            str(dec_p),
-            "--prefill-kv-port",
-            str(pref_kv),
-            "--decode-kv-port",
-            str(dec_kv),
             "--proxy-workers",
             "2",
             "--local-ip",
@@ -780,15 +780,8 @@ def _build_pd_fixture(
             "--ready-timeout-seconds",
             "30",
         ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    try:
-        deadline = time.monotonic() + 20.0
-        while not base_ident.is_file() and time.monotonic() < deadline:
-            assert srv.poll() is None, srv.stdout.read().decode("utf-8", "replace")
-            time.sleep(0.05)
-        assert base_ident.is_file()
+        base_ident,
+    ) as proxy_p:
         col = subprocess.run(
             [
                 sys.executable,
@@ -816,9 +809,6 @@ def _build_pd_fixture(
         )
         assert col.returncode == 0, (col.stdout, col.stderr)
         assert json.loads(col.stdout)["status"] == "collected"
-    finally:
-        srv.terminate()
-        srv.wait(timeout=15)
 
     return {
         "task_dir": task_dir,
@@ -829,6 +819,132 @@ def _build_pd_fixture(
         "base_trial": base_trial,
         "base_ident": base_ident,
     }
+
+
+@contextmanager
+def _pd_reference(command, base_ident):
+    deadline = time.monotonic() + 20.0
+    ports = _distinct_free_ports(5)
+    for attempt in (1, 2):
+        assert time.monotonic() < deadline, "PD reference startup timed out"
+        proxy_p, pref_p, dec_p, pref_kv, dec_kv = ports
+        log = base_ident.with_name(f"base-pd-launch-{attempt}.log")
+        with log.open("wb") as output:
+            srv = subprocess.Popen(
+                [
+                    *command,
+                    "--proxy-port", str(proxy_p),
+                    "--prefill-port", str(pref_p),
+                    "--decode-port", str(dec_p),
+                    "--prefill-kv-port", str(pref_kv),
+                    "--decode-kv-port", str(dec_kv),
+                ],
+                env={**os.environ, "INFERRSI_TEST_PD_BIND_ATTEMPT": str(attempt)},
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            )
+        code = None
+        try:
+            while time.monotonic() < deadline:
+                published = base_ident.is_file()
+                code = srv.poll()
+                if code is None:
+                    if published:
+                        yield proxy_p
+                        return
+                    time.sleep(0.05)
+                    continue
+                srv.wait(timeout=15)
+                # Poll can race identity publication. Cleanup failure (86)
+                # overrides the proxy exit and must never trigger a retry.
+                text = log.read_text(encoding="utf-8", errors="replace")
+                marker = f"PD proxy EADDRINUSE attempt={attempt} port={proxy_p}"
+                assert (
+                    attempt == 1
+                    and code == 73
+                    and marker in text.splitlines()
+                    and not published
+                    and not base_ident.is_file()
+                ), f"PD reference exited {code}: {text}"
+                print(text, file=sys.stderr)
+                ports = _distinct_free_ports(5)
+                if ports[0] == proxy_p:
+                    ports[0], ports[1] = ports[1], ports[0]
+                break
+            else:
+                raise AssertionError("PD reference startup timed out")
+        finally:
+            if code is None:
+                srv.terminate()
+                srv.wait(timeout=15)
+
+
+@pytest.mark.parametrize(
+    ("code", "suffix", "published"),
+    [
+        (86, "", None),
+        (1, "", None),
+        (73, " other", None),
+        (73, "", "before-poll"),
+        (73, "", "during-poll"),
+        (73, "", "during-wait"),
+    ],
+)
+def test_pd_reference_does_not_retry_other_exits(tmp_path, monkeypatch, code, suffix, published):
+    identity = tmp_path / "identity.json"
+    process = Mock()
+
+    def poll():
+        if published == "during-poll":
+            identity.touch()
+        return code
+
+    def launch(argv, *, stdout, **kwargs):
+        if published == "before-poll":
+            identity.touch()
+        port = argv[argv.index("--proxy-port") + 1]
+        stdout.write(f"PD proxy EADDRINUSE attempt=1 port={port}{suffix}\n".encode())
+        process.poll.side_effect = poll
+        if published == "during-wait":
+            process.wait.side_effect = lambda timeout: identity.touch()
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    with (
+        pytest.raises(AssertionError, match=f"PD reference exited {code}"),
+        _pd_reference([], identity),
+    ):
+        pytest.fail("failed launch reached collection")
+    process.poll.assert_called_once()
+    process.wait.assert_called_once()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX PD launcher and bind semantics")
+@pytest.mark.parametrize("persistent", [False, True], ids=["once", "persistent"])
+def test_pd_reference_proxy_bind_collision(tmp_path, monkeypatch, persistent):
+    ports = tmp_path / "proxy-ports"
+    # Occupy the port inside the reference proxy, after the launcher's preflight.
+    inject = f"""
+import socket
+with open({str(ports)!r}, "a") as log:
+    if not log.tell() or {persistent!r}:
+        held = socket.socket()
+        held.bind((host, port))
+        held.listen(1)
+    print(port, file=log)
+"""
+    anchor = "class ReusableServer("
+    proxy = _FAKE_PD_PROXY.replace(anchor, inject + anchor, 1)
+    files = {"examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py": proxy}
+    if persistent:
+        with pytest.raises(AssertionError, match="PD proxy EADDRINUSE attempt=2"):
+            _build_pd_fixture(tmp_path, monkeypatch, extra_repo_files=files)
+        assert not (tmp_path / "base-pd-identity.json").exists()
+    else:
+        fx = _build_pd_fixture(tmp_path, monkeypatch, extra_repo_files=files)
+        assert fx["base_ident"].is_file()
+    first, second = ports.read_text(encoding="utf-8").splitlines()
+    assert first != second
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process-group semantics")
