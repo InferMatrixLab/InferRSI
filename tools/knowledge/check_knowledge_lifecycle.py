@@ -11,7 +11,7 @@ from pathlib import Path
 
 from inferrsi.knowledge.atomic.record_contract import _utc
 from tools.knowledge.lifecycle_capacity import BASELINE, capacity, measure
-from tools.knowledge.lifecycle_inputs import Incomplete, Tree, parse_json, revisions
+from tools.knowledge.lifecycle_inputs import Incomplete, ParentMismatch, Tree, parse_json, revisions
 from tools.knowledge.lifecycle_records import Records
 from tools.knowledge.lifecycle_release import Release, reconcile
 from tools.knowledge.lifecycle_retirement import Snapshot, changes, preview
@@ -149,6 +149,8 @@ def main(argv=None) -> int:
     try:
         _audit(args, report)
     except (Incomplete, OSError, subprocess.CalledProcessError) as exc:
+        if isinstance(exc, ParentMismatch) and exc.diagnostic:
+            print(exc.diagnostic, file=sys.stderr)
         report.update(status="incomplete", error=str(exc))
         code = 3
     except (ValueError, KeyError, TypeError) as exc:
