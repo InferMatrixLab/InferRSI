@@ -206,8 +206,7 @@ freeze scripts and inputs with `--protocol`, and run the retained paths
 `{candidate}`, `{baseline}` and `{protocol}` with `{result}` as applicable.
 For AB/BA, pass the approved dataset version and split to `--quality-benchmark`
 and have the quality script report `dataset`. Report the numeric score's `unit`
-for AB/BA and rounds with a per-attempt service instance, including
-percentage-point tolerance where approved.
+for AB/BA and service reuse, including percentage-point tolerance where approved.
 
 Work in the returned candidate. When the frozen knowledge condition allows
 retrieval, record the round's starting line in a separate tool call before the
