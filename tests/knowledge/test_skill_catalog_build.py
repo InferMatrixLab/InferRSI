@@ -313,7 +313,6 @@ def test_checkout_newlines_may_differ_from_git_blobs(project):
     git(project, "checkout", "--", path.as_posix())
     assert b"\r\n" in (project / path).read_bytes()
     assert builder.build_catalog(project, revision) == expected
-    # A caller can reproduce the Git catalog, but the packaged reader checks raw bytes.
     output = project / "wheel"
     shutil.copytree(project / "src", output)
     with pytest.raises(ValueError, match="SKILL.md"):
@@ -340,7 +339,6 @@ def test_catalog_survives_sdist_without_git_or_tools(project, tmp_path, monkeypa
     seed = (root / "skill-index.json").read_bytes()
     candidate(root / "playbooks/optimize/one")
     revision = commit(project)
-    # A release tree can contain hard links to the checkout.
     sdist = tmp_path / "dist"
     shutil.copytree(project / "src", sdist / "src", copy_function=os.link)
     package(project, sdist / "src", sdist=True)
@@ -370,7 +368,6 @@ def test_catalog_survives_sdist_without_git_or_tools(project, tmp_path, monkeypa
     with pytest.raises(ValueError, match="digest"):
         package(sdist, wheel)
     original.write_bytes(b"evidence")
-    # The same loss from both inputs and output must still fail.
     original.unlink()
     (sdist / builder.LIBRARY / "playbooks/optimize/one/notes.md").unlink()
     with pytest.raises(ValueError, match="digest"):
