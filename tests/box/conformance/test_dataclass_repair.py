@@ -5,7 +5,7 @@ import importlib
 import inspect
 import sys
 from dataclasses import asdict, fields, replace
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import get_type_hints
 from uuid import uuid4
 
@@ -431,6 +431,26 @@ def test_existing_annotation_does_not_require_a_generated_repr(participant):
 def test_annotation_binding_lines_records_attribute_owner(assignment, path):
     code = compile("pass\n" + assignment, "<annotations>", "exec")
     assert annotation_binding_lines(code) == {path: 2}
+
+
+@pytest.mark.parametrize("modern", [False, True], ids=["legacy", "py313"])
+def test_annotation_binding_lines_tracks_instruction_lines(monkeypatch, modern):
+    from inferrsi.box.kernel import field_annotations
+
+    def instruction(opname, name, line, starts):
+        if modern:
+            return SimpleNamespace(opname=opname, argval=name, line_number=line, starts_line=starts)
+        return SimpleNamespace(opname=opname, argval=name, starts_line=line if starts else None)
+
+    steps = [
+        instruction("LOAD_NAME", "str", 7, True),
+        instruction("STORE_NAME", "Alias", 7, False),
+        instruction("DELETE_NAME", "Other", None, False),
+    ]
+    monkeypatch.setattr(field_annotations, "dis", SimpleNamespace(get_instructions=lambda _: steps))
+    assert annotation_binding_lines(SimpleNamespace(co_firstlineno=1)) == {
+        ("Alias",): 7, ("Other",): 7,
+    }
 
 
 def test_existing_annotation_requires_structural_discovery(participant):
