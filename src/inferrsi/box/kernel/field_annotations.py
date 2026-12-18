@@ -45,7 +45,10 @@ def annotation_binding_lines(code):
     loaded = ()
     for step in dis.get_instructions(code):
         # Python 3.13 made starts_line a flag and moved the number to line_number.
-        current = getattr(step, "line_number", step.starts_line)
+        if hasattr(step, "line_number"):
+            current = step.line_number if step.starts_line else None
+        else:
+            current = step.starts_line
         if current is not None:
             line = current
         if step.opname in ("LOAD_NAME", "LOAD_GLOBAL"):

@@ -433,6 +433,13 @@ def test_annotation_binding_lines_records_attribute_owner(assignment, path):
     assert annotation_binding_lines(code) == {path: 2}
 
 
+def test_annotation_binding_lines_uses_multiline_assignment_target():
+    from inferrsi.box.kernel.field_annotations import annotation_binding_lines
+
+    code = compile("# header\nTypes.Type = (\n    str\n)\n", "<binding>", "exec")
+    assert annotation_binding_lines(code) == {("Types", "Type"): 2}
+
+
 @pytest.mark.parametrize("modern", [False, True], ids=["legacy", "py313"])
 def test_annotation_binding_lines_tracks_instruction_lines(monkeypatch, modern):
     from inferrsi.box.kernel import field_annotations
@@ -445,7 +452,7 @@ def test_annotation_binding_lines_tracks_instruction_lines(monkeypatch, modern):
     steps = [
         instruction("LOAD_NAME", "str", 7, True),
         instruction("STORE_NAME", "Alias", 7, False),
-        instruction("DELETE_NAME", "Other", None, False),
+        instruction("DELETE_NAME", "Other", None, True),
     ]
     monkeypatch.setattr(field_annotations, "dis", SimpleNamespace(get_instructions=lambda _: steps))
     assert annotation_binding_lines(SimpleNamespace(co_firstlineno=1)) == {
