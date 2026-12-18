@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import os
+import runpy
 import shutil
 import subprocess
 
@@ -311,6 +313,11 @@ def test_checkout_newlines_may_differ_from_git_blobs(project):
     git(project, "checkout", "--", path.as_posix())
     assert b"\r\n" in (project / path).read_bytes()
     assert builder.build_catalog(project, revision) == expected
+    # A caller can reproduce the Git catalog, but the packaged reader checks raw bytes.
+    output = project / "wheel"
+    shutil.copytree(project / "src", output)
+    with pytest.raises(ValueError, match="SKILL.md"):
+        package(project, output)
 
 
 def test_deleted_parent_leaves_an_orphan(project):
@@ -321,3 +328,67 @@ def test_deleted_parent_leaves_an_orphan(project):
     (owner / "SKILL.md").unlink()
     with pytest.raises(ValueError, match="Orphan"):
         builder.build_catalog(project, commit(project))
+
+
+def package(project, destination, *, sdist=False):
+    stage = runpy.run_path(str(builder.PROJECT / "src/_catalog_build.py"))["stage_catalog"]
+    stage(project, destination, sdist=sdist)
+
+
+def test_catalog_survives_sdist_without_git_or_tools(project, tmp_path, monkeypatch):
+    root = project / builder.LIBRARY
+    seed = (root / "skill-index.json").read_bytes()
+    candidate(root / "playbooks/optimize/one")
+    revision = commit(project)
+    # A release tree can contain hard links to the checkout.
+    sdist = tmp_path / "dist"
+    shutil.copytree(project / "src", sdist / "src", copy_function=os.link)
+    package(project, sdist / "src", sdist=True)
+    assert (root / "skill-index.json").read_bytes() == seed
+    assert not (root / "_compiled").exists()
+    assert not (sdist / ".git").exists()
+    expected = builder.build_catalog(project, revision)
+    for name, value in expected.items():
+        assert (sdist / builder.LIBRARY / name).read_bytes() == value.encode()
+    direct = tmp_path / "direct"
+    shutil.copytree(project / "src", direct)
+    package(project, direct)
+    assert not (direct / "_skill_catalog.sha256").exists()
+    for name in expected:
+        assert (direct / builder.LIBRARY.relative_to("src") / name).read_bytes() == (
+            sdist / builder.LIBRARY / name
+        ).read_bytes()
+
+    from inferrsi.knowledge.atomic import _skill_build
+
+    monkeypatch.setattr(_skill_build, "build_catalog", lambda *a, **kw: pytest.fail("checkout"))
+    wheel = tmp_path / "wheel"
+    shutil.copytree(sdist / "src/inferrsi", wheel / "inferrsi")
+    package(sdist, wheel)
+    original = wheel / builder.LIBRARY.relative_to("src") / "playbooks/optimize/one/notes.md"
+    original.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="digest"):
+        package(sdist, wheel)
+    original.write_bytes(b"evidence")
+    # The same loss from both inputs and output must still fail.
+    original.unlink()
+    (sdist / builder.LIBRARY / "playbooks/optimize/one/notes.md").unlink()
+    with pytest.raises(ValueError, match="digest"):
+        package(sdist, wheel)
+    (sdist / "src/_skill_catalog.sha256").unlink()
+    with pytest.raises(ValueError, match="sdist"):
+        package(sdist, wheel)
+
+
+def test_atomic_build_has_no_stock_catalog(project, tmp_path):
+    marker = project / "src/inferrsi/_release_intake_generation.txt"
+    marker.write_bytes(b"pinned")
+    build = tmp_path / "build"
+    with pytest.raises(ValueError, match="atomic"):
+        package(project, build)
+    shutil.rmtree(project / builder.LIBRARY)
+    package(project, build, sdist=True)
+    assert not (build / "_skill_catalog.sha256").exists()
+    (build / builder.LIBRARY.relative_to("src")).mkdir(parents=True)
+    with pytest.raises(ValueError, match="atomic"):
+        package(project, build)
