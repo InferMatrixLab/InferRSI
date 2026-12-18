@@ -724,6 +724,8 @@ def _launch_http(
 ):
     if os.name != "posix":
         pytest.skip("process groups require POSIX")
+    if not hasattr(socketserver, "UnixStreamServer"):
+        pytest.skip("native HTTP lab requires a Unix domain socket server")
     executable = tmp_path / "vllm-http-cli"
     executable.write_text(
         f"#!{sys.executable}\n"
