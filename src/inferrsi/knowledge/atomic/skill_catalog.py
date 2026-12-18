@@ -401,6 +401,13 @@ def _reference_path(root: Path, directory: Path, reference: str) -> Path:
     if "\\" in reference or Path(reference).is_absolute():
         raise ValueError("Reference must use a relative POSIX path")
     path = (directory / reference).resolve()
+    if os.name == "nt" and path.drive.startswith("\\\\?\\") and ".." in path.parts:
+        # Python 3.10 can leave leading parent steps literal on extended Windows paths.
+        base = directory.resolve()
+        parts = Path(reference).parts
+        while parts and parts[0] == "..":
+            base, parts = base.parent, parts[1:]
+        path = base.joinpath(*parts).resolve()
     if not path.is_relative_to(root.resolve()):
         raise ValueError("Reference must stay inside the skills root")
     if not path.is_file():

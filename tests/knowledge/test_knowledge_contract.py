@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from inferrsi.knowledge.atomic.generation import filesystem_root
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from inferrsi.knowledge.skill_catalog import (
     skill_directories,
@@ -145,7 +146,12 @@ def test_two_real_consumers_resolve_one_authoritative_case():
         directory = skill_directory(ROOT, owner)
         case = skill_directory(ROOT, "inference-optimization-casebook") / "cases"
         relative = os.path.relpath(case / "admission-drain-occupancy.md", directory)
-        return skill_reference(ROOT, owner, Path(relative).as_posix())
+        reference = Path(relative).as_posix()
+        expected = skill_reference(ROOT, owner, reference)
+        if os.name == "nt":
+            extended = skill_reference(filesystem_root(ROOT), owner, reference)
+            assert extended == filesystem_root(expected)
+        return expected
 
     first = read_case("inference-benchmark-design")
     second = read_case("dense-performance-evidence")
