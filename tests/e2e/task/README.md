@@ -101,6 +101,12 @@ comma-separated physical IDs. The upstream Turn configuration places the Thinker
 and a Talker and Code2Wav replica on each device.
 The Qwen4 job on the same queue uses its own TTFT image.
 
+The Omni image installs `step-audio2==1.0.0` for the `cosyvoice2` classes loaded
+from MiniCPM's `flow.yaml`. Do not install `stepaudio2-minicpmo` alongside it.
+The offline build check imports the four flow classes, CAMPPlus, Whisper and
+WavLM and runs a small English WER check. The dataset and scoring weights
+use the shared Hugging Face cache at runtime.
+
 The upstream two-card Turn case uses 1,088 English Seed-TTS requests at C64.
 Keep speculative decoding and measure TTFT at the first streamed text delta.
 For 32 GiB A2 cards, limit Thinker and Talker to four sequences per replica

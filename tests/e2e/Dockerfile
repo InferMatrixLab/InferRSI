@@ -71,10 +71,11 @@ RUN set -eu; \
 RUN python3 -m pip install --no-cache-dir --no-deps torchmetrics==1.8.2 lightning-utilities==0.15.2 \
     && python3 -m pip install --no-cache-dir --no-deps --target /opt/inferrsi/turbo-reference diffusers==0.42.0
 
-# Keep the image's Ascend-compatible NumPy while resolving ONNX and ml_dtypes.
+# step-audio2 provides the cosyvoice2 classes referenced by MiniCPM's flow.yaml.
+# Keep the Ascend image's NumPy when resolving the audio and ONNX dependencies.
 RUN python3 -m pip install --no-cache-dir \
     "numpy==$(python3 -c 'import numpy; print(numpy.__version__)')" \
-    's3tokenizer==0.3.0' 'hyperpyyaml>=1.2.0' 'onnx>=1.16.0'
+    's3tokenizer==0.3.0' 'hyperpyyaml>=1.2.0' 'onnx>=1.16.0' 'step-audio2==1.0.0'
 
 ARG TURBO_TEST_URL
 ARG QWEN_REVISION
@@ -114,14 +115,38 @@ RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh set -eu; \
         fi; \
     fi
 
-# Check the actual lazy Code2Wav import without requiring an NPU on the builder.
-# Only this process uses the CANN development libraries.
-RUN if [ -n "$VLLM_OMNI_COMMIT" ]; then \
-        cd /workspace/vllm-omni && \
-        TORCH_DEVICE_BACKEND_AUTOLOAD=0 VLLM_PLUGINS="" OMP_NUM_THREADS=1 \
-        LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/usr/local/Ascend/cann/aarch64-linux/devlib" \
-        python3 -c 'import onnx; from vllm_omni.model_executor.models.step_audio2.step_audio2_token2wav import StepAudio2Token2WavCore; from vllm_omni.model_executor.models.minicpmo_4_5.minicpmo_4_5_code2wav import MiniCPMO45Code2Wav'; \
-    fi
+# Check lazy Code2Wav and English Seed-TTS dependencies without an NPU or weights.
+RUN --network=none <<'SH'
+set -e
+if [ -z "$VLLM_OMNI_COMMIT" ]; then exit 0; fi
+cd /workspace/vllm-omni
+export TORCH_DEVICE_BACKEND_AUTOLOAD=0 VLLM_PLUGINS="" OMP_NUM_THREADS=1
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/usr/local/Ascend/cann/aarch64-linux/devlib"
+python3 - <<'PY'
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    version("stepaudio2-minicpmo")
+except PackageNotFoundError:
+    pass
+else:
+    raise RuntimeError("stepaudio2-minicpmo conflicts with step-audio2")
+
+from cosyvoice2.flow.flow import CausalMaskedDiffWithXvec
+from cosyvoice2.flow.decoder_dit import DiT
+from cosyvoice2.flow.flow_matching import CausalConditionalCFM
+from cosyvoice2.transformer.upsample_encoder_v2 import UpsampleConformerEncoderV2
+from vllm_omni.model_executor.models.step_audio2.step_audio2_token2wav import StepAudio2Token2WavCore
+from vllm_omni.model_executor.models.minicpmo_4_5.minicpmo_4_5_code2wav import MiniCPMO45Code2Wav
+from vllm_omni.model_executor.models.cosyvoice3.speaker_embedding_torch import get_campplus_torch
+from transformers import AutoFeatureExtractor, WavLMModel, WhisperForConditionalGeneration, WhisperProcessor
+from vllm_omni.benchmarks.data_modules.seed_tts_eval import process_one_official
+
+if process_one_official("hello", "hello world", "en")[0] != 0.5:
+    raise RuntimeError("Seed-TTS English WER self-check failed")
+print("Code2Wav, speaker embedding, English WER and WavLM import checks passed")
+PY
+SH
 
 ENTRYPOINT []
 CMD ["python3", "-m", "pytest", "tests/e2e/test_agent_optimization.py", "-v"]
