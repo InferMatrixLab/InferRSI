@@ -271,7 +271,6 @@ def check_skill_membership(library, checkout):
         if inventory:
             expected_registry = {name: row["registration"] for name, row in frozen.items()}
             inputs = {name: row["inputs"] for name, row in frozen.items()}
-            # The builder orders Git paths by spelling, independent of host case rules.
             for item in inputs.values():
                 item["files"] = dict(sorted(item["files"].items()))
         digest = catalog_hash({"schema_version": 1, "skills": expected_registry})
