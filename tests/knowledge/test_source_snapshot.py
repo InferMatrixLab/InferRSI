@@ -81,16 +81,20 @@ def test_single_owner_reads_survive_an_unrelated_pending_metadata_edit(
     assert "--resource" in skill["read_args"] and "--revision" in skill["read_args"]
 
 
-def test_compiled_inputs_expand_to_public_records():
-    root = GENERATED.parent
+def test_compiled_inputs_expand_to_public_records(reviewed_library):
+    root = reviewed_library
     inputs = json.loads((GENERATED / INPUTS).read_bytes())
     records = list(skill_views(root))
     manifest = json.loads((GENERATED / snapshot.MANIFEST).read_bytes())
     assert {p.name for p in GENERATED.iterdir()} == {INPUTS, snapshot.MANIFEST}
     assert inputs.keys() == skill_owners(root).keys()
     assert sorted(r["title"] for r in records) == sorted(inputs)
-    public = search_knowledge(repo="inferrsi", limit=len(inputs) + 1)
-    assert sorted(r["id"] for r in records) == sorted(r["id"] for r in public)
+    owners = skill_owners(GENERATED.parent)
+    public = search_knowledge(repo="inferrsi", limit=len(owners) + 1)
+    assert sorted(r["title"] for r in public) == sorted(owners)
+    assert sorted(r["id"] for r in records) == sorted(
+        r["id"] for r in public if r["title"] in inputs
+    )
     for record in records:
         assert set(inputs[record["title"]]) == {"files", "header"}
         assert record["schema_version"] == 1
@@ -99,8 +103,8 @@ def test_compiled_inputs_expand_to_public_records():
         assert list(record["source_files"]) == record["sources"][0]["paths"]
 
 
-def test_historical_schema_two_round_trip_preserves_public_field_order():
-    public = search_knowledge(repo="inferrsi", limit=1)[0]
+def test_historical_schema_two_round_trip_preserves_public_field_order(reviewed_library):
+    public = next(skill_views(reviewed_library))
     manifest = json.loads((GENERATED / snapshot.MANIFEST).read_bytes())
     stored = snapshot.compact(public)
     assert stored["schema_version"] == snapshot.STORED_SCHEMA == 2

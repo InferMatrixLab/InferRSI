@@ -1085,7 +1085,10 @@ def _read_preview(
         ref = f"package:{record['id']}"
         bundle = package_reader.read(ref)
         view = bundle.view()
-        core, _, _ = indexed_skill(record, {**view, "authority": "package"}, bundle.content)
+        core, _, _ = indexed_skill(
+            record, {**view, "authority": "package"}, bundle.content,
+            snapshot=bundle._skill_snapshot,
+        )
         data = bundle.content[core]
         if package_skills:
             data, _ = skill_procedure(core, data)
