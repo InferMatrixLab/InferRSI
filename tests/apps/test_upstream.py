@@ -1,15 +1,18 @@
 """Exercise the retained-evidence and GitHub write boundaries of upstream publication."""
 
 import json
+import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.apps.workflows import upstream
-from inferrsi.harness.executor.candidates import describe, private_git_environment
+from inferrsi.harness.executor import candidates
+from inferrsi.harness.executor.candidates import describe, isolated_git_environment
 from tests.apps.test_project_optimization import project as project
 from tests.apps.test_project_optimization import start_arguments, submit
 from tests.apps.test_result_delivery import make_campaign
@@ -19,7 +22,7 @@ from tests.fixtures.diagnosis import diagnosis_args
 
 def git(repo, *args):
     return subprocess.check_output(
-        ["git", *args], cwd=repo, env=private_git_environment(), stderr=subprocess.PIPE,
+        ["git", *args], cwd=repo, env=isolated_git_environment(), stderr=subprocess.PIPE,
     ).decode().strip()
 
 
@@ -34,6 +37,37 @@ def commit(repo, message):
     git(repo, "add", "--all")
     git(repo, "commit", "-m", message)
     return git(repo, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("platform", ["nt", "posix"])
+def test_upstream_git_keeps_its_isolated_environment(monkeypatch, platform):
+    inherited = {
+        "PATH": "tools", "GIT_DIR": "other", "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "core.longpaths", "GIT_CONFIG_VALUE_0": "false",
+        "GIT_CONFIG_KEY_1": "user.name", "GIT_CONFIG_VALUE_1": "other",
+        "GIT_ALLOW_PROTOCOL": "ssh", "GH_PROMPT_DISABLED": "0",
+    }
+    host = SimpleNamespace(name=platform, environ=inherited.copy(), devnull=os.devnull)
+    monkeypatch.setattr(candidates, "os", host)
+    calls = []
+
+    def capture(args, stage, *, cwd, env, **kwargs):
+        calls.append((cwd, env))
+
+    monkeypatch.setattr(upstream, "_run", capture)
+    repo, scratch = Path("repo"), Path("scratch.git")
+    upstream._git(repo, "ls-tree", "HEAD", stage="Read tree")
+    upstream._git(scratch, "diff", "HEAD", stage="Preview", protocol="file")
+    expected = {
+        "PATH": "tools", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_ATTR_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_NO_LAZY_FETCH": "1", "GH_PROMPT_DISABLED": "1",
+    }
+    assert calls == [
+        (repo, {**expected, "GIT_ALLOW_PROTOCOL": ""}),
+        (scratch, {**expected, "GIT_ALLOW_PROTOCOL": "file"}),
+    ]
+    assert host.environ == inherited
 
 
 def test_project_final_to_draft_with_retry(project, tmp_path, capsys, monkeypatch):
