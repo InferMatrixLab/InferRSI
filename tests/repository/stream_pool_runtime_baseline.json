@@ -1,5 +1,5 @@
 {
-  "main_commit": "b96d161c01a8f211fb143a309579cebb6fe1c492",
+  "main_commit": "4b786739b27a09ab6ff858fe6d76033a127b341d",
   "files": {
     "__init__.py": "60a710d283ff4f5cfa71c6872163aed4d3899145ad736602d35f88ed6ba4b6f2",
     "apps/__init__.py": "0548db2140f95890653cfb2cbad1311d8e8be6626f49373b8d950eb23433f7ef",
@@ -29,7 +29,7 @@
     "box/kernel/buffer_repair.py": "a2607acb2359e0da12039e913b320173e8ed68ccb58774e1b63f67cbf8f2f0bb",
     "box/kernel/context_managers.py": "0fafe6246e18525fe615e41f7915d5339baa2e458cac17be0bd6665606594c92",
     "box/kernel/dataclass_repair.py": "ef23f16dbc604aba0c595a7281017ac47999b6027b5b3787836f60fc080ff096",
-    "box/kernel/field_annotations.py": "57556b1571894ddcb20f253f7a49f76700d808a3f986b7fdab57c63a8c314239",
+    "box/kernel/field_annotations.py": "1a158534729682604536a9bef2875b14b1e2abb282bfe7299cf5cf3823d6c05b",
     "box/kernel/jit.py": "c3893480b1eae6f30b617672c39b2b105e0b677d2c45833fd62a22f0310fc8fe",
     "box/kernel/journal.py": "f8afd0db5a45c4a1db3dbb34741a6ae9eca4db5f63dcf4d0e6c0157a0fd4aeb9",
     "box/kernel/repair.py": "b8070294570ee3032a5896e0c6aca536133d9461067f416a90565e90386c14cf",
@@ -87,7 +87,7 @@
     "harness/evaluator/_static_check.py": "9f0236feff32a1ccc6124ed9d95d448ceef6b4128b88968b80c3f96df0197e02",
     "harness/evaluator/_tensor_entry.py": "70bccdfbd12c3f716a1bc08db101abd9670da2d0f65cfb8c55e407270a1abc12",
     "harness/evaluator/joint_close.py": "5c2ffaae8034f22d8d3c7ba44f3ca21c905c60c3e4e45d9e28a8cde98b07f03a",
-    "harness/evaluator/joint_pairs.py": "1a687da423fdc9063c513fc66d347e54c629054c6974f1d19e4f613f7b2dc816",
+    "harness/evaluator/joint_pairs.py": "bf1288c4a71842d2557e7b8b715d675bcd5e13674885e6b1ece55c0931a258a3",
     "harness/evaluator/measurement.py": "2a2e65b7ec77bb2c791cb918971e9ed402b7ab78269c09e467b79deb453ead43",
     "harness/evaluator/project.py": "ed67f4cde0524abc53df9a0a1b02e21ea15a4d0eed8d5976a631344e9d3c398a",
     "harness/evaluator/project_objectives.py": "f75078630f850ee5c2de6d7b957b13ead7ef865b6e53842626faf42a94177436",
@@ -152,7 +152,7 @@
     "harness/manager/_round_budget.py": "bdf5d9f552e9d7b28911d206a63b852d1ebacd3fe941ae9b77f1598e9f150bb3",
     "harness/manager/_round_worker.py": "56f345497539e1d19d986c1f784d187676212d08aa72989c3105be67a5381450",
     "harness/manager/_runner.py": "64aeddeb6e64bb2f3172f747252539f3e9e305002df3ea9cbfa4f41aa29eaecb",
-    "harness/manager/_runtime.py": "187a42e9140c29debfaecf3c6793c80083e2803b337281dc63e0b28a3de817dc",
+    "harness/manager/_runtime.py": "071c112537ddd5fd17657b04521addc0179b2247ab75749c8e48814057f8e9f5",
     "harness/manager/_sequential_project.py": "827cb1307d491e17b76669d2b6b89db31f7581f13abc3b23b2a0949cedc1ca8f",
     "harness/manager/_service_backfill.py": "82d7527297214c15d727d2c63d719c3d1575be735e9649680464750869552c59",
     "harness/manager/_service_box.py": "056eb1e72eed6a2577a258496eb26f69a36f4974d2287bb0f2445fef7202f513",
@@ -207,5 +207,5 @@
     "knowledge/atomic/knowledge_find.py": "474cd68b4b65b8800e9c97380188d60768813b457eb946e00032782d7535ec56",
     "knowledge/atomic/ranking_policy.py": "0d65378431ffc355d67ba4a362fb5b0754b588249c7ba382f7a66c04c88e60ed"
   },
-  "sha256": "4a25747c7b2b578a18c1fd425d34285e32e877bca0300f94b061d5dcc0b1edb4"
+  "sha256": "bc97ce2450ce5287d54a50ad4fb7d2bb0e349fdaa0b29219a8239511ea7b420f"
 }
