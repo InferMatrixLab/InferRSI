@@ -11,7 +11,13 @@ from tests.knowledge.test_record_contract import DEADLINE, action, edge, key, re
 from tools.knowledge import check_knowledge_lifecycle as command
 from tools.knowledge.check_knowledge_lifecycle import main
 from tools.knowledge.lifecycle_capacity import LIMITS
-from tools.knowledge.lifecycle_inputs import INVENTORIES, RECORDS, Incomplete, ParentMismatch
+from tools.knowledge.lifecycle_inputs import (
+    DATA,
+    INVENTORIES,
+    RECORDS,
+    Incomplete,
+    ParentMismatch,
+)
 from tools.knowledge.lifecycle_records import Records
 from tools.knowledge.lifecycle_release import Release
 
@@ -150,6 +156,38 @@ def test_pr_separates_proposal_from_deployment_and_preserves_unrelated_findings(
     git("update-ref", "HEAD", commit(base, head))
     failed = check(capsys, head, "--base", base, expected=2)
     assert "unreviewed dependency" in failed["error"]
+
+
+def test_moved_main_compares_the_checked_out_parent(source, capsys):
+    event = commit()
+    put("tests/feedback.log", b"raw")
+    head = commit(event)
+    Path("tests/feedback.log").unlink()
+    put(DATA + "main-only.json", b"12345")
+    advanced = commit(event)
+    put("tests/feedback.log", b"raw")
+    put("src/inferrsi/knowledge/data/policy.md", b"merge only")
+    merge = commit(advanced, head)
+    git("update-ref", "HEAD", merge)
+    report = check(capsys, head, "--base", event, expected=3)
+    assert report["revisions"] == {
+        "base": advanced, "event_base": event, "head": head, "fork": event, "candidate": merge,
+    }
+    assert report["previous_generation"] == advanced and report["generation"] == merge
+    assert report["proposal"]["review"] == {"tests/feedback.log": ["raw_material"]}
+    assert report["capacity"]["buckets"]["source"]["delta"] == 10
+    assert report["capacity"]["buckets"]["evidence"]["delta"] == 0
+    stale = commit(event, head)
+    git("update-ref", "HEAD", stale)
+    assert main(["--head", head, "--base", advanced, "--as-of", DEADLINE]) == 3
+    out, err = capsys.readouterr()
+    body = json.loads(out)
+    assert body["status"] == "incomplete" and "revisions" not in body
+    assert err.splitlines()[0] == (
+        f"Knowledge lifecycle comparison not run. candidate={stale} "
+        f"expected_parents=[{advanced},{head}] actual_count=2 "
+        f"actual_parents=[{event},{head}]"
+    )
 
 
 def test_missing_release_does_not_give_a_clean_bill_of_health(source, capsys, monkeypatch):
