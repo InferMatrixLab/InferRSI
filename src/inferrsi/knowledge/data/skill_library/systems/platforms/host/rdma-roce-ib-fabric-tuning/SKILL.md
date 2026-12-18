@@ -12,7 +12,7 @@ metadata:
       ],
       "status": "candidate",
       "empirical_validation": "not_run",
-      "license": "GPL-2.0",
+      "license": "GPL-2.0; OpenIB.org BSD; MIT",
       "tags": [
         "rdma",
         "roce",
@@ -110,7 +110,7 @@ metadata:
       "recommendations": [
         "Diagnose fabric health from /sys/class/infiniband/<dev>/ports/<p>/{state,phys_state,rate,link_layer,gid_attrs/{ndevs,types},counters,hw_counters} and mlx5 Ethernet PFC/ECN/PCIe integrity counters before tuning application queues; separate ECN/CNP congestion (np_ecn_marked_roce_packets, np_cnp_sent, rp_cnp_handled/ignored) and PFC pause buildup (rx/tx_prio[p]_pause_duration) from packet loss/retransmission (out_of_sequence, packet_seq_err, rnr_nak_retry_err, local_ack_timeout_err, rx_icrc_encapsulated) and physical PCIe errors (rx/tx_pci_signal_integrity).",
         "Prefer kernel dma-buf GPUDirect RDMA (ibv_reg_dmabuf_mr / mlx5dv_reg_dmabuf_mr) over legacy nvidia-peermem on kernels with CONFIG_INFINIBAND_ON_DEMAND_PAGING enabled: verify page-offset alignment between offset and iova (page-aligned IOVA for Data Direct KSM mode), verify importer peer2peer support and PCIe topology acceptance in nv_dma_buf_attach, and check BAR1 mapping bounds for discrete GPUs.",
-        "Isolate bare-metal RDMA and GPUDirect RDMA ceilings with perftest (ib_write_bw, ib_read_bw, ib_write_lat) using explicit symmetric parameters (-x/--gid-index, -m/--mtu, -q/--qp, -t/--tx-depth, -S/--sl, -R/--rdma_cm with -T/--tos, --report_gbits, -W/--report-counters), and test GPU buffers explicitly with --use_cuda=<id> plus --use_cuda_dmabuf (and --use_cuda_pcie_mapping or --use_data_direct where supported) while accounting for auto VMM (CU_MEM_ALLOCATION_TYPE_PINNED + gpuDirectRDMACapable=1) vs legacy device fallback.",
+        "Isolate bare-metal RDMA and GPUDirect RDMA ceilings with perftest (ib_write_bw, ib_read_bw, ib_write_lat) using explicit symmetric parameters (-x/--gid-index, -m/--mtu, -q/--qp, -t/--tx-depth, -S/--sl, -R/--rdma_cm with -T/--tos 0-255, --report_gbits, -W/--report-counters), and test GPU buffers explicitly with --use_cuda=<id> plus --use_cuda_dmabuf (and --use_cuda_pcie_mapping or --use_data_direct where supported) while accounting for auto VMM (CU_MEM_ALLOCATION_TYPE_PINNED + gpuDirectRDMACapable=1) vs legacy device fallback.",
         "Treat IBV_ACCESS_RELAXED_ORDERING and IBV_ACCESS_UNORDERED as optional hardware hints that preserve CQ event visibility while relaxing write-after-write (and for UNORDERED, read-after-write) ordering; always synchronize on CQEs rather than polling target memory bytes, and verify NIC/PCIe capability before assuming relaxed ordering took effect."
       ],
       "validation_plan": [
@@ -287,7 +287,10 @@ layers:
    lat), `-x/--gid-index` (RoCEv2 GID), `-S/--sl` (default `0`), `-t/--tx-depth`
    (default `128` BW / `1` lat), `-u/--qp-timeout` (`4 usec * 2^timeout`,
    default `14`), `-b/--bidirectional`, `--report_gbits` (10^9 bits/s vs MiB/s),
-   and `-R/--rdma_cm` (required for `-T/--tos` 0–256 and `--retry_count`).
+   and `-R/--rdma_cm` (required for `-T/--tos` `0`–`255` enforced via
+   `MIN_TOS=0` / `MAX_TOS=255` in `perftest_parameters.h:156-157` and `case 'T'`
+   in `perftest_parameters.c:3663` — the usage text's `0-256` is rejected at
+   `256` — and `--retry_count`).
 2. **Inline counter delta reporting:** pass `-W/--report-counters` (for example
    `-W counters/port_xmit_data,hw_counters/out_of_buffer`) to capture counter
    deltas directly over the measured run window.
