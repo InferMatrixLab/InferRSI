@@ -287,3 +287,127 @@ def test_pr_event_identity_mismatch_and_head_race_fall_back():
     assert route(client, payload, name="pull_request_target")[0] is None
     client.pages.side_effect = [[pr()], [pr(head="d" * 40)]]
     assert route(client, pr_event("edited"), name="pull_request_target")[0] is None
+
+
+@pytest.fixture
+def retry_workflow(tmp_path, monkeypatch):
+    """One serialized runner, real policy and reports, with in-memory GitHub and Git."""
+    pulls = {1: pr(), 2: pr(2, "d" * 40)}
+    client, topology = api(), graph()
+    client.history.return_value = []
+    client.pages.side_effect = lambda path: [p for p in pulls.values() if p["state"] == "open"]
+    monkeypatch.setattr(policy, "GitHub", lambda *args: client)
+    monkeypatch.setattr(policy, "AdmissionGraph", lambda *args: topology)
+    monkeypatch.setenv("GITHUB_TOKEN", "FAKE_TEST_TOKEN")
+    monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    payload, plan, report = (tmp_path / name for name in ("event", "plan", "report"))
+
+    def attempt(step, *, push_targets=None, unreadable=False, protected=False, live_head=None):
+        def get(path):
+            if path.startswith("git/ref/"):
+                return {"object": {"sha": CURRENT}}
+            number = int(path.split("/")[1])
+            if number == 2 and unreadable:
+                raise OSError("temporarily unavailable")
+            if "/files?" in path:
+                name = "docs/knowledge-base.md" if protected and number == 2 else "src/module.py"
+                return [{"filename": name, "status": "modified"}]
+            live = pr(2, live_head) if live_head and number == 2 else pulls[number]
+            return {**live, "changed_files": 1, "user": {"login": "example"}}
+
+        client.get.side_effect = get
+        client.status.reset_mock()
+        if push_targets is None:
+            monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request_target")
+            payload.write_text(json.dumps(pr_event("edited")))
+        else:
+            monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+            payload.write_text(json.dumps(event()))
+            changed = {pulls[n]["head"]["sha"] for n in push_targets}
+            topology.unchanged.side_effect = lambda before, after, head: head not in changed
+        args = ["--repository", REPOSITORY, "--event-path", str(payload),
+                "--policy-sha", BEFORE if step == 1 else CURRENT, "--plan", str(plan),
+                "--report", str(report), "--report-id", f"fixture:{step}"]
+        code = policy.main(args)
+        data = json.loads(report.read_text())
+        assert data["sweep_exit"] == code
+        if step == 1:
+            assert code == policy.EXIT_RERUN and data["routing"]["mode"] == "full-sweep"
+            assert [(r["pull_request"], r["kind"]) for r in data["results"]] == [
+                (1, "deferred"), (2, "deferred")]
+        if code != policy.EXIT_RERUN:
+            assert policy.main([*args, "--report-exit", str(code)]) == 0
+        return data
+
+    return pulls, client, attempt
+
+
+def test_narrow_retry_rechecks_deferred_heads_once(retry_workflow):
+    pulls, client, attempt = retry_workflow
+    attempt(1)
+    pulls[3] = pr(3, "e" * 40)
+    result = attempt(2)
+    assert result["routing"]["targets"] == result["reconciliation"]["targets"] == [1, 2]
+    assert result["sweep_exit"] == 0
+    assert [call.args[:2] for call in client.status.call_args_list] == [
+        (HEAD, "pending"), ("d" * 40, "pending"), (HEAD, "success"), ("d" * 40, "success")]
+
+
+def test_second_read_failure_keeps_deferred_head_across_three_routes(retry_workflow):
+    pulls, client, attempt = retry_workflow
+    attempt(1, push_targets=[])
+    pulls[3] = pr(3, "e" * 40)
+    middle = attempt(2, push_targets=[1], unreadable=True)
+    assert middle["sweep_exit"] == policy.EXIT_RERUN
+    assert middle["routing"]["targets"] == [1, 2]
+    assert all(call.args[0] == HEAD for call in client.status.call_args_list)
+    last = attempt(3, push_targets=[3], protected=True)
+    assert last["routing"]["targets"] == last["reconciliation"]["targets"] == [2, 3]
+    assert last["summary"]["noncompliant_pull_requests"] == [2]
+    assert last["sweep_exit"] == 0
+    assert [call.args[1] for call in client.status.call_args_list
+            if call.args[0] == "d" * 40] == ["pending", "failure"]
+
+
+def test_retry_exhaustion_reports_the_unreadable_target(retry_workflow):
+    _, client, attempt = retry_workflow
+    attempt(1)
+    for step in (2, 3):
+        result = attempt(step, unreadable=True)
+        assert result["sweep_exit"] == policy.EXIT_RERUN
+        assert result["routing"]["targets"] == [1, 2]
+        assert result["results"][1]["kind"] == "unverified"
+        assert all(call.args[0] != "d" * 40 for call in client.status.call_args_list)
+
+
+def test_only_a_current_route_can_target_a_replacement_head(retry_workflow):
+    pulls, client, attempt = retry_workflow
+    attempt(1, push_targets=[])
+    # A new head appears after routing and before the first write.
+    raced = attempt(2, push_targets=[1], live_head="e" * 40)
+    assert raced["sweep_exit"] == policy.EXIT_RERUN
+    assert all(call.args[0] == HEAD for call in client.status.call_args_list)
+    pulls[2] = pr(2, "e" * 40)
+    assert attempt(3, push_targets=[2])["routing"]["targets"] == [2]
+    assert [call.args[:2] for call in client.status.call_args_list] == [
+        ("e" * 40, "pending"), ("e" * 40, "success")]
+
+
+@pytest.mark.parametrize("change", ["closed", "moved", "retargeted", "new-run", "new-event",
+                                    "no-retry"])
+def test_retry_does_not_extend_an_unrelated_route(retry_workflow, monkeypatch, change):
+    pulls, client, attempt = retry_workflow
+    if change != "no-retry":
+        attempt(1, push_targets=[] if change == "new-event" else None)
+    if change == "closed":
+        pulls[2]["state"] = "closed"
+    elif change == "moved":
+        pulls[2] = pr(2, "e" * 40)
+    elif change == "retargeted":
+        pulls[2] = pr(2, "d" * 40, base="other")
+    elif change == "new-run":
+        monkeypatch.setenv("GITHUB_RUN_ID", "456")
+    assert attempt(2)["routing"]["targets"] == [1]
+    assert [call.args[:2] for call in client.status.call_args_list] == [
+        (HEAD, "pending"), (HEAD, "success")]

@@ -279,8 +279,14 @@ re-publishing the same verdicts, so an exhausted tail cannot replace a verdict a
 earlier attempt already published. A carried target is trusted only after one
 cheap re-read shows it is still open against the policy branch at the same head,
 base, state and declaration. Any change to those falls back to full evaluation,
-and the plan is discarded outright when the trusted base differs, because a
-different base means different loaded code and policy.
+and a different trusted base discards all saved verdicts and their premises.
+
+Within one runner invocation, the plan separately records the PR number and head
+SHA of each published deferred status. A narrower retry also evaluates those pairs
+that remain open on the policy branch at the same head. An unreadable target
+stays in the plan for the next attempt. A replacement head needs its own current
+route or a full sweep. No earlier verdict, approval or ownership is reused for
+this recovery.
 
 Carrying is limited to settled verdicts: `compliant`, `noncompliant` and the two
 capacity states. Work reported as rerunnable - unreadable evidence, a failed
