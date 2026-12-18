@@ -67,6 +67,11 @@ jobs:
       - name: Architecture anchor drift (advisory)
         continue-on-error: true
         run: python -m pytest -q tests/repository/test_architecture_anchors.py::test_architecture_anchors_resolve_to_existing_sources_and_checks
+      # Sample the temp filesystem without walking the parallel test tree or
+      # adding commands to the pytest pipelines whose exit status we preserve.
+      - name: Temp filesystem bytes before parallel pytest
+        continue-on-error: true
+        run: df -B1 --output=size,used,avail "${TMPDIR:-/tmp}"
       - name: Tests (smoke + unit)
         id: parallel-tests
         # Four workers match the standard runner's CPUs; durations keep slow tests visible.
@@ -86,6 +91,10 @@ jobs:
             ${{ runner.temp }}/pytest-parallel.xml
             ${{ runner.temp }}/pytest-parallel.log
           if-no-files-found: warn
+      - name: Temp filesystem bytes after parallel pytest
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: df -B1 --output=size,used,avail "${TMPDIR:-/tmp}"
       - name: Tests that inspect every user process (serial)
         # Run after either parallel outcome; a parallel failure still fails the job.
         if: >-
@@ -105,6 +114,10 @@ jobs:
             ${{ runner.temp }}/pytest-serial.xml
             ${{ runner.temp }}/pytest-serial.log
           if-no-files-found: warn
+      - name: Temp filesystem bytes after serial pytest
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: df -B1 --output=size,used,avail "${TMPDIR:-/tmp}"
       - name: Check out the pinned Phi-Bench tasks
         id: phibench-checkout
         if: ${{ !cancelled() }}
@@ -142,6 +155,10 @@ jobs:
             ${{ runner.temp }}/phibench-cpu/**/reward.json
             ${{ runner.temp }}/phibench-cpu/**/runner.log
           if-no-files-found: warn
+      - name: Temp filesystem bytes after Φ-Bench
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: df -B1 --output=size,used,avail "${TMPDIR:-/tmp}"
 
   dashboard-browser:
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
