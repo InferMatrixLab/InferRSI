@@ -1180,6 +1180,124 @@ def test_scoped_read_records_bytes_independently_of_the_experiment_limit(
         ]
 
 
+def test_component_view_is_limited_to_live_status(session, capsys, monkeypatch):
+    command = ["session", "status", "--session", str(session)]
+    state = session / "state.json"
+    before = state.read_bytes()
+    monkeypatch.setattr(optimization, "time", SimpleNamespace(time=lambda now=time.time(): now))
+    for value in ("0", "yes", "2"):
+        monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", value)
+        assert main(command) == 0
+        original = json.loads(capsys.readouterr().out)
+        assert "agent_guidance" not in original
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    assert main(command) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["receipt"] == original
+    assert view["agent_guidance"]["knowledge"]["actions"] == ["knowledge.directory"]
+    assert state.read_bytes() == before
+    assert not list(session.glob("directory-*"))
+    monkeypatch.setattr(optimization, "time", time)
+    assert main(round_arguments(session, 2)[1:]) == 0
+    assert json.loads(capsys.readouterr().out)["completed_rounds"] == 1
+    receipt = [*command, "--round-receipt", "1"]
+    assert main(receipt) == 0
+    enabled = capsys.readouterr().out
+    monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE")
+    assert main(receipt) == 0
+    assert capsys.readouterr().out == enabled
+    assert b"agent_guidance" not in state.read_bytes()
+
+
+def test_agent_searches_files_and_cites_only_the_selected_material(session, capsys, monkeypatch):
+    from inferrsi.harness.records.knowledge_capture import verify_capture
+
+    command = ["knowledge", "directory", "--session", str(session)]
+    with pytest.raises(SystemExit):
+        main(command)
+    capsys.readouterr()
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    assert main(command) == 0
+    catalog = json.loads(capsys.readouterr().out)
+    root = session / catalog["id"]
+    assert root == Path(catalog["path"])
+    assert catalog["files"] > 1 and catalog["reference"]["kind"] == "knowledge_directory"
+    inventory = json.loads((session / catalog["reference"]["path"]).read_bytes())
+    path = root / next(row["file"] for row in inventory["items"]
+                       if row["resource"].endswith("qwen-ascend-rejected-directions.md"))
+    assert path.read_text(encoding="utf-8") and not (path.stat().st_mode & 0o222)
+    assert not list(root.rglob("*.py"))
+    citation = path.relative_to(session).as_posix()
+    for invalid in (catalog["id"] + "/../plan.json", "other/" + path.name):
+        with pytest.raises(SystemExit):
+            main([*command, "--cite", invalid])
+        capsys.readouterr()
+    assert main([*command, "--cite", citation]) == 0
+    result = json.loads(capsys.readouterr().out)
+    ref = result["reference"]["path"]
+    capture, check = verify_capture((session / ref).read_bytes())
+    assert check == "verified"
+    assert capture["request"]["search_ref"] == catalog["reference"]["path"]
+    entry, = capture["contexts"]
+    assert entry["resources"][0]["content"].encode() == path.read_bytes()
+    assert main([*round_arguments(session, 2), "--knowledge-ref", ref]) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["latest_observation"]["knowledge_refs"] == [ref]
+    path.chmod(0o600)
+    path.write_text("changed", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        main([*command, "--cite", citation])
+    assert "changed or is unavailable" in capsys.readouterr().err
+    diagnose(session, capsys)
+    with pytest.raises(SystemExit):
+        main([*command, "--cite", citation])
+    assert "current diagnosis" in capsys.readouterr().err
+
+
+def test_failed_directory_registration_cleans_up_export(session, capsys, monkeypatch):
+    def reject(*args):
+        raise ValueError("Registration refused")
+
+    before = (session / "state.json").read_bytes()
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setattr(optimization, "_commit_knowledge", reject)
+    with pytest.raises(SystemExit):
+        main(["knowledge", "directory", "--session", str(session)])
+    assert "Registration refused" in capsys.readouterr().err
+    assert not list(session.glob("directory-*"))
+    assert (session / "state.json").read_bytes() == before
+
+
+def test_directory_names_fit_deep_windows_sessions(monkeypatch):
+    from inferrsi.harness.indexer import directory
+
+    monkeypatch.setattr(directory, "os", SimpleNamespace(name="nt"))
+    staging = Path("x" * 180) / "tmp12345678" / "library"
+    identifier = "directory-" + "a" * 32
+    names = set()
+    for category in ("systems", "cases"):
+        source = f"{category}/ascend/{'long-name-' * 5}metrics.md"
+        short = directory._portable(staging, source, identifier)
+        assert short.endswith(".md")
+        assert len(str(staging.parents[1] / identifier / short)) < 260
+        names.add(short)
+    assert len(names) == 2
+
+
+def test_no_browsing_when_knowledge_disabled(task, tmp_path, capsys, monkeypatch):
+    root = tmp_path / "off"
+    assert main(["benchmarks", "session", "start", task.name, "--session", str(root),
+                 "--rounds", "2", "--max-minutes", "5", "--evaluation-timeout-seconds", "15",
+                 "--condition", "closed", "--evaluation-args", "", "--knowledge", "off"]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    with pytest.raises(SystemExit):
+        main(["knowledge", "directory", "--session", str(root)])
+    assert "disabled by the frozen condition" in capsys.readouterr().err
+    assert not list(root.glob("directory-*"))
+
+
 def test_knowledge_delivery_is_retained_and_bound_to_round(session, capsys):
     from inferrsi.apps.workflows.campaign import verify_capture
     from inferrsi.knowledge.knowledge_find import installed_skill_root

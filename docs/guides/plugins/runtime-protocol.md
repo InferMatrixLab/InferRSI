@@ -57,3 +57,46 @@ that older adapters ignore. Unknown-command errors from old bundles may select
 their existing file preview; malformed responses and unknown delivery state are
 not evidence of an old bundle. Native adapter integration and host acceptance
 are tracked separately from these runtime contracts.
+
+## Optimization components
+
+The default response above remains protocol 1.0. A host that understands
+the extension can select `INFERRSI_AGENT_GUIDANCE=1` for each invocation of
+one task. The Codex `inferrsi-autonomous` Skill sets it on its own launcher.
+Keep it unset for legacy clients. The runtime never saves the preference.
+
+`plugin capabilities --json` then reports protocol 1.1, a `skill_reference`
+relative to the installed `skills/inferrsi` directory and a `cli_actions`
+array. Each action describes its component, stable ID, command, purpose,
+effect, prerequisites (`requires`), input synopsis and result (`returns`).
+These are CLI bindings, separate from the versioned adapter `operations`.
+Inspect command help for the full argument contract. The runtime still checks
+task permissions, frozen inputs, budget and current state on every operation.
+
+| Component | Purpose | Possible effects |
+| --- | --- | --- |
+| Session | Inspect status or a verified round, wait, recover, refresh or resume | Observation, session writes or device work |
+| Knowledge | Expose authorized text files and cite individual selections | Session writes |
+| Profiler | Summarize an existing capture or request a permitted capture | Offline CPU or device work |
+| Analyzer | Compare profiles and retain a measured diagnosis | Offline CPU or session writes |
+| Evaluation | Measure the baseline, screen or evaluate candidates and independently retest | Device work |
+
+Only `session status --session DIR` can add an optional view. Before
+submitting work, read the original status in `receipt` if the wrapper is
+present. The adjacent `agent_guidance` object carries `schema_version: 1`,
+evidence sources and optional suggestions. A missing hint returns the original
+status unchanged. A pending attempt has no new hint. Device availability stays
+unknown. Guidance does not change exit codes, authorization or verdicts.
+`status --round-receipt N`, `round`, `wait`, `final` and the benchmark alias
+keep their original results with either setting.
+
+In an eligible session, `knowledge directory --session DIR` materializes
+read-only local copies of authorized catalog text under the session. It
+returns a directory ID, path, counts and inventory reference. File permissions
+discourage edits. Integrity is checked again when a file is cited. Use your
+own local search tools. Only for files used, call the same command with
+`--cite ID/FILE` and use the resulting `reference.path` as a round's
+`--knowledge-ref`. The inventory alone does not establish that a file was
+read. Search terms remain local. A new diagnosis requires a new directory.
+Knowledge-off, pending attempts and service reuse cannot use this entry.
+Existing Find and Read commands retain their own rules.

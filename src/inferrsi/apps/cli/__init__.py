@@ -522,7 +522,15 @@ def _session_command(args) -> int:
             return 2 if result.get("status") == "blocked" else 0
     else:
         result = _optimization_session(args)
-    _print(after_final(args, result))
+    view = after_final(args, result)
+    if args.command == "session" and args.session_action == "status" and args.round_receipt is None:
+        from .plugin import components_enabled
+
+        if components_enabled():
+            from .guidance import present
+
+            view = present(args.session, view)
+    _print(view)
     if args.command == "session" and "exit_code" in result:
         return result["exit_code"]
     return 2 if result.get("state") == "blocked" else 0
@@ -1204,6 +1212,11 @@ def main(
                 _print({"path": str(skill_reference(root, args.name, args.path))})
             else:
                 _print({"path": str(skill_resource(root, args.name, args.path))})
+            return 0
+        if args.command == "knowledge" and args.knowledge_action == "directory":
+            from ..workflows.session_knowledge import session_directory
+
+            _print(session_directory(args, bundled_seal=bundled_seal))
             return 0
         if args.command in {"knowledge", "context"}:
             from .atomic_knowledge import AtomicKnowledgeCLI, decision_query
