@@ -3,8 +3,10 @@
 import copy
 import json
 import subprocess
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
+from urllib.error import HTTPError
 
 import pytest
 
@@ -300,6 +302,7 @@ def retry_workflow(tmp_path, monkeypatch):
     monkeypatch.setattr(policy, "AdmissionGraph", lambda *args: topology)
     monkeypatch.setenv("GITHUB_TOKEN", "FAKE_TEST_TOKEN")
     monkeypatch.setenv("GITHUB_RUN_ID", "123")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     payload, plan, report = (tmp_path / name for name in ("event", "plan", "report"))
 
@@ -370,6 +373,125 @@ def test_second_read_failure_keeps_deferred_head_across_three_routes(retry_workf
             if call.args[0] == "d" * 40] == ["pending", "failure"]
 
 
+@pytest.mark.parametrize("narrow", [True, False], ids=["narrow", "full"])
+@pytest.mark.parametrize("outcome", ["compliant", "noncompliant", "shared", "publication-failed"])
+def test_omitted_deferred_head_needs_a_confirmed_replacement(
+        retry_workflow, tmp_path, narrow, outcome):
+    pulls, client, attempt = retry_workflow
+    attempt(1)
+    a, b = pulls.values()
+    head = b["head"]["sha"]
+    # A page shift can skip B in both route snapshots or in a fallback sweep.
+    scans = iter([[a], [a]] if narrow else [[a, b, pr(3, "e" * 40)], [a, b], [a]])
+    client.pages.side_effect = lambda path: next(scans, list(pulls.values()))
+    client.history.reset_mock()
+    middle = attempt(2)
+    assert middle["sweep_exit"] == policy.EXIT_RERUN
+    assert middle["routing"]["mode"] == ("pr-impact" if narrow else "full-sweep")
+    assert middle["reconciliation"] == {"complete": False, "targets": [1, 2]}
+    assert any(row["pull_request"] == 2 and row["rerun"] for row in middle["results"])
+    assert all(call.args[0] == HEAD for call in client.history.call_args_list)
+    assert all(call.args[0] == HEAD for call in client.status.call_args_list)
+    assert json.loads((tmp_path / "plan").read_text())["deferred"] == {"2": head}
+
+    if outcome == "shared":
+        pulls[3] = pr(3, head)
+    elif outcome == "publication-failed":
+        def fail_replacement(sha, state, description):
+            if sha == head and state == "success":
+                raise OSError("status unavailable")
+
+        client.status.side_effect = fail_replacement
+    last = attempt(3, protected=outcome == "noncompliant")
+    assert last["routing"]["targets"] == last["reconciliation"]["targets"] == [1, 2]
+    assert last["results"][1]["kind"] == ("noncompliant" if outcome == "shared" else outcome)
+    failed = outcome == "publication-failed"
+    assert last["sweep_exit"] == (policy.EXIT_RERUN if failed else 0)
+    assert last["reconciliation"]["complete"] is (not failed)
+    expected = "failure" if outcome in {"noncompliant", "shared"} else "success"
+    assert [call.args[1] for call in client.status.call_args_list
+            if call.args[0] == head] == ["pending", expected]
+    saved = json.loads((tmp_path / "plan").read_text())["deferred"]
+    assert saved == ({"2": head} if failed else {})
+
+
+@pytest.mark.parametrize("push", [False, True])
+def test_absent_unreadable_head_stays_unresolved_at_exhaustion(retry_workflow, tmp_path, push):
+    pulls, client, attempt = retry_workflow
+    attempt(1, push_targets=[] if push else None)
+    client.pages.side_effect = lambda path: [pulls[1]]
+    for step in (2, 3):
+        result = attempt(step, push_targets=[1] if push else None, unreadable=True)
+        assert result["sweep_exit"] == policy.EXIT_RERUN
+        assert result["routing"]["targets"] == [1, 2]
+        assert result["reconciliation"] == {"complete": False, "targets": [1, 2]}
+        assert result["results"][1]["kind"] == "unverified"
+        assert all(call.args[0] == HEAD for call in client.status.call_args_list)
+    job = policy.report_exit(tmp_path / "report", result["binding"], policy.EXIT_RERUN)
+    assert job == int(push)
+
+
+@pytest.mark.parametrize("change", ["closed", "moved", "retargeted"])
+def test_omitted_pair_can_retire_after_a_direct_read(retry_workflow, tmp_path, change):
+    pulls, client, attempt = retry_workflow
+    attempt(1)
+    client.pages.side_effect = lambda path: [pulls[1]]
+    if change == "closed":
+        pulls[2]["state"] = "closed"
+    elif change == "moved":
+        pulls[2] = pr(2, "e" * 40)
+    else:
+        pulls[2]["base"]["ref"] = "other"
+    client.get.reset_mock()
+    assert attempt(2)["routing"]["targets"] == [1]
+    client.get.assert_any_call("pulls/2")
+    assert all(call.args[0] == HEAD for call in client.status.call_args_list)
+    assert json.loads((tmp_path / "plan").read_text())["deferred"] == {}
+
+
+@pytest.mark.parametrize("kind", ["status-rejected", "budget-saturated"])
+def test_terminal_failure_remains_visible_without_reposting(retry_workflow, kind):
+    pulls, client, attempt = retry_workflow
+    attempt(1)
+    head = pulls[2]["head"]["sha"]
+
+    def history(sha, deadline):
+        if sha == HEAD:
+            raise OSError("trigger needs another attempt")
+        return [{"state": "failure"}] * policy.STATUS_LIMIT if kind == "budget-saturated" else []
+
+    def reject(sha, state, description):
+        if sha == head and state == "success":
+            raise policy.GitHubHTTPError(HTTPError("statuses", 422, "", {}, BytesIO(b"{}")))
+
+    client.history.side_effect = history
+    client.status.side_effect = reject
+    middle = attempt(2)
+    assert middle["sweep_exit"] == policy.EXIT_RERUN
+    assert middle["results"][1]["kind"] == kind
+    client.history.side_effect = None
+    client.history.reset_mock()
+    last = attempt(3)
+    assert last["sweep_exit"] == policy.EXIT_NONCOMPLIANT
+    assert last["results"][1]["kind"] == kind
+    assert all(call.args[0] == HEAD for call in client.history.call_args_list)
+    assert all(call.args[0] == HEAD for call in client.status.call_args_list)
+
+
+def test_invalid_saved_pairs_cannot_select_pr_reads(retry_workflow, tmp_path):
+    pulls, client, attempt = retry_workflow
+    attempt(1)
+    plan = tmp_path / "plan"
+    saved = json.loads(plan.read_text())
+    saved["deferred"] = {"0": HEAD, "02": HEAD, "invalid": HEAD, "2": None}
+    plan.write_text(json.dumps(saved))
+    client.pages.side_effect = lambda path: [pulls[1]]
+    client.get.reset_mock()
+    assert attempt(2)["routing"]["targets"] == [1]
+    assert all(call.args[0].split("/")[1] == "1" for call in client.get.call_args_list
+               if call.args[0].startswith("pulls/"))
+
+
 def test_retry_exhaustion_reports_the_unreadable_target(retry_workflow):
     _, client, attempt = retry_workflow
     attempt(1)
@@ -395,7 +517,7 @@ def test_only_a_current_route_can_target_a_replacement_head(retry_workflow):
 
 
 @pytest.mark.parametrize("change", ["closed", "moved", "retargeted", "new-run", "new-event",
-                                    "no-retry"])
+                                    "new-attempt", "no-retry"])
 def test_retry_does_not_extend_an_unrelated_route(retry_workflow, monkeypatch, change):
     pulls, client, attempt = retry_workflow
     if change != "no-retry":
@@ -408,6 +530,8 @@ def test_retry_does_not_extend_an_unrelated_route(retry_workflow, monkeypatch, c
         pulls[2] = pr(2, "d" * 40, base="other")
     elif change == "new-run":
         monkeypatch.setenv("GITHUB_RUN_ID", "456")
+    elif change == "new-attempt":
+        monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
     assert attempt(2)["routing"]["targets"] == [1]
     assert [call.args[:2] for call in client.status.call_args_list] == [
         (HEAD, "pending"), (HEAD, "success")]
