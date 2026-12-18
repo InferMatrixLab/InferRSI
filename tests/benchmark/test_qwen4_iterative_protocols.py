@@ -844,6 +844,7 @@ def _pd_reference(command, base_ident):
                 stderr=subprocess.STDOUT,
             )
         code = None
+        collected = False
         try:
             while time.monotonic() < deadline:
                 published = base_ident.is_file()
@@ -851,6 +852,7 @@ def _pd_reference(command, base_ident):
                 if code is None:
                     if published:
                         yield proxy_p
+                        collected = True
                         return
                     time.sleep(0.05)
                     continue
@@ -876,7 +878,10 @@ def _pd_reference(command, base_ident):
         finally:
             if code is None:
                 srv.terminate()
-                srv.wait(timeout=15)
+                code = srv.wait(timeout=15)
+                if collected and code != 0:
+                    text = log.read_text(encoding="utf-8", errors="replace")
+                    raise AssertionError(f"PD reference exited {code}: {text}")
 
 
 @pytest.mark.parametrize(
@@ -917,6 +922,29 @@ def test_pd_reference_does_not_retry_other_exits(tmp_path, monkeypatch, code, su
         pytest.fail("failed launch reached collection")
     process.poll.assert_called_once()
     process.wait.assert_called_once()
+
+
+@pytest.mark.parametrize("collection_failed", [False, True])
+def test_pd_reference_cleanup_failure_after_identity(tmp_path, monkeypatch, collection_failed):
+    identity = tmp_path / "identity.json"
+    process = Mock()
+    process.poll.return_value = None
+    process.wait.return_value = 86
+
+    def launch(argv, *, stdout, **kwargs):
+        identity.touch()
+        stdout.write(b"1P1D cleanup failed\n")
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    error = RuntimeError if collection_failed else AssertionError
+    message = "collection failed" if collection_failed else "exited 86: 1P1D cleanup failed"
+    with pytest.raises(error, match=message), _pd_reference([], identity):
+        if collection_failed:
+            raise RuntimeError("collection failed")
+    process.poll.assert_called_once()
+    process.terminate.assert_called_once()
+    process.wait.assert_called_once_with(timeout=15)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX PD launcher and bind semantics")
