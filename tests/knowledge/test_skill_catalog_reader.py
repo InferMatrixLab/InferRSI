@@ -63,6 +63,35 @@ def library(project, monkeypatch, request):
     return root
 
 
+@pytest.mark.parametrize("library", ["checkout"], indirect=True)
+def test_released_records_preserve_live_checkout_skill_owners(library, project, monkeypatch):
+    from tests.fixtures import legacy_catalog
+
+    monkeypatch.setattr(legacy_catalog, "files", source_catalog.files)
+    head = git(project, "rev-parse", "HEAD")
+    with legacy_catalog.released_catalog():
+        records = KnowledgeReader().records()
+        reader = KnowledgeReader()
+        archived = "xdit.cuda.diffusion.parallelism_freshness_and_topology"
+        assert reader.record(archived) == records[archived]
+        for name in ("old", "prefetch"):
+            identity = source_catalog.packaged_skill_id(name, "cuda")
+            record = reader.record(identity)
+            assert record == records[identity]
+            assert record["sources"][0]["commit"] == head
+            bundle = reader.read("package:" + identity)
+            assert json.loads(bundle._skill_snapshot)["source_revision"] == head
+
+
+@pytest.mark.parametrize("library", ["checkout"], indirect=True)
+def test_installed_copy_keeps_checkout_skill_owners(library, project):
+    from tests.fixtures.legacy_catalog import stage_checkout_catalog
+
+    installed = shutil.copytree(library, project / "package/inferrsi/knowledge/data/skill_library")
+    stage_checkout_catalog(library, installed)
+    assert list(source_catalog.skill_views(installed)) == list(source_catalog.skill_views(library))
+
+
 @pytest.mark.parametrize("library", ["derived", "checkout"], indirect=True)
 def test_candidate_visible_with_git_pin_and_delivered_registry(library, project):
     records = {r["title"]: r for r in source_catalog.search_knowledge(repo="inferrsi")}
