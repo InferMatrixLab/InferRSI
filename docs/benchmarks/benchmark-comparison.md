@@ -67,7 +67,9 @@ Use separate clean checkouts. Only supply shared setup instructions in
   workspace. The initiating host binds the session with `compare --action bind`
   before work starts. This starts the grading clock. The host keeps the
   Harness ledger outside the agent workspace and runs the same frozen task
-  evaluator. The plain agent has no managed diagnosis, retrieval or strategy prompts.
+  evaluator. The ledger pins the host grader in addition to the shared session
+  runtime. Grading requires a running job bound to that ledger.
+  The plain agent has no managed diagnosis, retrieval or strategy prompts.
 
 For each plain submission, leave the candidate unchanged until grading returns.
 The host supplies the one-based step and the agent's own description.

@@ -16,7 +16,7 @@ from inferrsi.apps.cli import main
 from inferrsi.apps.workflows import benchmark_compare as compare
 from inferrsi.benchmark import registry
 from inferrsi.harness import manager
-from inferrsi.harness.manager import session_runtime_identity
+from inferrsi.harness.manager import benchmark_grading, session_runtime_identity
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from tests.fixtures.legacy_catalog import legacy_package as legacy_package
 from tests.fixtures.legacy_catalog import legacy_records as legacy_records
@@ -29,7 +29,7 @@ def experiment(tmp_path, monkeypatch, capsys, request, legacy_records):
     from importlib.resources import files
 
     actual = Path(str(files("inferrsi")))
-    for name in session_runtime_identity():
+    for name in benchmark_grading.runtime_identity():
         target = source / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(actual / name, target)
@@ -1876,6 +1876,8 @@ def _plain_job(pair, trial, *, parallel=False):
               "--receipt", str(receipt))
     plan, state, _ = manager.read_session_records(agent.parent / "campaign")
     assert plan["grading_job"] == dispatched["job_id"]
+    assert plan["runtime_identity"] == benchmark_grading.runtime_identity()
+    assert benchmark_grading.SOURCE not in session_runtime_identity()
     assert not plan["diagnosis_required"] and not plan["knowledge_allowed"]
     assert not state["contexts"]
     return agent
@@ -2007,6 +2009,28 @@ def test_inferrsi_requires_measured_knowledge_delivery(experiment):
     _, result = finish(pair, managed)
     assert not result["eligible"] and not result["metrics_comparable"]
     assert any("Find and Read" in gap for gap in result["gaps"])
+
+
+def test_inferrsi_plain_ledger_requires_its_frozen_grader(experiment, monkeypatch):
+    pair = _optimizer_pair(experiment)
+    plain = pair[1]["trials"][1]["id"]
+    agent = _plain_job(pair, plain, parallel=True)
+    campaign = agent.parent / "campaign"
+    before = (campaign / "state.json").read_bytes()
+    # Going directly to Harness must also fail, independently of CLI routing.
+    with pytest.raises(ValueError, match="Optimization runtime changed"):
+        manager.run_session(
+            manager.EvaluateSessionRound(session=campaign, candidate=agent / "candidate.py",
+                                         hypothesis="Bypass"),
+            ranking_policy_for=None, assess_packaged=None,
+        )
+    changed = benchmark_grading.runtime_identity()
+    changed[benchmark_grading.SOURCE] = "0" * 64
+    monkeypatch.setattr(benchmark_grading, "runtime_identity", lambda: changed)
+    with pytest.raises(SystemExit):
+        operation(pair, "grade", plain, "--step", "1", "--description", "Edit")
+    assert "Plain grading inputs differ" in pair[2].readouterr().err
+    assert (campaign / "state.json").read_bytes() == before
 
 
 def test_inferrsi_grade_cannot_replace_a_managed_round(experiment):

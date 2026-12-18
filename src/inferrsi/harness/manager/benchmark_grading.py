@@ -1,0 +1,84 @@
+"""Host-only ledger for grading packaged benchmark submissions."""
+
+import math
+import time
+from functools import partial
+from pathlib import Path
+
+from .. import evaluator, executor
+from ..executor import candidates
+from ..records.artifact_primitives import digest, sha256
+from ..records.atomic_json import atomic_write_json
+from . import _state
+from ._runtime import session_runtime_identity
+
+SOURCE = "harness/manager/benchmark_grading.py"
+
+
+def runtime_identity():
+    """Pin the additional grading entry point, outside the managed session runtime."""
+    return {**session_runtime_identity(), SOURCE: sha256(Path(__file__))}
+
+
+def start(root: Path, *, settings: dict, task_source: Path, arguments: list[str]):
+    """Create the comparison's bound ledger once, before any submission is accepted."""
+    job = settings["grading_job"]
+    budget = settings["max_seconds"]
+    timeout = settings["evaluation_timeout_seconds"]
+    reserve = settings["final_reserve_seconds"]
+    if (not isinstance(job, str) or not job.strip() or settings["task_source"] != "benchmark"
+            or settings["knowledge_allowed"] is not False
+            or settings["diagnosis_required"] is not False or settings["round_mode"] != "exact"
+            or type(settings["round_limit"]) is not int or settings["round_limit"] < 1
+            or not math.isfinite(budget) or not 0 < timeout <= reserve < budget):
+        raise ValueError("Invalid plain benchmark grading settings")
+    if settings["runtime_identity"] != runtime_identity():
+        raise ValueError("Plain grading runtime differs from the frozen comparison")
+    root.mkdir()
+    protocol = executor.prepare_task_protocol(task_source, root / "frozen", arguments)
+    if any(settings[key] != value for key, value in protocol.items()):
+        raise ValueError("Plain grading task differs from the frozen comparison")
+    baseline = "frozen/baseline.py"
+    fingerprint = candidates.identity(root / baseline)
+    plan = {
+        **settings, "schema_version": 2, "candidate_kind": "file",
+        "candidate_name": "candidate.py", "working_candidate": "work/candidate.py",
+        "baseline_path": baseline, "baseline_sha256": fingerprint,
+        "comparison": {"protocol": "task_protocol"}, "service_lifetime": {"scope": "task_protocol"},
+        "selection": {"direction": "maximize", "initial_score": 1.0, "metric": "speedup"},
+    }
+    (root / "work").mkdir()
+    (root / plan["working_candidate"]).write_bytes((root / baseline).read_bytes())
+    started = time.time()
+    binding = digest(plan)
+    atomic_write_json(root / "plan.json", plan)
+    atomic_write_json(root / "campaign.json", {
+        "campaign_id": root.name, "managed_optimization": True,
+        "plan_digest": binding, "task": plan["task"],
+    })
+    atomic_write_json(root / "state.json", {
+        "schema_version": 1, "plan_digest": binding, "started_at": started,
+        "deadline": started + budget, "state": "active", "rounds": [],
+        "contexts": [], "pending": None, "final": None,
+        "best": {"path": baseline, "sha256": fingerprint, "score": 1.0, "kind": "baseline"},
+    })
+
+
+def grade(root: Path, *, candidate: Path, description: str, settings: dict, step: int):
+    """Use the ordinary round and final implementations for selection and assessment."""
+    plan, state, _ = _state.read_session_records(root)
+    if (not settings.get("grading_job") or plan["runtime_identity"] != runtime_identity()
+            or any(plan.get(key) != value for key, value in settings.items())
+            or state["contexts"] or state.get("diagnoses")):
+        raise ValueError("Plain grading inputs differ from the frozen comparison")
+    if type(step) is not int or step != len(state["rounds"]) + 1 or step > plan["round_limit"]:
+        raise ValueError("Grade requires the next --step within the frozen round budget")
+    evaluate = partial(
+        _state.evaluate_round, root, usage=None, execute=executor.execute_ordinary,
+        assess=partial(evaluator.assess_ordinary, assess_packaged=executor.assess_packaged_task),
+    )
+    result = evaluate(candidate=candidate, hypothesis=description)
+    if step == plan["round_limit"] and result["state"] == "active":
+        evaluate(candidate=None, hypothesis="Independent final of the selected candidate",
+                 final=True)
+    return _state.read_session_records(root)[1]

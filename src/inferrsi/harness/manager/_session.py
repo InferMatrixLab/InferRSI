@@ -120,7 +120,7 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
 
 def run_session(
     request: SessionRequest, *, ranking_policy_for, assess_packaged,
-    task_source: Path | None = None, grading_job: str | None = None,
+    task_source: Path | None = None,
     knowledge_reader=None, assemble_text=None,
     external_knowledge=None, external_provider=None,
     external_project=None, external_provider_for=None, report_metadata=None,
@@ -136,11 +136,6 @@ def run_session(
     if not isinstance(request, SessionRequest):
         raise TypeError("run_session requires a managed session request")
     root = request.session.resolve()
-    if grading_job is not None and (
-        not isinstance(grading_job, str) or not grading_job.strip()
-        or request.action not in ("start", "round", "final")
-    ):
-        raise ValueError("Invalid benchmark grading job or action")
     if isinstance(request, (StartProjectSession, StartBenchmarkSession)):
         project = isinstance(request, StartProjectSession)
         static_check = configuration(
@@ -204,11 +199,6 @@ def run_session(
                 "--exploratory-target requires sequential one-shot point evaluation, "
                 "a zero minimum improvement, and no --target-review"
             )
-        if grading_job is not None and (
-            project or request.knowledge != "off" or request.round_mode != "exact"
-            or static_settings
-        ):
-            raise ValueError("Host grading requires exact rounds without knowledge or pre-checks")
         if root.exists():
             raise ValueError("Session directory must be new")
         if not isinstance(request.ranking_policy, (str, Mapping)):
@@ -387,10 +377,6 @@ def run_session(
             plan["external_knowledge_project"] = external_project
         if report_metadata is not None:
             plan["report_metadata"] = report_metadata
-        if grading_job is not None:
-            # No agent-facing optimization workflow or diagnosis in the control arm.
-            plan.update(grading_job=grading_job, diagnosis_required=False)
-            return state.initialize_ordinary(root, plan)
         result = initialize(root, plan)
         if project:
             result["target_review"] = plan["target_review"]
@@ -425,8 +411,6 @@ def run_session(
         return result
 
     plan = json.loads((root / "plan.json").read_text(encoding="utf-8"))
-    if plan.get("grading_job") != grading_job and request.action != "status":
-        raise ValueError("Use the bound comparison job to grade plain submissions")
     manifest = json.loads((root / "campaign.json").read_text(encoding="utf-8"))
     if plan.get("task_source") != "benchmark" and (
             getattr(request, "mechanism_id", None) is not None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from typing import TYPE_CHECKING
 
@@ -36,11 +37,16 @@ def run(
     request: SessionRequest, *, project: bool | None,
     round_receipt: int | None = None, cannbot_platform: str | None = None,
     external_source: str | None = None,
-    complete_project=None, grading_job: str | None = None,
+    complete_project=None,
     box_search_profiles=None, box_search_lease=None, cancellation=None,
 ) -> dict:
     """Run a managed session request with its selected task and knowledge providers."""
     from ...harness.manager import SessionStatus, StartBenchmarkSession, StartProjectSession
+
+    if request.action not in ("start", "status"):
+        plan = request.session / "plan.json"
+        if plan.is_file() and json.loads(plan.read_bytes()).get("grading_job"):
+            raise ValueError("Use the bound comparison job to grade plain submissions")
 
     if isinstance(request, SessionStatus):
         if round_receipt is not None:
@@ -87,7 +93,7 @@ def run(
         ranking_policy_for=managed_ranking_policy,
         external_knowledge=settings, external_project=external_project,
         external_provider_for=_round_provider,
-        report_metadata=report_metadata, complete_project=complete_project, grading_job=grading_job,
+        report_metadata=report_metadata, complete_project=complete_project,
         box_search_profiles=box_search_profiles, box_search_lease=aligned_lease,
         cancellation=cancellation,
     )

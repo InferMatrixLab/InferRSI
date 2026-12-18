@@ -33,7 +33,7 @@ from inferrsi.benchmark.summary import POLICY, supported_policy
 from inferrsi.benchmark.summary import comparison as metrics_comparison
 from inferrsi.harness import manager
 from inferrsi.harness.executor import run_task_protocol
-from inferrsi.harness.manager import session_runtime_identity
+from inferrsi.harness.manager import benchmark_grading, session_runtime_identity
 from inferrsi.harness.records.artifact_primitives import digest, file_lock, sha256
 from inferrsi.harness.records.atomic_json import atomic_write_json
 from inferrsi.harness.records.knowledge_capture import verify_capture
@@ -827,52 +827,36 @@ def _plain_handoff(plan, trial, workspace):
 
 
 def _start_grading(plan, trial, workspace, job_id):
-    from .session import run
-
     campaign = workspace / "campaign"
     if campaign.exists():
         if campaign.is_symlink() or _object(campaign / "plan.json").get("grading_job") != job_id:
             raise ValueError("Plain grading ledger belongs to a different job")
         return  # Repeated binding cannot reset the clock or best candidate.
-    config = plan["config"]
     task = trial["task"]
-    run(manager.StartBenchmarkSession(
-        session=campaign, task=task, knowledge="off", condition=trial["id"],
-        rounds=config["rounds"], max_minutes=config["max_minutes"], python=config["python"],
-        evaluation_timeout_seconds=config["evaluation_timeout_seconds"],
-        final_reserve_seconds=config["final_reserve_seconds"],
-        evaluation_prefix=plan["task_settings"][task]["evaluation_prefix"],
-        evaluation_args=config["task_arguments"][task],
-    ), project=False, grading_job=job_id)
+    benchmark_grading.start(
+        campaign, settings=_campaign_settings(plan, trial, job_id),
+        task_source=workspace / "runtime/inferrsi/benchmark/tasks" / task,
+        arguments=shlex.split(plan["config"]["task_arguments"][task]),
+    )
 
 
 def _grade(plan, trial, workspace, host, step, description):
-    from .session import run
-
     if (not host or plan["focus"] != "inferrsi" or trial["condition"] != "plain"
             or host["state"] != "running" or not host["native_session"]
             or host["deadline_exceeded"]):
         raise ValueError("Grade requires a running, bound plain trial")
     campaign = workspace / "campaign"
-    grading, state, _ = manager.read_session_records(campaign)
-    if (campaign.is_symlink() or not _matches_campaign(plan, trial, grading, host)
-            or grading["runtime_identity"] != session_runtime_identity()
-            or state["contexts"] or state.get("diagnoses")):
+    if campaign.is_symlink():
         raise ValueError("Plain grading inputs differ from the frozen comparison")
-    if type(step) is not int or step != len(state["rounds"]) + 1 or step > grading["round_limit"]:
-        raise ValueError("Grade requires the next --step within the frozen round budget")
     if not description or not description.strip():
         raise ValueError("Grade requires the agent's --description")
     agent = workspace / "agent"
     if agent.is_symlink() or (agent / "candidate.py").is_symlink():
         raise ValueError("Plain submission must be a regular file in the agent workspace")
-    run(manager.EvaluateSessionRound(
-        session=campaign, candidate=agent / "candidate.py", hypothesis=description,
-    ), project=False, grading_job=host["job_id"])
-    _, state, _ = manager.read_session_records(campaign)
-    if step == grading["round_limit"] and state["state"] == "active":
-        run(manager.FinalizeSession(session=campaign), project=False, grading_job=host["job_id"])
-        _, state, _ = manager.read_session_records(campaign)
+    state = benchmark_grading.grade(
+        campaign, candidate=agent / "candidate.py", description=description,
+        settings=_campaign_settings(plan, trial, host["job_id"]), step=step,
+    )
     # Forward task measurements only, never session guidance or other trials' evidence.
     return {"trial": trial["id"], "step": step, "state": state["state"],
             "feedback": state["rounds"][-1]["assessment"],
@@ -1336,7 +1320,16 @@ def _card_delivery(snapshot, campaign_id, references, requirement):
     return result, gap
 
 
-def _matches_campaign(plan, trial, campaign_plan, host):
+def _campaign_runtime(plan, trial):
+    identity = plan["session_runtime_identity"]
+    # Historical comparisons used the managed runtime for both ledgers.
+    source = benchmark_grading.SOURCE
+    if trial["condition"] == "plain" and source in plan["runtime_files"]:
+        return {**identity, source: plan["runtime_files"][source]}
+    return identity
+
+
+def _campaign_settings(plan, trial, job_id):
     settings = plan["task_settings"][trial["task"]]
     wanted = {"task": trial["task"], "condition": trial["id"],
               "knowledge_allowed": _knowledge_enabled(plan, trial),
@@ -1353,8 +1346,13 @@ def _matches_campaign(plan, trial, campaign_plan, host):
         plain = trial["condition"] == "plain"
         wanted.update(task_source="benchmark", python=plan["config"]["python"],
                       diagnosis_required=not plain)
-        wanted["grading_job"] = host["job_id"] if plain else None
-        wanted["runtime_identity"] = plan["session_runtime_identity"]
+        wanted["grading_job"] = job_id if plain else None
+        wanted["runtime_identity"] = _campaign_runtime(plan, trial)
+    return wanted
+
+
+def _matches_campaign(plan, trial, campaign_plan, host):
+    wanted = _campaign_settings(plan, trial, host["job_id"])
     return all(campaign_plan.get(key) == value for key, value in wanted.items())
 
 
@@ -1471,7 +1469,7 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
                 result["gaps"].append("Plain grading recorded a managed diagnosis")
         elif plan.get("diagnosis_required") and campaign_plan.get("diagnosis_required") is not True:
             result["gaps"].append("Campaign did not require measured bottleneck evidence")
-        if campaign_plan.get("runtime_identity") != plan["session_runtime_identity"]:
+        if campaign_plan.get("runtime_identity") != _campaign_runtime(plan, trial):
             result["gaps"].append("Campaign runtime identity differs from the frozen runtime")
         result["knowledge_deliveries"] = control["contexts"]
         if not _knowledge_enabled(plan, trial) and control["contexts"]:
