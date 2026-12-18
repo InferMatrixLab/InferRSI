@@ -73,6 +73,10 @@ Use separate clean checkouts. Only supply shared setup instructions in
 
 For each plain submission, leave the candidate unchanged until grading returns.
 The host supplies the one-based step and the agent's own description.
+During grading and the independent retest, the host reserves that attempt.
+Other trials on separate devices can grade, record and collect in parallel.
+Wait for the in-flight grade before recording the same attempt. If a command
+reports a busy lock, check the original job before resubmitting.
 
 ```bash
 "${compare[@]}" --action grade --trial "$task-r001-plain" \

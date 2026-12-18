@@ -12,6 +12,7 @@ import shlex
 import shutil
 import stat
 import uuid
+from contextlib import ExitStack
 from copy import deepcopy
 from datetime import datetime, timezone
 from importlib.resources import files
@@ -840,11 +841,13 @@ def _start_grading(plan, trial, workspace, job_id):
     )
 
 
-def _grade(plan, trial, workspace, host, step, description):
-    if (not host or plan["focus"] != "inferrsi" or trial["condition"] != "plain"
-            or host["state"] != "running" or not host["native_session"]
-            or host["deadline_exceeded"]):
+def _grade(root, plan, progress, trial_id, step, description):
+    trial = _select(plan, trial_id)
+    if plan["focus"] != "inferrsi" or trial["condition"] != "plain":
         raise ValueError("Grade requires a running, bound plain trial")
+    number = _attempt_number(progress, trial)
+    reference = {"comparison": digest(plan), "trial": trial_id, "attempt": number}
+    workspace = _workspace(root, trial, number)
     campaign = workspace / "campaign"
     if campaign.is_symlink():
         raise ValueError("Plain grading inputs differ from the frozen comparison")
@@ -853,10 +856,27 @@ def _grade(plan, trial, workspace, host, step, description):
     agent = workspace / "agent"
     if agent.is_symlink() or (agent / "candidate.py").is_symlink():
         raise ValueError("Plain submission must be a regular file in the agent workspace")
-    state = benchmark_grading.grade(
-        campaign, candidate=agent / "candidate.py", description=description,
-        settings=_campaign_settings(plan, trial, host["job_id"]), step=step,
-    )
+
+    def check_attempt():
+        _, current = _load_records(root)
+        if (current["plan_digest"] != reference["comparison"]
+                or _attempt_number(current, trial) != number or trial_id in current["collections"]):
+            raise ValueError("Plain grading attempt changed or was already collected")
+
+    # Take the job lock before releasing the comparison lock. Only this attempt
+    # stays reserved across step validation, evaluation and the independent final.
+    with ExitStack() as reservation:
+        with file_lock(root / ".compare.lock"):
+            check_attempt()
+            job = _job(root, trial, number)
+            job_id = reservation.enter_context(benchmark_grading.reserve(job, reference))
+        if _runtime_error(root, plan, trial, number) is not None:
+            raise ValueError(f"Frozen comparison runtime changed: {trial_id}")
+        state = benchmark_grading.grade(
+            campaign, candidate=agent / "candidate.py", description=description,
+            settings=_campaign_settings(plan, trial, job_id), step=step,
+        )
+        check_attempt()
     # Forward task measurements only, never session guidance or other trials' evidence.
     return {"trial": trial["id"], "step": step, "state": state["state"],
             "feedback": state["rounds"][-1]["assessment"],
@@ -1713,7 +1733,7 @@ def _reverify(root, plan, trial, number, *, collected=False, archived=False):
         if collected and not job.is_dir():
             # A collected attempt had a terminal job: losing it is unverifiable, not "not run".
             raise FileNotFoundError("Collected native job is missing")
-        host = manager.agent_session_status(job) if job.exists() else None
+        host = manager.agent_session_status(job, read_only=True) if job.exists() else None
         payload = _host_payload(job, host)
     except (OSError, ValueError) as error:
         host = {"state": "blocked", "native_session": None}
@@ -1877,9 +1897,11 @@ def compare_command(args, *, bundled_seal=None):
     root = args.output.resolve()
     if args.action == "status":
         return status(root)
-    # Reject a changed runtime before opening the lock. The guarded actions
-    # each reload the runtime under the lock before mutating the comparison.
-    _load(root)
+    # Reject a changed runtime before opening a lock. Grading reserves its own
+    # job and never writes shared comparison state.
+    plan, state = _load(root)
+    if args.action == "grade":
+        return _grade(root, plan, state, args.trial, args.step, args.description)
     with file_lock(root / ".compare.lock"):
         if args.action == "report":
             return report(root)
@@ -1892,10 +1914,6 @@ def compare_command(args, *, bundled_seal=None):
         plan, state = _load(root)
         trial = _select(plan, args.trial)
         job = _job(root, trial, _attempt_number(state, trial))
-        if args.action == "grade":
-            host = manager.agent_session_status(job) if job.exists() else None
-            return _grade(plan, trial, _workspace(root, trial, _attempt_number(state, trial)),
-                          host, args.step, args.description)
         if args.action == "bind":
             if not args.host or not args.session_id or args.receipt is None:
                 raise ValueError("bind requires --host, --session-id and --receipt")
@@ -1905,7 +1923,8 @@ def compare_command(args, *, bundled_seal=None):
                     other_job = _job(root, other, number)
                     if other_job == job or not other_job.exists():
                         continue
-                    native = manager.agent_session_status(other_job)["native_session"]
+                    other_view = manager.agent_session_status(other_job, read_only=True)
+                    native = other_view["native_session"]
                     if native and _session_key(native) == (args.host, args.session_id):
                         raise ValueError("Native session is already bound to trial "
                                          f"{other['id']} attempt {number}")

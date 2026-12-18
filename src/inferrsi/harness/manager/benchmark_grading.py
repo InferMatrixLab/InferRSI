@@ -2,6 +2,7 @@
 
 import math
 import time
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from .. import evaluator, executor
 from ..executor import candidates
 from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json
-from . import _state
+from . import _agent_sessions, _state
 from ._runtime import session_runtime_identity
 
 SOURCE = "harness/manager/benchmark_grading.py"
@@ -62,6 +63,22 @@ def start(root: Path, *, settings: dict, task_source: Path, arguments: list[str]
         "contexts": [], "pending": None, "final": None,
         "best": {"path": baseline, "sha256": fingerprint, "score": 1.0, "kind": "baseline"},
     })
+
+
+@contextmanager
+def reserve(job: Path, reference: dict):
+    """Exclude native observations and competing submissions until the final settles."""
+    if not job.is_dir():
+        raise ValueError("Grade requires a running, bound plain trial")
+    with _agent_sessions._locked(job):
+        host = _agent_sessions.agent_session_status(job, read_only=True)
+        if (host["state"] != "running" or not host["native_session"] or host["deadline_exceeded"]
+                or host["request"]["task_reference"] != reference):
+            raise ValueError("Grade requires a running, bound plain trial")
+        yield host["job_id"]
+        current = _agent_sessions.agent_session_status(job, read_only=True)
+        if any(current[key] != host[key] for key in ("request", "native_session", "state")):
+            raise ValueError("Plain grading job binding changed during evaluation")
 
 
 def grade(root: Path, *, candidate: Path, description: str, settings: dict, step: int):

@@ -8,7 +8,10 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
@@ -2039,3 +2042,81 @@ def test_inferrsi_grade_cannot_replace_a_managed_round(experiment):
     with pytest.raises(SystemExit):
         operation(experiment, "grade", trial, "--step", "1", "--description", "Edit")
     assert "running, bound" in experiment[2].readouterr().err
+
+
+def test_inferrsi_parallel_grading_reserves_only_the_bound_attempt(experiment, monkeypatch):
+    pair = _optimizer_pair(experiment, "--repeats", "2", "--max-minutes", "8",
+                           "--evaluation-timeout-seconds", "180", "--final-reserve-seconds", "180")
+    root = pair[0]
+    a, b = [t["id"] for t in pair[1]["trials"] if t["condition"] == "plain"]
+    second = _plain_job(pair, b, parallel=True)
+    agent = _plain_job(pair, a, parallel=True)
+    entered, release, at_final, finish_final = Event(), Event(), Event(), Event()
+    execute = benchmark_grading.executor.execute_ordinary
+
+    def hold_first(campaign, directory, plan, deadline):
+        if campaign == agent.parent / "campaign":
+            final = directory.parent.name == "final"
+            (at_final if final else entered).set()
+            assert (finish_final if final else release).wait(120)
+        return execute(campaign, directory, plan, deadline)
+
+    monkeypatch.setattr(benchmark_grading.executor, "execute_ordinary", hold_first)
+    receipt = root / "observation-a.json"
+    receipt.write_text(json.dumps({"host": "synthetic", "session_id": a, "state": "completed",
+                                   "native_receipt": {"synthetic": True}}), encoding="utf-8")
+
+    def first(action):
+        return compare.compare_command(SimpleNamespace(
+            output=root, trial=a, action=action, parallel=True, observation=receipt,
+            **({"step": 1, "description": "First"} if action == "grade" else {}),
+        ))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(first, "grade")
+        try:
+            assert entered.wait(60)
+            (second / "candidate.py").write_text("FACTOR = 3\n", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-B", "-m", "inferrsi", "benchmarks", "compare",
+                 "--action", "grade", "--output", str(root), "--trial", b,
+                 "--step", "1", "--description", "Second"],
+                text=True, capture_output=True, timeout=90,
+            )
+            assert result.returncode == 0, result.stderr
+            assert json.loads(result.stdout)["final"]["score"] == 3
+            assert _plain_record(pair, b)["eligible"]
+            for action in ("grade", "record", "collect", "retry"):
+                with pytest.raises(BlockingIOError):
+                    first(action)
+            release.set()
+            assert at_final.wait(60)
+            with pytest.raises(BlockingIOError):
+                manager.record_agent_session(root / "jobs" / a, observation=receipt)
+            report = _document(operation(pair, "report"))
+            assert next(t for t in report["trials"] if t["id"] == a)["status"] == "running"
+        finally:
+            release.set()
+            finish_final.set()
+        assert pending.result(timeout=60)["state"] == "completed"
+    assert _plain_record(pair, a)["eligible"]
+
+
+def test_inferrsi_grade_withholds_feedback_if_binding_changes(experiment, monkeypatch):
+    pair = _optimizer_pair(experiment)
+    plain = pair[1]["trials"][1]["id"]
+    _plain_job(pair, plain, parallel=True)
+    path = pair[0] / "jobs" / plain / "state.json"
+
+    def replace_binding(*args, **kwargs):
+        # An out-of-band write does not respect the native job lock.
+        state = json.loads(path.read_bytes())
+        state["native_session"]["session_id"] = "unrelated"
+        path.write_text(json.dumps(state), encoding="utf-8")
+        return {"state": "active", "rounds": [{"assessment": {}}], "final": None}
+
+    monkeypatch.setattr(benchmark_grading, "grade", replace_binding)
+    with pytest.raises(SystemExit):
+        operation(pair, "grade", plain, "--step", "1", "--description", "Edit")
+    output = pair[2].readouterr()
+    assert not output.out and "binding changed during evaluation" in output.err
