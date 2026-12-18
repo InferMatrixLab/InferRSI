@@ -172,6 +172,23 @@ def test_declared_reference_escape_and_missing_dependency_fail(tmp_path, referen
         skill_reference(tmp_path, "selected", reference)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended paths")
+def test_extended_parent_fallback_cannot_leave_then_reenter_library(tmp_path):
+    root = tmp_path / "library"
+    owner = root / "selected"
+    owner.mkdir(parents=True)
+    (owner / "SKILL.md").write_text("---\nname: selected\ndescription: test\n---\n")
+    valid = "../shared.md"
+    reentry = "../../library/shared.md"
+    (root / "shared.md").write_text("shared")
+    (owner / "metadata.json").write_text(json.dumps({"references": [valid, reentry]}))
+    extended = filesystem_root(root)
+    assert skill_reference(extended, "selected", valid) == extended / "shared.md"
+    if ".." in (extended / "selected" / reentry).resolve().parts:
+        with pytest.raises(ValueError, match="inside"):
+            skill_reference(extended, "selected", reentry)
+
+
 @pytest.mark.parametrize("references", ["private-notes.md", None, ["notes.md", 3], {"notes.md": 1}])
 def test_malformed_references_fail_listing_and_resolution(tmp_path, references):
     # Regression: references that is not a string list is rejected by both
