@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import os
 import shutil
 import time
 import uuid
@@ -800,6 +801,18 @@ def _open_knowledge_search(root, campaign, state, ticket, location, *, service):
     return search
 
 
+def _snapshot_root(root: Path) -> Path:
+    """Use extended paths for snapshot I/O only, starting at the resolved campaign root."""
+    if os.name != "nt":
+        return root
+    name = str(root)
+    if name.startswith(("\\\\?\\", "\\\\.\\")):
+        return root
+    if name.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + name[2:])
+    return Path("\\\\?\\" + name)
+
+
 def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                         default_policy, ranking_policy_for, assemble_context,
                         external_provider_for, sealed_source_for=None) -> dict:
@@ -850,7 +863,7 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                 if sealed is not None and "decision" not in options:
                     raise ValueError("Service Find on a sealed release requires --purpose")
                 retained_source = Path(scratch.enter_context(
-                    TemporaryDirectory(prefix=".find-", dir=root)
+                    TemporaryDirectory(prefix=".find-", dir=_snapshot_root(root))
                 )) / context_id
         if ticket is None:
             ticket = _KnowledgeRequest(context_id, None, None, time.time(), None)
@@ -872,7 +885,9 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                 root, campaign, state, ticket, options["search_ref"], service=service,
             )
             retained_source_for = (
-                (lambda snapshot, hit_id: service_io.safe_path(root, snapshot + "/" + hit_id))
+                (lambda snapshot, hit_id: service_io.safe_path(
+                    _snapshot_root(root), snapshot + "/" + hit_id,
+                ))
                 if service else None
             )
             delivery, = indexer_read.prepare_read(
@@ -985,7 +1000,7 @@ def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_
         raise ValueError("Knowledge delivery belongs to an earlier round")
     if service_mode:
         if snapshot := context.get("source_snapshot"):
-            target = service_io.safe_path(root, snapshot)
+            target = service_io.safe_path(_snapshot_root(root), snapshot)
             if not target.is_dir():
                 if retained_source is None:
                     raise ValueError("Find is missing its retained sources")

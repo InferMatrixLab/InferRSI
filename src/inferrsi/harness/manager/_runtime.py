@@ -9,6 +9,7 @@ import ast
 import functools
 import hashlib
 import json
+import os
 from importlib.resources import files
 from importlib.util import resolve_name
 from pathlib import Path
@@ -79,8 +80,30 @@ def _module_imports(source: bytes, package: str, relative: str) -> tuple[str, ..
     return tuple(_imports(ast.parse(source, relative), package, relative))
 
 
+def _source_name(root, path, parts, directories):
+    if parts is None:
+        # Keep pathlib's handling of unusual import literals and a non-package root.
+        if not path.is_file():
+            return None
+        parts = path.relative_to(root).parts
+    for depth, part in enumerate(parts):
+        parent = parts[:depth]
+        if parent not in directories:
+            with os.scandir(root.joinpath(*parent)) as entries:
+                directories[parent] = {entry.name: entry for entry in entries}
+        entry = directories[parent].get(part)
+        if entry is None:
+            return None
+        if depth == len(parts) - 1:
+            return "/".join(parts) if entry.is_file() else None
+        if not entry.is_dir():
+            return None
+
+
 def source_files(root):
     """Derive the internal import closure, including package initializers and lazy imports."""
+    # Compare exact strings even on case-insensitive filesystems. Rescan on the next call.
+    directories = {}
     pending = list(_ROOTS)
     visited, sources = set(), set()
     while pending:
@@ -89,22 +112,22 @@ def source_files(root):
             continue
         visited.add(name)
         parts = name.split(".")[1:]
+        standard = all(part.isidentifier() for part in parts)
         location = root.joinpath(*parts)
         path = location / "__init__.py"
-        if path.is_file():
+        package_parts = (*parts, "__init__.py") if standard else None
+        relative = _source_name(root, path, package_parts, directories)
+        if relative is not None:
             package = name
         else:
             path = location.with_suffix(".py")
-            if not path.is_file():
+            module_parts = (*parts[:-1], parts[-1] + ".py") if standard and parts else None
+            relative = _source_name(root, path, module_parts, directories)
+            if relative is None:
                 continue  # A from-import name can be an attribute instead of a module.
             package = name.rpartition(".")[0]
         if name != "inferrsi":
             pending.append(name.rpartition(".")[0])
-        if all(part.isidentifier() for part in parts) and (parts or package == name):
-            relative = ("/".join((*parts, "__init__.py")) if package == name
-                        else "/".join(parts) + ".py")
-        else:
-            relative = path.relative_to(root).as_posix()
         sources.add(relative)
         pending.extend(_module_imports(path.read_bytes(), package, relative))
     return sorted(sources)

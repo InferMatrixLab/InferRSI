@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import posixpath
 import re
 import sqlite3
 from collections.abc import Container, Iterable
 from copy import copy, deepcopy
 from dataclasses import dataclass
+from dataclasses import field as data_field
 from datetime import date, datetime, timezone
+from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -34,6 +37,9 @@ from .source_catalog import (
     KNOWLEDGE_SCOPES,
     SCENARIO_ALIASES,
     _catalog_corpus,
+    _is_installed_library,
+    _package_files,
+    _skill_catalog,
     knowledge_records,
     lookup_record,
 )
@@ -238,6 +244,8 @@ class Bundle:
     metadata: dict
     content: dict[str, bytes]
     dependencies: dict[str, str]
+    # Private package evidence, never a resource or part of the public revision.
+    _skill_snapshot: bytes | None = data_field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         # Normalize once at ingestion so manifest, revision and views agree.
@@ -358,6 +366,7 @@ def _store_document(reference: str, bundle: Bundle) -> Document:
 
 
 INCIDENTAL = ("__pycache__", ".DS_Store")
+_SKILL_REGISTRY = "data/skill_library/skill-index.json"
 
 
 def _tree(
@@ -437,9 +446,13 @@ def _service_node(root, path):
     return node
 
 
+def _installed_knowledge():
+    return _package_files(files("inferrsi")).joinpath("knowledge")
+
+
 def service_resources(record):
     """Capture the exact owner and declared files this service hit can subsequently read."""
-    root = files("inferrsi").joinpath("knowledge")
+    root = _installed_knowledge()
     _, owner, declared = _service_scope(record)
     resources = {"record.json": _json(record)}
     if owner:
@@ -455,7 +468,7 @@ def service_resources(record):
 def service_body(record, resource=None, *, source_root=None):
     """Open one resource from the installed package or an already retained service source."""
     primary, owner, declared = _service_scope(record)
-    root = files("inferrsi").joinpath("knowledge") if source_root is None else source_root
+    root = _installed_knowledge() if source_root is None else source_root
     requested = primary if resource is None else resource
     for path in _resource_candidates(requested, primary):
         if path == "record.json":
@@ -529,6 +542,9 @@ def read_page(view, requested, *, source_hash=None, source_ranges=None):
 
 def _retain_service_sources(destination, selections, decisions, required, complete):
     """Publish only complete, byte-consistent source sets before their search receipt."""
+    from .generation import filesystem_root
+
+    destination = filesystem_root(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     # A failed dependency check can leave earlier sources read-only on
     # Windows. TemporaryDirectory handles them without masking that error.
@@ -645,6 +661,9 @@ def _service_find_source(query, destination, *, kinds, backend, repo, tier, scen
 
 
 def _read_service_hit(source_root, hit, resource):
+    from .generation import filesystem_root
+
+    source_root = filesystem_root(source_root)
     metadata = source_root / "record.json"
     if metadata.is_symlink():
         raise ValueError("Symbolic retained knowledge record")
@@ -700,6 +719,15 @@ class KnowledgeReader:
         self.skill_root = skill_root.resolve() if skill_root is not None else None
         if store is not None and store.skill_root != self.skill_root:
             raise ValueError("Store must reserve identities from the same checkout")
+        # Keep the selected root for identity and store checks. Only the installed
+        # library needs a different spelling for filesystem access on Windows.
+        self._skill_files = self.skill_root
+        if os.name == "nt" and self.skill_root is not None:
+            installed = files("inferrsi").joinpath("knowledge", "data", "skill_library")
+            if isinstance(installed, Path) and _is_installed_library(
+                self.skill_root, installed.resolve()
+            ):
+                self._skill_files = _package_files(self.skill_root)
         self.store = store
         self._include_package = include_package
         self._decisions = decisions if include_package else None
@@ -710,6 +738,10 @@ class KnowledgeReader:
         self._records: dict[str, dict] | None = None if include_package else {}
         self._opened_records: dict[str, dict | None] = {}
         self._library: tuple[dict[str, bytes], str] | None = None
+        self._skill_snapshot: bytes | None = None
+        # One package snapshot per reader. A checkout compiles all owners at once.
+        self._catalog = lru_cache(maxsize=1)(_skill_catalog)
+        self._checkout_documents = None
 
     @classmethod
     def for_decisions(cls, decisions: DecisionReader) -> KnowledgeReader:
@@ -871,8 +903,10 @@ class KnowledgeReader:
     def records(self) -> dict[str, dict]:
         """Installed catalog records, read once per reader (one package snapshot)."""
         if self._records is None:
-            self._records = {record["id"]: record for record in knowledge_records()
-                             if "package:" + record["id"] not in self._replaced}
+            self._records = {
+                record["id"]: record for record in knowledge_records(_catalog=self._catalog)
+                if "package:" + record["id"] not in self._replaced
+            }
         return self._records
 
     def record(self, identity: str) -> dict | None:
@@ -882,7 +916,7 @@ class KnowledgeReader:
         if self._records is not None:
             return self._records.get(identity)
         if identity not in self._opened_records:
-            self._opened_records[identity] = lookup_record(identity)
+            self._opened_records[identity] = lookup_record(identity, _catalog=self._catalog)
         return self._opened_records[identity]
 
     def _skill_library(self) -> tuple[dict[str, bytes], str]:
@@ -890,8 +924,16 @@ class KnowledgeReader:
             # K02 moved the physical corpus under the Knowledge module. The bundle
             # key prefix stays "data/skill_library" so resource keys, dependency
             # keys and pinned record hashes keep their existing values.
-            root = files("inferrsi").joinpath("knowledge", "data", "skill_library")
+            root = _installed_knowledge().joinpath("data", "skill_library")
             library = _tree(root, "data/skill_library")
+            # Authored records can link a document-only tree with no skill catalog.
+            if _SKILL_REGISTRY in library:
+                registry, snapshot, compiled = self._catalog(root)
+                if compiled is not None:
+                    library[_SKILL_REGISTRY] = registry
+                elif library[_SKILL_REGISTRY] != registry:
+                    raise ValueError("Skill registry changed while reading the package")
+                self._skill_snapshot = snapshot
             digest = _hash(_json({path: _hash(data) for path, data in sorted(library.items())}))
             self._library = (library, "sha256:" + digest)
         return self._library
@@ -902,20 +944,35 @@ class KnowledgeReader:
 
     def _owners(self, package_ids: Iterable[str]) -> dict[str, list[str]]:
         result = {identity: ["package"] for identity in package_ids}
-        for identity in self._checkout_identities():
+        for identity in self._identities_in(self._checkout_directories(inventory=True)):
             result.setdefault(identity, []).append("checkout")
         if self.store is not None:
             for identity in self.store.identities():
                 result.setdefault(identity, []).append("store")
         return result
 
-    def _checkout_identities(self) -> list[str]:
-        if self.skill_root is None:
-            return []
-        # Enumeration reads registered names. Collect validates metadata per item.
-        from .skill_catalog import skill_directories
+    def _checkout_registrations(
+        self, root: Path, *, inventory: bool = False,
+    ) -> dict[str, tuple[Path, str | None]]:
+        from ._skill_owners import _documents
+        from .skill_catalog import _registrations
 
-        directories = skill_directories(self.skill_root)
+        # Inventories verify fresh paths once. Per-hit reads reuse only those paths,
+        # rechecking the registry, directories and inputs on every read.
+        if inventory or self._checkout_documents is None:
+            self._checkout_documents = lru_cache(maxsize=1)(_documents)
+        return _registrations(root, self._checkout_documents, inventory=inventory)
+
+    def _checkout_directories(self, *, inventory: bool = False) -> dict[str, Path]:
+        if self.skill_root is None:
+            return {}
+        current = self._checkout_registrations(self._skill_files, inventory=inventory)
+        return {name: directory for name, (directory, _) in current.items()}
+
+    def _checkout_identities(self) -> list[str]:
+        return self._identities_in(self._checkout_directories())
+
+    def _identities_in(self, directories: dict[str, Path]) -> list[str]:
         identities = [*directories, *self._cases(directories)]
         if len(set(identities)) != len(identities):
             raise IdentityError("collision", "Duplicate identity inside the checkout")
@@ -960,18 +1017,16 @@ class KnowledgeReader:
         The discovery `read` and `collect` resolve against, exposed so a caller
         ranking cases cannot drift from the rule that decides whether they open.
         """
-        return self._cases()
+        return self._cases(self._checkout_directories(inventory=True))
 
     def _cases(self, directories: dict[str, Path] | None = None) -> dict[str, Path]:
         result = {}
         if self.skill_root is not None:
-            from .skill_catalog import skill_directories
-
             if directories is None:
-                directories = skill_directories(self.skill_root)
+                directories = self._checkout_directories()
             for directory in directories.values():
                 for path in sorted(directory.glob("cases/*.json")):
-                    if path.is_symlink() or not path.resolve().is_relative_to(self.skill_root):
+                    if path.is_symlink() or not path.resolve().is_relative_to(self._skill_files):
                         raise ValueError("Case must stay inside the selected skills root")
                     record = json.loads(path.read_text(encoding="utf-8"))
                     if record.get("kind") == "case":
@@ -1050,7 +1105,7 @@ class KnowledgeReader:
             relative = required[0]
             content = {"case.json": original}
             for resource in (relative, *required[2:]):
-                resource_path = case_resource_path(self.skill_root, path, resource)
+                resource_path = case_resource_path(self._skill_files, path, resource)
                 if not resource_path.is_file():
                     raise ValueError(f"Missing case resource: {resource}")
                 content[resource] = (
@@ -1078,6 +1133,12 @@ class KnowledgeReader:
             # The whole imported library is one explicit dependency so bilingual
             # references and licenses stay a complete closure.
             library, digest = self._skill_library()
+            # A document-only tree cannot bootstrap a packaged skill. For an
+            # already captured snapshot, preserve explicit records on drift:
+            # indexed_skill withholds context and the old revision no longer matches.
+            if (record.get("index_type") == "packaged-skill"
+                    and self._skill_snapshot is None and _SKILL_REGISTRY not in library):
+                raise ValueError("Missing packaged skill registry")
             content.update(library)
             dependencies["data/skill_library"] = digest
             documents = record["skill_documents"]
@@ -1113,13 +1174,16 @@ class KnowledgeReader:
             },
             content,
             dependencies,
+            _skill_snapshot=(
+                self._skill_snapshot if record.get("index_type") == "packaged-skill" else None
+            ),
         )
 
     def _skill(self, identity: str) -> Bundle:
-        from .skill_catalog import _effective, skill_directory
+        from .skill_catalog import _effective, _resolve_directory
 
-        root = self.skill_root
-        directory = skill_directory(root, identity)
+        root = self._skill_files
+        directory = _resolve_directory(root, identity, self._checkout_registrations)
         metadata = _effective(directory)
         content, dependencies = _checkout_skill_resources(
             root, directory, metadata.get("references", []),
@@ -1370,7 +1434,7 @@ class KnowledgeReader:
                     context_used += context["content_bytes"]
                 return
             if _found_bodies is not None:
-                found_entries.append((view, record, bundle.content, _found_bodies[view["ref"]]))
+                found_entries.append((view, record, bundle, _found_bodies[view["ref"]]))
                 return
             pinned_item = ids is not None and view["ref"] in pinned
             checkout_context = (
@@ -1383,7 +1447,9 @@ class KnowledgeReader:
             try:
                 available = context_bytes - context_used
                 if is_skill:
-                    index = indexed_skill(record, view, bundle.content)
+                    index = indexed_skill(
+                        record, view, bundle.content, snapshot=bundle._skill_snapshot,
+                    )
                     context, omission = context_view(
                         index, view, bundle.content, relevance, available, ranking_policy,
                     )

@@ -714,6 +714,22 @@ def _session_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentPa
     return root
 
 
+def _stream_pool_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentParser:
+    """Keep the opt-in fixture outside the ordinary and historical command catalogs."""
+    root, commands = _parser_root(entry_protocol=entry_protocol)
+    command = commands.add_parser(
+        "stream-pool", allow_abbrev=False,
+        description="Two-slot CPU replay. Synthetic contract data, not a hardware result.",
+        epilog="Slot roots are relative to the fixture. Extend a run by appending events in order.",
+    )
+    command.add_argument("--pool-root", type=Path, required=True, help="Owns control/replay.json")
+    command.add_argument(
+        "--fixture", type=Path, required=True,
+        help="JSON with pool_id, two slots (slot_id, slot_generation, root) and ordered events",
+    )
+    return root
+
+
 def parser(*, parser_class=argparse.ArgumentParser, historical=False,
            entry_protocol: str | None = None) -> argparse.ArgumentParser:
     """Build the live CLI, or also recognize retired spellings when decoding recorded argv."""
