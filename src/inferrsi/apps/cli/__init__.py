@@ -584,6 +584,12 @@ def _include_legacy_catalog(bundled_seal: str | None) -> bool:
     )
 
 
+def _resource_read_args(pinned: list[str], resource: str) -> list[str]:
+    if resource.startswith("-"):
+        return [*pinned, f"--resource={resource}"]
+    return [*pinned, "--resource", resource]
+
+
 def _knowledge_reader(args, *, include_package: bool = True) -> KnowledgeReader:
     root = args.skill_root
     if getattr(args, "installed_library", False):
@@ -1537,10 +1543,10 @@ def main(
                             full_args += ["--finding", result["full_read"]["finding"]]
                         result["full_read_args"] = full_args
                     pinned.append("--omit-resources")
-                    result["next_read_args"] = [*pinned, "--resource", result["body_resource"]]
+                    result["next_read_args"] = _resource_read_args(pinned, result["body_resource"])
                     if result["source_resource"] != result["body_resource"]:
                         result["source_read_args"] = (
-                            [*pinned, "--resource", result["source_resource"]]
+                            _resource_read_args(pinned, result["source_resource"])
                             if result["source_resource"] else pinned
                         )
                 _print(result)

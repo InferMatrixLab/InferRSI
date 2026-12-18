@@ -1704,6 +1704,13 @@ def _session_arguments(commands) -> None:
                          help="Read one source and return a suggestion with a verified quote")
 
 
+class _ReadResource(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        # Python 3.10 strips a literal "--" even in --resource=--. For this
+        # single-value option only, it arrives as [] (an empty string stays "").
+        setattr(namespace, self.dest, "--" if values == [] else values)
+
+
 def _read_arguments(commands) -> None:
     """Register the same Read grammar for complete and command-specific parsers."""
     read = commands.add_parser(
@@ -1750,7 +1757,7 @@ def _read_arguments(commands) -> None:
         help="Omit the resource inventory; content reads already omit it. "
              "The revision still covers the full bundle",
     )
-    read.add_argument("--resource",
+    read.add_argument("--resource", action=_ReadResource,
                       help="Read a UTF-8 bundle key or a link relative to the primary body")
     _read_sources(read)
 
