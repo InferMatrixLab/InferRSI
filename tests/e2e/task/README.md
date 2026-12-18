@@ -61,7 +61,8 @@ the primary metric, final improvement floor and regression tolerance from
 and every metric must stay within the regression tolerance.
 The quality phase checks that the frozen pytest cases collect. The
 measurement phase requires complete, successful requests at both scenarios.
-After a successful performance retest, the project driver runs the pinned A2 Turbo
+After a verified candidate completes the independent performance retest,
+including when it misses the performance target, the project driver runs the pinned A2 Turbo
 `run_ci.sh ... accuracy` against the selected source before CI acceptance
 or publication. The rolling image also uses the pinned tests, while the
 engine comes from the rolling candidate. The reference worker alone uses Diffusers
@@ -69,7 +70,8 @@ engine comes from the rolling candidate. The reference worker alone uses Diffuse
 reference. It does not verify image editing. The prefixed `accuracy.json`
 records the thresholds, metrics and verdict. A skipped test, missing evidence
 or timeout blocks delivery. The raw campaign export covers performance and
-collection only. Use the combined CI result for the final decision.
+collection only. The final retest and optimization metrics JSON files record
+the performance and accuracy verdicts separately. Both must pass for delivery.
 
 The exploratory session requires a zero per-step floor. A candidate must
 strictly improve the retained score. The score is one plus the smallest

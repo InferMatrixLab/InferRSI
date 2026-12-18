@@ -12,6 +12,7 @@ import agent_measurement
 import benchmark_profile
 import optimization_artifacts
 import pytest
+import test_agent_optimization as omni
 import test_benchmark_optimization as packaged
 from agent_measurement import _measurement_args
 from test_agent_optimization import _turn_summary
@@ -21,6 +22,38 @@ from inferrsi.apps.cli.arguments import parser
 from inferrsi.harness import manager
 from inferrsi.harness.executor import candidates
 from tests.harness.test_sequential_project import one_shot as one_shot
+
+
+@pytest.mark.parametrize("verdict,kind,verified,expected", [
+    ("FAIL", "candidate", True, "PASS"),
+    ("PASS", "candidate", True, "PASS"),
+    ("FAIL", "baseline", True, "INCONCLUSIVE"),
+    ("FAIL", "candidate", False, "INCONCLUSIVE"),
+    ("INCONCLUSIVE", "candidate", True, "INCONCLUSIVE"),
+])
+def test_accuracy_after_verified_retest(tmp_path, monkeypatch, verdict, kind, verified, expected):
+    snapshot = tmp_path / "selected"
+    snapshot.mkdir()
+    report = {
+        "selected_candidate": {"kind": kind, "verified": True, "path": snapshot.name},
+        "final": {"binding": {"verified": verified}},
+        "acceptance": {"verdict": verdict, "delivery_accepted": verdict == "PASS"},
+    }
+    calls = []
+
+    def check(source, *args):
+        calls.append(source)
+        return "PASS"
+
+    monkeypatch.setattr(omni, "check_turbo", check)
+    result = omni._final_accuracy(
+        {"final_accuracy": "turbo-t2i"}, report, tmp_path,
+        {"INFERRSI_E2E_MODEL_SNAPSHOT": "model"}, tmp_path / "work",
+        tmp_path / "accuracy.json", time.monotonic() + 60, nullcontext,
+    )
+    assert result == expected
+    assert calls == ([snapshot.resolve()] if expected == "PASS" else [])
+    assert report["acceptance"]["delivery_accepted"] == (verdict == "PASS")
 
 
 def test_query_retry_keeps_deadline_and_redacts_log(tmp_path, monkeypatch):

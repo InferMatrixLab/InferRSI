@@ -245,6 +245,23 @@ def test_agent_optimization(tmp_path):
         _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, stage)
 
 
+def _final_accuracy(config, report, campaign, environment, work, artifact, deadline, stage):
+    if not config.get("final_accuracy"):
+        return None
+    assert config["final_accuracy"] == "turbo-t2i"
+    selected = report["selected_candidate"]
+    final = report["final"]
+    if not (selected and selected.get("kind") == "candidate" and selected.get("verified")
+            and final and final["binding"]["verified"]
+            and report["acceptance"]["verdict"] in ("PASS", "FAIL")):
+        return "INCONCLUSIVE"
+    snapshot = (campaign / selected["path"]).resolve(strict=True)
+    assert snapshot.is_relative_to(campaign.resolve())
+    with stage("accuracy"):
+        return check_turbo(snapshot, environment["INFERRSI_E2E_MODEL_SNAPSHOT"], work,
+                           artifact, deadline - time.monotonic())
+
+
 def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, stage):
     artifact_directory = Path("buildkite-artifacts")
     if platform := config.get("platform"):
@@ -572,21 +589,18 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
     final_id = final["attempt_id"] if final else None
     initiator = final_initiators.get(final_id)
     selected = report["selected_candidate"]
-    accuracy = None
-    if config.get("final_accuracy") and report["acceptance"]["delivery_accepted"]:
-        assert config["final_accuracy"] == "turbo-t2i"
-        assert final and final["binding"]["verified"] and selected["verified"]
-        snapshot = (campaign / selected["path"]).resolve(strict=True)
-        assert snapshot.is_relative_to(campaign.resolve())
-        with stage("accuracy"):
-            accuracy = check_turbo(
-                snapshot, environment["INFERRSI_E2E_MODEL_SNAPSHOT"], tmp_path / "accuracy",
-                artifact_directory / f"{metrics_prefix}accuracy.json",
-                deadline - time.monotonic(),
-            )
+    performance = report["acceptance"]["verdict"]
+    accuracy = _final_accuracy(
+        config, report, campaign, environment, tmp_path / "accuracy",
+        artifact_directory / f"{metrics_prefix}accuracy.json", deadline, stage,
+    )
+    if accuracy is not None:
+        metrics.update(performance_verdict=performance, accuracy_verdict=accuracy)
+        print(f"Final performance={performance}, accuracy={accuracy}", flush=True)
         if accuracy != "PASS":
             report = {**report, "acceptance": {
-                **report["acceptance"], "delivery_accepted": False, "verdict": accuracy,
+                **report["acceptance"], "delivery_accepted": False,
+                "verdict": "FAIL" if performance == "FAIL" else accuracy,
             }}
     (artifact_directory / f"{metrics_prefix}final-retest.json").write_text(
         json.dumps({
@@ -596,6 +610,7 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
             "final_retest_initiator": initiator,
             "attempt_initiators": final_initiators,
             "binding_verified": bool(final and final["binding"]["verified"]),
+            "performance_verdict": performance,
             "accuracy_verdict": accuracy,
             "verdict": report["acceptance"]["verdict"],
         }, indent=2) + "\n",
@@ -608,11 +623,11 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
     ))
     if agent_failure is not None:
         raise agent_failure
-    assert accuracy in (None, "PASS"), f"Turbo T2I accuracy: {accuracy}"
     assert selected and selected.get("kind") == "candidate", (
         search_summary or "No optimized candidate was selected.", report["acceptance"],
     )
     assert final and final["binding"]["verified"], report["acceptance"]
+    assert accuracy in (None, "PASS"), f"Turbo T2I accuracy: {accuracy}"
     assert initiator in ("agent", "pytest_fallback"), "Final retest has no recorded initiator"
     assert report["acceptance"]["delivery_accepted"], report["acceptance"]
     primary = next(
