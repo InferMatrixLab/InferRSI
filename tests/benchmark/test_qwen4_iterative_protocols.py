@@ -875,6 +875,21 @@ def _stop_pd_reference(srv):
     return code
 
 
+def _pd_reference_conflict(code, text, attempt, ports):
+    if code == 73 and f"PD proxy EADDRINUSE attempt={attempt} port={ports[0]}" in text.splitlines():
+        return ports[0]
+    if code == 1:
+        # The launcher rejects a live listener before creating any services.
+        last = text.rstrip("\n").rpartition("\n")[2]
+        for port in ports:
+            if last == (
+                f"RuntimeError: Port {port} on 127.0.0.1 is already accepting connections before "
+                "launch; refusing to attach a live 1P1D launch receipt to a pre-existing server"
+            ):
+                return port
+    return None
+
+
 @contextmanager
 def _pd_reference(command, base_ident):
     deadline = time.monotonic() + 20.0
@@ -913,18 +928,16 @@ def _pd_reference(command, base_ident):
                 # Poll can race identity publication. Cleanup failure (86)
                 # overrides the proxy exit and must never trigger a retry.
                 text = log.read_text(encoding="utf-8", errors="replace")
-                marker = f"PD proxy EADDRINUSE attempt={attempt} port={proxy_p}"
+                conflict = _pd_reference_conflict(code, text, attempt, ports)
                 assert (
                     attempt == 1
-                    and code == 73
-                    and marker in text.splitlines()
+                    and conflict is not None
                     and not published
                     and not base_ident.is_file()
                 ), f"PD reference exited {code}: {text}"
                 print(text, file=sys.stderr)
-                ports = _distinct_free_ports(5)
-                if ports[0] == proxy_p:
-                    ports[0], ports[1] = ports[1], ports[0]
+                # Draw one spare so even a released port stays out of every role.
+                ports = [p for p in _distinct_free_ports(6) if p != conflict][:5]
                 break
             else:
                 raise AssertionError("PD reference startup timed out")
@@ -950,18 +963,88 @@ def _pd_reference(command, base_ident):
                         cleanup = cleanup.__context__
 
 
+_PD_BIND_LOG = "PD proxy EADDRINUSE attempt={attempt} port={port}"
+_PD_PREFLIGHT_LOG = (
+    "RuntimeError: Port {port} on 127.0.0.1 is already accepting connections before launch; "
+    "refusing to attach a live 1P1D launch receipt to a pre-existing server"
+)
+
+
 @pytest.mark.parametrize(
-    ("code", "suffix", "published"),
+    ("role", "first", "second"),
     [
-        (86, "", None),
-        (1, "", None),
-        (73, " other", None),
-        (73, "", "before-poll"),
-        (73, "", "during-poll"),
-        (73, "", "during-wait"),
+        *((role, 1, None) for role in ("proxy", "prefill", "decode", "prefill-kv", "decode-kv")),
+        ("decode-kv", 1, 1),
+        ("prefill", 1, 73),
+        ("proxy", 73, 1),
     ],
 )
-def test_pd_reference_does_not_retry_other_exits(tmp_path, monkeypatch, code, suffix, published):
+def test_pd_reference_preflight_collision(tmp_path, monkeypatch, role, first, second):
+    identity = tmp_path / "identity.json"
+    launches = []
+    # Even if the listener goes away before the redraw, don't reuse its port.
+    monkeypatch.setattr(
+        sys.modules[__name__], "_distinct_free_ports", lambda n: list(range(50000, 50000 + n))
+    )
+
+    def launch(argv, *, stdout, env, **kwargs):
+        attempt = int(env["INFERRSI_TEST_PD_BIND_ATTEMPT"])
+        assert attempt == len(launches) + 1 <= 2
+        code = (first, second)[attempt - 1]
+        if launches:
+            assert launches[0] not in argv[1::2]
+        port = argv[argv.index(f"--{role if code == 1 else 'proxy'}-port") + 1]
+        launches.append(port)
+        if code is None:
+            identity.touch()
+        else:
+            message = _PD_PREFLIGHT_LOG if code == 1 else _PD_BIND_LOG
+            stdout.write(f"trace\n{message.format(attempt=attempt, port=port)}\n\n".encode())
+        process = Mock()
+        process.poll.return_value = code
+        process.wait.return_value = code or 0
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    if second is None:
+        with _pd_reference([], identity) as proxy:
+            assert str(proxy) == launches[1]
+    else:
+        with (
+            pytest.raises(AssertionError, match=f"PD reference exited {second}"),
+            _pd_reference([], identity),
+        ):
+            pytest.fail("second collision reached collection")
+        assert not identity.exists()
+    assert len(launches) == 2
+    for attempt, port in enumerate(launches, 1):
+        log = tmp_path / f"base-pd-launch-{attempt}.log"
+        assert log.is_file()
+        if attempt == 1 or second is not None:
+            assert port in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("code", "message", "published"),
+    [
+        (86, _PD_BIND_LOG, None),
+        (1, _PD_BIND_LOG, None),
+        (73, _PD_BIND_LOG + " other", None),
+        (73, _PD_BIND_LOG, "before-poll"),
+        (73, _PD_BIND_LOG, "during-poll"),
+        (73, _PD_BIND_LOG, "during-wait"),
+        (86, _PD_PREFLIGHT_LOG, None),
+        (73, _PD_PREFLIGHT_LOG, None),
+        (1, _PD_PREFLIGHT_LOG + " other", None),
+        (1, _PD_PREFLIGHT_LOG + "\nRuntimeError: unrelated", None),
+        (1, _PD_PREFLIGHT_LOG.replace("{port}", "1"), None),
+        (1, _PD_PREFLIGHT_LOG.removeprefix("RuntimeError: "), None),
+        (1, _PD_PREFLIGHT_LOG, "before-poll"),
+        (1, _PD_PREFLIGHT_LOG, "during-poll"),
+        (1, _PD_PREFLIGHT_LOG, "during-wait"),
+    ],
+)
+def test_pd_reference_does_not_retry_other_exits(tmp_path, monkeypatch, code, message, published):
     identity = tmp_path / "identity.json"
     process = Mock()
 
@@ -974,7 +1057,7 @@ def test_pd_reference_does_not_retry_other_exits(tmp_path, monkeypatch, code, su
         if published == "before-poll":
             identity.touch()
         port = argv[argv.index("--proxy-port") + 1]
-        stdout.write(f"PD proxy EADDRINUSE attempt=1 port={port}{suffix}\n".encode())
+        stdout.write((message.format(attempt=1, port=port) + "\n").encode())
         process.poll.side_effect = poll
         if published == "during-wait":
             process.wait.side_effect = lambda timeout: identity.touch()
