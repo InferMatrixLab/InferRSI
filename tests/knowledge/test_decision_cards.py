@@ -455,7 +455,7 @@ def test_installed_skill_package_fallback_without_yaml(monkeypatch, capsys):
     assert compact_read(capsys, link, read)["card"]["missing_fields"] == card["missing_fields"]
 
 
-@pytest.mark.parametrize("entrypoint", ["note.md", "record.json"])
+@pytest.mark.parametrize("entrypoint", ["note.md", "record.json", "--session", "--"])
 def test_store_record_reopens_retained_metadata_and_body(tmp_path, capsys, entrypoint):
     store = KnowledgeStore(tmp_path, skill_root=None)
     metadata = {
@@ -483,6 +483,55 @@ def test_store_record_reopens_retained_metadata_and_body(tmp_path, capsys, entry
     assert cli(capsys, [*args, "sha256:" + "0" * 64])["status"] == "unavailable_revision"
     with pytest.raises(ValueError, match="exact --revision"):
         KnowledgeReader(store=store).read_decision_card("store:pilot", revision="")
+
+
+@pytest.mark.parametrize("folder", ["docs", "-docs", "--docs=v1"])
+@pytest.mark.parametrize(("key", "name"), [
+    ("next_read_args", "SKILL.md"), ("source_read_args", "metadata.json"),
+])
+def test_store_skill_l1_resource_argv(tmp_path, capsys, folder, key, name):
+    store = KnowledgeStore(tmp_path, skill_root=None)
+    metadata = {
+        "id": "pilot", "kind": "skill", "entrypoint": f"{folder}/SKILL.md", "state": "candidate",
+        "sources": [{"type": "unknown"}], "attribution": [], "applicability": {}, "limitations": [],
+    }
+    files = {f"{folder}/SKILL.md": b"# Pilot\n", f"{folder}/metadata.json": b"{}\n"}
+    revision = store.create(Bundle(metadata, files, {}))
+    card = cli(capsys, ["read", "store:pilot", "--store", str(tmp_path),
+                        "--revision", revision, "--layer", "L1"])
+    args = card[key]
+    result = cli(capsys, args)
+    resource = f"{folder}/{name}"
+    if folder == "docs":
+        assert args[-2:] == ["--resource", resource]
+    else:
+        assert args[-1] == f"--resource={resource}"
+    assert result["revision"] == revision
+    assert result["content_resource"] == resource
+    assert result["content"].encode() == files[resource]
+
+
+@pytest.mark.parametrize(("value", "resource"), [
+    ("--", "--"), ("./--", "docs/--"), ("", None), ("--missing", None),
+])
+def test_store_read_distinguishes_root_and_relative_double_dash(tmp_path, capsys, value, resource):
+    store = KnowledgeStore(tmp_path, skill_root=None)
+    metadata = {
+        "id": "pilot", "kind": "knowledge", "entrypoint": "docs/intro.md", "state": "candidate",
+        "sources": [{"type": "unknown"}], "attribution": [], "applicability": {}, "limitations": [],
+    }
+    files = {"docs/intro.md": b"intro", "--": b"root", "docs/--": b"nested"}
+    revision = store.create(Bundle(metadata, files, {}))
+    args = ["read", "store:pilot", "--store", str(tmp_path), "--revision", revision,
+            f"--resource={value}"]
+    if resource is None:
+        with pytest.raises(SystemExit) as error:
+            main(args)
+        assert error.value.code == 2
+        return
+    result = cli(capsys, args)
+    assert result["content_resource"] == resource
+    assert result["content"].encode() == files[resource]
 
 
 def test_l1_followups_keep_the_open_checkout_and_store(tmp_path, monkeypatch, capsys):
