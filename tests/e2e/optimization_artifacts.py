@@ -90,13 +90,17 @@ def packaged_metrics(assessment):
     return metrics
 
 
-def packaged_attempt(record, number, profile_id):
-    assessment = record["assessment"]
-    outcome = (record.get("selection") or {}).get("outcome")
+def packaged_reason(assessment):
     reason = assessment.get("reason")
     # Infrastructure errors can contain private paths or subprocess output.
     if reason and not re.fullmatch(r"[a-z_0-9]+", reason):
-        reason = assessment.get("status")
+        return assessment.get("status")
+    return reason
+
+
+def packaged_attempt(record, number, profile_id):
+    assessment = record["assessment"]
+    outcome = (record.get("selection") or {}).get("outcome")
     measurements = []
     if "candidate_s" in assessment or assessment.get("cases"):
         measurements.append({
@@ -113,7 +117,7 @@ def packaged_attempt(record, number, profile_id):
         "elapsed_seconds": record.get("elapsed_seconds"),
         "status": assessment.get("status"),
         "verdict": assessment.get("verdict"),
-        "reason": reason,
+        "reason": packaged_reason(assessment),
         "selection": outcome,
         "selected": outcome == "adopted" if outcome else None,
         "measurements": measurements,

@@ -240,6 +240,10 @@ that round and does not imply independent acceptance. Inspect
 Rejected candidates retain their measurements. If the evaluator obtained no
 measurements, the list is empty. The separate `final` object contains the
 independent retest. Settled rounds remain in the report on handled failures.
+When `session final` returns exit code 2 with a structured `blocked` status,
+the driver still records the final assessment and exports the session before
+failing the job. Check `session_state`, `final.reason` and the measured
+values to distinguish a guardrail rejection from a missed performance target.
 
 ### Rolling vLLM-Omni group
 

@@ -23,7 +23,13 @@ from agent_measurement import (
     stream_measurement_logs,
 )
 from benchmark_profile import profile_retained
-from optimization_artifacts import metric_prefix, packaged_attempt, packaged_metrics, record_metrics
+from optimization_artifacts import (
+    metric_prefix,
+    packaged_attempt,
+    packaged_metrics,
+    packaged_reason,
+    record_metrics,
+)
 
 from inferrsi.benchmark import registry
 from inferrsi.harness.manager import read_session_records
@@ -292,7 +298,8 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
         print(task, mode, argv[0], argv[1] if argv[0] == "session" else "", flush=True)
         command = [sys.executable, "-m", "inferrsi", *argv]
         timeout = deadline - time.monotonic()
-        if argv[:2] == ("session", "status"):
+        if argv[:2] in (("session", "status"), ("session", "final")):
+            # A rejected final can return a committed, blocked session with exit 2.
             return checked_status(subprocess.run(command, stdout=subprocess.PIPE, timeout=timeout))
         output = subprocess.check_output(command, timeout=timeout)
         return json.loads(output)
@@ -418,19 +425,25 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
         report["stop_reason"] = "round_budget_exhausted"
     print(f"Search stopped: {report['stop_reason']}", flush=True)
     with stage("final"):
-        cli("session", "final", *binding, "--reason", report["stop_reason"])
+        settled = cli("session", "final", *binding, "--reason", report["stop_reason"])
+    report["session_state"] = settled["state"]
+    _, records, _ = read_session_records(session)
+    final = (records.get("final") or {}).get("assessment") or {}
+    report["final"] = packaged_metrics(final)
+    if reason := packaged_reason(final):
+        report["final"]["reason"] = reason
     delivery = root / "delivery"
     with stage("export"):
         cli("export", "--input", str(session), "--output", str(delivery))
     result = json.loads((delivery / "campaign-result.json").read_bytes())
     report.update(benchmark_metrics=result["benchmark_metrics"], outcome=result["outcome"])
-    _, records, _ = read_session_records(session)
-    final = (records.get("final") or {}).get("assessment") or {}
-    report["final"] = packaged_metrics(final)
-    if (result["outcome"]["kind"] != "improved" or final.get("verdict") != "PASS"
-            or final.get("target_met") is False):
-        report["status"] = final.get("verdict", "INCONCLUSIVE")
-        raise RuntimeError("No independently verified improvement")
+    if (settled["state"] != "completed" or result["outcome"]["kind"] != "improved"
+            or final.get("verdict") != "PASS" or final.get("target_met") is False):
+        report["status"] = "FAIL" if final.get("verdict") == "FAIL" else "INCONCLUSIVE"
+        raise RuntimeError(
+            f"No independently verified improvement (session={settled['state']}, "
+            f"verdict={report['status']}, reason={reason or 'unavailable'})"
+        )
     report["status"] = "improved"
 
 

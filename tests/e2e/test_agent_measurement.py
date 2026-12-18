@@ -376,11 +376,14 @@ def test_packaged_round_measurements_survive_failure_without_duplicates(tmp_path
     assert "private-path" not in path.read_text()
 
 
-@pytest.mark.parametrize(("interrupted", "rejected"), [
-    (True, False), (False, False), (False, True),
+@pytest.mark.parametrize(("interrupted", "rejected", "final_failure"), [
+    (True, False, None), (False, False, None), (False, True, None),
+    (False, False, "quality_or_guardrail_rejected"),
+    (False, False, "target_not_reached"),
+    (False, False, "invalid_response"),
 ])
 def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, interrupted,
-                                                        rejected):
+                                                        rejected, final_failure):
     monkeypatch.setenv("YIBU_API_KEY", "test")
     monkeypatch.setenv("QWEN4_TTFT_REPO", str(tmp_path))
     monkeypatch.setenv("INFERRSI_CODEX_BASE_URL", "http://localhost")
@@ -400,10 +403,26 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
         "observed_speedup": 1.25, "ttft_improvement_pct": 20,
     }
     measured = {"target_met": True, "verdict": "PASS", "speedup": 1.25, "cases": [case]}
+    blocked = final_failure == "quality_or_guardrail_rejected"
+    final = measured
+    if final_failure:
+        retest = {**case, "candidate": {**case["candidate"], "ttft_median_ms": 1000,
+                                        "tpot_median_ms": 21 if blocked else 20},
+                  "observed_speedup": 1.0, "ttft_improvement_pct": 0}
+        final = {"verdict": "FAIL", "target_met": False, "quality_passed": not blocked,
+                 "reason": final_failure, "speedup": 1.0, "cases": [retest]}
 
     def preflight(command, **kwargs):
         if command[3:5] == ["session", "status"]:
             return CompletedProcess(command, 0, execute(command))
+        if command[3:5] == ["session", "final"]:
+            actions.append("final")
+            assert command[-1] == report["stop_reason"]
+            if final_failure == "invalid_response":
+                return CompletedProcess(command, 2, b'{"error":"invalid command"}')
+            state = "blocked" if blocked else "completed"
+            return CompletedProcess(command, 2 if blocked else 0,
+                                    json.dumps({"state": state, "next_action": state}))
         assert "YIBU_API_KEY" not in kwargs["env"]
         assert 'shell_environment_policy.inherit="none"' in command
         assert "sandbox" in command and "python3" in command[-1]
@@ -436,10 +455,13 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
     def execute(argv, **kwargs):
         command = argv[3:]
         if command[0] == "export":
+            actions.append("export")
             delivery = tmp_path / "delivery"
             delivery.mkdir()
-            (delivery / "campaign-result.json").write_text(
-                '{"outcome":{"kind":"improved"},"benchmark_metrics":{}}')
+            (delivery / "campaign-result.json").write_text(json.dumps({
+                "outcome": {"kind": "undetermined" if final_failure else "improved"},
+                "benchmark_metrics": {"final_speedup": None if final_failure else 1.25},
+            }))
             return b"{}"
         cli.parse_args(command)
         actions.append(command[1])
@@ -466,24 +488,37 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
                                            {**case, "prompt": "private-request"}
                                        ]}},
             })
-        if command[1] == "final":
-            assert command[-1] == report["stop_reason"]
         return b"{}"
 
     monkeypatch.setattr(packaged, "profile_retained", profile)
     monkeypatch.setattr(packaged, "ask", ask)
     monkeypatch.setattr(subprocess, "run", preflight)
     monkeypatch.setattr(subprocess, "check_output", execute)
-    records = {"final": {"assessment": measured}}
+    records = {"final": {"assessment": final}}
     monkeypatch.setattr(packaged, "read_session_records", lambda _: ({}, records, {}))
-    packaged.search("qwen4-35b-ttft-npu", "direct", tmp_path, report, nullcontext,
-                    str(tmp_path), tmp_path, "test_")
+    path = tmp_path / "test_optimization-metrics.json"
+    if final_failure == "invalid_response":
+        expected = pytest.raises(CalledProcessError)
+    elif final_failure:
+        expected = pytest.raises(RuntimeError, match=final_failure)
+    else:
+        expected = nullcontext()
+    with expected, optimization_artifacts.record_metrics(path, report) as stage:
+        packaged.search("qwen4-35b-ttft-npu", "direct", tmp_path, report, stage,
+                        str(tmp_path), tmp_path, "test_")
     assert actions.count("final") == 1
+    if final_failure == "invalid_response":
+        assert "export" not in actions
+        return
+    assert actions[-2:] == ["final", "export"]
+    report = json.loads(path.read_bytes())
+    assert report["session_state"] == ("blocked" if blocked else "completed")
+    assert report["benchmark_metrics"]["final_speedup"] == (None if final_failure else 1.25)
     assert actions.count("round") == (1 if interrupted else 4)
     attempts = report["attempts"]
     assert [row["round"] for row in attempts] == list(range(1, actions.count("round") + 1))
     assert attempts[-1]["measurements"][0]["benchmark_metrics"] == measured
-    assert attempts[-1]["selected"] and report["final"] == measured
+    assert attempts[-1]["selected"] and report["final"] == final
     assert "private-request" not in json.dumps(report)
     assert profiles == ["''"] * (1 + rejected) + [repr("updated")] * (
         1 if interrupted else 3 - rejected)
@@ -492,7 +527,7 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
         assert attempts[0]["measurements"] == []
     if not interrupted:
         assert report["stop_reason"] == "round_budget_exhausted"
-    assert report["status"] == "improved"
+    assert report["status"] == ("FAIL" if final_failure else "improved")
 
 
 def test_invalid_replies_stop_before_measurement(tmp_path, monkeypatch):
