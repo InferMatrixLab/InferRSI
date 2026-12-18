@@ -34,6 +34,6 @@ All contracts below are source-derived from `bpftrace/bpftrace` @ `6caa916031909
 
 - **Verified tracepoint headers:** `include/trace/events/sched.h` (`sched_wakeup`, `sched_waking`, `sched_wakeup_new`, `sched_switch`, `sched_migrate_task`), `irq.h` (`irq_handler_entry`/`exit`, `softirq_entry`/`exit`/`raise`), `block.h` (`block_bio_queue`, `block_rq_complete`, `block_bio_complete`, `block_io_start`, `block_io_done`, `block_rq_issue`), `syscalls.h` (`raw_syscalls:sys_enter`/`sys_exit`).
 - **Sysctls & capabilities (`perf-security.rst`, `sysctl/kernel.rst`, `include/linux/capability.h:195-203`):**
-  - `perf_event_paranoid` (default `2`): `-1` allows nearly all events and ignores mlock; `>= 0` blocks raw/ftrace tracepoints without `CAP_PERFMON`; `>= 1` blocks CPU events; `>= 2` blocks kernel profiling.
+  - `perf_event_paranoid` (default `2`): `-1` allows nearly all events and ignores mlock; `>= 0` allows per-process and system-wide CPU/system monitoring (user+kernel) but blocks raw/ftrace tracepoints without `CAP_PERFMON`; `>= 1` restricts to per-process CPU/system events (user+kernel) and blocks system-wide monitoring; `>= 2` restricts to per-process user-space events only (blocks kernel profiling).
   - `unprivileged_bpf_disabled`: `1` permanently denies unprivileged `bpf()` (`-EPERM`); `2` disables by default (`BPF_UNPRIV_DEFAULT_OFF`).
   - `perf_cpu_time_max_percent`: caps CPU share of NMI sampling and throttles frequency when exceeded; `perf_event_max_stack` defaults to `127`; `perf_event_mlock_kb` defaults to `512 + 1 page`.
