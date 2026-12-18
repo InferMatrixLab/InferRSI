@@ -23,6 +23,7 @@ from .arguments import (
     SUPPLIED,
     _read_parser,
     _session_parser,
+    _stream_pool_parser,
     command_parser,
     device_ids,
     make_spec,
@@ -965,6 +966,8 @@ def main(
         build_parser = _read_parser
     elif argv and argv[0] == "session":
         build_parser = _session_parser
+    elif argv and argv[0] == "stream-pool":
+        build_parser = _stream_pool_parser
     argument_parser = build_parser(entry_protocol=entry_protocol)
     if argv[:1] == ["skills"] and (
         argv[1:2] == ["enter"]
@@ -1003,6 +1006,11 @@ def main(
         supplied = vars(args).pop(SUPPLIED, ())
         task = _plan_run_task(command_parser(argument_parser, args.command), args, supplied)
     try:
+        if args.command == "stream-pool":
+            from ..integrations.stream_pool.local import run_fixture
+
+            _print(run_fixture(args.pool_root, args.fixture))
+            return 0
         if args.command == "plugin":
             from .plugin import capabilities
 

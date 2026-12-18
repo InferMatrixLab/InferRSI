@@ -1898,6 +1898,8 @@ def test_runtime_identity_covers_migrated_process_domain_and_not_removed_executo
 
     identity = session_runtime_identity()
     root = Path(str(files("inferrsi")))
+    assert "contracts/runspec.py" in identity
+    assert "contracts/RunSpec.py" not in identity
     assert "harness/executor/local_process.py" in identity
     assert "harness/executor/_service_snapshot_git.py" in identity
     # #412 R2: the Harness-owned primitives replace infra.artifacts in six modules.
@@ -1939,6 +1941,47 @@ def test_runtime_identity_covers_migrated_process_domain_and_not_removed_executo
     from inferrsi.harness.records.artifact_primitives import sha256
 
     assert identity["apps/workflows/campaign.py"] == sha256(root / "apps/workflows/campaign.py")
+
+
+def test_runtime_discovery_requires_exact_package_and_module_names(tmp_path, monkeypatch):
+    # Simulate case-insensitive file access on every platform, keeping real directory entries.
+    class FoldedPath(type(tmp_path)):
+        def _lookup(self):
+            key = self.relative_to(tmp_path).as_posix().casefold()
+            return physical.get(key, Path(self))
+
+        def is_file(self):
+            return self._lookup().is_file()
+
+        def read_bytes(self):
+            return self._lookup().read_bytes()
+
+    (tmp_path / "__init__.py").write_bytes(
+        b"from .contracts import RunSpec\n"
+        b"import inferrsi.Foo.leaf, inferrsi.foo.leaf\n"
+        b"import importlib\nimportlib.import_module('inferrsi.Foo')\n"
+    )
+    (tmp_path / "contracts").mkdir()
+    (tmp_path / "contracts/__init__.py").write_bytes(b"from .runspec import RunSpec\n")
+    (tmp_path / "contracts/runspec.py").write_bytes(b"class RunSpec: pass\n")
+    (tmp_path / "foo").mkdir()
+    (tmp_path / "foo/__init__.py").touch()
+    (tmp_path / "foo/leaf.py").touch()
+    (tmp_path / "Foo.py").touch()
+    monkeypatch.setattr(_runtime, "_ROOTS", ("inferrsi",))
+    root = FoldedPath(tmp_path)
+
+    physical = {path.relative_to(tmp_path).as_posix().casefold(): path
+                for path in tmp_path.rglob("*.py")}
+    expected = {
+        "__init__.py", "contracts/__init__.py", "contracts/runspec.py",
+        "foo/__init__.py", "foo/leaf.py",
+    }
+    assert set(_runtime.source_files(root)) == expected | {"Foo.py"}
+    # A fresh scan must observe a case-only rename even with unchanged import statements.
+    temporary = (tmp_path / "Foo.py").rename(tmp_path / "temporary.py")
+    physical["foo.py"] = temporary.rename(tmp_path / "foo.py")
+    assert set(_runtime.source_files(root)) == expected
 
 
 def test_runtime_identity_parses_only_changed_sources(tmp_path, monkeypatch):
