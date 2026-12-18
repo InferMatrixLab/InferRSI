@@ -55,8 +55,27 @@ def _commit(oid: str) -> str:
     return oid
 
 
+def _ancestor(older: str, newer: str) -> bool:
+    result = subprocess.run(
+        [*GIT_READ, "merge-base", "--is-ancestor", older, newer], capture_output=True,
+    )
+    if result.returncode in (0, 1):
+        return result.returncode == 0
+    raise Incomplete(f"git merge-base failed (exit {result.returncode})")
+
+
+def _checked_out_base(base: str, head: str, candidate: str, parents: list[str]) -> str:
+    """Use --base, or HEAD^1 when that parent is a descendant and HEAD^2 is --head."""
+    if parents == [base, head]:
+        return base
+    if (len(parents) == 2 and parents[1] == head and parents[0] != parents[1]
+            and _FULL_OID.fullmatch(parents[0]) and _ancestor(base, _commit(parents[0]))):
+        return parents[0]
+    raise ParentMismatch(base, head, candidate, parents)
+
+
 def revisions(head: str, base: str | None) -> dict[str, str]:
-    """A proposal is fork..head. Deployment impact is base..verified merge."""
+    """A proposal is fork..head. Deployment impact is the checked-out base..merge."""
     check_git_version("Knowledge lifecycle")
     _commit(head)
     if base is None:
@@ -66,12 +85,14 @@ def revisions(head: str, base: str | None) -> dict[str, str]:
         raise Incomplete("shallow history cannot certify a unique merge base")
     candidate = _git("rev-parse", "--verify", "HEAD").decode().strip()
     parents = _git("show", "-s", "--format=%P", candidate).decode().split()
-    if parents != [base, head]:
-        raise ParentMismatch(base, head, candidate, parents)
-    common = _git("merge-base", "--all", base, head).decode().split()
+    compared = _checked_out_base(base, head, candidate, parents)
+    common = _git("merge-base", "--all", compared, head).decode().split()
     if len(common) != 1:
         raise Incomplete("expected one merge base")
-    return {"base": base, "head": head, "fork": common[0], "candidate": candidate}
+    pins = {"base": compared, "head": head, "fork": common[0], "candidate": candidate}
+    if compared != base:
+        pins["event_base"] = base
+    return pins
 
 
 @dataclass(frozen=True)

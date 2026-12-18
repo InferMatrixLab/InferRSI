@@ -244,11 +244,15 @@ python -B -m tools.knowledge.check_knowledge_lifecycle \
 ```
 
 Set `AS_OF` to a value such as `2026-12-12T19:20:06Z`. For the second
-command check out the event's merge commit first. Its two parents must
-equal the full base and head SHAs in that order. The proposal covers the
-unique merge base through the submitted head. Publication, removals and
-capacity compare the event base with the merge result. Comparing the two
-branch tips directly can charge a contributor for unrelated changes.
+command check out the pull request merge commit first. Its second parent
+must be the full head SHA. Its first parent must be the full base SHA or
+a descendant of that base, which is what happens when the base branch
+moves before checkout. The proposal covers the unique merge base through
+the submitted head. Publication, removals and capacity compare that
+checked-out first parent with the merge result. `revisions.base` is that
+parent, and `revisions.event_base` records the requested base when the
+two differ. Comparing the two branch tips directly can charge a
+contributor for unrelated changes.
 
 Review the JSON in this order.
 

@@ -137,7 +137,7 @@ def _audit(args, report: dict) -> None:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--head", required=True, help="full commit ID, PR head in comparison mode")
-    parser.add_argument("--base", help="full PR base ID, requires ordered merge at HEAD")
+    parser.add_argument("--base", help="full PR base ID; HEAD^1 is that commit or a descendant")
     parser.add_argument("--as-of", required=True, help="UTC, YYYY-MM-DDTHH:MM:SSZ")
     parser.add_argument("--events", type=Path, help="public HTTPS sources {revision, urls}")
     parser.add_argument("--retire", type=Path, help="advisory preview {revision, targets}")
