@@ -21,6 +21,11 @@ from urllib.request import urlopen
 dist = distribution("vllm-ascend")
 direct = json.loads(dist.read_text("direct_url.json") or "{}")
 revisions = set()
+info = Path("/usr/share/vllm-ascend/build-info.json")
+if info.is_file():
+    revision = json.loads(info.read_bytes())["components"]["vllm_ascend"].get("commit_sha")
+    if revision:
+        revisions.add(revision)
 if direct.get("vcs_info", {}).get("vcs") == "git":
     revisions.add(direct["vcs_info"]["commit_id"])
 source = urlsplit(direct.get("url", ""))
@@ -111,7 +116,13 @@ RUN set -e; \
     test -n "$(find vllm_ascend -name '*.so' -print -quit)"; \
     test -z "$(git status --porcelain)"; \
     python3 -m pip install --no-cache-dir 'pytest>=7.4' 'PyYAML>=6'; \
-    python3 -c 'import yaml, transformers; from importlib.util import find_spec; assert find_spec("vllm")'; \
+    TORCH_DEVICE_BACKEND_AUTOLOAD=0 VLLM_PLUGINS="" OMP_NUM_THREADS=1 python3 -c \
+        'import yaml, transformers, vllm_ascend.patch.platform; \
+from vllm.reasoning import ReasoningParserManager; \
+from vllm.tool_parsers import ToolParserManager; \
+from vllm.transformers_utils.config import _CONFIG_REGISTRY; \
+print("Qwen4 A2 frontend:", ToolParserManager.get_tool_parser("qwen4"), \
+ReasoningParserManager.get_reasoning_parser("qwen4"), _CONFIG_REGISTRY["qwen4_moe"])'; \
     codex --version
 
 WORKDIR /workspace/inferrsi

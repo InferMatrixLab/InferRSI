@@ -33,7 +33,7 @@ if [[ ${1:-} == --qwen4-ttft ]]; then
     base_image="inferrsi-qwen4-agent:$BUILDKITE_BUILD_ID"
     trap 'docker image rm --no-prune "$base_image" >/dev/null 2>&1 || true' EXIT
     docker build --platform linux/arm64 --progress=plain --target agent \
-        --build-arg "ASCEND_BASE_IMAGE=quay.io/ascend/vllm-ascend:nightly-releases-v0.34.0" \
+        --build-arg "ASCEND_BASE_IMAGE=quay.io/ascend/vllm-ascend:qwen4-35b-a3b" \
         --file tests/e2e/Dockerfile --tag "$base_image" tests/e2e
     dockerfile=tests/e2e/qwen4_ttft/Dockerfile
     args=(--build-arg "AGENT_IMAGE=$base_image")

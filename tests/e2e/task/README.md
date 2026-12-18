@@ -164,7 +164,10 @@ its metrics, including rejected response diagnostics.
 | `vllm-omni-qwen-image-npu` | 910B4_1 | The CPU build prepares the packaged HTTP image. Each job loads the pinned snapshot from the shared HF cache and uses CPU offload. |
 | `qwen4-35b-ttft-npu` | 910B4_2 | The image build resolves the installed vLLM-Ascend revision. Each job measures its own reference with the gates in `tests/e2e/qwen4_ttft/acceptance.json`. |
 
-Each task has an independent CPU image build and SWR cache. The Qwen4 build
+Each task has an independent CPU image build and SWR cache. Qwen4 uses the
+dedicated A2 `qwen4-35b-a3b` image. The build checks the Qwen4 tool and
+reasoning parsers and MoE config registration without allocating NPUs.
+The Qwen4 build
 records the pushed digest in Buildkite metadata. Its four jobs pull by digest
 and pass the same immutable image identifier to the benchmark.
 Each job saves benchmark metrics and observed Codex usage in
