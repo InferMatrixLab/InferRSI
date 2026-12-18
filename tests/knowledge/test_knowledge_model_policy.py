@@ -684,6 +684,37 @@ def test_api_missing_owner_after_page_shift_requires_recheck(
     assert [s["state"] for s in state["statuses"][writes:]] == ["pending", "success"]
 
 
+def fail_open_list(state, scan):
+    attempt = state["requests"].count(("GET", "pulls")) + scan
+    state["fail"] = lambda route: (
+        route == "pulls" and state["requests"].count(("GET", "pulls")) == attempt)
+
+
+@pytest.mark.parametrize("scan", [1, 2], ids=["evaluation", "publication"])
+@pytest.mark.parametrize("cached", [False, True])
+def test_api_unavailable_scan_requires_both_scans_to_recover(api_fixture, policy, cached, scan):
+    api, state = api_fixture
+    plan = {"completed": {}}
+    if cached:
+        assert check_prs(api, policy, BASE, False, [123], plan=plan)[0]["kind"] == "compliant"
+        assert "123" in plan["completed"]
+    scans, writes = state["pulls_scans"], len(state["statuses"])
+    fail_open_list(state, scan)
+    results = check_prs(api, policy, BASE, False, [123], plan=plan)
+    assert state["requests"].count(("GET", "pulls")) == scans + 2
+    assert state["pulls_scans"] == scans + 1  # Only one successful scan of the sole owner.
+    assert results[0]["kind"] == "unverified"
+    assert results[0]["rerun"] and exit_code(results) == EXIT_RERUN
+    assert not plan["completed"]
+    expected = [] if cached and scan == 2 else ["pending", "failure"]
+    assert [s["state"] for s in state["statuses"][writes:]] == expected
+
+    writes = len(state["statuses"])
+    results = check_prs(api, policy, BASE, False, [123], plan=plan)
+    assert results[0]["kind"] == "compliant"
+    assert [s["state"] for s in state["statuses"][writes:]] == ["pending", "success"]
+
+
 @pytest.mark.parametrize("view", ["empty", "peer-only", "old-head"])
 def test_api_missing_owner_cannot_prove_unique_or_shared(api_fixture, policy, view):
     api, state = api_fixture
@@ -1702,9 +1733,11 @@ def test_status_422_is_terminal_error_not_compliance(api_fixture, policy, capaci
     assert len(posts) == (2 if stage == "verdict" else 1)
 
 
-@pytest.mark.parametrize("missing_on", [None, 0, 1])
+@pytest.mark.parametrize("missing_on,unavailable",
+                         [(None, False), (0, False), (1, False), (0, True), (1, True)])
 @pytest.mark.parametrize("stage", ["pending", "verdict"])
-def test_status_422_settled_only_in_current_plan(api_fixture, policy, missing_on, stage):
+def test_status_422_settled_only_in_current_plan(
+        api_fixture, policy, missing_on, unavailable, stage):
     from io import BytesIO
 
     from tools.governance.check_knowledge_model_policy import GitHubHTTPError
@@ -1728,7 +1761,9 @@ def test_status_422_settled_only_in_current_plan(api_fixture, policy, missing_on
     api.request = request
     plan = {"completed": {}}
     for attempt in range(2):
-        api.pages = incomplete if attempt == missing_on else pages
+        if unavailable and attempt == missing_on:
+            fail_open_list(state, 1)
+        api.pages = incomplete if not unavailable and attempt == missing_on else pages
         results = check_prs(api, policy, BASE, False, [123], plan=plan)
         assert results[0]["kind"] == "status-rejected"  # 900 is not capacity evidence.
         assert exit_code(results) == EXIT_NONCOMPLIANT
