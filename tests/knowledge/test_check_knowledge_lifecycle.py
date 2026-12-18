@@ -11,7 +11,7 @@ from tests.knowledge.test_record_contract import DEADLINE, action, edge, key, re
 from tools.knowledge import check_knowledge_lifecycle as command
 from tools.knowledge.check_knowledge_lifecycle import main
 from tools.knowledge.lifecycle_capacity import LIMITS
-from tools.knowledge.lifecycle_inputs import INVENTORIES, RECORDS, Incomplete
+from tools.knowledge.lifecycle_inputs import INVENTORIES, RECORDS, Incomplete, ParentMismatch
 from tools.knowledge.lifecycle_records import Records
 from tools.knowledge.lifecycle_release import Release
 
@@ -42,7 +42,49 @@ def check(capsys, head, *args, expected=0):
     report = json.loads(out)
     assert code == expected, report.get("error")
     assert report["status"] in err
+    if "revisions" in report:
+        assert len(err.splitlines()) == 1
     return report
+
+
+@pytest.mark.parametrize("event,actual", [
+    ("XH", "BH"), ("BX", "BH"), ("HB", "BH"), ("XB", "BH"),
+    ("BH", "B"), ("BH", ""), ("BH", "BHX"),
+])
+def test_parent_mismatch_explains_only_the_missing_comparison(repo, capsys, event, actual):
+    base = commit()
+    ids = {"B": base, "H": commit(base, message="head"), "X": commit(base, message="other")}
+    parents = [ids[key] for key in actual]
+    candidate = commit(*parents, message="candidate")
+    git("update-ref", "HEAD", candidate)
+    base, head = (ids[key] for key in event)
+
+    assert main(["--head", head, "--base", base, "--as-of", DEADLINE]) == 3
+    out, err = capsys.readouterr()
+    expected = {"schema_version": 1, "as_of": DEADLINE, "status": "incomplete",
+                "error": "candidate must have the ordered event parents"}
+    assert out == json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n"
+    shown = ",".join(parents[:2]) + (",..." if len(parents) > 2 else "")
+    assert err.splitlines() == [
+        f"Knowledge lifecycle comparison not run. candidate={candidate} "
+        f"expected_parents=[{base},{head}] actual_count={len(parents)} actual_parents=[{shown}]",
+        "Knowledge lifecycle incomplete {}",
+    ]
+
+
+def test_invalid_event_gets_no_parent_diagnostic(repo, capsys):
+    head = commit()
+    assert main(["--head", head, "--base", "not-an-object", "--as-of", DEADLINE]) == 3
+    assert capsys.readouterr().err == "Knowledge lifecycle incomplete {}\n"
+
+
+def test_parent_diagnostic_requires_full_oids_and_caps_the_parent_list():
+    base, head, candidate = ("a" * 64, "b" * 64, "c" * 64)
+    parents = ["d" * 64, "e" * 64, "f" * 64]
+    detail = ParentMismatch(base, head, candidate, parents).diagnostic
+    assert detail.endswith(f"actual_count=3 actual_parents=[{parents[0]},{parents[1]},...]")
+    assert ParentMismatch(base, head, candidate[:12], parents).diagnostic is None
+    assert ParentMismatch(base, head, candidate, [*parents, "not-an-oid"]).diagnostic is None
 
 
 def test_scheduled_reports_are_repeatable_bound_to_one_snapshot_and_read_only(source, capsys):
