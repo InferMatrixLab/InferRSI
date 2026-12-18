@@ -98,7 +98,6 @@ def build_catalog(
     """Render a complete staging set. Only actual Git bytes get Git fingerprints."""
     owners, revision, hashes = _pinned(project, source_revision)
     if for_package:
-        # Git may reverse checkout filters. Installed readers only see the copied bytes.
         for path, digest in hashes.items():
             if hashlib.sha256((project / path).read_bytes()).hexdigest() != digest:
                 raise ValueError(f"Packaged bytes must match their Git fingerprint: {path}")
