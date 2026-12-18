@@ -80,7 +80,9 @@ def _receipt(root: Path, path: str, field: str, gaps: list) -> dict | None:
     return None
 
 
-def _check_steps(root: Path, row: dict, sampling: dict, gaps: list, *, measured: bool) -> None:
+def _check_steps(
+    root: Path, row: dict, sampling: dict, gaps: list, *, check_measurements: bool,
+) -> None:
     """Locate the precise missing receipt even when native verification gives a group reason."""
     execution = row["execution"]
     steps = {step["id"]: step for step in execution.get("steps", [])}
@@ -103,10 +105,10 @@ def _check_steps(root: Path, row: dict, sampling: dict, gaps: list, *, measured:
             gaps.append(gap(name, "mismatch", "step_did_not_pass", row["path"]))
 
     # A rejected precheck terminates execution before any measurement is expected.
-    if (measured or row["assessment"].get("reason") == "functional_check_rejected"
+    if (check_measurements or row["assessment"].get("reason") == "functional_check_rejected"
             or ("precheck" in steps and steps["precheck"].get("status") != "skipped")):
         check("precheck")
-    if not measured:
+    if not check_measurements:
         return
     count, warmups = sampling["repetitions"], sampling["warmups"]
     if count + warmups > len(steps):
@@ -163,6 +165,8 @@ def _cleanup(root: Path, row: dict, state: dict, gaps: list, *, unrun: bool) -> 
         return cleanup
     if not service and (row["kind"] == "refresh" or row["assessment"].get("verdict") != "PASS"):
         return cleanup
+    if service.get("status") != "completed" and row["assessment"].get("verdict") == "PASS":
+        gaps.append(gap("service", "mismatch", "service_not_completed", row["path"]))
     if service.get("owner_path") != "service/owner.json":
         gaps.append(gap("cleanup", "unverified", "unverified_service_owner", row["path"]))
         return cleanup
@@ -234,6 +238,16 @@ def project(root: Path, plan: dict, state: dict, row: dict, *, unrun: bool) -> d
         sampling = plan["evaluation_settings"]["sampling"]
         if kind in ("round", "baseline", "final"):
             result["sampling"] = sampling["candidate" if kind == "round" else kind]
+            # Precheck receipts belong to the execution, independently of candidate eligibility.
+            check_measurements = kind == "round" and (
+                row["assessment"].get("verdict") == "PASS" or bool(execution.get("measurements"))
+            )
+            _check_steps(root, row, result["sampling"], gaps, check_measurements=check_measurements)
+            if check_measurements:
+                measurements = dict(execution.get("measurements") or {})
+                measurements.setdefault("samples", None)
+                measurements.setdefault("values", None)
+                result["execution"]["measurements"] = measurements
         elif kind == "search" and row.get("role") in sampling:
             result["sampling"] = sampling[row["role"]]
         if kind in ("refresh", "stage_refresh"):
@@ -246,14 +260,5 @@ def project(root: Path, plan: dict, state: dict, row: dict, *, unrun: bool) -> d
                 result["execution"]["runs"] = [
                     {**_execution(run), **fields(run, "assessment")} for run in execution["runs"]
                 ]
-        if kind == "round":
-            measured = (row["assessment"].get("verdict") == "PASS"
-                        or bool(execution.get("measurements")))
-            _check_steps(root, row, sampling["candidate"], gaps, measured=measured)
-            if measured:
-                measurements = dict(execution.get("measurements") or {})
-                measurements.setdefault("samples", None)
-                measurements.setdefault("values", None)
-                result["execution"]["measurements"] = measurements
     result["cleanup"] = _cleanup(root, row, state, gaps, unrun=unrun)
     return result

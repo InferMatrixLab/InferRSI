@@ -316,6 +316,22 @@ def test_rejection_reason_cannot_bypass_native_verification(committed):
     assert {"precheck", "quality"} <= {g["field"] for g in item["gaps"]}
 
 
+@pytest.mark.parametrize("status", ["failed", "running"])
+def test_incomplete_service_cannot_qualify_with_an_empty_domain(committed, status):
+    state = _state(committed)
+    row = state["attempts"][-1]
+    step = next(s for s in row["execution"]["steps"] if s["id"] == "service")
+    assert step["status"] == "completed"
+    assert collect_settlement(committed)["records"][-1]["current_eligible"]
+    step["status"] = status
+    _store(committed, state)
+    item = collect_settlement(committed)["records"][-1]
+    assert item["assessment"] == row["assessment"] and item["assessment"]["verdict"] == "PASS"
+    assert item["cleanup"]["domain_empty"] is True and item["current_eligible"] is False
+    expected = observation.gap("service", "mismatch", "service_not_completed", row["path"])
+    assert expected in item["gaps"]
+
+
 @pytest.mark.parametrize("failure", ["step", "result"])
 def test_failed_stop_cannot_certify_cleanup(committed, failure):
     state = _state(committed)
@@ -436,7 +452,7 @@ def test_snapshot_budget_is_cumulative_and_local_to_each_root(committed, tmp_pat
     shutil.copytree(committed, peer)
     budget = sum(path.stat().st_size for path in committed.rglob("*.json"))
     monkeypatch.setattr(observation, "MAX_JSON_BYTES", budget)
-    _write(peer / "extra.json", {})
+    _write(peer / "extra.JSON", {})
     bad, good = collect_settlements([(peer, None), (committed, None)])["sessions"]
     assert bad["gaps"][0]["reason"] == "snapshot_byte_limit" and not bad["records"]
     assert good["status"] == "observed"
@@ -517,12 +533,8 @@ def test_damaged_root_isolated_from_valid_peer_and_noncommitted_files(committed,
         assert collect_settlement(damaged)["gaps"][0]["reason_kind"] == "unsafe"
 
 
-@pytest.mark.parametrize(("path", "key", "conflict"), [
-    ("state.json", "pending", {"attempt_id": "busy"}),
-    ("zygote/campaign-owner.json", "state", "active"),
-    ("zygote/cleanup-receipt.json", "cleanup_complete", False),
-])
-def test_ambiguous_activity_never_publishes_a_snapshot(committed, tmp_path, path, key, conflict):
+@pytest.fixture
+def cleaned_peer(committed, tmp_path):
     peer = shutil.copytree(committed, tmp_path / "ambiguous")
     (peer / "zygote").mkdir(exist_ok=True)
     _write(peer / "zygote/campaign-owner.json", {"state": "cleaned", "campaign_id": "cpu"})
@@ -531,6 +543,18 @@ def test_ambiguous_activity_never_publishes_a_snapshot(committed, tmp_path, path
         "hbm_baseline_kind": "pre_campaign",
     })
     assert collect_settlement(peer)["records"][-1]["current_eligible"]
+    return peer
+
+
+@pytest.mark.parametrize(("path", "key", "conflict"), [
+    ("state.json", "pending", {"attempt_id": "busy"}),
+    ("zygote/campaign-owner.json", "state", "active"),
+    ("zygote/cleanup-receipt.json", "cleanup_complete", False),
+])
+def test_ambiguous_activity_never_publishes_a_snapshot(
+    committed, cleaned_peer, path, key, conflict,
+):
+    peer = cleaned_peer
     target = peer / path
     members = target.read_text(encoding="utf-8").strip()[1:-1]
     duplicate = f'"{key}":{json.dumps(conflict)}'
@@ -540,6 +564,61 @@ def test_ambiguous_activity_never_publishes_a_snapshot(committed, tmp_path, path
         assert bad["status"] == "quarantined" and not bad["records"]
         assert bad["gaps"] == [observation.gap(path, "invalid", "duplicate_json_member", "session")]
         assert good["status"] == "observed" and good["records"][-1]["current_eligible"]
+
+
+@pytest.mark.parametrize(("path", "member"), [
+    ("state.json", '"pending":{"attempt_id":"busy"}'),
+    ("zygote/campaign-owner.json", '"state":"active"'),
+    ("zygote/cleanup-receipt.json", '"cleanup_complete":false'),
+])
+def test_native_activity_lookup_cannot_bypass_inventory(
+    committed, cleaned_peer, monkeypatch, path, member,
+):
+    target = cleaned_peer / path
+    original = target.read_text(encoding="utf-8")
+    target.write_text("{" + member + "," + original[1:], encoding="utf-8")
+    assert collect_settlement(cleaned_peer)["gaps"][0]["reason"] == "duplicate_json_member"
+    entries = observation._entries
+
+    def visible_names(directory):
+        # A case-insensitive directory exposes one entry even when both spellings open it.
+        return (p for p in entries(directory) if p.name != target.name or p.parent != target.parent)
+
+    for alias in (target.with_name(target.name.capitalize()), target.with_suffix(".JSON")):
+        target.rename(target.with_suffix(".tmp")).rename(alias)
+        emulate = not target.exists()
+        if emulate:
+            target.hardlink_to(alias)
+        assert target.samefile(alias)
+        with monkeypatch.context() as patch:
+            if emulate:
+                patch.setattr(observation, "_entries", visible_names)
+            bad, good = collect_settlements([(cleaned_peer, None), (committed, None)])["sessions"]
+        assert bad["status"] == "quarantined" and not bad["records"]
+        assert bad["gaps"] == [
+            observation.gap(path, "unsafe", "noncanonical_activity_path", "session")
+        ]
+        assert good["records"][-1]["current_eligible"]
+        if emulate:
+            target.unlink()
+        alias.rename(alias.with_suffix(".tmp")).rename(target)
+
+
+def test_activity_lookup_must_still_identify_the_inventoried_file(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    root.mkdir()
+    state = root / "state.json"
+    _write(state, {"pending": None})
+    replacement = tmp_path / "replacement"
+    shutil.copyfile(state, replacement)
+
+    def replace_after_read(directory):
+        yield state
+        replacement.replace(state)
+
+    monkeypatch.setattr(observation, "_entries", replace_after_read)
+    with pytest.raises(observation.ObservationError, match="changed_during_observation"):
+        observation.inventory(root)
 
 
 def test_quiescence_is_checked_before_and_after_native_read(committed, monkeypatch):

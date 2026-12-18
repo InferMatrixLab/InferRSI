@@ -122,6 +122,42 @@ def test_collect_preserves_native_results_and_resolves_only_bound_attempt(campai
     assert [r["request_indices"] for r in (a, b, invalid)] == [[0, 2], [1], [3]]
 
 
+@pytest.mark.parametrize("kind", ["baseline", "final"])
+def test_audit_and_bound_reads_report_missing_precheck(campaign, tmp_path, kind):
+    begin(campaign)
+    submit(campaign, a=90)
+    call(campaign, "final", "--reason", "Completed fixture")
+    root = campaign["root"]
+    state = json.loads((root / "state.json").read_bytes())
+    row = next(a for a in state["attempts"] if a["kind"] == kind)
+    request = {
+        "root": str(root), "session_id": f"{root.stat().st_dev}:{root.stat().st_ino}",
+        "pool_id": "pool", "slot_id": "A", "slot_generation": 1, "operation_id": "op",
+        "source_revision": "source", "revision": row["revision"], "attempt_id": row["attempt_id"],
+        "reference_epoch": row["reference_epoch"], "protocol_id": state["protocol_id"],
+        "run_id": row["execution"]["binding"]["run_id"],
+    }
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps({"version": 1, "requests": [request]}), encoding="utf-8")
+
+    def read(flag, value):
+        result = _dispatch(["stream-pool", "collect", flag, str(value)])
+        assert result["code"] == 0, result["stdout"]
+        session, = json.loads(result["stdout"])["sessions"]
+        return next(r for r in session["records"] if r["kind"] == kind)
+
+    before = read("--session", root)
+    assert before == read("--request", path)
+    assert before["assessment"]["verdict"] == "PASS" and not before["current_eligible"]
+    source = f"{row['path']}/execution/precheck/result.json"
+    (root / source).unlink()
+    after = read("--session", root)
+    assert after == read("--request", path)
+    gap = {"field": "precheck", "reason_kind": "missing", "reason": "missing_receipt",
+           "source": source}
+    assert after == {**before, "gaps": [*before["gaps"], gap]}
+
+
 def test_invalid_unicode_cannot_suppress_independent_results(campaign, tmp_path):
     begin(campaign)
     submit(campaign, a=90)

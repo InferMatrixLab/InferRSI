@@ -15,9 +15,7 @@ from .receipts import content, identifier, sequence
 # arbitrarily large snapshot of small records, even while the writer is stopped.
 MAX_JSON_BYTES = 64 * 1024 * 1024
 MAX_ENTRIES = 65536
-_ACTIVITY_RECORDS = {
-    Path("state.json"), Path("zygote/campaign-owner.json"), Path("zygote/cleanup-receipt.json"),
-}
+_ACTIVITY_RECORDS = ("state.json", "zygote/campaign-owner.json", "zygote/cleanup-receipt.json")
 
 
 class ObservationError(ValueError):
@@ -59,6 +57,21 @@ def _check_activity_members(path: Path, data: bytes) -> None:
     json.loads(data.decode("utf-8"), object_pairs_hook=unique)
 
 
+def _verify_activity_paths(root: Path, entries: dict[str, os.stat_result]) -> None:
+    """Match each native lookup to the exact directory entry whose bytes were checked."""
+    for name in _ACTIVITY_RECORDS:
+        try:
+            actual = (root / name).lstat()
+        except FileNotFoundError:
+            if name in entries:
+                raise ObservationError("pending", name, "changed_during_observation") from None
+            continue
+        if name not in entries:
+            raise ObservationError("unsafe", name, "noncanonical_activity_path")
+        if not os.path.samestat(actual, entries[name]):
+            raise ObservationError("pending", name, "changed_during_observation")
+
+
 def inventory(root: Path, previous: dict | None = None) -> dict:
     """Retain a transient comparison of names, identities and JSON bytes, never a pool digest.
 
@@ -67,6 +80,7 @@ def inventory(root: Path, previous: dict | None = None) -> dict:
     are intentionally excluded. Reject special nodes before invoking any native reader.
     """
     files: dict = {}
+    activity: dict[str, os.stat_result] = {}
     pending = [root]
     remaining = MAX_JSON_BYTES
     count = 0
@@ -84,7 +98,7 @@ def inventory(root: Path, previous: dict | None = None) -> dict:
                 pending.append(path)
             elif not stat.S_ISREG(info.st_mode):
                 raise ObservationError("unsafe", "root", "symbolic_or_special_entry")
-            elif path.suffix == ".json":
+            elif path.suffix.casefold() == ".json":
                 if info.st_size > service_io.JSON_SIZE_LIMIT:
                     raise ObservationError("invalid", "root", "oversized_json")
                 remaining -= info.st_size
@@ -95,15 +109,19 @@ def inventory(root: Path, previous: dict | None = None) -> dict:
                 if len(data) != info.st_size:
                     raise ObservationError("pending", "root", "changed_during_observation")
             name = path.relative_to(root)
-            if previous is None:
+            # String comparison preserves spelling even where Path equality folds case.
+            if data is not None and name.as_posix() in _ACTIVITY_RECORDS:
+                activity[name.as_posix()] = info
                 # The second pass requires byte identity with these validated documents.
-                if data is not None and name in _ACTIVITY_RECORDS:
+                if previous is None:
                     _check_activity_members(name, data)
+            if previous is None:
                 files[name] = (metadata, data)
             elif previous.get(name) != (metadata, data):
                 raise ObservationError("pending", "root", "changed_during_observation")
     if previous is not None and count != len(previous):
         raise ObservationError("pending", "root", "changed_during_observation")
+    _verify_activity_paths(root, activity)
     return files
 
 

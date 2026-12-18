@@ -640,8 +640,11 @@ session. The collector checks the root, directory entries, JSON contents,
 pending state and search cleanup before and after observation. These checks
 detect drift but cannot provide a consistent view of a live writer. Duplicate
 JSON members in the session state, Zygote owner or Zygote cleanup receipt
-quarantine the root regardless of member order. Any symbolic link, special
-file or JSON file larger than 4 MiB prevents a snapshot.
+quarantine the root regardless of member order. On each pass the native
+lookup for each of these files must match the exact spelling and file
+identity in the inventory, even on a case-insensitive volume. Any symbolic
+link, special file or JSON file larger than 4 MiB prevents a snapshot.
+JSON size limits apply regardless of the extension's capitalization.
 The collector limits each root to 65,536 entries and 64 MiB of JSON in total.
 It compares the second pass one file at a time. A limit violation quarantines
 that root and leaves the other requests available for inspection.
@@ -711,9 +714,11 @@ An observed session includes the following fields.
 | Record `current_eligible` | Boolean check of current native evidence | Requires a completed ordinary candidate with a literal eligible PASS, current acceptance and verified evidence. Search-only, interrupted, unrun, baseline, final and refresh records cannot qualify. |
 | `gaps[]`, record `gaps[]`, `pool_gaps[]` | Collector diagnostics with string `field`, `source`, `reason_kind` and `reason` | Missing required fields are null with a reason. Optional fields such as `qualification` remain absent when inapplicable. Unavailable contexts affect only attempts that reference them. Native sessions alone cannot establish S0, S2 or same-window canary evidence. No archive decision is made. |
 
-An executed precheck requires a retained receipt even when functional
-rejection prevents measurement. A rejection before execution has no such
-obligation. A stop receipt supports cleanup only if both the stop step and
+Baseline, round and Final attempts require a receipt for each executed
+precheck, even when functional rejection prevents measurement. A rejection
+before execution has no such obligation. An empty service domain cannot
+establish completion if the service step failed or is still running.
+A stop receipt supports cleanup only if both the stop step and
 its matching result completed and the result confirms cleanup. Missing or
 contradictory evidence leaves the native assessment intact and prevents
 current eligibility.
