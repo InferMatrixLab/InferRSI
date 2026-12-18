@@ -25,23 +25,33 @@ GPL-2.0) on 2026-12-18. Empirical validation is `not_run`.
 
 ## 3. IRQ affinity and `irqbalance` contracts (`linux` @ `adc21867`, `irqbalance` @ `eba3d627`)
 
-- **Procfs controls (`Documentation/core-api/irq/irq-affinity.rst`):**
-  `/proc/irq/<IRQ>/smp_affinity_list` (preferred over hex `smp_affinity`
-  bitmasks on large CPU counts) limits permitted CPUs for unmanaged IRQs;
-  `/proc/irq/default_smp_affinity` (default `0xffffffff`) sets the mask for
-  newly activated IRQs. Turning off all CPUs is disallowed; controllers without
-  affinity support leave the value unchanged.
+- **Procfs controls (`Documentation/core-api/irq/irq-affinity.rst`, `kernel/irq/proc.c:233-253`):**
+  `/proc/irq/<IRQ>/smp_affinity_list` accepts a CPU list (preferred over hex
+  `smp_affinity` bitmasks on large CPU counts) to limit permitted CPUs for
+  unmanaged IRQs. `/proc/irq/default_smp_affinity` (default `0xffffffff`)
+  accepts **only a hex bitmap** (`cpumask_parse_user` in
+  `default_affinity_write`), not a CPU list, and sets the mask for newly
+  activated IRQs; read both files back after writing to verify the effective
+  mask. Turning off all online CPUs is disallowed (`-EINVAL`); controllers
+  without affinity support leave the value unchanged.
 - **Boot-time default (`kernel-parameters.txt:2382-2383`):** `irqaffinity=<cpu-list>`
   sets the default IRQ affinity mask at boot.
 - **`irqbalance` banned CPU resolution (`irqbalance.1:167-188`, `cputree.c:111-165`):**
-  1. `IRQBALANCE_BANNED_CPUS` (hex mask) is deprecated and logs a warning to
-     switch to `IRQBALANCE_BANNED_CPULIST`.
-  2. When `IRQBALANCE_BANNED_CPULIST` is **unset**, `setup_banned_cpus()` reads
-     `/sys/devices/system/cpu/isolated` and `/sys/devices/system/cpu/nohz_full`
-     and ORs them into `banned_cpus`.
-  3. When `IRQBALANCE_BANNED_CPULIST=` is set to an **empty string**, `env` is
-     non-NULL and returns early with an empty banned mask, permitting IRQ
-     placement on isolated CPUs.
+  1. `setup_banned_cpus()` evaluates deprecated `IRQBALANCE_BANNED_CPUS` (hex
+     mask) **first** (`cputree.c:136-142`): if set and non-empty, it parses that
+     mask, logs a deprecation warning, and jumps to `out:`, bypassing both
+     `IRQBALANCE_BANNED_CPULIST` and automatic isolation fallback. Always clear
+     any legacy `IRQBALANCE_BANNED_CPUS` before migrating to
+     `IRQBALANCE_BANNED_CPULIST` or relying on automatic banning, and verify the
+     effective banned mask.
+  2. Next (`cputree.c:144-148`), if `IRQBALANCE_BANNED_CPULIST` is set (non-NULL),
+     it parses the CPU list and jumps to `out:`. Setting an **empty string**
+     (`IRQBALANCE_BANNED_CPULIST=`) returns early with an empty banned mask,
+     permitting IRQ placement on isolated CPUs (`irqbalance.1:186-187`).
+  3. Only when **both** `IRQBALANCE_BANNED_CPUS` (non-empty) and
+     `IRQBALANCE_BANNED_CPULIST` (set) are absent (`cputree.c:150-164`) does
+     `setup_banned_cpus()` read `/sys/devices/system/cpu/isolated` and
+     `/sys/devices/system/cpu/nohz_full` and OR them into `banned_cpus`.
   4. Use `--banirq=<n>` or `--banmod=<mod>` to exempt specific IRQs/drivers so
      manual `/proc/irq/*` pinning persists.
 

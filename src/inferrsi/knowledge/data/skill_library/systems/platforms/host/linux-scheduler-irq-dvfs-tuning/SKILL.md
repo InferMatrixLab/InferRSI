@@ -40,6 +40,7 @@ metadata:
             "Documentation/timers/no_hz.rst",
             "Documentation/scheduler/sched-rt-group.rst",
             "Documentation/core-api/irq/irq-affinity.rst",
+            "kernel/irq/proc.c",
             "Documentation/admin-guide/pm/cpufreq.rst",
             "Documentation/admin-guide/pm/intel_pstate.rst",
             "Documentation/admin-guide/pm/amd-pstate.rst",
@@ -49,7 +50,7 @@ metadata:
           ],
           "readset": "references/sources.md",
           "license": "GPL-2.0",
-          "scope": "Linux v6.12 kernel documentation for isolcpus/nohz_full/rcu_nocbs/irqaffinity boot parameters, cgroup v2 cpuset.cpus.partition=isolated, sched_rt_period_us/sched_rt_runtime_us throttling, SMP IRQ affinity sysfs/procfs, cpufreq/intel_pstate/amd-pstate scaling controls, cpuidle state controls, and /dev/cpu_dma_latency PM QoS directly inspected; no host kernel tuning or benchmark executed."
+          "scope": "Linux v6.12 kernel documentation and kernel/irq/proc.c (default_affinity_write) for isolcpus/nohz_full/rcu_nocbs/irqaffinity boot parameters, cgroup v2 cpuset.cpus.partition=isolated, sched_rt_period_us/sched_rt_runtime_us throttling, SMP IRQ affinity sysfs/procfs, cpufreq/intel_pstate/amd-pstate scaling controls, cpuidle state controls, and /dev/cpu_dma_latency PM QoS directly inspected; no host kernel tuning or benchmark executed."
         },
         {
           "type": "git",
@@ -98,7 +99,7 @@ metadata:
       "recommendations": [
         "Prefer dynamic cgroup v2 cpuset.cpus.partition=isolated over deprecated boot-time isolcpus=domain whenever workload layouts change; if boot-time isolcpus=nohz or nohz_full= is used, reserve housekeeping CPUs (boot CPU stays outside nohz_full) and steer /sys/devices/virtual/workqueue/cpumask off isolated cores.",
         "Protect interactive inference/proxy threads conservatively with chrt (-r/-f plus --reset-on-fork) only after verifying housekeeping capacity, and keep default sched_rt_period_us=1000000 / sched_rt_runtime_us=950000 (5% non-RT recovery headroom) unless an audited single-tenant RT budget requires changing it; use ionice -c 3 (idle) or low best-effort (-c 2 -n 7) only on block-scheduler paths that enforce I/O priorities.",
-        "Separate hardware IRQs from isolated worker cores via /proc/irq/<IRQ>/smp_affinity_list and irqbalance IRQBALANCE_BANNED_CPULIST (never set an empty IRQBALANCE_BANNED_CPULIST= which clears default /sys/devices/system/cpu/{isolated,nohz_full} banning); remember managed_irq affinity is kernel-owned and cannot be written via /proc/irq/*.",
+        "Separate hardware IRQs from isolated worker cores via /proc/irq/<IRQ>/smp_affinity_list (CPU list) and /proc/irq/default_smp_affinity (hex bitmap), and configure irqbalance with IRQBALANCE_BANNED_CPULIST after unsetting any legacy non-empty IRQBALANCE_BANNED_CPUS (which takes precedence and returns early before checking IRQBALANCE_BANNED_CPULIST or /sys/devices/system/cpu/{isolated,nohz_full}); never set an empty IRQBALANCE_BANNED_CPULIST= which clears the banned mask; remember managed_irq affinity is kernel-owned and cannot be written via /proc/irq/*.",
         "Eliminate CPU frequency ramp and deep C-state wake jitter by verifying scaling_driver (intel_pstate active vs passive, amd_pstate active/guided/passive), setting scaling_governor=performance or matching EPP/boost limits, and clamping deep C-state latency via per-CPU pm_qos_resume_latency_us or an open /dev/cpu_dma_latency file descriptor (closing the fd immediately removes the QoS request)."
       ],
       "validation_plan": [
@@ -174,11 +175,12 @@ hosts), record a rollback snapshot:
    - `isolcpus=[flag-list,]<cpu-list>` (default flag `domain`) is marked
      **deprecated** for `domain` isolation because CPUs cannot be returned to
      scheduling domains without rebooting.
-   - `isolcpus=nohz,<cpus>` or `nohz_full=<cpus>` (requires
-     `CONFIG_NO_HZ_FULL=y`) stops scheduling-clock ticks only when a CPU has a
-     single runnable task, automatically offloads RCU callbacks (equivalent to
-     `rcu_nocbs=`), and always keeps at least the boot CPU outside the range
-     for timekeeping.
+   - `nohz_full=<cpus>` (requires `CONFIG_NO_HZ_FULL=y`) stops scheduling-clock
+     ticks when a CPU is idle or has a single runnable task, automatically
+     offloads RCU callbacks (equivalent to `rcu_nocbs=`), and always keeps at
+     least the boot CPU outside the range for timekeeping. `isolcpus=nohz,<cpus>`
+     disables the single-task tick and offloads a residual 1 Hz tick to unbound
+     workqueues.
    - **Residual 1 Hz tick & workqueue trap:** `isolcpus=nohz` offloads a
      residual 1 Hz tick to unbound workqueues, whose default
      `/sys/devices/virtual/workqueue/cpumask` spans all CPUs; restrict
@@ -211,11 +213,15 @@ hosts), record a rollback snapshot:
 
 ## 4. Isolate hardware IRQs (`smp_affinity_list`, `irqbalance`)
 
-1. **Unmanaged IRQs (`irq-affinity.rst`):** write housekeeping CPU lists to
-   `/proc/irq/<IRQ>/smp_affinity_list` (preferred over hex bitmasks on large
-   core-count hosts) and `/proc/irq/default_smp_affinity` for newly allocated
-   IRQs. Turning off all CPUs is rejected, and IRQ controllers without affinity
-   support ignore writes.
+1. **Unmanaged IRQs (`irq-affinity.rst`, `kernel/irq/proc.c`):** write
+   housekeeping CPU lists (e.g., `0-3`) to `/proc/irq/<IRQ>/smp_affinity_list`
+   (preferred over hex bitmasks on large core-count hosts), and write a **hex
+   bitmap** (not a CPU list; parsed via `cpumask_parse_user` in
+   `default_affinity_write` at `kernel/irq/proc.c:233-245`) to
+   `/proc/irq/default_smp_affinity` for newly allocated IRQs. Read back both
+   files after writing to confirm the effective CPU mask. Turning off all CPUs
+   is rejected (`-EINVAL`), and IRQ controllers without affinity support ignore
+   writes.
 2. **Managed IRQs (`kernel-parameters.txt` `isolcpus=managed_irq`):** managed
    interrupts (common on multi-queue NVMe and modern NICs) are kernel-owned and
    **cannot** be reassigned through `/proc/irq/*`. Booting with
@@ -223,14 +229,16 @@ hosts), record a rollback snapshot:
    isolated and housekeeping CPUs onto housekeeping CPUs; queues whose mask
    contains only isolated CPUs remain bound to those CPUs and fire only when
    tasks on those CPUs submit I/O.
-3. **`irqbalance` coordination (`irqbalance.1`, `cputree.c`):** by default,
-   `irqbalance` automatically bans CPUs listed in
-   `/sys/devices/system/cpu/isolated` and `/sys/devices/system/cpu/nohz_full`.
-   When manually overriding, set `IRQBALANCE_BANNED_CPULIST=<cpulist>` (do not
-   use deprecated `IRQBALANCE_BANNED_CPUS`), or ban specific devices with
-   `--banirq` / `--banmod`. **Trap:** setting an empty
-   `IRQBALANCE_BANNED_CPULIST=` clears the banned mask and allows `irqbalance`
-   to place IRQs onto isolated CPUs (`irqbalance.1:186-187`).
+3. **`irqbalance` coordination (`irqbalance.1`, `cputree.c:136-165`):**
+   `setup_banned_cpus()` checks deprecated `IRQBALANCE_BANNED_CPUS` **first**;
+   if non-empty, it parses that hex mask and returns early, overriding both
+   `IRQBALANCE_BANNED_CPULIST` and automatic `/sys/devices/system/cpu/{isolated,nohz_full}`
+   detection. Always clear/unset legacy `IRQBALANCE_BANNED_CPUS` before relying
+   on `IRQBALANCE_BANNED_CPULIST=<cpulist>` or automatic banning, and verify the
+   effective banned mask (`irqbalance` `setup` socket query or daemon logs). Use
+   `--banirq` / `--banmod` for device-specific exemptions. **Trap:** setting an
+   empty `IRQBALANCE_BANNED_CPULIST=` clears the banned mask and allows
+   `irqbalance` to place IRQs onto isolated CPUs (`irqbalance.1:186-187`).
 
 ## 5. Stabilize CPU frequency (DVFS) and C-state wake latency
 

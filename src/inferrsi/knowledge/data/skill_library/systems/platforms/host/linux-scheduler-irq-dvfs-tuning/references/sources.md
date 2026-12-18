@@ -15,6 +15,7 @@ No host scheduler, IRQ affinity, CPUFreq, or CPUIdle benchmark was executed
      `Documentation/timers/no_hz.rst`,
      `Documentation/scheduler/sched-rt-group.rst`,
      `Documentation/core-api/irq/irq-affinity.rst`,
+     `kernel/irq/proc.c`,
      `Documentation/admin-guide/pm/cpufreq.rst`,
      `Documentation/admin-guide/pm/intel_pstate.rst`,
      `Documentation/admin-guide/pm/amd-pstate.rst`,
@@ -35,8 +36,7 @@ No host scheduler, IRQ affinity, CPUFreq, or CPUIdle benchmark was executed
 
 1. **Overlap boundaries:** `os-process-placement` owns NUMA pinning, thread
    environment variables, and container flags/ulimits; `cgroup-resource-controls`
-   owns cgroup v2 CPU/memory/IO quotas and PSI triage;
-   This skill
+   owns cgroup v2 CPU/memory/IO quotas and PSI triage. This skill
    owns core/IRQ isolation (`isolcpus`, `nohz_full`, `cpuset.cpus.partition=isolated`,
    `smp_affinity_list`, `irqbalance`), RT/IO priorities (`chrt`, `ionice`,
    `sched_rt_runtime_us`), and CPU DVFS/C-state latency controls.
