@@ -264,6 +264,44 @@ def test_phase_schedule_cannot_hide_failed_pair_after_authorization(tmp_path):
     assert not (output / "report.json").exists()
 
 
+def test_rerun_checks_every_probe_even_when_named_rerun(tmp_path):
+    from inferrsi.apps.workflows.improvement import rerun_assessment
+
+    _, _, output, _, _ = run(tmp_path)
+    probe = compare.read_report(output / "results/inv")
+    rerun = compare.read_report(output / "results/rerun")
+    policy = SelectionPolicy(0.5, 0)
+    assert rerun_assessment(rerun, {"rerun": probe}, policy)["eligible"]
+    assert rerun_assessment(rerun, {"inv": rerun}, policy)["eligible"]
+    worse = rerun_assessment(probe, {"rerun": rerun}, policy)
+    assert not worse["eligible"] and worse["reason"] == "worse_than_eligible_probe"
+
+    drifted = copy.deepcopy(rerun)
+    drifted["pairs"][1]["baseline"]["verdict"] = "PASS"
+    collision = rerun_assessment(drifted, {"rerun": probe}, policy)
+    assert not collision["eligible"] and collision["reason"] == "unstable_baseline"
+
+
+def test_rerun_checks_uncertainty_before_baseline_drift(tmp_path):
+    from inferrsi.apps.workflows.improvement import rerun_assessment
+
+    _, _, output, _, _ = run(tmp_path)
+    probe = compare.read_report(output / "results/inv")
+    rerun = compare.read_report(output / "results/rerun")
+    policy = SelectionPolicy(0.5, 0)
+    drifted = copy.deepcopy(rerun)
+    drifted["pairs"][1]["baseline"]["verdict"] = "PASS"
+    incomplete = copy.deepcopy(probe)
+    incomplete["status"]["execution_state"] = "incomplete"
+    probe["pairs"][0]["candidate"]["observations"]["usage"] = None
+    for uncertain in (probe, incomplete):
+        probes = {"inv": uncertain}
+        assert choose(probes, policy, composable=False)["successor"] == "h0"
+        for observation in (rerun, drifted):
+            result = rerun_assessment(observation, probes, policy)
+            assert not result["eligible"] and result["reason"] == "uncertain_probe"
+
+
 def test_rerun_with_unstable_baseline_is_rejected(tmp_path):
     from inferrsi.apps.workflows.improvement import rerun_assessment
 
@@ -280,13 +318,20 @@ def test_rerun_with_unstable_baseline_is_rejected(tmp_path):
 def test_metadata_prefix_cannot_be_changed_via_crlf_or_embedded_delimiter(
         tmp_path, newline, description):
     config, repo = fixture(tmp_path)
-    path = repo / "library/selected/SKILL.md"
+    relative = "library/selected/SKILL.md"
     source = newline.join(("---", "name: selected", f"description: {description}",
                            "license: UNKNOWN", "---", "Old body", ""))
-    path.write_bytes(source.encode())
-    git(repo, "add", "library/selected/SKILL.md")
+    expected = source.encode("utf-8")
+    (repo / relative).write_bytes(expected)
+    # Freeze the exact line endings even when Git normalizes text on add.
+    oid = git(repo, "hash-object", "-w", "--no-filters", "--", relative)
+    git(repo, "update-index", "--cacheinfo", "100644", oid, relative)
     git(repo, "commit", "--quiet", "-m", "Fixture metadata prefix")
     config["baseline"] = git(repo, "rev-parse", "HEAD")
+    blob = subprocess.check_output(
+        ["git", "cat-file", "blob", config["baseline"] + ":" + relative], cwd=repo,
+    )
+    assert blob == expected
     # Body-only changes remain valid with both supported front-matter encodings.
     config["proposals"]["inv"] = {"selected/SKILL.md": source.replace("Old body", "INV enabled")}
     improve.prepare(config, repo, tmp_path / "valid")

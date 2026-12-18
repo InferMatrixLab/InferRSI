@@ -24,7 +24,8 @@ def _frozen(path, value):
 
 def _receipt(directory, stage):
     value = vbench.read(directory / "steps" / stage / "execution.json")
-    if (value.get("status") != "completed" or value.get("returncode") != 0
+    if (not isinstance(value, dict) or value.get("status") != "completed"
+            or value.get("returncode") != 0
             or value.get("cleanup_verified") is not True):
         raise ValueError("Incomplete sequential worker or unconfirmed cleanup")
 

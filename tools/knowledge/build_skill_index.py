@@ -10,23 +10,26 @@ revision must contain the indexed inputs; Git handles checkout newline filters.
 from __future__ import annotations
 
 import argparse
-import hashlib
-import io
 import json
-import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from inferrsi.knowledge.atomic import _source_snapshot
-from inferrsi.knowledge.atomic.skill_catalog import is_bytecode_cache
+from inferrsi.knowledge.atomic import _skill_build, _source_snapshot
+from inferrsi.knowledge.atomic._skill_build import (
+    _compiled,
+    _inputs,
+    _json,
+    _pinned,
+)
+from inferrsi.knowledge.atomic._skill_build import _git as _git
+from inferrsi.knowledge.atomic._skill_build import _source_hashes as _source_hashes
+from inferrsi.knowledge.atomic._skill_owners import Owners, discover
 from inferrsi.knowledge.atomic.source_catalog import COMPILED, INPUTS
 
 if __package__:
-    from .git_read import GIT_READ, GitVersionError, check_git_version
-    from .skill_owners import ROUTES, Owners, discover
+    from .git_read import GitVersionError, check_git_version
 else:  # Direct invocation: python tools/knowledge/build_skill_index.py
-    from git_read import GIT_READ, GitVersionError, check_git_version
-    from skill_owners import ROUTES, Owners, discover
+    from git_read import GitVersionError, check_git_version
 
 PROJECT = Path(__file__).resolve().parents[2]
 # The runtime reads these build products alongside the canonical owners.
@@ -38,95 +41,14 @@ PINNED_LIBRARY = Path(_source_snapshot.LIBRARY)
 REPOSITORY = _source_snapshot.REPOSITORY
 
 
-def _git(project: Path, *args: str) -> bytes:
-    return subprocess.run(
-        [*GIT_READ, "-C", str(project), *args], check=True, capture_output=True
-    ).stdout
-
-
-def _source_hashes(
-    project: Path, revision: str, paths: set[str], *, verify_checkout: bool = False,
-) -> dict[str, str]:
-    """Hash a revision, optionally verifying the inputs used for local discovery."""
-    ordered = sorted(paths)
-    requests = "".join(f"{revision}:{path}\n" for path in ordered).encode("utf-8")
-    completed = subprocess.run(
-        [*GIT_READ, "-C", str(project), "cat-file", "--batch"],
-        input=requests, check=True, capture_output=True,
-    )
-    stream = io.BytesIO(completed.stdout)
-    hashes = {}
-    for path in ordered:
-        oid, kind, size = stream.readline().split()
-        if kind != b"blob":
-            raise ValueError(f"Skill source is not a Git blob: {path}")
-        content = stream.read(int(size))
-        if stream.read(1) != b"\n":
-            raise ValueError(f"Invalid Git batch boundary for skill source: {path}")
-        if verify_checkout:
-            local = (project / path).read_bytes()
-            if local != content and (
-                local.replace(b"\r\n", b"\n") != content
-                or _git(project, "hash-object", "--", path).strip() != oid
-            ):
-                raise ValueError(f"Skill inputs differ from the source revision: {path}")
-        hashes[path] = hashlib.sha256(content).hexdigest()
-    return hashes
-
-
-def _pinned(project: Path, source_revision: str) -> tuple[Owners, str, dict[str, str]]:
-    check_git_version("Skill index generation")
-    revision = _git(project, "rev-parse", "--verify", "--end-of-options",
-                    f"{source_revision}^{{commit}}").decode().strip()
-    root = project / LIBRARY
-    owners = discover(root)
-    prefix = PINNED_LIBRARY.as_posix() + "/"
-    prefixes = tuple(prefix + item["path"] + "/" for item in owners.entries.values())
-    inputs = _inputs(root, owners.entries)
-
-    def discovery(path: str) -> bool:
-        return path.endswith("/SKILL.md") or path == prefix + ROUTES.as_posix()
-
-    inputs.update(prefix + relative.as_posix() for relative in owners.dependencies)
-    tracked = _git(project, "ls-tree", "-rz", revision, "--", str(PINNED_LIBRARY))
-    pinned = set()
-    for row in tracked.decode().split("\0"):
-        if not row:
-            continue
-        info, path = row.split("\t", 1)
-        if path in inputs or path.startswith(prefixes) or discovery(path):
-            if not info.startswith("100") or "\n" in path or "\r" in path:
-                raise ValueError(f"Unsupported skill source: {path!r}")
-            pinned.add(path)
-    if inputs != pinned:
-        raise ValueError("Skill input paths differ from the source revision; commit sources first")
-    dirty = set(_git(project, "diff", "--name-only", "-z", "--no-renames", revision,
-                     "--", str(PINNED_LIBRARY)).decode().split("\0"))
-    if dirty & inputs:
-        raise ValueError("Skill inputs differ from the source revision; commit sources first")
-    return owners, revision, _source_hashes(project, revision, inputs, verify_checkout=True)
-
-
-def _json(value: dict) -> str:
-    return json.dumps(value, ensure_ascii=False, indent=2) + "\n"
-
-
 def build_catalog(project: Path, source_revision: str) -> dict[str, str]:
-    """Render a complete staging set. Only actual Git bytes get Git fingerprints."""
-    owners, revision, hashes = _pinned(project, source_revision)
-    registry = _json({"schema_version": 1, "skills": owners.entries})
-    snapshot = _source_snapshot.manifest(
-        revision, hashes[_source_snapshot.REGISTRY], derived_registry=registry.encode("utf-8"),
-    )
-    return {
-        "skill-index.json": registry,
-        f"{COMPILED}/{INPUTS}": _json(_compiled(owners, hashes)),
-        f"{COMPILED}/{_source_snapshot.MANIFEST}": _json(snapshot),
-    }
+    check_git_version("Skill index generation")
+    return _skill_build.build_catalog(project, source_revision)
 
 
 def build_index(project: Path, source_revision: str) -> dict[str, str]:
     """Reproduce the legacy compiled pair only when the source registry is complete."""
+    check_git_version("Skill index generation")
     owners, revision, hashes = _pinned(project, source_revision)
     return _legacy(project / LIBRARY, owners, revision, hashes)
 
@@ -134,15 +56,6 @@ def build_index(project: Path, source_revision: str) -> dict[str, str]:
 def source_inputs(root: Path) -> set[str]:
     """All registered bodies/resources plus the registry that assigns their scopes."""
     return _inputs(root, discover(root).entries)
-
-
-def _inputs(root: Path, entries: dict) -> set[str]:
-    return {_source_snapshot.REGISTRY} | {
-        f"{PINNED_LIBRARY.as_posix()}/{path.relative_to(root).as_posix()}"
-        for item in entries.values()
-        for path in (root / item["path"]).rglob("*")
-        if path.is_file() and not is_bytecode_cache(path)
-    }
 
 
 def render_index(root: Path, revision: str, source_files: dict[str, str]) -> dict[str, str]:
@@ -155,18 +68,6 @@ def _legacy(root: Path, owners: Owners, revision: str, hashes: dict) -> dict[str
         raise ValueError("Deriving a new registry requires a separate --catalog-dir")
     snapshot = _source_snapshot.manifest(revision, hashes[_source_snapshot.REGISTRY])
     return {_source_snapshot.MANIFEST: _json(snapshot), INPUTS: _json(_compiled(owners, hashes))}
-
-
-def _compiled(owners: Owners, hashes: dict[str, str]) -> dict:
-    compiled = {}
-    files = sorted(hashes.items())
-    for name, registration in owners.entries.items():
-        prefix = f"{PINNED_LIBRARY.as_posix()}/{registration['path']}/"
-        compiled[name] = {
-            "header": owners.headers[name],
-            "files": {p[len(prefix):]: digest for p, digest in files if p.startswith(prefix)},
-        }
-    return compiled
 
 
 def _write(root: Path, outputs: dict[str, str]) -> None:

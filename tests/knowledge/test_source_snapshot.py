@@ -10,6 +10,7 @@ import pytest
 
 from inferrsi.knowledge import _source_snapshot as snapshot
 from inferrsi.knowledge.catalog import INPUTS, recommendations, search_knowledge, skill_views
+from tests.fixtures.legacy_catalog import legacy_package as legacy_package
 from tests.knowledge.skill_inventory import skill_owners
 from tools.knowledge import build_skill_index as index_builder
 from tools.knowledge.build_skill_index import DESTINATION
@@ -31,27 +32,25 @@ def test_public_projection_implementation_is_a_protected_knowledge_path():
 
 
 def test_single_owner_reads_survive_an_unrelated_pending_metadata_edit(
-    tmp_path, monkeypatch, legacy_records,
+    monkeypatch, legacy_package, legacy_records,
 ):
     from inferrsi.knowledge import skill_catalog
+    from inferrsi.knowledge.atomic import knowledge_find, knowledge_operations, source_catalog
     from inferrsi.knowledge.catalog import get_knowledge, knowledge_records
     from inferrsi.knowledge.knowledge_find import Corpus, find, load_documents
     from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 
-    library = GENERATED.parent
+    # Edit the installed copy after the catalog is built so this tests read-time drift.
+    roots = {"inferrsi": legacy_package, "inferrsi.knowledge": legacy_package / "knowledge"}
+    for module in (knowledge_find, knowledge_operations, source_catalog):
+        monkeypatch.setattr(module, "files", roots.__getitem__)
+    library = legacy_package / "knowledge/data/skill_library"
     owner = "ascend-model-adaptation"
     metadata = skill_catalog.skill_directory(library, owner) / "SKILL.md"
-    edited = tmp_path / "SKILL.md"
     original = metadata.read_text(encoding="utf-8")
     assert '"tags": [' in original
     modified = original.replace('"tags": [', '"tags": ["pending-edit",', 1)
-    edited.write_text(modified, encoding="utf-8")
-    original_open = Path.open
-
-    def open_with_edit(path, *args, **kwargs):
-        return original_open(edited if path == metadata else path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "open", open_with_edit)
+    metadata.write_text(modified, encoding="utf-8", newline="\n")
     identity = "flashinfer.cuda.llm.paged_decode_dispatch"
     expected = json.loads((legacy_records / f"{identity}.json").read_bytes())
     for ref in (identity, f"package:{identity}"):
@@ -69,6 +68,8 @@ def test_single_owner_reads_survive_an_unrelated_pending_metadata_edit(
 
     monkeypatch.setattr(skill_catalog, "_yaml", no_yaml)
     corpus = Corpus(load_documents())
+    edited = next(doc for doc in corpus.documents if doc.identity == owner)
+    assert "pending-edit" in edited.fields["tags"].split()
     result = find("FlashInfer paged decode dispatch", corpus, limit=5)
     record = next(row for row in result["items"] if row["id"] == identity)
     assert record["read_args"][:2] == ["read", f"package:{identity}"]
@@ -81,16 +82,20 @@ def test_single_owner_reads_survive_an_unrelated_pending_metadata_edit(
     assert "--resource" in skill["read_args"] and "--revision" in skill["read_args"]
 
 
-def test_compiled_inputs_expand_to_public_records():
-    root = GENERATED.parent
+def test_compiled_inputs_expand_to_public_records(reviewed_library):
+    root = reviewed_library
     inputs = json.loads((GENERATED / INPUTS).read_bytes())
     records = list(skill_views(root))
     manifest = json.loads((GENERATED / snapshot.MANIFEST).read_bytes())
     assert {p.name for p in GENERATED.iterdir()} == {INPUTS, snapshot.MANIFEST}
     assert inputs.keys() == skill_owners(root).keys()
     assert sorted(r["title"] for r in records) == sorted(inputs)
-    public = search_knowledge(repo="inferrsi", limit=len(inputs) + 1)
-    assert sorted(r["id"] for r in records) == sorted(r["id"] for r in public)
+    owners = skill_owners(GENERATED.parent)
+    public = search_knowledge(repo="inferrsi", limit=len(owners) + 1)
+    assert sorted(r["title"] for r in public) == sorted(owners)
+    assert sorted(r["id"] for r in records) == sorted(
+        r["id"] for r in public if r["title"] in inputs
+    )
     for record in records:
         assert set(inputs[record["title"]]) == {"files", "header"}
         assert record["schema_version"] == 1
@@ -99,8 +104,8 @@ def test_compiled_inputs_expand_to_public_records():
         assert list(record["source_files"]) == record["sources"][0]["paths"]
 
 
-def test_historical_schema_two_round_trip_preserves_public_field_order():
-    public = search_knowledge(repo="inferrsi", limit=1)[0]
+def test_historical_schema_two_round_trip_preserves_public_field_order(reviewed_library):
+    public = next(skill_views(reviewed_library))
     manifest = json.loads((GENERATED / snapshot.MANIFEST).read_bytes())
     stored = snapshot.compact(public)
     assert stored["schema_version"] == snapshot.STORED_SCHEMA == 2

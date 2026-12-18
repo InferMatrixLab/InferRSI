@@ -69,6 +69,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Contribute a verified project optimization to GitHub | CLI `upstream review --session` / `upstream publish --session` | Local preview / explicitly approved GitHub write | Reuses a saved review to open a draft PR from the host account's fork. See [result delivery](result-delivery.md#contribute-a-verified-project-optimization-upstream) |
 | Run an evaluation with a per-attempt service instance | CLI `session start project --evaluation-config <json>`, then `baseline/round/profile/status/recover/final` | Experiment-executing / local records | The evaluation config contains the explicit reference guard and service commands. `refresh-references --drift` resets stale references after verified cleanup. See the [service instance protocol](service-reuse-campaigns.md) |
 | Screen an ordered batch of committed service candidates | CLI `session screen-candidates` or Python `ScreenServiceCandidates` | Experiment-executing / diagnostic records | Run independent attempts or use one Executor-owned parent service with an enrolled Box profile. See [managed candidate search](service-reuse-campaigns.md#managed-candidate-search) |
+| Replay a two-slot CPU fixture | CLI [`stream-pool`](#replay-a-two-slot-cpu-fixture) | Local control records | Explicit synthetic replay only. No candidate execution, device access or native session writes |
 | Prepare and record a fresh native Agent | CLI `agents prepare/dispatch/bind/record/status` | Local records / explicit host handoff | The initiating Agent calls native host tools. Records prevent repeated dispatch; exported host observations do not establish task acceptance. See [native sessions](native-agent-sessions.md) |
 | Discover packaged tasks | CLI `benchmarks list [--iterative]` / `benchmarks show`; Python `benchmark.registry.builtin_tasks` / `describe_task` | Read-only | Reads the installed registry and [task manifests](../benchmarks/engineering-benchmarks.md). The optional filter selects task packages with an `optimization.py` file at their root |
 | Execute one packaged task | CLI `benchmarks run`; Python `apps.workflows.benchmark_operations.run_task` | Experiment-executing | Application launches the task entry, supplies the execution callback and preserves arguments and exit status. The task owns its device, measurement and assessment protocol |
@@ -566,6 +567,70 @@ for the retired Apps imports and their canonical storage paths.
 `handoff.candidate_provider` implement execution/evidence binding, context
 delivery and generation handoff. The API still exports the one canonical
 `CandidateProvider`; `EvaluationPort` remains defined in `apps.api`.
+
+### Replay a two-slot CPU fixture
+
+**Synthetic contract data, not a hardware result.** This opt-in command runs
+one ordered script synchronously. The two slots can hold independent attempts
+on the same revision. Create two empty directories beside the fixture.
+
+```bash
+demo=$(mktemp -d)
+mkdir "$demo/a" "$demo/b"
+cat > "$demo/fixture.json" <<'JSON'
+{
+  "notice": "Synthetic contract data, not a hardware result",
+  "pool_id": "demo",
+  "slots": [
+    {"slot_id": "A", "slot_generation": 7, "root": "a"},
+    {"slot_id": "B", "slot_generation": 3, "root": "b"}
+  ],
+  "events": [
+    {"event_kind": "reserve", "slot_id": "A", "slot_generation": 7,
+     "operation_id": "a", "attempt_id": "try-a", "source_revision": "src"},
+    {"event_kind": "reserve", "slot_id": "B", "slot_generation": 3,
+     "operation_id": "b", "attempt_id": "try-b", "source_revision": "src"},
+    {"event_kind": "quality", "slot_id": "A", "slot_generation": 7,
+     "operation_id": "a", "attempt_id": "try-a", "source_revision": "src",
+     "event_id": "q", "stage_seq": 1, "assessment": {"verdict": "PASS", "eligible": true}},
+    {"event_kind": "cleanup", "slot_id": "A", "slot_generation": 7,
+     "operation_id": "a", "attempt_id": "try-a", "source_revision": "src",
+     "event_id": "c", "stage_seq": 1, "cleanup_verified": true}
+  ]
+}
+JSON
+inferrsi stream-pool --pool-root "$demo/pool" --fixture "$demo/fixture.json"
+```
+
+The output lists one outcome per input event. Only `a` settles. Slot B
+remains occupied until its own quality and verified cleanup receipts arrive.
+Exit code 0 means replay completed, including any scripted conflicts.
+The command writes the script and report to `pool/control/replay.json`.
+Append events and rerun the same command to extend the history.
+
+Changing only `event_id` cannot make a premature receipt valid. Use a fresh
+`stage_seq` after reservation or a fresh Final attempt after selection.
+While an attempt is pending, the highest cleanup sequence determines its
+cleanup status. Conflicting confirmations at that sequence require a newer
+verified cleanup receipt before the slot can be reused.
+
+To reassign an idle slot, send `release` for its current generation, then
+`bind` with a larger generation and a fresh directory. Only admitted roots
+require a directory check. Physical aliases of the control directory and
+previously admitted roots are rejected. Replaying a rejected binding does
+not require its directory to exist.
+
+To test Final identity, send `select_final` with a unique `selection_id`
+and `final_protocol`.
+The `final` receipt also carries the actual `candidate_revision`, `event_id`
+and a fresh `attempt_id`. A change to the target requires reselection.
+Even a match establishes only identity. See the
+[interleaving tests](../../tests/harness/test_stream_pool.py) for negative cases.
+
+Identifiers, including revisions and protocol references, are limited to
+256 UTF-8 bytes each. Directory paths are separate. Each Final selection
+references the original reservation by operation and attempt ID. The entire
+replay file, including native line endings, must fit within 4 MiB.
 
 ### Validate/preview a task file — `task validate`, `task preview`
 
