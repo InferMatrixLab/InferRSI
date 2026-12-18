@@ -9,19 +9,21 @@ import subprocess
 from pathlib import Path
 
 from . import _source_snapshot
-from ._skill_owners import ROUTES, Owners, checkout_project, discover, has_new_owners
+from ._skill_owners import (
+    GIT_READ,
+    ROUTES,
+    Owners,
+    _git,
+    check_head_owners,
+    checkout_project,
+    discover,
+    preview_owners,
+)
 from .read_contract import MissingSkillsExtra
 from .skill_catalog import is_bytecode_cache
 from .source_catalog import COMPILED, INPUTS
 
-GIT_READ = ("git", "--no-replace-objects", "--no-lazy-fetch")
 LIBRARY = Path(_source_snapshot.LIBRARY)
-
-
-def _git(project: Path, *args: str) -> bytes:
-    return subprocess.run(
-        [*GIT_READ, "-C", str(project), *args], check=True, capture_output=True
-    ).stdout
 
 
 def _source_hashes(
@@ -128,13 +130,17 @@ def _compiled(owners: Owners, hashes: dict[str, str]) -> dict:
 def checkout_catalog(root: Path) -> dict[str, str] | None:
     """An editable install can gain owners without rewriting its historical snapshot."""
     project = checkout_project(root)
-    if project is None or not (project / ".git").exists() or not has_new_owners(root):
+    if project is None or not (project / ".git").exists():
         return None
+    paths, added = preview_owners(root)
     try:
-        return build_catalog(project, "HEAD")
+        if added:
+            return build_catalog(project, "HEAD")
     except MissingSkillsExtra:
-        # Package-only reads of the historical projection still work without
-        # PyYAML. Deriving new source owners requires parsing their headers.
-        return None
+        # Package-only reads can still use the historical projection without PyYAML.
+        pass
     except (OSError, subprocess.CalledProcessError) as error:
         raise ValueError("Cannot verify checkout skill inputs with Git >= 2.45") from error
+    # The full builder already checked HEAD. Cover both historical fallbacks here.
+    check_head_owners(root, paths)
+    return None

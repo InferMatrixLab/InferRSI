@@ -156,6 +156,12 @@ def _indexed_directories(root: Path) -> dict[str, Path] | None:
 
 def skill_registrations(root: Path) -> dict[str, tuple[Path, str | None]]:
     """Resolve reviewed registrations and any new owners in a source checkout."""
+    from ._skill_owners import verified_documents
+
+    return _registrations(root, verified_documents)
+
+
+def _registrations(root: Path, discover) -> dict[str, tuple[Path, str | None]]:
     from ._skill_owners import checkout_project, checkout_registrations
 
     root = root.resolve()
@@ -164,7 +170,7 @@ def skill_registrations(root: Path) -> dict[str, tuple[Path, str | None]]:
     indexed = _indexed_skills(root)
     if indexed is not None:
         if checkout_project(root) is not None:
-            return checkout_registrations(root, indexed)
+            return checkout_registrations(root, indexed, discover(root))
         return indexed
     return {
         path.parent.name: (_directory(root, path.parent.name, path.parent.name), None)
@@ -179,6 +185,10 @@ def skill_directories(root: Path) -> dict[str, Path]:
 
 def skill_directory(root: Path, name: str) -> Path:
     """Resolve one named skill in an indexed library or a legacy flat root."""
+    return _resolve_directory(root, name, skill_registrations)
+
+
+def _resolve_directory(root: Path, name: str, registrations) -> Path:
     _skill_name(name)
     root = root.resolve()
     indexed = _indexed_directories(root)
@@ -186,7 +196,7 @@ def skill_directory(root: Path, name: str) -> Path:
         return _directory(root, name, name)
     if name in indexed:
         return indexed[name]
-    expanded = skill_registrations(root)
+    expanded = registrations(root)
     if name not in expanded:
         raise ValueError(f"Unknown skill: {name}")
     return expanded[name][0]

@@ -741,6 +741,7 @@ class KnowledgeReader:
         self._skill_snapshot: bytes | None = None
         # One package snapshot per reader. A checkout compiles all owners at once.
         self._catalog = lru_cache(maxsize=1)(_skill_catalog)
+        self._checkout_documents = None
 
     @classmethod
     def for_decisions(cls, decisions: DecisionReader) -> KnowledgeReader:
@@ -950,13 +951,24 @@ class KnowledgeReader:
                 result.setdefault(identity, []).append("store")
         return result
 
+    def _checkout_registrations(self, root: Path) -> dict[str, tuple[Path, str | None]]:
+        from ._skill_owners import _documents
+        from .skill_catalog import _registrations
+
+        # Hold only discovery paths. Recheck the registry, directories and inputs on every read.
+        if self._checkout_documents is None:
+            self._checkout_documents = lru_cache(maxsize=1)(_documents)
+        return _registrations(root, self._checkout_documents)
+
+    def _checkout_directories(self) -> dict[str, Path]:
+        current = self._checkout_registrations(self._skill_files)
+        return {name: directory for name, (directory, _) in current.items()}
+
     def _checkout_identities(self) -> list[str]:
         if self.skill_root is None:
             return []
         # Enumeration reads registered names. Collect validates metadata per item.
-        from .skill_catalog import skill_directories
-
-        directories = skill_directories(self._skill_files)
+        directories = self._checkout_directories()
         identities = [*directories, *self._cases(directories)]
         if len(set(identities)) != len(identities):
             raise IdentityError("collision", "Duplicate identity inside the checkout")
@@ -1006,10 +1018,8 @@ class KnowledgeReader:
     def _cases(self, directories: dict[str, Path] | None = None) -> dict[str, Path]:
         result = {}
         if self.skill_root is not None:
-            from .skill_catalog import skill_directories
-
             if directories is None:
-                directories = skill_directories(self._skill_files)
+                directories = self._checkout_directories()
             for directory in directories.values():
                 for path in sorted(directory.glob("cases/*.json")):
                     if path.is_symlink() or not path.resolve().is_relative_to(self._skill_files):
@@ -1166,10 +1176,10 @@ class KnowledgeReader:
         )
 
     def _skill(self, identity: str) -> Bundle:
-        from .skill_catalog import _effective, skill_directory
+        from .skill_catalog import _effective, _resolve_directory
 
         root = self._skill_files
-        directory = skill_directory(root, identity)
+        directory = _resolve_directory(root, identity, self._checkout_registrations)
         metadata = _effective(directory)
         content, dependencies = _checkout_skill_resources(
             root, directory, metadata.get("references", []),

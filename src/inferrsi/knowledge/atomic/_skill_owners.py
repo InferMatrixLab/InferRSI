@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from .skill_catalog import (
 )
 from .source_catalog import BACKENDS, _skill_search_source
 
+GIT_READ = ("git", "--no-replace-objects", "--no-lazy-fetch")
 RESEARCH = Path("workflows/research/inference-engine-research")
 ROUTES = RESEARCH / "references/source-manifest.json"
 
@@ -118,19 +120,50 @@ def _owner_paths(
     return owners, dependencies
 
 
-def has_new_owners(root: Path) -> bool:
-    """Keep a complete historical index usable without Git or YAML."""
+def _git(project: Path, *args: str) -> bytes:
+    return subprocess.run(
+        [*GIT_READ, "-C", str(project), *args], check=True, capture_output=True
+    ).stdout
+
+
+def check_head_owners(root: Path, owners: set[Path]) -> None:
+    """Deleting the last addition must not make the reviewed index look complete."""
+    project = checkout_project(root)
+    if project is None or not (project / ".git").exists():
+        return
+    try:
+        tree = _git(project, "ls-tree", "-rz", "--name-only", "HEAD", "--", LIBRARY)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError("Cannot verify checkout skill inputs with Git >= 2.45") from error
+    documents = {
+        Path(path).parent.relative_to(LIBRARY)
+        for path in tree.decode().split("\0") if path.endswith("/SKILL.md")
+    }
+    tracked, _ = _owner_paths(root, set(), documents)
+    if not owners.issuperset(tracked.values()):
+        raise ValueError("Skill input paths differ from the source revision; commit sources first")
+
+
+def verified_documents(root: Path) -> set[Path]:
+    """An inventory must account for committed owners missing from the live tree."""
+    documents = _documents(root)
+    check_head_owners(root, documents)
+    return documents
+
+
+def preview_owners(root: Path) -> tuple[set[Path], bool]:
+    """Discover paths and whether new candidates need the full builder."""
     reviewed = json.loads((root / "skill-index.json").read_bytes())["skills"]
     paths, _ = _owner_paths(
         root, {Path(row["path"]) for row in reviewed.values()}, _documents(root),
     )
-    return paths.keys() != reviewed.keys()
+    return set(paths.values()), paths.keys() != reviewed.keys()
 
 
-def checkout_registrations(root: Path, reviewed: dict) -> dict:
+def checkout_registrations(root: Path, reviewed: dict, documents: set[Path]) -> dict:
     """Find can preview the embedded JSON scope without parsing the YAML header."""
     paths, _ = _owner_paths(
-        root, {path.relative_to(root) for path, _ in reviewed.values()}, _documents(root),
+        root, {path.relative_to(root) for path, _ in reviewed.values()}, documents,
     )
     registrations = reviewed.copy()
     for name, relative in paths.items():

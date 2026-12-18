@@ -3,6 +3,7 @@
 import hashlib
 import json
 import shutil
+import sys
 from dataclasses import replace
 from importlib.resources import files
 
@@ -10,6 +11,7 @@ import pytest
 
 from inferrsi.knowledge.atomic import (
     _skill_build,
+    _skill_owners,
     _source_snapshot,
     knowledge_find,
     knowledge_operations,
@@ -120,7 +122,7 @@ def test_isolated_package_reads_need_neither_git_nor_yaml(library, monkeypatch):
     def unexpected(*args):
         pytest.fail("an installed package must use its own snapshot")
 
-    monkeypatch.setattr(_skill_build, "_git", unexpected)
+    monkeypatch.setattr(_skill_build.subprocess, "run", unexpected)
     monkeypatch.setattr(skill_catalog, "_yaml", unexpected)
     ref = "package:" + source_catalog.packaged_skill_id("old", "cuda")
     reader = KnowledgeReader()
@@ -227,6 +229,128 @@ def test_projection_proof_is_specific_to_the_same_snapshot_and_exact_owner(libra
 
 
 @pytest.mark.parametrize("library", ["checkout"], indirect=True)
+@pytest.mark.parametrize("staged", [False, True])
+def test_missing_only_committed_addition_cannot_restore_the_reviewed_catalog(
+    library, project, staged,
+):
+    (library / OWNER / "SKILL.md").unlink()
+    if staged:
+        git(project, "add", "-u")
+    with pytest.raises(ValueError, match="input paths differ"):
+        builder.build_catalog(project, "HEAD")
+    with pytest.raises(ValueError, match="input paths differ"):
+        list(source_catalog.skill_views(library))
+    with pytest.raises(ValueError, match="input paths differ"):
+        KnowledgeReader().record(source_catalog.packaged_skill_id("old", "cuda"))
+    with pytest.raises(ValueError, match="input paths differ"):
+        skill_catalog.skill_registrations(library)
+    with pytest.raises(ValueError, match="input paths differ"):
+        KnowledgeReader().find("prefetch", kinds=("skill",))
+
+
+@pytest.mark.parametrize("library", ["checkout"], indirect=True)
+def test_no_yaml_fallback_still_checks_for_missing_owners(library, project, monkeypatch):
+    candidate(library / "playbooks/another")
+    commit(project)
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    old, = source_catalog.skill_views(library)
+    assert old["title"] == "old"
+    (library / OWNER / "SKILL.md").unlink()
+    with pytest.raises(ValueError, match="input paths differ"):
+        list(source_catalog.skill_views(library))
+
+
+@pytest.mark.parametrize("library", ["checkout"], indirect=True)
+def test_find_checks_head_once_for_the_catalog_not_per_hit(library, project, monkeypatch):
+    candidate(library / "playbooks/another")
+    commit(project)
+    run = _skill_build.subprocess.run
+    discover = _skill_owners._documents
+    calls = []
+    scans = []
+
+    def scan(root):
+        scans.append(root)
+        return discover(root)
+
+    def capture(command, *args, **kwargs):
+        if "ls-tree" in command:
+            calls.append(command)
+        return run(command, *args, **kwargs)
+
+    monkeypatch.setattr(_skill_build.subprocess, "run", capture)
+    monkeypatch.setattr(_skill_owners, "_documents", scan)
+    hits = KnowledgeReader(skill_root=library).find(
+        "cuda Candidate", kinds=("skill",), include_package=False,
+        pin_material=True, decision_cards=True,
+    )["items"]
+    assert len(hits) == 2
+    assert all(hit["decision_card"]["revision"] == hit["revision"] for hit in hits)
+    assert len(calls) == 1
+    # The corpus and the live read previews each observe the checkout once.
+    assert len(scans) == 2
+
+
+@pytest.mark.parametrize("library", ["checkout"], indirect=True)
+def test_discovery_reuse_still_rechecks_live_entries_and_registration(library):
+    reader = KnowledgeReader(skill_root=library)
+    ref = "checkout:prefetch"
+    pin = reader.read(ref).revision
+    body = library / OWNER / "SKILL.md"
+    body.write_bytes(body.read_bytes() + b"New instructions\n")
+    with pytest.raises(knowledge_operations.UnavailableRevision):
+        reader.read(ref, revision=pin)
+    index = library / "skill-index.json"
+    registry = json.loads(index.read_bytes())
+    registry["skills"]["old"]["path"] = "moved/old"
+    index.write_text(json.dumps(registry), encoding="utf-8")
+    with pytest.raises(ValueError, match="Unknown skill: old"):
+        reader.read(ref)
+
+
+def test_router_and_sub_skill_entries_are_not_checkout_owners(project, monkeypatch):
+    source = project / builder.LIBRARY
+    revision = commit(project)
+    builder._write(source / "_compiled", builder.build_index(project, revision))
+    research = source / "workflows/research/inference-engine-research"
+    excluded = [
+        research, source / "systems/engines/runner", source / "methods/old/sub-skills/detail",
+    ]
+    for directory in excluded:
+        candidate(directory)
+    (research / "references").mkdir()
+    (research / "references/source-manifest.json").write_text(
+        '{"sources":[{"skill":"runner"}]}', encoding="utf-8",
+    )
+    commit(project)
+    for directory in excluded:
+        (directory / "SKILL.md").unlink()
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A complete reviewed index needs no rebuild")
+
+    monkeypatch.setattr(_skill_build, "build_catalog", unexpected)
+    record, = source_catalog.skill_views(source)
+    assert record["sources"][0]["commit"] == revision
+    assert set(skill_catalog.skill_registrations(source)) == {"old"}
+
+
+def test_source_archive_without_git_retains_the_reviewed_snapshot(project, monkeypatch):
+    source = project / builder.LIBRARY
+    revision = commit(project)
+    builder._write(source / "_compiled", builder.build_index(project, revision))
+    archive = shutil.copytree(source, project / "archive" / builder.LIBRARY)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A source archive must not consult an enclosing repository")
+
+    monkeypatch.setattr(_skill_build.subprocess, "run", unexpected)
+    record, = source_catalog.skill_views(archive)
+    assert record["sources"][0]["commit"] == revision
+    assert set(skill_catalog.skill_registrations(archive)) == {"old"}
+
+
+@pytest.mark.parametrize("library", ["checkout"], indirect=True)
 def test_reader_reuses_the_verified_checkout_across_owners(library, monkeypatch):
     reader = KnowledgeReader()
     identity = source_catalog.packaged_skill_id("prefetch", "cuda")
@@ -242,14 +366,31 @@ def test_reader_reuses_the_verified_checkout_across_owners(library, monkeypatch)
         assert json.loads(reader.read("package:" + key).content["record.json"]) == records[key]
 
 
-@pytest.mark.parametrize("library", ["checkout"], indirect=True)
-def test_coordinate_inputs_include_new_owners_and_detect_further_additions(library, project):
+def _matrix(project):
     matrix = project / MATRIX
     matrix.parent.mkdir()
     matrix.write_text("".join(
         f"## {number} · {heading}\n| Lifecycle step | Candidate Skills |\n"
         for number, heading in LAYERS.items()
     ), encoding="utf-8")
+
+
+@pytest.mark.parametrize("library", ["checkout"], indirect=True)
+@pytest.mark.parametrize("remaining", [False, True])
+def test_fresh_coordinates_reject_missing_committed_owners(library, project, remaining):
+    _matrix(project)
+    if remaining:
+        candidate(library / "playbooks/another")
+        commit(project)
+    assert "prefetch" in dict(load_searchspace_index(project).ranking_skills())
+    (library / OWNER / "SKILL.md").unlink()
+    with pytest.raises(StaleSearchspaceIndex, match="sources are missing or invalid"):
+        load_searchspace_index(project)
+
+
+@pytest.mark.parametrize("library", ["checkout"], indirect=True)
+def test_coordinate_inputs_include_new_owners_and_detect_further_additions(library, project):
+    _matrix(project)
     index = load_searchspace_index(project)
     entry = index.entry(skill_root=library, skill_id="prefetch", path=f"{OWNER}/SKILL.md")
     assert entry.state == "unknown" and not entry.coordinates
