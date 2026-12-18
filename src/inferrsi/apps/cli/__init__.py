@@ -974,7 +974,7 @@ def main(
     elif argv and argv[0] == "session":
         build_parser = _session_parser
     elif argv and argv[0] == "stream-pool":
-        build_parser = partial(_stream_pool_parser, collect=len(argv) > 1 and argv[1] == "collect")
+        build_parser = partial(_stream_pool_parser, action=argv[1] if len(argv) > 1 else None)
     argument_parser = build_parser(entry_protocol=entry_protocol)
     if argv[:1] == ["skills"] and (
         argv[1:2] == ["enter"]
@@ -1014,6 +1014,11 @@ def main(
         task = _plan_run_task(command_parser(argument_parser, args.command), args, supplied)
     try:
         if args.command == "stream-pool":
+            if getattr(args, "pool_action", None) == "archive":
+                from ..integrations.stream_pool.archive import archive
+
+                _print(archive(args.report, args.synthetic))
+                return 0
             if getattr(args, "pool_action", None) == "collect":
                 from ..integrations.stream_pool.collect import collect
 
