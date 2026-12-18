@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 from collections.abc import Iterator
@@ -14,6 +15,9 @@ from .receipts import content, identifier, sequence
 # arbitrarily large snapshot of small records, even while the writer is stopped.
 MAX_JSON_BYTES = 64 * 1024 * 1024
 MAX_ENTRIES = 65536
+_ACTIVITY_RECORDS = {
+    Path("state.json"), Path("zygote/campaign-owner.json"), Path("zygote/cleanup-receipt.json"),
+}
 
 
 class ObservationError(ValueError):
@@ -42,6 +46,17 @@ def _entries(directory: Path) -> Iterator[Path]:
     with os.scandir(directory) as entries:
         for entry in entries:
             yield Path(entry.path)
+
+
+def _check_activity_members(path: Path, data: bytes) -> None:
+    """Detect ambiguous activity evidence before native decoding collapses duplicate keys."""
+    def unique(pairs: list[tuple[str, object]]) -> dict:
+        record = dict(pairs)
+        if len(record) != len(pairs):
+            raise ObservationError("invalid", path.as_posix(), "duplicate_json_member")
+        return record
+
+    json.loads(data.decode("utf-8"), object_pairs_hook=unique)
 
 
 def inventory(root: Path, previous: dict | None = None) -> dict:
@@ -81,6 +96,9 @@ def inventory(root: Path, previous: dict | None = None) -> dict:
                     raise ObservationError("pending", "root", "changed_during_observation")
             name = path.relative_to(root)
             if previous is None:
+                # The second pass requires byte identity with these validated documents.
+                if data is not None and name in _ACTIVITY_RECORDS:
+                    _check_activity_members(name, data)
                 files[name] = (metadata, data)
             elif previous.get(name) != (metadata, data):
                 raise ObservationError("pending", "root", "changed_during_observation")

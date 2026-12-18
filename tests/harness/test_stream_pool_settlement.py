@@ -316,6 +316,27 @@ def test_rejection_reason_cannot_bypass_native_verification(committed):
     assert {"precheck", "quality"} <= {g["field"] for g in item["gaps"]}
 
 
+@pytest.mark.parametrize("failure", ["step", "result"])
+def test_failed_stop_cannot_certify_cleanup(committed, failure):
+    state = _state(committed)
+    row = state["attempts"][-1]
+    stop = next(s for s in row["execution"]["steps"] if s["id"] == "stop")
+    path = f"{row['path']}/execution/stop/result.json"
+    assert stop["result"]["cleanup_complete"] is True
+    if failure == "step":
+        stop["status"] = "failed"
+    else:
+        stop["result"]["status"] = "failed"
+        _write(committed / path, stop["result"])
+    _store(committed, state)
+    item = collect_settlement(committed)["records"][-1]
+    assert item["assessment"] == row["assessment"] and item["assessment"]["eligible"] is True
+    assert item["current_eligible"] is False
+    assert ("cleanup", "stop_not_completed", path) in {
+        (g["field"], g["reason"], g["source"]) for g in item["gaps"]
+    }
+
+
 def test_each_critical_step_must_match_its_retained_receipt(committed):
     original = _state(committed)
     for name in ("ready", "warmup-001", "measure-002", "quality"):
@@ -371,6 +392,20 @@ def test_missing_fields_are_nullable_and_explained(committed):
         assert (f"{section}.{name}", "invalid") in {
             (g["field"], g["reason_kind"]) for g in item["gaps"]
         }
+
+
+def test_rejected_precheck_still_requires_its_own_receipt(campaign):
+    begin(campaign)
+    submit(campaign, functional_failure=True)
+    root = campaign["root"]
+    before = collect_settlement(root)["records"][-1]
+    assert before["assessment"]["verdict"] == "FAIL" and not before["gaps"]
+    path = f"{before['path']}/execution/precheck/result.json"
+    assert json.loads((root / path).read_bytes())["passed"] is False
+    (root / path).unlink()
+    after = collect_settlement(root)["records"][-1]
+    assert after["assessment"] == before["assessment"] and not after["current_eligible"]
+    assert after["gaps"] == [observation.gap("precheck", "missing", "missing_receipt", path)]
 
 
 def test_skipped_service_has_no_owner_obligation_and_keeps_inspections(campaign):
@@ -480,6 +515,31 @@ def test_damaged_root_isolated_from_valid_peer_and_noncommitted_files(committed,
         (damaged / "state.json").unlink()
         (damaged / "state.json").symlink_to(root / "state.json")
         assert collect_settlement(damaged)["gaps"][0]["reason_kind"] == "unsafe"
+
+
+@pytest.mark.parametrize(("path", "key", "conflict"), [
+    ("state.json", "pending", {"attempt_id": "busy"}),
+    ("zygote/campaign-owner.json", "state", "active"),
+    ("zygote/cleanup-receipt.json", "cleanup_complete", False),
+])
+def test_ambiguous_activity_never_publishes_a_snapshot(committed, tmp_path, path, key, conflict):
+    peer = shutil.copytree(committed, tmp_path / "ambiguous")
+    (peer / "zygote").mkdir(exist_ok=True)
+    _write(peer / "zygote/campaign-owner.json", {"state": "cleaned", "campaign_id": "cpu"})
+    _write(peer / "zygote/cleanup-receipt.json", {
+        "campaign_id": "cpu", "cleanup_complete": True, "hbm_verified": True,
+        "hbm_baseline_kind": "pre_campaign",
+    })
+    assert collect_settlement(peer)["records"][-1]["current_eligible"]
+    target = peer / path
+    members = target.read_text(encoding="utf-8").strip()[1:-1]
+    duplicate = f'"{key}":{json.dumps(conflict)}'
+    for pair in ((duplicate, members), (members, duplicate)):
+        target.write_text("{" + ",".join(pair) + "}", encoding="utf-8")
+        bad, good = collect_settlements([(peer, None), (committed, None)])["sessions"]
+        assert bad["status"] == "quarantined" and not bad["records"]
+        assert bad["gaps"] == [observation.gap(path, "invalid", "duplicate_json_member", "session")]
+        assert good["status"] == "observed" and good["records"][-1]["current_eligible"]
 
 
 def test_quiescence_is_checked_before_and_after_native_read(committed, monkeypatch):

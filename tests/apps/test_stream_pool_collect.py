@@ -164,4 +164,5 @@ def test_bound_static_rejection_has_no_runtime_id(campaign, tmp_path):
     assert attempt["assessment"]["verdict"] == "FAIL" and not attempt["current_eligible"]
     assert attempt["cleanup"]["service"] == "not_performed"
     assert attempt["revision"] is None
+    assert all(g["field"] != "precheck" for g in attempt["gaps"])
     assert "no_evaluated_revision" in {g["reason"] for g in attempt["gaps"]}

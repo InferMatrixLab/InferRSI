@@ -80,22 +80,15 @@ def _receipt(root: Path, path: str, field: str, gaps: list) -> dict | None:
     return None
 
 
-def _check_steps(root: Path, row: dict, sampling: dict, gaps: list) -> None:
+def _check_steps(root: Path, row: dict, sampling: dict, gaps: list, *, measured: bool) -> None:
     """Locate the precise missing receipt even when native verification gives a group reason."""
     execution = row["execution"]
     steps = {step["id"]: step for step in execution.get("steps", [])}
     if len(steps) != len(execution.get("steps", [])):
         gaps.append(gap("steps", "conflict", "duplicate_step", row["path"]))
-    count, warmups = sampling["repetitions"], sampling["warmups"]
-    if count + warmups > len(steps):
-        gaps.append(gap("steps", "missing", "insufficient_measurement_steps", row["path"]))
-        return
-    expected = [f"measure-{i + 1:03d}" for i in range(count)]
-    names = ["precheck", "ready", *(f"warmup-{i + 1:03d}" for i in range(warmups)), *expected]
     passing = row["assessment"].get("verdict") == "PASS"
-    if passing or steps.get("quality", {}).get("status") == "completed":
-        names.append("quality")
-    for name in names:
+
+    def check(name: str) -> None:
         step = steps.get(name, {})
         retained = step.get("result")
         path = f"{row['path']}/execution/{name}/result.json"
@@ -108,6 +101,25 @@ def _check_steps(root: Path, row: dict, sampling: dict, gaps: list) -> None:
                           or retained.get("status") != "completed"
                           or (name == "precheck" and retained.get("passed") is not True)):
             gaps.append(gap(name, "mismatch", "step_did_not_pass", row["path"]))
+
+    # A rejected precheck terminates execution before any measurement is expected.
+    if (measured or row["assessment"].get("reason") == "functional_check_rejected"
+            or ("precheck" in steps and steps["precheck"].get("status") != "skipped")):
+        check("precheck")
+    if not measured:
+        return
+    count, warmups = sampling["repetitions"], sampling["warmups"]
+    if count + warmups > len(steps):
+        gaps.append(gap("steps", "missing", "insufficient_measurement_steps", row["path"]))
+        return
+    expected = [f"measure-{i + 1:03d}" for i in range(count)]
+    check("ready")
+    for i in range(warmups):
+        check(f"warmup-{i + 1:03d}")
+    for name in expected:
+        check(name)
+    if passing or steps.get("quality", {}).get("status") == "completed":
+        check("quality")
     measurements = execution.get("measurements") or {}
     samples = measurements.get("samples")
     values = measurements.get("values")
@@ -168,9 +180,12 @@ def _cleanup(root: Path, row: dict, state: dict, gaps: list, *, unrun: bool) -> 
     path = f"{row['path']}/execution/stop/result.json"
     stop = _receipt(root, path, "cleanup", gaps)
     if stop is not None:
+        step = steps.get("stop", {})
         if (content(stop.get("binding")) != content(binding)
-                or content(steps.get("stop", {}).get("result")) != content(stop)):
+                or content(step.get("result")) != content(stop)):
             gaps.append(gap("cleanup", "mismatch", "stop_receipt_mismatch", path))
+        elif step.get("status") != "completed" or stop.get("status") != "completed":
+            gaps.append(gap("cleanup", "mismatch", "stop_not_completed", path))
         elif stop.get("cleanup_complete") is not True:
             gaps.append(gap("cleanup", "unverified", "stop_unconfirmed", path))
     return cleanup
@@ -231,12 +246,14 @@ def project(root: Path, plan: dict, state: dict, row: dict, *, unrun: bool) -> d
                 result["execution"]["runs"] = [
                     {**_execution(run), **fields(run, "assessment")} for run in execution["runs"]
                 ]
-        passing = kind == "round" and row["assessment"].get("verdict") == "PASS"
-        if passing or (kind == "round" and execution.get("measurements")):
-            _check_steps(root, row, sampling["candidate"], gaps)
-            measurements = dict(execution.get("measurements") or {})
-            measurements.setdefault("samples", None)
-            measurements.setdefault("values", None)
-            result["execution"]["measurements"] = measurements
+        if kind == "round":
+            measured = (row["assessment"].get("verdict") == "PASS"
+                        or bool(execution.get("measurements")))
+            _check_steps(root, row, sampling["candidate"], gaps, measured=measured)
+            if measured:
+                measurements = dict(execution.get("measurements") or {})
+                measurements.setdefault("samples", None)
+                measurements.setdefault("values", None)
+                result["execution"]["measurements"] = measurements
     result["cleanup"] = _cleanup(root, row, state, gaps, unrun=unrun)
     return result

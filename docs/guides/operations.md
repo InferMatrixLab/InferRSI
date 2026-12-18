@@ -638,8 +638,10 @@ replay file, including native line endings, must fit within 4 MiB.
 Stop all writers or use an offline copy of each single-stage service
 session. The collector checks the root, directory entries, JSON contents,
 pending state and search cleanup before and after observation. These checks
-detect drift but cannot provide a consistent view of a live writer. Any
-symbolic link, special file or JSON file larger than 4 MiB prevents a snapshot.
+detect drift but cannot provide a consistent view of a live writer. Duplicate
+JSON members in the session state, Zygote owner or Zygote cleanup receipt
+quarantine the root regardless of member order. Any symbolic link, special
+file or JSON file larger than 4 MiB prevents a snapshot.
 The collector limits each root to 65,536 entries and 64 MiB of JSON in total.
 It compares the second pass one file at a time. A limit violation quarantines
 that root and leaves the other requests available for inspection.
@@ -708,6 +710,13 @@ An observed session includes the following fields.
 | Record `cleanup` and execution cleanup flags | Owner, stop and recovery receipts, where applicable | A confirmed skipped launch has `service: "not_performed"`. Domain evidence and inspection references remain separate from the native and client cleanup flags. |
 | Record `current_eligible` | Boolean check of current native evidence | Requires a completed ordinary candidate with a literal eligible PASS, current acceptance and verified evidence. Search-only, interrupted, unrun, baseline, final and refresh records cannot qualify. |
 | `gaps[]`, record `gaps[]`, `pool_gaps[]` | Collector diagnostics with string `field`, `source`, `reason_kind` and `reason` | Missing required fields are null with a reason. Optional fields such as `qualification` remain absent when inapplicable. Unavailable contexts affect only attempts that reference them. Native sessions alone cannot establish S0, S2 or same-window canary evidence. No archive decision is made. |
+
+An executed precheck requires a retained receipt even when functional
+rejection prevents measurement. A rejection before execution has no such
+obligation. A stop receipt supports cleanup only if both the stop step and
+its matching result completed and the result confirms cleanup. Missing or
+contradictory evidence leaves the native assessment intact and prevents
+current eligibility.
 
 Identical deliveries collapse within one invocation. Each physical root
 binds to a single pool, slot and generation, and each such tuple has a
