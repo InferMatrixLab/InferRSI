@@ -37,6 +37,9 @@ def _pack_read(command: list[str]) -> dict[str, str]:
     fields = []
     parts = iter(options)
     for flag in parts:
+        if flag.startswith("--resource="):
+            fields.append(("resource", flag.partition("=")[2]))
+            continue
         name = flag.removeprefix("--")
         if flag == name or name not in READ_OPTIONS:
             raise KeyError(flag)
