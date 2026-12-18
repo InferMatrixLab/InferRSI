@@ -59,7 +59,7 @@ and access to the prepared workspaces. Preparation alone launches no agents.
 Use separate clean checkouts. Only supply shared setup instructions in
 `--execution-instructions`. Never include optimization advice or prior results.
 
-* **inferrsi** runs the regular benchmark session with default knowledge,
+* **inferrsi** runs the regular benchmark session with explicit `--knowledge on`,
   measured diagnosis, session Find and a linked, nonempty Read before the
   first submission. A declared task-specific Record still takes precedence.
   This verifies delivery of knowledge. It cannot prove which ideas the agent used.
@@ -77,8 +77,11 @@ The host supplies the one-based step and the agent's own description.
     --step "$step" --description "$description"
 ```
 
-Only relay `feedback` to that agent. The last step triggers a separate run of
-the selected candidate or baseline. Record the terminal observation afterwards.
+Only relay `feedback` to that agent. Both arms retain the best eligible
+candidate under the frozen selection rule. The last submission triggers
+the plain arm's independent retest of that selection, even if an earlier
+step won. If no candidate improves on the baseline, the host retests the
+baseline. Record the terminal observation afterwards.
 Include the observed `benchmark_observation.optimizer` (`inferrsi` or `plain`)
 in both terminal receipts. Missing or conflicting observations exclude the pair.
 Collect both trials and run `"${compare[@]}" --action report` before leaving
@@ -88,9 +91,26 @@ rest of `/work/result`.
 A verified independent final that meets quality requirements contributes its
 measured speedup even if the task verdict is `FAIL` for missing its target.
 The report retains that verdict. Missing or invalid evidence excludes the pair.
+An independent retest that fails quality excludes the pair even if it
+includes a numeric speedup. The host cannot substitute an earlier score.
 The performance ratio divides InferRSI final speedup by plain final speedup.
 Baseline fallback counts as 1×. These measurements concern the selected agent
 and runtime. They do not certify a marketplace plugin installation.
+
+If the connection drops during plain grading, check the original job and
+its receipts before taking action. A completed measurement must be retained.
+The grading ledger is bound to its host job, so ordinary `session recover`
+cannot resume a pending grade or final. If the attempt cannot finish, record
+the terminal failure and collect the incomplete attempt. Follow the
+[host retry procedure](#drive-the-host-handoff) for a fresh attempt with a
+new session and workspace. Keep the interrupted attempt as evidence.
+
+Across all focuses, the trace shows `quality_passed` when available and
+falls back to the task verdict for older assessments. The final table
+separates the task verdict from quality, target attainment and any reported
+latency or image metrics. Only `--focus inferrsi` uses verified final speedup
+to admit a quality-passing target miss. The other focuses still require
+an accepted delivery for pair eligibility.
 
 ## Resolve and freeze configuration
 

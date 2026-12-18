@@ -892,9 +892,7 @@ def _prompt(root, plan, trial, workspace):
              "--max-minutes", str(config["max_minutes"]),
              "--evaluation-timeout-seconds", str(config["evaluation_timeout_seconds"]),
              "--final-reserve-seconds", str(config["final_reserve_seconds"]),
-             "--condition", trial["id"]]
-    if plan.get("focus") != "inferrsi":
-        start.extend(("--knowledge", knowledge_flag))
+             "--condition", trial["id"], "--knowledge", knowledge_flag]
     if plan.get("focus") == "indexer":
         arm_policy = plan["ranking_policies"][trial["condition"]]
         if arm_policy["source"] == "configuration":

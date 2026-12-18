@@ -70,9 +70,12 @@ def experiment(tmp_path, monkeypatch, capsys, request, legacy_records):
         "out=Path(sys.argv[2]);out.mkdir()\n"
         "if 'final' in out.parts and Path('final-score.json').exists():\n"
         "    value=json.loads(Path('final-score.json').read_text())\n"
-        "(out/'result.json').write_text(json.dumps({'status':'completed','verdict':'PASS',"
-        "'score':value,'speedup':value,**({'verdict':'FAIL','quality_passed':True,"
-        "'target_met':False} if Path('miss-target').exists() else {})}))\n", encoding="utf-8",
+        "result={'status':'completed','verdict':'PASS','score':value,'speedup':value}\n"
+        "if Path('miss-target').exists():\n"
+        "    result.update(verdict='FAIL',quality_passed=True,target_met=False)\n"
+        "if 'final' in out.parts and Path('fail-final-quality').exists():\n"
+        "    result.update(verdict='FAIL',quality_passed=False,target_met=False)\n"
+        "(out/'result.json').write_text(json.dumps(result))\n", encoding="utf-8",
     )
     monkeypatch.setattr(compare, "files", lambda _: source)
     monkeypatch.setattr(compare, "task_resources", lambda _: task)
@@ -203,7 +206,8 @@ def finish(experiment, trial, *, factor=2, final=True, model="synthetic-model", 
             "environment_id": "test-environment", "environment_fingerprint": environment_digest,
             "knowledge_policy_violation": False}}
     if trial.endswith("-inferrsi"):
-        assert "--knowledge" not in command and "read_args" in prompt
+        assert command[command.index("--knowledge") + 1] == "on"
+        assert "read_args" in prompt
         observation["benchmark_observation"]["optimizer"] = "inferrsi"
     if usage:
         observation.update(usage_scope="session_total", usage=usage_counts or {
@@ -1803,6 +1807,27 @@ def test_inferrsi_pair_uses_plain_grader_and_independent_finals(experiment):
     candidate, = (campaign / "final").glob("*/candidate.py")
     candidate.write_text("FACTOR = 5\n", encoding="utf-8")
     assert operation(pair, "report")["assessment"]["counts"]["eligible_pairs"] == 0
+
+
+def test_inferrsi_excludes_numeric_final_that_fails_quality(experiment):
+    pair = _optimizer_pair(experiment)
+    managed, plain = [t["id"] for t in pair[1]["trials"]]
+    _, treatment = finish(pair, managed, knowledge=True, factor=4)
+    assert treatment["eligible"], treatment["gaps"]
+    agent = _plain_job(pair, plain)
+    (agent / "candidate.py").write_text("FACTOR = 2\n", encoding="utf-8")
+    (agent.parent / "campaign" / "fail-final-quality").touch()
+    graded = operation(pair, "grade", plain, "--step", "1", "--description", "Change factor")
+    assert graded["feedback"]["verdict"] == "PASS"
+    assert graded["final"]["quality_passed"] is False
+    assert graded["final"]["speedup"] == 2
+    control = _plain_record(pair, plain)
+    assert control["benchmark_metrics"]["final_speedup"] is None
+    assert control["metrics"]["speedup"] is None
+    assert not control["eligible"]
+    report = operation(pair, "report")
+    assert report["assessment"]["counts"]["eligible_pairs"] == 0
+    assert report["benchmark_metrics"]["performance_benefit_ratio"] is None
 
 
 def test_inferrsi_plain_steps_are_ordered_and_not_replayed(experiment):
