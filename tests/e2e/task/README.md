@@ -110,11 +110,12 @@ use the shared Hugging Face cache at runtime.
 The upstream two-card Turn case uses 1,088 English Seed-TTS requests at C64.
 Keep speculative decoding and measure TTFT at the first streamed text delta.
 For 32 GiB A2 cards, limit Thinker and Talker to four sequences per replica
-and use 2 GiB and 1 GiB of KV cache respectively. Set Code2Wav's stage 2
-`gpu_memory_utilization` to 0.12 for both replicas. This lowers the startup
-memory requirement without imposing a hard limit on peak memory. The Thinker context is
-8192 tokens. The client can issue 64 concurrent requests, so queueing counts
-toward latency. This does not imply 64 resident sequences.
+and use 1.5 GiB and 1 GiB of KV cache respectively. The Thinker keeps its
+8192-token context and leaves an extra 512 MiB for the co-located audio stages.
+Limit each Code2Wav replica to eight sequences per batch to reduce peak
+encoder memory. Its `gpu_memory_utilization` of 0.12 controls startup sizing
+and does not bound runtime allocations. The client still issues up to 64
+concurrent requests and queueing counts toward latency.
 Apply the same settings to the local baseline and all candidates. These
 settings require device qualification. The agent aims to halve mean audio RTF.
 The independent retest must reduce mean audio RTF by at least 5% against the
@@ -162,12 +163,18 @@ retained candidate can fall back to retesting. Pending work goes through
 session recovery before continuing. Unconfirmed cleanup blocks further work.
 
 The agent first returns a plain-text diagnosis of at most 4096 characters.
-The driver requests a cumulative Git diff separately and encodes it as a
-Python string literal in `candidate.py`. Each stage gets up to three attempts
+For each proposal the driver gives Codex a writable, disposable copy of
+the retained source, with Git metadata outside the writable directory.
+Codex edits the engine and supplies its hypothesis and strategy. The driver
+generates the cumulative Git diff and encodes it as a Python string literal
+in `candidate.py`. Each stage gets up to three attempts
 within its original deadline. Overlong diagnoses, embedded patches, invalid
 JSON, missing or blank fields and unchanged proposals trigger corrective
-feedback before a round is submitted. Only RSI
-requests a knowledge query. Each job uploads a redacted `*_agent.log` alongside
+feedback before a round is submitted. The driver applies each proposed diff
+to the original commit in a temporary Git index. A malformed diff or a tree
+identical to the baseline or retained candidate goes back to the agent
+without consuming a measurement round. Only RSI requests a knowledge query.
+Each job uploads a redacted `*_agent.log` alongside
 its metrics, including rejected response diagnostics.
 
 | Task | Queue | Preparation |

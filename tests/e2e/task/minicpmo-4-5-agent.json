@@ -86,11 +86,12 @@
       "require_speculative_stage": 0
     },
     "deploy_updates": {
-      "platforms.npu.stages.0.kv_cache_memory_bytes": 2147483648,
+      "platforms.npu.stages.0.kv_cache_memory_bytes": 1610612736,
       "platforms.npu.stages.0.max_model_len": 8192,
       "platforms.npu.stages.0.max_num_seqs": 4,
       "platforms.npu.stages.1.kv_cache_memory_bytes": 1073741824,
       "platforms.npu.stages.1.max_num_seqs": 4,
+      "platforms.npu.stages.2.max_num_seqs": 8,
       "platforms.npu.stages.2.gpu_memory_utilization": 0.12
     }
   }

@@ -125,5 +125,15 @@ print("Qwen4 A2 frontend:", ToolParserManager.get_tool_parser("qwen4"), \
 ReasoningParserManager.get_reasoning_parser("qwen4"), _CONFIG_REGISTRY["qwen4_moe"])'; \
     codex --version
 
+# The worker starts in a fresh shell without set_env.sh. Persist CANN's Python
+# packages for spawned processes, keeping the driver stub local to this check.
+RUN --network=none set -eu; \
+    cann="${ASCEND_HOME_PATH:-/usr/local/Ascend/cann}"; \
+    site=$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))'); \
+    printf '%s\n' "$cann/python/site-packages" "$cann/opp/built-in/op_impl/ai_core/tbe" \
+        > "$site/inferrsi-cann.pth"; \
+    LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$cann/aarch64-linux/devlib" \
+        python3 -I -c 'from acl.rt import memcpy; assert callable(memcpy)'
+
 WORKDIR /workspace/inferrsi
 ENTRYPOINT []

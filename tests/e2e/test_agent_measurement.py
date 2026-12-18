@@ -1,3 +1,4 @@
+import ast
 import json
 import os
 import runpy
@@ -106,16 +107,6 @@ def test_diagnosis_retries_before_submission(tmp_path, monkeypatch, fields):
     assert diagnosis_draft(result["bottleneck"], evidence)["bottleneck"] == limit
 
 
-def test_raw_diff_is_encoded_once_and_cannot_replay_retained_source(tmp_path):
-    response = tmp_path / "reply.json"
-    diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-x\n+print('ok')\n"
-    response.write_text(json.dumps({"source": diff}))
-    result = _validated_reply(response, ["source"], "''")
-    assert result["source"] == repr(diff)
-    with pytest.raises(ValueError, match="unchanged"):
-        _validated_reply(response, ["source"], result["source"])
-
-
 def test_benchmark_jobs_share_omni_sandbox():
     uploader = Path(__file__).resolve().parents[2] / ".buildkite/upload_pipeline.py"
     pipeline = runpy.run_path(str(uploader))["pipeline_for"]({})
@@ -132,21 +123,73 @@ def test_benchmark_jobs_share_omni_sandbox():
     assert all(options(job) == expected for job in arms)
 
 
-def test_retry_codex_exit_and_invalid_patch(tmp_path, monkeypatch):
+@pytest.fixture
+def patch_repo(tmp_path):
+    repo = tmp_path / "engine"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / "engine").mkdir()
+    (repo / "engine/file").write_bytes(b"original\n")
+    subprocess.run(["git", "-c", "core.autocrlf=false", "add", "engine/file"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "base"], cwd=repo, check=True)
+    return repo
+
+
+def test_proposal_retries_in_fresh_workspace_and_retains_changes(tmp_path, monkeypatch, patch_repo):
+    real_run = subprocess.run
     calls = []
-    patch = repr("diff --git a/file b/file\n")
 
     def run(argv, **kwargs):
-        calls.append(kwargs["timeout"])
+        if argv[0] == "git":
+            return real_run(argv, **kwargs)
+        calls.append(kwargs)
+        work = kwargs["cwd"]
+        assert work != patch_repo
+        assert (work / "engine/file").read_bytes() == b"original\n"
         if len(calls) == 1:
+            (work / "engine/file").write_bytes(b"discarded\n")
             raise CalledProcessError(1, argv)
-        Path(argv[-2]).write_text(json.dumps({"source": "''" if len(calls) == 2 else patch}))
+        if len(calls) == 3:
+            (work / "engine/file").write_bytes(b"updated\n")
+        # Hand-written diff headers or placeholder replies cannot override the actual edits.
+        Path(argv[-2]).write_text(json.dumps({"source": "diff --git a/x b/x", "strategy": "s"}))
 
     monkeypatch.setattr(subprocess, "run", run)
-    result = ask(tmp_path, tmp_path, "propose", ["source"], ["codex"], {},
-                 time.monotonic() + 60, retained="old")
-    assert result["source"] == patch
-    assert 0 < calls[2] <= calls[1] <= calls[0] <= 60
+    result = ask(tmp_path, patch_repo, "propose", ["strategy"], ["codex"], {},
+                 time.monotonic() + 60, retained=b"", scope="engine/")
+    assert b"No new engine changes" in calls[2]["input"]
+    assert 0 < calls[2]["timeout"] <= calls[1]["timeout"] <= calls[0]["timeout"] <= 60
+    patch = ast.literal_eval(result["source"]).encode()
+    assert b"+updated" in patch and b"discarded" not in patch
+    assert all(not c["cwd"].exists() for c in calls)
+
+    def edit(work):
+        assert (work / "engine/file").read_bytes() == b"updated\n"
+        (work / "engine/second").write_bytes(b"new\n")
+
+    cumulative = packaged._propose(patch_repo, patch, "engine/", edit, time.monotonic() + 60)
+    diff = ast.literal_eval(cumulative).encode()
+    assert b"+updated" in diff and b"+new" in diff
+    subprocess.run(["git", "apply", "--check", "--index", "-"], cwd=patch_repo,
+                   input=diff, check=True)
+    assert (patch_repo / "engine/file").read_bytes() == b"original\n"
+    assert not subprocess.check_output(["git", "status", "--porcelain"], cwd=patch_repo)
+
+
+def test_proposal_rejects_unrelated_changes_and_baseline_reversion(patch_repo):
+    def propose(retained, path, value):
+        return packaged._propose(
+            patch_repo, retained, "engine/", lambda w: (w / path).write_bytes(value),
+            time.monotonic() + 60,
+        )
+
+    with pytest.raises(ValueError, match="Only change"):
+        propose(b"", "unrelated", b"outside\n")
+    retained = ast.literal_eval(propose(b"", "engine/file", b"updated\n")).encode()
+    for data in (b"original\n", b"updated\n"):
+        with pytest.raises(ValueError, match="No new engine changes"):
+            propose(retained, "engine/file", data)
 
 
 @pytest.mark.parametrize("task", ["qwen4-35b-ttft-npu", "vllm-omni-qwen-image-npu"])
@@ -176,7 +219,7 @@ def test_retained_profile_retries_in_isolation_and_requires_citation(tmp_path, m
     response = tmp_path / "diagnosis.json"
     response.write_text('{"bottleneck":"old trace"}')
     with pytest.raises(ValueError, match="Cite"):
-        _validated_reply(response, ["bottleneck"], None, profile["evidence_id"])
+        _validated_reply(response, ["bottleneck"], profile["evidence_id"])
 
 
 def test_recovery_checks_committed_state_without_replaying_round():
@@ -233,12 +276,13 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
         assert set(packaged._sandbox_command()).issubset(command)
         if "bottleneck" in fields:
             assert "Diagnosis only" in prompt and "4096" in prompt
-            assert "return the cumulative Git diff" not in prompt
+            assert "read-only" in command and kwargs["retained"] is None
         else:
-            assert "Diagnosis only" not in prompt and "return the cumulative Git diff" in prompt
+            assert "workspace-write" in command and "Edit the writable workspace" in prompt
+            assert kwargs["retained"] == (b"" if len(profiles) == 1 else b"updated")
         if interrupted and len(profiles) == 2:
             raise CalledProcessError(1, ["codex"])
-        return {"bottleneck": "r1", "source": "updated", "hypothesis": "h", "strategy": "s"}
+        return {"bottleneck": "r1", "source": repr("updated"), "hypothesis": "h", "strategy": "s"}
 
     def execute(argv, **kwargs):
         command = argv[3:]
@@ -254,7 +298,7 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
             assert command[command.index("--round-mode") + 1] == "up_to"
             return json.dumps({"task_instructions": str(baseline), "round_limit": 4,
                                "working_candidate": str(candidate), "completed_rounds": 0,
-                               "best": {"path": str(baseline)}})
+                               "best": {"kind": "baseline", "path": str(baseline)}})
         if command[1] == "status":
             return json.dumps({
                 "state": "active", "can_finalize": True, "completed_rounds": actions.count("round"),
@@ -276,22 +320,22 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
                     str(tmp_path), tmp_path, "test_")
     assert actions.count("final") == 1
     assert actions.count("round") == (1 if interrupted else 4)
-    assert profiles == ["''"] + ["updated"] * (1 if interrupted else 3)
+    assert profiles == ["''"] + [repr("updated")] * (1 if interrupted else 3)
     if not interrupted:
         assert report["stop_reason"] == "round_budget_exhausted"
     assert report["status"] == "improved"
 
 
-def test_invalid_proposals_stop_before_measurement(tmp_path, monkeypatch):
-    replies = iter(["{", "{}", '{"source":"unchanged"}'])
+def test_invalid_replies_stop_before_measurement(tmp_path, monkeypatch):
+    replies = iter(["{", "{}", '{"bottleneck":" "}'])
 
     def run(argv, **kwargs):
         Path(argv[-2]).write_text(next(replies))
 
     monkeypatch.setattr(subprocess, "run", run)
-    with pytest.raises(ValueError, match="unchanged"):
-        ask(tmp_path, tmp_path, "propose", ["source"], ["codex"], {},
-            time.monotonic() + 60, retained="unchanged")
+    with pytest.raises(ValueError, match="non-blank"):
+        ask(tmp_path, tmp_path, "diagnose", ["bottleneck"], ["codex"], {},
+            time.monotonic() + 60)
     assert (tmp_path / "agent.jsonl").read_text().count("rejected") == 3
 
 

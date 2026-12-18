@@ -108,7 +108,7 @@ def _check_sandbox(repo, home, log):
         raise RuntimeError("Codex sandbox failed the checkout or tool check. See the agent log.")
 
 
-def _validated_reply(response, fields, retained, evidence_id=None):
+def _validated_reply(response, fields, evidence_id=None):
     try:
         reply = json.loads(response.read_bytes())
     except (FileNotFoundError, ValueError):
@@ -129,25 +129,54 @@ def _validated_reply(response, fields, retained, evidence_id=None):
         if evidence_id and evidence_id not in analysis:
             raise ValueError(f"Cite {evidence_id} in the bottleneck analysis.")
         reply["bottleneck"] = analysis
-    if retained is not None:
-        # A raw diff avoids a second level of quoting inside the agent's JSON.
-        # Also accept candidate.py literals produced per the packaged task instructions.
-        patch = reply["source"]
-        if not patch.startswith("diff --git "):
-            try:
-                patch = ast.literal_eval(patch.strip())
-            except (SyntaxError, ValueError, RecursionError):
-                patch = None
-        if retained.strip() in (reply["source"].strip(), repr(patch)):
-            raise ValueError("The candidate is unchanged. Return a modified implementation.")
-        if not isinstance(patch, str) or not patch.startswith("diff --git "):
-            raise ValueError("Return a cumulative Git diff starting with 'diff --git ' in source.")
-        reply["source"] = repr(patch)
     return reply
 
 
+def _propose(repo, retained, scope, run_agent, deadline):
+    # Only the disposable work tree is writable by the agent. Keep Git metadata outside it.
+    with tempfile.TemporaryDirectory(prefix="candidate-") as scratch:
+        project = Path(scratch) / "work"
+        project.mkdir()
+
+        def git(*args, data=None):
+            return subprocess.run(
+                ["git", "-c", "core.autocrlf=false", *args], cwd=project, input=data,
+                capture_output=True, check=True,
+                timeout=max(0, deadline - time.monotonic()),
+            ).stdout
+
+        git("clone", "--quiet", "--shared", "--no-checkout", "--separate-git-dir",
+            str(Path(scratch) / "metadata"), "--", str(repo.resolve()), ".")
+        # Always address the trusted Git directory even if the agent replaces the .git link.
+        metadata = Path(scratch) / "metadata"
+
+        def index(*args, data=None):
+            return git(f"--git-dir={metadata}", f"--work-tree={project}", *args, data=data)
+
+        index("read-tree", "HEAD")
+        if retained:
+            index("apply", "--cached", "--whitespace=nowarn", "-", data=retained)
+        start = index("write-tree")
+        index("checkout-index", "--all")
+        run_agent(project)
+        index("add", "--all", "--", ".")
+        proposed = index("write-tree")
+        if proposed in (start, index("rev-parse", "HEAD^{tree}")):
+            raise ValueError("No new engine changes. Edit the retained files in the workspace.")
+        names = index("diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD")
+        if any(not name.startswith(scope.encode()) for name in names.split(b"\0") if name):
+            raise ValueError(f"Only change files under {scope}.")
+        patch = index("diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", "HEAD")
+        index("read-tree", "HEAD")
+        try:
+            index("apply", "--cached", "--check", "--whitespace=nowarn", "-", data=patch)
+            return repr(patch.decode("utf-8"))
+        except (subprocess.CalledProcessError, UnicodeDecodeError):
+            raise ValueError("Return an applicable text-only engine change.") from None
+
+
 def ask(root, cwd, prompt, fields, command, environment, deadline, *,
-        retained=None, evidence_id=None):
+        retained=None, evidence_id=None, scope=None):
     schema = root / "schema.json"
     response = root / "reply.json"
     properties = {field: {"type": "string", "minLength": 1} for field in fields}
@@ -166,14 +195,25 @@ def ask(root, cwd, prompt, fields, command, environment, deadline, *,
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(command, 3600)
-            try:
+
+            def run_agent(project):
                 subprocess.run(
                     [*command, "--output-schema", str(schema),
                      "--output-last-message", str(response), "-"],
                     input=(prompt + feedback).encode(), stdout=log, stderr=subprocess.STDOUT,
-                    cwd=cwd, check=True, timeout=remaining, env=environment,
+                    cwd=project, check=True, timeout=max(0, deadline - time.monotonic()),
+                    env=environment,
                 )
+
+            try:
+                if retained is None:
+                    run_agent(cwd)
+                    return _validated_reply(response, fields, evidence_id)
+                source = _propose(cwd, retained, scope, run_agent, deadline)
+                return {**_validated_reply(response, fields), "source": source}
             except subprocess.CalledProcessError as error:
+                if error.cmd[0] != command[0]:
+                    raise
                 message = f"Codex attempt {attempt}/3 exited with code {error.returncode}"
                 print(message, flush=True)
                 log.write(f"\n[pytest] {message}\n".encode())
@@ -181,8 +221,6 @@ def ask(root, cwd, prompt, fields, command, environment, deadline, *,
                 if attempt == 3 or error.returncode < 0:
                     raise
                 continue
-            try:
-                return _validated_reply(response, fields, retained, evidence_id)
             except ValueError as error:
                 message = f"Agent response {attempt}/3 rejected: {error}"
                 print(message, flush=True)
@@ -216,9 +254,7 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
         "PATH", "HOME", "LANG", "INFERRSI_CODEX_BASE_URL", "INFERRSI_CODEX_MODEL",
     ) if name in os.environ}
     agent_env.update(YIBU_API_KEY=key, CODEX_HOME=codex_home)
-    command = codex_command([
-        *_sandbox_command(), "exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only",
-    ], agent_env)
+    scope = "vllm_omni/" if task == QWEN_HTTP else "vllm_ascend/"
     source = ("/opt/source" if task == QWEN_HTTP else
               os.environ.get("QWEN4_TTFT_REPO", "/workspace/vllm-ascend"))
     repo = Path(source).resolve(strict=True)
@@ -238,8 +274,15 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
         return json.loads(output)
 
     def request(prompt, fields, *, retained=None, evidence_id=None):
+        sandbox = "read-only" if retained is None else "workspace-write"
+        command = codex_command([
+            *_sandbox_command(),
+            "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+            "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+            "exec", "--json", "--skip-git-repo-check", "--sandbox", sandbox,
+        ], agent_env)
         return ask(root, cwd, prompt, fields, command, agent_env, deadline - 5400,
-                   retained=retained, evidence_id=evidence_id)
+                   retained=retained, evidence_id=evidence_id, scope=scope)
 
     binding = ["--session", str(session)]
     # Allow a shorter session only for interruption recovery. A target hit never stops search.
@@ -267,7 +310,6 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
                 context = (
                     "Optimize only the supplied task. The evaluator handles all measurements. "
                     "Do not invoke InferRSI or consult other solutions. "
-                    "Inspect the read-only checkout. Do not modify or stage files. "
                     "Use the task description below for workload and scope only.\n"
                     f"{instructions}\nCurrent retained candidate.py:\n{retained}\n"
                     f"Current diagnostic msprof replay {profile['evidence_id']} (includes startup, "
@@ -276,7 +318,8 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
                 )
                 fields = ["bottleneck"] + (["query"] if mode == "rsi" else [])
                 instruction = (
-                    "\nDiagnosis only. Do not output code, a patch or a candidate. "
+                    "\nDiagnosis only. Inspect the read-only checkout with the retained "
+                    "changes above. Do not output code, a patch or a candidate. "
                     "Describe the retained implementation's bottleneck in plain text in at most "
                     f"{MAX_BOTTLENECK_CHARS} characters. Cite "
                     f"{profile['evidence_id']} and operator names and times from this replay in "
@@ -302,11 +345,17 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
                         read = cli(*hits["items"][0]["read_args"])
                         refs = ["--knowledge-ref", read["reference"]["path"]]
                         context += "\nRetrieved guidance: " + json.dumps(read["content"])
-                proposed = request(context + "\nImplement the diagnosed optimization. In source, "
-                                   "return the cumulative Git diff against the original checkout "
-                                   "including all retained changes. Start with 'diff --git ' and "
-                                   "end with a newline. The controller encodes candidate.py.",
-                                   ["source", "hypothesis", "strategy"], retained=retained)
+                patch = (ast.literal_eval(retained).encode("utf-8")
+                         if state["best"]["kind"] == "candidate" else b"")
+                proposed = request(
+                    context + f"\nEdit the writable workspace under {scope} now. It already "
+                    "contains the retained changes. Implement one concrete, testable improvement "
+                    "based on the diagnosis. An incremental gain is useful even if reaching "
+                    "the full target is uncertain. Do not stage, commit or output a patch. "
+                    "The controller generates the cumulative diff and evaluates performance "
+                    "and quality. Return only your hypothesis and strategy.",
+                    ["hypothesis", "strategy"], retained=patch,
+                )
                 candidate.write_text(proposed["source"], encoding="utf-8")
         except (subprocess.SubprocessError, TimeoutError, ValueError) as error:
             state = _settle(cli, binding, stage, report)
