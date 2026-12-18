@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.cli import main as cli_main
+from inferrsi.apps.cli.arguments import _session_parser
 from inferrsi.benchmark import registry
 from inferrsi.harness.executor import run_task_protocol
 from inferrsi.harness.executor._ordinary import execute_ordinary
@@ -27,6 +28,32 @@ ROOT = Path(__file__).resolve().parents[2]
 TTFT_TASK_DIR = ROOT / "src/inferrsi/benchmark/tasks/qwen4-35b-ttft-npu"
 PD_TASK_DIR = ROOT / "src/inferrsi/benchmark/tasks/qwen4-35b-pd-decode-npu"
 TEST_IMAGE_DIGEST = "sha256:" + "a" * 64
+
+
+def _benchmark_start_block(path: Path) -> str:
+    text = path.read_text(encoding="utf-8")
+    match = re.search(r"^(inferrsi session start benchmark .*?)\n```", text, re.M | re.S)
+    assert match, path
+    return match.group(1)
+
+
+@pytest.mark.parametrize("task_dir", [TTFT_TASK_DIR, PD_TASK_DIR], ids=lambda path: path.name)
+@pytest.mark.parametrize("guide", [False, True], ids=["task", "guide"])
+def test_qwen4_documented_benchmark_start(task_dir, guide):
+    task = task_dir / "TASK.md"
+    block = _benchmark_start_block(task)
+    if guide:
+        slug = task_dir.name.removesuffix("-npu")
+        published = _benchmark_start_block(ROOT / "docs/benchmarks" / f"{slug}-benchmark.md")
+        assert published == block
+        block = published
+
+    numbers = {"<N>": "2", "<M>": "60", "<T>": "600"}
+    argv = shlex.split(block.replace("\\\n", ""))[1:]
+    args = _session_parser().parse_args([numbers.get(arg, arg) for arg in argv])
+    assert args.task == task_dir.name
+    assert args.condition == "current-agent-with-rsi"
+    assert "--reference-identity" in shlex.split(args.evaluation_args)
 
 
 def _sha256(path: Path) -> str:
