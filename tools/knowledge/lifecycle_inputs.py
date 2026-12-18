@@ -19,10 +19,26 @@ GRANT = ".github/release-knowledge/grant.json"
 TOOLS_CUTOVER = "1a5cf62c0f05cf580e6e4bc4c789b14755248f74"
 INVENTORIES = ("tools/evidence/evidence_inventory.json", "tools/evidence_inventory.json")
 FIXTURES = tuple("tests/fixtures/" + name + "/" for name in ("atomic-reader", "find", "indexer"))
+_FULL_OID = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
 
 
 class Incomplete(ValueError):
     """Unavailable inputs leave the corresponding comparison unknown."""
+
+
+class ParentMismatch(Incomplete):
+    """Keep the report error stable and bound the separate console diagnostic."""
+
+    def __init__(self, base: str, head: str, candidate: str, parents: list[str]):
+        super().__init__("candidate must have the ordered event parents")
+        self.diagnostic = None
+        if all(_FULL_OID.fullmatch(oid) for oid in (base, head, candidate, *parents)):
+            shown = ",".join(parents[:2]) + (",..." if len(parents) > 2 else "")
+            self.diagnostic = (
+                f"Knowledge lifecycle comparison not run. candidate={candidate} "
+                f"expected_parents=[{base},{head}] actual_count={len(parents)} "
+                f"actual_parents=[{shown}]"
+            )
 
 
 def _git(*args: str, data: bytes | None = None) -> bytes:
@@ -33,7 +49,7 @@ def _git(*args: str, data: bytes | None = None) -> bytes:
 
 
 def _commit(oid: str) -> str:
-    if (not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", oid)
+    if (not _FULL_OID.fullmatch(oid)
             or _git("rev-parse", "--verify", oid + "^{commit}").decode().strip() != oid):
         raise Incomplete(f"expected a full commit ID, got {oid!r}")
     return oid
@@ -51,7 +67,7 @@ def revisions(head: str, base: str | None) -> dict[str, str]:
     candidate = _git("rev-parse", "--verify", "HEAD").decode().strip()
     parents = _git("show", "-s", "--format=%P", candidate).decode().split()
     if parents != [base, head]:
-        raise Incomplete("candidate must have the ordered event parents")
+        raise ParentMismatch(base, head, candidate, parents)
     common = _git("merge-base", "--all", base, head).decode().split()
     if len(common) != 1:
         raise Incomplete("expected one merge base")
