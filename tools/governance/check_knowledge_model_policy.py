@@ -902,10 +902,24 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
         published[number] = {**result, "head": head,
                              "rerun": result["kind"] in RERUN_KINDS}
     # Carried verdicts are reported as they were published by the earlier attempt. Nothing is
-    # rewritten for them here: their head was re-confirmed as current at the start of this run.
-    for number, entry in carried.items():
-        if number not in published:
-            published[number] = {**entry["result"], "head": entry["head"], "rerun": False}
+    # rewritten here. A peer appearing after revalidation invalidates the cached admission,
+    # leaving any replacement status to the next attempt's normal write budget.
+    owners = {}
+    if carried:
+        for pr in open_prs:
+            owners.setdefault(pr["head"]["sha"], set()).add(pr["number"])
+    for number, entry in list(carried.items()):
+        if number in published:
+            continue
+        head = entry["head"]
+        peers = owners.get(head, ())
+        if entry["result"]["kind"] == "compliant" and number in peers and len(peers) > 1:
+            del carried[number]
+            initial_scan_complete = False
+            reason = "Head ownership changed before publication (multiple open PRs share this head)"
+            published[number] = {**unverified(reason), "head": head, "rerun": True}
+        else:
+            published[number] = {**entry["result"], "head": head, "rerun": False}
     if plan is not None:
         # The next attempt inherits only what this one settled, together with the premise the
         # verdict was assessed against: the head alone would let an edited declaration or a moved

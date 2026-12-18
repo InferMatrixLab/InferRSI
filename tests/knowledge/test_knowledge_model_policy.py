@@ -1513,6 +1513,47 @@ def test_api_a_new_shared_head_peer_invalidates_a_carried_success(api_fixture, p
     assert latest_status(state)["state"] == "failure"
 
 
+@pytest.mark.parametrize("stays,history,kind,writes", [
+    (True, 2, "noncompliant", ["pending", "failure"]),
+    (False, 2, "compliant", ["pending", "success"]),
+    (True, STATUS_LIMIT - STATUS_RESERVE, "budget-exhausted", ["failure"]),
+    (True, STATUS_LIMIT, "budget-saturated", []),
+])
+def test_api_peer_appearing_at_publication_invalidates_only_the_carried_success(
+        api_fixture, policy, stays, history, kind, writes):
+    api, state = api_fixture
+    state["prs"][124] = separate_pr(124, "c" * 40)
+    plan = {"completed": {}}
+    targets = [123, 124]
+    assert exit_code(check_prs(api, policy, BASE, False, targets, plan)) == EXIT_COMPLIANT
+    scans = state["pulls_scans"]
+    before = list(state["statuses"])
+
+    def add_peer(route):
+        if route == "pulls" and state["pulls_scans"] == scans + 1:
+            state["prs"][125] = separate_pr(125, HEAD, "release")
+
+    state["before_request"] = add_peer
+    reconciliation = {}
+    results = check_prs(api, policy, BASE, False, targets, plan, reconciliation=reconciliation)
+    assert [r["kind"] for r in results] == ["unverified", "compliant"]
+    assert "ownership changed" in results[0]["errors"][0]
+    assert results[0]["state"] == "failure" and results[0]["rerun"]
+    assert exit_code(results) == EXIT_RERUN
+    assert reconciliation["complete"] is False
+    assert set(plan["completed"]) == {"124"}
+    assert state["statuses"] == before
+
+    # Only the next attempt can replace the original success, within the usual write budget.
+    if not stays:
+        state["prs"][125]["state"] = "closed"
+    seed_history(state, history - 2)
+    start = len(state["statuses"])
+    retried = check_prs(api, policy, BASE, False, targets, plan)
+    assert [r["kind"] for r in retried] == [kind, "compliant"]
+    assert [s["state"] for s in state["statuses"][start:]] == writes
+
+
 def test_api_a_reassessed_verdict_carries_the_premises_it_actually_used(api_fixture, policy):
     api, state = api_fixture
     value = declared([attribution("unknown", "unknown")])
