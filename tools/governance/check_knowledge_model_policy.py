@@ -661,20 +661,32 @@ def lifecycle_result(result, scan_error):
     return {**result, "rerun": False}
 
 
-def plan_file(path, policy_sha):
-    # The plan is scoped to one trusted base and one runner invocation. A different base means the
-    # loaded policy and checker are different code, so earlier verdicts may not describe it.
+def plan_file(path, policy_sha, binding=None):
+    plan = {"policy_sha": policy_sha, "completed": {}}
+    if binding is not None:
+        # Only the runner's own event may resume deferred work. No verdict crosses a base change.
+        plan["scope"] = [binding["repository"], binding["event_name"], binding["event_digest"],
+                         os.environ.get("GITHUB_RUN_ID"), os.environ.get("GITHUB_RUN_ATTEMPT")]
+        plan["deferred"] = {}
     if path is None or not path.exists():
-        return {"policy_sha": policy_sha, "completed": {}}
+        return plan
     try:
         value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
     except (OSError, ValueError, TypeError):
-        return {"policy_sha": policy_sha, "completed": {}}
-    if not isinstance(value, dict) or value.get("policy_sha") != policy_sha:
-        return {"policy_sha": policy_sha, "completed": {}}
-    if not isinstance(value.get("completed"), dict):
-        return {"policy_sha": policy_sha, "completed": {}}
-    return value
+        return plan
+    if not isinstance(value, dict) or value.get("scope") != plan.get("scope"):
+        return plan
+    if value.get("policy_sha") == policy_sha and isinstance(value.get("completed"), dict):
+        plan["completed"] = value["completed"]
+    if binding is not None and isinstance(value.get("deferred"), dict):
+        for key, head in value["deferred"].items():
+            try:
+                number = int(key)
+            except ValueError:
+                continue
+            if number > 0 and str(number) == key and isinstance(head, str) and SHA.fullmatch(head):
+                plan["deferred"][key] = head
+    return plan
 
 
 def write_plan(path, plan):
@@ -714,8 +726,26 @@ def still_current(api, number, entry, policy, open_prs, scan_error):
     return True
 
 
+def omitted_deferred(api, policy, number, head):
+    """A direct read can retire a pair, but cannot establish unique head ownership."""
+    try:
+        live = api.get(f"pulls/{number}")
+        if type(live["number"]) is not int or live["number"] != number:
+            raise ValueError("Deferred PR identity could not be verified")
+        if live["state"] == "closed":
+            return None
+        if (live["state"] != "open" or not text(live["base"]["ref"])
+                or not SHA.fullmatch(live["head"]["sha"])):
+            raise ValueError("Deferred PR lifecycle could not be verified")
+        if not addressable(live, policy) or live["head"]["sha"] != head:
+            return None
+    except API_ERRORS as error:
+        return unverified(evaluation_failure(error)["errors"][0])
+    return unverified("Deferred head missing from this sweep")
+
+
 def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger=None,
-              report_scope=False, reconciliation=None):
+              report_scope=False, reconciliation=None, retry_heads=None):
     # The sweep deadline bounds the whole evaluation pass and keeps publication time free; each
     # target's read is bounded separately by its share of what remains.
     full_sweep = numbers is None
@@ -738,7 +768,7 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
         # A close/base-change event must receive a fresh explicit N/A result as well.
         if trigger is not None:
             numbers = [trigger, *(number for number in numbers if number != trigger)]
-    enumerated = sorted(numbers)
+    enumerated = list(numbers)
     initial_scan_complete = scan_error is None
     if reconciliation is not None:
         try:
@@ -765,6 +795,8 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
     # One evaluation pass. Stale work is returned as deferred so the outer runner, which can
     # refetch trusted main, owns retries; this checker never repairs its own loaded policy.
     records = {}
+    published = {}
+    deferred_heads = {}
     for index, number in enumerate(numbers):
         try:
             pr = api.get(f"pulls/{number}")
@@ -777,6 +809,11 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
         head = pr["head"]["sha"]
         if not SHA.fullmatch(head):
             raise ValueError("Invalid PR head")
+        if retry_heads and number in retry_heads and retry_heads[number] != head:
+            # The route only authorized retrying the old head. Do not invalidate its replacement.
+            previous = retry_heads[number]
+            published[number] = {**advanced_result(previous), "head": previous, "rerun": True}
+            continue
         if not addressable(pr, policy):
             records[number] = {"head": head, "snapshot": None, "comments": [],
                                "ownership": None, "publish": False,
@@ -809,7 +846,6 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
         open_prs = api.pages("pulls?state=open")
     except API_ERRORS as error:
         open_prs, scan_error = [], error
-    published = {}
     for number, record in records.items():
         head = record["head"]
         try:
@@ -897,6 +933,8 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
         if not dry_run:
             try:
                 api.status(head, result["state"], result["description"])
+                if result["kind"] == "deferred":
+                    deferred_heads[str(number)] = head
             except API_ERRORS as error:
                 result = status_write_failure(error, result)
         published[number] = {**result, "head": head,
@@ -907,11 +945,28 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
         if number not in published:
             published[number] = {**entry["result"], "head": entry["head"], "rerun": False}
     if plan is not None:
+        # Page shifts can omit a target from either a narrow route or a full sweep.
+        for key, head in plan.get("deferred", {}).items():
+            number = int(key)
+            if number not in published:
+                missing = omitted_deferred(api, policy, number, head)
+                if missing is not None:
+                    published[number] = {**missing, "head": head, "rerun": True}
+                    enumerated.append(number)
         # The next attempt inherits only what this one settled, together with the premise the
         # verdict was assessed against: the head alone would let an edited declaration or a moved
         # base be carried as if it had been evaluated.
         plan["completed"] = {str(number): entry for number, entry in carried.items()}
         for number, item in published.items():
+            # A failed read can leave the reported head empty. Keep the original target until
+            # settled, but never transfer the retry to a replacement head.
+            previous = plan.get("deferred", {}).get(str(number))
+            # A rejected or saturated write has not replaced the old status. Keep
+            # the failure in scope if another target retries. The validated
+            # completed entry above prevents replaying the same terminal write.
+            unwritten = item["kind"] in {"status-rejected", "budget-saturated"}
+            if previous and (item["rerun"] or unwritten) and item["head"] in ("", previous):
+                deferred_heads[str(number)] = previous
             settled = plan["completed"].get(str(number), {})
             record = records.get(number)
             head_value = record["head"] if record else settled.get("head")
@@ -926,6 +981,8 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
                     "result": {key: item[key] for key in
                                ("state", "kind", "description", "errors", "capacity_evidence")
                                if key in item}}
+        if "deferred" in plan:
+            plan["deferred"] = deferred_heads
     results = []
     for number in sorted(published):
         item = published[number]
@@ -953,10 +1010,14 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
             and admission_snapshot(final_prs[number]) == tuple(entry["snapshot"])
             and head_owner(open_prs, number, entry["head"]) == entry["ownership"]
             for number, entry in carried.items())
+        # Confirmed capacity findings keep the existing push-health projection.
+        deferred_accounted = all(confirmed_capacity(item) for number, item in published.items()
+                                 if str(number) in deferred_heads)
         reconciliation.update(
             complete=(initial_scan_complete and scan_error is None and carried_current
+                      and deferred_accounted
                       and (not full_sweep or final_targets <= set(enumerated))),
-            targets=enumerated)
+            targets=sorted(enumerated))
     return results
 
 
@@ -1317,12 +1378,24 @@ def main(argv=None):
         if numbers is None:
             numbers, routing, route_snapshot = admission_route(
                 api, event, event_name, policy, args.policy_sha, args.repository or "")
-    plan = plan_file(args.plan, args.policy_sha)
+    plan = plan_file(args.plan, args.policy_sha, binding)
+    retry_heads = {}
+    if route_snapshot is not None and plan.get("deferred"):
+        # Full sweeps already include every open target. Extend a proven narrow route only with
+        # deferred pairs still present on the policy branch, preserving normal route priority.
+        selected = set(numbers)
+        retry_heads = {number: head for number, head, base, *_ in route_snapshot
+                       if number not in selected and base == policy["base_branch"]
+                       and plan["deferred"].get(str(number)) == head}
+        numbers = [*numbers, *retry_heads]
     reconciliation = {}
     results = check_prs(api, policy, args.policy_sha, args.dry_run, numbers, plan,
                         trigger=binding["trigger"] if binding else None,
-                        report_scope=binding is not None, reconciliation=reconciliation)
+                        report_scope=binding is not None, reconciliation=reconciliation,
+                        retry_heads=retry_heads)
     if route_snapshot is not None:
+        if "targets" in reconciliation:
+            routing["targets"] = reconciliation["targets"]
         try:
             current = routing_current(api, args.policy_sha, route_snapshot)
         except API_ERRORS:

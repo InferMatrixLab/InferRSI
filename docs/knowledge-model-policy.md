@@ -279,13 +279,24 @@ re-publishing the same verdicts, so an exhausted tail cannot replace a verdict a
 earlier attempt already published. A carried target is trusted only after one
 cheap re-read shows it is still open against the policy branch at the same head,
 base, state and declaration. Any change to those falls back to full evaluation,
-and the plan is discarded outright when the trusted base differs, because a
-different base means different loaded code and policy.
+and a different trusted base discards all saved verdicts and their premises.
 
-Carrying is limited to settled verdicts: `compliant`, `noncompliant` and the two
-capacity states. Work reported as rerunnable - unreadable evidence, a failed
-write, an advanced or entered target - is never inherited, so a genuine failure
-is retried and stays visible rather than being optimistically cached.
+Within one runner invocation, the plan tracks each published deferred status by
+PR number and head SHA. If a narrow route or full sweep omits a pair, the checker
+reads that PR directly. Only a confirmed closure, change of target branch or
+replacement head retires an omitted pair. A replacement head needs its own
+current route or a full sweep.
+
+A direct read cannot establish unique head ownership. If the old head remains
+eligible or the read is inconclusive, the checker reports the PR as unresolved
+and requests another attempt without writing a status. When the pair reappears,
+the checker revalidates ownership, evidence and current policy. A confirmed
+replacement status clears the pair. A transient write failure keeps it unresolved
+even if the runner exhausts its retries.
+
+Only settled admission results and terminal errors can carry over. If another
+target causes a retry, an unchanged rejection or exhausted status budget stays
+visible without another write. Rerunnable failures always need fresh evidence.
 
 The premise stored with a verdict must be the one that produced it. A target
 reassessed during the publication pass is therefore stored with the snapshot,
