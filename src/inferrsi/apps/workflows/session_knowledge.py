@@ -47,18 +47,6 @@ def find_in_session(args, reader, options, *, sealed_source_for=None):
                                     sealed_source_for=sealed_source_for))
 
 
-def session_directory(args, *, bundled_seal=None):
-    """Open only the installed catalog, after the manager has checked admission."""
-    from inferrsi.knowledge.atomic.catalog import open_catalog_selection
-
-    options = {"catalog": lambda: open_catalog_selection(bundled_seal=bundled_seal),
-               "cite": args.cite}
-    result = _operate(args, None, "directory", options, sealed_source_for=None)
-    if args.cite is not None:
-        return {"file": args.cite, "reference": result["reference"]}
-    return result
-
-
 def _read_external(args, source_flags, *, locator, page):
     if not locator:
         raise ValueError("External session Read requires --locator")

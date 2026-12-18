@@ -86,7 +86,9 @@ submitting work, read the original status in `receipt` if the wrapper is
 present. The adjacent `agent_guidance` object carries `schema_version: 1`,
 evidence sources and optional suggestions. A missing hint returns the original
 status unchanged. A pending attempt has no new hint. Device availability stays
-unknown. Guidance does not change exit codes, authorization or verdicts.
+unknown. A summary suggestion requires replaying the retained profile with
+its pinned decoder on the local CPU. The receipt alone is insufficient.
+Guidance does not change exit codes, authorization or verdicts.
 `status --round-receipt N`, `round`, `wait`, `final` and the benchmark alias
 keep their original results with either setting.
 
@@ -99,4 +101,8 @@ own local search tools. Only for files used, call the same command with
 `--knowledge-ref`. The inventory alone does not establish that a file was
 read. Search terms remain local. A new diagnosis requires a new directory.
 Knowledge-off, pending attempts and service reuse cannot use this entry.
-Existing Find and Read commands retain their own rules.
+Browsing and citation write session evidence under the session lock. Files
+become visible at the returned path after registration. If the process exits,
+the next directory command reconciles the pending capture with the registered
+path and digest before cleaning up or finishing publication. Status does not
+perform this recovery. Existing Find and Read commands retain their own rules.

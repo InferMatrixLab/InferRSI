@@ -64,7 +64,6 @@ def validate_capabilities(document: dict) -> None:
             raise ValueError("an unavailable plugin operation must have a nonempty reason_code")
 
 
-# These describe CLI bindings. Availability is checked by the normal command.
 _CLI_ACTIONS = (
     ("Session", "session.status", "session status", "observe", "Read best, budget and gates",
      "session", "--session DIR", "Original status with optional agent_guidance"),

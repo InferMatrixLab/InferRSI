@@ -12,6 +12,7 @@ from .plugin import SKILL_REFERENCE
 
 def _profiles(root: Path, latest: dict) -> tuple[str, str] | None:
     """Trust only existing capture receipts. Two files alone don't make a pair."""
+    from ...harness.analyzer import replay_profile
     from ...harness.records import load_profile_receipt
 
     capture = (latest.get("profiling") or {}).get("capture_id")
@@ -23,7 +24,6 @@ def _profiles(root: Path, latest: dict) -> tuple[str, str] | None:
 
         try:
             doc = json.loads(manifest)
-            # A verified pair from a previous round is not evidence for this one.
             if not isinstance(doc, dict) or not any(
                 isinstance(item, dict) and item.get("capture_id") == capture
                 for item in doc.get("candidate", [])
@@ -37,10 +37,10 @@ def _profiles(root: Path, latest: dict) -> tuple[str, str] | None:
             if result["evidence"].get("status") == "available":
                 return "compare_profiles", "profile-evidence/comparison.json"
     try:
-        load_profile_receipt(root, capture)
+        replay_profile(root, load_profile_receipt(root, capture))
     except (OSError, TypeError, ValueError):
         return None
-    return "summarize_profile", "profile-evidence/receipt"
+    return "summarize_profile", "profile-evidence/receipt+raw"
 
 
 def guidance(root: Path, receipt: dict, plan: dict) -> dict | None:
@@ -102,6 +102,5 @@ def present(session: Path, receipt: dict) -> dict:
         raw, _ = bounded_record_bytes(root, "plan.json", 8 << 20)
         hint = guidance(root, receipt, json.loads(raw)) if raw else None
     except Exception:
-        # Guidance must not turn a successful status query into a failed operation.
         return receipt
     return {"receipt": receipt, "agent_guidance": hint} if hint else receipt

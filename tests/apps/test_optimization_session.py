@@ -1254,32 +1254,112 @@ def test_agent_searches_files_and_cites_only_the_selected_material(session, caps
     assert "current diagnosis" in capsys.readouterr().err
 
 
-def test_failed_directory_registration_cleans_up_export(session, capsys, monkeypatch):
-    def reject(*args):
-        raise ValueError("Registration refused")
+@pytest.mark.parametrize("window", ["capture", "before_state", "after_state"])
+def test_interrupted_directory_registration(session, capsys, monkeypatch, window):
+    state = session / "state.json"
+    before = state.read_bytes()
+    replace = Path.replace
 
-    before = (session / "state.json").read_bytes()
+    def interrupt_capture(*args, **kwargs):
+        assert not list(session.glob("directory-*"))
+        raise KeyboardInterrupt
+
+    def interrupt_state(path, target):
+        if target != state:
+            return replace(path, target)
+        assert len(list((session / "knowledge").glob("directory-*.json"))) == 1
+        assert not list(session.glob("directory-*"))
+        if window == "before_state":
+            raise OSError("Registration refused")
+        replace(path, target)
+        raise KeyboardInterrupt
+
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
-    monkeypatch.setattr(optimization, "_commit_knowledge", reject)
-    with pytest.raises(SystemExit):
-        main(["knowledge", "directory", "--session", str(session)])
-    assert "Registration refused" in capsys.readouterr().err
+    command = ["knowledge", "directory", "--session", str(session)]
+    with monkeypatch.context() as fault:
+        if window == "capture":
+            fault.setattr(optimization.knowledge_capture, "store_capture", interrupt_capture)
+        else:
+            fault.setattr(Path, "replace", interrupt_state)
+        with pytest.raises(SystemExit if window == "before_state" else KeyboardInterrupt):
+            main(command)
+    if window == "before_state":
+        assert "Registration refused" in capsys.readouterr().err
+    assert not list(session.glob(".directory*"))
+    if window != "after_state":
+        assert not list(session.glob("directory-*"))
+        assert not list((session / "knowledge").glob("directory-*.json"))
+        assert state.read_bytes() == before
+        assert main(command) == 0
+        capsys.readouterr()
+    _assert_registered_directory(session)
+
+
+def _assert_registered_directory(session):
+    ref, = json.loads((session / "state.json").read_bytes())["contexts"]
+    capture, = (session / "knowledge").glob("directory-*.json")
+    assert capture == session / ref["path"]
+    record = optimization.knowledge_capture.read_retained(session, ref)
+    folder, = session.glob("directory-*")
+    assert folder.name == record["context_id"] == capture.stem
+    assert len([f for f in folder.rglob("*") if f.is_file()]) == len(record["items"]) > 0
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_directory_recovers_after_process_exit(session, capsys, monkeypatch, committed):
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    command = ["knowledge", "directory", "--session", str(session)]
+    program = """
+import os, sys
+from pathlib import Path
+from inferrsi.apps.cli import main
+
+replace = Path.replace
+def crash(path, target):
+    if target == Path(sys.argv[-1]) / "state.json":
+        if sys.argv[1] == "True":
+            replace(path, target)
+        os._exit(72)
+    return replace(path, target)
+Path.replace = crash
+main(sys.argv[2:])
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", program, str(committed), *command],
+        env={**os.environ, "PYTHONPATH": str(Path(manager.__file__).resolve().parents[3])},
+        capture_output=True, timeout=60,
+    )
+    assert result.returncode == 72, result.stderr
     assert not list(session.glob("directory-*"))
-    assert (session / "state.json").read_bytes() == before
+    capture, = (session / "knowledge").glob("directory-*.json")
+    marker = session / ".directory.pending"
+    original = marker.read_bytes()
+    marker.write_text(json.dumps({**json.loads(original), "sha256": "0" * 64}))
+    with pytest.raises(SystemExit):
+        main(command)
+    expected = "differs" if committed else "changed"
+    assert expected in capsys.readouterr().err
+    assert capture.exists() and (session / ("." + capture.stem)).is_dir()
+    marker.write_bytes(original)
+    assert main(command) == 0
+    restored = json.loads(capsys.readouterr().out)
+    assert (restored["id"] == capture.stem) is committed
+    assert not list(session.glob(".directory*"))
+    _assert_registered_directory(session)
 
 
 def test_directory_names_fit_deep_windows_sessions(monkeypatch):
     from inferrsi.harness.indexer import directory
 
     monkeypatch.setattr(directory, "os", SimpleNamespace(name="nt"))
-    staging = Path("x" * 180) / "tmp12345678" / "library"
+    root = Path("x" * 180)
     identifier = "directory-" + "a" * 32
     names = set()
     for category in ("systems", "cases"):
         source = f"{category}/ascend/{'long-name-' * 5}metrics.md"
-        short = directory._portable(staging, source, identifier)
+        short = directory._portable(root, source, identifier)
         assert short.endswith(".md")
-        assert len(str(staging.parents[1] / identifier / short)) < 260
+        assert len(str(root / ("." + identifier) / short)) < 260
         names.add(short)
     assert len(names) == 2
 

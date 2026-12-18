@@ -1214,9 +1214,16 @@ def main(
                 _print({"path": str(skill_resource(root, args.name, args.path))})
             return 0
         if args.command == "knowledge" and args.knowledge_action == "directory":
-            from ..workflows.session_knowledge import session_directory
+            from ...harness.manager.knowledge_directory import session_directory
+            from ...knowledge.atomic.catalog import open_catalog_selection
+            from ...knowledge.atomic.delivery import assemble_context_text
+            from ...knowledge.atomic.ranking_policy import managed_ranking_policy
 
-            _print(session_directory(args, bundled_seal=bundled_seal))
+            _print(session_directory(
+                args.session, cite=args.cite,
+                catalog=lambda: open_catalog_selection(bundled_seal=bundled_seal),
+                ranking_policy_for=managed_ranking_policy, assemble_context=assemble_context_text,
+            ))
             return 0
         if args.command in {"knowledge", "context"}:
             from .atomic_knowledge import AtomicKnowledgeCLI, decision_query

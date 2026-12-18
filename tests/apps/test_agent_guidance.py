@@ -1,5 +1,6 @@
 """Compatibility of optional status hints with the original CLI receipts."""
 
+import hashlib
 import json
 
 import pytest
@@ -12,13 +13,37 @@ _ACTIVE = {"state": "active", "pending": None, "diagnosis": {"id": "one"},
            "round_limit": 3, "remaining_search_seconds": 60, "evaluation_mode": "service_reuse"}
 
 
-def test_never_guess_profile_comparability(tmp_path, monkeypatch):
-    from inferrsi.harness import records
+@pytest.fixture
+def profile_view(tmp_path):
+    from inferrsi.harness.records import ProfileReceipt, retain_profile
+
+    source = tmp_path / "capture"
+    raw = b'{"traceEvents":[{"ph":"X","name":"kernel","pid":1,"tid":1,"ts":100,"dur":20}]}'
+    source.write_bytes(raw)
+    retain_profile(tmp_path, source, ProfileReceipt(
+        capture_id="first", attempt_id="attempt", service_id="service", revision="revision",
+        metric="kernel_duration", unit="us", capture_started_at="2026-11-28T11:00:00Z",
+        capture_ended_at="2026-11-28T11:01:00Z", artifact_ready_at="2026-11-28T11:02:00Z",
+        raw_sha256=hashlib.sha256(raw).hexdigest(), decoder_version="chrome-trace-json-v1",
+    ))
+    return {**_ACTIVE, "latest_observation": {"profiling": {"capture_id": "first"}}}
+
+
+def test_summarize_requires_replayable_raw_capture(tmp_path, profile_view):
+    from inferrsi.harness.records import load_profile_receipt
+
+    (tmp_path / "plan.json").write_text(json.dumps(_PLAN))
+    assert "summarize_profile" in present(tmp_path, profile_view)["agent_guidance"]["suggestions"]
+    raw, = (tmp_path / "profile-evidence").glob("*.raw")
+    raw.unlink()
+    assert load_profile_receipt(tmp_path, "first").capture_id == "first"
+    assert present(tmp_path, profile_view) is profile_view
+
+
+def test_never_guess_profile_comparability(tmp_path, monkeypatch, profile_view):
     from inferrsi.harness.analyzer import profile_diagnostics
 
-    (tmp_path / "profile-evidence").mkdir()
-    view = {**_ACTIVE, "latest_observation": {"profiling": {"capture_id": "first"}}}
-    monkeypatch.setattr(records, "load_profile_receipt", lambda root, key: key)
+    view = profile_view
     assert "summarize_profile" in guidance(tmp_path, view, _PLAN)["suggestions"]
     manifest = tmp_path / "profile-evidence/comparison.json"
     manifest.write_text("{}", encoding="utf-8")
@@ -53,7 +78,7 @@ def test_unavailable_search_never_offers_components(tmp_path, busy):
 def test_status_distinguishes_evidence_and_knowledge_scope(tmp_path):
     view = {**_ACTIVE, "latest_observation": {"assessment": {"quality_passed": False}}}
     hint = guidance(tmp_path, view, _PLAN)
-    assert "knowledge" not in hint  # Service reuse keeps its existing retrieval protocol.
+    assert "knowledge" not in hint
     assert hint["suggestions"] == ["investigate_quality_before_speed"]
     assert hint["device_availability"] == "unknown"
     general = {**view, "evaluation_mode": "abba"}
