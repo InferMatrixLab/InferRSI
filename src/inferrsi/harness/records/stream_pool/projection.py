@@ -165,8 +165,11 @@ def _cleanup(root: Path, row: dict, state: dict, gaps: list, *, unrun: bool) -> 
         return cleanup
     if not service and (row["kind"] == "refresh" or row["assessment"].get("verdict") != "PASS"):
         return cleanup
-    if service.get("status") != "completed" and row["assessment"].get("verdict") == "PASS":
-        gaps.append(gap("service", "mismatch", "service_not_completed", row["path"]))
+    if row["assessment"].get("verdict") == "PASS":
+        result = service.get("result", {})
+        if (service.get("status") != "completed" or not isinstance(result, dict)
+                or ("result" in service and result.get("status") != "completed")):
+            gaps.append(gap("service", "mismatch", "service_not_completed", row["path"]))
     if service.get("owner_path") != "service/owner.json":
         gaps.append(gap("cleanup", "unverified", "unverified_service_owner", row["path"]))
         return cleanup

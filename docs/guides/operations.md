@@ -645,6 +645,8 @@ lookup for each of these files must match the exact spelling and file
 identity in the inventory, even on a case-insensitive volume. Any symbolic
 link, special file or JSON file larger than 4 MiB prevents a snapshot.
 JSON size limits apply regardless of the extension's capitalization.
+For diagnostic search batches, a case variant is indexed only when the
+native batch path resolves to the same file.
 The collector limits each root to 65,536 entries and 64 MiB of JSON in total.
 It compares the second pass one file at a time. A limit violation quarantines
 that root and leaves the other requests available for inspection.
@@ -717,7 +719,8 @@ An observed session includes the following fields.
 Baseline, round and Final attempts require a receipt for each executed
 precheck, even when functional rejection prevents measurement. A rejection
 before execution has no such obligation. An empty service domain cannot
-establish completion if the service step failed or is still running.
+establish completion if the service step or its retained result reports
+failure or an operation still in progress.
 A stop receipt supports cleanup only if both the stop step and
 its matching result completed and the result confirms cleanup. Missing or
 contradictory evidence leaves the native assessment intact and prevents

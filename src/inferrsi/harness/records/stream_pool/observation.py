@@ -236,6 +236,26 @@ def check_rounds(state: dict) -> dict[int, dict]:
     return slots
 
 
+def _search_batches(root: Path, entries: dict) -> list[Path]:
+    """Accept a case variant only when the native batch path opens the same file."""
+    batches: set[Path] = set()
+    for path in entries:
+        if len(path.parts) != 3 or path.name.lower() != "search.json":
+            continue
+        # Native batch names use lowercase UUID hex. Preserve this spelling for child bindings.
+        native = Path(path.as_posix().lower())
+        if not native.match("search/batch-*/search.json"):
+            continue
+        if path.as_posix() != native.as_posix():
+            try:
+                if not (root / native).samefile(root / path):
+                    continue
+            except FileNotFoundError:
+                continue
+        batches.add(native)
+    return sorted(batches)
+
+
 def search_attempts(root: Path, entries: dict, state: dict) -> Iterator[dict]:
     """Index diagnostic batches separately from the native acceptance ledger.
 
@@ -245,8 +265,7 @@ def search_attempts(root: Path, entries: dict, state: dict) -> Iterator[dict]:
     """
     seen = {a["attempt_id"] for section in ("attempts", "unrun_attempts")
             for a in state.get(section, [])}
-    for path in sorted(p for p in entries if len(p.parts) == 3
-                       and p.match("search/batch-*/search.json")):
+    for path in _search_batches(root, entries):
         batch = service_io.read(root / path)
         if batch.get("qualification") != "search_only":
             raise ObservationError("mismatch", "qualification", "invalid_search_batch")

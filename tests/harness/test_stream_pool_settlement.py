@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -316,14 +317,18 @@ def test_rejection_reason_cannot_bypass_native_verification(committed):
     assert {"precheck", "quality"} <= {g["field"] for g in item["gaps"]}
 
 
+@pytest.mark.parametrize("source", ["step", "result"])
 @pytest.mark.parametrize("status", ["failed", "running"])
-def test_incomplete_service_cannot_qualify_with_an_empty_domain(committed, status):
+def test_incomplete_service_cannot_qualify_with_an_empty_domain(committed, source, status):
     state = _state(committed)
     row = state["attempts"][-1]
     step = next(s for s in row["execution"]["steps"] if s["id"] == "service")
     assert step["status"] == "completed"
+    if source == "result":
+        step["result"] = {"status": "completed"}
+        _store(committed, state)
     assert collect_settlement(committed)["records"][-1]["current_eligible"]
-    step["status"] = status
+    (step if source == "step" else step["result"])["status"] = status
     _store(committed, state)
     item = collect_settlement(committed)["records"][-1]
     assert item["assessment"] == row["assessment"] and item["assessment"]["verdict"] == "PASS"
@@ -566,6 +571,30 @@ def test_ambiguous_activity_never_publishes_a_snapshot(
         assert good["status"] == "observed" and good["records"][-1]["current_eligible"]
 
 
+@contextmanager
+def _case_alias(target, alias, monkeypatch):
+    """Expose one directory entry and two lookups of the same file on either volume type."""
+    entries = observation._entries
+    target.rename(target.with_suffix(".tmp")).rename(alias)
+    emulate = not target.exists()
+    if emulate:
+        target.hardlink_to(alias)
+
+    def visible_names(directory):
+        return (p for p in entries(directory) if p.name != target.name or p.parent != target.parent)
+
+    try:
+        assert target.samefile(alias)
+        with monkeypatch.context() as patch:
+            if emulate:
+                patch.setattr(observation, "_entries", visible_names)
+            yield
+    finally:
+        if emulate:
+            target.unlink()
+        alias.rename(alias.with_suffix(".tmp")).rename(target)
+
+
 @pytest.mark.parametrize(("path", "member"), [
     ("state.json", '"pending":{"attempt_id":"busy"}'),
     ("zygote/campaign-owner.json", '"state":"active"'),
@@ -578,30 +607,14 @@ def test_native_activity_lookup_cannot_bypass_inventory(
     original = target.read_text(encoding="utf-8")
     target.write_text("{" + member + "," + original[1:], encoding="utf-8")
     assert collect_settlement(cleaned_peer)["gaps"][0]["reason"] == "duplicate_json_member"
-    entries = observation._entries
-
-    def visible_names(directory):
-        # A case-insensitive directory exposes one entry even when both spellings open it.
-        return (p for p in entries(directory) if p.name != target.name or p.parent != target.parent)
-
     for alias in (target.with_name(target.name.capitalize()), target.with_suffix(".JSON")):
-        target.rename(target.with_suffix(".tmp")).rename(alias)
-        emulate = not target.exists()
-        if emulate:
-            target.hardlink_to(alias)
-        assert target.samefile(alias)
-        with monkeypatch.context() as patch:
-            if emulate:
-                patch.setattr(observation, "_entries", visible_names)
+        with _case_alias(target, alias, monkeypatch):
             bad, good = collect_settlements([(cleaned_peer, None), (committed, None)])["sessions"]
         assert bad["status"] == "quarantined" and not bad["records"]
         assert bad["gaps"] == [
             observation.gap(path, "unsafe", "noncanonical_activity_path", "session")
         ]
         assert good["records"][-1]["current_eligible"]
-        if emulate:
-            target.unlink()
-        alias.rename(alias.with_suffix(".tmp")).rename(target)
 
 
 def test_activity_lookup_must_still_identify_the_inventoried_file(tmp_path, monkeypatch):
@@ -682,6 +695,22 @@ def test_real_reference_refresh_expires_old_acceptance(committed, campaign, tmp_
     assert collect_settlement(committed, bound)["records"] == [refresh]
     bound["run_id"] = child["binding"]["run_id"]
     assert collect_settlement(committed, bound)["status"] == "quarantined"
+
+
+def test_screening_batch_case_alias_preserves_diagnostics(campaign, monkeypatch):
+    begin(campaign)
+    call(campaign, "screen-candidates", "--candidate", campaign["repo"])
+    root = campaign["root"]
+    expected = collect_settlement(root)
+    assert [r["category"] for r in expected["records"]] == ["baseline", "search", "search"]
+    path, = (root / "search").glob("*/search.json")
+    alias = path.with_name("Search.JSON")
+    with _case_alias(path, alias, monkeypatch):
+        assert collect_settlement(root) == expected
+    if not alias.exists():
+        # On a case-sensitive volume an unrelated namesake cannot substitute for a batch.
+        _write(alias, {"qualification": "unrelated"})
+        assert collect_settlement(root) == expected
 
 
 def test_real_screening_batch_is_indexed_only_as_diagnostics(campaign):
