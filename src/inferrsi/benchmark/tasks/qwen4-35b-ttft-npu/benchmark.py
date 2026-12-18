@@ -55,6 +55,11 @@ CLEANUP_FAILURE_EXIT_CODE = 86
 class _CleanupFailureError(RuntimeError):
     pass
 
+
+class _LauncherExited(RuntimeError):
+    pass
+
+
 _EN_SECTORS = (
     "north-relay",
     "west-archive",
@@ -2362,7 +2367,7 @@ def _measure_trial(
                     except ValueError:
                         pass
                 if proc.poll() is not None:
-                    raise RuntimeError(
+                    raise _LauncherExited(
                         f"{arm} launcher exited before ready (rc={proc.returncode}); "
                         f"see {log_path}"
                     )
@@ -2744,6 +2749,18 @@ def main(argv=None) -> int:
         except _CleanupFailureError as exc:
             print(str(exc), file=sys.stderr)
             return CLEANUP_FAILURE_EXIT_CODE
+        except _LauncherExited as exc:
+            # _measure_trial's finally block has confirmed launcher cleanup.
+            from inferrsi.benchmark.candidate_errors import startup_failure
+
+            output = args.output_dir.resolve()
+            failure = startup_failure(output, (output / "engine.patch").read_bytes(),
+                                      _PATCH_ALLOWED_SCOPE, ("server.log",))
+            if not failure:
+                raise
+            write(output / "result.json", failure)
+            print(f"{exc}: {failure['diagnostic']}", file=sys.stderr)
+            return 3
         print(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False))
         return rc
 

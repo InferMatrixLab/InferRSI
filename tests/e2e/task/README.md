@@ -92,6 +92,23 @@ Repeated profile requests reuse evidence only for the same round, reference
 epoch and retained source. A submission consumes that evidence even if the
 candidate is rejected.
 
+### Candidate errors in both test groups
+
+Before requesting a measurement, both drivers check changed Python files
+with Ruff in isolated mode. Syntax errors, new undefined names and new
+references to unbound locals go back to the agent without using a round.
+Omni can reuse the current profile for these corrections. The packaged
+driver gives each retry a fresh workspace containing the retained edits.
+
+The drivers share traceback attribution and feedback. A measured candidate
+failure uses one round and cannot replace the retained version. The packaged
+tasks require a failed startup with a traceback on a line added by the patch
+and bind the diagnostic to the patch and log digests. Omni also recognizes
+the existing tensor device mismatch diagnostic. Its relay requires the agent
+to restore the exact comparison parent and record a reason before resuming.
+The next round profiles the retained version again. Missing evidence alone,
+timeouts, unconfirmed cleanup and reference drift never authorize a retry.
+
 ### MiniCPM-o 4.5 on two A2 devices
 
 With `NIGHTLY=1`, the real-agent group runs `minicpmo-4-5-agent-a2` by default.

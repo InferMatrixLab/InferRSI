@@ -535,7 +535,8 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
         )
     prompt += (
         f"Submit revisions with {relay} round --hypothesis '<your hypothesis>'. "
-        "If a candidate blocks the session with a tensor device mismatch, inspect the "
+        "Fix static rejections and resubmit with the same profile ID. No round was used. "
+        "If the relay confirms a candidate code failure, inspect the "
         "failure and undo only the failed edits to restore the exact comparison parent. "
         f"Use {relay} resume --reason '<diagnosis and changes reverted>'. "
         "If resume succeeds, keep the failed round in the budget, profile the retained "

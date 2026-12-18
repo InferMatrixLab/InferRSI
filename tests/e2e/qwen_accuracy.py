@@ -30,7 +30,9 @@ def check_turbo(snapshot, model, work, artifact, timeout, *,
             encoding="utf-8",
         )
         output = work / "results"
-        output.mkdir()  # Never accept a report left by an earlier run.
+        # run_ci.sh requires a fresh path and creates the directory itself.
+        if os.path.lexists(output):
+            raise FileExistsError("Turbo accuracy output already exists")
         env = {k: v for k, v in os.environ.items() if not any(
             word in k.upper() for word in ("KEY", "TOKEN", "SECRET", "PASSWORD", "POLICY_JSON")
         )}

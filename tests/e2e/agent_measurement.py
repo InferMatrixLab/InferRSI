@@ -3,13 +3,62 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
+from collections import Counter
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from threading import Event, Thread
 from uuid import uuid4
+
+
+def candidate_feedback(diagnostic):
+    return (f"Candidate rejected: {diagnostic}. This measurement used one round. "
+            "Investigate the failed change and correct it from the retained source. "
+            "Do not resubmit the same failing edit or rerun the baseline.")
+
+
+def _python_issues(name, source, deadline):
+    result = subprocess.run(
+        ["ruff", "check", "--isolated", "--no-cache", "--ignore-noqa", "--select", "F821,F823",
+         "--output-format", "json", "--stdin-filename", name, "-"],
+        input=source, capture_output=True, timeout=max(0, deadline - time.monotonic()),
+    )
+    if result.returncode == 0:
+        return []
+    if result.returncode != 1:
+        result.check_returncode()
+    issues = json.loads(result.stdout)
+    if not issues:
+        raise RuntimeError("Ruff failed without a diagnostic")
+    return issues
+
+
+def check_python_change(name, source, previous, deadline):
+    """Lint edited bytes without importing code or imposing new rules on upstream files."""
+    issues = _python_issues(name, source, deadline)
+    if not issues:
+        return
+    existing = Counter(
+        (issue["code"], issue["message"])
+        for issue in (_python_issues(name, previous, deadline) if previous else [])
+    )
+    details = []
+    for issue in issues:
+        code = issue["code"] or "syntax"
+        key = (code, issue["message"])
+        if code in ("F821", "F823") and existing[key]:
+            existing[key] -= 1
+            continue
+        message = issue["message"] if code in ("F821", "F823") else "Invalid Python syntax"
+        details.append(f"{name}:{issue['location']['row']} {code} {message[:160]}")
+        if len(details) == 5:
+            break
+    if details:
+        raise ValueError("Static check rejected the edit before measurement. Fix and resubmit. "
+                         + " | ".join(details))
 
 
 @contextmanager
@@ -206,7 +255,7 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
             offset = output.tell()
             returncode = _run_agent_turn(
                 command, prompt, output, project, environment, sandbox_env,
-                deadline, timeout, cli, campaign, mailbox, final_initiators,
+                deadline, timeout, cli, campaign, mailbox, final_initiators, history,
                 profile, profile_evidence, minimum_score, stage,
             )
             status = _session_status(cli, campaign, project, environment, deadline, timeout)
@@ -215,21 +264,22 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
 
             remaining = status["round_limit"] - status["allocated_rounds"]
             if status["blocked_action"]:
-                attempt = _recoverable_attempt(status, campaign)
-                if attempt and attempt != recovery_attempt:
-                    recovery_attempt = attempt
+                failure = _recoverable_attempt(status, campaign)
+                if failure and failure["attempt_id"] != recovery_attempt:
+                    recovery_attempt = failure["attempt_id"]
                     profile_evidence.clear()
                     output.flush()
                     message = (
-                        f"Round {status['allocated_rounds']} failed with a tensor device "
-                        "mismatch. Investigate the failed change, restore the retained source "
-                        "and use the resume relay with your diagnosis before continuing. "
-                        f"{remaining} round slots remain. Do not rerun the baseline."
+                        f"Round {status['allocated_rounds']}. "
+                        f"{candidate_feedback(failure['diagnostic'])} "
+                        "Restore the retained source and use the resume relay with your "
+                        f"diagnosis before continuing. {remaining} round slots remain."
                     )
                     print(message, flush=True)
                     prompt.write_text(
                         original_prompt + "\n" + message + "\n" + json.dumps({
-                            "failed_attempt": attempt, "retained": status["comparison_parent"],
+                            "failed_attempt": failure["attempt_id"],
+                            "retained": status["comparison_parent"],
                             "latest_observation": status["latest_observation"],
                         }), encoding="utf-8",
                     )
@@ -327,21 +377,25 @@ def _remaining(deadline, command, timeout):
     return remaining
 
 
-def _session_status(cli, campaign, project, environment, deadline, timeout):
-    completed = subprocess.run(
-        [*cli, "session", "status", "--directory", str(campaign)],
-        cwd=project, env=environment, capture_output=True, encoding="utf-8",
-        timeout=_remaining(deadline, cli, timeout), check=False,
-    )
+def checked_status(completed):
+    """Both session types return status JSON with exit 2 when intervention is needed."""
     try:
         status = json.loads(completed.stdout)
     except ValueError:
         completed.check_returncode()
         raise
     if not (completed.returncode == 2 and isinstance(status, dict)
-            and status.get("state") == "blocked" and status.get("blocked_action")):
+            and status.get("state") == "blocked" and status.get("next_action")):
         completed.check_returncode()
     return status
+
+
+def _session_status(cli, campaign, project, environment, deadline, timeout):
+    return checked_status(subprocess.run(
+        [*cli, "session", "status", "--directory", str(campaign)],
+        cwd=project, env=environment, capture_output=True, encoding="utf-8",
+        timeout=_remaining(deadline, cli, timeout), check=False,
+    ))
 
 
 def _recoverable_attempt(status, campaign):
@@ -360,21 +414,39 @@ def _recoverable_attempt(status, campaign):
             or assessment.get("reason") != "failed_execution"):
         return None
     attempt = last["attempt_id"]
+    steps = (last.get("execution") or {}).get("steps") or []
+    step = steps[-1] if steps else {}
+    if (step.get("status") != "failed" or step.get("cleanup_verified") is not True
+            or (step.get("returncode") or 0) <= 0
+            or not re.fullmatch(r"measurement-\d+-candidate", step.get("id", ""))):
+        return None
     directory = (campaign / "rounds" / f"round-{status['allocated_rounds']:02d}"
                  / f"attempt-{attempt}" / "execution")
-    for log in directory.glob("measurement-*-candidate/*/pytest.log"):
-        if not log.is_file() or log.resolve() != log.absolute():
-            continue
-        with log.open("rb") as stream:
-            if any(b"RuntimeError: Expected all tensors to be on the same device" in line
-                   for line in stream):
-                return attempt
+    for log in (directory / step["id"]).glob("*/pytest.log"):
+        diagnostic = _candidate_error(log, directory.parent / "candidate",
+                                      campaign / status["comparison_parent"]["path"])
+        if diagnostic:
+            return {"attempt_id": attempt, "diagnostic": diagnostic}
     return None
+
+
+def _candidate_error(log, snapshot, retained):
+    from inferrsi.benchmark.candidate_errors import candidate_diagnostic
+
+    def changed(path, row):
+        source, previous = snapshot / path, retained / path
+        if not source.is_file() or source.resolve() != source.absolute():
+            return False
+        lines = source.read_bytes().splitlines()
+        return (0 < row <= len(lines) and
+                (not previous.exists() or lines[row - 1] not in previous.read_bytes().splitlines()))
+
+    return candidate_diagnostic(log, "vllm_omni/", changed, allow_device_mismatch=True)
 
 
 def _resume_error(status, campaign, project):
     if not _recoverable_attempt(status, campaign):
-        return "Resume denied: no confirmed candidate tensor device mismatch."
+        return "Resume denied: no confirmed candidate code failure."
     if not _unchanged_candidate(campaign, project):
         return "Restore the exact retained source before requesting resume."
     return None
@@ -389,6 +461,30 @@ def _unchanged_candidate(campaign, project):
     return parent is not None and candidates.identity(
         project, plan["candidate_includes"],
     ) == parent["sha256"]
+
+
+def _check_project_changes(campaign, project, deadline):
+    from inferrsi.harness.executor import candidates
+    from inferrsi.harness.manager import read_session_records
+
+    plan, state, _ = read_session_records(campaign)
+    parent = state["comparison_parent"]
+    if not parent:
+        return "A retained reference is required before submitting a candidate."
+    reference = campaign / parent["path"]
+    for name, path in candidates.members(project, plan["candidate_includes"]).items():
+        if not name.endswith(".py"):
+            continue
+        source = path.read_bytes()
+        original = reference / name
+        previous = original.read_bytes() if original.is_file() else None
+        if previous == source:
+            continue
+        try:
+            check_python_change(name, source, previous, deadline)
+        except ValueError as error:
+            return str(error)
+    return None
 
 
 def _profile_key(campaign):
@@ -418,7 +514,7 @@ def _profile_for_round(campaign, cache, profile, remaining):
 
 def _run_agent_turn(
     command, prompt, output, project, environment, sandbox_env, deadline, timeout,
-    cli, campaign, mailbox, final_initiators, profile=None, profile_evidence=None,
+    cli, campaign, mailbox, final_initiators, history, profile=None, profile_evidence=None,
     minimum_score=None, stage=nullcontext,
 ):
     with prompt.open("rb") as stdin, subprocess.Popen(
@@ -476,6 +572,12 @@ def _run_agent_turn(
                         ):
                             result = {"returncode": 2, "stdout": "", "stderr":
                                       "Run profile before editing and cite its evidence ID."}
+                        elif action == "round" and (error := _check_project_changes(
+                            campaign, project, deadline,
+                        )):
+                            print(error, flush=True)
+                            history.append({"static_rejection": error})
+                            result = {"returncode": 2, "stdout": "", "stderr": error}
                         elif action == "final" and not _ready_for_retest(
                             _session_status(cli, campaign, project, environment, deadline, timeout),
                             minimum_score,
@@ -499,6 +601,15 @@ def _run_agent_turn(
                                 _record_final_initiator(final_initiators, campaign, "agent")
                             result = {"returncode": completed.returncode,
                                       "stdout": completed.stdout, "stderr": completed.stderr}
+                            if action == "round" and completed.returncode:
+                                status = _session_status(
+                                    cli, campaign, project, environment, deadline, timeout,
+                                )
+                                if failure := _recoverable_attempt(status, campaign):
+                                    result["stderr"] += (
+                                        f"\n{candidate_feedback(failure['diagnostic'])} Restore "
+                                        "the retained source, then request resume with a diagnosis."
+                                    )
                     with tempfile.NamedTemporaryFile(dir=mailbox, delete=False, mode="w",
                                                      encoding="utf-8") as stream:
                         json.dump(result, stream)

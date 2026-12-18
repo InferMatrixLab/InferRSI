@@ -1073,7 +1073,10 @@ def test_ttft_iterative_static_rejections_and_tamper_guards(tmp_path, monkeypatc
     (fx["prepared"] / "policy.json").write_bytes(orig_policy)
 
 
-def test_ttft_full_managed_iterative_session_and_final(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("startup_error", [False, True])
+def test_ttft_full_managed_iterative_session_and_final(
+    tmp_path, monkeypatch, capsys, startup_error,
+):
     fx = _build_ttft_fixture(tmp_path, monkeypatch)
     real_resources = registry.task_resources
     monkeypatch.setattr(
@@ -1135,6 +1138,7 @@ def test_ttft_full_managed_iterative_session_and_final(tmp_path, monkeypatch, ca
         fx["commit"],
         {
             "vllm_ascend/tune.py": (
+                "PREFILL_DELAY_S = object().missing\n" if startup_error else
                 "PREFILL_DELAY_S = 0.02\nCHUNK_DELAY_S = 0.005\nCORRUPT_NEEDLE = True\n"
             )
         },
@@ -1158,6 +1162,11 @@ def test_ttft_full_managed_iterative_session_and_final(tmp_path, monkeypatch, ca
     r1_status = json.loads(capsys.readouterr().out)
     assert r1_status["state"] == "active"
     assert r1_status["best"]["kind"] == "baseline"
+    if startup_error:
+        assessment = r1_status["latest_observation"]["assessment"]
+        assert assessment["reason"] == "candidate_code_error"
+        assert assessment["diagnostic"] == "AttributeError at vllm_ascend/tune.py:1"
+        assert assessment["score"] is None and not assessment["eligible"]
 
     r2_patch = _make_patch_from_repo(
         fx["repo"],
@@ -1224,7 +1233,9 @@ def test_ttft_full_managed_iterative_session_and_final(tmp_path, monkeypatch, ca
     assert summary["optimization_speedup"] > 1.5
     state = json.loads((session / "state.json").read_bytes())
     assert state["rounds"][0]["assessment"]["status"] == "candidate_failure"
-    assert state["rounds"][0]["assessment"]["reason"] == "quality_or_guardrail_rejected"
+    assert state["rounds"][0]["assessment"]["reason"] == (
+        "candidate_code_error" if startup_error else "quality_or_guardrail_rejected"
+    )
     assert state["rounds"][1]["assessment"]["verdict"] == "FAIL"
     assert state["rounds"][1]["selection"]["outcome"] == "adopted"
     assert state["rounds"][2]["assessment"]["verdict"] == "PASS"

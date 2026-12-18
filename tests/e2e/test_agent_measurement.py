@@ -58,6 +58,38 @@ def test_accuracy_after_verified_retest(tmp_path, monkeypatch, verdict, kind, ve
     assert report["acceptance"]["delivery_accepted"] == (verdict == "PASS")
 
 
+@pytest.mark.parametrize("stale", [False, True])
+def test_turbo_accuracy_leaves_output_creation_to_upstream(tmp_path, monkeypatch, stale):
+    suite = tmp_path / "suite"
+    (suite / "tests").mkdir(parents=True)
+    (suite / "revision").write_text("test")
+    (tmp_path / "vllm_omni").mkdir()
+    work = tmp_path / "work"
+    output = work / "results"
+    report = output / "accuracy/accuracy.json"
+    artifact = tmp_path / "artifact.json"
+
+    def write_report():
+        report.parent.mkdir(parents=True)
+        report.write_text(json.dumps({
+            "case": "t2i", "model": "Qwen/Qwen-Image-2.1-Turbo",
+            "accuracy_passed": True, "metrics": {}, "thresholds": {},
+        }))
+
+    def run(argv, **kwargs):
+        assert not stale and not output.exists()
+        assert argv[-2:] == [str(output), "accuracy"]
+        write_report()
+        return CompletedProcess(argv, 0)
+
+    if stale:
+        write_report()
+    monkeypatch.setattr(subprocess, "run", run)
+    result = omni.check_turbo(tmp_path, "model", work, artifact, 60, suite=suite)
+    assert result == ("INCONCLUSIVE" if stale else "PASS")
+    assert json.loads(artifact.read_bytes())["verdict"] == result
+
+
 def test_query_retry_keeps_deadline_and_redacts_log(tmp_path, monkeypatch):
     calls = []
 
@@ -192,6 +224,45 @@ def test_proposal_rejects_unrelated_changes_and_baseline_reversion(patch_repo):
             propose(retained, "engine/file", data)
 
 
+def test_static_errors_retry_before_measurement(tmp_path, monkeypatch, patch_repo):
+    real_run = subprocess.run
+    prompts = []
+    edits = iter(["def broken(:", "cached = getattr(object(), _cache, None)  # noqa: F821",
+                  "cached = getattr(object(), '_cache', None)"])
+
+    def run(argv, **kwargs):
+        if argv[0] != "codex":
+            return real_run(argv, **kwargs)
+        prompts.append(kwargs["input"])
+        (kwargs["cwd"] / "engine/test.py").write_text(next(edits), encoding="utf-8")
+        Path(argv[-2]).write_text('{"strategy":"cache"}')
+
+    monkeypatch.setattr(subprocess, "run", run)
+    result = ask(tmp_path, patch_repo, "fix", ["strategy"], ["codex"], {},
+                 time.monotonic() + 60, retained=b"", scope="engine/")
+    assert b"engine/test.py:1" in prompts[1] and b"syntax" in prompts[1]
+    assert b"F821" in prompts[2] and b"_cache" in prompts[2]
+    assert "'_cache'" in ast.literal_eval(result["source"])
+
+
+def test_omni_static_check_uses_retained_scope_and_includes_new_files(tmp_path, monkeypatch):
+    parent, work = tmp_path / "parent", tmp_path / "work"
+    for source in (parent, work):
+        (source / "engine").mkdir(parents=True)
+        (source / "engine/existing.py").write_text("x = dynamic_symbol")
+    monkeypatch.setattr(manager, "read_session_records", lambda _: (
+        {"candidate_includes": ["engine"]}, {"comparison_parent": {"path": "parent"}}, {},
+    ))
+    new = work / "engine/new.py"
+    (work / "engine/existing.py").write_text("# edited\nx = dynamic_symbol")
+    new.write_text("cached = getattr(object(), _cache, None)")
+    deadline = time.monotonic() + 60
+    error = agent_measurement._check_project_changes(tmp_path, work, deadline)
+    assert "engine/new.py:1" in error and "F821" in error
+    new.write_text("cached = getattr(object(), '_cache', None)")
+    assert agent_measurement._check_project_changes(tmp_path, work, deadline) is None
+
+
 @pytest.mark.parametrize("task", ["qwen4-35b-ttft-npu", "vllm-omni-qwen-image-npu"])
 def test_retained_profile_retries_in_isolation_and_requires_citation(tmp_path, monkeypatch, task):
     retained = tmp_path / "best.py"
@@ -242,8 +313,11 @@ def test_recovery_checks_committed_state_without_replaying_round():
     assert calls[-2:] == ["status", "status"]
 
 
-@pytest.mark.parametrize("interrupted", [True, False])
-def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, interrupted):
+@pytest.mark.parametrize(("interrupted", "rejected"), [
+    (True, False), (False, False), (False, True),
+])
+def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, interrupted,
+                                                        rejected):
     monkeypatch.setenv("YIBU_API_KEY", "test")
     monkeypatch.setenv("QWEN4_TTFT_REPO", str(tmp_path))
     monkeypatch.setenv("INFERRSI_CODEX_BASE_URL", "http://localhost")
@@ -258,6 +332,8 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
     cli = parser()
 
     def preflight(command, **kwargs):
+        if command[3:5] == ["session", "status"]:
+            return CompletedProcess(command, 0, execute(command))
         assert "YIBU_API_KEY" not in kwargs["env"]
         assert 'shell_environment_policy.inherit="none"' in command
         assert "sandbox" in command and "python3" in command[-1]
@@ -272,6 +348,9 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
 
     def ask(*args, **kwargs):
         prompt, fields, command = args[2:5]
+        if rejected and len(profiles) == 2:
+            assert "AttributeError at vllm_ascend/model.py:14" in prompt
+            assert "Do not resubmit" in prompt
         assert 'shell_environment_policy.inherit="none"' in command
         assert set(packaged._sandbox_command()).issubset(command)
         if "bottleneck" in fields:
@@ -279,7 +358,7 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
             assert "read-only" in command and kwargs["retained"] is None
         else:
             assert "workspace-write" in command and "Edit the writable workspace" in prompt
-            assert kwargs["retained"] == (b"" if len(profiles) == 1 else b"updated")
+            assert kwargs["retained"] == (b"" if len(profiles) <= 1 + rejected else b"updated")
         if interrupted and len(profiles) == 2:
             raise CalledProcessError(1, ["codex"])
         return {"bottleneck": "r1", "source": repr("updated"), "hypothesis": "h", "strategy": "s"}
@@ -300,6 +379,15 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
                                "working_candidate": str(candidate), "completed_rounds": 0,
                                "best": {"kind": "baseline", "path": str(baseline)}})
         if command[1] == "status":
+            if rejected and actions.count("round") == 1:
+                return json.dumps({
+                    "state": "active", "can_finalize": False, "completed_rounds": 1,
+                    "best": {"kind": "baseline", "path": str(baseline)},
+                    "latest_observation": {"assessment": {
+                        "status": "candidate_failure", "reason": "candidate_code_error",
+                        "diagnostic": "AttributeError at vllm_ascend/model.py:14",
+                    }},
+                })
             return json.dumps({
                 "state": "active", "can_finalize": True, "completed_rounds": actions.count("round"),
                 "best": {"kind": "candidate", "path": str(candidate)},
@@ -320,7 +408,10 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
                     str(tmp_path), tmp_path, "test_")
     assert actions.count("final") == 1
     assert actions.count("round") == (1 if interrupted else 4)
-    assert profiles == ["''"] + [repr("updated")] * (1 if interrupted else 3)
+    assert profiles == ["''"] * (1 + rejected) + [repr("updated")] * (
+        1 if interrupted else 3 - rejected)
+    if rejected:
+        assert report["rejected_candidates"][0]["round"] == 1
     if not interrupted:
         assert report["stop_reason"] == "round_budget_exhausted"
     assert report["status"] == "improved"
@@ -425,7 +516,9 @@ def test_only_one_recovery_turn_for_same_failed_attempt(tmp_path, monkeypatch):
         "comparison_parent": {"kind": "candidate"}, "latest_observation": {},
     }
     monkeypatch.setattr(agent_measurement, "_session_status", lambda *args: status)
-    monkeypatch.setattr(agent_measurement, "_recoverable_attempt", lambda *args: "attempt-2")
+    monkeypatch.setattr(agent_measurement, "_recoverable_attempt", lambda *args: {
+        "attempt_id": "attempt-2", "diagnostic": "tensor device mismatch",
+    })
 
     def turn(command, path, *args):
         turns.append(path.read_text())
@@ -439,6 +532,41 @@ def test_only_one_recovery_turn_for_same_failed_attempt(tmp_path, monkeypatch):
     assert len(turns) == 2
     assert "attempt-2" in turns[1] and "2 round slots remain" in turns[1]
     assert "session blocked" in summary
+
+
+def test_omni_recovery_requires_failure_in_current_candidate_edit(tmp_path):
+    action = "investigate_then_explicit_retry_or_resume"
+    step = {"id": "measurement-001-candidate", "status": "failed",
+            "returncode": 1, "cleanup_verified": True}
+    status = {
+        "state": "blocked", "next_action": action, "blocked_action": action,
+        "comparison_parent": {"path": "retained"}, "remaining_seconds": 120,
+        "allocated_rounds": 2, "latest_observation": {
+            "kind": "round", "round_number": 2, "attempt_id": "test",
+            "execution": {"steps": [step]},
+            "assessment": {"verdict": "INCONCLUSIVE", "reason": "failed_execution"},
+        },
+    }
+    attempt = tmp_path / "rounds/round-02/attempt-test"
+    log = attempt / "execution/measurement-001-candidate/test_t2i/pytest.log"
+    log.parent.mkdir(parents=True)
+    path = "vllm_omni/model.py"
+    for root, code in [(tmp_path / "retained", "ok()"), (attempt / "candidate", "broken()")]:
+        (root / path).parent.mkdir(parents=True)
+        (root / path).write_text("common()\n" + code)
+    for row, error in [(1, "TypeError"), (2, "OutOfMemoryError"), (2, "TimeoutError")]:
+        log.write_text(f'  File "/work/{path}", line {row}, in call\n{error}: details')
+        assert not agent_measurement._recoverable_attempt(status, tmp_path)
+    log.write_text(f'  File "/work/{path}", line 2, in call\nTypeError: private details')
+    assert agent_measurement._recoverable_attempt(status, tmp_path) == {
+        "attempt_id": "test", "diagnostic": "TypeError at vllm_omni/model.py:2",
+    }
+    for guard in ("pending", "cleanup_unconfirmed", "reference_block_reason", "read_only"):
+        assert not agent_measurement._recoverable_attempt({**status, guard: True}, tmp_path)
+    for change in ({"id": "measurement-002-candidate"}, {"cleanup_verified": False},
+                   {"status": "timeout"}, {"returncode": -9}):
+        status["latest_observation"]["execution"]["steps"] = [{**step, **change}]
+        assert not agent_measurement._recoverable_attempt(status, tmp_path)
 
 
 def test_profile_cache_requires_same_round_reference_and_source(tmp_path, monkeypatch):

@@ -27,6 +27,9 @@ RUN set -eu; \
     npm install --global --no-audit --no-fund "@openai/codex@${CODEX_VERSION}"; \
     npm cache clean --force
 
+ARG PIP_INDEX_URL
+RUN python3 -m pip install --no-cache-dir 'ruff>=0.11,<1' && ruff --version
+
 FROM agent AS qwen-http
 ARG QWEN_REPOSITORY
 ARG QWEN_REVISION
@@ -46,7 +49,6 @@ ENV PYTHONPATH=/workspace/inferrsi/src \
     PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 
 WORKDIR /workspace/inferrsi
-ARG PIP_INDEX_URL
 # Upstream runtime fixtures import pytest_asyncio even with autoload disabled.
 # MiniCPM Code2Wav loads the speaker model with ONNX Runtime's CPU provider.
 RUN set -eu; \

@@ -28,8 +28,8 @@ def read_patch(path):
     raise ValueError("Expected a Git patch encoded as one string literal")
 
 
-def invalid_patch_result(candidate):
-    return {"status": "candidate_failure", "verdict": "FAIL", "reason": "invalid_patch_encoding",
+def rejection(candidate, reason):
+    return {"status": "candidate_failure", "verdict": "FAIL", "reason": reason,
             "candidate_sha256": sha(candidate), "eligible": False, "score": None}
 
 
@@ -163,21 +163,26 @@ def inspect_ci(root, *, baseline=False, patch=None, cpu_offload=False):
                                                      if k != "visible_devices"}}
 
 
-def evaluate(output, candidate, settings):
+def _check_inputs(output, candidate, settings):
     for name, digest in settings["reference_files"].items():
         if sha(output / "baseline" / name) != digest:
             raise ValueError("Baseline changed after freeze")
+    patch = read_patch(candidate)
+    if (output / "engine.patch").read_bytes() != patch:
+        raise ValueError("Patch and candidate disagree")
+    return patch
+
+
+def evaluate(output, candidate, settings):
+    patch = _check_inputs(output, candidate, settings)
     offload = settings.get("cpu_offload", False)
     before = inspect_ci(output / "baseline", baseline=True, cpu_offload=offload)
-    patch = read_patch(candidate)
     after = inspect_ci(output / "ci", patch=patch, cpu_offload=offload)
     if sha(output / "ci/receipt.json") == settings["reference_files"]["receipt.json"]:
         raise ValueError("The baseline receipt cannot be reused for a retest")
     for key in ("assets", "versions", "protocol", "device"):
         if before[key] != after[key]:
             raise ValueError(f"Changed {key}")
-    if (output / "engine.patch").read_bytes() != patch:
-        raise ValueError("Patch and candidate disagree")
     base, new = before["latency_median_s"], after["latency_median_s"]
     reduction = (base - new) / base * 100
     valid = after["quality_passed"]
@@ -199,9 +204,25 @@ def assess(directory, settings, execution):
                 "reason": "missing_or_failed_ci", "score": None}
     candidate = directory / "candidate.py"
     recorded = json.loads(result.read_bytes())
+    if execution["returncode"] == 3 and execution["status"] == "failed":
+        log = recorded["log"]
+        if (log not in ("ci/performance/server.log", "ci/accuracy/native/server.log")
+                or (output / "ci/receipt.json").exists()
+                or not _check_inputs(output, candidate, settings)
+                or recorded["patch_sha256"] != sha(output / "engine.patch")
+                or (output / log).resolve() != (output / log).absolute()
+                or recorded["log_sha256"] != sha(output / log)
+                or not re.fullmatch(r"\w+Error at vllm_omni/[\w./-]+\.py:\d+",
+                                    recorded["diagnostic"])):
+            raise ValueError("Invalid candidate failure evidence")
+        files = ["result.json", "engine.patch", log, *["baseline/" + name for name in FILES]]
+        return {**rejection(candidate, "candidate_code_error"),
+                "diagnostic": recorded["diagnostic"],
+                "evidence_files": {"measurement/" + name: sha(output / name) for name in files}}
     if recorded.get("status") == "candidate_failure":
         # Only accept a rejection that can be reproduced from the exact submission.
-        if (recorded != invalid_patch_result(candidate) or execution["status"] != "failed"
+        if (recorded != rejection(candidate, "invalid_patch_encoding")
+                or execution["status"] != "failed"
                 or execution["returncode"] != 2):
             raise ValueError("Invalid patch rejection or process status mismatch")
         try:

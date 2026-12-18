@@ -15,9 +15,9 @@ from optimization import (
     SPEC,
     evaluate,
     inspect_ci,
-    invalid_patch_result,
     parser,
     read_patch,
+    rejection,
     sha,
     validate_arguments,
 )
@@ -122,7 +122,7 @@ def run(args):
     try:
         patch = read_patch(args.candidate)
     except ValueError as error:
-        result = invalid_patch_result(args.candidate)
+        result = rejection(args.candidate, "invalid_patch_encoding")
         (output / "result.json").write_text(json.dumps(result) + "\n", encoding="utf-8")
         print(error, file=sys.stderr)
         raise SystemExit(2) from None
@@ -132,6 +132,17 @@ def run(args):
         shutil.copyfile(args.reference / name, target)
     (output / "engine.patch").write_bytes(patch)
     proc = measure(repo, model, output / "ci", patch, cpu_offload=args.cpu_offload)
+    if proc.returncode == 1 and not (output / "ci/receipt.json").exists():
+        from inferrsi.benchmark.candidate_errors import startup_failure
+
+        failure = startup_failure(output, patch, SPEC["scope"], (
+            "ci/performance/server.log", "ci/accuracy/native/server.log",
+        ))
+        if failure:
+            (output / "result.json").write_text(json.dumps(failure), encoding="utf-8")
+            print(failure["diagnostic"], file=sys.stderr)
+            raise SystemExit(3)
+        raise RuntimeError("Candidate CI failed before producing a receipt. Inspect server logs.")
     result = evaluate(output, args.candidate, settings)
     # pytest exits 1 on a measured image-quality rejection. Other failures are not scores.
     if proc.returncode != (0 if result["quality_passed"] else 1):

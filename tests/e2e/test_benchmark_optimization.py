@@ -13,6 +13,9 @@ from pathlib import Path
 
 import pytest
 from agent_measurement import (
+    candidate_feedback,
+    check_python_change,
+    checked_status,
     codex_command,
     codex_usage,
     private_log_values,
@@ -166,6 +169,14 @@ def _propose(repo, retained, scope, run_agent, deadline):
         names = index("diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD")
         if any(not name.startswith(scope.encode()) for name in names.split(b"\0") if name):
             raise ValueError(f"Only change files under {scope}.")
+        parent = start.decode().strip()
+        changed = index("diff", "--cached", "--no-renames", "--diff-filter=AMT",
+                        "--name-status", "-z", parent).split(b"\0")[:-1]
+        for status, path in zip(changed[::2], changed[1::2], strict=True):
+            if path.endswith(b".py"):
+                name = path.decode("utf-8")
+                previous = None if status == b"A" else index("show", f"{parent}:{name}")
+                check_python_change(name, index("show", ":" + name), previous, deadline)
         patch = index("diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv", "HEAD")
         index("read-tree", "HEAD")
         try:
@@ -229,6 +240,8 @@ def ask(root, cwd, prompt, fields, command, environment, deadline, *,
                 if attempt == 3:
                     raise
                 feedback = f"\nPrevious response rejected. {error} Return all required fields."
+                if retained is not None:
+                    feedback += " Reapply your corrected edit to a fresh copy of the retained code."
 
 
 def _settle(cli, binding, stage, report):
@@ -238,10 +251,12 @@ def _settle(cli, binding, stage, report):
             cli("session", "recover", *binding)
             state = cli("session", "status", *binding)
     report["session_state"] = state["state"]
-    report["rounds"] = state["completed_rounds"]
+    report["rounds"] = state.get("completed_rounds", report.get("rounds", 0))
     if state.get("pending") or state.get("cleanup_unconfirmed") or state["state"] == "blocked":
         report["stop_reason"] = "session_requires_recovery"
-        raise RuntimeError(f"Session cannot safely continue: {state.get('next_action')}")
+        last = state.get("latest_observation") or {}
+        reason = (last.get("assessment") or {}).get("reason") or state.get("next_action")
+        raise RuntimeError(f"Session cannot safely continue: {reason}")
     return state
 
 
@@ -268,9 +283,11 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
 
     def cli(*argv):
         print(task, mode, argv[0], argv[1] if argv[0] == "session" else "", flush=True)
-        output = subprocess.check_output(
-            [sys.executable, "-m", "inferrsi", *argv], timeout=deadline - time.monotonic()
-        )
+        command = [sys.executable, "-m", "inferrsi", *argv]
+        timeout = deadline - time.monotonic()
+        if argv[:2] == ("session", "status"):
+            return checked_status(subprocess.run(command, stdout=subprocess.PIPE, timeout=timeout))
+        output = subprocess.check_output(command, timeout=timeout)
         return json.loads(output)
 
     def request(prompt, fields, *, retained=None, evidence_id=None):
@@ -379,8 +396,17 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
                 break
         else:
             state = _settle(cli, binding, stage, report)
-        history.append({"hypothesis": proposed["hypothesis"],
-                        "result": state["latest_observation"]})
+        observation = state["latest_observation"]
+        assessment = observation.get("assessment") or {}
+        entry = {"hypothesis": proposed["hypothesis"], "result": observation}
+        if assessment.get("status") == "candidate_failure":
+            detail = assessment.get("diagnostic") or assessment["reason"]
+            entry["feedback"] = candidate_feedback(detail)
+            print(entry["feedback"], flush=True)
+            report.setdefault("rejected_candidates", []).append({
+                "round": state["completed_rounds"], "diagnostic": detail,
+            })
+        history.append(entry)
     else:
         report["stop_reason"] = "round_budget_exhausted"
     print(f"Search stopped: {report['stop_reason']}", flush=True)
