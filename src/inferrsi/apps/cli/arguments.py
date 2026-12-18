@@ -714,9 +714,22 @@ def _session_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentPa
     return root
 
 
-def _stream_pool_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentParser:
-    """Keep the opt-in fixture outside the ordinary and historical command catalogs."""
+def _stream_pool_parser(
+    *, entry_protocol: str | None = None, collect: bool = False
+) -> argparse.ArgumentParser:
+    """Select the explicit observation grammar without changing the original replay grammar."""
     root, commands = _parser_root(entry_protocol=entry_protocol)
+    if collect:
+        pool = commands.add_parser("stream-pool", allow_abbrev=False)
+        actions = pool.add_subparsers(dest="pool_action", required=True)
+        command = actions.add_parser(
+            "collect", allow_abbrev=False,
+            description="Read quiescent single-stage service sessions and print a v1 JSON index.",
+        )
+        inputs = command.add_mutually_exclusive_group(required=True)
+        inputs.add_argument("--session", type=Path, action="append", help="Audit root (repeatable)")
+        inputs.add_argument("--request", type=Path, help="JSON batch of bound attempt requests")
+        return root
     command = commands.add_parser(
         "stream-pool", allow_abbrev=False,
         description="Two-slot CPU replay. Synthetic contract data, not a hardware result.",
