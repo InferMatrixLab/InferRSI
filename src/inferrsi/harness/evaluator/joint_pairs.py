@@ -340,7 +340,7 @@ def joint_verdict(
             "reason": "not strictly better",
             **reported,
         }
-    threshold = Fraction(min_improvement_pct)
+    threshold = Fraction(str(min_improvement_pct))
     if change is None or change < threshold:
         return {
             "verdict": "retain",
