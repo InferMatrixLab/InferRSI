@@ -1046,6 +1046,67 @@ def test_nested_explicit_class_method_does_not_need_a_receiver_capture(setup):
     assert module.Model.score is old and instance.report() == 17
 
 
+@pytest.mark.parametrize(
+    ("body", "result", "verdict"),
+    [
+        ("return [1 for self in []], self.score()", ([], 17), "restart_required"),
+        ("return self.score(), {1 for self in [other]}", (17, {1}), "restart_required"),
+        (
+            "return {0: 1 for self, _ in [(other, 1)]}, (lambda: self.score())()",
+            ({0: 1}, 17),
+            "restart_required",
+        ),
+        ("return [x for x in [self.score()] for self in [other]]", [17], "restart_required"),
+        (
+            "try:\n            [1 // 0 for self in [other]]\n"
+            "        except ZeroDivisionError:\n            return self.score()",
+            17,
+            "restart_required",
+        ),
+        (
+            "value = [(lambda: self.score(2, 3))() for self in [other]][0]\n"
+            "        return value, self.score(31)",
+            (5, 31),
+            "ok",
+        ),
+        (
+            "self = other\n        return [1 for self in []], self.score(2, 3)",
+            ([], 5),
+            "ok",
+        ),
+        (
+            "[(self := x) for x in [other]]\n"
+            "        return [1 for self in []], self.score(2, 3)",
+            ([], 5),
+            "ok",
+        ),
+    ],
+)
+def test_comprehension_receiver_scope_during_method_removal(
+    setup, monkeypatch, body, result, verdict
+):
+    module, _, _, box = setup
+    monkeypatch.setattr(module.Parent, "score", lambda self, item: item, raising=False)
+    score = "\n    def score(self, item=17):\n        return item\n"
+    source = BASE + score + f"\n    def report(self, other):\n        {body}\n"
+    assert box.install(patch(box, module.__name__, source))["code"] == "ok"
+    instance = module.Model()
+    other = SimpleNamespace(score=lambda left, right: left + right)
+    old = module.Model.score
+    report = module.Model.report.__code__
+    assert instance.report(other) == result
+
+    removed = source.replace(score, "")
+    assert box.install(patch(box, module.__name__, removed, name="drop"))["code"] == verdict
+    assert module.Model.report.__code__ is report
+    assert instance.report(other) == result
+    if verdict == "ok":
+        assert "score" not in vars(module.Model)
+        assert box.uninstall("drop")["code"] == "ok"
+    assert module.Model.score is old and instance.report(other) == result
+    assert module.Model.report.__code__ is report
+
+
 def test_removed_method_can_be_replaced_by_data_after_the_read_is_rewritten(setup, monkeypatch):
     module, _, _, box = setup
     monkeypatch.setattr(module.Parent, "score", 4, raising=False)
