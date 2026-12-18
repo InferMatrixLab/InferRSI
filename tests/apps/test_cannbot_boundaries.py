@@ -262,6 +262,36 @@ def test_read_binds_all_pages_to_search_digest(upstream):
     assert current["card_sha256"] == hashlib.sha256(card.read_bytes()).hexdigest()
 
 
+@pytest.mark.parametrize("locator", ["-pages", "--session", "notes-2", "ops/-another"])
+def test_cannbot_find_and_read_arguments_replay(upstream, locator):
+    source, script, card = upstream
+    (source / "knowledge" / f"{locator}.md").write_bytes(card.read_bytes())
+    payload = search_payload(card)
+    payload["results"][0]["path"] = locator
+    script.write_text(
+        "import json, sys\n"
+        f"print(json.dumps({discovery()!r} if sys.argv[1] == 'discover' else {payload!r}))\n"
+    )
+    found = cli("find", "synthetic", "--backend", "ascend", "--json")
+    assert found.returncode == 0, found.stderr
+    hit = json.loads(found.stdout)["external"][0]["items"][0]
+    assert shlex.split(hit["open"])[1:] == hit["read_args"]
+    opened = cli(*hit["read_args"])
+    # A prefixed first read exercises continuation independently of the Find command.
+    first = json.loads(cli("read", "--locator", "cannbot://" + locator).stdout)
+    replay = cli(*first["next_read_args"])
+    assert (opened.returncode, replay.returncode) == (0, 0), (opened.stderr, replay.stderr)
+    if not locator.startswith("-"):
+        assert hit["read_args"][1:3] == ["--locator", locator]
+    assert first["next_read_args"] == [*hit["read_args"], "--page", "2"]
+    second = json.loads(replay.stdout)
+    assert second["page"] == 2 and second["text"].startswith("synthetic line 200\n")
+    for page in (json.loads(opened.stdout), first, second):
+        assert page["locator"] == locator
+        assert page["revision"] == REVISION
+        assert page["card_sha256"] == hit["card_sha256"]
+
+
 def test_read_refuses_path_escape(upstream):
     source, _, _ = upstream
     (source / "private.md").write_text("not knowledge")

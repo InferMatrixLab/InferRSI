@@ -22,7 +22,8 @@ CHANNEL_NAME = "cannbot-knowledge"
 def read_arguments(
     locator: str, card_sha256: str, revision: str, *, page: int = 1
 ) -> tuple[str, ...]:
-    args = ("read", "--locator", locator, "--sha256", card_sha256, "--revision", revision)
+    target = (f"--locator={locator}",) if locator.startswith("-") else ("--locator", locator)
+    args = ("read", *target, "--sha256", card_sha256, "--revision", revision)
     return (*args, "--page", str(page)) if page > 1 else args
 
 
