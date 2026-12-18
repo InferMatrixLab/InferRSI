@@ -68,9 +68,18 @@ and search. Each receipt covers the bytes returned on that page. Read all
 needed pages before treating a file as fully received.
 
 For an AB/BA project or a packaged benchmark, pass the used read's
-`reference.path` with `session round --knowledge-ref`. A service-reuse
-attempt retains prepared contexts automatically. If a passage influences
-the candidate or check, explain the choice in `--hypothesis` and append
+`reference.path` with `session round --knowledge-ref`.
+
+With a per-attempt service instance, InferRSI retains prepared contexts
+automatically. Citations are optional. To cite a local Read, pass its
+`reference.path` with `--knowledge-ref`. The Read must match this session
+and the current reference epoch. In staged campaigns, it must also match
+the current evaluation stage. Find, external and stale receipts do not
+qualify. Each attempt records its own citations. To reuse a valid receipt
+on a retry, pass its path again with `--knowledge-ref`.
+
+If a passage influences the candidate or check, explain the choice in
+`--hypothesis` and append
 `[use REF | EXACT SOURCE EXCERPT]` on one line, with the read result's
 material `ref` and a verbatim excerpt. When the read had no effect on the
 choice, record the reason alone.

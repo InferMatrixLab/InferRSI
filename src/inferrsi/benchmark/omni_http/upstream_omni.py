@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -87,9 +88,23 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
     )
 
 
-def run_upstream(snapshot, output, frozen, *, collect_only):
+class UpstreamReportError(ValueError):
+    """An upstream run produced missing or invalid evidence."""
+
+
+def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadline=None,
+                 profile_case=None):
     cases = json.loads((frozen / "cases.json").read_text(encoding="utf-8"))
+    if profile_case is not None:
+        if profile is None:
+            raise ValueError("Only diagnostic runs may retry individual cases")
+        cases = [case for case in cases if case["test_name"] == profile_case]
+        if len(cases) != 1:
+            raise ValueError("Expected exactly one frozen profile scenario")
+    # Separate the runner workspaces as well as the logs for each diagnostic replay.
     runner = output / "upstream-runner"
+    if profile_case is not None:
+        runner = runner / profile_case
     shutil.copytree(frozen / "tests", runner / "tests")
     shutil.copyfile(frozen / "pyproject.toml", runner / "pyproject.toml")
     (runner / "vllm_omni").symlink_to(snapshot / "vllm_omni", target_is_directory=True)
@@ -113,6 +128,23 @@ def run_upstream(snapshot, output, frozen, *, collect_only):
         directory.mkdir()
         model = os.environ["INFERRSI_E2E_MODEL_SNAPSHOT"]
         case["server_params"]["model"] = model
+        profile_args = []
+        if profile is not None:
+            traces = directory / "traces"
+            server = case["server_params"]
+            server.setdefault("extra_cli_args", []).extend([
+                "--profiler-config",
+                json.dumps({"profiler": "torch", "torch_profiler_dir": str(traces),
+                            "torch_profiler_record_shapes": True}),
+            ])
+            for params in case["benchmark_params"]:
+                params["num_prompts"] = [
+                    min(count, profile["requests"]) for count in params["num_prompts"]
+                ]
+                params["num_warmups"] = 0
+                params.pop("baseline", None)
+            shutil.copyfile(Path(__file__).with_name("omni_profile.py"), runner / "omni_profile.py")
+            profile_args = ["-p", "omni_profile"]
         config = directory / "case.json"
         config.write_text(json.dumps([case]), encoding="utf-8")
         environment = {
@@ -127,30 +159,43 @@ def run_upstream(snapshot, output, frozen, *, collect_only):
         }
         Path(environment["BENCHMARK_DIR"]).mkdir()
         junit = directory / "pytest.xml"
+        timeout = None if deadline is None else deadline - time.monotonic()
+        if timeout is not None and timeout <= 0:
+            raise TimeoutError("Omni benchmark deadline expired before the next scenario")
         with (directory / "pytest.log").open("wb") as log:
             subprocess.run(
                 [sys.executable, "-m", "pytest", "-o", "addopts=", "-p", "no:cacheprovider",
-                 "-sv", RUNNER, "--test-config-file", str(config), "--run-level", "full_model",
+                 "-sv", *profile_args, RUNNER, "--test-config-file", str(config),
+                 "--run-level", "full_model",
                  "--junitxml", str(junit),
                  *(["--collect-only"] if collect_only else [])],
                 cwd=runner, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True,
+                timeout=timeout,
             )
         if collect_only:
             continue
         executed = ElementTree.parse(junit).findall(".//testcase")
         if not executed or any(item.find("skipped") is not None for item in executed):
-            raise ValueError(f"The upstream test was not executed for {name}")
+            raise UpstreamReportError(f"The upstream test was not executed for {name}")
         if not list(directory.glob("service-source-*.json")):
-            raise ValueError(f"No upstream server source receipt for {name}")
+            raise UpstreamReportError(f"No upstream server source receipt for {name}")
         for path in Path(environment["BENCHMARK_DIR"]).glob("result_*.json"):
-            report = json.loads(path.read_text(encoding="utf-8"))
+            try:
+                report = json.loads(path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise UpstreamReportError(f"Malformed report: {path.name}") from exc
+            fields = {"max_concurrency", "completed", "num_prompts", "failed"}
+            if not isinstance(report, dict) or not fields.issubset(report):
+                raise UpstreamReportError(f"Incomplete upstream benchmark report: {path.name}")
             key = f"{name}.c{report['max_concurrency']}"
             if key in reports or report["completed"] != report["num_prompts"] or report["failed"]:
-                raise ValueError(f"Invalid upstream benchmark report: {path.name}")
+                raise UpstreamReportError(f"Invalid upstream benchmark report: {path.name}")
             reports[key] = report
         for params in case["benchmark_params"]:
             for load, count in zip(params["max_concurrency"], params["num_prompts"], strict=True):
                 report = reports.get(f"{name}.c{load}")
                 if report is None or report["completed"] != count:
-                    raise ValueError(f"Missing complete upstream result for {name} C{load}")
+                    raise UpstreamReportError(
+                        f"Missing complete upstream result for {name} C{load}"
+                    )
     return reports

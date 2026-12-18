@@ -1,0 +1,11 @@
+{
+  "id": "det-r4-paired_confirmed_regression-0.5",
+  "version": 1,
+  "weights": {
+    "paired_candidate_share": 1.0,
+    "paired_confirmed_regression": 0.5,
+    "paired_uncertain_share": 0.0,
+    "min_share": 0.0
+  },
+  "config_sha256": "83819785873bf2889e8e3ecd4aa7af374270e9123cf5c4434ab0511de8d98c03"
+}

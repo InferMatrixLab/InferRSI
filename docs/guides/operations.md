@@ -62,16 +62,18 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Compare the same agent with and without InferRSI, or vary knowledge, Indexer or Analyzer policy | CLI `benchmarks compare [--focus knowledge\|inferrsi\|indexer\|analyzer]`; [comparison workflow](../benchmarks/benchmark-comparison.md); [rule slots](rule-slots.md) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (InferRSI vs plain agent with host scoring via `--action grade`, knowledge on/off, Indexer `--candidate-ranking-policy-file`, or Analyzer `--candidate-analysis-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and frozen policy receipts, and reports Benchmark comparisons; no hidden Agent launch |
 | Compare two Indexer ranking rules on CPU | CLI `benchmarks indexer-compare`; Python `apps.workflows.indexer_comparison.compare_indexer_policies`; [Indexer guide](indexer-evolution.md#offline-cpu-comparison-benchmarks-indexer-compare) | Read-only (optional new JSON report via `--output`) | Deterministic CPU retrieval and byte-budgeted delivery comparison over a pinned corpus and frozen query suite; enforces split isolation and optional `RankingSpace` checks; descriptive offline retrieval only, never a task or service `PASS` |
 | Compare two Analyzer paired ranking rules on CPU | CLI `benchmarks analyzer-compare`; Python `apps.workflows.analyzer_comparison.compare_analyzer_policies`; [rule slots](rule-slots.md) | Read-only (optional new JSON report via `--output`) | Deterministic CPU paired stage-hotspot comparison over a frozen paired-Profile suite using `compare_manifest`; scores `top_k_hit_rate` plus hard `unavailable_preservation_rate == 1.0` and `exact_replay_consistent == True` gates; descriptive offline feedback only, never a task or service `PASS` |
+| Run a bounded P2 Analyzer evolution loop on CPU | CLI `benchmarks analyzer-evolve`; Python `apps.workflows.analyzer_evolution.run_analyzer_evolution`; [rule slots](rule-slots.md) | Local evolution records (`--output` directory) | Evolves only the four paired `AnalysisPolicy` parameters inside a frozen `AnalysisSpace` using deterministic coordinate search or an external provider routed through Harness `_agent_sessions.py`; enforces disjoint dev/held-out suites, verified delivery-boundary citations, budget reservation on interrupted calls, equal-budget repeated H0 control, mandatory rerun, and single-use held-out gate; offline CPU paired-Profile feedback only, never a task or service `PASS` |
 | Run a bounded P1 Indexer evolution loop on CPU | CLI `benchmarks indexer-evolve`; Python `apps.workflows.indexer_evolution.run_indexer_evolution`; [Indexer guide](indexer-evolution.md#bounded-evolution-loop-benchmarks-indexer-evolve) | Local evolution records (`--output` directory) | Evolves only the six `RankingPolicy` weights inside a frozen `RankingSpace` using deterministic coordinate search or an external provider routed through Harness `_agent_sessions.py`; enforces verified delivery-boundary citations, budget reservation on interrupted calls, mandatory rerun and single-use held-out gate; offline CPU retrieval only, never a task or service `PASS` |
 | Complete a task optimization in the current Agent | CLI `session start benchmark/round/status/final/recover`, `find --session` / `read` | Experiment-executing / local records | Frozen budget, actual candidates and independent task outcomes. The current Agent drives edits. Real usage is imported explicitly. Recovery collects an existing execution using its [pinned runtime](optimization-workflow-unification.md#release-boundary-recovery) |
 | Optimize an ordinary project in the current Agent | CLI `session start project --reference-guard <json>`, then `baseline/diagnose/round/status/final/recover` | Experiment-executing / local records | The default measures A once per reference epoch, then measures candidates in order. Use `--comparison abba` for paired samples. See [shared workflow](optimization-workflow-unification.md) |
 | Contribute a verified project optimization to GitHub | CLI `upstream review --session` / `upstream publish --session` | Local preview / explicitly approved GitHub write | Reuses a saved review to open a draft PR from the host account's fork. See [result delivery](result-delivery.md#contribute-a-verified-project-optimization-upstream) |
 | Run an evaluation with a per-attempt service instance | CLI `session start project --evaluation-config <json>`, then `baseline/round/profile/status/recover/final` | Experiment-executing / local records | The evaluation config contains the explicit reference guard and service commands. `refresh-references --drift` resets stale references after verified cleanup. See the [service instance protocol](service-reuse-campaigns.md) |
 | Screen an ordered batch of committed service candidates | CLI `session screen-candidates` or Python `ScreenServiceCandidates` | Experiment-executing / diagnostic records | Run independent attempts or use one Executor-owned parent service with an enrolled Box profile. See [managed candidate search](service-reuse-campaigns.md#managed-candidate-search) |
+| Replay a two-slot CPU fixture | CLI [`stream-pool`](#replay-a-two-slot-cpu-fixture) | Local control records | Explicit synthetic replay only. No candidate execution, device access or native session writes |
 | Prepare and record a fresh native Agent | CLI `agents prepare/dispatch/bind/record/status` | Local records / explicit host handoff | The initiating Agent calls native host tools. Records prevent repeated dispatch; exported host observations do not establish task acceptance. See [native sessions](native-agent-sessions.md) |
 | Discover packaged tasks | CLI `benchmarks list [--iterative]` / `benchmarks show`; Python `benchmark.registry.builtin_tasks` / `describe_task` | Read-only | Reads the installed registry and [task manifests](../benchmarks/engineering-benchmarks.md). The optional filter selects task packages with an `optimization.py` file at their root |
 | Execute one packaged task | CLI `benchmarks run`; Python `apps.workflows.benchmark_operations.run_task` | Experiment-executing | Application launches the task entry, supplies the execution callback and preserves arguments and exit status. The task owns its device, measurement and assessment protocol |
-| Run and grade a public-suite task | CLI `benchmarks external list` / `run` / `selfcheck`; Python `apps.workflows.external_benchmark` | Experiment-executing / local records | Lands a reference control, candidate patch or agent command in a [Φ-Bench task](../benchmarks/public-benchmarks.md) and scores it with the suite's own grader. Docker delegates to the suite runner; `rootless` replays the image layout under proot and records its fidelity |
+| Run and grade a public-suite task | CLI `benchmarks external list` / `run` / `selfcheck`; Python `apps.workflows.external_benchmark` | Experiment-executing / local records | Lands a reference control, candidate patch or agent command in a [Φ-Bench task](../benchmarks/public-benchmarks.md) and scores it with the suite's own grader. Docker delegates to the suite runner; `rootless` replays the image layout under proot and records its fidelity. `--suite openrsi` delegates [OpenRSI oracle and agent runs](../benchmarks/public-benchmarks.md#openrsi-ai-infra-bench) to RSI-Harness |
 | Find relevant cases, skills and records | CLI `find` | Read-only standalone / local records with `--session` | Find returns hits with read commands. A scoped read records a delivery for the round |
 | Browse the L0 Knowledge directory | CLI `knowledge navigation` | Read-only | Lists the seven Task entries and supporting material grouped on the installed generation |
 | Inspect catalog records | CLI `knowledge list` / `knowledge show`; catalog API | Read-only | Filtered inventory and ID lookup in the current checkout or installed snapshot |
@@ -394,10 +396,12 @@ is attached to the hit, and `searchspace_source` reports the matrix path and
 SHA-256 along with the Skill registry and metadata digests.
 
 Add `--searchspace-coordinate SSD Configure` to restrict the result to Skills
-with that exact pair. Each remaining hit still shows all its pairs. Find reports
-an error if the index is missing, stale or from a different checkout source.
-Run `python tools/knowledge/build_skill_coverage.py --searchspace-index` in that checkout
-to regenerate the index, then retry.
+with that exact pair. Each remaining hit still shows all its pairs. In a clean
+checkout Find computes these pairs from the matrix, registry and Skill metadata
+without writing an index. Missing sources, invalid entries and foreign or stale
+local exports cause an error. Refresh an existing export with
+`python tools/knowledge/build_skill_coverage.py --searchspace-index` in that
+checkout and retry.
 
 #### External channels are not installed with this package
 
@@ -564,6 +568,70 @@ for the retired Apps imports and their canonical storage paths.
 delivery and generation handoff. The API still exports the one canonical
 `CandidateProvider`; `EvaluationPort` remains defined in `apps.api`.
 
+### Replay a two-slot CPU fixture
+
+**Synthetic contract data, not a hardware result.** This opt-in command runs
+one ordered script synchronously. The two slots can hold independent attempts
+on the same revision. Create two empty directories beside the fixture.
+
+```bash
+demo=$(mktemp -d)
+mkdir "$demo/a" "$demo/b"
+cat > "$demo/fixture.json" <<'JSON'
+{
+  "notice": "Synthetic contract data, not a hardware result",
+  "pool_id": "demo",
+  "slots": [
+    {"slot_id": "A", "slot_generation": 7, "root": "a"},
+    {"slot_id": "B", "slot_generation": 3, "root": "b"}
+  ],
+  "events": [
+    {"event_kind": "reserve", "slot_id": "A", "slot_generation": 7,
+     "operation_id": "a", "attempt_id": "try-a", "source_revision": "src"},
+    {"event_kind": "reserve", "slot_id": "B", "slot_generation": 3,
+     "operation_id": "b", "attempt_id": "try-b", "source_revision": "src"},
+    {"event_kind": "quality", "slot_id": "A", "slot_generation": 7,
+     "operation_id": "a", "attempt_id": "try-a", "source_revision": "src",
+     "event_id": "q", "stage_seq": 1, "assessment": {"verdict": "PASS", "eligible": true}},
+    {"event_kind": "cleanup", "slot_id": "A", "slot_generation": 7,
+     "operation_id": "a", "attempt_id": "try-a", "source_revision": "src",
+     "event_id": "c", "stage_seq": 1, "cleanup_verified": true}
+  ]
+}
+JSON
+inferrsi stream-pool --pool-root "$demo/pool" --fixture "$demo/fixture.json"
+```
+
+The output lists one outcome per input event. Only `a` settles. Slot B
+remains occupied until its own quality and verified cleanup receipts arrive.
+Exit code 0 means replay completed, including any scripted conflicts.
+The command writes the script and report to `pool/control/replay.json`.
+Append events and rerun the same command to extend the history.
+
+Changing only `event_id` cannot make a premature receipt valid. Use a fresh
+`stage_seq` after reservation or a fresh Final attempt after selection.
+While an attempt is pending, the highest cleanup sequence determines its
+cleanup status. Conflicting confirmations at that sequence require a newer
+verified cleanup receipt before the slot can be reused.
+
+To reassign an idle slot, send `release` for its current generation, then
+`bind` with a larger generation and a fresh directory. Only admitted roots
+require a directory check. Physical aliases of the control directory and
+previously admitted roots are rejected. Replaying a rejected binding does
+not require its directory to exist.
+
+To test Final identity, send `select_final` with a unique `selection_id`
+and `final_protocol`.
+The `final` receipt also carries the actual `candidate_revision`, `event_id`
+and a fresh `attempt_id`. A change to the target requires reselection.
+Even a match establishes only identity. See the
+[interleaving tests](../../tests/harness/test_stream_pool.py) for negative cases.
+
+Identifiers, including revisions and protocol references, are limited to
+256 UTF-8 bytes each. Directory paths are separate. Each Final selection
+references the original reservation by operation and attempt ID. The entire
+replay file, including native line endings, must fit within 4 MiB.
+
 ### Validate/preview a task file — `task validate`, `task preview`
 
 - **Inputs:** one YAML task file (schema v1: `optimization`, `environment`, `acceptance`); `preview` alternatively accepts `--stdin --base-dir <absolute-directory>` and also takes the mapped `plan`/`run` flags as explicit overrides. `task schema` and `task template` print the packaged schema and template.
@@ -677,3 +745,9 @@ snapshot pinned at startup. The campaign Dashboard remains available through
   execution Agent owns the optimization lifecycle without redelegating. An
   explicit current-conversation request uses the same workflow directly.
   `benchmarks run` measures one candidate within that workflow.
+- **Hand later rounds to a direction policy after a plateau.** Start a packaged session with
+  `--direction-policy` and `--round-mode up_to`. Pass `--direction-receipt` and
+  `--mechanism-id` to `round` or, for an infeasible direction, to
+  `exclude-mechanism` with a supporting `--reason`. `tools/experiments/direction_alpha_replay.py`
+  shows the scale of the UCB coefficient on synthetic rewards. See the
+  [direction policy guide](optimization-direction-policy.md).

@@ -11,13 +11,23 @@ PUBLISHER = REPOSITORY / ".buildkite" / "publish_upstream_pr.py"
 TASK = Path(__file__).parent / "task" / "qwen-image-21-turbo-agent.json"
 
 
+def test_url_uses_experiment_prefix(monkeypatch):
+    filename = runpy.run_path(str(PUBLISHER))["_url_filename"]
+    monkeypatch.setenv("BUILDKITE_STEP_KEY", "qwen-image-agent-a2-publish")
+    prefix = f"{TASK.stem}_20261217_qwen-image-agent-a2_"
+    assert filename(TASK, {"metrics_prefix": prefix}) == prefix + "upstream-pr-url.txt"
+    for invalid in (None, "../" + prefix, prefix + "../", "other_20261217_step_"):
+        with pytest.raises(ValueError, match="metrics_prefix"):
+            filename(TASK, {"metrics_prefix": invalid})
+
+
 def test_publish_describes_verified_final_performance():
     validation = runpy.run_path(str(PUBLISHER))["_validation_section"]
     benchmark = json.loads(TASK.read_text(encoding="utf-8"))["omni_bench"]
     comparisons = {
         f"{case}.c{benchmark['concurrency']}": {
-            "mean_e2el_ms": {"baseline": 1000, "candidate": 980, "direction": "minimize"},
-            "request_throughput": {"baseline": 1.0, "candidate": 0.99, "direction": "maximize"},
+            "mean_e2el_ms": {"baseline": 1000, "candidate": 950, "direction": "minimize"},
+            "request_throughput": {"baseline": 1.0, "candidate": 1.0, "direction": "maximize"},
         }
         for case in benchmark["upstream_cases"]
     }
@@ -31,12 +41,17 @@ def test_publish_describes_verified_final_performance():
 
     assert "## Validation" in body
     assert "(Pytest fallback)" in body
-    assert "Mean E2E latency (ms) | 1000.000 | 980.000 | -2.00%" in body
-    assert "Request throughput (req/s) | 1.000 | 0.990 | -1.00%" in body
+    assert "Mean E2E latency (ms) | 1000.000 | 950.000 | -5.00%" in body
+    assert "Request throughput (req/s) | 1.000 | 1.000 | +0.00%" in body
     assert f"[Buildkite evidence]({url})" in body
     assert all(f"`{case}`" in body for case in comparisons)
 
-    next(iter(comparisons.values()))["request_throughput"]["candidate"] = 0.90
+    scenario = next(iter(comparisons.values()))
+    scenario["mean_e2el_ms"]["candidate"] = 951
+    with pytest.raises(ValueError, match="performance gate"):
+        validation(manifest, benchmark, url)
+    scenario["mean_e2el_ms"]["candidate"] = 950
+    scenario["request_throughput"]["candidate"] = 0.99
     with pytest.raises(ValueError, match="performance gate"):
         validation(manifest, benchmark, url)
 

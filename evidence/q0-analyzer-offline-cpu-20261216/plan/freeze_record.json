@@ -1,0 +1,34 @@
+{
+  "campaign_id": "q0-analyzer-offline-cpu-20261216",
+  "dev_case_counts": {
+    "available": 12,
+    "total": 16,
+    "unavailable": 4
+  },
+  "dev_suite_path": "plan/suite/development.json",
+  "dev_suite_sha256": "2274c04012d9e4235a7c61b18dc9890410d8d787b14c801de78240f964eecbab",
+  "evolution_config": {
+    "budget_units": 20.0,
+    "call_reservation_units": 1.0,
+    "h0_control_repeats": 3,
+    "max_rounds": 16,
+    "mode": "deterministic",
+    "require_zero_regressions": true,
+    "tolerance": 0.0
+  },
+  "heldout_case_counts": {
+    "available": 9,
+    "total": 12,
+    "unavailable": 3
+  },
+  "heldout_disclosure_policy": "Single-use heldout aggregates and regression/case-change summary are published for #1456 item 3 auditability; this campaign's heldout manifest_sha256 and raw_sha256 digests are recorded as consumed and permanently excluded from future Evolver search or Q3 experience ingestion (Invariant I4).",
+  "heldout_suite_path": "plan/suite/heldout.json",
+  "heldout_suite_sha256": "af0942f695bd5cadaca0bd84a1f168dbcd89f4fac7c348a731039cb453d30a88",
+  "pinned_main_sha": "6f96334a015a513cfa0a988d3a782a8b79bd7622",
+  "space_canonical_digest": "3c6a0e268c86cf28674f8657a7d6870dcafadd5890c480fe9ea108fe17e8273e",
+  "space_file_path": "plan/space.json",
+  "space_file_sha256": "a43504703d6cdde090812a98229522aee0326679299d667fea749ceb941f8874",
+  "top_k": 1,
+  "validator_path": "validator/verify_q0_report.py",
+  "validator_sha256": "6e05f6f224fee8b196aff64529eb9eac851eb8cf5f21287e43514ffd9ab740f7"
+}

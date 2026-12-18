@@ -19,12 +19,16 @@ fresh-venv path for local or extra isolation.
 import hashlib
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
+
+from tests.knowledge.skill_inventory import skill_owners
 
 REPO = Path(__file__).resolve().parents[2]
 SKILLS = REPO / "src" / "inferrsi" / "knowledge" / "data" / "skill_library"
@@ -46,7 +50,7 @@ def _short_workspace() -> Path:
     if workspace.exists():
         shutil.rmtree(workspace)
     workspace.mkdir()
-    return workspace
+    return workspace.resolve()
 
 
 def _venv_python(venv: Path) -> Path:
@@ -71,7 +75,7 @@ def _short_source_copy(workspace: Path) -> Path:
     resource names. A wheel build under a long checkout path can exceed Windows'
     260-character limit inside its own build tree, so the inputs are staged under
     the short workspace before the build. The copy carries no Git metadata, so
-    the build reads an explicit pretend version.
+    use an explicit version and stage the same verified inputs as an sdist.
     """
     source = workspace / "source"
     source.mkdir()
@@ -79,23 +83,22 @@ def _short_source_copy(workspace: Path) -> Path:
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.egg-info"))
     for name in ("pyproject.toml", "README.md", "LICENSE", "MANIFEST.in"):
         shutil.copyfile(REPO / name, source / name)
+    stage = runpy.run_path(str(REPO / "src/_catalog_build.py"))["stage_catalog"]
+    stage(REPO, source / "src", sdist=True)
     return source
 
 
 def _cli(venv_python: Path, *args: str) -> subprocess.CompletedProcess:
-    env = dict(os.environ)
-    env["PYTHONUTF8"] = "1"
     return subprocess.run(
-        [str(venv_python), "-m", "inferrsi", *args],
+        [str(venv_python), "-I", "-X", "utf8", "-m", "inferrsi", *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
-        cwd=REPO,
-        env=env,
+        cwd=venv_python.parent,
     )
 
 
-def test_base_install_reads_checkout_skills_and_task_files_and_keeps_skills_alias():
+def test_base_install_reads_checkout_skills_and_task_files_and_keeps_skills_alias(monkeypatch):
     workspace = _short_workspace()
     try:
         venv = workspace / "venv"
@@ -111,6 +114,11 @@ def test_base_install_reads_checkout_skills_and_task_files_and_keeps_skills_alia
 
         _pip(python, "install", str(build_input))  # base: core PyYAML, no extras or pytest/ruff
 
+        # A developer's PYTHONPATH must never stand in for the installed package.
+        (workspace / "inferrsi.py").write_text(
+            'raise RuntimeError("CLI inherited PYTHONPATH")', encoding="utf-8"
+        )
+        monkeypatch.setenv("PYTHONPATH", str(workspace))
         package_only = _cli(python, "collect", "--limit", "2", "--json")
         assert package_only.returncode == 0, package_only.stderr
         assert json.loads(package_only.stdout)["items"]
@@ -160,7 +168,8 @@ def test_base_install_reads_checkout_skills_and_task_files_and_keeps_skills_alia
             "--material",
         )
         assert read.returncode == 0, read.stderr
-        assert json.loads(read.stdout)["revision"] == revision
+        view = json.loads(read.stdout)
+        assert view["revision"] == revision
 
         output = workspace / "entry.md"
         resource = _cli(
@@ -176,8 +185,26 @@ def test_base_install_reads_checkout_skills_and_task_files_and_keeps_skills_alia
             str(output),
         )
         assert resource.returncode == 0, resource.stderr
-        expected = json.loads(read.stdout)["content"].encode("utf-8")
-        assert output.read_bytes() == expected
+        # resource exports the original file. Read delivers its procedure view.
+        raw = output.read_bytes()
+        assert raw == (SKILLS / entrypoint).read_bytes()
+        content, proof = view["content"].encode("utf-8"), view["content_view"]
+        assert proof["locator"] == "skill-procedure"
+        assert proof["source_sha256"] == hashlib.sha256(raw).hexdigest()
+        assert proof["sha256"] == hashlib.sha256(content).hexdigest()
+        first, second = proof["source_byte_ranges"]
+        assert first[0] == 0 < first[1] < second[0] < second[1] == len(raw)
+        assert content == raw[:first[1]] + raw[second[0]:]
+
+        # A truncated procedure can still agree with its own ranges and digest.
+        source_header, source_body = raw.split(b"---", 2)[1:]
+        header, body = content.split(b"---", 2)[1:]
+        assert body == source_body
+        expected = yaml.safe_load(source_header)
+        del expected["metadata"]["inferrsi"]
+        if not expected["metadata"]:
+            del expected["metadata"]
+        assert yaml.safe_load(header) == expected
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
 
@@ -209,23 +236,6 @@ def walk(parts):
 inventory = {**walk(("knowledge", "data")), **walk(("resources", "repo_packs"))}
 json.dump({"package": inferrsi.__file__, "inventory": inventory}, sys.stdout)
 """
-
-
-def _short_source_copy(workspace: Path) -> Path:
-    """Copy the build inputs under a short base.
-
-    The K02 resource roots add a directory level to already deep canonical
-    resource names. A wheel build under a long checkout path can exceed Windows'
-    260-character limit inside its own build tree, so the inputs are staged under
-    the short workspace before the build.
-    """
-    source = workspace / "source"
-    source.mkdir()
-    shutil.copytree(REPO / "src", source / "src",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    for name in ("pyproject.toml", "README.md", "LICENSE", "MANIFEST.in"):
-        shutil.copyfile(REPO / name, source / name)
-    return source
 
 
 def _check_installed_doctor(python, package, workspace):
@@ -279,6 +289,7 @@ def _check_installed_doctor(python, package, workspace):
 def test_installed_wheel_outside_the_checkout_holds_every_resource_byte_for_byte():
     """K02-3: a real install resolves the same resource list and bytes as the checkout."""
     source_tree = REPO / "src" / "inferrsi"
+    owners = skill_owners(SKILLS)  # Freeze before staging any generated bytes.
     expected = {}
     for root in (source_tree / "knowledge" / "data", source_tree / "resources" / "repo_packs"):
         for path in root.rglob("*"):
@@ -299,6 +310,12 @@ def test_installed_wheel_outside_the_checkout_holds_every_resource_byte_for_byte
         python = _venv_python(venv)
 
         build_input = _short_source_copy(workspace)
+        for output in ("skill-index.json", "_compiled/inputs.json", "_compiled/_provenance.json"):
+            path = SKILLS / output
+            staged = build_input / path.relative_to(REPO)
+            expected[path.relative_to(source_tree).as_posix()] = hashlib.sha256(
+                staged.read_bytes()
+            ).hexdigest()
         _pip(python, "install", str(build_input))
 
         script = workspace / "inventory.py"
@@ -314,6 +331,13 @@ def test_installed_wheel_outside_the_checkout_holds_every_resource_byte_for_byte
         package = Path(payload["package"]).resolve()
         assert not package.is_relative_to(REPO)
         assert package.is_relative_to(venv)
+        library = package.parent / SKILLS.relative_to(source_tree)
+        registry = json.loads((library / "skill-index.json").read_bytes())["skills"]
+        missing = sorted(owners.keys() - registry.keys())
+        assert not missing, f"Unregistered checkout skills: {missing}"
+        assert {name: row["path"] for name, row in registry.items()} == owners
+        for name, path in owners.items():
+            assert (library / path / "SKILL.md").is_file(), name
         assert payload["inventory"] == expected
 
         find_command = [str(python), "-I", "-X", "utf8", "-m", "inferrsi", "find", "graph mode",

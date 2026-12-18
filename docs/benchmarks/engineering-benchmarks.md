@@ -1,13 +1,14 @@
 # Engineering benchmark tasks
 
-The library contains five executable optimization workloads. Each package
-includes its task definition, baseline, input/model requirements, validation
-protocol and license. All packages live directly under
+The library contains executable optimization workloads. Each package
+defines its inputs, measurement and validation protocol, and license.
+All packages live directly under
 `src/inferrsi/benchmark/tasks/`.
 
 For a complete optimization benchmark driven by the current Agent, use the
 [iterative session workflow](optimization-benchmarks.md) with
-`qwen21-denoise-npu`, `vllm-omni-qwen-image-npu` or `moe-forward-npu`. It binds knowledge delivery, candidate
+`qwen21-denoise-npu`, `vllm-omni-qwen-image-npu`, `moe-forward-npu`,
+`qwen4-35b-ttft-npu`, or `qwen4-35b-pd-decode-npu`. It binds knowledge delivery, candidate
 snapshots, round feedback, selection, independent final evaluation and cumulative
 usage exports.
 The entries in the table below are the individual task measurement operations.
@@ -16,9 +17,11 @@ the [public benchmark adapter](public-benchmarks.md).
 
 | Package | Optimization target | Execution entry |
 | --- | --- | --- |
+| `omni-http-e2e` | Frozen upstream vLLM-Omni HTTP workloads against a project snapshot | `inferrsi benchmarks run omni-http-e2e` |
 | `moe-forward-npu` | Complete expert-parallel forward with routing, shared expert and communication on two NPUs | `inferrsi benchmarks run moe-forward-npu` |
 | `qwen21-denoise-npu` | Prefill and all denoising steps of a scaled Qwen-Image 2.1 DiT on one NPU | `inferrsi benchmarks run qwen21-denoise-npu` |
 | `qwen3-tts-npu` | Real 1.7B CustomVoice text-to-audio generation and service scheduling on one NPU | `inferrsi benchmarks run qwen3-tts-npu` |
+| `qwen4-35b-pd-decode-npu` | Real Qwen4-35B-A3B W4A8 1P1D disaggregated Decode output throughput optimization on vLLM-Ascend (4 NPUs on A2) | `inferrsi benchmarks run qwen4-35b-pd-decode-npu` |
 | `qwen4-35b-ttft-npu` | Real Qwen4-35B-A3B W4A8 128K cold-prefill TTFT serving optimization on vLLM-Ascend (TP2 on A2) | `inferrsi benchmarks run qwen4-35b-ttft-npu` |
 | `vllm-omni-qwen-image-npu` | Full Qwen-Image 2.1 Turbo HTTP generation and independent image accuracy on one A2 | `inferrsi benchmarks run vllm-omni-qwen-image-npu` |
 
@@ -29,9 +32,11 @@ Discovery reads packaged resources and works without device libraries.
 ```bash
 inferrsi benchmarks list
 inferrsi benchmarks list --iterative
+inferrsi benchmarks show omni-http-e2e
 inferrsi benchmarks show moe-forward-npu
 inferrsi benchmarks show qwen21-denoise-npu
 inferrsi benchmarks show qwen3-tts-npu
+inferrsi benchmarks show qwen4-35b-pd-decode-npu
 inferrsi benchmarks show qwen4-35b-ttft-npu
 inferrsi benchmarks show vllm-omni-qwen-image-npu
 ```
@@ -54,9 +59,11 @@ The generic launcher resolves the installed package and forwards the caller's
 arguments. Examples below display the task's own supported arguments.
 
 ```bash
+inferrsi benchmarks run omni-http-e2e --help
 inferrsi benchmarks run moe-forward-npu --help
 inferrsi benchmarks run qwen21-denoise-npu --help
 inferrsi benchmarks run qwen3-tts-npu --help
+inferrsi benchmarks run qwen4-35b-pd-decode-npu --help
 inferrsi benchmarks run qwen4-35b-ttft-npu --help
 inferrsi benchmarks run vllm-omni-qwen-image-npu --help
 ```
@@ -86,12 +93,20 @@ inputs and supplies the executor to entries that use it.
 - [Qwen3-TTS](tts-benchmark.md) provides `prepare / serve / collect / assess`.
   It retains real model weights, text and voice inputs, PCM audio and request
   timing. Independent ASR and speaker scores supply the quality evidence.
+- [Qwen4-35B-A3B 1P1D Decode throughput](qwen4-35b-pd-decode-benchmark.md)
+  provides `prepare / serve / collect / assess / verify-baseline / evaluate` and an
+  iterative `optimization.py` protocol targeting cumulative `vllm_ascend/` Git patches in
+  1P1D Prefill/Decode separation (Prefill + Decode + PD Proxy with `MooncakeConnectorV2`).
+  It enforces 3-process live readiness and session continuity, measures concurrent Decode
+  output throughput with gated TPOT and TTFT P95, verifies genuine P/D execution and phase
+  counter continuity via Prometheus `/metrics`, and runs a deterministic Needle quality
+  probe plus n-gram repetition guard.
 - [Qwen4-35B-A3B 128K TTFT](qwen4-35b-ttft-benchmark.md) provides
-  `prepare / serve / collect / assess` targeting direct edits to a
-  `vllm-ascend` source directory. It calibrates deterministic 128K prompts with
-  unique leading prefix nonces, measures C1 cold-prefill SSE TTFT and gated
-  decode TPOT, enforces mandatory prefix-cache accounting and service-identity
-  parity, and verifies early/middle/late Needle recall.
+  `prepare / serve / collect / assess / verify-baseline / evaluate` and an iterative
+  `optimization.py` protocol targeting cumulative `vllm_ascend/` Git patches. It calibrates
+  deterministic 128K prompts with unique leading prefix nonces, measures C1 cold-prefill
+  SSE TTFT and gated decode TPOT, enforces mandatory prefix-cache accounting and
+  service-identity parity, and verifies early/middle/late Needle recall.
 
 ## Use the result in RSI
 

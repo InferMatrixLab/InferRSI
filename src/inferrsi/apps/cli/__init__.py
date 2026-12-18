@@ -23,6 +23,7 @@ from .arguments import (
     SUPPLIED,
     _read_parser,
     _session_parser,
+    _stream_pool_parser,
     command_parser,
     device_ids,
     make_spec,
@@ -315,7 +316,8 @@ def _session_request(args):
                      else manager.StartBenchmarkSession)
     else:
         operations = (
-            manager.BaselineSession, manager.DiagnoseSession, manager.EvaluateSessionRound,
+            manager.BaselineSession, manager.DiagnoseSession,
+            manager.EvaluateSessionRound, manager.ExcludeSessionMechanism,
             manager.FinalizeSession, manager.ProfileSession,
             manager.ReadSessionKnowledge, manager.RecoverSession, manager.RefreshSessionReferences,
             manager.ResumeSession, manager.ScreenServiceCandidates, manager.SessionStatus,
@@ -580,6 +582,12 @@ def _include_legacy_catalog(bundled_seal: str | None) -> bool:
         and GENERATION_SELECTOR not in os.environ
         and not files("inferrsi").joinpath(RELEASE_INTAKE_PIN).is_file()
     )
+
+
+def _resource_read_args(pinned: list[str], resource: str) -> list[str]:
+    if resource.startswith("-"):
+        return [*pinned, f"--resource={resource}"]
+    return [*pinned, "--resource", resource]
 
 
 def _knowledge_reader(args, *, include_package: bool = True) -> KnowledgeReader:
@@ -964,6 +972,8 @@ def main(
         build_parser = _read_parser
     elif argv and argv[0] == "session":
         build_parser = _session_parser
+    elif argv and argv[0] == "stream-pool":
+        build_parser = _stream_pool_parser
     argument_parser = build_parser(entry_protocol=entry_protocol)
     if argv[:1] == ["skills"] and (
         argv[1:2] == ["enter"]
@@ -1002,6 +1012,11 @@ def main(
         supplied = vars(args).pop(SUPPLIED, ())
         task = _plan_run_task(command_parser(argument_parser, args.command), args, supplied)
     try:
+        if args.command == "stream-pool":
+            from ..integrations.stream_pool.local import run_fixture
+
+            _print(run_fixture(args.pool_root, args.fixture))
+            return 0
         if args.command == "plugin":
             from .plugin import capabilities
 
@@ -1123,6 +1138,11 @@ def main(
                 from ..workflows.indexer_evolution import indexer_evolve_command
 
                 _print(indexer_evolve_command(args, bundled_seal=bundled_seal))
+                return 0
+            if args.benchmark_action == "analyzer-evolve":
+                from ..workflows.analyzer_evolution import analyzer_evolve_command
+
+                _print(analyzer_evolve_command(args))
                 return 0
             if args.benchmark_action == "session":
                 return _session_command(args)
@@ -1523,10 +1543,10 @@ def main(
                             full_args += ["--finding", result["full_read"]["finding"]]
                         result["full_read_args"] = full_args
                     pinned.append("--omit-resources")
-                    result["next_read_args"] = [*pinned, "--resource", result["body_resource"]]
+                    result["next_read_args"] = _resource_read_args(pinned, result["body_resource"])
                     if result["source_resource"] != result["body_resource"]:
                         result["source_read_args"] = (
-                            [*pinned, "--resource", result["source_resource"]]
+                            _resource_read_args(pinned, result["source_resource"])
                             if result["source_resource"] else pinned
                         )
                 _print(result)

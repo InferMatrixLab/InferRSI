@@ -96,6 +96,8 @@ def _ensure_publication_branch(git, ref, baseline):
 
 
 def _validation_section(manifest, benchmark, build_url):
+    from inferrsi.benchmark.omni_http.trial import compare_metrics, performance_gate
+
     attempt = manifest["final_attempt_id"]
     if not re.fullmatch(r"[0-9a-f]{32}", attempt):
         raise ValueError("Invalid final retest attempt ID")
@@ -111,7 +113,6 @@ def _validation_section(manifest, benchmark, build_url):
         f"{case}.c{concurrency}" for case in benchmark["upstream_cases"]
     }
     directions = benchmark["metrics"]
-    tolerance = benchmark["performance_gate"]["max_regression_pct"]
     labels = {
         "mean_e2el_ms": "Mean E2E latency (ms)",
         "request_throughput": "Request throughput (req/s)",
@@ -132,7 +133,7 @@ def _validation_section(manifest, benchmark, build_url):
         comparisons = measurement["comparison"]
         if not workloads or comparisons.keys() != workloads:
             raise ValueError("Final measurements do not match the configured workloads")
-        gains = []
+        verified = {}
         for workload, rows in sorted(comparisons.items()):
             if not re.fullmatch(r"[\w.-]+", workload) or rows.keys() != directions.keys():
                 raise ValueError("Final measurements do not match the configured metrics")
@@ -146,12 +147,15 @@ def _validation_section(manifest, benchmark, build_url):
                                or value <= 0 for value in (before, after))):
                     raise ValueError("Invalid final measurement comparison")
                 change = (after / before - 1) * 100
-                gains.append(-change if direction == "minimize" else change)
                 lines.append(
                     f"| {sample} | `{workload}` | {labels.get(metric, metric)} | "
                     f"{before:.3f} | {after:.3f} | {change:+.2f}% |"
                 )
-        if not gains or max(gains) <= 0 or min(gains) < -tolerance - 1e-9:
+            verified[workload] = compare_metrics(
+                {key: row["candidate"] for key, row in rows.items()},
+                {key: row["baseline"] for key, row in rows.items()}, directions,
+            )
+        if not performance_gate(verified, **benchmark["performance_gate"])["passed"]:
             raise ValueError("Final measurements do not satisfy the publication performance gate")
     if build_url:
         if not re.fullmatch(r"https://buildkite\.com/[\w-]+/[\w-]+/builds/\d+/?", build_url):
@@ -239,11 +243,20 @@ def publish(settings, fork, baseline, patch, export, validation):
             return existing
 
 
+def _url_filename(task, manifest):
+    prefix = manifest.get("metrics_prefix")
+    if not isinstance(prefix, str) or not re.fullmatch(
+        rf"{re.escape(task.stem)}_[0-9]{{8}}_(?:[A-Za-z0-9_-]+_)?", prefix,
+    ):
+        raise ValueError("Missing or invalid experiment metrics_prefix")
+    return f"{prefix}upstream-pr-url.txt"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--task", type=Path, required=True)
     parser.add_argument("--artifacts", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     required_env = (
         "INFERRSI_E2E_PR_FORK", "GH_TOKEN", "INFERRSI_PR_GIT_NAME", "INFERRSI_PR_GIT_EMAIL",
@@ -261,14 +274,15 @@ def main():
     if not patch or hashlib.sha256(patch).hexdigest() != manifest["patch_sha256"]:
         parser.error("The optimization patch does not match its publication manifest")
 
+    output = args.output or args.artifacts / _url_filename(args.task, manifest)
     fork = os.environ["INFERRSI_E2E_PR_FORK"]
     validation = _validation_section(
         manifest, task["omni_bench"], os.environ.get("BUILDKITE_BUILD_URL"),
     )
     with TemporaryDirectory(prefix="inferrsi-publication-") as directory:
         url = publish(task["upstream_pr"], fork, baseline, patch, Path(directory), validation)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(url + "\n", encoding="utf-8")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(url + "\n", encoding="utf-8")
     print(url)
 
 

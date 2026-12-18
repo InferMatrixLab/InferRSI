@@ -55,15 +55,91 @@ The task freezes `--enable-cpu-offload` for both the baseline and candidate
 servers on A2.
 
 Each performance evaluation compares the measured mean end-to-end latency
-and request throughput with the verified local baseline. Across the four
-scenario/load/metric combinations, at least one must improve and every
-regression must stay within the configured 5% tolerance. The quality phase checks that the frozen pytest cases collect. The
+and request throughput with the verified local baseline. Both drivers read
+the primary metric, final improvement floor and regression tolerance from
+`omni_bench.performance_gate`. Every scenario must meet the primary floor
+and every metric must stay within the regression tolerance.
+The quality phase checks that the frozen pytest cases collect. The
 measurement phase requires complete, successful requests at both scenarios.
 Image quality requires a separately approved evaluation.
 
-The task uses `--exploratory-target` to search for an observed positive gain
-without a predeclared calibrated target. The baseline, regression guards and
-independent retest still determine acceptance.
+The exploratory session requires a zero per-step floor. A candidate must
+strictly improve the retained score. The score is one plus the smallest
+positive fractional primary gain when all scenarios improve within the
+guardrails, and one otherwise. The frozen `protocol.target_value` applies
+the configured floor to the independent final retest against the original
+baseline. Diagnostic profiles are collected separately before each edit.
+Both drivers collect diagnostic traces one scenario at a time. If pytest fails,
+a report is incomplete or the kernel timings are unusable, only the affected
+scenario gets one replay within the original deadline. A second failure
+stops the run. The profile log includes profiler warnings and errors plus
+redacted pytest output from the retry. Timed measurements never use this retry.
+
+Both drivers ask the agent to evaluate multiple approaches before editing.
+When pytest restarts Codex in an InferRSI session, it includes the latest
+session feedback and bounded, redacted summaries from previous calls.
+Repeated profile requests reuse evidence only for the same round, reference
+epoch and retained source. A submission consumes that evidence even if the
+candidate is rejected. Both image variants fetch full revision history.
+
+Direct Codex can use up to three agent calls per retained snapshot if the
+agent returns no new patch. Retries start from a clean copy of that snapshot
+and reuse its profile. Only measured candidates consume round slots.
+The driver passes the last eight attempts with redacted summaries and
+measured outcomes to subsequent calls. Empty attempts still spend wall time
+and tokens. Compare agent costs separately from measured candidate counts.
+After three empty attempts, it stops searching and retests the best available patch, if any.
+
+### Nightly comparison
+
+The rolling group uses the current upstream main by default with the 0.35
+image. The three RSI Test jobs share a pinned checkout and the compatible
+0.31.0 image matching the baseline's NPU CI Dockerfile. The pinned jobs
+share the dependency constraints in `tests/e2e/direct-codex-constraints.txt`.
+Each job requests one card. The runner reserves distinct cards
+and waits when none are available. The four jobs may run concurrently.
+
+The pinned fork is a common starting point for the three RSI Test jobs.
+Compare each candidate only against its own measured baseline. Results from
+this fork cannot establish a gain on current upstream main. Record the approved
+reference, its owner and the measured revision before publishing any claim.
+
+| Job | CI rule |
+| --- | --- |
+| Rolling image build and agent | `qwen-a2-nightly` |
+| Pinned image build and both InferRSI agents | `qwen-a2-baseline` |
+| Direct Codex | `qwen-a2-direct-codex` |
+
+Both CPU image builds and all four tests read the same `INFERRSI_E2E_CI_POLICY_JSON` secret (schema version 1).
+The CPU builds require Python 3 and access to this secret. They read `upstream_repository` and
+`upstream_ref` (default `refs/heads/main`) from the selected rule and pass only
+the public HTTPS URL and branch name from that rule to Docker. Include the mirror prefix in that URL when using a mirror.
+Direct Codex selects `rules.qwen-a2-direct-codex` via `INFERRSI_E2E_CI_RULE`.
+Set `enabled` and `expires_at` on that rule.
+Choose exactly one of `inferrsi_branch` (all commits on that trusted branch)
+or `inferrsi_commit` (one revision). Restrict build sources and creators
+through Buildkite Secret access policies. The RSI Test jobs share the full
+vLLM-Omni SHA in `INFERRSI_E2E_OMNI_COMMIT`. Direct Codex verifies that the
+image checkout matches this SHA and that it is reachable from the selected
+branch recorded in the image. All three jobs share the image source declared
+in `qwen-a2-baseline`. Direct Codex checks the checkout's origin and branch
+against that rule. Optional source fields on the direct rule must also match.
+Use the launch scope from the pinned baseline's own preflight, set `upstream_repository` to the
+exact RSI Test Git URL and `upstream_ref` to
+`refs/heads/baseline/qwen-image-2.1-turbo-basic-1024`. Rules without
+`upstream_ref` continue to require upstream main. Branch authorization trusts pipeline
+changes on that branch, including changes to the selected upstream SHA.
+
+Direct Codex caps each baseline, candidate and retest measurement at the
+smaller of `session.evaluation_timeout_seconds` and the remaining phase budget.
+Profiling and agent edits share the search deadline.
+
+Direct Codex runs three independent baseline/candidate pairs in AB/BA/AB
+order. It compares the median per-sweep metrics. Baseline spread is the range
+divided by the median for each scenario's primary metric. If the largest
+spread exceeds the improvement floor, every scenario must beat that spread
+or the verdict is INCONCLUSIVE. See `*_direct-final.json` for the samples or
+interruption reason and `*_optimization-metrics.json` for the shared summary.
 
 ```bash
 export INFERRSI_TEST_AGENT_TASK=tests/e2e/task/qwen-image-21-turbo-agent.json
@@ -91,7 +167,9 @@ baseline and runs the publication script on the CPU runner using Python 3,
 Git and the GitHub API. New draft PRs include the per-workload final retest
 metrics, baseline and candidate values, signed changes, the retest initiator
 and the Buildkite build link. It uploads
-`upstream-pr-url.txt` after opening or finding the draft PR.
+`<task>_<YYYYMMDD>_<experiment-step>_upstream-pr-url.txt` after opening or
+finding the draft PR, using the experiment's original metrics prefix even
+when publication runs the next day.
 Concurrent jobs publishing the same patch can reuse an open draft PR with the
 same fork branch and target branch. A closed or ready-for-review match is
 reported by URL and the publication job fails.
@@ -207,15 +285,40 @@ same host cache path.
 | Variable | Value |
 | --- | --- |
 | `INFERRSI_E2E_IMAGE_REPOSITORY` | Writable registry repository without a tag, such as `registry.example.com/inference/inferrsi-a2-e2e`. |
-| `ASCEND_BASE_IMAGE` | Optional approved base image override. The Buildkite build defaults to `quay.io/ascend/vllm-omni:v0.34.0`. |
+| `ASCEND_BASE_IMAGE` | Optional approved base image override. The Buildkite build defaults to `quay.io/atlas-ci/vllm-ascend:v0.35.0`. |
 | `INFERRSI_E2E_OMNI_COMMIT` | Optional full 40-character vLLM-Omni commit SHA. If unset, the build resolves the latest upstream `main`. For a pinned commit the build also fetches upstream main's commit history for authorization. |
-| `INFERRSI_E2E_OMNI_GIT_URL` | Optional trusted vLLM-Omni Git mirror URL reachable from the build worker and Docker build network. It must support fetching the selected commit by SHA. |
-| `INFERRSI_E2E_CI_POLICY_JSON` | Rule collection used by the Qwen job. Grant access through Buildkite Secret access policies. |
+| `INFERRSI_E2E_CI_POLICY_JSON` | Rule collection shared by all four Qwen jobs. Grant access through Buildkite Secret access policies. |
 | `INFERRSI_CODEX_BASE_URL`, `INFERRSI_CODEX_MODEL` | API base URL and model ID for a custom Responses API provider. Set both to select the provider at runtime. |
 | `HF_TOKEN` | Buildkite Secret for Hugging Face model downloads when the shared cache misses. |
 | `YIBU_API_KEY` | Buildkite Secret used by the Codex agent's Yibu provider. |
 | `INFERRSI_E2E_PR_FORK` | Optional fork, as `OWNER/vllm-omni`. When unset, the job exports a patch. |
 | `GH_TOKEN`, `INFERRSI_PR_GIT_NAME`, `INFERRSI_PR_GIT_EMAIL` | Buildkite Secrets declared only by the publishing job selected when `INFERRSI_E2E_PR_FORK` is set. The identity supplies Author, Committer and DCO sign-off in the resulting commit. |
+
+The project session calls `inferrsi benchmarks run omni-http-e2e` for snapshot
+measurement, upstream pytest collection and the diagnostic replay. The task
+keeps its upstream case selection and per-scenario acceptance in the frozen protocol.
+
+Metric JSON filenames use `<task>_<YYYYMMDD>_<step>_<report>.json`. The task
+is the JSON filename without its extension. The date is fixed at test start
+in Beijing time (UTC+8). Local runs without a Buildkite step key omit the
+step segment. The publication manifest keeps its fixed name `publication.json`.
+
+The Buildkite test job uploads `*_optimization-metrics.json` after campaign export.
+It contains hash-verified upstream scalar measurements from the baseline, rounds
+and final retest, along with per-scenario percentage changes and ratios. The final
+speedup is the smallest primary metric ratio across verified accepted retest
+samples. A latency ratio divides baseline time by candidate time. The report
+also includes the Benchmark step-acceptance summary.
+`*_agent-usage.json` records observed Codex input, cached input and output tokens
+across completed turns. It reports partial coverage and leaves the complete
+session total unset when a started turn has no usage. The raw agent log still
+goes through the existing redaction path.
+
+A task's optional `profiling` section enables a separate baseline diagnostic run.
+Its `requests` field caps diagnostic requests per load point. The diagnostic
+runner sets warmups to zero so these are the only captured requests. Profile summaries
+are passed to the agent before the first candidate. Changing this section changes
+the frozen launch inputs, so prepare and review the launch digest again.
 
 Prepare the launch with `INFERRSI_E2E_PREPARE_INTAKE=1` in an A2 container using
 the job's paths and options. The job selects a named rule from the appropriate

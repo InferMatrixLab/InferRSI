@@ -105,15 +105,17 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
    (`--verify-assets full` by default, which reads ~48.9 GB across 37 files and takes
    ~1–2 min on NVMe; `--verify-assets metadata` / `none` remain available only for local
    bring-up and fail closed as `INCONCLUSIVE` in `assess`), hashes the `vllm-ascend`
-   source tree, prepends `--vllm-ascend-dir` to `PYTHONPATH`, spawns `vllm serve`, and
-   polls `/v1/models` until the launched process is live and serving `served_model_name`.
+   source tree, prepends `--vllm-ascend-dir` to `PYTHONPATH`, spawns `vllm serve` in its
+   own POSIX process session (`start_new_session=True`), and polls `/v1/models` until the
+   launched process is live and serving `served_model_name`.
    Only after the running child passes readiness does `serve` start an ephemeral loopback
    session-attestation listener bound to that child process and write `<new-identity.json>`
    with `launch_mode="live"`, a unique `launch_session_id`, `session_attestation_url`,
    `launch_pid`, `launch_started_utc`, `ready_at_utc`, and the `/v1/models` `readiness`
    record (if the child exits or times out before ready, no live receipt is written; when
-   the child exits or `serve` stops on `SIGTERM`/`SIGINT`, the attestation listener closes
-   immediately so a restarted server cannot reuse the old receipt; note that `session_continuity`
+   the child exits or `serve` stops on `SIGTERM`/`SIGINT`, `serve` reaps the entire POSIX
+   process group including `vllm` worker grandchildren with `SIGKILL` escalation and closes
+   the attestation listener immediately so a restarted server cannot reuse the old receipt; note that `session_continuity`
    enforces process liveness and accidental-restart detection for honest launches within the
    same operator trust boundary as the identity file and does not provide cryptographic
    protection against a malicious operator forging both receipt and endpoint, and wildcard
@@ -196,11 +198,60 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
    `--allow-unverified-profile` opt-in returns `INCONCLUSIVE`. Exit codes are `0` (`PASS`),
    `1` (`FAIL`), or `2` (`INCONCLUSIVE`).
 
-## Multi-round RSI integration (`session start project`)
+## Native iterative optimization (`session start benchmark`)
 
-Because the editable candidate is a directory (`vllm-ascend` checkout), multi-round RSI
-campaigns plug directly into `inferrsi session start project --repo <vllm-ascend-checkout>
---include vllm_ascend --comparison abba` (which natively supports `candidate_kind:
-"directory"`). The project protocol wrapper launches fresh baseline and candidate servers
-with `serve --vllm-ascend-dir <candidate>`, polls `/v1/models`, runs `collect`, and reads
-the offline `assess` verdict and median 128K TTFT metric.
+This task ships `optimization.py` (`has_iterative_protocol == true`) and appears in
+`inferrsi benchmarks list --iterative`. After running `prepare` and one clean baseline
+`serve` + `collect` pass to obtain `<prepared-dir>`, `<baseline-dir>`, and
+`<baseline-identity.json>`, start a managed multi-round session:
+
+```bash
+inferrsi session start benchmark qwen4-35b-ttft-npu \
+  --session <session-dir> \
+  --condition current-agent-with-rsi \
+  --rounds <N> --max-minutes <M> --evaluation-timeout-seconds <T> \
+  --evaluation-args '--prepared <prepared-dir> --repo <vllm-ascend-repo> --model-path <local-qwen4-w4a8-dir> --reference-trial <baseline-dir> --reference-identity <baseline-identity.json>'
+```
+
+Each candidate submission in `work/candidate.py` is a cumulative Git patch relative to
+the pinned `baseline_vllm_ascend_commit`, modifying files under `vllm_ascend/` only
+(no symlinks, submodules, or compiled binaries), encoded as one Python string literal
+(`repr(patch_text)`). The evaluator reads `candidate.py` as data via `ast.literal_eval`
+and never executes it as Python:
+
+```bash
+git -C <writable-vllm-ascend> add -A -- vllm_ascend
+git -C <writable-vllm-ascend> diff --cached --no-renames HEAD -- vllm_ascend > engine.patch
+python -c 'import sys; print(repr(sys.stdin.buffer.read().decode()))' < engine.patch \
+  > <session-dir>/work/candidate.py
+inferrsi session round --session <session-dir> --candidate <session-dir>/work/candidate.py \
+  --hypothesis "<hypothesis>" --strategy "<strategy>"
+```
+
+On each `session round` and independent `session final`, `benchmark.py evaluate` clones
+`--repo` at `baseline_vllm_ascend_commit` into a clean temporary checkout (`git clone --shared`;
+do not run `git gc --prune` on `--repo` during active evaluations),
+applies the `vllm_ascend/`-only patch, stages any gitignored prebuilt artifacts under
+`vllm_ascend/` as regular files (materializing in-scope symlinks, rejecting out-of-scope or
+dangling symlinks, adding anchored exclude entries for the staged paths in the temporary
+clone, and binding the verified destination manifest digest as `staged_artifacts_sha256` in
+`checkout-receipt.json`), launches `prepared/baseline.py` in a fresh process, collects
+the 128K trial, confirms orderly launcher exit (`0`) plus empty launcher and serving POSIX
+process groups, verifies neither git tree nor staged prebuilt artifacts changed during
+measurement, and runs offline `assess`. Dynamic port selection (`--port 0`) probes an
+ephemeral socket before launch and fails closed via `baseline.py`'s pre-launch listener
+check if another process claims the port in between; pass an explicit `--port` on shared
+hosts if needed. If orderly cleanup cannot be confirmed (exit `86`, abrupt launcher exit
+such as `-9` after collection, or any surviving launcher/serving process group),
+`benchmark.py evaluate` exits with `86` (`CLEANUP_FAILURE_EXIT_CODE`) without writing a
+promotable result, and `optimization.py:assess` rejects exit `86` or any receipt missing
+`cleanup_confirmed == true` and `launcher_exit_code == 0` as non-promotable `INCONCLUSIVE`
+(`launcher_cleanup_failed`). `optimization.py:assess` re-verifies all frozen `prepared`,
+baseline, and `staged_artifacts_sha256` digests, reproduces patch application and tree
+identity, replays offline `benchmark.py assess`, maximizes `speedup` (`base_ttft / cand_ttft`)
+across valid rounds, and keeps partial valid improvements (`speedup > 1.0`) eligible while
+rejecting quality/TPOT regressions as `candidate_failure`.
+
+Operators running a custom external protocol can still plug directly into
+`inferrsi session start project --repo <vllm-ascend-checkout> --include vllm_ascend --comparison abba`
+using `prepare / serve / collect / assess`.

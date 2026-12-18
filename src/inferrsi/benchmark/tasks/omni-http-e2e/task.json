@@ -1,0 +1,10 @@
+{
+  "id": "omni-http-e2e-v1",
+  "backend": "ascend",
+  "entrypoint": "benchmark.py",
+  "measurement": {
+    "scope": "HTTP requests against a vLLM-Omni source snapshot",
+    "inputs": "Frozen upstream test cases and caller-provided model snapshot",
+    "assessment": "Per-scenario primary metric improvement and configured regression guardrails"
+  }
+}

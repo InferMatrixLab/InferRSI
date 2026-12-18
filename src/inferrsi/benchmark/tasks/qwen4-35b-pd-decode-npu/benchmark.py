@@ -1,0 +1,3830 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Qwen4-35B-A3B 1P1D disaggregated Decode throughput task: CLI, collector, and assessor.
+
+All task evaluation and CLI logic stays in this file with standard-library imports only
+at module load time; the HuggingFace tokenizer is imported lazily inside ``collect``.
+"""
+
+import argparse
+import ast
+import concurrent.futures
+import hashlib
+import http.client
+import io
+import json
+import math
+import os
+import random
+import re
+import secrets
+import shutil
+import signal
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+_IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_SESSION_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+_PROM_LINE_RE = re.compile(
+    r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+([0-9eE.+\-]+)$"
+)
+_REPETITION_UNIT_RE = re.compile(r"[\u4e00-\u9fff]|[a-z0-9]+")
+
+TASK_FILES = (
+    "task.json",
+    "workload.jsonl",
+    "baseline.py",
+    "model-assets.json",
+    "sources.json",
+    "TASK.md",
+    "LICENSE",
+    "benchmark.py",
+    "optimization.py",
+)
+_PATCH_ALLOWED_SCOPE = "vllm_ascend/"
+_PATCH_DISALLOWED_SUFFIXES = (".pyc", ".pyo", ".so", ".o", ".a", ".egg-info")
+CLEANUP_FAILURE_EXIT_CODE = 86
+
+
+class _CleanupFailureError(RuntimeError):
+    pass
+
+_EN_SECTORS = (
+    "north-relay",
+    "west-archive",
+    "central-ledger",
+    "east-telemetry",
+    "south-mirror",
+    "orbital-buffer",
+    "coastal-node",
+    "alpine-vault",
+)
+_EN_EVENTS = (
+    "checksum alignment remained within nominal drift bounds across replicated shards",
+    "scheduled compaction finished without queueing backlog or checksum retries",
+    "thermal telemetry stayed steady during sustained batch ingest verification",
+    "cold storage manifest verification matched the signed hourly ledger digest",
+    "ingress window rebalancing preserved tail latency within calibrated margins",
+    "diagnostic heartbeat confirmed consistent epoch counters across peer links",
+)
+_ZH_SECTORS = (
+    "华北中继节点",
+    "西部归档集群",
+    "中心账本分片",
+    "华东遥测网关",
+    "南部镜像库",
+    "高空缓存阵列",
+    "沿海同步站",
+    "高原冷备仓",
+)
+_ZH_EVENTS = (
+    "副本分片校验和保持在标称漂移阈值内未触发重传",
+    "定时压缩归档按期完成且队列积压为零",
+    "持续批量写入阶段设备温控与带宽曲线保持平稳",
+    "冷存清单核验结果与整点签名摘要完全一致",
+    "入口流量窗口再均衡使尾延迟稳定在基线区间",
+    "链路心跳巡检确认对等节点的纪元计数连续无跳变",
+)
+_TRACKED_METRIC_KEYS = (
+    "prompt_tokens_total",
+    "generation_tokens_total",
+    "external_prefix_cache_queries_total",
+    "external_prefix_cache_hits_total",
+    "spec_decode_num_drafts_total",
+    "spec_decode_num_accepted_tokens_total",
+    "num_preemptions_total",
+)
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def read(path: Path) -> dict:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def write(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def positive(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and (
+        math.isfinite(value) and value > 0
+    )
+
+
+def nonnegative(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and (
+        math.isfinite(value) and value >= 0
+    )
+
+
+def percentile(values: list[float], pct: float) -> float:
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    rank = (len(ordered) - 1) * (pct / 100.0)
+    lo = math.floor(rank)
+    hi = math.ceil(rank)
+    if lo == hi:
+        return ordered[lo]
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (rank - lo)
+
+
+def compute_repetition_ratio(text: str, ngram: int = 5) -> float:
+    """Return repeated n-gram fraction in [0.0, 1.0]; short outputs return 0.0."""
+    units = _REPETITION_UNIT_RE.findall(text.lower())
+    if len(units) < ngram * 2:
+        return 0.0
+    total = len(units) - ngram + 1
+    unique = len({tuple(units[i : i + ngram]) for i in range(total)})
+    return max(0.0, min(1.0, 1.0 - (unique / total)))
+
+
+def task_root() -> Path:
+    return Path(__file__).resolve().parent
+
+
+def load_workload(path: Path) -> list[dict]:
+    rows = [
+        json.loads(line)
+        for line in Path(path).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    if not rows:
+        raise ValueError("Workload cannot be empty")
+    seen: set[str] = set()
+    for row in rows:
+        cid = row.get("id")
+        if not isinstance(cid, str) or not cid or cid in seen:
+            raise ValueError(f"Duplicate or invalid workload case id: {cid!r}")
+        seen.add(cid)
+        if row.get("language") not in {"en", "zh"}:
+            raise ValueError(f"Unsupported workload language in {cid}")
+        depth = row.get("needle_depth_fraction")
+        if not isinstance(depth, (int, float)) or not 0.05 <= float(depth) <= 0.95:
+            raise ValueError(f"Invalid needle_depth_fraction in {cid}")
+        for key in (
+            "prefix_salt",
+            "needle_key",
+            "needle_value",
+            "quality_instruction",
+            "decode_instruction",
+        ):
+            if not isinstance(row.get(key), str) or not row[key].strip():
+                raise ValueError(f"Missing {key} in workload case {cid}")
+        if type(row.get("seed")) is not int or type(row.get("quality_max_tokens")) is not int:
+            raise ValueError(f"Invalid integer seed/quality_max_tokens in {cid}")
+        if row["quality_max_tokens"] < 8:
+            raise ValueError(f"quality_max_tokens too small in {cid}")
+    return rows
+
+
+def _validate_image_digest(image_digest: object) -> str:
+    if not isinstance(image_digest, str) or not _IMAGE_DIGEST_RE.fullmatch(image_digest):
+        raise ValueError("image_digest must be an immutable sha256:<64-hex> digest")
+    return image_digest
+
+
+def _validate_git_sha(commit: object) -> str:
+    if not isinstance(commit, str) or not _GIT_SHA_RE.fullmatch(commit):
+        raise ValueError("baseline_vllm_ascend_commit must be a 40-hex git commit SHA")
+    return commit
+
+
+def _resolve_final_max_model_len(serve_args: list[str]) -> int | None:
+    resolved: int | None = None
+    idx = 0
+    while idx < len(serve_args):
+        token = str(serve_args[idx])
+        if token in {"--max-model-len", "--max_model_len"}:
+            if idx + 1 >= len(serve_args):
+                raise ValueError("Missing value after --max-model-len")
+            raw = str(serve_args[idx + 1])
+            if not raw.isdigit() or int(raw) < 128:
+                raise ValueError(f"Invalid --max-model-len value: {raw!r}")
+            resolved = int(raw)
+            idx += 2
+            continue
+        if token.startswith(("--max-model-len=", "--max_model_len=")):
+            raw = token.split("=", 1)[1]
+            if not raw.isdigit() or int(raw) < 128:
+                raise ValueError(f"Invalid --max-model-len value: {raw!r}")
+            resolved = int(raw)
+        idx += 1
+    return resolved
+
+
+def _normalize_serve_args_for_parity(serve_args: list[str]) -> list[str]:
+    normalized: list[str] = []
+    idx = 0
+    while idx < len(serve_args):
+        token = str(serve_args[idx])
+        if token == "--kv-transfer-config" and idx + 1 < len(serve_args):
+            payload = json.loads(str(serve_args[idx + 1]))
+            if isinstance(payload, dict):
+                payload = dict(payload)
+                payload.pop("kv_port", None)
+                canonical = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+                normalized.extend(["--kv-transfer-config", canonical])
+            else:
+                normalized.extend([token, str(serve_args[idx + 1])])
+            idx += 2
+            continue
+        if token.startswith("--kv-transfer-config="):
+            raw = token.split("=", 1)[1]
+            payload = json.loads(raw)
+            if isinstance(payload, dict):
+                payload = dict(payload)
+                payload.pop("kv_port", None)
+                canonical = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+                normalized.extend(["--kv-transfer-config", canonical])
+            else:
+                normalized.append(token)
+            idx += 1
+            continue
+        normalized.append(token)
+        idx += 1
+    return normalized
+
+
+def _validate_policy(policy: dict, task: dict) -> None:
+    if policy.get("schema_version") != 1:
+        raise ValueError("Unsupported policy schema_version")
+    concurrencies = policy.get("concurrencies")
+    if (
+        not isinstance(concurrencies, list)
+        or not concurrencies
+        or any(type(c) is not int or c < 1 for c in concurrencies)
+        or len(set(concurrencies)) != len(concurrencies)
+    ):
+        raise ValueError("Concurrencies must be distinct positive integers")
+    req_per_conc = policy.get("requests_per_concurrency")
+    if req_per_conc is not None and (
+        type(req_per_conc) is not int or req_per_conc < max(concurrencies)
+    ):
+        raise ValueError("requests_per_concurrency must be >= max(concurrencies)")
+    if type(policy.get("warmup_requests")) is not int or policy["warmup_requests"] < 1:
+        raise ValueError("warmup_requests must be >= 1")
+    if type(policy.get("warmup_output_tokens")) is not int or policy["warmup_output_tokens"] < 8:
+        raise ValueError("warmup_output_tokens must be >= 8")
+    target_in = policy.get("target_prompt_tokens")
+    tol_in = policy.get("prompt_token_tolerance")
+    if type(target_in) is not int or target_in < 128:
+        raise ValueError("target_prompt_tokens must be an integer >= 128")
+    if type(tol_in) is not int or tol_in < 1 or tol_in >= target_in:
+        raise ValueError("prompt_token_tolerance must be in [1, target_prompt_tokens)")
+    target_out = policy.get("target_output_tokens")
+    tol_out = policy.get("output_token_tolerance")
+    if type(target_out) is not int or target_out < 16:
+        raise ValueError("target_output_tokens must be an integer >= 16")
+    if type(tol_out) is not int or tol_out < 0 or tol_out >= target_out:
+        raise ValueError("output_token_tolerance must be in [0, target_output_tokens)")
+    max_cached = policy.get("max_cached_prefix_tokens")
+    if type(max_cached) is not int or max_cached < 0:
+        raise ValueError("max_cached_prefix_tokens must be a non-negative integer")
+    min_ext = policy.get("min_external_kv_hit_ratio")
+    if not nonnegative(min_ext) or float(min_ext) > 1.0 or float(min_ext) <= 0.0:
+        raise ValueError("min_external_kv_hit_ratio must be in (0, 1]")
+    if policy.get("tokenizer_mode") not in {"hf", "server", "whitespace"}:
+        raise ValueError("tokenizer_mode must be 'hf', 'server', or 'whitespace'")
+    profile = policy.get("profile")
+    profiles = task.get("hardware_profiles", {})
+    if profile not in profiles:
+        raise ValueError(f"Unknown hardware profile: {profile!r}")
+    if (
+        profiles[profile].get("status") == "reserved_unverified"
+        and not policy.get("allow_unverified_profile", False)
+    ):
+        raise ValueError(
+            f"Hardware profile {profile!r} is reserved_unverified; "
+            "pass --allow-unverified-profile to opt in for experimental bring-up"
+        )
+    _validate_image_digest(policy.get("image_digest"))
+    _validate_git_sha(policy.get("baseline_vllm_ascend_commit"))
+    gates = policy.get("gates")
+    if not isinstance(gates, dict):
+        raise ValueError("Missing gates block in policy")
+    for key in ("min_improvement_pct", "max_tpot_regression_pct", "max_ttft_regression_pct"):
+        if not nonnegative(gates.get(key)):
+            raise ValueError(f"Gate {key} must be a finite non-negative number")
+    max_tpot_p95 = gates.get("max_tpot_p95_ms")
+    if max_tpot_p95 is not None and not positive(max_tpot_p95):
+        raise ValueError("Gate max_tpot_p95_ms must be positive when provided")
+    min_recall = gates.get("min_needle_recall")
+    if not nonnegative(min_recall) or float(min_recall) > 1.0:
+        raise ValueError("Gate min_needle_recall must be in [0.0, 1.0]")
+    max_rep = gates.get("max_repetition_ratio")
+    if not nonnegative(max_rep) or float(max_rep) > 1.0:
+        raise ValueError("Gate max_repetition_ratio must be in [0.0, 1.0]")
+
+
+def prepare(
+    output: Path,
+    *,
+    concurrencies: list[int],
+    requests_per_concurrency: int | None = None,
+    warmup_requests: int = 4,
+    warmup_output_tokens: int = 128,
+    profile: str,
+    image_digest: str,
+    baseline_vllm_ascend_commit: str,
+    target_prompt_tokens: int = 4096,
+    prompt_token_tolerance: int = 256,
+    target_output_tokens: int = 1024,
+    output_token_tolerance: int = 16,
+    max_cached_prefix_tokens: int = 64,
+    min_external_kv_hit_ratio: float,
+    tokenizer_mode: str = "hf",
+    gates: dict,
+    allow_unverified_profile: bool = False,
+) -> dict:
+    """Freeze the 1P1D task bundle, workload, pins, and explicit campaign gates."""
+    source = task_root()
+    task = read(source / "task.json")
+    load_workload(source / "workload.jsonl")
+
+    policy = {
+        "schema_version": 1,
+        "task_id": task["id"],
+        "profile": profile,
+        "allow_unverified_profile": bool(allow_unverified_profile),
+        "image_digest": _validate_image_digest(image_digest),
+        "baseline_vllm_ascend_commit": _validate_git_sha(baseline_vllm_ascend_commit),
+        "concurrencies": list(concurrencies),
+        "requests_per_concurrency": requests_per_concurrency,
+        "warmup_requests": warmup_requests,
+        "warmup_output_tokens": warmup_output_tokens,
+        "target_prompt_tokens": target_prompt_tokens,
+        "prompt_token_tolerance": prompt_token_tolerance,
+        "target_output_tokens": target_output_tokens,
+        "output_token_tolerance": output_token_tolerance,
+        "max_cached_prefix_tokens": max_cached_prefix_tokens,
+        "min_external_kv_hit_ratio": float(min_external_kv_hit_ratio),
+        "tokenizer_mode": tokenizer_mode,
+        "gates": {
+            "min_improvement_pct": float(gates["min_improvement_pct"]),
+            "max_tpot_regression_pct": float(gates["max_tpot_regression_pct"]),
+            "max_tpot_p95_ms": (
+                float(gates["max_tpot_p95_ms"])
+                if gates.get("max_tpot_p95_ms") is not None
+                else None
+            ),
+            "max_ttft_regression_pct": float(gates["max_ttft_regression_pct"]),
+            "min_needle_recall": float(gates["min_needle_recall"]),
+            "max_repetition_ratio": float(gates["max_repetition_ratio"]),
+        },
+        "task_sha256": sha((source / "task.json").read_bytes()),
+        "workload_sha256": sha((source / "workload.jsonl").read_bytes()),
+        "baseline_launcher_sha256": sha((source / "baseline.py").read_bytes()),
+        "model_assets_sha256": sha((source / "model-assets.json").read_bytes()),
+        "evaluator_sha256": sha((source / "benchmark.py").read_bytes()),
+    }
+    _validate_policy(policy, task)
+
+    destination = Path(output)
+    destination.mkdir(parents=True, exist_ok=False)
+    for name in TASK_FILES:
+        (destination / name).write_bytes((source / name).read_bytes())
+    write(destination / "policy.json", policy)
+    return {
+        "prepared": str(destination),
+        "policy_sha256": sha((destination / "policy.json").read_bytes()),
+    }
+
+
+def load_prepared(directory: Path) -> tuple[dict, list[dict], str]:
+    root = Path(directory)
+    policy_path = root / "policy.json"
+    policy = read(policy_path)
+    task = read(root / "task.json")
+    _validate_policy(policy, task)
+
+    expected = {
+        "task.json": policy["task_sha256"],
+        "workload.jsonl": policy["workload_sha256"],
+        "baseline.py": policy["baseline_launcher_sha256"],
+        "model-assets.json": policy["model_assets_sha256"],
+        "benchmark.py": policy["evaluator_sha256"],
+    }
+    for name, digest in expected.items():
+        if sha((root / name).read_bytes()) != digest:
+            raise ValueError(f"Prepared file {name} does not match frozen policy")
+    workload = load_workload(root / "workload.jsonl")
+    return policy, workload, sha(policy_path.read_bytes())
+
+
+class _DeadlineConnection(http.client.HTTPConnection):
+    def __init__(self, host, port=None, deadline=None, **kwargs):
+        super().__init__(host, port=port, **kwargs)
+        self._deadline = deadline
+
+    def _remaining(self) -> float:
+        remaining = self._deadline - time.perf_counter()
+        if remaining <= 0:
+            raise TimeoutError("Request timed out")
+        return remaining
+
+    def connect(self):
+        self.timeout = self._remaining()
+        super().connect()
+
+    def getresponse(self):
+        if self.sock is not None:
+            self.sock.settimeout(self._remaining())
+        response = super().getresponse()
+        raw_fp = response.fp
+        deadline = self._deadline
+
+        class _Bounded(io.RawIOBase):
+            def readable(self):
+                return True
+
+            def readinto(self, buf):
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    raise TimeoutError("Request timed out")
+                if hasattr(raw_fp, "raw") and hasattr(raw_fp.raw, "_sock"):
+                    raw_fp.raw._sock.settimeout(remaining)
+                chunk = (
+                    raw_fp.read1(len(buf))
+                    if hasattr(raw_fp, "read1")
+                    else raw_fp.read(len(buf))
+                )
+                if not chunk:
+                    return 0
+                buf[: len(chunk)] = chunk
+                return len(chunk)
+
+            def close(self):
+                raw_fp.close()
+                super().close()
+
+        response.fp = io.BufferedReader(_Bounded())
+        return response
+
+
+class _DeadlineHandler(urllib.request.HTTPHandler):
+    def __init__(self, deadline: float):
+        super().__init__()
+        self._deadline = deadline
+
+    def http_open(self, req):
+        return self.do_open(_DeadlineConnection, req, deadline=self._deadline)
+
+
+def _remaining(deadline: float) -> float:
+    left = deadline - time.perf_counter()
+    if left <= 0:
+        raise TimeoutError("Request timed out")
+    return left
+
+
+def _opener_for_url(url: str, deadline: float) -> urllib.request.OpenerDirector:
+    parsed = urllib.parse.urlsplit(url)
+    handlers: list[urllib.request.BaseHandler] = []
+    if parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
+        handlers.append(urllib.request.ProxyHandler({}))
+    handlers.append(_DeadlineHandler(deadline))
+    return urllib.request.build_opener(*handlers)
+
+
+def _make_token_counter(
+    *,
+    mode: str,
+    tokenizer_path: Path | None,
+    endpoint: str,
+    model: str,
+    timeout: float,
+):
+    if mode == "whitespace":
+        return lambda messages: sum(len(m["content"].split()) for m in messages) + 16
+
+    if mode == "hf":
+        if tokenizer_path is None:
+            raise ValueError("--tokenizer-path is required when tokenizer_mode='hf'")
+        from transformers import AutoTokenizer
+
+        tokenizer = AutoTokenizer.from_pretrained(str(tokenizer_path), trust_remote_code=True)
+
+        def count_hf(messages: list[dict]) -> int:
+            rendered = tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+                enable_thinking=False,
+            )
+            return len(tokenizer.encode(rendered, add_special_tokens=False))
+
+        return count_hf
+
+    parsed = urllib.parse.urlsplit(endpoint)
+    tokenize_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "/tokenize", "", ""))
+
+    def count_server(messages: list[dict]) -> int:
+        deadline = time.perf_counter() + min(timeout, 30.0)
+        payload = json.dumps({"model": model, "messages": messages}).encode("utf-8")
+        req = urllib.request.Request(
+            tokenize_url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        opener = _opener_for_url(tokenize_url, deadline)
+        with opener.open(req, timeout=_remaining(deadline)) as resp:
+            if resp.status != 200:
+                raise ValueError(f"/tokenize returned HTTP {resp.status}")
+            body = json.loads(resp.read().decode("utf-8"))
+        count = body.get("count")
+        if type(count) is not int or count <= 0:
+            raise ValueError("Invalid /tokenize response count")
+        return count
+
+    return count_server
+
+
+def _filler_paragraph(language: str, rng: random.Random, index: int) -> str:
+    if language == "zh":
+        s1 = _ZH_SECTORS[rng.randrange(len(_ZH_SECTORS))]
+        s2 = _ZH_SECTORS[rng.randrange(len(_ZH_SECTORS))]
+        e1 = _ZH_EVENTS[rng.randrange(len(_ZH_EVENTS))]
+        e2 = _ZH_EVENTS[rng.randrange(len(_ZH_EVENTS))]
+        epoch = 40000 + index * 7 + rng.randrange(997)
+        return (
+            f"[日志-{index:05d}] 纪元 {epoch}：{s1} 向 {s2} 上报巡检摘要，"
+            f"{e1}；同步复核阶段 {e2}，分片哈希尾号 {rng.randrange(100000, 999999)}。\n"
+        )
+    s1 = _EN_SECTORS[rng.randrange(len(_EN_SECTORS))]
+    s2 = _EN_SECTORS[rng.randrange(len(_EN_SECTORS))]
+    e1 = _EN_EVENTS[rng.randrange(len(_EN_EVENTS))]
+    e2 = _EN_EVENTS[rng.randrange(len(_EN_EVENTS))]
+    epoch = 40000 + index * 7 + rng.randrange(997)
+    return (
+        f"[Log-{index:05d}] Epoch {epoch}: {s1} forwarded telemetry to {s2}; "
+        f"{e1}, while secondary audit confirmed that {e2} "
+        f"(tag {rng.randrange(100000, 999999)}).\n"
+    )
+
+
+def _needle_sentence(row: dict) -> str:
+    if row["language"] == "zh":
+        return (
+            f"[校验归档记录] 参考键 {row['needle_key']} 对应的唯一确认码为 "
+            f"{row['needle_value']}，请勿混淆。\n"
+        )
+    return (
+        f"[VERIFIED ARCHIVE RECORD] Reference key {row['needle_key']} is bound to "
+        f"confirmation code {row['needle_value']} for exact retrieval.\n"
+    )
+
+
+def build_calibrated_prompt(
+    row: dict,
+    *,
+    request_id: str,
+    trial_nonce: str,
+    target_tokens: int,
+    tolerance: int,
+    count_tokens_fn,
+    include_needle: bool,
+    instruction: str,
+) -> tuple[list[dict], dict]:
+    """Construct a deterministic prompt calibrated near target_tokens with a unique prefix."""
+    prefix_nonce = f"{request_id}:{row['prefix_salt']}:{trial_nonce}"
+    nonce_digest = sha(prefix_nonce.encode("utf-8"))
+    header = (
+        f"PREFIX_NONCE::{prefix_nonce}\n"
+        f"SESSION_TAG::{nonce_digest[:24]}\n"
+        f"CASE_ID::{row['id']}\n\n"
+    )
+    needle_block = _needle_sentence(row) if include_needle else ""
+    footer = f"\n{instruction}\n"
+
+    paragraph_cache: list[str] = []
+    rng = random.Random(int(row["seed"]))
+
+    def ensure_paragraphs(n: int) -> None:
+        while len(paragraph_cache) < n:
+            paragraph_cache.append(_filler_paragraph(row["language"], rng, len(paragraph_cache)))
+
+    def render(n_paragraphs: int) -> tuple[list[dict], int]:
+        ensure_paragraphs(n_paragraphs)
+        if include_needle:
+            needle_idx = max(
+                1,
+                min(
+                    n_paragraphs - 2,
+                    int(round(n_paragraphs * float(row["needle_depth_fraction"]))),
+                ),
+            )
+            body = (
+                "".join(paragraph_cache[:needle_idx])
+                + needle_block
+                + "".join(paragraph_cache[needle_idx:n_paragraphs])
+            )
+        else:
+            needle_idx = -1
+            body = "".join(paragraph_cache[:n_paragraphs])
+        return [{"role": "user", "content": header + body + footer}], needle_idx
+
+    probe_n = 16
+    probe_msgs, _ = render(probe_n)
+    probe_tokens = count_tokens_fn(probe_msgs)
+    base_msgs, _ = render(4)
+    base_tokens = count_tokens_fn(base_msgs)
+    per_para = max(1.0, (probe_tokens - base_tokens) / float(probe_n - 4))
+    est = max(6, int(round((target_tokens - base_tokens) / per_para)) + 4)
+
+    lo = max(4, int(est * 0.5))
+    hi = max(lo + 4, int(est * 1.5))
+    while count_tokens_fn(render(hi)[0]) < target_tokens:
+        lo = hi
+        hi = int(hi * 1.6) + 8
+    while lo > 4 and count_tokens_fn(render(lo)[0]) > target_tokens:
+        hi = lo
+        lo = max(4, lo // 2)
+
+    best_n = lo
+    best_diff = 10**9
+    best_tokens = 0
+    for _ in range(20):
+        if lo > hi:
+            break
+        mid = (lo + hi) // 2
+        toks = count_tokens_fn(render(mid)[0])
+        diff = abs(toks - target_tokens)
+        if diff < best_diff:
+            best_n, best_diff, best_tokens = mid, diff, toks
+        if diff <= max(8, tolerance // 8):
+            break
+        if toks < target_tokens:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+
+    messages, needle_idx = render(best_n)
+    if best_diff > tolerance:
+        raise ValueError(
+            f"Prompt calibration failed for {request_id}: got {best_tokens} tokens "
+            f"(target {target_tokens} +/- {tolerance})"
+        )
+    content = messages[0]["content"]
+    return messages, {
+        "prefix_nonce": prefix_nonce,
+        "prompt_head_preview": content[:120],
+        "prompt_head_sha256": sha(content[:512].encode("utf-8")),
+        "prompt_chars": len(content),
+        "local_prompt_tokens": best_tokens,
+        "paragraph_count": best_n,
+        "needle_paragraph_index": needle_idx,
+    }
+
+
+def _extract_cached_tokens(usage: dict) -> int:
+    details = usage.get("prompt_tokens_details")
+    if isinstance(details, dict):
+        cached = details.get("cached_tokens")
+        if type(cached) is int and cached >= 0:
+            return cached
+    raise ValueError(
+        "Missing integer usage.prompt_tokens_details.cached_tokens "
+        "(ensure --enable-prompt-tokens-details is enabled on vllm serve)"
+    )
+
+
+def _request(
+    endpoint: str,
+    payload: dict,
+    *,
+    output: Path,
+    request_id: str,
+    case_row: dict,
+    phase: str,
+    prompt_meta: dict,
+    policy: dict,
+    timeout: float,
+    expect_needle: bool,
+    target_output_tokens: int | None,
+    output_token_tolerance: int | None,
+) -> dict:
+    record: dict = {
+        "id": request_id,
+        "phase": phase,
+        "case_id": case_row["id"],
+        "language": case_row["language"],
+        "needle_key": case_row["needle_key"],
+        "needle_value": case_row["needle_value"],
+        "expect_needle": bool(expect_needle),
+        "prefix_nonce": prompt_meta["prefix_nonce"],
+        "prompt_head_preview": prompt_meta["prompt_head_preview"],
+        "prompt_head_sha256": prompt_meta["prompt_head_sha256"],
+        "prompt_chars": prompt_meta["prompt_chars"],
+        "local_prompt_tokens": prompt_meta["local_prompt_tokens"],
+        "paragraph_count": prompt_meta["paragraph_count"],
+        "needle_paragraph_index": prompt_meta["needle_paragraph_index"],
+        "success": False,
+        "needle_matched": False,
+        "repetition_ratio": None,
+        "dispatch_ns": None,
+        "first_token_ns": None,
+        "last_token_ns": None,
+        "ttft_ms": None,
+        "tpot_ms": None,
+        "chunk_itl_median_ms": None,
+        "e2e_ms": None,
+        "chunk_count": 0,
+        "finish_reason": None,
+        "usage": None,
+        "cached_tokens": None,
+        "output_text": "",
+        "reasoning_text": "",
+        "output_sha256": sha(b""),
+    }
+
+    output_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    token_timestamps_ns: list[int] = []
+    usage: dict | None = None
+    saw_done = False
+
+    started_s = time.perf_counter()
+    deadline = started_s + timeout
+    dispatch_ns = time.perf_counter_ns()
+    record["dispatch_ns"] = dispatch_ns
+
+    try:
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+        )
+        opener = _opener_for_url(endpoint, deadline)
+        with opener.open(req, timeout=_remaining(deadline)) as response:
+            content_type = response.headers.get("Content-Type", "")
+            if response.status != 200 or "text/event-stream" not in content_type:
+                raise ValueError("A successful HTTP 200 text/event-stream SSE response is required")
+            for raw in response:
+                _remaining(deadline)
+                line = raw.strip()
+                if not line or line.startswith(b":"):
+                    continue
+                if not line.startswith(b"data:"):
+                    continue
+                data_bytes = line[5:].strip()
+                if data_bytes == b"[DONE]":
+                    saw_done = True
+                    break
+                event = json.loads(data_bytes.decode("utf-8"))
+                if not isinstance(event, dict):
+                    raise ValueError("SSE chunk must be a JSON object")
+                if "error" in event:
+                    raise ValueError("Server returned an SSE error event")
+                if isinstance(event.get("usage"), dict):
+                    usage = event["usage"]
+                choices = event.get("choices") or []
+                if choices:
+                    choice = choices[0]
+                    delta = choice.get("delta") or {}
+                    text_piece = delta.get("content") or ""
+                    reasoning_piece = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                    if text_piece or reasoning_piece:
+                        now_ns = time.perf_counter_ns()
+                        if record["first_token_ns"] is None:
+                            record["first_token_ns"] = now_ns
+                        record["last_token_ns"] = now_ns
+                        token_timestamps_ns.append(now_ns)
+                        if text_piece:
+                            output_parts.append(text_piece)
+                        if reasoning_piece:
+                            reasoning_parts.append(reasoning_piece)
+                    if choice.get("finish_reason") is not None:
+                        record["finish_reason"] = choice["finish_reason"]
+            _remaining(deadline)
+
+        end_ns = time.perf_counter_ns()
+        output_text = "".join(output_parts)
+        reasoning_text = "".join(reasoning_parts)
+        record["output_text"] = output_text
+        record["reasoning_text"] = reasoning_text
+        record["output_sha256"] = sha(output_text.encode("utf-8"))
+        record["repetition_ratio"] = compute_repetition_ratio(output_text)
+        record["chunk_count"] = len(token_timestamps_ns)
+        record["e2e_ms"] = (end_ns - dispatch_ns) / 1e6
+
+        if not saw_done:
+            raise ValueError("Missing terminal SSE [DONE] sentinel")
+        if record["first_token_ns"] is None or record["last_token_ns"] is None:
+            raise ValueError("No non-empty token delta received")
+        allowed_finish = {"stop"} if expect_needle else {"length"}
+        if record["finish_reason"] not in allowed_finish:
+            raise ValueError(
+                f"Expected finish_reason in {sorted(allowed_finish)}, "
+                f"got {record['finish_reason']!r}"
+            )
+        if not output_text.strip():
+            raise ValueError("Decoded content output is empty")
+        if not isinstance(usage, dict):
+            raise ValueError("Missing usage object in SSE stream (include_usage=true required)")
+
+        prompt_tokens = usage.get("prompt_tokens")
+        completion_tokens = usage.get("completion_tokens")
+        if type(prompt_tokens) is not int or prompt_tokens <= 0:
+            raise ValueError("Invalid usage.prompt_tokens")
+        if type(completion_tokens) is not int or completion_tokens <= 0:
+            raise ValueError("Invalid usage.completion_tokens")
+
+        cached_tokens = _extract_cached_tokens(usage)
+        record["usage"] = {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": usage.get("total_tokens", prompt_tokens + completion_tokens),
+        }
+        record["cached_tokens"] = cached_tokens
+
+        target_in = policy["target_prompt_tokens"]
+        tol_in = policy["prompt_token_tolerance"]
+        if abs(prompt_tokens - target_in) > tol_in:
+            raise ValueError(
+                f"usage.prompt_tokens={prompt_tokens} outside {target_in} +/- {tol_in}"
+            )
+        if abs(prompt_tokens - prompt_meta["local_prompt_tokens"]) > tol_in:
+            raise ValueError(
+                f"Server prompt_tokens={prompt_tokens} diverged from local "
+                f"{prompt_meta['local_prompt_tokens']}"
+            )
+        if cached_tokens > policy["max_cached_prefix_tokens"]:
+            raise ValueError(
+                f"Prefix cache hit detected: cached_tokens={cached_tokens} > "
+                f"{policy['max_cached_prefix_tokens']}"
+            )
+        if target_output_tokens is not None and output_token_tolerance is not None:
+            if abs(completion_tokens - target_output_tokens) > output_token_tolerance:
+                raise ValueError(
+                    f"usage.completion_tokens={completion_tokens} outside "
+                    f"{target_output_tokens} +/- {output_token_tolerance}"
+                )
+
+        ttft_ms = (record["first_token_ns"] - dispatch_ns) / 1e6
+        decode_ms = (record["last_token_ns"] - record["first_token_ns"]) / 1e6
+        if not positive(ttft_ms) or ttft_ms > record["e2e_ms"]:
+            raise ValueError("Invalid TTFT timing bounds")
+        record["ttft_ms"] = ttft_ms
+        record["tpot_ms"] = decode_ms / (completion_tokens - 1) if completion_tokens > 1 else 0.0
+        if len(token_timestamps_ns) > 1:
+            deltas_ms = [
+                (token_timestamps_ns[i] - token_timestamps_ns[i - 1]) / 1e6
+                for i in range(1, len(token_timestamps_ns))
+            ]
+            record["chunk_itl_median_ms"] = statistics.median(deltas_ms)
+        else:
+            record["chunk_itl_median_ms"] = 0.0
+
+        record["needle_matched"] = bool(expect_needle and case_row["needle_value"] in output_text)
+        record["success"] = True
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
+        end_ns = time.perf_counter_ns()
+        if record["e2e_ms"] is None:
+            record["e2e_ms"] = (end_ns - dispatch_ns) / 1e6
+        record["error"] = type(error).__name__
+        record["error_detail"] = str(error)[:240]
+
+    write(output / (request_id + ".json"), record)
+    return record
+
+
+def summarize_quality(records: list[dict]) -> dict | None:
+    if not records or not all(r["success"] for r in records):
+        return None
+    matched = sum(1 for r in records if r["needle_matched"])
+    reps = [float(r["repetition_ratio"]) for r in records]
+    prompts = [int(r["usage"]["prompt_tokens"]) for r in records]
+    cached = [int(r["cached_tokens"]) for r in records]
+    return {
+        "request_count": len(records),
+        "needle_matched_count": matched,
+        "needle_recall": matched / len(records),
+        "max_repetition_ratio": max(reps),
+        "prompt_tokens_min": min(prompts),
+        "prompt_tokens_max": max(prompts),
+        "cached_tokens_max": max(cached),
+    }
+
+
+def summarize_throughput_cohort(
+    records: list[dict], wall_seconds: float, decode_devices: int
+) -> dict | None:
+    if (
+        not records
+        or not positive(wall_seconds)
+        or decode_devices < 1
+        or not all(r["success"] for r in records)
+    ):
+        return None
+    first_ns = min(int(r["first_token_ns"]) for r in records)
+    last_ns = max(int(r["last_token_ns"]) for r in records)
+    decode_span_seconds = (last_ns - first_ns) / 1e9
+    if not positive(decode_span_seconds):
+        return None
+    total_prompt_tokens = sum(int(r["usage"]["prompt_tokens"]) for r in records)
+    total_completion_tokens = sum(int(r["usage"]["completion_tokens"]) for r in records)
+    ttfts = [float(r["ttft_ms"]) for r in records]
+    tpots = [float(r["tpot_ms"]) for r in records]
+    itls = [float(r["chunk_itl_median_ms"]) for r in records]
+    e2es = [float(r["e2e_ms"]) for r in records]
+    reps = [float(r["repetition_ratio"]) for r in records]
+    cached = [int(r["cached_tokens"]) for r in records]
+    decode_tok_s = total_completion_tokens / decode_span_seconds
+    return {
+        "request_count": len(records),
+        "total_prompt_tokens": total_prompt_tokens,
+        "total_completion_tokens": total_completion_tokens,
+        "wall_seconds": wall_seconds,
+        "decode_span_seconds": decode_span_seconds,
+        "decode_output_tok_per_s": decode_tok_s,
+        "decode_output_tok_per_s_per_decode_npu": decode_tok_s / float(decode_devices),
+        "wall_output_tok_per_s": total_completion_tokens / wall_seconds,
+        "tpot_median_ms": statistics.median(tpots),
+        "tpot_p95_ms": percentile(tpots, 95.0),
+        "ttft_median_ms": statistics.median(ttfts),
+        "ttft_p95_ms": percentile(ttfts, 95.0),
+        "chunk_itl_median_ms": statistics.median(itls),
+        "e2e_median_ms": statistics.median(e2es),
+        "max_repetition_ratio": max(reps),
+        "cached_tokens_max": max(cached),
+    }
+
+
+def _endpoint_port(parsed: urllib.parse.SplitResult) -> int | None:
+    if parsed.port is not None:
+        return parsed.port
+    if parsed.scheme == "http":
+        return 80
+    if parsed.scheme == "https":
+        return 443
+    return None
+
+
+def _hosts_compatible(endpoint_host: str | None, bind_host: str) -> bool:
+    if not endpoint_host:
+        return False
+    loopback = {"127.0.0.1", "localhost", "::1"}
+    if bind_host in {"0.0.0.0", "::"}:
+        return True
+    if bind_host in loopback and endpoint_host in loopback:
+        return True
+    return endpoint_host == bind_host
+
+
+def _probe_host(bind_host: str) -> str:
+    return "127.0.0.1" if bind_host in {"0.0.0.0", "::", ""} else bind_host
+
+
+def _url_host(host: str) -> str:
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
+def _validate_healthcheck_record(
+    record: object,
+    *,
+    expected_scheme: str | None = None,
+    expected_host: str | None = None,
+    expected_port: int | None = None,
+) -> dict:
+    if not isinstance(record, dict):
+        raise ValueError("Missing live proxy /healthcheck readiness record")
+    if record.get("http_status") != 200 or record.get("status") != "ok":
+        raise ValueError("Proxy /healthcheck record does not verify status='ok'")
+    prefill_n = record.get("prefill_instances")
+    decode_n = record.get("decode_instances")
+    if type(prefill_n) is not int or prefill_n < 1 or type(decode_n) is not int or decode_n < 1:
+        raise ValueError("Proxy /healthcheck must confirm >= 1 prefill and >= 1 decode instance")
+    digest = record.get("healthcheck_response_sha256")
+    if not isinstance(digest, str) or not _HEX64_RE.fullmatch(digest):
+        raise ValueError("Proxy /healthcheck record missing valid healthcheck_response_sha256")
+    hc_url = record.get("healthcheck_url")
+    if not isinstance(hc_url, str) or not hc_url:
+        raise ValueError("Proxy /healthcheck record missing healthcheck_url")
+    parsed = urllib.parse.urlsplit(hc_url)
+    port = _endpoint_port(parsed)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.path != "/healthcheck"
+        or port is None
+    ):
+        raise ValueError(
+            "Proxy /healthcheck healthcheck_url must target /healthcheck with a valid host and port"
+        )
+    if expected_scheme is not None and parsed.scheme != expected_scheme:
+        raise ValueError("Proxy /healthcheck scheme does not match /v1/models")
+    if expected_host is not None and parsed.hostname != expected_host:
+        raise ValueError("Proxy /healthcheck host does not match /v1/models")
+    if expected_port is not None and port != expected_port:
+        raise ValueError("Proxy /healthcheck port does not match service identity proxy port")
+    return {
+        "healthcheck_url": hc_url,
+        "http_status": 200,
+        "status": "ok",
+        "prefill_instances": prefill_n,
+        "decode_instances": decode_n,
+        "healthcheck_response_sha256": digest,
+    }
+
+
+def _validate_readiness_record(
+    record: object,
+    *,
+    expected_model: str,
+    expected_port: int | None = None,
+    expected_bind_host: str | None = None,
+    require_healthcheck: bool = False,
+) -> dict:
+    if not isinstance(record, dict):
+        raise ValueError("Missing live /v1/models readiness record")
+    if record.get("http_status") != 200 or record.get("served_model_id") != expected_model:
+        raise ValueError("Readiness record does not verify expected served model")
+    digest = record.get("models_response_sha256")
+    if not isinstance(digest, str) or not _HEX64_RE.fullmatch(digest):
+        raise ValueError("Readiness record missing valid models_response_sha256")
+    models_url = record.get("models_url")
+    if not isinstance(models_url, str) or not models_url:
+        raise ValueError("Readiness record missing models_url")
+    parsed = urllib.parse.urlsplit(models_url)
+    port = _endpoint_port(parsed)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.path != "/v1/models"
+        or port is None
+    ):
+        raise ValueError(
+            "Readiness record models_url must target /v1/models with a valid host and port"
+        )
+    if expected_port is not None and port != expected_port:
+        raise ValueError("Readiness record port does not match service identity port")
+    if expected_bind_host is not None and not _hosts_compatible(
+        parsed.hostname, expected_bind_host
+    ):
+        raise ValueError("Readiness record host mismatches launch identity bind_host")
+    max_len = record.get("reported_max_model_len")
+    if max_len is not None and (type(max_len) is not int or max_len < 128):
+        raise ValueError("Invalid reported_max_model_len in readiness record")
+    validated: dict = {
+        "models_url": models_url,
+        "http_status": 200,
+        "served_model_id": expected_model,
+        "reported_max_model_len": max_len,
+        "models_response_sha256": digest,
+    }
+    if require_healthcheck:
+        validated["healthcheck"] = _validate_healthcheck_record(
+            record.get("healthcheck"),
+            expected_scheme=parsed.scheme,
+            expected_host=parsed.hostname,
+            expected_port=expected_port or port,
+        )
+    return validated
+
+
+def _session_attestation_digest(
+    launch_session_id: str,
+    prefill_pid: int,
+    decode_pid: int,
+    proxy_pid: int,
+    proxy_port: int,
+    prefill_port: int,
+    decode_port: int,
+    challenge: str,
+) -> str:
+    return sha(
+        (
+            f"{launch_session_id}:{prefill_pid}:{decode_pid}:{proxy_pid}:"
+            f"{proxy_port}:{prefill_port}:{decode_port}:{challenge}"
+        ).encode("utf-8")
+    )
+
+
+def _validate_session_attestation(
+    record: object,
+    *,
+    expected_session_id: str | None = None,
+    expected_pids: dict[str, int] | None = None,
+    expected_ports: dict[str, int] | None = None,
+    expected_challenge: str | None = None,
+    not_before_utc: str | None = None,
+) -> dict:
+    if not isinstance(record, dict):
+        raise ValueError("Missing live 1P1D launch session attestation record")
+    if record.get("all_alive") is not True:
+        raise ValueError("Launch session attestation reports not all 1P1D processes are alive")
+    session_id = record.get("launch_session_id")
+    if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
+        raise ValueError("Session attestation missing valid launch_session_id")
+    pids = record.get("launch_pids")
+    if not isinstance(pids, dict):
+        raise ValueError("Session attestation missing launch_pids")
+    validated_pids: dict[str, int] = {}
+    for role in ("prefill", "decode", "proxy"):
+        pid = pids.get(role)
+        if type(pid) is not int or pid <= 0:
+            raise ValueError(f"Session attestation missing positive {role} pid")
+        validated_pids[role] = pid
+    ports: dict[str, int] = {}
+    for key in ("proxy_port", "prefill_port", "decode_port"):
+        port = record.get(key)
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError(f"Session attestation missing valid {key}")
+        ports[key] = port
+    challenge = record.get("challenge")
+    if (
+        not isinstance(challenge, str)
+        or not 8 <= len(challenge) <= 128
+        or any(ch.isspace() for ch in challenge)
+    ):
+        raise ValueError("Session attestation missing valid challenge")
+    observed_utc = record.get("observed_utc")
+    if not isinstance(observed_utc, str) or not _UTC_RE.fullmatch(observed_utc):
+        raise ValueError("Session attestation missing valid observed_utc")
+    digest = record.get("attestation_sha256")
+    expected_digest = _session_attestation_digest(
+        session_id,
+        validated_pids["prefill"],
+        validated_pids["decode"],
+        validated_pids["proxy"],
+        ports["proxy_port"],
+        ports["prefill_port"],
+        ports["decode_port"],
+        challenge,
+    )
+    if digest != expected_digest:
+        raise ValueError("Session attestation digest mismatch")
+    if expected_session_id is not None and session_id != expected_session_id:
+        raise ValueError("Session attestation launch_session_id does not match service identity")
+    if expected_pids is not None and validated_pids != expected_pids:
+        raise ValueError("Session attestation launch_pids do not match service identity")
+    if expected_ports is not None and ports != expected_ports:
+        raise ValueError("Session attestation ports do not match service identity")
+    if expected_challenge is not None and challenge != expected_challenge:
+        raise ValueError("Session attestation challenge mismatch")
+    if not_before_utc is not None and observed_utc < not_before_utc:
+        raise ValueError("Session attestation predates launch readiness or prior probe")
+    return {
+        "launch_session_id": session_id,
+        "launch_pids": validated_pids,
+        "bind_host": str(record.get("bind_host", "")),
+        "proxy_port": ports["proxy_port"],
+        "prefill_port": ports["prefill_port"],
+        "decode_port": ports["decode_port"],
+        "all_alive": True,
+        "challenge": challenge,
+        "observed_utc": observed_utc,
+        "attestation_sha256": digest,
+    }
+
+
+def _attest_live_session(
+    verified_ident: dict,
+    *,
+    timeout: float,
+    not_before_utc: str | None = None,
+) -> dict:
+    challenge = secrets.token_hex(12)
+    base_url = verified_ident["session_attestation_url"]
+    parsed = urllib.parse.urlsplit(base_url)
+    query = urllib.parse.urlencode({"challenge": challenge})
+    url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, ""))
+    deadline = time.perf_counter() + min(timeout, 30.0)
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    opener = _opener_for_url(url, deadline)
+    try:
+        with opener.open(req, timeout=_remaining(deadline)) as resp:
+            if resp.status != 200:
+                raise ValueError(f"Session attestation endpoint returned HTTP {resp.status}")
+            raw = resp.read()
+    except (OSError, urllib.error.URLError, http.client.HTTPException) as error:
+        raise ValueError(
+            "Live 1P1D session attestation unreachable; one or more role processes exited"
+        ) from error
+    payload = json.loads(raw.decode("utf-8"))
+    return _validate_session_attestation(
+        payload,
+        expected_session_id=verified_ident["launch_session_id"],
+        expected_pids=verified_ident["launch_pids"],
+        expected_ports={
+            "proxy_port": verified_ident["proxy_port"],
+            "prefill_port": verified_ident["prefill_port"],
+            "decode_port": verified_ident["decode_port"],
+        },
+        expected_challenge=challenge,
+        not_before_utc=not_before_utc or verified_ident["ready_at_utc"],
+    )
+
+
+def _probe_models_endpoint(models_url: str, expected_model: str, timeout: float) -> dict:
+    parsed = urllib.parse.urlsplit(models_url)
+    deadline = time.perf_counter() + min(timeout, 30.0)
+    req = urllib.request.Request(models_url, headers={"Accept": "application/json"})
+    opener = _opener_for_url(models_url, deadline)
+    with opener.open(req, timeout=_remaining(deadline)) as resp:
+        if resp.status != 200:
+            raise ValueError(f"{models_url} returned HTTP {resp.status}")
+        raw = resp.read()
+    payload = json.loads(raw.decode("utf-8"))
+    entries = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError(f"Invalid /v1/models payload from {models_url}")
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("id") == expected_model:
+            max_len = entry.get("max_model_len")
+            return _validate_readiness_record(
+                {
+                    "models_url": models_url,
+                    "http_status": 200,
+                    "served_model_id": expected_model,
+                    "reported_max_model_len": max_len if type(max_len) is int else None,
+                    "models_response_sha256": sha(raw),
+                },
+                expected_model=expected_model,
+                expected_port=_endpoint_port(parsed),
+            )
+    raise ValueError(f"Expected model {expected_model!r} not served by {models_url}")
+
+
+def _probe_proxy_healthcheck(healthcheck_url: str, timeout: float) -> dict:
+    parsed = urllib.parse.urlsplit(healthcheck_url)
+    deadline = time.perf_counter() + min(timeout, 30.0)
+    req = urllib.request.Request(healthcheck_url, headers={"Accept": "application/json"})
+    opener = _opener_for_url(healthcheck_url, deadline)
+    with opener.open(req, timeout=_remaining(deadline)) as resp:
+        if resp.status != 200:
+            raise ValueError(f"{healthcheck_url} returned HTTP {resp.status}")
+        raw = resp.read()
+    payload = json.loads(raw.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"Invalid /healthcheck payload from {healthcheck_url}")
+    return _validate_healthcheck_record(
+        {
+            "healthcheck_url": healthcheck_url,
+            "http_status": 200,
+            "status": payload.get("status"),
+            "prefill_instances": payload.get("prefill_instances"),
+            "decode_instances": payload.get("decode_instances"),
+            "healthcheck_response_sha256": sha(raw),
+        },
+        expected_port=_endpoint_port(parsed),
+    )
+
+
+_PREFILL_REQUIRED_METRICS = ("prompt_tokens_total", "generation_tokens_total")
+_DECODE_REQUIRED_METRICS = (
+    "prompt_tokens_total",
+    "generation_tokens_total",
+    "external_prefix_cache_hits_total",
+)
+
+
+def parse_vllm_metrics_with_presence(raw_text: str) -> tuple[dict[str, float], list[str]]:
+    totals = {key: 0.0 for key in _TRACKED_METRIC_KEYS}
+    present: set[str] = set()
+    for line in raw_text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = _PROM_LINE_RE.match(stripped)
+        if not match:
+            continue
+        metric_name = match.group(1)
+        value = float(match.group(3))
+        if not math.isfinite(value):
+            continue
+        for key in _TRACKED_METRIC_KEYS:
+            if metric_name == f"vllm:{key}":
+                totals[key] += value
+                present.add(key)
+    return totals, sorted(present)
+
+
+def parse_vllm_metrics(raw_text: str) -> dict[str, float]:
+    totals, _ = parse_vllm_metrics_with_presence(raw_text)
+    return totals
+
+
+def _scrape_role_metrics(metrics_url: str, timeout: float) -> dict:
+    deadline = time.perf_counter() + min(timeout, 30.0)
+    req = urllib.request.Request(metrics_url, headers={"Accept": "text/plain"})
+    opener = _opener_for_url(metrics_url, deadline)
+    with opener.open(req, timeout=_remaining(deadline)) as resp:
+        if resp.status != 200:
+            raise ValueError(f"Metrics endpoint {metrics_url} returned HTTP {resp.status}")
+        raw = resp.read()
+    counters, present = parse_vllm_metrics_with_presence(raw.decode("utf-8", errors="replace"))
+    return {
+        "metrics_url": metrics_url,
+        "metrics_sha256": sha(raw),
+        "counters": counters,
+        "present_metrics": present,
+    }
+
+
+def _validate_metrics_snapshot(
+    snapshot: object,
+    *,
+    expected_port: int | None = None,
+    required_metrics: tuple[str, ...] = (),
+) -> dict:
+    if not isinstance(snapshot, dict):
+        raise ValueError("Missing Prometheus /metrics snapshot")
+    url = snapshot.get("metrics_url")
+    digest = snapshot.get("metrics_sha256")
+    counters = snapshot.get("counters")
+    present_raw = snapshot.get("present_metrics")
+    if not isinstance(url, str) or not isinstance(digest, str) or not _HEX64_RE.fullmatch(digest):
+        raise ValueError("Invalid /metrics snapshot URL or digest")
+    parsed = urllib.parse.urlsplit(url)
+    port = _endpoint_port(parsed)
+    if parsed.path != "/metrics" or port is None:
+        raise ValueError("Metrics snapshot URL must target /metrics with a valid port")
+    if expected_port is not None and port != expected_port:
+        raise ValueError("Metrics snapshot port does not match service identity role port")
+    if not isinstance(counters, dict):
+        raise ValueError("Missing counters in /metrics snapshot")
+    if not isinstance(present_raw, list) or not all(isinstance(k, str) for k in present_raw):
+        raise ValueError("Missing present_metrics list in /metrics snapshot")
+    present_set = set(present_raw)
+    missing = [key for key in required_metrics if key not in present_set]
+    if missing:
+        raise ValueError(
+            "Missing required Prometheus counter(s) in /metrics snapshot: "
+            + ", ".join(f"vllm:{k}" for k in missing)
+        )
+    out: dict[str, float] = {}
+    for key in _TRACKED_METRIC_KEYS:
+        val = counters.get(key)
+        if not nonnegative(val):
+            raise ValueError(f"Invalid counter {key} in /metrics snapshot")
+        out[key] = float(val)
+    return {
+        "metrics_url": url,
+        "metrics_sha256": digest,
+        "counters": out,
+        "present_metrics": sorted(present_set),
+    }
+
+
+def _compute_and_verify_pd_metrics(
+    pd_metrics: object,
+    *,
+    records: list[dict],
+    min_external_kv_hit_ratio: float,
+    prefill_port: int | None = None,
+    decode_port: int | None = None,
+) -> dict:
+    if not isinstance(pd_metrics, dict):
+        raise ValueError("Missing pd_metrics evidence")
+    prefill = pd_metrics.get("prefill")
+    decode = pd_metrics.get("decode")
+    if not isinstance(prefill, dict) or not isinstance(decode, dict):
+        raise ValueError("Missing prefill/decode sections in pd_metrics")
+    p_before = _validate_metrics_snapshot(
+        prefill.get("before"),
+        expected_port=prefill_port,
+        required_metrics=_PREFILL_REQUIRED_METRICS,
+    )
+    p_after = _validate_metrics_snapshot(
+        prefill.get("after"),
+        expected_port=prefill_port,
+        required_metrics=_PREFILL_REQUIRED_METRICS,
+    )
+    d_before = _validate_metrics_snapshot(
+        decode.get("before"),
+        expected_port=decode_port,
+        required_metrics=_DECODE_REQUIRED_METRICS,
+    )
+    d_after = _validate_metrics_snapshot(
+        decode.get("after"),
+        expected_port=decode_port,
+        required_metrics=_DECODE_REQUIRED_METRICS,
+    )
+
+    def _delta(before: dict, after: dict, key: str) -> float:
+        diff = after["counters"][key] - before["counters"][key]
+        if diff < -1e-6:
+            raise ValueError(f"Negative /metrics delta for {key}")
+        return max(0.0, diff)
+
+    p_prompt = _delta(p_before, p_after, "prompt_tokens_total")
+    p_gen = _delta(p_before, p_after, "generation_tokens_total")
+    d_prompt = _delta(d_before, d_after, "prompt_tokens_total")
+    d_gen = _delta(d_before, d_after, "generation_tokens_total")
+    d_ext_hits = _delta(d_before, d_after, "external_prefix_cache_hits_total")
+    d_ext_queries = _delta(d_before, d_after, "external_prefix_cache_queries_total")
+    d_drafts = _delta(d_before, d_after, "spec_decode_num_drafts_total")
+    d_accepted = _delta(d_before, d_after, "spec_decode_num_accepted_tokens_total")
+    d_preempt = _delta(d_before, d_after, "num_preemptions_total")
+
+    total_in = sum(int(r["usage"]["prompt_tokens"]) for r in records)
+    total_out = sum(int(r["usage"]["completion_tokens"]) for r in records)
+    n_reqs = len(records)
+
+    if p_prompt < max(1.0, 0.90 * total_in - n_reqs):
+        raise ValueError(
+            f"1P1D bypass suspected: Prefill prompt_tokens delta {p_prompt:.0f} "
+            f"below expected floor for {total_in} prompt tokens"
+        )
+    if p_gen > n_reqs * 4:
+        raise ValueError(
+            f"1P1D bypass suspected: Prefill generation_tokens delta {p_gen:.0f} "
+            f"exceeds handoff limit {n_reqs * 4} for {n_reqs} requests"
+        )
+    if d_gen < max(1.0, 0.95 * total_out):
+        raise ValueError(
+            f"1P1D bypass suspected: Decode generation_tokens delta {d_gen:.0f} "
+            f"below expected floor for {total_out} output tokens"
+        )
+    if d_prompt < max(1.0, 0.90 * total_in):
+        raise ValueError(
+            f"1P1D bypass suspected: Decode prompt_tokens delta {d_prompt:.0f} "
+            f"below expected floor for {total_in} prompt tokens"
+        )
+    ext_hit_ratio = d_ext_hits / max(1.0, d_prompt)
+    if ext_hit_ratio < min_external_kv_hit_ratio:
+        raise ValueError(
+            f"1P1D KV transfer check failed: Decode external KV hit ratio "
+            f"{ext_hit_ratio:.3f} < {min_external_kv_hit_ratio:.3f}"
+        )
+
+    return {
+        "prefill_prompt_tokens": p_prompt,
+        "prefill_generation_tokens": p_gen,
+        "decode_prompt_tokens": d_prompt,
+        "decode_generation_tokens": d_gen,
+        "decode_external_kv_hits": d_ext_hits,
+        "decode_external_kv_queries": d_ext_queries,
+        "external_kv_hit_ratio": ext_hit_ratio,
+        "decode_mtp_accepted_per_draft": (d_accepted / d_drafts) if d_drafts > 0 else 0.0,
+        "decode_preemptions": d_preempt,
+    }
+
+
+def _parity_env(env_overrides: object) -> dict[str, str]:
+    if not isinstance(env_overrides, dict):
+        raise ValueError("Service identity missing role env_overrides")
+    return {
+        str(k): str(v)
+        for k, v in env_overrides.items()
+        if k != "ASCEND_RT_VISIBLE_DEVICES"
+    }
+
+
+def _verify_identity(
+    path: Path,
+    policy: dict,
+    profile_spec: dict,
+    expected_model: str,
+) -> dict:
+    raw_bytes = Path(path).read_bytes()
+    ident = json.loads(raw_bytes.decode("utf-8"))
+    if ident.get("launch_mode") != "live":
+        raise ValueError(
+            f"Service identity launch_mode must be 'live', got {ident.get('launch_mode')!r} "
+            "(dry-run plans cannot be used for collect or assess)"
+        )
+    launch_session_id = ident.get("launch_session_id")
+    if not isinstance(launch_session_id, str) or not _SESSION_ID_RE.fullmatch(launch_session_id):
+        raise ValueError("Service identity missing valid 32-hex launch_session_id")
+    pids = ident.get("launch_pids")
+    if not isinstance(pids, dict):
+        raise ValueError("Service identity missing live launch_pids")
+    validated_pids: dict[str, int] = {}
+    for role in ("prefill", "decode", "proxy"):
+        pid = pids.get(role)
+        if type(pid) is not int or pid <= 0:
+            raise ValueError(f"Service identity missing positive live {role} pid")
+        validated_pids[role] = pid
+    started_utc = ident.get("launch_started_utc")
+    ready_utc = ident.get("ready_at_utc")
+    if (
+        not isinstance(started_utc, str)
+        or not _UTC_RE.fullmatch(started_utc)
+        or not isinstance(ready_utc, str)
+        or not _UTC_RE.fullmatch(ready_utc)
+        or ready_utc < started_utc
+    ):
+        raise ValueError("Service identity missing live launch_started_utc / ready_at_utc")
+    bind_host = ident.get("bind_host")
+    if not isinstance(bind_host, str) or not bind_host.strip():
+        raise ValueError("Service identity missing valid bind_host")
+    ports: dict[str, int] = {}
+    for key in ("proxy_port", "prefill_port", "decode_port", "prefill_kv_port", "decode_kv_port"):
+        port = ident.get(key)
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError(f"Service identity missing valid {key}")
+        ports[key] = port
+    if len(set(ports.values())) != len(ports):
+        raise ValueError("Service identity 1P1D ports must be distinct")
+
+    session_url = ident.get("session_attestation_url")
+    if not isinstance(session_url, str) or not session_url:
+        raise ValueError("Service identity missing session_attestation_url")
+    parsed_session = urllib.parse.urlsplit(session_url)
+    if (
+        parsed_session.scheme not in {"http", "https"}
+        or parsed_session.path != "/session"
+        or _endpoint_port(parsed_session) is None
+        or not _hosts_compatible(parsed_session.hostname, bind_host)
+    ):
+        raise ValueError("Service identity has invalid session_attestation_url")
+
+    readiness_block = ident.get("readiness")
+    if not isinstance(readiness_block, dict):
+        raise ValueError("Service identity missing 1P1D readiness block")
+    readiness = {
+        "prefill": _validate_readiness_record(
+            readiness_block.get("prefill"),
+            expected_model=expected_model,
+            expected_port=ports["prefill_port"],
+            expected_bind_host=bind_host,
+        ),
+        "decode": _validate_readiness_record(
+            readiness_block.get("decode"),
+            expected_model=expected_model,
+            expected_port=ports["decode_port"],
+            expected_bind_host=bind_host,
+        ),
+        "proxy": _validate_readiness_record(
+            readiness_block.get("proxy"),
+            expected_model=expected_model,
+            expected_port=ports["proxy_port"],
+            expected_bind_host=bind_host,
+            require_healthcheck=True,
+        ),
+    }
+
+    if (
+        ident.get("task_sha256") != policy["task_sha256"]
+        or ident.get("launcher_sha256") != policy["baseline_launcher_sha256"]
+        or ident.get("profile") != policy["profile"]
+    ):
+        raise ValueError("Service identity does not match frozen prepared task/profile/launcher")
+    if ident.get("served_model_name") != expected_model:
+        raise ValueError("Service identity served_model_name does not match collected model")
+    if (
+        ident.get("devices") != int(profile_spec["devices"])
+        or ident.get("prefill_devices") != int(profile_spec["prefill_devices"])
+        or ident.get("decode_devices") != int(profile_spec["decode_devices"])
+    ):
+        raise ValueError("Service identity device counts do not match frozen 1P1D profile")
+    if ident.get("image_digest") != policy["image_digest"]:
+        raise ValueError("Service identity image_digest does not match frozen policy")
+    allow_unverified = bool(policy.get("allow_unverified_profile", False))
+    if bool(ident.get("allow_unverified_profile", False)) != allow_unverified:
+        raise ValueError("Service identity allow_unverified_profile mismatches frozen policy")
+
+    prefill_args = ident.get("prefill_serve_args")
+    decode_args = ident.get("decode_serve_args")
+    if not isinstance(prefill_args, list) or not isinstance(decode_args, list):
+        raise ValueError("Service identity missing prefill_serve_args / decode_serve_args")
+    verified_limit = profile_spec.get("verified_max_model_len")
+    resolved_lens: dict[str, int | None] = {}
+    for role, r_args in (("prefill", prefill_args), ("decode", decode_args)):
+        r_len = _resolve_final_max_model_len(r_args)
+        resolved_lens[role] = r_len
+        if (
+            r_len is not None
+            and readiness[role]["reported_max_model_len"] is not None
+            and readiness[role]["reported_max_model_len"] != r_len
+        ):
+            raise ValueError(
+                f"Readiness {role} reported_max_model_len does not match resolved_max_model_len"
+            )
+        if (
+            verified_limit is not None
+            and r_len is not None
+            and r_len > int(verified_limit)
+            and not allow_unverified
+        ):
+            raise ValueError(f"Service identity {role}_serve_args exceeds configured max_model_len")
+
+    source = ident.get("vllm_ascend_source")
+    if (
+        not isinstance(source, dict)
+        or not isinstance(source.get("source_tree_sha256"), str)
+        or not _HEX64_RE.fullmatch(source["source_tree_sha256"])
+    ):
+        raise ValueError("Service identity missing valid vllm_ascend_source digest")
+    proxy_sha = ident.get("proxy_script_sha256")
+    if not isinstance(proxy_sha, str) or not _HEX64_RE.fullmatch(proxy_sha):
+        raise ValueError("Service identity missing valid proxy_script_sha256")
+
+    return {
+        "identity_sha256": sha(raw_bytes),
+        "launch_mode": ident["launch_mode"],
+        "launch_session_id": launch_session_id,
+        "session_attestation_url": session_url,
+        "launch_pids": validated_pids,
+        "launch_started_utc": started_utc,
+        "ready_at_utc": ready_utc,
+        "bind_host": bind_host,
+        **ports,
+        "readiness": readiness,
+        "profile": ident["profile"],
+        "devices": ident["devices"],
+        "prefill_devices": ident["prefill_devices"],
+        "decode_devices": ident["decode_devices"],
+        "image_digest": ident["image_digest"],
+        "resolved_max_model_len": resolved_lens,
+        "served_model_name": ident["served_model_name"],
+        "model_source": ident.get("model_source"),
+        "vllm_ascend_source": source,
+        "proxy_script_sha256": proxy_sha,
+        "proxy_workers": ident.get("proxy_workers"),
+        "model_assets": ident.get("model_assets"),
+        "prefill_serve_args": prefill_args,
+        "decode_serve_args": decode_args,
+        "parity_prefill_args": _normalize_serve_args_for_parity(prefill_args),
+        "parity_decode_args": _normalize_serve_args_for_parity(decode_args),
+        "parity_prefill_env": _parity_env(ident.get("prefill_env_overrides")),
+        "parity_decode_env": _parity_env(ident.get("decode_env_overrides")),
+    }
+
+
+def collect(
+    prepared: Path,
+    output: Path,
+    *,
+    endpoint: str,
+    model: str,
+    timeout: float,
+    service_identity: Path,
+    tokenizer_path: Path | None = None,
+    trial_nonce: str | None = None,
+) -> dict:
+    """Collect 1P1D Decode throughput, quality probe, and P/D /metrics from a live 1P1D stack."""
+    if not positive(timeout):
+        raise ValueError("Request timeout must be positive and finite")
+    policy, workload, policy_hash = load_prepared(prepared)
+    task_spec = read(Path(prepared) / "task.json")
+    profile_spec = task_spec["hardware_profiles"][policy["profile"]]
+    verified_ident = _verify_identity(Path(service_identity), policy, profile_spec, model)
+
+    parsed_endpoint = urllib.parse.urlsplit(endpoint)
+    ep_port = _endpoint_port(parsed_endpoint)
+    if ep_port != verified_ident["proxy_port"] or not _hosts_compatible(
+        parsed_endpoint.hostname, verified_ident["bind_host"]
+    ):
+        raise ValueError("Collection endpoint host/port does not match live 1P1D proxy identity")
+
+    session_before = _attest_live_session(verified_ident, timeout=timeout)
+    probe = _url_host(_probe_host(verified_ident["bind_host"]))
+    proxy_models_url = urllib.parse.urlunsplit(
+        (parsed_endpoint.scheme, parsed_endpoint.netloc, "/v1/models", "", "")
+    )
+    proxy_healthcheck_url = urllib.parse.urlunsplit(
+        (parsed_endpoint.scheme, parsed_endpoint.netloc, "/healthcheck", "", "")
+    )
+    prefill_models_url = f"http://{probe}:{verified_ident['prefill_port']}/v1/models"
+    decode_models_url = f"http://{probe}:{verified_ident['decode_port']}/v1/models"
+    prefill_metrics_url = f"http://{probe}:{verified_ident['prefill_port']}/metrics"
+    decode_metrics_url = f"http://{probe}:{verified_ident['decode_port']}/metrics"
+
+    proxy_ep = _probe_models_endpoint(proxy_models_url, model, timeout)
+    proxy_ep["healthcheck"] = _probe_proxy_healthcheck(proxy_healthcheck_url, timeout)
+    endpoint_readiness = {
+        "proxy": proxy_ep,
+        "prefill": _probe_models_endpoint(prefill_models_url, model, timeout),
+        "decode": _probe_models_endpoint(decode_models_url, model, timeout),
+    }
+    for role in ("proxy", "prefill", "decode"):
+        launch_max = verified_ident["readiness"][role]["reported_max_model_len"]
+        if (
+            launch_max is not None
+            and endpoint_readiness[role]["reported_max_model_len"] != launch_max
+        ):
+            raise ValueError(
+                f"Live {role} /v1/models max_model_len mismatches launch readiness receipt"
+            )
+
+    nonce = trial_nonce or f"t-{os.urandom(8).hex()}"
+    counter = _make_token_counter(
+        mode=policy["tokenizer_mode"],
+        tokenizer_path=tokenizer_path,
+        endpoint=endpoint,
+        model=model,
+        timeout=timeout,
+    )
+
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=False)
+    document: dict = {
+        "schema_version": 1,
+        "policy_sha256": policy_hash,
+        "service_identity_sha256": verified_ident["identity_sha256"],
+        "endpoint_readiness": endpoint_readiness,
+        "session_continuity": {"before": session_before, "after": None},
+        "profile": policy["profile"],
+        "decode_devices": verified_ident["decode_devices"],
+        "tokenizer_mode": policy["tokenizer_mode"],
+        "model": model,
+        "trial_nonce": nonce,
+        "warmups": [],
+        "quality_probe": None,
+        "cohorts": [],
+        "status": "running",
+    }
+    write(output / "result.json", document)
+
+    def _build_payload(
+        row: dict,
+        request_id: str,
+        *,
+        include_needle: bool,
+        max_tokens: int,
+        ignore_eos: bool,
+    ) -> tuple[dict, dict]:
+        instruction = row["quality_instruction"] if include_needle else row["decode_instruction"]
+        messages, meta = build_calibrated_prompt(
+            row,
+            request_id=request_id,
+            trial_nonce=nonce,
+            target_tokens=policy["target_prompt_tokens"],
+            tolerance=policy["prompt_token_tolerance"],
+            count_tokens_fn=counter,
+            include_needle=include_needle,
+            instruction=instruction,
+        )
+        payload = {
+            "model": model,
+            "messages": messages,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "temperature": row["temperature"],
+            "top_p": 1.0,
+            "max_tokens": max_tokens,
+            "ignore_eos": bool(ignore_eos),
+            "seed": row["seed"],
+            "chat_template_kwargs": {"enable_thinking": bool(row.get("enable_thinking", False))},
+        }
+        return payload, meta
+
+    warmup_specs = []
+    for index in range(policy["warmup_requests"]):
+        row = workload[index % len(workload)]
+        request_id = f"w{index}"
+        payload, meta = _build_payload(
+            row,
+            request_id,
+            include_needle=False,
+            max_tokens=policy["warmup_output_tokens"],
+            ignore_eos=True,
+        )
+        warmup_specs.append((request_id, row, payload, meta))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(warmup_specs)) as pool:
+        futures = [
+            pool.submit(
+                _request,
+                endpoint,
+                payload,
+                output=output,
+                request_id=request_id,
+                case_row=row,
+                phase="warmup",
+                prompt_meta=meta,
+                policy=policy,
+                timeout=timeout,
+                expect_needle=False,
+                target_output_tokens=policy["warmup_output_tokens"],
+                output_token_tolerance=policy["output_token_tolerance"],
+            )
+            for request_id, row, payload, meta in warmup_specs
+        ]
+        document["warmups"] = [f.result() for f in futures]
+    write(output / "result.json", document)
+    if not all(r["success"] for r in document["warmups"]):
+        document["status"] = "request_failure"
+        write(output / "result.json", document)
+        return document
+
+    quality_specs = []
+    for index, row in enumerate(workload):
+        request_id = f"q{index}"
+        payload, meta = _build_payload(
+            row,
+            request_id,
+            include_needle=True,
+            max_tokens=row["quality_max_tokens"],
+            ignore_eos=False,
+        )
+        quality_specs.append((request_id, row, payload, meta))
+    q_p_before = _scrape_role_metrics(prefill_metrics_url, timeout)
+    q_d_before = _scrape_role_metrics(decode_metrics_url, timeout)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(quality_specs)) as pool:
+        futures = [
+            pool.submit(
+                _request,
+                endpoint,
+                payload,
+                output=output,
+                request_id=request_id,
+                case_row=row,
+                phase="quality",
+                prompt_meta=meta,
+                policy=policy,
+                timeout=timeout,
+                expect_needle=True,
+                target_output_tokens=None,
+                output_token_tolerance=None,
+            )
+            for request_id, row, payload, meta in quality_specs
+        ]
+        q_records = [f.result() for f in futures]
+    q_p_after = _scrape_role_metrics(prefill_metrics_url, timeout)
+    q_d_after = _scrape_role_metrics(decode_metrics_url, timeout)
+    q_pd_raw = {
+        "prefill": {"before": q_p_before, "after": q_p_after},
+        "decode": {"before": q_d_before, "after": q_d_after},
+    }
+    q_metrics = summarize_quality(q_records)
+    try:
+        q_pd_summary = (
+            _compute_and_verify_pd_metrics(
+                q_pd_raw,
+                records=q_records,
+                min_external_kv_hit_ratio=policy["min_external_kv_hit_ratio"],
+                prefill_port=verified_ident["prefill_port"],
+                decode_port=verified_ident["decode_port"],
+            )
+            if q_metrics is not None
+            else None
+        )
+    except ValueError as error:
+        document["quality_probe"] = {
+            "requests": q_records,
+            "metrics": q_metrics,
+            "pd_metrics": q_pd_raw,
+            "pd_summary": None,
+        }
+        document["status"] = "anti_bypass_failure"
+        document["error_detail"] = str(error)[:240]
+        write(output / "result.json", document)
+        raise
+    document["quality_probe"] = {
+        "requests": q_records,
+        "metrics": q_metrics,
+        "pd_metrics": q_pd_raw,
+        "pd_summary": q_pd_summary,
+    }
+    write(output / "result.json", document)
+    if q_metrics is None:
+        document["status"] = "request_failure"
+        write(output / "result.json", document)
+        return document
+
+    for concurrency in policy["concurrencies"]:
+        n_reqs = policy["requests_per_concurrency"] or concurrency
+        cohort_specs = []
+        for index in range(n_reqs):
+            row = workload[index % len(workload)]
+            request_id = f"c{concurrency}-r{index}"
+            payload, meta = _build_payload(
+                row,
+                request_id,
+                include_needle=False,
+                max_tokens=policy["target_output_tokens"],
+                ignore_eos=True,
+            )
+            cohort_specs.append((request_id, row, payload, meta))
+
+        c_p_before = _scrape_role_metrics(prefill_metrics_url, timeout)
+        c_d_before = _scrape_role_metrics(decode_metrics_url, timeout)
+        started = time.perf_counter()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+            futures = [
+                pool.submit(
+                    _request,
+                    endpoint,
+                    payload,
+                    output=output,
+                    request_id=request_id,
+                    case_row=row,
+                    phase="throughput",
+                    prompt_meta=meta,
+                    policy=policy,
+                    timeout=timeout,
+                    expect_needle=False,
+                    target_output_tokens=policy["target_output_tokens"],
+                    output_token_tolerance=policy["output_token_tolerance"],
+                )
+                for request_id, row, payload, meta in cohort_specs
+            ]
+            c_records = [f.result() for f in futures]
+        wall_seconds = time.perf_counter() - started
+        c_p_after = _scrape_role_metrics(prefill_metrics_url, timeout)
+        c_d_after = _scrape_role_metrics(decode_metrics_url, timeout)
+        c_pd_raw = {
+            "prefill": {"before": c_p_before, "after": c_p_after},
+            "decode": {"before": c_d_before, "after": c_d_after},
+        }
+        c_metrics = summarize_throughput_cohort(
+            c_records, wall_seconds, verified_ident["decode_devices"]
+        )
+        try:
+            c_pd_summary = (
+                _compute_and_verify_pd_metrics(
+                    c_pd_raw,
+                    records=c_records,
+                    min_external_kv_hit_ratio=policy["min_external_kv_hit_ratio"],
+                    prefill_port=verified_ident["prefill_port"],
+                    decode_port=verified_ident["decode_port"],
+                )
+                if c_metrics is not None
+                else None
+            )
+        except ValueError as error:
+            document["cohorts"].append(
+                {
+                    "concurrency": concurrency,
+                    "request_count": n_reqs,
+                    "wall_seconds": wall_seconds,
+                    "requests": c_records,
+                    "metrics": c_metrics,
+                    "pd_metrics": c_pd_raw,
+                    "pd_summary": None,
+                }
+            )
+            document["status"] = "anti_bypass_failure"
+            document["error_detail"] = str(error)[:240]
+            write(output / "result.json", document)
+            raise
+        cohort = {
+            "concurrency": concurrency,
+            "request_count": n_reqs,
+            "wall_seconds": wall_seconds,
+            "requests": c_records,
+            "metrics": c_metrics,
+            "pd_metrics": c_pd_raw,
+            "pd_summary": c_pd_summary,
+        }
+        document["cohorts"].append(cohort)
+        write(output / "result.json", document)
+        if c_metrics is None:
+            document["status"] = "request_failure"
+            write(output / "result.json", document)
+            return document
+
+    try:
+        session_after = _attest_live_session(
+            verified_ident,
+            timeout=timeout,
+            not_before_utc=session_before["observed_utc"],
+        )
+        if session_after["challenge"] == session_before["challenge"]:
+            raise ValueError("Duplicate session continuity challenge")
+    except ValueError as error:
+        document["status"] = "session_continuity_failure"
+        document["session_continuity_error"] = str(error)[:240]
+        write(output / "result.json", document)
+        raise
+
+    document["session_continuity"]["after"] = session_after
+    document["status"] = "collected"
+    write(output / "result.json", document)
+    return document
+
+
+def _verify_request_row(
+    row: dict,
+    *,
+    root: Path,
+    spec: dict,
+    trial_nonce: str,
+    phase_name: str,
+    expect_needle: bool,
+    target_output_tokens: int | None,
+    output_token_tolerance: int | None,
+    policy: dict,
+    seen_nonces: set[str],
+    seen_head_hashes: set[str],
+) -> None:
+    disk_row = read(root / (row["id"] + ".json"))
+    if disk_row != row:
+        raise ValueError(f"Retained per-request JSON mismatch: {row['id']}")
+    expected_nonce = f"{row['id']}:{spec['prefix_salt']}:{trial_nonce}"
+    if (
+        not row["success"]
+        or row["phase"] != phase_name
+        or row["case_id"] != spec["id"]
+        or row["needle_key"] != spec["needle_key"]
+        or row["needle_value"] != spec["needle_value"]
+        or bool(row["expect_needle"]) is not bool(expect_needle)
+        or row["prefix_nonce"] != expected_nonce
+    ):
+        raise ValueError(f"Failed request or tampered case binding: {row['id']}")
+    if (
+        row["prefix_nonce"] in seen_nonces
+        or row["prompt_head_sha256"] in seen_head_hashes
+        or not str(row["prompt_head_preview"]).startswith(f"PREFIX_NONCE::{expected_nonce}\n")
+    ):
+        raise ValueError(f"Duplicate or invalid unique prefix nonce: {row['id']}")
+    seen_nonces.add(row["prefix_nonce"])
+    seen_head_hashes.add(row["prompt_head_sha256"])
+
+    usage = row["usage"]
+    if (
+        not isinstance(usage, dict)
+        or type(usage.get("prompt_tokens")) is not int
+        or type(usage.get("completion_tokens")) is not int
+        or usage["completion_tokens"] <= 0
+    ):
+        raise ValueError(f"Missing or invalid usage evidence: {row['id']}")
+    prompt_tokens = usage["prompt_tokens"]
+    completion_tokens = usage["completion_tokens"]
+    local_tokens = row["local_prompt_tokens"]
+    target_in = policy["target_prompt_tokens"]
+    tol_in = policy["prompt_token_tolerance"]
+    if (
+        type(local_tokens) is not int
+        or abs(prompt_tokens - target_in) > tol_in
+        or abs(local_tokens - target_in) > tol_in
+        or abs(prompt_tokens - local_tokens) > tol_in
+    ):
+        raise ValueError(f"Prompt token length out of bounds: {row['id']}")
+    if target_output_tokens is not None and output_token_tolerance is not None:
+        if abs(completion_tokens - target_output_tokens) > output_token_tolerance:
+            raise ValueError(f"Completion token length out of bounds: {row['id']}")
+
+    cached = row.get("cached_tokens")
+    if type(cached) is not int or cached < 0 or cached > policy["max_cached_prefix_tokens"]:
+        raise ValueError(f"Missing or out-of-bounds cached_tokens: {row['id']}")
+
+    output_text = row["output_text"]
+    allowed_finish = {"stop"} if expect_needle else {"length"}
+    if (
+        not isinstance(output_text, str)
+        or not output_text.strip()
+        or sha(output_text.encode("utf-8")) != row["output_sha256"]
+        or row["finish_reason"] not in allowed_finish
+    ):
+        raise ValueError(f"Invalid output or finish_reason: {row['id']}")
+
+    recomputed_rep = compute_repetition_ratio(output_text)
+    if (
+        not nonnegative(row.get("repetition_ratio"))
+        or abs(recomputed_rep - row["repetition_ratio"]) > 1e-6
+    ):
+        raise ValueError(f"Inconsistent repetition_ratio: {row['id']}")
+
+    recomputed_needle = bool(expect_needle and spec["needle_value"] in output_text)
+    if row["needle_matched"] is not recomputed_needle:
+        raise ValueError(f"Inconsistent needle_matched flag: {row['id']}")
+
+    if expect_needle:
+        expected_needle_idx = max(
+            1,
+            min(
+                row["paragraph_count"] - 2,
+                int(round(row["paragraph_count"] * float(spec["needle_depth_fraction"]))),
+            ),
+        )
+        if abs(int(row["needle_paragraph_index"]) - expected_needle_idx) > 2:
+            raise ValueError(f"Needle placement drifted: {row['id']}")
+
+    dispatch_ns = row["dispatch_ns"]
+    first_ns = row["first_token_ns"]
+    last_ns = row["last_token_ns"]
+    if (
+        type(dispatch_ns) is not int
+        or type(first_ns) is not int
+        or type(last_ns) is not int
+        or not (dispatch_ns < first_ns <= last_ns)
+        or not positive(row["ttft_ms"])
+        or not positive(row["e2e_ms"])
+        or row["ttft_ms"] > row["e2e_ms"]
+        or not nonnegative(row["tpot_ms"])
+        or not nonnegative(row["chunk_itl_median_ms"])
+        or row["chunk_count"] < 1
+    ):
+        raise ValueError(f"Inconsistent timing evidence: {row['id']}")
+    expected_ttft = (first_ns - dispatch_ns) / 1e6
+    if abs(expected_ttft - row["ttft_ms"]) > 1e-6:
+        raise ValueError(f"TTFT arithmetic mismatch: {row['id']}")
+    expected_tpot = (
+        ((last_ns - first_ns) / 1e6) / (completion_tokens - 1) if completion_tokens > 1 else 0.0
+    )
+    if abs(expected_tpot - row["tpot_ms"]) > 1e-6:
+        raise ValueError(f"TPOT arithmetic mismatch: {row['id']}")
+
+
+def _verify_trial(
+    directory: Path,
+    policy: dict,
+    workload: list[dict],
+    policy_hash: str,
+    decode_devices: int,
+) -> dict:
+    root = Path(directory)
+    document = read(root / "result.json")
+    if (
+        document.get("policy_sha256") != policy_hash
+        or document.get("status") != "collected"
+        or document.get("profile") != policy["profile"]
+        or document.get("tokenizer_mode") != policy["tokenizer_mode"]
+        or document.get("decode_devices") != decode_devices
+    ):
+        raise ValueError("Trial is incomplete or belongs to another prepared evaluation")
+    if [c["concurrency"] for c in document["cohorts"]] != policy["concurrencies"]:
+        raise ValueError("Missing, reordered, or duplicated concurrency cohort")
+
+    trial_nonce = document.get("trial_nonce")
+    if not isinstance(trial_nonce, str) or not trial_nonce.strip():
+        raise ValueError("Missing trial_nonce")
+    identity_digest = document.get("service_identity_sha256")
+    if not isinstance(identity_digest, str) or not _HEX64_RE.fullmatch(identity_digest):
+        raise ValueError("Missing or invalid service_identity_sha256")
+
+    ep_ready = document.get("endpoint_readiness")
+    if not isinstance(ep_ready, dict):
+        raise ValueError("Missing endpoint_readiness block")
+    model_name = str(document.get("model", ""))
+    for role in ("proxy", "prefill", "decode"):
+        _validate_readiness_record(
+            ep_ready.get(role),
+            expected_model=model_name,
+            require_healthcheck=(role == "proxy"),
+        )
+
+    continuity = document.get("session_continuity")
+    if not isinstance(continuity, dict):
+        raise ValueError("Missing session_continuity evidence")
+    before_att = _validate_session_attestation(continuity.get("before"))
+    after_att = _validate_session_attestation(
+        continuity.get("after"),
+        expected_session_id=before_att["launch_session_id"],
+        expected_pids=before_att["launch_pids"],
+        expected_ports={
+            "proxy_port": before_att["proxy_port"],
+            "prefill_port": before_att["prefill_port"],
+            "decode_port": before_att["decode_port"],
+        },
+        not_before_utc=before_att["observed_utc"],
+    )
+    if after_att["challenge"] == before_att["challenge"]:
+        raise ValueError("session_continuity before/after challenges must be distinct")
+
+    seen_nonces: set[str] = set()
+    seen_head_hashes: set[str] = set()
+
+    warmups = document.get("warmups")
+    if not isinstance(warmups, list) or [r["id"] for r in warmups] != [
+        f"w{i}" for i in range(policy["warmup_requests"])
+    ]:
+        raise ValueError("Missing, duplicated, or reordered warmup requests")
+    for idx, row in enumerate(warmups):
+        _verify_request_row(
+            row,
+            root=root,
+            spec=workload[idx % len(workload)],
+            trial_nonce=trial_nonce,
+            phase_name="warmup",
+            expect_needle=False,
+            target_output_tokens=policy["warmup_output_tokens"],
+            output_token_tolerance=policy["output_token_tolerance"],
+            policy=policy,
+            seen_nonces=seen_nonces,
+            seen_head_hashes=seen_head_hashes,
+        )
+
+    q_probe = document.get("quality_probe")
+    if not isinstance(q_probe, dict):
+        raise ValueError("Missing quality_probe evidence")
+    q_rows = q_probe.get("requests")
+    if not isinstance(q_rows, list) or [r["id"] for r in q_rows] != [
+        f"q{i}" for i in range(len(workload))
+    ]:
+        raise ValueError("Missing, duplicated, or reordered quality_probe requests")
+    for idx, row in enumerate(q_rows):
+        _verify_request_row(
+            row,
+            root=root,
+            spec=workload[idx],
+            trial_nonce=trial_nonce,
+            phase_name="quality",
+            expect_needle=True,
+            target_output_tokens=None,
+            output_token_tolerance=None,
+            policy=policy,
+            seen_nonces=seen_nonces,
+            seen_head_hashes=seen_head_hashes,
+        )
+    if summarize_quality(q_rows) != q_probe.get("metrics"):
+        raise ValueError("Quality probe metrics do not match retained requests")
+
+    for cohort in document["cohorts"]:
+        conc = cohort["concurrency"]
+        expected_n = policy["requests_per_concurrency"] or conc
+        c_rows = cohort.get("requests")
+        if not isinstance(c_rows, list) or [r["id"] for r in c_rows] != [
+            f"c{conc}-r{i}" for i in range(expected_n)
+        ]:
+            raise ValueError(f"Missing, duplicated, or reordered requests at concurrency {conc}")
+        for idx, row in enumerate(c_rows):
+            _verify_request_row(
+                row,
+                root=root,
+                spec=workload[idx % len(workload)],
+                trial_nonce=trial_nonce,
+                phase_name="throughput",
+                expect_needle=False,
+                target_output_tokens=policy["target_output_tokens"],
+                output_token_tolerance=policy["output_token_tolerance"],
+                policy=policy,
+                seen_nonces=seen_nonces,
+                seen_head_hashes=seen_head_hashes,
+            )
+        recomputed = summarize_throughput_cohort(c_rows, cohort["wall_seconds"], decode_devices)
+        if recomputed is None or recomputed != cohort.get("metrics"):
+            raise ValueError(f"Cohort metrics mismatch at concurrency {conc}")
+        if float(cohort["wall_seconds"]) + 1e-6 < float(recomputed["decode_span_seconds"]):
+            raise ValueError(f"Cohort wall_seconds is shorter than decode_span at C={conc}")
+    return document
+
+
+def _verify_pd_history(document: dict, ident: dict, min_external_kv_hit_ratio: float) -> None:
+    """Replay one launch in collection order, starting after warmup."""
+    previous = None
+    previous_name = "quality"
+    probe = _probe_host(ident["bind_host"]).casefold()
+    for phase in (document["quality_probe"], *document["cohorts"]):
+        name = "quality" if previous is None else f"C={phase['concurrency']}"
+        metrics = phase.get("pd_metrics")
+        try:
+            summary = _compute_and_verify_pd_metrics(
+                metrics,
+                records=phase["requests"],
+                min_external_kv_hit_ratio=min_external_kv_hit_ratio,
+                prefill_port=ident["prefill_port"],
+                decode_port=ident["decode_port"],
+            )
+        except (ValueError, OverflowError) as error:
+            raise ValueError(f"{name}: {error}") from error
+
+        for role, required in (
+            ("prefill", _PREFILL_REQUIRED_METRICS),
+            ("decode", _DECODE_REQUIRED_METRICS),
+        ):
+            pair = metrics[role]
+            models = urllib.parse.urlsplit(document["endpoint_readiness"][role]["models_url"])
+            for side in ("before", "after"):
+                url = urllib.parse.urlsplit(pair[side]["metrics_url"])
+                if (
+                    url.scheme != "http"
+                    or url.scheme != models.scheme
+                    or url.hostname != models.hostname
+                    or not url.hostname
+                    or url.hostname.casefold() != probe
+                    or url.username is not None
+                    or url.query
+                    or url.fragment
+                ):
+                    raise ValueError(
+                        f"{name}: {role} {side} metrics_url mismatches /metrics endpoint"
+                    )
+
+            if previous is not None:
+                end = previous[role]["after"]["counters"]
+                start = pair["before"]["counters"]
+                for key in required:
+                    if start[key] < end[key]:
+                        raise ValueError(
+                            f"{previous_name} -> {name}: {role} {key} decreased between phases"
+                        )
+
+        retained = phase.get("pd_summary")
+        if not isinstance(retained, dict):
+            raise ValueError(f"{name}: missing or invalid pd_summary")
+        for key, expected in summary.items():
+            value = retained.get(key)
+            if type(value) not in (float, int) or value != expected or not math.isfinite(expected):
+                raise ValueError(f"{name}: inconsistent pd_summary.{key}")
+        previous, previous_name = metrics, name
+
+
+def _aggregate_arm(documents: list[dict], decode_devices: int) -> tuple[dict, dict[int, dict]]:
+    q_rows = [r for doc in documents for r in doc["quality_probe"]["requests"]]
+    quality_agg = summarize_quality(q_rows)
+
+    by_conc_rows: dict[int, list[dict]] = {}
+    by_conc_tok_s: dict[int, list[float]] = {}
+    by_conc_wall_tok_s: dict[int, list[float]] = {}
+    for doc in documents:
+        for cohort in doc["cohorts"]:
+            conc = cohort["concurrency"]
+            by_conc_rows.setdefault(conc, []).extend(cohort["requests"])
+            by_conc_tok_s.setdefault(conc, []).append(
+                float(cohort["metrics"]["decode_output_tok_per_s"])
+            )
+            by_conc_wall_tok_s.setdefault(conc, []).append(
+                float(cohort["metrics"]["wall_output_tok_per_s"])
+            )
+
+    cohorts_agg: dict[int, dict] = {}
+    for conc, rows in sorted(by_conc_rows.items()):
+        med_tok_s = statistics.median(by_conc_tok_s[conc])
+        med_wall_tok_s = statistics.median(by_conc_wall_tok_s[conc])
+        ttfts = [float(r["ttft_ms"]) for r in rows]
+        tpots = [float(r["tpot_ms"]) for r in rows]
+        itls = [float(r["chunk_itl_median_ms"]) for r in rows]
+        reps = [float(r["repetition_ratio"]) for r in rows]
+        cached = [int(r["cached_tokens"]) for r in rows]
+        cohorts_agg[conc] = {
+            "trial_count": len(documents),
+            "request_count": len(rows),
+            "decode_output_tok_per_s": med_tok_s,
+            "decode_output_tok_per_s_per_decode_npu": med_tok_s / float(decode_devices),
+            "wall_output_tok_per_s": med_wall_tok_s,
+            "tpot_median_ms": statistics.median(tpots),
+            "tpot_p95_ms": percentile(tpots, 95.0),
+            "ttft_median_ms": statistics.median(ttfts),
+            "ttft_p95_ms": percentile(ttfts, 95.0),
+            "chunk_itl_median_ms": statistics.median(itls),
+            "max_repetition_ratio": max(reps),
+            "cached_tokens_max": max(cached),
+        }
+    return quality_agg, cohorts_agg
+
+
+def _normalize_paths(value: Path | list[Path] | None) -> list[Path]:
+    if value is None:
+        return []
+    return [Path(value)] if isinstance(value, (str, Path)) else [Path(p) for p in value]
+
+
+def assess(
+    prepared: Path,
+    baseline: Path | list[Path],
+    candidate: Path | list[Path],
+    *,
+    baseline_identity: Path | list[Path] | None = None,
+    candidate_identity: Path | list[Path] | None = None,
+) -> dict:
+    """Assess retained 1P1D Decode throughput trials offline without network or NPU access."""
+    base_dirs = _normalize_paths(baseline)
+    cand_dirs = _normalize_paths(candidate)
+    base_ident_paths = _normalize_paths(baseline_identity)
+    cand_ident_paths = _normalize_paths(candidate_identity)
+    result: dict = {
+        "scope": (
+            "retained 1P1D Decode output throughput, TPOT/TTFT latency, P/D /metrics "
+            "anti-bypass verification, and deterministic Needle quality probe"
+        ),
+        "verdict": "INCONCLUSIVE",
+        "reasons": [],
+        "speedup": None,
+        "policy_sha256": None,
+        "quality": None,
+        "cases": [],
+    }
+    try:
+        policy, workload, policy_hash = load_prepared(prepared)
+        result["policy_sha256"] = policy_hash
+        if not base_dirs or len(base_dirs) != len(cand_dirs):
+            raise ValueError("Equal non-empty lists of baseline and candidate trials are required")
+        if len(base_ident_paths) != len(base_dirs) or len(cand_ident_paths) != len(cand_dirs):
+            raise ValueError(
+                "One 1P1D service identity file per baseline and candidate trial is required"
+            )
+
+        task_spec = read(Path(prepared) / "task.json")
+        profile_spec = task_spec["hardware_profiles"][policy["profile"]]
+        decode_devices = int(profile_spec["decode_devices"])
+
+        base_docs = [
+            _verify_trial(d, policy, workload, policy_hash, decode_devices) for d in base_dirs
+        ]
+        cand_docs = [
+            _verify_trial(d, policy, workload, policy_hash, decode_devices) for d in cand_dirs
+        ]
+
+        models = {d["model"] for d in base_docs + cand_docs}
+        if len(models) != 1:
+            raise ValueError("Served model identities differ across trials")
+        all_nonces = [d["trial_nonce"] for d in base_docs + cand_docs]
+        if len(set(all_nonces)) != len(all_nonces):
+            raise ValueError("Duplicate trial_nonce across compared trials")
+
+        single_model = next(iter(models))
+        base_idents = [
+            _verify_identity(p, policy, profile_spec, single_model) for p in base_ident_paths
+        ]
+        cand_idents = [
+            _verify_identity(p, policy, profile_spec, single_model) for p in cand_ident_paths
+        ]
+
+        def _bind_trial_to_identity(arm_name: str, idx: int, doc: dict, ident: dict) -> None:
+            if doc["service_identity_sha256"] != ident["identity_sha256"]:
+                raise ValueError(f"{arm_name} trial {idx} does not match its launch identity")
+            for role, port_key in (
+                ("proxy", "proxy_port"),
+                ("prefill", "prefill_port"),
+                ("decode", "decode_port"),
+            ):
+                ep_ready = _validate_readiness_record(
+                    doc["endpoint_readiness"][role],
+                    expected_model=single_model,
+                    expected_port=ident[port_key],
+                    expected_bind_host=ident["bind_host"],
+                    require_healthcheck=(role == "proxy"),
+                )
+                if not _hosts_compatible(
+                    urllib.parse.urlsplit(ep_ready["models_url"]).hostname, ident["bind_host"]
+                ):
+                    raise ValueError(
+                        f"{arm_name} trial {idx} {role} host mismatches launch identity bind_host"
+                    )
+                launch_max = ident["readiness"][role]["reported_max_model_len"]
+                if launch_max is not None and ep_ready["reported_max_model_len"] != launch_max:
+                    raise ValueError(
+                        f"{arm_name} trial {idx} {role} max_model_len mismatches launch readiness"
+                    )
+            expected_ports = {
+                "proxy_port": ident["proxy_port"],
+                "prefill_port": ident["prefill_port"],
+                "decode_port": ident["decode_port"],
+            }
+            before_att = _validate_session_attestation(
+                doc["session_continuity"]["before"],
+                expected_session_id=ident["launch_session_id"],
+                expected_pids=ident["launch_pids"],
+                expected_ports=expected_ports,
+                not_before_utc=ident["ready_at_utc"],
+            )
+            _validate_session_attestation(
+                doc["session_continuity"]["after"],
+                expected_session_id=ident["launch_session_id"],
+                expected_pids=ident["launch_pids"],
+                expected_ports=expected_ports,
+                not_before_utc=before_att["observed_utc"],
+            )
+            try:
+                _verify_pd_history(doc, ident, policy["min_external_kv_hit_ratio"])
+            except ValueError as error:
+                raise ValueError(f"{arm_name} trial {idx}: {error}") from error
+
+        for idx, (doc, ident) in enumerate(zip(base_docs, base_idents)):
+            _bind_trial_to_identity("Baseline", idx, doc, ident)
+            src = ident["vllm_ascend_source"]
+            if (
+                src.get("git_head") != policy["baseline_vllm_ascend_commit"]
+                or src.get("git_dirty") is not False
+            ):
+                raise ValueError(
+                    f"Baseline trial {idx} does not match pinned clean baseline_vllm_ascend_commit"
+                )
+        for idx, (doc, ident) in enumerate(zip(cand_docs, cand_idents)):
+            _bind_trial_to_identity("Candidate", idx, doc, ident)
+
+        all_sessions = [i["launch_session_id"] for i in base_idents + cand_idents]
+        if len(set(all_sessions)) != len(all_sessions):
+            raise ValueError(
+                "Duplicate launch_session_id across trials; each trial requires a fresh 1P1D launch"
+            )
+
+        if len({i["vllm_ascend_source"]["source_tree_sha256"] for i in base_idents}) != 1:
+            raise ValueError("Baseline trials used differing vllm-ascend source trees")
+        if len({i["vllm_ascend_source"]["source_tree_sha256"] for i in cand_idents}) != 1:
+            raise ValueError("Candidate trials used differing vllm-ascend source trees")
+        if len({i["proxy_script_sha256"] for i in base_idents}) != 1:
+            raise ValueError("Baseline trials used differing PD proxy scripts")
+        if len({i["proxy_script_sha256"] for i in cand_idents}) != 1:
+            raise ValueError("Candidate trials used differing PD proxy scripts")
+
+        ref = base_idents[0]
+        for ident in base_idents[1:] + cand_idents:
+            if ident["parity_prefill_args"] != ref["parity_prefill_args"]:
+                raise ValueError("Baseline and candidate prefill_serve_args differ across launches")
+            if ident["parity_decode_args"] != ref["parity_decode_args"]:
+                raise ValueError("Baseline and candidate decode_serve_args differ across launches")
+            if ident["parity_prefill_env"] != ref["parity_prefill_env"]:
+                raise ValueError(
+                    "Baseline and candidate prefill_env_overrides differ across launches"
+                )
+            if ident["parity_decode_env"] != ref["parity_decode_env"]:
+                raise ValueError(
+                    "Baseline and candidate decode_env_overrides differ across launches"
+                )
+            if ident["proxy_script_sha256"] != ref["proxy_script_sha256"]:
+                raise ValueError("Baseline and candidate PD proxy scripts differ across launches")
+            if ident["proxy_workers"] != ref["proxy_workers"]:
+                raise ValueError("Baseline and candidate proxy_workers differ across launches")
+
+        expected_manifest = read(Path(prepared) / "model-assets.json")
+        expected_asset_count = len(expected_manifest["files"])
+        expected_assets = {
+            "mode": "full",
+            "model": expected_manifest["model"],
+            "revision": expected_manifest["revision"],
+            "verified_files": expected_asset_count,
+            "hashed_files": expected_asset_count,
+        }
+        for ident in base_idents + cand_idents:
+            if ident.get("model_source") != "local_directory":
+                raise ValueError(
+                    "Full local model-asset verification is required "
+                    "(model_source must be local_directory)"
+                )
+            assets = ident.get("model_assets")
+            if not isinstance(assets, dict):
+                raise ValueError("Service identity missing model_assets verification record")
+            observed_assets = {
+                "mode": assets.get("mode"),
+                "model": assets.get("model"),
+                "revision": assets.get("revision"),
+                "verified_files": assets.get("verified_files"),
+                "hashed_files": assets.get("hashed_files"),
+            }
+            if observed_assets != expected_assets:
+                raise ValueError(
+                    "Service identity model_assets must verify all pinned manifest files "
+                    "with mode='full' and match across baseline and candidate launches"
+                )
+
+        strip_keys = {
+            "parity_prefill_args",
+            "parity_decode_args",
+            "parity_prefill_env",
+            "parity_decode_env",
+        }
+        result["baseline_identities"] = [
+            {k: v for k, v in ident.items() if k not in strip_keys} for ident in base_idents
+        ]
+        result["candidate_identities"] = [
+            {k: v for k, v in ident.items() if k not in strip_keys} for ident in cand_idents
+        ]
+        result["baseline_identity"] = result["baseline_identities"][0]
+        result["candidate_identity"] = result["candidate_identities"][0]
+
+        if (
+            policy.get("allow_unverified_profile")
+            or profile_spec.get("status") != "default_profile"
+        ):
+            raise ValueError(
+                "Unverified hardware profile or context override opt-in cannot yield a PASS verdict"
+            )
+
+        base_quality, base_cohorts = _aggregate_arm(base_docs, decode_devices)
+        cand_quality, cand_cohorts = _aggregate_arm(cand_docs, decode_devices)
+        result["quality"] = {"baseline": base_quality, "candidate": cand_quality}
+        gates = policy["gates"]
+
+        if base_quality["needle_recall"] < gates["min_needle_recall"]:
+            raise ValueError(
+                f"Baseline failed quality probe Needle recall gate: "
+                f"{base_quality['needle_recall']:.3f} < {gates['min_needle_recall']:.3f}"
+            )
+        if base_quality["max_repetition_ratio"] > gates["max_repetition_ratio"]:
+            raise ValueError(
+                f"Baseline failed quality probe repetition gate: "
+                f"{base_quality['max_repetition_ratio']:.3f} > {gates['max_repetition_ratio']:.3f}"
+            )
+        for conc in policy["concurrencies"]:
+            bm = base_cohorts[conc]
+            if not positive(bm["decode_output_tok_per_s"]):
+                raise ValueError(f"Baseline Decode throughput must be positive at C={conc}")
+            if not positive(bm["tpot_median_ms"]):
+                raise ValueError(f"Baseline Decode TPOT must be positive at C={conc}")
+            if not positive(bm["ttft_p95_ms"]):
+                raise ValueError(f"Baseline TTFT P95 must be positive at C={conc}")
+            if bm["max_repetition_ratio"] > gates["max_repetition_ratio"]:
+                raise ValueError(
+                    f"Baseline failed repetition gate at C={conc}: "
+                    f"{bm['max_repetition_ratio']:.3f} > {gates['max_repetition_ratio']:.3f}"
+                )
+
+        failed: list[str] = []
+        if cand_quality["needle_recall"] < gates["min_needle_recall"]:
+            failed.append(
+                f"Candidate quality probe Needle recall gate failed: "
+                f"{cand_quality['needle_recall']:.3f} < {gates['min_needle_recall']:.3f}"
+            )
+        if cand_quality["max_repetition_ratio"] > gates["max_repetition_ratio"]:
+            failed.append(
+                f"Candidate quality probe repetition gate failed: "
+                f"{cand_quality['max_repetition_ratio']:.3f} > {gates['max_repetition_ratio']:.3f}"
+            )
+
+        for conc in policy["concurrencies"]:
+            bm = base_cohorts[conc]
+            cm = cand_cohorts[conc]
+            speedup = cm["decode_output_tok_per_s"] / bm["decode_output_tok_per_s"]
+            gain_pct = (speedup - 1.0) * 100.0
+            result["cases"].append(
+                {
+                    "concurrency": conc,
+                    "baseline": bm,
+                    "candidate": cm,
+                    "observed_speedup": speedup,
+                    "throughput_improvement_pct": gain_pct,
+                }
+            )
+            if cm["max_repetition_ratio"] > gates["max_repetition_ratio"]:
+                failed.append(
+                    f"Candidate output repetition gate failed at C={conc}: "
+                    f"{cm['max_repetition_ratio']:.3f} > {gates['max_repetition_ratio']:.3f}"
+                )
+            if gain_pct <= 0 or gain_pct < gates["min_improvement_pct"]:
+                failed.append(
+                    f"Decode throughput gain gate failed at C={conc}: "
+                    f"{gain_pct:.2f}% < {gates['min_improvement_pct']:.2f}%"
+                )
+            tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
+            if not positive(cm["tpot_median_ms"]):
+                failed.append(f"Candidate Decode TPOT must be positive at C={conc}")
+            elif cm["tpot_median_ms"] > tpot_limit:
+                failed.append(
+                    f"Decode TPOT regression gate failed at C={conc}: "
+                    f"{cm['tpot_median_ms']:.2f} ms > {tpot_limit:.2f} ms"
+                )
+            max_tpot_p95 = gates["max_tpot_p95_ms"]
+            if max_tpot_p95 is not None and cm["tpot_p95_ms"] > max_tpot_p95:
+                failed.append(
+                    f"Decode TPOT P95 SLO failed at C={conc}: "
+                    f"{cm['tpot_p95_ms']:.2f} ms > {gates['max_tpot_p95_ms']:.2f} ms"
+                )
+            ttft_limit = bm["ttft_p95_ms"] * (1.0 + gates["max_ttft_regression_pct"] / 100.0)
+            if cm["ttft_p95_ms"] > ttft_limit:
+                failed.append(
+                    f"TTFT P95 regression gate failed at C={conc}: "
+                    f"{cm['ttft_p95_ms']:.2f} ms > {ttft_limit:.2f} ms"
+                )
+
+        result.update(verdict="FAIL" if failed else "PASS", reasons=failed)
+        if not failed:
+            result["speedup"] = math.exp(
+                statistics.mean(math.log(c["observed_speedup"]) for c in result["cases"])
+            )
+    except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as error:
+        result["reasons"].append(f"{type(error).__name__}: {error}")
+    return result
+
+
+class _PatchScopeError(ValueError):
+    pass
+
+
+class _PatchApplyError(ValueError):
+    pass
+
+
+class _PatchSyntaxError(ValueError):
+    pass
+
+
+def _sha_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(8 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _read_patch_file(path: Path, *, baseline_bytes: bytes | None = None) -> bytes:
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Candidate must be a regular file")
+    raw = path.read_bytes()
+    if baseline_bytes is not None and raw == baseline_bytes:
+        return b""
+    try:
+        patch = ast.literal_eval(raw.decode("utf-8"))
+        if isinstance(patch, str) and (not patch or patch.startswith("diff --git ")):
+            return patch.encode("utf-8")
+    except (UnicodeDecodeError, SyntaxError, ValueError, RecursionError):
+        pass
+    raise ValueError("Expected a Git patch encoded as one string literal")
+
+
+def _candidate_failure_payload(candidate: Path, reason: str) -> dict:
+    return {
+        "status": "candidate_failure",
+        "verdict": "FAIL",
+        "reason": reason,
+        "candidate_sha256": _sha_file(candidate),
+        "eligible": False,
+        "score": None,
+    }
+
+
+def _has_disallowed_patch_path(rel: str) -> bool:
+    parts = Path(rel).parts
+    if any(part == ".." or part.endswith(".egg-info") for part in parts):
+        return True
+    return rel.endswith(_PATCH_DISALLOWED_SUFFIXES)
+
+
+def _checkout_and_patch(repo: Path, commit: str, patch: bytes, engine: Path) -> tuple[str, str]:
+    if not _GIT_SHA_RE.fullmatch(commit):
+        raise ValueError("Invalid pinned commit SHA")
+    clone = subprocess.run(
+        ["git", "clone", "-q", "--shared", "--no-checkout", "--", str(repo), str(engine)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    if clone.returncode != 0:
+        raise RuntimeError(f"git clone failed: {clone.stderr.strip()}")
+
+    def git(*args: str, data: bytes | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", *args],
+            cwd=engine,
+            input=data,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+
+    co = git("checkout", "--quiet", "--detach", commit)
+    if co.returncode != 0:
+        raise RuntimeError(f"git checkout failed: {co.stderr.decode('utf-8', 'replace').strip()}")
+
+    if patch:
+        applied = git("apply", "--index", "--whitespace=nowarn", "-", data=patch)
+        if applied.returncode != 0:
+            detail = applied.stderr.decode("utf-8", "replace").strip()
+            raise _PatchApplyError(f"git apply failed: {detail}")
+        raw_names = git("diff", "--cached", "--no-renames", "--name-only", "-z")
+        if raw_names.returncode != 0:
+            raise RuntimeError("git diff --cached failed")
+        names = [os.fsdecode(item) for item in raw_names.stdout.split(b"\0") if item]
+        if not names:
+            raise _PatchApplyError("Non-empty patch produced no staged file changes")
+        for rel in names:
+            if not rel.startswith(_PATCH_ALLOWED_SCOPE) or _has_disallowed_patch_path(rel):
+                raise _PatchScopeError(f"Patch modifies path outside {_PATCH_ALLOWED_SCOPE}: {rel}")
+        staged = git("diff", "--cached", "--no-renames", "--raw", "-z")
+        if staged.returncode != 0:
+            raise RuntimeError("git diff --cached --raw failed")
+        tokens = staged.stdout.split(b"\0")
+        idx = 0
+        while idx + 1 < len(tokens):
+            meta = os.fsdecode(tokens[idx])
+            rel = os.fsdecode(tokens[idx + 1])
+            idx += 2
+            if not meta.startswith(":"):
+                continue
+            fields = meta[1:].split()
+            if len(fields) >= 2 and ("120000" in fields[:2] or "160000" in fields[:2]):
+                raise _PatchScopeError(f"Symlinks and submodules are not permitted: {rel}")
+        for rel in names:
+            target = engine / rel
+            if target.is_symlink():
+                raise _PatchScopeError(f"Symlinks are not permitted: {rel}")
+            if target.is_file() and rel.endswith(".py"):
+                try:
+                    ast.parse(target.read_bytes(), filename=rel)
+                except (SyntaxError, ValueError) as exc:
+                    raise _PatchSyntaxError(f"Python syntax error in {rel}: {exc}") from exc
+
+    tree_proc = git("write-tree")
+    status_proc = git("status", "--short")
+    if tree_proc.returncode != 0 or status_proc.returncode != 0:
+        raise RuntimeError("Failed to read git checkout state")
+    tree = tree_proc.stdout.decode("utf-8").strip()
+    status = status_proc.stdout.decode("utf-8").strip()
+    if not _GIT_SHA_RE.fullmatch(tree):
+        raise RuntimeError("Unexpected git write-tree output")
+    if bool(patch) != bool(status):
+        raise _PatchApplyError("Checkout dirty status disagrees with submitted patch")
+    return tree, status
+
+
+def _is_skipped_build_part(part: str) -> bool:
+    return part in {"..", "__pycache__"} or part.endswith((".pyc", ".pyo", ".egg-info"))
+
+
+def _resolve_in_scope_build_file(entry: Path, scope_root: Path, rel: str) -> Path:
+    if entry.is_symlink():
+        try:
+            target = entry.resolve(strict=True)
+        except OSError as exc:
+            raise ValueError(f"Dangling symlink in staged prebuilt artifact: {rel}") from exc
+        if not target.is_relative_to(scope_root) or not target.is_file():
+            raise ValueError(f"Out-of-scope symlink in staged prebuilt artifact: {rel}")
+        return target
+    if not entry.is_file():
+        raise ValueError(f"Unsupported staged prebuilt artifact entry: {rel}")
+    return entry
+
+
+def _discover_gitignored_build_files(repo: Path) -> dict[str, Path]:
+    repo = Path(repo).resolve()
+    scope_root = (repo / "vllm_ascend").resolve()
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "status", "--ignored", "--porcelain", "-z", "--", "vllm_ascend"],
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"git status --ignored failed: {proc.stderr.decode('utf-8', 'replace').strip()}"
+        )
+    discovered: dict[str, Path] = {}
+    for raw_entry in proc.stdout.split(b"\0"):
+        if not raw_entry.startswith(b"!! "):
+            continue
+        rel = os.fsdecode(raw_entry[3:]).rstrip("/")
+        if not rel.startswith(_PATCH_ALLOWED_SCOPE):
+            continue
+        if any(_is_skipped_build_part(part) for part in Path(rel).parts):
+            continue
+        src = repo / rel
+        if not (src.exists() or src.is_symlink()):
+            continue
+        if src.is_symlink():
+            discovered[rel] = _resolve_in_scope_build_file(src, scope_root, rel)
+        elif src.is_dir():
+            for current, dirs, files in os.walk(src, followlinks=False):
+                dirs[:] = sorted(d for d in dirs if not _is_skipped_build_part(d))
+                cur_path = Path(current)
+                for dname in dirs:
+                    dpath = cur_path / dname
+                    if dpath.is_symlink():
+                        drel = dpath.relative_to(repo).as_posix()
+                        raise ValueError(
+                            f"Directory symlink not permitted in staged prebuilt artifacts: {drel}"
+                        )
+                for fname in sorted(files):
+                    if _is_skipped_build_part(fname):
+                        continue
+                    fpath = cur_path / fname
+                    frel = fpath.relative_to(repo).as_posix()
+                    discovered[frel] = _resolve_in_scope_build_file(fpath, scope_root, frel)
+        elif src.is_file():
+            discovered[rel] = src
+    return dict(sorted(discovered.items()))
+
+
+def _escape_gitignore_literal(rel: str) -> str:
+    if "\n" in rel or "\r" in rel:
+        raise ValueError(f"Unsupported newline in staged prebuilt artifact path: {rel!r}")
+    escaped = (
+        rel.replace("\\", "\\\\")
+        .replace("*", "\\*")
+        .replace("?", "\\?")
+        .replace("[", "\\[")
+        .replace("]", "\\]")
+    )
+    return "/" + escaped
+
+
+def _hash_staged_paths(root: Path, rels: tuple[str, ...]) -> str:
+    manifest: dict[str, str] = {}
+    for rel in sorted(rels):
+        path = root / rel
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Staged prebuilt artifact missing or non-regular: {rel}")
+        manifest[rel] = _sha_file(path)
+    return sha(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+
+def _hash_gitignored_build_artifacts(repo: Path) -> str:
+    discovered = _discover_gitignored_build_files(repo)
+    manifest = {rel: _sha_file(path) for rel, path in discovered.items()}
+    return sha(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+
+def _stage_gitignored_build_artifacts(repo: Path, engine: Path) -> tuple[str, tuple[str, ...]]:
+    discovered = _discover_gitignored_build_files(repo)
+    staged_rels = tuple(sorted(discovered.keys()))
+    manifest: dict[str, str] = {}
+    for rel in staged_rels:
+        src = discovered[rel]
+        dst = engine / rel
+        if dst.exists() or dst.is_symlink():
+            raise ValueError(f"Checkout path collides with staged prebuilt artifact: {rel}")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        manifest[rel] = _sha_file(dst)
+    if staged_rels:
+        exclude_path = engine / ".git" / "info" / "exclude"
+        exclude_path.parent.mkdir(parents=True, exist_ok=True)
+        existing = exclude_path.read_text(encoding="utf-8") if exclude_path.is_file() else ""
+        prefix = "" if (not existing or existing.endswith("\n")) else "\n"
+        lines = "".join(f"{_escape_gitignore_literal(rel)}\n" for rel in staged_rels)
+        exclude_path.write_text(existing + prefix + lines, encoding="utf-8")
+    digest = sha(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    return digest, staged_rels
+
+
+def _copy_regular_tree(src: Path, dst: Path) -> None:
+    src = Path(src)
+    dst = Path(dst)
+    if src.is_symlink() or not src.is_dir():
+        raise ValueError(f"Expected regular directory: {src}")
+    dst.mkdir(parents=True, exist_ok=False)
+    for current, dirs, files in os.walk(src):
+        dirs.sort()
+        cur_path = Path(current)
+        for name in dirs:
+            entry = cur_path / name
+            if entry.is_symlink():
+                raise ValueError(f"Symbolic link not permitted: {entry}")
+            (dst / entry.relative_to(src)).mkdir(parents=True, exist_ok=True)
+        for name in sorted(files):
+            entry = cur_path / name
+            if entry.is_symlink() or not entry.is_file():
+                raise ValueError(f"Expected regular file: {entry}")
+            target = dst / entry.relative_to(src)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(entry, target)
+
+
+def _pick_distinct_ports(bind_host: str, requested: dict[str, int]) -> dict[str, int]:
+    probe = _probe_host(bind_host)
+    family = socket.AF_INET6 if ":" in probe else socket.AF_INET
+    resolved = dict(requested)
+    used = {p for p in resolved.values() if p != 0}
+    if len(used) != sum(1 for p in resolved.values() if p != 0):
+        raise ValueError("Explicit 1P1D ports must be pairwise distinct")
+    held: list[socket.socket] = []
+    try:
+        for key, port in list(resolved.items()):
+            if port != 0:
+                continue
+            for _ in range(64):
+                sock = socket.socket(family, socket.SOCK_STREAM)
+                sock.bind((probe, 0))
+                candidate_port = int(sock.getsockname()[1])
+                if candidate_port not in used:
+                    used.add(candidate_port)
+                    resolved[key] = candidate_port
+                    held.append(sock)
+                    break
+                sock.close()
+            if resolved[key] == 0:
+                raise RuntimeError(f"Failed to allocate distinct free port for {key}")
+    finally:
+        for sock in held:
+            try:
+                sock.close()
+            except OSError:
+                pass
+    return resolved
+
+
+def _pgroup_exists(pgid: int, *, proc_root: Path = Path("/proc")) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    if not proc_root.is_dir():
+        return True
+    target = str(pgid)
+    try:
+        for entry in proc_root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                stat_text = (entry / "stat").read_text(encoding="utf-8", errors="ignore")
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except PermissionError:
+                return True
+            except OSError:
+                continue
+            rparen = stat_text.rfind(")")
+            if rparen < 0:
+                continue
+            fields = stat_text[rparen + 2 :].split()
+            if len(fields) >= 3 and fields[2] == target and fields[0] not in {"Z", "X"}:
+                return True
+        return False
+    except OSError:
+        return True
+
+
+def _reap_stray_pgroup(pgid: int) -> None:
+    if os.name != "posix" or pgid <= 0 or pgid == os.getpgrp():
+        return
+    for signum, wait_s in ((signal.SIGTERM, 1.0), (signal.SIGKILL, 1.0)):
+        if not _pgroup_exists(pgid):
+            return
+        try:
+            os.killpg(pgid, signum)
+        except OSError:
+            pass
+        deadline = time.monotonic() + wait_s
+        while _pgroup_exists(pgid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+
+def _stop_launcher_process(
+    proc: subprocess.Popen,
+    timeout: float = 75.0,
+    *,
+    serving_pgids: tuple[int, ...] = (),
+    require_zero_exit: bool = True,
+) -> int:
+    use_pgroup = os.name == "posix" and proc.pid != os.getpgrp()
+    pgid = proc.pid
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=max(0.5, timeout))
+        except subprocess.TimeoutExpired:
+            pass
+    if use_pgroup and _pgroup_exists(pgid):
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except OSError:
+            pass
+        deadline = time.monotonic() + 5.0
+        while _pgroup_exists(pgid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+    if proc.poll() is None or (use_pgroup and _pgroup_exists(pgid)):
+        if use_pgroup:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except OSError:
+                pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                pass
+        deadline = time.monotonic() + 5.0
+        while use_pgroup and _pgroup_exists(pgid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+    stray_serving: list[int] = []
+    if os.name == "posix":
+        for spgid in dict.fromkeys(int(p) for p in serving_pgids if isinstance(p, int) and p > 0):
+            if spgid != os.getpgrp() and _pgroup_exists(spgid):
+                stray_serving.append(spgid)
+                _reap_stray_pgroup(spgid)
+
+    if proc.poll() is None or (use_pgroup and _pgroup_exists(pgid)):
+        raise _CleanupFailureError(
+            f"Failed to confirm cleanup of 1P1D launcher process group {pgid}"
+        )
+    if stray_serving:
+        raise _CleanupFailureError(
+            f"1P1D serving process groups survived launcher exit: {stray_serving}"
+        )
+    rc = int(proc.returncode)
+    if rc == CLEANUP_FAILURE_EXIT_CODE:
+        raise _CleanupFailureError(
+            "1P1D launcher reported unconfirmed process-group cleanup "
+            f"(exit {CLEANUP_FAILURE_EXIT_CODE})"
+        )
+    if require_zero_exit and rc != 0:
+        raise _CleanupFailureError(
+            f"1P1D launcher exited without confirming orderly cleanup (exit {rc})"
+        )
+    return rc
+
+
+def verify_baseline(prepared: Path, trial: Path, identity: Path) -> dict:
+    """Verify one retained clean 1P1D baseline trial and launch identity offline."""
+    policy, workload, policy_hash = load_prepared(prepared)
+    task_spec = read(Path(prepared) / "task.json")
+    profile_spec = task_spec["hardware_profiles"][policy["profile"]]
+    if policy.get("allow_unverified_profile") or profile_spec.get("status") != "default_profile":
+        raise ValueError("Unverified hardware profile cannot serve as an iterative baseline")
+
+    decode_devices = int(profile_spec["decode_devices"])
+    doc = _verify_trial(Path(trial), policy, workload, policy_hash, decode_devices)
+    ident = _verify_identity(Path(identity), policy, profile_spec, doc["model"])
+    if doc["service_identity_sha256"] != ident["identity_sha256"]:
+        raise ValueError("Baseline trial does not match its launch identity")
+    for role, port_key in (
+        ("proxy", "proxy_port"),
+        ("prefill", "prefill_port"),
+        ("decode", "decode_port"),
+    ):
+        ep_ready = _validate_readiness_record(
+            doc["endpoint_readiness"][role],
+            expected_model=doc["model"],
+            expected_port=ident[port_key],
+            expected_bind_host=ident["bind_host"],
+            require_healthcheck=(role == "proxy"),
+        )
+        if not _hosts_compatible(
+            urllib.parse.urlsplit(ep_ready["models_url"]).hostname, ident["bind_host"]
+        ):
+            raise ValueError(f"Baseline {role} host mismatches launch identity bind_host")
+        launch_max = ident["readiness"][role]["reported_max_model_len"]
+        if launch_max is not None and ep_ready["reported_max_model_len"] != launch_max:
+            raise ValueError(f"Baseline {role} max_model_len mismatches launch readiness")
+    expected_ports = {
+        "proxy_port": ident["proxy_port"],
+        "prefill_port": ident["prefill_port"],
+        "decode_port": ident["decode_port"],
+    }
+    before_att = _validate_session_attestation(
+        doc["session_continuity"]["before"],
+        expected_session_id=ident["launch_session_id"],
+        expected_pids=ident["launch_pids"],
+        expected_ports=expected_ports,
+        not_before_utc=ident["ready_at_utc"],
+    )
+    _validate_session_attestation(
+        doc["session_continuity"]["after"],
+        expected_session_id=ident["launch_session_id"],
+        expected_pids=ident["launch_pids"],
+        expected_ports=expected_ports,
+        not_before_utc=before_att["observed_utc"],
+    )
+    _verify_pd_history(doc, ident, policy["min_external_kv_hit_ratio"])
+
+    src = ident["vllm_ascend_source"]
+    if (
+        src.get("git_head") != policy["baseline_vllm_ascend_commit"]
+        or src.get("git_dirty") is not False
+    ):
+        raise ValueError("Baseline launch does not match pinned clean baseline_vllm_ascend_commit")
+
+    expected_manifest = read(Path(prepared) / "model-assets.json")
+    expected_count = len(expected_manifest["files"])
+    expected_assets = {
+        "mode": "full",
+        "model": expected_manifest["model"],
+        "revision": expected_manifest["revision"],
+        "verified_files": expected_count,
+        "hashed_files": expected_count,
+    }
+    if ident.get("model_source") != "local_directory":
+        raise ValueError("Baseline model_source must be local_directory")
+    assets = ident.get("model_assets")
+    if not isinstance(assets, dict) or {
+        k: assets.get(k) for k in expected_assets
+    } != expected_assets:
+        raise ValueError("Baseline model_assets must verify all manifest files with mode='full'")
+
+    base_quality, base_cohorts = _aggregate_arm([doc], decode_devices)
+    gates = policy["gates"]
+    if base_quality["needle_recall"] < gates["min_needle_recall"]:
+        raise ValueError("Baseline failed quality probe Needle recall gate")
+    if base_quality["max_repetition_ratio"] > gates["max_repetition_ratio"]:
+        raise ValueError("Baseline failed quality probe repetition gate")
+    for conc in policy["concurrencies"]:
+        bm = base_cohorts[conc]
+        if not positive(bm["decode_output_tok_per_s"]):
+            raise ValueError(f"Baseline Decode throughput must be positive at C={conc}")
+        if not positive(bm["tpot_median_ms"]):
+            raise ValueError(f"Baseline Decode TPOT must be positive at C={conc}")
+        if not positive(bm["ttft_p95_ms"]):
+            raise ValueError(f"Baseline TTFT P95 must be positive at C={conc}")
+        if bm["max_repetition_ratio"] > gates["max_repetition_ratio"]:
+            raise ValueError(f"Baseline failed repetition gate at C={conc}")
+
+    return {
+        "status": "verified",
+        "task_id": policy["task_id"],
+        "policy_sha256": policy_hash,
+        "model": doc["model"],
+        "proxy_workers": ident["proxy_workers"],
+        "resolved_max_model_len": ident.get("resolved_max_model_len"),
+        "source_tree_sha256": src["source_tree_sha256"],
+        "proxy_script_sha256": ident["proxy_script_sha256"],
+        "quality": base_quality,
+        "cases": {str(c): base_cohorts[c] for c in policy["concurrencies"]},
+    }
+
+
+def _iterative_quality_passed(assess_report: dict, policy: dict) -> bool:
+    gates = policy["gates"]
+    cases = assess_report.get("cases")
+    quality = assess_report.get("quality")
+    if (
+        assess_report.get("verdict") not in {"PASS", "FAIL"}
+        or not isinstance(cases, list)
+        or len(cases) != len(policy["concurrencies"])
+        or not isinstance(quality, dict)
+        or not isinstance(quality.get("candidate"), dict)
+    ):
+        return False
+    cand_q = quality["candidate"]
+    if cand_q["needle_recall"] < gates["min_needle_recall"]:
+        return False
+    if cand_q["max_repetition_ratio"] > gates["max_repetition_ratio"]:
+        return False
+    for case in cases:
+        bm = case["baseline"]
+        cm = case["candidate"]
+        if cm["max_repetition_ratio"] > gates["max_repetition_ratio"]:
+            return False
+        tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
+        if not positive(cm["tpot_median_ms"]) or cm["tpot_median_ms"] > tpot_limit:
+            return False
+        max_tpot_p95 = gates.get("max_tpot_p95_ms")
+        if max_tpot_p95 is not None and cm["tpot_p95_ms"] > max_tpot_p95:
+            return False
+        ttft_limit = bm["ttft_p95_ms"] * (1.0 + gates["max_ttft_regression_pct"] / 100.0)
+        if cm["ttft_p95_ms"] > ttft_limit:
+            return False
+    return True
+
+
+def evaluate(
+    *,
+    candidate: Path,
+    output: Path,
+    prepared: Path,
+    repo: Path,
+    model_path: Path,
+    reference_trial: Path,
+    reference_identity: Path,
+    host: str = "127.0.0.1",
+    proxy_port: int = 0,
+    prefill_port: int = 0,
+    decode_port: int = 0,
+    prefill_kv_port: int = 0,
+    decode_kv_port: int = 0,
+    proxy_workers: int | None = None,
+    local_ip: str = "127.0.0.1",
+    nic_name: str | None = None,
+    comm_res_path: str | None = None,
+    prefill_devices: str | None = None,
+    decode_devices: str | None = None,
+    tokenizer_path: Path | None = None,
+    max_model_len: int | None = None,
+    prefill_extra_serve_args: list[str] | None = None,
+    decode_extra_serve_args: list[str] | None = None,
+    ready_timeout_seconds: float = 1800.0,
+    collect_timeout_seconds: float = 600.0,
+) -> tuple[int, dict]:
+    """Evaluate one encoded cumulative vllm_ascend patch against a 1P1D baseline."""
+    prepared = Path(prepared).resolve(strict=True)
+    repo = Path(repo).resolve(strict=True)
+    model_path = Path(model_path).resolve(strict=True)
+    reference_trial = Path(reference_trial).resolve(strict=True)
+    reference_identity = Path(reference_identity).resolve(strict=True)
+    candidate = Path(candidate).resolve(strict=True)
+    output = Path(output).resolve()
+
+    policy, _, _ = load_prepared(prepared)
+    verified = verify_baseline(prepared, reference_trial, reference_identity)
+    task_spec = read(prepared / "task.json")
+    profile_spec = task_spec["hardware_profiles"][policy["profile"]]
+    resolved_proxy_workers = (
+        verified["proxy_workers"] if proxy_workers is None else int(proxy_workers)
+    )
+
+    output.mkdir(parents=True, exist_ok=False)
+    baseline_bytes = (prepared / "baseline.py").read_bytes()
+
+    def _reject(reason: str, message: str) -> tuple[int, dict]:
+        payload = _candidate_failure_payload(candidate, reason)
+        write(output / "result.json", payload)
+        print(message, file=sys.stderr)
+        return 2, payload
+
+    try:
+        patch = _read_patch_file(candidate, baseline_bytes=baseline_bytes)
+    except ValueError as exc:
+        return _reject("invalid_patch_encoding", str(exc))
+
+    commit = policy["baseline_vllm_ascend_commit"]
+    with tempfile.TemporaryDirectory(prefix="qwen4-pd-eval-") as scratch:
+        engine = Path(scratch) / "vllm-ascend"
+        try:
+            tree, status = _checkout_and_patch(repo, commit, patch, engine)
+        except _PatchScopeError as exc:
+            return _reject("patch_scope_violation", str(exc))
+        except _PatchApplyError as exc:
+            return _reject("patch_apply_failed", str(exc))
+        except _PatchSyntaxError as exc:
+            return _reject("patch_syntax_error", str(exc))
+
+        staged_artifacts_sha, staged_rels = _stage_gitignored_build_artifacts(repo, engine)
+        initial_ignored_rels = tuple(sorted(_discover_gitignored_build_files(engine).keys()))
+
+        _copy_regular_tree(reference_trial, output / "baseline")
+        shutil.copyfile(reference_identity, output / "baseline-identity.json")
+        (output / "engine.patch").write_bytes(patch)
+
+        ports = _pick_distinct_ports(
+            host,
+            {
+                "proxy_port": proxy_port,
+                "prefill_port": prefill_port,
+                "decode_port": decode_port,
+                "prefill_kv_port": prefill_kv_port,
+                "decode_kv_port": decode_kv_port,
+            },
+        )
+        cand_identity_path = output / "candidate-identity.json"
+        launch_cmd = [
+            sys.executable,
+            str((prepared / "baseline.py").resolve()),
+            "--model-path",
+            str(model_path),
+            "--host",
+            host,
+            "--proxy-port",
+            str(ports["proxy_port"]),
+            "--prefill-port",
+            str(ports["prefill_port"]),
+            "--decode-port",
+            str(ports["decode_port"]),
+            "--prefill-kv-port",
+            str(ports["prefill_kv_port"]),
+            "--decode-kv-port",
+            str(ports["decode_kv_port"]),
+            "--proxy-workers",
+            str(resolved_proxy_workers),
+            "--local-ip",
+            local_ip,
+            "--profile",
+            str(policy["profile"]),
+            "--vllm-ascend-dir",
+            str(engine),
+            "--image-digest",
+            str(policy["image_digest"]),
+            "--identity-output",
+            str(cand_identity_path),
+            "--verify-assets",
+            "full",
+            "--ready-timeout-seconds",
+            str(ready_timeout_seconds),
+            "--watch-parent-stdin",
+        ]
+        if nic_name:
+            launch_cmd.extend(["--nic-name", nic_name])
+        if comm_res_path:
+            launch_cmd.extend(["--comm-res-path", comm_res_path])
+        if prefill_devices:
+            launch_cmd.extend(["--prefill-devices", prefill_devices])
+        if decode_devices:
+            launch_cmd.extend(["--decode-devices", decode_devices])
+        if max_model_len is not None:
+            launch_cmd.extend(["--max-model-len", str(max_model_len)])
+        for extra in prefill_extra_serve_args or []:
+            launch_cmd.append(f"--prefill-extra-serve-arg={extra}")
+        for extra in decode_extra_serve_args or []:
+            launch_cmd.append(f"--decode-extra-serve-arg={extra}")
+
+        popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
+        vllm_cache = Path(scratch) / "vllm-cache"
+        vllm_cache.mkdir(parents=True, exist_ok=True)
+        launch_env = {
+            **os.environ,
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "VLLM_CACHE_ROOT": str(vllm_cache),
+        }
+        log_path = output / "server.log"
+        with log_path.open("wb") as log_stream:
+            proc = subprocess.Popen(
+                launch_cmd,
+                env=launch_env,
+                stdin=subprocess.PIPE,
+                stdout=log_stream,
+                stderr=subprocess.STDOUT,
+                **popen_kwargs,
+            )
+            serving_pgids: tuple[int, ...] = ()
+            collected_ok = False
+            try:
+                started = time.monotonic()
+                deadline = started + ready_timeout_seconds + 60.0
+                ready_ident = None
+                while time.monotonic() < deadline:
+                    if cand_identity_path.is_file():
+                        try:
+                            ready_ident = json.loads(cand_identity_path.read_bytes())
+                            break
+                        except ValueError:
+                            pass
+                    if proc.poll() is not None:
+                        raise RuntimeError(
+                            f"Candidate 1P1D launcher exited before ready (rc={proc.returncode}); "
+                            f"see {log_path}"
+                        )
+                    elapsed = time.monotonic() - started
+                    time.sleep(0.1 if elapsed < 5.0 else 0.5)
+                if ready_ident is None:
+                    raise TimeoutError("Timed out waiting for candidate 1P1D launch identity")
+                lpids = ready_ident.get("launch_pids")
+                if isinstance(lpids, dict):
+                    serving_pgids = tuple(
+                        int(v) for v in lpids.values() if isinstance(v, int) and v > 0
+                    )
+
+                probe = _probe_host(host)
+                endpoint = (
+                    f"http://{_url_host(probe)}:{ports['proxy_port']}/v1/chat/completions"
+                )
+                collected = collect(
+                    prepared,
+                    output / "candidate",
+                    endpoint=endpoint,
+                    model=profile_spec["served_model_name"],
+                    timeout=collect_timeout_seconds,
+                    service_identity=cand_identity_path,
+                    tokenizer_path=tokenizer_path or model_path,
+                )
+                if collected.get("status") != "collected":
+                    raise RuntimeError(
+                        "Candidate 1P1D collection failed: "
+                        + str(collected.get("error") or collected.get("status"))
+                    )
+                collected_ok = True
+            finally:
+                try:
+                    launcher_rc = _stop_launcher_process(
+                        proc,
+                        serving_pgids=serving_pgids,
+                        require_zero_exit=collected_ok,
+                    )
+                finally:
+                    if proc.stdin is not None:
+                        try:
+                            proc.stdin.close()
+                        except OSError:
+                            pass
+
+        post_tree = subprocess.check_output(
+            ["git", "write-tree"], cwd=engine, timeout=30
+        ).decode("utf-8").strip()
+        if post_tree != tree:
+            raise RuntimeError("Candidate vllm-ascend git index changed during measurement")
+        diff_check = subprocess.run(
+            ["git", "diff", "--quiet"], cwd=engine, timeout=30, check=False
+        )
+        if diff_check.returncode != 0:
+            raise RuntimeError("Candidate vllm-ascend working tree changed during measurement")
+        post_status = subprocess.check_output(
+            ["git", "status", "--short"], cwd=engine, timeout=30
+        ).decode("utf-8").strip()
+        if post_status != status:
+            raise RuntimeError("Candidate vllm-ascend git status changed during measurement")
+        if _hash_staged_paths(engine, staged_rels) != staged_artifacts_sha:
+            raise RuntimeError("Staged vllm-ascend build artifacts changed during measurement")
+        final_ignored_rels = tuple(sorted(_discover_gitignored_build_files(engine).keys()))
+        if final_ignored_rels != initial_ignored_rels:
+            raise RuntimeError(
+                "Ignored vllm-ascend build artifact set changed during measurement"
+            )
+
+        cand_ident = read(cand_identity_path)
+        receipt = {
+            "schema_version": 1,
+            "commit": commit,
+            "tree": tree,
+            "status": status,
+            "patch_sha256": sha(patch),
+            "staged_artifacts_sha256": staged_artifacts_sha,
+            "source_tree_sha256": cand_ident["vllm_ascend_source"]["source_tree_sha256"],
+            "candidate_identity_sha256": _sha_file(cand_identity_path),
+            "cleanup_confirmed": True,
+            "launcher_exit_code": launcher_rc,
+        }
+        write(output / "checkout-receipt.json", receipt)
+
+        assess_report = assess(
+            prepared,
+            [output / "baseline"],
+            [output / "candidate"],
+            baseline_identity=[output / "baseline-identity.json"],
+            candidate_identity=[cand_identity_path],
+        )
+        if assess_report["verdict"] not in {"PASS", "FAIL"}:
+            raise RuntimeError(
+                "Offline 1P1D assessment returned INCONCLUSIVE: "
+                + "; ".join(assess_report.get("reasons") or ["unknown error"])
+            )
+        cases = assess_report["cases"]
+        raw_speedup = math.exp(
+            statistics.mean(math.log(float(c["observed_speedup"])) for c in cases)
+        )
+        quality_ok = _iterative_quality_passed(assess_report, policy)
+        changed = bool(patch)
+        speedup = raw_speedup if changed else 1.0
+        target_met = bool(quality_ok and changed and assess_report["verdict"] == "PASS")
+        result = {
+            "schema_version": 1,
+            "task_id": policy["task_id"],
+            "policy_sha256": assess_report["policy_sha256"],
+            "baseline_vllm_ascend_commit": commit,
+            "candidate_sha256": _sha_file(candidate),
+            "patch_sha256": sha(patch),
+            "checkout_tree": tree,
+            "raw_speedup": raw_speedup,
+            "speedup": speedup,
+            "quality_passed": quality_ok,
+            "target_met": target_met,
+            "verdict": "PASS" if target_met else "FAIL",
+            "assess_verdict": assess_report["verdict"],
+            "assess_reasons": list(assess_report["reasons"]),
+            "quality": assess_report["quality"],
+            "cases": cases,
+        }
+        write(output / "result.json", result)
+        return 0, result
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+
+    prep_cmd = commands.add_parser("prepare", help="Freeze 1P1D task files and explicit gates")
+    prep_cmd.add_argument("--output-dir", type=Path, required=True)
+    prep_cmd.add_argument("--profile", default="a2")
+    prep_cmd.add_argument("--allow-unverified-profile", action="store_true")
+    prep_cmd.add_argument("--image-digest", required=True)
+    prep_cmd.add_argument("--baseline-vllm-ascend-commit", required=True)
+    prep_cmd.add_argument("--concurrency", type=int, action="append", required=True)
+    prep_cmd.add_argument("--requests-per-concurrency", type=int, default=None)
+    prep_cmd.add_argument("--warmup-requests", type=int, default=4)
+    prep_cmd.add_argument("--warmup-output-tokens", type=int, default=128)
+    prep_cmd.add_argument("--target-prompt-tokens", type=int, default=4096)
+    prep_cmd.add_argument("--prompt-token-tolerance", type=int, default=256)
+    prep_cmd.add_argument("--target-output-tokens", type=int, default=1024)
+    prep_cmd.add_argument("--output-token-tolerance", type=int, default=16)
+    prep_cmd.add_argument("--max-cached-prefix-tokens", type=int, default=64)
+    prep_cmd.add_argument("--min-external-kv-hit-ratio", type=float, required=True)
+    prep_cmd.add_argument(
+        "--tokenizer-mode", choices=("hf", "server", "whitespace"), default="hf"
+    )
+    prep_cmd.add_argument("--min-improvement-pct", type=float, required=True)
+    prep_cmd.add_argument("--max-tpot-regression-pct", type=float, required=True)
+    prep_cmd.add_argument("--max-tpot-p95-ms", type=float, default=None)
+    prep_cmd.add_argument("--max-ttft-regression-pct", type=float, required=True)
+    prep_cmd.add_argument("--min-needle-recall", type=float, required=True)
+    prep_cmd.add_argument("--max-repetition-ratio", type=float, required=True)
+
+    serve_cmd = commands.add_parser("serve", help="Launch 1P1D Prefill, Decode, and Proxy stack")
+    serve_cmd.add_argument("--prepared", type=Path, required=True)
+    serve_cmd.add_argument("--model-path", required=True)
+    serve_cmd.add_argument("--vllm-ascend-dir", type=Path, required=True)
+    serve_cmd.add_argument("--host", default="127.0.0.1")
+    serve_cmd.add_argument("--proxy-port", type=int, default=18510)
+    serve_cmd.add_argument("--prefill-port", type=int, default=18511)
+    serve_cmd.add_argument("--decode-port", type=int, default=18513)
+    serve_cmd.add_argument("--prefill-kv-port", type=int, default=33610)
+    serve_cmd.add_argument("--decode-kv-port", type=int, default=33630)
+    serve_cmd.add_argument("--proxy-workers", type=int, default=2)
+    serve_cmd.add_argument("--local-ip", default="127.0.0.1")
+    serve_cmd.add_argument("--nic-name", default=None)
+    serve_cmd.add_argument("--comm-res-path", default=None)
+    serve_cmd.add_argument("--prefill-devices", default=None)
+    serve_cmd.add_argument("--decode-devices", default=None)
+    serve_cmd.add_argument("--identity-output", type=Path, required=True)
+    serve_cmd.add_argument(
+        "--verify-assets", choices=("metadata", "full", "none"), default="full"
+    )
+    serve_cmd.add_argument("--allow-remote-model", action="store_true")
+    serve_cmd.add_argument("--max-model-len", type=int, default=None)
+    serve_cmd.add_argument("--prefill-extra-serve-arg", action="append", default=[])
+    serve_cmd.add_argument("--decode-extra-serve-arg", action="append", default=[])
+    serve_cmd.add_argument("--ready-timeout-seconds", type=float, default=1800.0)
+    serve_cmd.add_argument("--dry-run", action="store_true")
+
+    collect_cmd = commands.add_parser(
+        "collect", help="Collect 1P1D Decode throughput, quality probe, and P/D /metrics"
+    )
+    collect_cmd.add_argument("--prepared", type=Path, required=True)
+    collect_cmd.add_argument("--service-identity", type=Path, required=True)
+    collect_cmd.add_argument("--endpoint", required=True)
+    collect_cmd.add_argument("--model", required=True)
+    collect_cmd.add_argument("--tokenizer-path", type=Path, default=None)
+    collect_cmd.add_argument("--timeout-seconds", type=float, default=600.0)
+    collect_cmd.add_argument("--trial-nonce", default=None)
+    collect_cmd.add_argument("--output-dir", type=Path, required=True)
+
+    assess_cmd = commands.add_parser("assess", help="Assess retained 1P1D baseline vs candidate")
+    assess_cmd.add_argument("--prepared", type=Path, required=True)
+    assess_cmd.add_argument("--baseline", type=Path, nargs="+", required=True)
+    assess_cmd.add_argument("--candidate", type=Path, nargs="+", required=True)
+    assess_cmd.add_argument("--baseline-identity", type=Path, nargs="+", required=True)
+    assess_cmd.add_argument("--candidate-identity", type=Path, nargs="+", required=True)
+
+    verify_cmd = commands.add_parser(
+        "verify-baseline", help="Verify one retained clean 1P1D baseline trial and identity offline"
+    )
+    verify_cmd.add_argument("--prepared", type=Path, required=True)
+    verify_cmd.add_argument("--trial", type=Path, required=True)
+    verify_cmd.add_argument("--identity", type=Path, required=True)
+
+    eval_cmd = commands.add_parser(
+        "evaluate", help="Evaluate one encoded cumulative vllm_ascend patch against 1P1D baseline"
+    )
+    eval_cmd.add_argument("--candidate", type=Path, required=True)
+    eval_cmd.add_argument("--output-dir", type=Path, required=True)
+    eval_cmd.add_argument("--prepared", type=Path, required=True)
+    eval_cmd.add_argument("--repo", type=Path, required=True)
+    eval_cmd.add_argument("--model-path", type=Path, required=True)
+    eval_cmd.add_argument("--reference-trial", type=Path, required=True)
+    eval_cmd.add_argument("--reference-identity", type=Path, required=True)
+    eval_cmd.add_argument("--host", default="127.0.0.1")
+    eval_cmd.add_argument("--proxy-port", type=int, default=0)
+    eval_cmd.add_argument("--prefill-port", type=int, default=0)
+    eval_cmd.add_argument("--decode-port", type=int, default=0)
+    eval_cmd.add_argument("--prefill-kv-port", type=int, default=0)
+    eval_cmd.add_argument("--decode-kv-port", type=int, default=0)
+    eval_cmd.add_argument("--proxy-workers", type=int, default=None)
+    eval_cmd.add_argument("--local-ip", default="127.0.0.1")
+    eval_cmd.add_argument("--nic-name", default=None)
+    eval_cmd.add_argument("--comm-res-path", default=None)
+    eval_cmd.add_argument("--prefill-devices", default=None)
+    eval_cmd.add_argument("--decode-devices", default=None)
+    eval_cmd.add_argument("--tokenizer-path", type=Path, default=None)
+    eval_cmd.add_argument("--max-model-len", type=int, default=None)
+    eval_cmd.add_argument("--prefill-extra-serve-arg", action="append", default=[])
+    eval_cmd.add_argument("--decode-extra-serve-arg", action="append", default=[])
+    eval_cmd.add_argument("--ready-timeout-seconds", type=float, default=1800.0)
+    eval_cmd.add_argument("--collect-timeout-seconds", type=float, default=600.0)
+
+    args = parser.parse_args(argv)
+    if args.action == "prepare":
+        result = prepare(
+            args.output_dir,
+            concurrencies=args.concurrency,
+            requests_per_concurrency=args.requests_per_concurrency,
+            warmup_requests=args.warmup_requests,
+            warmup_output_tokens=args.warmup_output_tokens,
+            profile=args.profile,
+            image_digest=args.image_digest,
+            baseline_vllm_ascend_commit=args.baseline_vllm_ascend_commit,
+            target_prompt_tokens=args.target_prompt_tokens,
+            prompt_token_tolerance=args.prompt_token_tolerance,
+            target_output_tokens=args.target_output_tokens,
+            output_token_tolerance=args.output_token_tolerance,
+            max_cached_prefix_tokens=args.max_cached_prefix_tokens,
+            min_external_kv_hit_ratio=args.min_external_kv_hit_ratio,
+            tokenizer_mode=args.tokenizer_mode,
+            allow_unverified_profile=args.allow_unverified_profile,
+            gates={
+                "min_improvement_pct": args.min_improvement_pct,
+                "max_tpot_regression_pct": args.max_tpot_regression_pct,
+                "max_tpot_p95_ms": args.max_tpot_p95_ms,
+                "max_ttft_regression_pct": args.max_ttft_regression_pct,
+                "min_needle_recall": args.min_needle_recall,
+                "max_repetition_ratio": args.max_repetition_ratio,
+            },
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+        return 0
+
+    if args.action == "serve":
+        policy, _, _ = load_prepared(args.prepared)
+        launcher = (Path(args.prepared) / "baseline.py").resolve()
+        command = [
+            sys.executable,
+            str(launcher),
+            "--model-path",
+            args.model_path,
+            "--host",
+            args.host,
+            "--proxy-port",
+            str(args.proxy_port),
+            "--prefill-port",
+            str(args.prefill_port),
+            "--decode-port",
+            str(args.decode_port),
+            "--prefill-kv-port",
+            str(args.prefill_kv_port),
+            "--decode-kv-port",
+            str(args.decode_kv_port),
+            "--proxy-workers",
+            str(args.proxy_workers),
+            "--local-ip",
+            args.local_ip,
+            "--profile",
+            policy["profile"],
+            "--vllm-ascend-dir",
+            str(args.vllm_ascend_dir),
+            "--image-digest",
+            policy["image_digest"],
+            "--identity-output",
+            str(args.identity_output),
+            "--verify-assets",
+            args.verify_assets,
+            "--ready-timeout-seconds",
+            str(args.ready_timeout_seconds),
+        ]
+        if args.nic_name:
+            command.extend(["--nic-name", args.nic_name])
+        if args.comm_res_path:
+            command.extend(["--comm-res-path", args.comm_res_path])
+        if args.prefill_devices:
+            command.extend(["--prefill-devices", args.prefill_devices])
+        if args.decode_devices:
+            command.extend(["--decode-devices", args.decode_devices])
+        if args.max_model_len is not None:
+            command.extend(["--max-model-len", str(args.max_model_len)])
+        if policy.get("allow_unverified_profile"):
+            command.append("--allow-unverified-profile")
+        if args.allow_remote_model:
+            command.append("--allow-remote-model")
+        if args.dry_run:
+            command.append("--dry-run")
+        for extra in args.prefill_extra_serve_arg:
+            command.append(f"--prefill-extra-serve-arg={extra}")
+        for extra in args.decode_extra_serve_arg:
+            command.append(f"--decode-extra-serve-arg={extra}")
+        os.execv(sys.executable, command)
+
+    if args.action == "verify-baseline":
+        try:
+            verified = verify_baseline(args.prepared, args.trial, args.identity)
+        except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError) as exc:
+            print(
+                json.dumps(
+                    {"status": "invalid", "reason": f"{type(exc).__name__}: {exc}"},
+                    ensure_ascii=False,
+                    indent=2,
+                    allow_nan=False,
+                )
+            )
+            return 2
+        print(json.dumps(verified, ensure_ascii=False, indent=2, allow_nan=False))
+        return 0
+
+    if args.action == "evaluate":
+        try:
+            rc, payload = evaluate(
+                candidate=args.candidate,
+                output=args.output_dir,
+                prepared=args.prepared,
+                repo=args.repo,
+                model_path=args.model_path,
+                reference_trial=args.reference_trial,
+                reference_identity=args.reference_identity,
+                host=args.host,
+                proxy_port=args.proxy_port,
+                prefill_port=args.prefill_port,
+                decode_port=args.decode_port,
+                prefill_kv_port=args.prefill_kv_port,
+                decode_kv_port=args.decode_kv_port,
+                proxy_workers=args.proxy_workers,
+                local_ip=args.local_ip,
+                nic_name=args.nic_name,
+                comm_res_path=args.comm_res_path,
+                prefill_devices=args.prefill_devices,
+                decode_devices=args.decode_devices,
+                tokenizer_path=args.tokenizer_path,
+                max_model_len=args.max_model_len,
+                prefill_extra_serve_args=args.prefill_extra_serve_arg,
+                decode_extra_serve_args=args.decode_extra_serve_arg,
+                ready_timeout_seconds=args.ready_timeout_seconds,
+                collect_timeout_seconds=args.collect_timeout_seconds,
+            )
+        except _CleanupFailureError as exc:
+            print(str(exc), file=sys.stderr)
+            return CLEANUP_FAILURE_EXIT_CODE
+        print(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False))
+        return rc
+
+    if args.action == "collect":
+        result = collect(
+            args.prepared,
+            args.output_dir,
+            endpoint=args.endpoint,
+            model=args.model,
+            timeout=args.timeout_seconds,
+            service_identity=args.service_identity,
+            tokenizer_path=args.tokenizer_path,
+            trial_nonce=args.trial_nonce,
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+        return 0 if result["status"] == "collected" else 1
+
+    verdict = assess(
+        args.prepared,
+        args.baseline,
+        args.candidate,
+        baseline_identity=args.baseline_identity,
+        candidate_identity=args.candidate_identity,
+    )
+    print(json.dumps(verdict, ensure_ascii=False, indent=2, allow_nan=False))
+    return {"PASS": 0, "FAIL": 1}.get(verdict["verdict"], 2)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

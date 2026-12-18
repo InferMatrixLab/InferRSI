@@ -149,6 +149,7 @@ def report(args):
     from ...harness.analyzer.attribution import bounded_json, suggestions
     from ...harness.analyzer.profile import replay_profile
     from ...harness.records import load_profile_receipt
+    from ...harness.records.profile_evidence import DecoderVersion, raw_limit
 
     cross_rank = bool(getattr(args, "cross_rank", False))
     if cross_rank and args.diagnosis_draft:
@@ -159,7 +160,6 @@ def report(args):
 
         from ...harness.profiler.decoders import decode_bytes
         from ...harness.records.optimization_log import read_regular
-        from ...harness.records.profile_evidence import DecoderVersion, raw_limit
 
         version = DecoderVersion(args.decoder_version)
         raw = read_regular(args.source, raw_limit(version))
@@ -178,7 +178,11 @@ def report(args):
 
         cross_rank_summary = summarize_archive(summary)
     ledger = bounded_json(args.ledger, 16 << 20) if args.ledger else None
-    candidates = suggestions(summary, args.capture_id, digest, ledger, args.session_id)
+    # Legacy Chrome overviews omit the decoder version. Add it only for attribution.
+    attribution_summary = summary
+    if version in (DecoderVersion.CHROME_JSON, DecoderVersion.CHROME_GZIP):
+        attribution_summary = {**summary, "decoder_version": version}
+    candidates = suggestions(attribution_summary, args.capture_id, digest, ledger, args.session_id)
     report = {
         "capture_id": args.capture_id,
         "decoder_version": version,
