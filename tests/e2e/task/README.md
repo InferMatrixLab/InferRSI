@@ -146,7 +146,9 @@ Direct Codex gets the task, retained source and measurement feedback with
 managed knowledge off. The RSI arm also retrieves guidance with Find and Read.
 Both use the same task evaluator. Neither publishes an upstream PR.
 
-Before measuring the baseline, both arms test the read-only Codex sandbox.
+Before measuring the baseline, both arms check that the read-only Codex shell
+can find Git, Python and basic system tools by name. Only the image's Python
+and system tool directories are added to the shell's search path.
 Each round replays the retained source separately under Ascend msprof.
 The replay covers startup as well as inference. Its summed operator durations
 may overlap and are diagnostic only. The agent must cite the current evidence
@@ -159,9 +161,12 @@ If search is interrupted, only a session eligible for finalization with a
 retained candidate can fall back to retesting. Pending work goes through
 session recovery before continuing. Unconfirmed cleanup blocks further work.
 
-Each diagnosis or proposal gets up to three response attempts within the
-original call deadline. Invalid JSON, missing or blank fields and unchanged
-proposals trigger corrective feedback before a round is submitted. Only RSI
+The agent first returns a plain-text diagnosis of at most 4096 characters.
+The driver requests a cumulative Git diff separately and encodes it as a
+Python string literal in `candidate.py`. Each stage gets up to three attempts
+within its original deadline. Overlong diagnoses, embedded patches, invalid
+JSON, missing or blank fields and unchanged proposals trigger corrective
+feedback before a round is submitted. Only RSI
 requests a knowledge query. Each job uploads a redacted `*_agent.log` alongside
 its metrics, including rejected response diagnostics.
 

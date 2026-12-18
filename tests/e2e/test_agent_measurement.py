@@ -20,6 +20,7 @@ from test_benchmark_optimization import _settle, _validated_reply, ask
 
 from inferrsi.apps.cli.arguments import parser
 from inferrsi.harness import manager
+from inferrsi.harness.analyzer import diagnosis_draft
 from inferrsi.harness.executor import candidates
 from tests.harness.test_sequential_project import one_shot as one_shot
 
@@ -77,6 +78,42 @@ def test_query_retry_keeps_deadline_and_redacts_log(tmp_path, monkeypatch):
                                      private_values=["test-secret"])
     assert "test-secret" not in output.read_text()
     assert "query" in output.read_text()
+
+
+@pytest.mark.parametrize("fields", [["bottleneck"], ["bottleneck", "query"]])
+def test_diagnosis_retries_before_submission(tmp_path, monkeypatch, fields):
+    limit = "r1" + "算" * 4094
+    answers = iter([limit + "x", "r1\ndiff --git a/x b/x", limit])
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(kwargs)
+        schema = json.loads(Path(argv[argv.index("--output-schema") + 1]).read_bytes())
+        assert schema["properties"]["bottleneck"]["maxLength"] == 4096
+        reply = {"bottleneck": next(answers)}
+        if "query" in fields:
+            reply["query"] = "prefill tiling"
+        Path(argv[-2]).write_text(json.dumps(reply))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    result = ask(tmp_path, tmp_path, "diagnose", fields, ["codex"], {},
+                 time.monotonic() + 60, evidence_id="r1")
+    assert b"Shorten" in calls[1]["input"]
+    assert b"without code blocks or patches" in calls[2]["input"]
+    assert 0 < calls[2]["timeout"] <= calls[1]["timeout"] <= calls[0]["timeout"] <= 60
+    evidence = tmp_path / "measurement.txt"
+    evidence.write_text("r1 MatMul 12 us")
+    assert diagnosis_draft(result["bottleneck"], evidence)["bottleneck"] == limit
+
+
+def test_raw_diff_is_encoded_once_and_cannot_replay_retained_source(tmp_path):
+    response = tmp_path / "reply.json"
+    diff = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-x\n+print('ok')\n"
+    response.write_text(json.dumps({"source": diff}))
+    result = _validated_reply(response, ["source"], "''")
+    assert result["source"] == repr(diff)
+    with pytest.raises(ValueError, match="unchanged"):
+        _validated_reply(response, ["source"], result["source"])
 
 
 def test_benchmark_jobs_share_omni_sandbox():
@@ -166,8 +203,8 @@ def test_recovery_checks_committed_state_without_replaying_round():
 def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, interrupted):
     monkeypatch.setenv("YIBU_API_KEY", "test")
     monkeypatch.setenv("QWEN4_TTFT_REPO", str(tmp_path))
-    monkeypatch.setattr(packaged, "codex_command", lambda *args: ["codex"])
-    monkeypatch.setattr(packaged, "_check_sandbox", lambda *args: None)
+    monkeypatch.setenv("INFERRSI_CODEX_BASE_URL", "http://localhost")
+    monkeypatch.setenv("INFERRSI_CODEX_MODEL", "test")
     monkeypatch.setattr(packaged, "prepare", lambda *args: ("--repo /src", "timing", tmp_path))
     baseline = tmp_path / "original"
     baseline.write_text("''")
@@ -177,11 +214,28 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
     report = {}
     cli = parser()
 
+    def preflight(command, **kwargs):
+        assert "YIBU_API_KEY" not in kwargs["env"]
+        assert 'shell_environment_policy.inherit="none"' in command
+        assert "sandbox" in command and "python3" in command[-1]
+        setting = next(x for x in command if x.startswith("shell_environment_policy.set.PATH="))
+        path = json.loads(setting.split("=", 1)[1]).split(os.pathsep)
+        assert str(Path(sys.executable).parent) in path and "/usr/bin" in path
+        return CompletedProcess(command, 0)
+
     def profile(task, args, snapshot, index, output, deadline):
         profiles.append(snapshot.read_text())
         return {"evidence_id": f"r{index}", "kernels": []}
 
     def ask(*args, **kwargs):
+        prompt, fields, command = args[2:5]
+        assert 'shell_environment_policy.inherit="none"' in command
+        assert set(packaged._sandbox_command()).issubset(command)
+        if "bottleneck" in fields:
+            assert "Diagnosis only" in prompt and "4096" in prompt
+            assert "return the cumulative Git diff" not in prompt
+        else:
+            assert "Diagnosis only" not in prompt and "return the cumulative Git diff" in prompt
         if interrupted and len(profiles) == 2:
             raise CalledProcessError(1, ["codex"])
         return {"bottleneck": "r1", "source": "updated", "hypothesis": "h", "strategy": "s"}
@@ -214,6 +268,7 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(packaged, "profile_retained", profile)
     monkeypatch.setattr(packaged, "ask", ask)
+    monkeypatch.setattr(subprocess, "run", preflight)
     monkeypatch.setattr(subprocess, "check_output", execute)
     records = {"final": {"assessment": {"verdict": "PASS", "target_met": True}}}
     monkeypatch.setattr(packaged, "read_session_records", lambda _: ({}, records, {}))

@@ -26,6 +26,7 @@ from inferrsi.benchmark import registry
 from inferrsi.harness.manager import read_session_records
 
 QWEN_HTTP = "vllm-omni-qwen-image-npu"
+MAX_BOTTLENECK_CHARS = 4096  # session diagnose accepts characters, not UTF-8 bytes.
 
 
 def prepare_http(root, manifest, repo, model):
@@ -84,19 +85,27 @@ def prepare(task, root, environment, report, repo):
     raise ValueError(f"No preparation adapter for {task}")
 
 
+def _sandbox_command():
+    # Keep the provider key in Codex only. Expose the image's Python and system tools.
+    path = os.pathsep.join((str(Path(sys.executable).parent), "/usr/local/bin", "/usr/bin", "/bin"))
+    return ["codex", "-c", 'shell_environment_policy.inherit="none"',
+            "-c", f"shell_environment_policy.set.PATH={json.dumps(path)}"]
+
+
 def _check_sandbox(repo, home, log):
     # Use the actual Codex launcher without a provider, credentials or an API call.
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG") if k in os.environ}
     env["CODEX_HOME"] = str(home)
     with log.open("ab") as stream:
         check = subprocess.run(
-            ["codex", "-c", 'sandbox_mode="read-only"', "-c",
-             'shell_environment_policy.inherit="none"', "sandbox", "--",
-             "/usr/bin/head", "-c", "1", "pyproject.toml"],
+            [*_sandbox_command(), "-c", 'sandbox_mode="read-only"', "sandbox", "--",
+             "/bin/bash", "--noprofile", "--norc", "-ec",
+             "ls pyproject.toml; head -c 1 pyproject.toml; find . -maxdepth 0; "
+             "git rev-parse --is-inside-work-tree; python --version; python3 --version"],
             cwd=repo, env=env, stdout=subprocess.DEVNULL, stderr=stream, timeout=30,
         )
     if check.returncode:
-        raise RuntimeError("Codex sandbox cannot read the checkout. See the agent log.")
+        raise RuntimeError("Codex sandbox failed the checkout or tool check. See the agent log.")
 
 
 def _validated_reply(response, fields, retained, evidence_id=None):
@@ -108,19 +117,32 @@ def _validated_reply(response, fields, retained, evidence_id=None):
         raise ValueError("Return a JSON object.")
     for field in fields:
         value = reply.get(field)
-        if not isinstance(value, str) or not value.strip():
+        if not isinstance(value, str) or not value.strip() or "\x00" in value:
             raise ValueError(f"Provide a non-blank string for {field}.")
-    if evidence_id and evidence_id not in reply["bottleneck"]:
-        raise ValueError(f"Cite {evidence_id} in the bottleneck analysis.")
+    if "bottleneck" in fields:
+        analysis = reply["bottleneck"].strip()
+        if len(analysis) > MAX_BOTTLENECK_CHARS:
+            raise ValueError(f"Shorten the diagnosis to at most {MAX_BOTTLENECK_CHARS} characters.")
+        markers = ("diff --git ", "*** Begin Patch", "+++ b/", "```")
+        if any(marker in analysis for marker in markers):
+            raise ValueError("Return a plain-text diagnosis without code blocks or patches.")
+        if evidence_id and evidence_id not in analysis:
+            raise ValueError(f"Cite {evidence_id} in the bottleneck analysis.")
+        reply["bottleneck"] = analysis
     if retained is not None:
-        if reply["source"].strip() == retained.strip():
+        # A raw diff avoids a second level of quoting inside the agent's JSON.
+        # Also accept candidate.py literals produced per the packaged task instructions.
+        patch = reply["source"]
+        if not patch.startswith("diff --git "):
+            try:
+                patch = ast.literal_eval(patch.strip())
+            except (SyntaxError, ValueError, RecursionError):
+                patch = None
+        if retained.strip() in (reply["source"].strip(), repr(patch)):
             raise ValueError("The candidate is unchanged. Return a modified implementation.")
-        try:
-            patch = ast.literal_eval(reply["source"].strip())
-        except (SyntaxError, ValueError, RecursionError):
-            patch = None
         if not isinstance(patch, str) or not patch.startswith("diff --git "):
-            raise ValueError("Encode a nonempty cumulative Git diff as one Python string literal.")
+            raise ValueError("Return a cumulative Git diff starting with 'diff --git ' in source.")
+        reply["source"] = repr(patch)
     return reply
 
 
@@ -128,9 +150,12 @@ def ask(root, cwd, prompt, fields, command, environment, deadline, *,
         retained=None, evidence_id=None):
     schema = root / "schema.json"
     response = root / "reply.json"
+    properties = {field: {"type": "string", "minLength": 1} for field in fields}
+    if "bottleneck" in fields:
+        properties["bottleneck"]["maxLength"] = MAX_BOTTLENECK_CHARS
     schema.write_text(json.dumps({
         "type": "object", "additionalProperties": False, "required": fields,
-        "properties": {field: {"type": "string", "minLength": 1} for field in fields},
+        "properties": properties,
     }), encoding="utf-8")
     # Retries share the original call budget and never submit a session round.
     deadline = min(deadline, time.monotonic() + 3600)
@@ -192,8 +217,7 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
     ) if name in os.environ}
     agent_env.update(YIBU_API_KEY=key, CODEX_HOME=codex_home)
     command = codex_command([
-        "codex", "-c", 'shell_environment_policy.inherit="none"', "exec",
-        "--json", "--skip-git-repo-check", "--sandbox", "read-only",
+        *_sandbox_command(), "exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only",
     ], agent_env)
     source = ("/opt/source" if task == QWEN_HTTP else
               os.environ.get("QWEN4_TTFT_REPO", "/workspace/vllm-ascend"))
@@ -243,9 +267,8 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
                 context = (
                     "Optimize only the supplied task. The evaluator handles all measurements. "
                     "Do not invoke InferRSI or consult other solutions. "
-                    "Inspect the read-only checkout. Return source as a single Python string "
-                    "literal encoding a cumulative Git diff against the original checkout. "
-                    "Do not modify or stage files in the checkout.\n"
+                    "Inspect the read-only checkout. Do not modify or stage files. "
+                    "Use the task description below for workload and scope only.\n"
                     f"{instructions}\nCurrent retained candidate.py:\n{retained}\n"
                     f"Current diagnostic msprof replay {profile['evidence_id']} (includes startup, "
                     f"not acceptance timing). Operator counts and summed microseconds: {trace}\n"
@@ -253,7 +276,9 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
                 )
                 fields = ["bottleneck"] + (["query"] if mode == "rsi" else [])
                 instruction = (
-                    f"\nBefore proposing changes, diagnose the retained implementation. Cite "
+                    "\nDiagnosis only. Do not output code, a patch or a candidate. "
+                    "Describe the retained implementation's bottleneck in plain text in at most "
+                    f"{MAX_BOTTLENECK_CHARS} characters. Cite "
                     f"{profile['evidence_id']} and operator names and times from this replay in "
                     "bottleneck. Distinguish startup from steady-state costs."
                 )
@@ -267,7 +292,7 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
                 summary = root / "measurement.txt"
                 measurement = {"baseline": evidence, "history": history, "profile": profile}
                 summary.write_text(json.dumps(measurement), encoding="utf-8")
-                cli("session", "diagnose", *binding, "--bottleneck", diagnosis["bottleneck"],
+                cli("session", "diagnose", *binding, f"--bottleneck={diagnosis['bottleneck']}",
                     "--evidence", str(summary))
                 refs = []
                 context += "\nDiagnosis: " + diagnosis["bottleneck"]
@@ -277,9 +302,10 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
                         read = cli(*hits["items"][0]["read_args"])
                         refs = ["--knowledge-ref", read["reference"]["path"]]
                         context += "\nRetrieved guidance: " + json.dumps(read["content"])
-                proposed = request(context + "\nReturn the complete new candidate.py as source, "
-                                   "including all retained changes. "
-                                   "Follow the task's encoding exactly.",
+                proposed = request(context + "\nImplement the diagnosed optimization. In source, "
+                                   "return the cumulative Git diff against the original checkout "
+                                   "including all retained changes. Start with 'diff --git ' and "
+                                   "end with a newline. The controller encodes candidate.py.",
                                    ["source", "hypothesis", "strategy"], retained=retained)
                 candidate.write_text(proposed["source"], encoding="utf-8")
         except (subprocess.SubprocessError, TimeoutError, ValueError) as error:
