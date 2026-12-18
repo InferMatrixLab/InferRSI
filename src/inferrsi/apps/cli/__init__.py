@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import warnings
 from dataclasses import fields, replace
+from functools import partial
 from importlib.resources import files
 from pathlib import Path
 
@@ -973,7 +974,7 @@ def main(
     elif argv and argv[0] == "session":
         build_parser = _session_parser
     elif argv and argv[0] == "stream-pool":
-        build_parser = _stream_pool_parser
+        build_parser = partial(_stream_pool_parser, collect=len(argv) > 1 and argv[1] == "collect")
     argument_parser = build_parser(entry_protocol=entry_protocol)
     if argv[:1] == ["skills"] and (
         argv[1:2] == ["enter"]
@@ -1013,6 +1014,13 @@ def main(
         task = _plan_run_task(command_parser(argument_parser, args.command), args, supplied)
     try:
         if args.command == "stream-pool":
+            if getattr(args, "pool_action", None) == "collect":
+                from ..integrations.stream_pool.collect import collect
+
+                report = collect(args.session, args.request)
+                _print(report)
+                return 0 if all(s["status"] == "observed" for s in report["sessions"]) else 2
+
             from ..integrations.stream_pool.local import run_fixture
 
             _print(run_fixture(args.pool_root, args.fixture))

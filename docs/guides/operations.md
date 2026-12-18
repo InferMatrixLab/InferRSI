@@ -70,6 +70,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Run an evaluation with a per-attempt service instance | CLI `session start project --evaluation-config <json>`, then `baseline/round/profile/status/recover/final` | Experiment-executing / local records | The evaluation config contains the explicit reference guard and service commands. `refresh-references --drift` resets stale references after verified cleanup. See the [service instance protocol](service-reuse-campaigns.md) |
 | Screen an ordered batch of committed service candidates | CLI `session screen-candidates` or Python `ScreenServiceCandidates` | Experiment-executing / diagnostic records | Run independent attempts or use one Executor-owned parent service with an enrolled Box profile. See [managed candidate search](service-reuse-campaigns.md#managed-candidate-search) |
 | Replay a two-slot CPU fixture | CLI [`stream-pool`](#replay-a-two-slot-cpu-fixture) | Local control records | Explicit synthetic replay only. No candidate execution, device access or native session writes |
+| Inspect settled service attempts | CLI [`stream-pool collect`](#collect-settled-service-records) | JSON on stdout | Quiescent single-stage service roots only. No locks, recovery, execution or promotion |
 | Prepare and record a fresh native Agent | CLI `agents prepare/dispatch/bind/record/status` | Local records / explicit host handoff | The initiating Agent calls native host tools. Records prevent repeated dispatch; exported host observations do not establish task acceptance. See [native sessions](native-agent-sessions.md) |
 | Discover packaged tasks | CLI `benchmarks list [--iterative]` / `benchmarks show`; Python `benchmark.registry.builtin_tasks` / `describe_task` | Read-only | Reads the installed registry and [task manifests](../benchmarks/engineering-benchmarks.md). The optional filter selects task packages with an `optimization.py` file at their root |
 | Execute one packaged task | CLI `benchmarks run`; Python `apps.workflows.benchmark_operations.run_task` | Experiment-executing | Application launches the task entry, supplies the execution callback and preserves arguments and exit status. The task owns its device, measurement and assessment protocol |
@@ -631,6 +632,101 @@ Identifiers, including revisions and protocol references, are limited to
 256 UTF-8 bytes each. Directory paths are separate. Each Final selection
 references the original reservation by operation and attempt ID. The entire
 replay file, including native line endings, must fit within 4 MiB.
+
+### Collect settled service records
+
+Stop all writers or use an offline copy of each single-stage service
+session. The collector checks the root, directory entries, JSON contents,
+pending state and search cleanup before and after observation. These checks
+detect drift but cannot provide a consistent view of a live writer. Any
+symbolic link, special file or JSON file larger than 4 MiB prevents a snapshot.
+The collector limits each root to 65,536 entries and 64 MiB of JSON in total.
+It compares the second pass one file at a time. A limit violation quarantines
+that root and leaves the other requests available for inspection.
+The command writes only to stdout. Keep any redirected output outside all
+session roots.
+
+```bash
+inferrsi stream-pool collect --session "$session"
+inferrsi stream-pool collect --session "$session" --session "$another_session"
+inferrsi stream-pool collect --request requests.json
+```
+
+Use `--session` to audit committed attempts, unrun attempts and retained
+`search/batch-*/search.json` batches without assigning operations or slots.
+Each search child must match its execution and request receipts. These
+diagnostics have no independently bound reference epoch. They carry a null
+epoch and a gap and cannot qualify for a formal round. Use `--request` for a specific
+reservation. Relative roots resolve against the request file. The following
+v1 example uses synthetic identities. Substitute the trusted reservation and
+the expected native run, independently of the payload under review.
+
+```json
+{
+  "version": 1,
+  "requests": [
+    {
+      "root": "session-a",
+      "pool_id": "demo",
+      "slot_id": "A",
+      "slot_generation": 1,
+      "session_id": "10:42",
+      "operation_id": "op-a",
+      "attempt_id": "attempt-a",
+      "source_revision": "reserved-source",
+      "revision": "native-candidate",
+      "protocol_id": "synthetic-service-control",
+      "reference_epoch": 0,
+      "run_id": "run-a"
+    }
+  ]
+}
+```
+
+The caller supplies the mapping from `source_revision` to `revision`.
+The collector verifies the latter against the committed attempt. The local
+`session_id` is the directory's `st_dev:st_ino` pair. An offline copy needs
+its own binding. Identifiers are nonempty strings up to 256 UTF-8 bytes.
+The generation is a positive integer and the epoch a nonnegative integer.
+Omit `run_id` for unrun attempts, confirmed pre-launch rejections and
+top-level refreshes. Child run identities stay in `execution.runs[]`.
+Use an explicit null `revision` only for a record without an evaluated
+revision because execution never started. The request document must fit
+within 4 MiB. Unknown versions fail before observation.
+
+The proposed v1 index has an integer `version` and a `sessions` array.
+Each session has a string `status`, a `records` array and a `gaps` array.
+An observed session includes the following fields.
+
+| Fields | Source and type | Interpretation |
+| --- | --- | --- |
+| `session_id`, `campaign_id`, `protocol_id`, `reference_epoch`, optional `binding` | Local identity, native header and state, verified request | Three strings and an integer. The optional object retains the reservation separately from the native records. |
+| `initial_reference`, `comparison_parent`, `best`, `accepted_attempt_ids` | Native state, nullable reference objects and an array of strings | Acceptance in this epoch, selection at settlement and current best are separate facts. |
+| `rounds[]` | Native settled rounds | Each object carries the round number, member IDs and native `comparable`, `search_only` and `promoted` flags. Current acceptance requires unique membership in a terminal round with a matching epoch. A missing membership list is null with a gap. |
+| `records[]` | Control entries matched to retained observations | Each object retains kind, attempt identity, available revision, epoch, protocol path, references and assessment. Optional `assessment_before_settlement` is diagnostic. |
+| `scenarios`, record `sampling` and `execution` | Protocol array, role settings and retained execution object when applicable | Step results, per-objective samples, aggregates and checkpoint paths remain distinct. A checkpoint path alone supplies no sample. |
+| Record `cleanup` and execution cleanup flags | Owner, stop and recovery receipts, where applicable | A confirmed skipped launch has `service: "not_performed"`. Domain evidence and inspection references remain separate from the native and client cleanup flags. |
+| Record `current_eligible` | Boolean check of current native evidence | Requires a completed ordinary candidate with a literal eligible PASS, current acceptance and verified evidence. Search-only, interrupted, unrun, baseline, final and refresh records cannot qualify. |
+| `gaps[]`, record `gaps[]`, `pool_gaps[]` | Collector diagnostics with string `field`, `source`, `reason_kind` and `reason` | Missing required fields are null with a reason. Optional fields such as `qualification` remain absent when inapplicable. Unavailable contexts affect only attempts that reference them. Native sessions alone cannot establish S0, S2 or same-window canary evidence. No archive decision is made. |
+
+Identical deliveries collapse within one invocation. Each physical root
+binds to a single pool, slot and generation, and each such tuple has a
+single root. An operation within a pool identifies one attempt. Conflicting
+bindings quarantine all participants. Failed batch entries retain zero-based
+`request_indices`, including all duplicate positions.
+Exit 0 means every requested snapshot was observed, even with a failed
+candidate or evidence gaps. Exit 2 indicates invalid input or at least one
+`pending` or `quarantined` result. These entries have no records. Check
+the other entries for independently observed sessions.
+
+**Synthetic contract data, not a hardware result.** The
+[v1 request](../../tests/fixtures/stream_pool/v1-request.json) and
+[expected report](../../tests/fixtures/stream_pool/v1-report.json) cover
+an observed candidate, a pending attempt and a rejected Boolean generation.
+The [CLI test](../../tests/apps/test_stream_pool_collect.py) replaces the
+example identities, paths and process ID with native CPU fixture values
+and compares every output field and JSON type. Run it from the checkout with
+`python -m pytest tests/apps/test_stream_pool_collect.py -k v1_examples`.
 
 ### Validate/preview a task file — `task validate`, `task preview`
 
