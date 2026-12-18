@@ -257,7 +257,7 @@ def test_three_replies_from_one_worker_count_both_discarded_frames(monkeypatch):
     lab = SimpleNamespace(
         _active_cancellation=None, _collective_rpc=lambda *_args, **_kwargs: [frame] * 3,
     )
-    monkeypatch.setattr(http_lab.os, "getpgid", lambda _pid: 42)
+    monkeypatch.setattr(http_lab.os, "getpgid", lambda _pid: 42, raising=False)
     group = http_lab._HttpWorkerGroup(lab, {0: {"pid": 10, "device": "0"}}, 42, 1)
 
     with pytest.raises(BoxError, match="participant did not settle") as error:
