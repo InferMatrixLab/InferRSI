@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from itertools import chain
 from operator import is_
 from sys import getrefcount
-from types import FunctionType, GetSetDescriptorType, MemberDescriptorType
+from types import FunctionType, GetSetDescriptorType, MemberDescriptorType, ModuleType
 
 from ..protocol import BoxError
 from .syntax import exact_type, raw_namespace
@@ -113,10 +113,12 @@ def walk_containers(roots, *, defaults=None, instances=None):
         if children is not None:
             yield value, children
             pending.extend(children)
-            if instances is not None and not exact_type(
-                value, dict, tuple, list, set, frozenset, deque
-            ):
-                pending.extend(slot_members(value))
+        if instances is None or exact_type(value, dict, tuple, list, set, frozenset, deque):
+            continue
+        mro = type.__dict__["__mro__"].__get__(kind)
+        if any(base is type or base is ModuleType or base is FunctionType for base in mro):
+            continue
+        pending.extend(slot_members(value))
 
 
 @dataclass(frozen=True)
