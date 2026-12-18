@@ -3,9 +3,11 @@
 import hashlib
 import json
 import shutil
+import sys
 
 import pytest
 
+from inferrsi.knowledge.atomic import knowledge_operations
 from tools.experiments import indexer_replay as replay
 
 
@@ -24,7 +26,36 @@ def _reference_drift():
     return None
 
 
-def test_complete_frozen_replay():
+def test_failed_replay_releases_resource_digests(monkeypatch):
+    calls = []
+
+    def counted(data):
+        calls.append(data)
+        return hashlib.sha256(data).hexdigest()
+
+    def fail():
+        for _ in range(2):
+            knowledge_operations._resource_hashes({"a": b"resource"})
+        raise ValueError("invalid inputs")
+
+    monkeypatch.setattr(knowledge_operations, "_hash", counted)
+    monkeypatch.setattr(replay, "load_inputs", fail)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="invalid inputs"):
+            replay.replay()
+        knowledge_operations._resource_hashes({"a": b"resource"})
+    assert calls == [b"resource"] * 4
+
+
+def _record_worker_peak(request, when):
+    if sys.platform == "linux":
+        import resource
+
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        request.node.user_properties.append((f"worker_maxrss_{when}_replay_kib", peak))
+
+
+def test_complete_frozen_replay(request):
     drift = _reference_drift()
     if drift:
         # An evolving library must still reject replay against stale inputs.
@@ -33,7 +64,9 @@ def test_complete_frozen_replay():
         assert str(exc.value) == drift
         pytest.xfail(drift)  # --runxfail continues to the strict replay below.
 
+    _record_worker_peak(request, "before")
     report = replay.replay()
+    _record_worker_peak(request, "after")
     assert {k: len(v) for k, v in report["scopes"].items()} == {
         "all": 94, "cuda": 74, "ascend": 79,
     }

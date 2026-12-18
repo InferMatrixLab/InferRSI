@@ -6,7 +6,9 @@ import os
 import posixpath
 import re
 import sqlite3
-from collections.abc import Container, Iterable
+from collections.abc import Callable, Container, Iterable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import copy, deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -171,6 +173,45 @@ def _hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+_RESOURCE_CACHE_BYTES = 8 * 1024 * 1024
+_RESOURCE_CACHE_ENTRIES = 1024
+_resource_digest: ContextVar[Callable[[bytes], str] | None] = ContextVar(
+    "resource_digest", default=None
+)
+
+
+@contextmanager
+def reuse_resource_digests():
+    """Reuse SHA-256 only for identical immutable resource bytes within one replay."""
+    cache: dict[bytes, str] | None = {}
+    remaining = _RESOURCE_CACHE_BYTES
+
+    def digest(data: bytes) -> str:
+        nonlocal remaining
+        entries = cache
+        if entries is None or type(data) is not bytes or len(data) > _RESOURCE_CACHE_BYTES:
+            return _hash(data)
+        if (value := entries.get(data)) is not None:
+            return value
+        value = _hash(data)
+        if len(entries) < _RESOURCE_CACHE_ENTRIES and len(data) <= remaining:
+            entries[data] = value
+            remaining -= len(data)
+        return value
+
+    token = _resource_digest.set(digest)
+    try:
+        yield
+    finally:
+        cache = None  # Release the bytes even if a copied context outlives this scope.
+        _resource_digest.reset(token)
+
+
+def _resource_hashes(content: dict[str, bytes]) -> dict[str, str]:
+    digest = _resource_digest.get() or _hash
+    return {path: digest(data) for path, data in sorted(content.items())}
+
+
 def _validate_source_identity(source: dict) -> None:
     kind = source.get("type")
     if kind == "git":
@@ -282,7 +323,7 @@ class Bundle:
                 continue
             if safe_path(required) not in self.content:
                 raise ValueError(f"Missing required resource: {required}")
-        resources = {path: _hash(data) for path, data in sorted(self.content.items())}
+        resources = _resource_hashes(self.content)
         for dependency, revision in self.dependencies.items():
             safe_path(dependency)
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", revision):
@@ -914,7 +955,7 @@ class KnowledgeReader:
             # keys and pinned record hashes keep their existing values.
             root = _installed_knowledge().joinpath("data", "skill_library")
             library = _tree(root, "data/skill_library")
-            digest = _hash(_json({path: _hash(data) for path, data in sorted(library.items())}))
+            digest = _hash(_json(_resource_hashes(library)))
             self._library = (library, "sha256:" + digest)
         return self._library
 
