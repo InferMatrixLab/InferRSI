@@ -71,6 +71,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Screen an ordered batch of committed service candidates | CLI `session screen-candidates` or Python `ScreenServiceCandidates` | Experiment-executing / diagnostic records | Run independent attempts or use one Executor-owned parent service with an enrolled Box profile. See [managed candidate search](service-reuse-campaigns.md#managed-candidate-search) |
 | Replay a two-slot CPU fixture | CLI [`stream-pool`](#replay-a-two-slot-cpu-fixture) | Local control records | Explicit synthetic replay only. No candidate execution, device access or native session writes |
 | Inspect settled service attempts | CLI [`stream-pool collect`](#collect-settled-service-records) | JSON on stdout | Quiescent single-stage service roots only. No locks, recovery, execution or promotion |
+| Inspect an offline archive | CLI [`stream-pool archive`](#replay-an-offline-archive) | JSON on stdout | Historical index or synthetic MAP-Elites replay. No session access or dispatch |
 | Prepare and record a fresh native Agent | CLI `agents prepare/dispatch/bind/record/status` | Local records / explicit host handoff | The initiating Agent calls native host tools. Records prevent repeated dispatch; exported host observations do not establish task acceptance. See [native sessions](native-agent-sessions.md) |
 | Discover packaged tasks | CLI `benchmarks list [--iterative]` / `benchmarks show`; Python `benchmark.registry.builtin_tasks` / `describe_task` | Read-only | Reads the installed registry and [task manifests](../benchmarks/engineering-benchmarks.md). The optional filter selects task packages with an `optimization.py` file at their root |
 | Execute one packaged task | CLI `benchmarks run`; Python `apps.workflows.benchmark_operations.run_task` | Experiment-executing | Application launches the task entry, supplies the execution callback and preserves arguments and exit status. The task owns its device, measurement and assessment protocol |
@@ -701,7 +702,7 @@ Use an explicit null `revision` only for a record without an evaluated
 revision because execution never started. The request document must fit
 within 4 MiB. Unknown versions fail before observation.
 
-The proposed v1 index has an integer `version` and a `sessions` array.
+The frozen v1 index has an integer `version` and a `sessions` array.
 Each session has a string `status`, a `records` array and a `gaps` array.
 An observed session includes the following fields.
 
@@ -744,6 +745,123 @@ The [CLI test](../../tests/apps/test_stream_pool_collect.py) replaces the
 example identities, paths and process ID with native CPU fixture values
 and compares every output field and JSON type. Run it from the checkout with
 `python -m pytest tests/apps/test_stream_pool_collect.py -k v1_examples`.
+
+### Replay an offline archive
+
+Choose exactly one input. The command reads only the supplied JSON file and
+prints the result to stdout. Paths in the input are inert identifiers.
+
+```bash
+inferrsi stream-pool archive --report tests/fixtures/stream_pool/v1-report.json
+inferrsi stream-pool archive --synthetic tests/fixtures/stream_pool/archive-log.json
+```
+
+**Historical index.** Use `--report` with the frozen v1 output of
+[`collect`](#collect-settled-service-records). The index preserves native
+eligibility, gaps and failed requests, including `root`, `request_indices`
+and `conflict_key` when present. Every session is excluded as
+`history_only`, even when an attempt is currently eligible. The archive stays
+empty. A v1 report supplies neither a global commit order nor same-window
+canary evidence.
+
+**Synthetic contract data, not a hardware result.** The [example log](../../tests/fixtures/stream_pool/archive-log.json)
+and [expected archive](../../tests/fixtures/stream_pool/archive-result.json)
+exercise the Benchmark fixture through `--synthetic`. Each event and the log
+must carry the example's synthetic label. Rules use the independent
+`map-elites/1` schema. The log contains all snapshots, with each
+`rule_version` naming one definition. No default policy or external protocol
+is loaded. Replay the complete log, including withdrawals.
+
+**Identity and order.** Only the log's nonnegative integer `commit_seq`
+orders events. Identical deliveries collapse by `event_id`. A committed
+round identifies one settlement by `binding.pool_id`, `binding.slot_id`,
+positive integer `binding.slot_generation`, `binding.session_id` and
+`attempt_id`. A new event ID or sequence number cannot change its evidence.
+Identical aliases count once. Conflicting settlements prevent publication.
+Use `accepted_event_ids` to distinguish attempts with the same local name
+in different sessions. Each receipt must match the binding, source revision,
+candidate revision, rule version, attempt, round and reference epoch.
+
+**Admission.** Only committed ordinary rounds with completed receipts,
+an eligible `PASS`, the reason `fixed_checks_satisfied` and a corresponding
+acceptance record can enter. Reference measurements and search-only results
+are excluded. A failed check explains the exclusion in `events`.
+
+- Match the entire execution domain to its snapshot. Freeze task, protocol ID
+  and path, benchmark reference, sampling and all `conditions`, including ID,
+  workload, model, hardware, topology, precision, runtime, timing scope and
+  effective configuration. Each scenario specifies a workload, request count
+  and minimum successes. Every repetition must report the same workload and
+  request count, with successes between the minimum and the request count.
+- The synthetic canary shares the measurement window and matches the frozen
+  manifest, mask and epoch. For every scenario, `valid_positions` repeats the
+  frozen list of distinct zero-based request positions once per repetition.
+  `coverage` counts the verified positions across these repetitions.
+- Verify cleanup in both the cleanup receipt and the execution, including
+  external and any reported client cleanup. S0 is required for classification.
+  A waiver for S2, precheck or quality requires `not_performed` and the exact
+  frozen reason.
+
+**Grid and comparison.** The grid maps the S0 mechanism to an aspect.
+Both S0 and the execution features must agree with that mapping. Ordinary
+prefill share at or below `decode_max` or at or above `prefill_min` enters
+the corresponding outer bin. For a hot switch, relative peak growth up to
+`compact_max` is compact. Other supported launch modes require a restart.
+Coverage uses only reachable `aspect/workload/resource` cells and is null
+with a reason when none are reachable.
+
+Every metric, including a guard outside `ranking`, requires its declared
+scenario, unit, full sample count, in-range samples and matching mean or
+median. Verify the reported signed changes against the receipt's
+`parent_value` and the snapshot's `initial_value`. All regression limits
+must hold. At least one gain objective must improve by a positive amount
+meeting its threshold. These checks only restrict synthetic admission.
+Only the ordered subset in `ranking` can break ties within one domain,
+epoch and cell. Exact equality advances to the next metric. For the first
+unequal metric, a win must exceed the absolute neutral band in that metric's
+units. Otherwise the incumbent stays.
+
+**Refresh and withdrawal.** A `refresh` names its source `rule_version`
+and the proposed **next** `reference_epoch`. Optional `previous_epoch`
+must match the current epoch. A committed, completed `PASS` clears the
+old acceptance list. A failed or incomplete refresh retains it and records
+the reason and resulting state. For a changed domain, provide a distinct
+`target_rule_version` whose snapshot starts at the proposed epoch.
+A stage switch also binds `switch_target` to the target domain's `stage_id`.
+The target waits for a successful refresh, which retires the source domain.
+
+To exercise withdrawal, append the following event to the example's
+`events` array and replay the full log. The output should have no active
+cells and exactly one revocation for `a`.
+
+```json
+{
+  "label": "Synthetic contract data, not a hardware result",
+  "event_id": "withdraw-a",
+  "kind": "withdraw",
+  "target_event_id": "a",
+  "commit_seq": 2,
+  "rule_version": "fixture-a",
+  "reference_epoch": 0,
+  "source_revision": "audit-a",
+  "committed": true,
+  "reason": "sample_retracted"
+}
+```
+
+A `withdraw` targets a known event or alias within its domain.
+`invalidate_reference` retires all survivors in the current epoch.
+Both require `committed: true` and, if supplied, `status: completed`.
+Later withdrawals of inactive entries preserve the reason and source
+revision without revoking twice. Replay rebuilds cells and stagnation
+counts from the surviving observations in commit order.
+
+Exit 0 reports a completed projection, including exclusions. Invalid input,
+unknown or conflicting rules, duplicate JSON members, unknown withdrawal
+targets, conflicting settlements, event IDs or commit positions exit 2
+without printing a partial archive.
+This operation never writes session state, promotes a candidate or starts
+a measurement.
 
 ### Validate/preview a task file — `task validate`, `task preview`
 
