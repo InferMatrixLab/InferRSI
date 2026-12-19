@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1273,8 +1274,21 @@ def test_agent_searches_files_and_cites_only_the_selected_material(session, caps
     assert "current diagnosis" in capsys.readouterr().err
 
 
+@pytest.fixture
+def recovery_corpus(monkeypatch):
+    """Use a small checkout without package records for the repeated fault injections."""
+    from inferrsi.knowledge.atomic import catalog, catalog_selection
+
+    source = Path(__file__).resolve().parents[1] / "fixtures/indexer/ranking-corpus"
+    monkeypatch.setattr(catalog_selection, "installed_skill_root", lambda: source)
+    monkeypatch.setattr(catalog, "open_catalog_selection",
+                        partial(catalog.open_catalog_selection, skill_root=source))
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    return source
+
+
 @pytest.mark.parametrize("window", ["capture", "before_state", "after_state"])
-def test_interrupted_directory_registration(session, capsys, monkeypatch, window):
+def test_interrupted_directory_registration(session, capsys, monkeypatch, recovery_corpus, window):
     state = session / "state.json"
     before = state.read_bytes()
     replace = Path.replace
@@ -1293,7 +1307,6 @@ def test_interrupted_directory_registration(session, capsys, monkeypatch, window
         replace(path, target)
         raise KeyboardInterrupt
 
-    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
     command = ["knowledge", "directory", "--session", str(session)]
     with monkeypatch.context() as fault:
         if window == "capture":
@@ -1324,14 +1337,18 @@ def _assert_registered_directory(session):
     assert len([f for f in folder.rglob("*") if f.is_file()]) == len(record["items"]) > 0
 
 
-def _exit_during_directory(session, monkeypatch, window):
-    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+def _exit_during_directory(session, recovery_corpus, window):
     command = ["knowledge", "directory", "--session", str(session)]
     program = """
 import os, sys
+from functools import partial
 from pathlib import Path
 from inferrsi.apps.cli import main
+from inferrsi.knowledge.atomic import catalog, catalog_selection
 
+source = Path(sys.argv[2])
+catalog_selection.installed_skill_root = lambda: source
+catalog.open_catalog_selection = partial(catalog.open_catalog_selection, skill_root=source)
 replace = Path.replace
 rename = Path.rename
 def crash(path, target):
@@ -1349,10 +1366,10 @@ def publish(path, target):
 
 Path.replace = crash
 Path.rename = publish
-main(sys.argv[2:])
+main(sys.argv[3:])
 """
     result = subprocess.run(
-        [sys.executable, "-c", program, window, *command],
+        [sys.executable, "-c", program, window, str(recovery_corpus), *command],
         env={**os.environ, "PYTHONPATH": str(Path(manager.__file__).resolve().parents[3])},
         capture_output=True, timeout=60,
     )
@@ -1361,8 +1378,8 @@ main(sys.argv[2:])
 
 
 @pytest.mark.parametrize("committed", [False, True])
-def test_directory_recovers_after_process_exit(session, capsys, monkeypatch, committed):
-    command = _exit_during_directory(session, monkeypatch,
+def test_directory_recovers_after_process_exit(session, capsys, recovery_corpus, committed):
+    command = _exit_during_directory(session, recovery_corpus,
                                      "after_state" if committed else "before_state")
     assert not list(session.glob("directory-*"))
     capture, = (session / "knowledge").glob("directory-*.json")
@@ -1383,13 +1400,14 @@ def test_directory_recovers_after_process_exit(session, capsys, monkeypatch, com
 
 
 @pytest.mark.parametrize("damage", ["intact", "missing", "modified", "linked"])
-def test_directory_rechecks_published_files_on_retry(session, capsys, monkeypatch, damage):
-    command = _exit_during_directory(session, monkeypatch, "published")
+def test_directory_rechecks_published_files_on_retry(session, capsys, recovery_corpus, damage):
+    command = _exit_during_directory(session, recovery_corpus, "published")
     marker = session / ".directory.pending"
     capture = session / json.loads(marker.read_bytes())["path"]
     record = json.loads(capture.read_bytes())
     folder = session / record["context_id"]
-    path = folder / record["items"][0]["file"]
+    assert len(record["items"]) > 1
+    path = folder / record["items"][-1]["file"]
     original = path.read_bytes()
     if damage != "intact":
         evidence = {p: p.read_bytes() for p in (marker, capture, session / "state.json")}
