@@ -642,6 +642,55 @@ def test_latest_observation_keeps_previous_round_until_probe_cleanup():
     assert active["pre_check"]["downstream_status"] == "下游评测进行中"
 
 
+def _probe_timing(timing, **extra):
+    plan = {"required_probes": ["L1_A"]}
+    evidence = {
+        "device_executed": True,
+        "executed_probes": ["L1_A"],
+        "probe_results": {"L1_A": {"status": "passed"}},
+        "timing": timing,
+        **extra,
+    }
+    return l1_gate.evaluate_probe_evidence(plan, evidence, candidate_files={"kernels/op.cu"})
+
+
+@pytest.mark.parametrize("timing", [
+    [1], [], "", 0, False,
+    {"speedup_pct": float("nan")}, {"speedup_pct": 10**400},
+    {"center_gain_pct": float("nan")}, {"neighbor_loss_ratio": True},
+    {"max_single_shape_degradation_pct": float("inf")},
+    {"order_bias_pct": float("-inf")}, {"order_bias_pct": False},
+    {"retest_order_bias_pct": "bad"}, {"repeatable": None}, {"repeatable": 1},
+    {"hardware_alignment_boundary": 1}, {"noise_exceeded": "true"},
+    {"order_bias_pct": 12, "retest_order_bias_pct": False, "speedup_pct": True},
+])
+def test_probe_timing_rejects_malformed_evidence(timing):
+    result = _probe_timing(timing, trace_attribution_ok=False)
+    assert result["verdict"] == "INCONCLUSIVE" and result["allow_downstream"] is True
+    assert result["basis"] == "missing_evidence"
+    assert result["private_reason"] == "invalid_timing_evidence"
+
+
+@pytest.mark.parametrize("retest", [None, False, "bad", float("nan"), float("inf"), 10**400, 6])
+def test_probe_timing_excessive_bias_needs_a_usable_retest(retest):
+    result = _probe_timing({"order_bias_pct": 12, "retest_order_bias_pct": retest})
+    assert result["verdict"] == "INCONCLUSIVE" and result["allow_downstream"] is True
+    assert result["basis"] == "noisy_timing"
+    assert result["private_reason"] == "persistent_timing_noise"
+
+
+def test_probe_timing_preserves_defaults_and_hard_failures():
+    assert _probe_timing(None)["verdict"] == "PASS"
+    assert _probe_timing({"speedup_pct": None, "noise_exceeded": False})["verdict"] == "PASS"
+    assert _probe_timing({"order_bias_pct": 12})["basis"] == "noisy_timing"
+    assert _probe_timing({"order_bias_pct": 12, "retest_order_bias_pct": 0})["verdict"] == "PASS"
+    assert _probe_timing({"noise_exceeded": True})["basis"] == "noisy_timing"
+    assert _probe_timing({"max_single_shape_degradation_pct": 6})["verdict"] == "FAIL"
+    hard = _probe_timing({"repeatable": None}, precision_ok=False)
+    assert hard["verdict"] == "FAIL" and hard["allow_downstream"] is False
+    assert hard["private_reason"] == "precision_failed"
+
+
 def test_cpu_verdict_engine_shapes_cliffs_degradation_and_hard_gates():
     corpus = {
         "real": [f"real-{i}" for i in range(30)],

@@ -208,6 +208,7 @@ This task ships `optimization.py` (`has_iterative_protocol == true`) and appears
 ```bash
 inferrsi session start benchmark qwen4-35b-ttft-npu \
   --session <session-dir> \
+  --condition current-agent-with-rsi \
   --rounds <N> --max-minutes <M> --evaluation-timeout-seconds <T> \
   --evaluation-args '--prepared <prepared-dir> --repo <vllm-ascend-repo> --model-path <local-qwen4-w4a8-dir> --reference-trial <baseline-dir> --reference-identity <baseline-identity.json>'
 ```
