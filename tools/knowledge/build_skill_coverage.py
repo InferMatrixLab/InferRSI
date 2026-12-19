@@ -4,6 +4,7 @@ import sys
 from difflib import unified_diff
 from pathlib import Path
 
+from inferrsi.knowledge.atomic._skill_owners import discover
 from inferrsi.knowledge.atomic.searchspace_index import (
     BOLD,
     HEADING,
@@ -21,11 +22,6 @@ from inferrsi.knowledge.atomic.searchspace_index import CATALOG as INDEX
 from inferrsi.knowledge.atomic.searchspace_index import INDEX as COORDINATE_INDEX
 from inferrsi.knowledge.atomic.searchspace_index import MATRIX as SEARCHSPACE
 from inferrsi.knowledge.atomic.searchspace_index import RESOURCES as SHORT
-
-if __package__:
-    from .skill_owners import discover
-else:  # Direct invocation from the checkout.
-    from skill_owners import discover
 
 OUTPUT = Path("docs/skill-coverage.generated.md")
 REFERENCE = Path("docs/reference-matrix.md")
@@ -231,8 +227,9 @@ def render(rows, unregistered, documents, dead, digest):
         "",
         "| Field | Owner of the fact |",
         "|---|---|",
-        "| Skill id, canonical path, backend | "
-        "[`skill-index.json`](../src/inferrsi/knowledge/data/skill_library/skill-index.json) |",
+        "| Skill id, canonical path, backend | Reviewed entries in "
+        "[`skill-index.json`](../src/inferrsi/knowledge/data/skill_library/skill-index.json) "
+        "plus [candidate discovery](guides/knowledge/knowledge-contribution-workflow.md) |",
         "| Declared task, status, validation state, provenance readsets | "
         "the skill's `SKILL.md` frontmatter |",
         "| Declared applicability conditions, workflow input/output/failure/refusal | "

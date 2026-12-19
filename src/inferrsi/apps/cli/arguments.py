@@ -714,6 +714,44 @@ def _session_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentPa
     return root
 
 
+def _stream_pool_parser(
+    *, entry_protocol: str | None = None, action: str | None = None
+) -> argparse.ArgumentParser:
+    """Select an explicit offline grammar without changing the original replay grammar."""
+    root, commands = _parser_root(entry_protocol=entry_protocol)
+    if action in ("collect", "archive"):
+        pool = commands.add_parser("stream-pool", allow_abbrev=False)
+        actions = pool.add_subparsers(dest="pool_action", required=True)
+        if action == "archive":
+            command = actions.add_parser(
+                "archive", allow_abbrev=False,
+                description="Index a v1 report or replay synthetic MAP-Elites events offline.",
+            )
+            inputs = command.add_mutually_exclusive_group(required=True)
+            inputs.add_argument("--report", type=Path, help="Historical v1 JSON (index only)")
+            inputs.add_argument("--synthetic", type=Path, help="Synthetic Benchmark replay log")
+            return root
+        command = actions.add_parser(
+            "collect", allow_abbrev=False,
+            description="Read quiescent single-stage service sessions and print a v1 JSON index.",
+        )
+        inputs = command.add_mutually_exclusive_group(required=True)
+        inputs.add_argument("--session", type=Path, action="append", help="Audit root (repeatable)")
+        inputs.add_argument("--request", type=Path, help="JSON batch of bound attempt requests")
+        return root
+    command = commands.add_parser(
+        "stream-pool", allow_abbrev=False,
+        description="Two-slot CPU replay. Synthetic contract data, not a hardware result.",
+        epilog="Slot roots are relative to the fixture. Extend a run by appending events in order.",
+    )
+    command.add_argument("--pool-root", type=Path, required=True, help="Owns control/replay.json")
+    command.add_argument(
+        "--fixture", type=Path, required=True,
+        help="JSON with pool_id, two slots (slot_id, slot_generation, root) and ordered events",
+    )
+    return root
+
+
 def parser(*, parser_class=argparse.ArgumentParser, historical=False,
            entry_protocol: str | None = None) -> argparse.ArgumentParser:
     """Build the live CLI, or also recognize retired spellings when decoding recorded argv."""
@@ -1688,6 +1726,13 @@ def _session_arguments(commands) -> None:
                          help="Read one source and return a suggestion with a verified quote")
 
 
+class _ReadResource(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        # Python 3.10 strips a literal "--" even in --resource=--. For this
+        # single-value option only, it arrives as [] (an empty string stays "").
+        setattr(namespace, self.dest, "--" if values == [] else values)
+
+
 def _read_arguments(commands) -> None:
     """Register the same Read grammar for complete and command-specific parsers."""
     read = commands.add_parser(
@@ -1734,7 +1779,7 @@ def _read_arguments(commands) -> None:
         help="Omit the resource inventory; content reads already omit it. "
              "The revision still covers the full bundle",
     )
-    read.add_argument("--resource",
+    read.add_argument("--resource", action=_ReadResource,
                       help="Read a UTF-8 bundle key or a link relative to the primary body")
     _read_sources(read)
 

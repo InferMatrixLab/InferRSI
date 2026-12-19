@@ -243,19 +243,39 @@ def _skill_search_source(text: str) -> tuple[str, dict | None]:
     return text[:match.start(1)] + header + text[match.end(1):], metadata
 
 
-def skill_views(root, *, file_fingerprints=True, record_id: str | None = None):
+def _skill_catalog(root) -> tuple[bytes, bytes, bytes | None]:
+    """Return registry and manifest bytes, plus compiled inputs for a local overlay."""
+    from ._skill_build import checkout_catalog
+
+    overlay = checkout_catalog(root)
+    if overlay is not None:
+        return (
+            overlay["skill-index.json"].encode(),
+            overlay[f"{COMPILED}/{_source_snapshot.MANIFEST}"].encode(),
+            overlay[f"{COMPILED}/{INPUTS}"].encode(),
+        )
+    registry = root.joinpath("skill-index.json").read_bytes()
+    return registry, root.joinpath(COMPILED).joinpath(_source_snapshot.MANIFEST).read_bytes(), None
+
+
+def skill_views(root, *, file_fingerprints=True, record_id: str | None = None,
+                _catalog=_skill_catalog):
     """The only compiled inputs are YAML headers and immutable source hashes."""
-    built = root.joinpath(COMPILED)
-    snapshot = json.loads(built.joinpath(_source_snapshot.MANIFEST).read_bytes())
-    revision, registry_hash = _source_snapshot._snapshot(snapshot)
-    raw = root.joinpath("skill-index.json").read_bytes()
-    if file_fingerprints and hashlib.sha256(raw).hexdigest() != registry_hash:
-        raise ValueError("Skill registry disagrees with its pinned snapshot")
+    raw, manifest, compiled = _catalog(root)
+    snapshot = json.loads(manifest)
+    # Retained-source Find omits v1 fingerprints. A derived registry always
+    # requires proof of the bytes served, even for the hash-free projection.
+    version = snapshot.get("schema_version") if isinstance(snapshot, dict) else None
+    revision, registry_hash = _source_snapshot._snapshot(
+        snapshot, registry_bytes=raw if file_fingerprints or version == 2 else None,
+    )
     registry = json.loads(raw)
     if registry.get("schema_version") != 1 or not isinstance(registry.get("skills"), dict):
         raise ValueError("Invalid packaged skill registry")
     entries = registry["skills"]
-    inputs = json.loads(built.joinpath(INPUTS).read_bytes())
+    if compiled is None:
+        compiled = root.joinpath(COMPILED).joinpath(INPUTS).read_bytes()
+    inputs = json.loads(compiled)
     if not isinstance(inputs, dict) or (record_id is None and entries.keys() != inputs.keys()):
         raise ValueError("Compiled skill IDs disagree with registry")
     for name, registration in entries.items():
@@ -398,12 +418,12 @@ def authored_records(root) -> list[dict]:
 
 
 def knowledge_records(
-    *, file_fingerprints: bool = True, include_skill_views: bool = True,
+    *, file_fingerprints: bool = True, include_skill_views: bool = True, _catalog=_skill_catalog,
 ) -> list[dict[str, Any]]:
     root = _package_files(files("inferrsi")).joinpath("knowledge", "data", "skill_library")
     records = authored_records(root)
     if include_skill_views:
-        for view in skill_views(root, file_fingerprints=file_fingerprints):
+        for view in skill_views(root, file_fingerprints=file_fingerprints, _catalog=_catalog):
             parts = (view["backend"], "skills", view["title"] + ".json")
             _validate_record(view, "inferrsi", parts)
             records.append(view)
@@ -541,7 +561,7 @@ def search_knowledge(query: str = "", *, ranking_policy: RankingPolicy = DEFAULT
 
 
 def lookup_record(
-    record_id: str, *, file_fingerprints: bool = True, package_root=None,
+    record_id: str, *, file_fingerprints: bool = True, package_root=None, _catalog=_skill_catalog,
 ) -> dict | None:
     """Validate a single package owner without parsing unrelated records or skill sidecars."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", record_id):
@@ -555,6 +575,7 @@ def lookup_record(
     if re.fullmatch(r"inferrsi\.[a-z0-9]+\.skills\.[a-z0-9_]+", record_id):
         for view in skill_views(
             package_root, record_id=record_id, file_fingerprints=file_fingerprints,
+            _catalog=_catalog,
         ):
             if record is not None:
                 raise ValueError(f"Duplicate knowledge ID: {record_id}")

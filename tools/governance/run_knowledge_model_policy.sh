@@ -4,7 +4,7 @@
 # is the single retry owner, so it refetches main and runs the checker again.
 # A plan file carries the targets an attempt already settled, so a retry spends its bounded time
 # on the remaining work instead of re-publishing the same verdicts and starving the tail again.
-# The checker scopes the plan to the trusted base; a different base discards it.
+# A new base discards verdicts. Only deferred PR/head identities can cross that boundary.
 set -uo pipefail
 
 attempts=3

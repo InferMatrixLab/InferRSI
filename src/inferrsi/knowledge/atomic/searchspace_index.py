@@ -119,24 +119,16 @@ def _coordinate_inputs(
     registry_bytes = catalog.read_bytes()
     sources["catalog_sha256"] = hashlib.sha256(registry_bytes).hexdigest()
     registrations = skill_registrations(root / LIBRARY)
-    registry_record = json.loads(registry_bytes)
-    registry = registry_record.get("skills") if isinstance(registry_record, dict) else None
-    if not isinstance(registry, dict) or registrations.keys() != registry.keys():
+    # The reviewed catalog is one input. Newly discovered owners are covered
+    # by the path-sensitive metadata digest below, even before matrix review.
+    if catalog.read_bytes() != registry_bytes:
         raise StaleSearchspaceIndex("SearchSpace registry changed during reading")
     paths = {}
     hashes = {}
     skills = {}
     for name, (directory, backend) in registrations.items():
-        entry = registry[name]
-        if (
-            not isinstance(entry, dict)
-            or not isinstance(entry.get("path"), str)
-            or (root / LIBRARY / entry["path"]).resolve() != directory
-            or entry.get("backend") != backend
-        ):
-            raise StaleSearchspaceIndex("SearchSpace registry changed during reading")
-        paths[name] = f"{entry['path']}/SKILL.md"
-        entrypoint = root / LIBRARY / paths[name]
+        entrypoint = directory / "SKILL.md"
+        paths[name] = entrypoint.relative_to(root / LIBRARY).as_posix()
         sidecar = entrypoint.with_name("metadata.json")
         if captured is not None:
             captured[entrypoint] = _file_version(entrypoint)
@@ -407,8 +399,11 @@ class SearchspaceIndex:
                 self.matrix_sha256 == _sha256(self._checkout / MATRIX)
                 and self._source["catalog_sha256"] == _sha256(self._checkout / CATALOG)
                 and all(_file_version(path) == version for path, version in self._versions.items())
+                and skill_registrations(self._skill_root) == {
+                    name: (item.directory, item.backend) for name, item in self._inputs.items()
+                }
             )
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise StaleSearchspaceIndex(
                 f"SearchSpace sources became unavailable during Find. {regenerate}"
             ) from exc

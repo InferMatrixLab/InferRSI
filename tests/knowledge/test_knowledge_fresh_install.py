@@ -19,6 +19,7 @@ fresh-venv path for local or extra isolation.
 import hashlib
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+
+from tests.knowledge.skill_inventory import skill_owners
 
 REPO = Path(__file__).resolve().parents[2]
 SKILLS = REPO / "src" / "inferrsi" / "knowledge" / "data" / "skill_library"
@@ -72,7 +75,7 @@ def _short_source_copy(workspace: Path) -> Path:
     resource names. A wheel build under a long checkout path can exceed Windows'
     260-character limit inside its own build tree, so the inputs are staged under
     the short workspace before the build. The copy carries no Git metadata, so
-    the build reads an explicit pretend version.
+    use an explicit version and stage the same verified inputs as an sdist.
     """
     source = workspace / "source"
     source.mkdir()
@@ -80,6 +83,8 @@ def _short_source_copy(workspace: Path) -> Path:
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.egg-info"))
     for name in ("pyproject.toml", "README.md", "LICENSE", "MANIFEST.in"):
         shutil.copyfile(REPO / name, source / name)
+    stage = runpy.run_path(str(REPO / "src/_catalog_build.py"))["stage_catalog"]
+    stage(REPO, source / "src", sdist=True)
     return source
 
 
@@ -284,6 +289,7 @@ def _check_installed_doctor(python, package, workspace):
 def test_installed_wheel_outside_the_checkout_holds_every_resource_byte_for_byte():
     """K02-3: a real install resolves the same resource list and bytes as the checkout."""
     source_tree = REPO / "src" / "inferrsi"
+    owners = skill_owners(SKILLS)
     expected = {}
     for root in (source_tree / "knowledge" / "data", source_tree / "resources" / "repo_packs"):
         for path in root.rglob("*"):
@@ -304,6 +310,12 @@ def test_installed_wheel_outside_the_checkout_holds_every_resource_byte_for_byte
         python = _venv_python(venv)
 
         build_input = _short_source_copy(workspace)
+        for output in ("skill-index.json", "_compiled/inputs.json", "_compiled/_provenance.json"):
+            path = SKILLS / output
+            staged = build_input / path.relative_to(REPO)
+            expected[path.relative_to(source_tree).as_posix()] = hashlib.sha256(
+                staged.read_bytes()
+            ).hexdigest()
         _pip(python, "install", str(build_input))
 
         script = workspace / "inventory.py"
@@ -319,6 +331,13 @@ def test_installed_wheel_outside_the_checkout_holds_every_resource_byte_for_byte
         package = Path(payload["package"]).resolve()
         assert not package.is_relative_to(REPO)
         assert package.is_relative_to(venv)
+        library = package.parent / SKILLS.relative_to(source_tree)
+        registry = json.loads((library / "skill-index.json").read_bytes())["skills"]
+        missing = sorted(owners.keys() - registry.keys())
+        assert not missing, f"Unregistered checkout skills: {missing}"
+        assert {name: row["path"] for name, row in registry.items()} == owners
+        for name, path in owners.items():
+            assert (library / path / "SKILL.md").is_file(), name
         assert payload["inventory"] == expected
 
         find_command = [str(python), "-I", "-X", "utf8", "-m", "inferrsi", "find", "graph mode",

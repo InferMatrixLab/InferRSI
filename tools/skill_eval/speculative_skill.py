@@ -171,11 +171,12 @@ class Comparator:
         files = candidates.members(candidate)
         if set(files) != self.original.keys():
             raise ValueError("Skill candidate changed the frozen bundle membership")
-        edits = {
-            name: path.read_text(encoding="utf-8")
-            for name, path in files.items()
-            if path.read_bytes() != self.original[name]
-        }
+        edits = {}
+        for name, path in files.items():
+            content = path.read_bytes()
+            if content != self.original[name]:
+                # materialize checks the frozen front matter byte for byte.
+                edits[name] = content.decode("utf-8")
         if set(edits) - set(self.config["allowed_paths"]):
             raise ValueError("Skill candidate changed a protected resource")
         comparison = copy.deepcopy(self.config["comparison"])
