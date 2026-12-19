@@ -1760,19 +1760,21 @@ def assess(
                     f"Candidate Needle recall gate failed at concurrency {conc}: "
                     f"{cm['needle_recall']:.3f} < {gates['min_needle_recall']:.3f}"
                 )
+            # Cancellation near a speedup of 1 affects the gain in percentage points.
+            # Apply the tolerance only to the target. Zero gain must still fail.
             minimum = gates["min_improvement_pct"]
             if gain_pct <= 0:
                 failed.append(
                     f"TTFT gain gate failed at concurrency {conc}: "
-                    f"TTFT did not improve (gain {gain_pct:.12g}%)"
+                    f"TTFT did not improve (gain {gain_pct:.12g}%, minimum {minimum:.15g}%)"
                 )
-            # Subtracting a ratio near 1 loses precision in percentage points.
             elif gain_pct < minimum and not math.isclose(
                 gain_pct, minimum, rel_tol=0.0, abs_tol=1e-12
             ):
                 failed.append(
                     f"TTFT gain gate failed at concurrency {conc}: "
-                    f"{gain_pct:.12g}% < {minimum:.12g}%"
+                    f"{gain_pct:.12g}% gain, {minimum:.15g}% required "
+                    f"(short by {minimum - gain_pct:.3g} percentage points)"
                 )
             tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
             if not positive(cm["tpot_median_ms"]):
@@ -1783,7 +1785,8 @@ def assess(
             elif _exceeds_tpot_limit(cm["tpot_median_ms"], tpot_limit):
                 failed.append(
                     f"Decode TPOT regression gate failed at concurrency {conc}: "
-                    f"{cm['tpot_median_ms']:.12g} ms > {tpot_limit:.12g} ms"
+                    f"{cm['tpot_median_ms']:.12g} ms, limit {tpot_limit:.12g} ms "
+                    f"(above the limit by {cm['tpot_median_ms'] - tpot_limit:.3g} ms)"
                 )
 
         result.update(verdict="FAIL" if failed else "PASS", reasons=failed)

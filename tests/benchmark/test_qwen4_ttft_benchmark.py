@@ -640,12 +640,16 @@ def _comparison(tmp_path, **overrides):
     [
         (10, 50, 13.799999, "PASS", True, ""),
         (10, 50, 13.800000, "PASS", True, ""),
-        (10, 50, 13.800001, "FAIL", False, "13.800001"),
+        (10, 50, 13.800001, "FAIL", False, "above the limit by 1e-06 ms"),
         (10, 89.999999, 12, "PASS", True, ""),
         (10, 90.000000, 12, "PASS", True, ""),
-        (10, 90.000001, 12, "FAIL", True, "9.999999"),
+        (10, 90.000001, 12, "FAIL", True, "short by 1e-06 percentage points"),
+        # The shortfall exceeds tolerance but both percentages round to 10 at 12 digits.
+        (10.000000000002, 90, 12, "FAIL", True, "10.000000000002% required"),
         (0.00025, 99.99975, 12, "PASS", True, ""),
         (0, 100, 12, "FAIL", True, "did not improve"),
+        (0, 99.999999, 12, "PASS", True, ""),
+        (10, 100, 12, "FAIL", True, "minimum 10%"),
     ],
 )
 def test_ttft_task_limits(tmp_path, minimum, ttft_ms, tpot_ms, verdict, quality_ok, reason):
