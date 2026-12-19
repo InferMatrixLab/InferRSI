@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import os
 import re
 
 from ... import __version__
 from .task_input import yaml_parser
+
+SKILL_REFERENCE = "references/optimization-components.md"
+
+
+def components_enabled() -> bool:
+    """Only the invoking host selects the optional CLI view."""
+    return os.getenv("INFERRSI_AGENT_GUIDANCE") == "1"
 
 
 def validate_capabilities(document: dict) -> None:
@@ -56,6 +64,61 @@ def validate_capabilities(document: dict) -> None:
             raise ValueError("an unavailable plugin operation must have a nonempty reason_code")
 
 
+_CLI_ACTIONS = (
+    ("Session", "session.status", "session status", "observe",
+     "Read best, budget and gates using only the exact session status --session DIR command",
+     "session", "--session DIR", "Original status with optional agent_guidance"),
+    ("Session", "evidence.read", "session status --round-receipt", "observe",
+     "Verify a retained round", "completed_round",
+     "N --session DIR", "Verified round receipt"),
+    ("Session", "session.wait", "session wait", "observe", "Wait for one attempt", "async_box",
+     "--session DIR --attempt ID --until settled", "Settled observation or provisional timeout"),
+    ("Session", "session.recover", "session recover", "device", "Recover interrupted work",
+     "recovery",
+     "--session DIR", "Updated session and cleanup status"),
+    ("Session", "session.refresh", "session refresh-references", "device",
+     "Restore comparable references", "service",
+     "--session DIR --reason TEXT "
+     "(--conditions FILE | --next-stage | --stage-config FILE | --drift)",
+     "Updated reference epoch"),
+    ("Session", "session.resume", "session resume", "session_write",
+     "Resume an eligible session", "continuation",
+     "--session DIR --reason TEXT", "Resumed session status"),
+    ("Knowledge", "knowledge.directory", "knowledge directory", "session_write",
+     "Browse local files with your own tools or cite a file used in a candidate",
+     "knowledge_enabled_non_service_search", "--session DIR [--cite ID/FILE]",
+     "Directory id, path and a knowledge_directory inventory for local search. "
+     "For --knowledge-ref use the delivered_context reference.path returned by --cite"),
+    ("Profiler", "profile.analyze", "profile summarize", "offline_cpu",
+     "Summarize a capture", "capture",
+     "--directory DIR --capture-id ID", "Decoded profile summary"),
+    ("Profiler", "profile.capture", "session profile", "device",
+     "Request diagnostic backfill", "reproducible_settled_service_round",
+     "--session DIR --round N", "Diagnostic capture status"),
+    ("Analyzer", "profile.compare", "profile compare", "offline_cpu",
+     "Compare paired profiles using the frozen bindings digest from an independent workload record",
+     "verified_manifest_and_bindings_sha256_from_independent_workload_record",
+     "--directory DIR --manifest FILE --bindings-sha256 SHA256",
+     "Evidence availability and paired changes"),
+    ("Analyzer", "session.diagnose", "session diagnose", "session_write",
+     "Record a supported bottleneck", "measurement",
+     "--session DIR --bottleneck TEXT --evidence FILE", "Session with retained diagnosis"),
+    ("Evaluation", "session.baseline", "session baseline", "device",
+     "Measure original implementation", "project",
+     "--session DIR", "Baseline measurement and session status"),
+    ("Evaluation", "candidate.screen", "session screen-candidates", "device",
+     "Screen hypotheses", "screening_protocol",
+     "--session DIR --candidate CHECKOUT", "Screening observations"),
+    ("Evaluation", "candidate.evaluate", "session round", "device",
+     "Evaluate a frozen candidate", "round_admission",
+     "--session DIR --candidate PATH --hypothesis TEXT [--knowledge-ref RECEIPT]",
+     "Round result or provisional attempt ID"),
+    ("Evaluation", "session.final", "session final", "device",
+     "Retest selected candidate", "final_admission",
+     "--session DIR", "Independent final assessment"),
+)
+
+
 def capabilities(bundle_identity: dict | None = None) -> dict:
     """Describe this interpreter/runtime, without project access or host probing."""
     digest = None
@@ -85,5 +148,14 @@ def capabilities(bundle_identity: dict | None = None) -> dict:
             "reason_code": None if available else "missing_pyyaml",
         }],
     }
+    if components_enabled():
+        result["protocol_minor"] = 1
+        result["skill_reference"] = SKILL_REFERENCE
+        result["cli_actions"] = [
+            {"component": component, "id": name, "command": command,
+             "effect": effect, "purpose": purpose, "requires": requires,
+             "inputs": inputs, "returns": output}
+            for component, name, command, effect, purpose, requires, inputs, output in _CLI_ACTIONS
+        ]
     validate_capabilities(result)
     return result

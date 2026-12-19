@@ -27,6 +27,7 @@ from ...knowledge.atomic.source_catalog import (
     KNOWLEDGE_SCOPES,
     REPO_TYPES,
 )
+from .plugin import components_enabled
 from .task_input import FIELDS as TASK_FIELDS
 
 # Mirror benchmark.indexer_comparison.INDEXER_METRICS here so parser() stays free
@@ -1512,6 +1513,13 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         "knowledge", help="Browse installed Knowledge or inspect catalog records",
     )
     actions = knowledge.add_subparsers(dest="knowledge_action", required=True)
+    if not historical and components_enabled():
+        directory = actions.add_parser(
+            "directory", help="Browse a session's authorized local knowledge as read-only files",
+        )
+        directory.add_argument("--session", type=Path, required=True)
+        directory.add_argument("--cite", metavar="ID/FILE",
+                               help="Retain a used file for session round --knowledge-ref")
     actions.add_parser(
         "navigation", help="Show the installed L0 Task and reference directory as JSON",
     )
