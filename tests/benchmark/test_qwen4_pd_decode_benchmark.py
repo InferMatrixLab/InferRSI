@@ -7,6 +7,7 @@ they do not qualify real Ascend NPU execution or Qwen4 model accuracy.
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -849,9 +850,7 @@ def _check_needle_recall(tmp_path, render, hits):
     assert report["quality"]["candidate"]["needle_recall"] == hits / 6
     ok = hits == 6
     assert report["verdict"] == ("PASS" if ok else "FAIL"), report["reasons"]
-    opt = load_task_module("qwen4-35b-pd-decode-npu", "optimization")
-    assert qwen4_pd._iterative_quality_passed(report, policy) is ok
-    assert opt._quality_passed(report, policy) is ok
+    _assert_iterative_quality(report, policy, ok)
 
 
 @pytest.mark.parametrize("suffix,verdict", [("。", "PASS"), ("X", "INCONCLUSIVE")])
@@ -874,6 +873,185 @@ def test_replay_archived_needle_hit(comparison, suffix, verdict):
     assert report["verdict"] == verdict, report["reasons"]
     if verdict == "INCONCLUSIVE":
         assert any("Inconsistent needle_matched flag" in reason for reason in report["reasons"])
+
+
+def _latency_comparison(tmp_path, **overrides):
+    gates = {
+        "min_improvement_pct": 10.0,
+        "max_tpot_regression_pct": 15.0,
+        "max_tpot_p95_ms": None,
+        "max_ttft_regression_pct": 15.0,
+        "min_needle_recall": 1.0,
+        "max_repetition_ratio": 0.35,
+    }
+    gates.update(overrides)
+    plan, base, cand, bi, ci = _comparison(tmp_path, gates=gates)
+    _set_trial_timings(base, ttft_ms=100, tpot_ms=12, decode_span_s=0.6)
+    return plan, base, cand, bi, ci
+
+
+def _assert_iterative_quality(report, policy, expected):
+    opt = load_task_module("qwen4-35b-pd-decode-npu", "optimization")
+    assert qwen4_pd._iterative_quality_passed(report, policy) is expected
+    assert opt._quality_passed(report, policy) is expected
+
+
+@pytest.mark.parametrize(
+    ("timing", "metric", "limit_ms", "gate"),
+    [
+        ("ttft_ms", "ttft_p95_ms", 115.0, "TTFT P95"),
+        ("tpot_ms", "tpot_median_ms", 13.8, "Decode TPOT"),
+    ],
+)
+@pytest.mark.parametrize("offset_ns", [-1, 0, 1])
+def test_latency_regression_boundary(
+    tmp_path, timing, metric, limit_ms, gate, offset_ns
+):
+    plan, base, cand, bi, ci = _latency_comparison(tmp_path)
+    policy, _, _ = qwen4_pd.load_prepared(plan)
+    # Keep the Decode span fixed. One ns/token moves the last token by 31 ns
+    # relative to the first in each of the two 32-token requests.
+    observed_ms = limit_ms + offset_ns / 1e6
+    _set_trial_timings(cand, **{timing: observed_ms}, decode_span_s=0.45)
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+
+    case, = report["cases"]
+    assert case["candidate"][metric] == pytest.approx(observed_ms, rel=0, abs=1e-12)
+    assert case["observed_speedup"] == pytest.approx(4 / 3)
+    _assert_iterative_quality(report, policy, offset_ns <= 0)
+    if offset_ns <= 0:
+        assert report["verdict"] == "PASS", report["reasons"]
+        assert report["speedup"] == pytest.approx(4 / 3)
+        assert report["reasons"] == []
+    else:
+        assert report["verdict"] == "FAIL"
+        assert report["speedup"] is None
+        reason, = report["reasons"]
+        assert reason.startswith(f"{gate} regression gate failed at C=2")
+        assert f"observed {observed_ms:.15g} ms" in reason
+        assert f"limit {limit_ms:g} ms exceeded by 1e-06 ms" in reason
+
+
+def test_latency_limits_do_not_relax_absolute_tpot_cap(tmp_path):
+    # The smallest representable change to the literal SLO still matters.
+    cap = math.nextafter(13.8, 0.0)
+    plan, base, cand, bi, ci = _latency_comparison(tmp_path, max_tpot_p95_ms=cap)
+    policy, _, _ = qwen4_pd.load_prepared(plan)
+    _set_trial_timings(cand, ttft_ms=115, tpot_ms=13.8, decode_span_s=0.45)
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "FAIL"
+    reason, = report["reasons"]
+    assert reason.startswith("Decode TPOT P95 SLO failed")
+    _assert_iterative_quality(report, policy, False)
+
+
+def test_latency_limits_do_not_change_throughput_target(tmp_path):
+    plan, base, cand, bi, ci = _latency_comparison(tmp_path)
+    policy, _, _ = qwen4_pd.load_prepared(plan)
+    _set_trial_timings(cand, ttft_ms=115, tpot_ms=13.8, decode_span_s=0.59)
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "FAIL"
+    assert report["speedup"] is None
+    reason, = report["reasons"]
+    assert reason.startswith("Decode throughput gain gate failed")
+    _assert_iterative_quality(report, policy, True)
+
+
+@pytest.mark.parametrize("offset_ns", [-1, 0, 1])
+def test_interpolated_ttft_boundary_in_second_cohort(tmp_path, offset_ns):
+    plan, base, cand, bi, ci = _comparison(tmp_path, concurrencies=[2, 1])
+    policy, _, _ = qwen4_pd.load_prepared(plan)
+    _set_trial_timings(base, ttft_ms=100, decode_span_s=0.6)
+    _set_trial_timings(cand, ttft_ms=100, decode_span_s=0.45)
+    doc = qwen4_pd.read(cand / "result.json")
+    cohort = doc["cohorts"][1]
+    assert cohort["concurrency"] == 1
+    # P95 interpolates to 115 ms even though the slower request takes 116 ms.
+    # Shift dispatch only so the Decode span and per-token times cannot move.
+    for row, ms in zip(cohort["requests"], (96, 116), strict=True):
+        ttft_ns = ms * 1_000_000 + offset_ns
+        row["dispatch_ns"] = row["first_token_ns"] - ttft_ns
+        row["ttft_ms"] = ttft_ns / 1e6
+        row["e2e_ms"] = (row["last_token_ns"] - row["dispatch_ns"]) / 1e6 + 1.0
+        qwen4_pd.write(cand / (row["id"] + ".json"), row)
+    devices = doc["decode_devices"]
+    cohort["metrics"] = qwen4_pd.summarize_throughput_cohort(
+        cohort["requests"], cohort["wall_seconds"], devices, total_devices=2 * devices
+    )
+    qwen4_pd.write(cand / "result.json", doc)
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    first, second = report["cases"]
+    assert first["candidate"]["ttft_p95_ms"] == 100
+    assert second["candidate"]["ttft_p95_ms"] == pytest.approx(
+        115 + offset_ns / 1e6, rel=0, abs=1e-12
+    )
+    _assert_iterative_quality(report, policy, offset_ns <= 0)
+    if offset_ns > 0:
+        assert report["verdict"] == "FAIL"
+        reason, = report["reasons"]
+        assert reason.startswith("TTFT P95 regression gate failed at C=1")
+    else:
+        assert report["verdict"] == "PASS", report["reasons"]
+        assert report["speedup"] == pytest.approx(4 / 3)
+
+
+@pytest.mark.parametrize("offset_ns", [0, 1])
+def test_long_ttft_retains_nanosecond_resolution(tmp_path, offset_ns):
+    # At this scale a relative tolerance of 1e-12 alone would admit a full ns.
+    plan, base, cand, bi, ci = _latency_comparison(tmp_path)
+    policy, _, _ = qwen4_pd.load_prepared(plan)
+    _set_trial_timings(base, ttft_ms=1_000_000, decode_span_s=0.6, wall_s=1200)
+    _set_trial_timings(
+        cand, ttft_ms=1_150_000 + offset_ns / 1e6, decode_span_s=0.45, wall_s=1200
+    )
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == ("FAIL" if offset_ns else "PASS"), report["reasons"]
+    _assert_iterative_quality(report, policy, offset_ns == 0)
+    if offset_ns:
+        reason, = report["reasons"]
+        assert "observed 1150000.000001 ms, limit 1150000 ms" in reason
+
+
+@pytest.mark.parametrize(
+    ("metric", "value", "expected"),
+    [
+        ("tpot_median_ms", 0.0, False),
+        ("tpot_median_ms", -1.0, False),
+        ("tpot_median_ms", math.nan, False),
+        ("tpot_median_ms", math.inf, False),
+        ("ttft_p95_ms", math.inf, False),
+        ("ttft_p95_ms", math.nan, True),
+    ],
+)
+def test_iterative_latency_guards(metric, value, expected):
+    # Exercise only the helpers' existing guards. Non-finite measurements
+    # cannot be serialized as task evidence.
+    policy = {
+        "concurrencies": [2],
+        "gates": {
+            "max_tpot_regression_pct": 15,
+            "max_ttft_regression_pct": 15,
+            "min_needle_recall": 1,
+            "max_repetition_ratio": 0.35,
+        },
+    }
+    report = {
+        "verdict": "PASS",
+        "quality": {"candidate": {"needle_recall": 1, "max_repetition_ratio": 0}},
+        "cases": [
+            {
+                "baseline": {"tpot_median_ms": 12.0, "ttft_p95_ms": 100.0},
+                "candidate": {
+                    "max_repetition_ratio": 0,
+                    "tpot_median_ms": 12.0,
+                    "ttft_p95_ms": 100.0,
+                    metric: value,
+                },
+            }
+        ],
+    }
+    _assert_iterative_quality(report, policy, expected)
 
 
 def test_repetition_ratio_helper():
