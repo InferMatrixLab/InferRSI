@@ -135,6 +135,15 @@ def nonnegative(value: object) -> bool:
     )
 
 
+def _exceeds_regression_limit(value_ms: float, limit_ms: float) -> bool:
+    # A percentage-derived limit can round just below equality. Cap the relative
+    # tolerance at half a clock tick so even a long TTFT cannot hide a 1 ns overrun.
+    return value_ms > limit_ms and (
+        value_ms - limit_ms >= 0.5e-6
+        or not math.isclose(value_ms, limit_ms, rel_tol=1e-12, abs_tol=0.0)
+    )
+
+
 def percentile(values: list[float], pct: float) -> float:
     ordered = sorted(values)
     if len(ordered) == 1:
@@ -3773,10 +3782,12 @@ def assess(
             tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
             if not positive(cm["tpot_median_ms"]):
                 failed.append(f"Candidate Decode TPOT must be positive at C={conc}")
-            elif cm["tpot_median_ms"] > tpot_limit:
+            elif _exceeds_regression_limit(cm["tpot_median_ms"], tpot_limit):
                 failed.append(
                     f"Decode TPOT regression gate failed at C={conc}: "
-                    f"{cm['tpot_median_ms']:.2f} ms > {tpot_limit:.2f} ms"
+                    f"observed {cm['tpot_median_ms']:.15g} ms, "
+                    f"limit {tpot_limit:.15g} ms exceeded by "
+                    f"{cm['tpot_median_ms'] - tpot_limit:.6g} ms"
                 )
             max_tpot_p95 = gates["max_tpot_p95_ms"]
             if max_tpot_p95 is not None and cm["tpot_p95_ms"] > max_tpot_p95:
@@ -3785,10 +3796,12 @@ def assess(
                     f"{cm['tpot_p95_ms']:.2f} ms > {gates['max_tpot_p95_ms']:.2f} ms"
                 )
             ttft_limit = bm["ttft_p95_ms"] * (1.0 + gates["max_ttft_regression_pct"] / 100.0)
-            if cm["ttft_p95_ms"] > ttft_limit:
+            if _exceeds_regression_limit(cm["ttft_p95_ms"], ttft_limit):
                 failed.append(
                     f"TTFT P95 regression gate failed at C={conc}: "
-                    f"{cm['ttft_p95_ms']:.2f} ms > {ttft_limit:.2f} ms"
+                    f"observed {cm['ttft_p95_ms']:.15g} ms, "
+                    f"limit {ttft_limit:.15g} ms exceeded by "
+                    f"{cm['ttft_p95_ms'] - ttft_limit:.6g} ms"
                 )
 
         result.update(verdict="FAIL" if failed else "PASS", reasons=failed)
@@ -4373,13 +4386,15 @@ def _iterative_quality_passed(assess_report: dict, policy: dict) -> bool:
         if cm["max_repetition_ratio"] > gates["max_repetition_ratio"]:
             return False
         tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
-        if not positive(cm["tpot_median_ms"]) or cm["tpot_median_ms"] > tpot_limit:
+        if not positive(cm["tpot_median_ms"]) or _exceeds_regression_limit(
+            cm["tpot_median_ms"], tpot_limit
+        ):
             return False
         max_tpot_p95 = gates.get("max_tpot_p95_ms")
         if max_tpot_p95 is not None and cm["tpot_p95_ms"] > max_tpot_p95:
             return False
         ttft_limit = bm["ttft_p95_ms"] * (1.0 + gates["max_ttft_regression_pct"] / 100.0)
-        if cm["ttft_p95_ms"] > ttft_limit:
+        if _exceeds_regression_limit(cm["ttft_p95_ms"], ttft_limit):
             return False
     return True
 
