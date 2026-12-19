@@ -50,10 +50,8 @@ def _decode_name(raw: bytes) -> str:
         ) from None
 
 
-def _untracked_facts(repo: Path, name: str, exclude: Path | None) -> dict | None:
+def _untracked_facts(repo: Path, name: str) -> dict:
     path = repo / name
-    if exclude and path.absolute().is_relative_to(Path(exclude).resolve()):
-        return None
     if path.is_symlink():
         return {"path": name, "contents": "symlink", "sha256": _file_digest(path)}
     if path.is_dir():
@@ -110,11 +108,20 @@ def repository_identity(repo: str | Path, exclude: Path | None = None) -> dict:
         # generated artifacts can be excluded; tracked changes remain evidence.
         diff = git("diff", "--binary", "HEAD", "--", ".")
         untracked = []
+        excluded = os.path.normcase(Path(exclude).resolve()) if exclude is not None else None
+        excluded_dir = os.path.join(excluded, "") if excluded is not None else ""
+        # Git emits lexical names relative to repo. Compare path components
+        # without constructing a Path for each generated file or following links.
+        repo_dir = os.path.join(os.path.normcase(repo), "")
         for raw in git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0"):
-            if raw:
-                facts = _untracked_facts(repo, _decode_name(raw), exclude)
-                if facts:
-                    untracked.append(facts)
+            if not raw:
+                continue
+            name = _decode_name(raw)
+            if excluded is not None:
+                absolute = repo_dir + os.path.normcase(name)
+                if absolute == excluded or absolute.startswith(excluded_dir):
+                    continue
+            untracked.append(_untracked_facts(repo, name))
         submodules = []
         if (repo / ".gitmodules").is_file():
             submodules = [
