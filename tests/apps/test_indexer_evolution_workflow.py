@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import json
+import sys
+from copy import deepcopy
+from functools import lru_cache
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +16,7 @@ from inferrsi.apps.cli import main
 from inferrsi.apps.workflows.indexer_evolution import run_indexer_evolution
 from inferrsi.harness.manager.search.indexer_evolution import collect_session_trace_evidence
 from inferrsi.harness.records.service_io import ATTEMPT_PLAN_SCHEMA
+from inferrsi.knowledge.atomic import skill_catalog
 from inferrsi.knowledge.ranking_policy import (
     DEFAULT_RANKING_POLICY,
     RankingPolicy,
@@ -28,6 +34,70 @@ def _write_json(path: Path, payload: object) -> Path:
     return path
 
 
+def _record_worker_peak(request, when):
+    if sys.platform == "linux":
+        import resource
+
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        request.node.user_properties.append((f"worker_maxrss_{when}_evolution_kib", peak))
+
+
+@pytest.fixture
+def reuse_skill_yaml(monkeypatch, request):
+    """Share only parsing within one evolution test, never discovery or verification."""
+    yaml = skill_catalog._yaml()
+    parsed = lru_cache(maxsize=128)(yaml.safe_load)
+
+    def load(header):
+        # Bound cached input to 8 MiB, excluding parsed objects and Python overhead.
+        if len(header.encode("utf-8")) > 64 * 1024:
+            return yaml.safe_load(header)
+        # The real frontmatter reader removes embedded metadata from the mapping.
+        return deepcopy(parsed(header))
+
+    # Keep this local to skill frontmatter. Other YAML users still see real PyYAML.
+    reader = SimpleNamespace(safe_load=load, YAMLError=yaml.YAMLError)
+    monkeypatch.setattr(skill_catalog, "_yaml", lambda: reader)
+    _record_worker_peak(request, "before")
+    try:
+        yield parsed.cache_info
+    finally:
+        stats = parsed.cache_info()
+        parsed.cache_clear()
+        request.node.user_properties.extend([
+            ("skill_yaml_hits", stats.hits), ("skill_yaml_misses", stats.misses),
+        ])
+        _record_worker_peak(request, "after")
+
+
+def test_evolution_yaml_reuse_isolates_reads_and_rechecks_input(reuse_skill_yaml):
+    def read(header):
+        return skill_catalog._frontmatter_parts(BytesIO(b"---\n" + header + b"---\n"))
+
+    header = (
+        b"items: &items [one]\nalias: *items\n"
+        b'metadata:\n  inferrsi: |\n    {"name": "sample"}\n'
+    )
+    first, metadata = read(header)
+    first["items"].append("changed")
+    metadata.clear()
+    again, metadata = read(header)
+    assert again["items"] == ["one"] and again["alias"] is again["items"]
+    assert metadata == {"name": "sample"}
+    assert reuse_skill_yaml().hits == 1
+    assert read(header.replace(b"one", b"two"))[0]["items"] == ["two"]
+    assert reuse_skill_yaml().misses == 2
+
+    for _ in range(2):
+        with pytest.raises(ValueError, match="Invalid skill YAML"):
+            read(b"items: [\n")
+    assert reuse_skill_yaml().misses == 4
+    oversized = b"name: " + b"x" * (64 * 1024) + b"\n"
+    assert len(read(oversized)[0]["name"]) == 64 * 1024
+    assert reuse_skill_yaml().currsize == 2
+
+
+@pytest.mark.usefixtures("reuse_skill_yaml")
 def test_cli_deterministic_evolution_runs_end_to_end_on_dev_fixture(tmp_path, capsys):
     """Deterministic control finds improvement on dev fixture, reruns, and gates holdout."""
     space = RankingSpace(bounds={"applicability": (0.0, 6.0, 2.0)}, base=DEFAULT_RANKING_POLICY)
@@ -167,6 +237,7 @@ def test_cli_refuses_existing_output_and_incomplete_provider_flags(tmp_path, cap
     assert not (tmp_path / "missing_provider").exists()
 
 
+@pytest.mark.usefixtures("reuse_skill_yaml")
 def test_cli_dev_session_ingests_service_reuse_session_end_to_end(tmp_path, capsys, legacy_records):
     """CLI ``--dev-session`` ingests a real-layout service_reuse session and emits H1 policy."""
     svc = tmp_path / "svc_session"
@@ -326,6 +397,7 @@ def test_indexer_ingests_scoped_captures_from_new_attempt_plan(campaign, tmp_pat
         assert not output.exists()
 
 
+@pytest.mark.usefixtures("reuse_skill_yaml")
 def test_workflow_pins_dev_and_holdout_suites_and_rejects_late_or_mutated_suites(tmp_path):
     """Missing holdout at prepare time or swapped dev/holdout mid-run never yields acceptance."""
     from inferrsi.harness.manager.search.indexer_evolution import IndexerEvolutionController
@@ -477,6 +549,7 @@ def test_workflow_pins_dev_and_holdout_suites_and_rejects_late_or_mutated_suites
         )
 
 
+@pytest.mark.usefixtures("reuse_skill_yaml")
 def test_max_rounds_exhaustion_finalizes_terminal_h0_and_feeds_round_history(tmp_path):
     """Exhausting max_rounds persists completed_h0_retained and feeds round-1 outcome to round 2."""
     from inferrsi.harness.manager.search.indexer_evolution import IndexerEvolutionController
