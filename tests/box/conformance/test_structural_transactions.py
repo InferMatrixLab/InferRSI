@@ -3,6 +3,8 @@
 import builtins
 import importlib
 import linecache
+import os
+import subprocess
 import sys
 import zipfile
 from contextlib import closing
@@ -1217,6 +1219,72 @@ def test_same_line_direct_calls_check_each_fallback_signature(
     assert id(module.Model.score) == original_binding and instance.report(other) == (17, 31, 5)
 
 
+def test_same_line_unpacked_calls_allow_callable_fallback(setup, monkeypatch):
+    module, _, _, box = setup
+    monkeypatch.setattr(module.Parent, "score", lambda self, item: item, raising=False)
+    score = "\n    def score(self, item):\n        return item + 1\n"
+    source = BASE + score + "\n    def report(self, *args, **kw):\n" + (
+        "        return self.score(*args), self.score(**kw)\n"
+    )
+    assert box.install(patch(box, module.__name__, source))["code"] == "ok"
+    instance = module.Model()
+    original = module.Model.score
+    assert instance.report(17, item=19) == (18, 20)
+
+    removed = source.replace(score, "")
+    assert box.install(patch(box, module.__name__, removed, name="fallback"))["code"] == "ok"
+    assert instance.report(17, item=19) == (17, 19)
+    assert box.uninstall("fallback")["code"] == "ok"
+    assert module.Model.score is original and instance.report(17, item=19) == (18, 20)
+
+
+def test_same_line_read_does_not_hide_direct_call(setup, monkeypatch):
+    module, _, _, box = setup
+    monkeypatch.setattr(
+        module.Parent, "score", lambda self, left, right: left + right, raising=False
+    )
+    score = "\n    def score(self, item):\n        return item + 1\n"
+    source = BASE + score + "\n    def report(self):\n        return self.score, self.score(31)\n"
+    assert box.install(patch(box, module.__name__, source))["code"] == "ok"
+    instance = module.Model()
+    original = module.Model.score
+
+    removed = source.replace(score, "")
+    result = box.install(patch(box, module.__name__, removed, name="invalid"))
+    assert result["code"] == "restart_required" and module.Model.score is original
+    call, value = instance.report()
+    assert (call(17), value) == (18, 32)
+
+    monkeypatch.setattr(module.Parent, "score", lambda self, item: item)
+    assert box.install(patch(box, module.__name__, removed, name="fallback"))["code"] == "ok"
+    call, value = instance.report()
+    assert (call(17), value) == (17, 31)
+    assert box.uninstall("fallback")["code"] == "ok"
+    assert module.Model.score is original and instance.report()[1] == 32
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="Debug ranges were added in Python 3.11")
+def test_same_line_fallbacks_without_debug_ranges(tmp_path):
+    # Run the real compiler without columns and reuse the ordinary CPU conformance cases.
+    test_path = Path(__file__).resolve()
+    result = subprocess.run(
+        [
+            sys.executable, "-B", "-X", "no_debug_ranges", "-m", "pytest", "-q",
+            "-p", "no:cacheprovider", "--tb=short", "--basetemp", str(tmp_path / "pytest"),
+            f"{test_path}::test_known_direct_call_checks_live_fallback_signature",
+            f"{test_path}::test_same_line_direct_calls_check_each_fallback_signature",
+            f"{test_path}::test_same_line_unpacked_calls_allow_callable_fallback",
+            f"{test_path}::test_same_line_read_does_not_hide_direct_call",
+            f"{test_path}::test_same_line_finally_does_not_use_a_shadowed_receivers_signature",
+            f"{test_path}::test_same_line_non_call_read_does_not_inherit_an_unrelated_call_shape",
+        ],
+        cwd=test_path.parents[3],
+        env={**os.environ, "PYTEST_ADDOPTS": "", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+        capture_output=True, text=True, timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_same_line_finally_does_not_use_a_shadowed_receivers_signature(setup, monkeypatch):
     module, _, _, box = setup
     monkeypatch.setattr(module.Parent, "score", lambda self, item: item, raising=False)
@@ -1238,6 +1306,19 @@ def test_same_line_finally_does_not_use_a_shadowed_receivers_signature(setup, mo
     assert instance.report(other) == 5
     assert box.uninstall("fallback")["code"] == "ok"
     assert id(module.Model.score) == original_binding
+
+    # Recompile the caller in the same transaction. Both frames must point to the
+    # final source line, even when validation gives the two attribute loads distinct lines.
+    updated = removed.replace("return 5", "return 7")
+    assert box.install(patch(box, module.__name__, updated, name="rewrite"))["code"] == "ok"
+    assert instance.report(other) == 7
+    with pytest.raises(AttributeError) as error:
+        instance.report(None)
+    caller = error.value.__traceback__.tb_next
+    assert caller.tb_frame.f_code is module.Model.report.__code__
+    assert caller.tb_lineno == caller.tb_next.tb_lineno == len(updated.splitlines())
+    assert box.uninstall("rewrite")["code"] == "ok"
+    assert id(module.Model.score) == original_binding and instance.report(other) == 5
 
 
 def test_direct_call_checks_prospective_fallback_signature(setup):
