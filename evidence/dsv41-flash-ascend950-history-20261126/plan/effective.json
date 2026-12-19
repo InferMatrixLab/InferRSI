@@ -1,0 +1,73 @@
+{
+  "issue": 1655,
+  "period": [
+    "2026-10-31",
+    "2026-11-26"
+  ],
+  "plan_status": "reconstructed after execution",
+  "baseline": {
+    "vllm_ascend_commit": "3b31886237ed65c435e0965b10e8002ff5769766",
+    "vllm_ascend_version": "v0.27.1rc1",
+    "vllm_commit": "6e448d0ea9bf3d88d898b65449ca6dc2aec170ac",
+    "vllm_version": "v0.27.1"
+  },
+  "model": {
+    "format": "official native FP8/FP4; Engram FP8/E8M0",
+    "repository": "deepseek-ai/DeepSeek-V4.1-Flash",
+    "revision": "55f597c92cc1d1d307450ffc84869c90f4834360"
+  },
+  "v21": {
+    "block_size": 128,
+    "capture_sizes": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      48,
+      72,
+      96
+    ],
+    "concurrency": 128,
+    "context": 1048576,
+    "dataset": "GPQA Diamond",
+    "dataset_hub": "ModelScope",
+    "dataset_revision": null,
+    "device_count": 8,
+    "dp": 8,
+    "dspark_tokens": 5,
+    "ep": true,
+    "evalscope_version": "1.14.1",
+    "graph": "FULL_DECODE_ONLY",
+    "items": 198,
+    "kv_dtype": "bfloat16",
+    "max_batched_tokens": 4096,
+    "max_sequences": 64,
+    "max_tokens": 262144,
+    "quantization": "deepseek_v4_fp8",
+    "repetitions": 1,
+    "retries": 0,
+    "reused_prior_responses": 0,
+    "runner_version": 2,
+    "sdk_retries": 0,
+    "seed": 1024,
+    "split": "train",
+    "stream": true,
+    "temperature": 1.0,
+    "thinking": true,
+    "timeout_seconds": 172800,
+    "top_p": 1.0,
+    "train_file_revision": "a80d702519042a0dadaff048289cc008839a8e22",
+    "dataset_sha256": "514eb956ff0f47448621996533cfd30882130cec57984e267846c0e1d58fc50f",
+    "device": "Ascend 950DT",
+    "runtime_reported": {
+      "torch": "2.10.0+cpu",
+      "torch_npu": "2.10.0.post4",
+      "vllm": "0.27.1"
+    }
+  },
+  "source_scope": "Upstream commits are pinned. The candidate digests in patch/lineage.json identify reconstructed file sets only.",
+  "runtime_scope": "Partial worker checks. No complete image or loaded binary identity across launches.",
+  "dataset_scope": "File revision and SHA-256 for the retained ModelScope GPQA split. No dataset-wide revision was pinned."
+}

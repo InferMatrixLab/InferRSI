@@ -61,6 +61,15 @@
         "Final ABBA, full visual acceptance and cross-hardware reference quality remain incomplete; all latency targets remain unmet."
       ]
     },
+    "dsv41-flash-ascend950-history-20261126": {
+      "kind": "campaign",
+      "manifests": [],
+      "external": [
+        "Historical adaptation record for Issue #1655. The campaign verdict remains INCONCLUSIVE.",
+        "The compact index supports local accounting and arithmetic checks. No external archive is required.",
+        "Original requests, labels, timings, source snapshots, sessions and runtime logs remain controlled."
+      ]
+    },
     "h3-ref2va-ascend-history-20261118": {
       "kind": "campaign",
       "manifests": [],
