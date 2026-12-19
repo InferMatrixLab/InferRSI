@@ -51,5 +51,10 @@ def reuse_skill_yaml(monkeypatch, request):
 
 
 @pytest.fixture
+def reuse_navigation_yaml(monkeypatch, request):
+    yield from _reuse_skill_yaml(monkeypatch, request, "navigation")
+
+
+@pytest.fixture
 def reuse_comparison_yaml(monkeypatch, request):
     yield from _reuse_skill_yaml(monkeypatch, request, "comparison")
