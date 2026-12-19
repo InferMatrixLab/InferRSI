@@ -6,7 +6,7 @@ import shutil
 from dataclasses import replace
 from pathlib import Path
 
-from inferrsi.apps.cli.arguments import parser
+from inferrsi.apps.cli.arguments import _session_parser, parser
 from inferrsi.harness.executor import service_revision
 from inferrsi.harness.executor.candidates import identity
 from inferrsi.harness.manager import StartProjectSession
@@ -65,8 +65,14 @@ def service_review(root, conditions, revision, config, protocol, *, python, eval
     )
 
 
+def parse_project_start(arguments):
+    words = list(arguments)
+    build = _session_parser if words[:3] == ["session", "start", "project"] else parser
+    return build().parse_args(words)
+
+
 def calibrated_start(arguments):
-    args = parser().parse_args(arguments)
+    args = parse_project_start(arguments)
     if args.evaluation_config is not None:
         config = json.loads(args.evaluation_config.read_text())
         path = service_review(
