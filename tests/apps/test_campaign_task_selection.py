@@ -82,7 +82,11 @@ def _check_portable_methods(root, cli):
         assert len(json.loads(opened)["content"].encode()) == hit["next_read_content_bytes"]
     candidates, candidate_doc = _scoped(root, DIFFUSION_CUE, "--limit", "32", cli=cli)
     assert candidate_doc["request"]["backend"] == "cuda"
-    assert PORTABLE_METHODS <= {hit["material_ref"] for hit in candidates["items"]}
+    portable = [hit for hit in candidates["items"] if hit["material_ref"] in PORTABLE_METHODS]
+    assert {hit["material_ref"] for hit in portable} == PORTABLE_METHODS
+    for hit in portable:
+        _, opened = cli(root, *hit["read_args"])
+        assert len(json.loads(opened)["content"].encode()) == hit["next_read_content_bytes"]
 
 
 def test_campaign_search_returns_portable_methods_and_records_counts(tmp_path):
