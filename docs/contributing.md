@@ -55,14 +55,16 @@ implementing module under `apps/host/platforms/`. That
 module owns the command name and the discovery boundary. Reuse the common AB/BA loop,
 cleanup and adjudication. See [extension contracts](architecture.md#where-to-extend).
 
-For a finding, edit one [record](../src/inferrsi/knowledge/data/skill_library/records/README.md). For a procedure, edit its registered owner. Commit changed skill sources, then regenerate the two build inputs with `python tools/knowledge/build_skill_index.py --source-revision <source-commit>`. Verify with the same command plus `--check`. The catalog constructs schema-1 views when requested. See the [knowledge contribution workflow](guides/knowledge/knowledge-contribution-workflow.md).
+For a finding, edit one [record](../src/inferrsi/knowledge/data/skill_library/records/README.md). For a procedure, edit its owner directory. A standard candidate needs only its `SKILL.md` and supporting files. Commit them before building. The ordinary build derives the registry, headers and hashes from the pinned checkout. See the [knowledge contribution workflow](guides/knowledge/knowledge-contribution-workflow.md).
 
 Run `python tools/knowledge/build_skill_coverage.py` to generate a local
 [coverage report](skill-coverage.md). Find computes SearchSpace coordinates in
 memory on request. To export them from the same checkout, run
 `python tools/knowledge/build_skill_coverage.py --searchspace-index`. Neither
 file belongs in a commit. Add `--check` to compare an existing export without
-writing. The index records resource and lifecycle stage pairs from the
+writing. After switching branches, rerun the command for each export you use.
+Find rejects a stale coordinate export.
+The index records resource and lifecycle stage pairs from the
 numbered matrix's Candidate Skills column. Supplementary,
 unknown, explicitly excluded and conflicting Skills have no matchable pairs.
 The Python reader `load_searchspace_index(checkout)` verifies both the source
@@ -97,9 +99,9 @@ The [skill library](../src/inferrsi/knowledge/data/skill_library/README.md) owns
 procedures, metadata, references and cases. The seven primary inference skills live in
 `tasks/`. The main agent loads one before searching for evidence. The historical router
 supports explicit reads. Categorize supporting knowledge by its primary purpose as
-system-specific implementation, engineering playbook, cross-stage workflow or casebook. Follow the library navigation for its subcategory. Maintain
-the registered stable IDs and their categorized paths in `skill-index.json`, then refresh
-the compiled build inputs with `tools/knowledge/build_skill_index.py`. Keep all skill
+system-specific implementation, engineering playbook, cross-stage workflow or casebook. Follow the library navigation for its subcategory. Existing assignments remain
+reviewed inputs. The [catalog builder](../tools/README.md) infers a new candidate's
+backend from a supported path or reads an explicit local declaration. Keep all skill
 content in the canonical library. Preserve source state and
 `UNKNOWN` license declarations; moving content does not resolve licensing.
 
@@ -107,11 +109,10 @@ Keep all library content in English. Engine procedures belong under
 `systems/engines/<engine>/` and the collection router under
 `workflows/research/inference-engine-research/`, with their sub-skills and references.
 Keep a skill's supporting Markdown and JSON in its owner directory. At the
-library root, `README.md` describes the library and `skill-index.json` maps
-stable skill IDs to their owners. Place independent findings in `records/`
-and shared search configuration in `config/`. The index builder writes the
-two generated catalog inputs to `_compiled/`. See the
-[directory contract](guides/knowledge/knowledge-layout.md#directory-contract).
+library root, `README.md` describes the library. Place independent findings in
+`records/` and shared search configuration in `config/`. Leave the historical
+registry and compiled snapshot in place. The package carries its own derived copy.
+See the [directory contract](guides/knowledge/knowledge-layout.md#directory-contract).
 Catalog abstracts link to packaged bodies via `skill_documents.original` for
 migrated skills or `skill_documents.en` for engine procedures. Update
 affected source content and catalog records together. Source snapshot revisions

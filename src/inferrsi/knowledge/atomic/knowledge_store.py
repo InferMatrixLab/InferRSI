@@ -21,7 +21,7 @@ from .knowledge_operations import (
     _json,
     safe_path,
 )
-from .source_catalog import COMPILED, authored_records, packaged_skill_id
+from .source_catalog import _skill_catalog, authored_records, packaged_skill_id
 
 
 def _protected(skill_root: Path | None) -> list[Path]:
@@ -112,9 +112,8 @@ class KnowledgeStore:
 
         # A source archive can withhold a registered Skill's body and still reserve its ID.
         root = files("inferrsi").joinpath("knowledge", "data", "skill_library")
-        snapshot = json.loads(root.joinpath(COMPILED, _source_snapshot.MANIFEST).read_bytes())
-        raw = root.joinpath("skill-index.json").read_bytes()
-        _source_snapshot._snapshot(snapshot, registry_bytes=raw)
+        raw, snapshot, _ = _skill_catalog(root)
+        _source_snapshot._snapshot(json.loads(snapshot), registry_bytes=raw)
         registry = json.loads(raw)
         if registry.get("schema_version") != 1 or not isinstance(registry.get("skills"), dict):
             raise ValueError("Invalid packaged skill registry")

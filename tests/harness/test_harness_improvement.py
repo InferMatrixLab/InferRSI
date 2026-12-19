@@ -318,13 +318,20 @@ def test_rerun_with_unstable_baseline_is_rejected(tmp_path):
 def test_metadata_prefix_cannot_be_changed_via_crlf_or_embedded_delimiter(
         tmp_path, newline, description):
     config, repo = fixture(tmp_path)
-    path = repo / "library/selected/SKILL.md"
+    relative = "library/selected/SKILL.md"
     source = newline.join(("---", "name: selected", f"description: {description}",
                            "license: UNKNOWN", "---", "Old body", ""))
-    path.write_bytes(source.encode())
-    git(repo, "add", "library/selected/SKILL.md")
+    expected = source.encode("utf-8")
+    (repo / relative).write_bytes(expected)
+    # Freeze the exact line endings even when Git normalizes text on add.
+    oid = git(repo, "hash-object", "-w", "--no-filters", "--", relative)
+    git(repo, "update-index", "--cacheinfo", "100644", oid, relative)
     git(repo, "commit", "--quiet", "-m", "Fixture metadata prefix")
     config["baseline"] = git(repo, "rev-parse", "HEAD")
+    blob = subprocess.check_output(
+        ["git", "cat-file", "blob", config["baseline"] + ":" + relative], cwd=repo,
+    )
+    assert blob == expected
     # Body-only changes remain valid with both supported front-matter encodings.
     config["proposals"]["inv"] = {"selected/SKILL.md": source.replace("Old body", "INV enabled")}
     improve.prepare(config, repo, tmp_path / "valid")
