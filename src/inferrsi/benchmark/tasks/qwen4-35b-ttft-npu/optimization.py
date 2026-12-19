@@ -453,7 +453,11 @@ def _quality_passed(assess_report: dict, policy: dict) -> bool:
         if cm["needle_recall"] < gates["min_needle_recall"]:
             return False
         tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
-        if not _positive(cm["tpot_median_ms"]) or cm["tpot_median_ms"] > tpot_limit:
+        # Match the standalone evaluator's inclusive TPOT limit during replay.
+        tpot = cm["tpot_median_ms"]
+        if not _positive(tpot) or (
+            tpot > tpot_limit and not math.isclose(tpot, tpot_limit, rel_tol=1e-12)
+        ):
             return False
     return True
 

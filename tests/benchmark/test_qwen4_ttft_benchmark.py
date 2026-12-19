@@ -586,7 +586,11 @@ def _write_identity_pair(
 
 @pytest.fixture
 def comparison(tmp_path):
-    plan = _prepare_synthetic(tmp_path)
+    return _comparison(tmp_path)
+
+
+def _comparison(tmp_path, **overrides):
+    plan = _prepare_synthetic(tmp_path, **overrides)
     base, cand = tmp_path / "baseline", tmp_path / "candidate"
     with sse_service() as (url, _):
         port = _url_port(url)
@@ -629,6 +633,40 @@ def comparison(tmp_path):
     qwen4.write(cand / "result.json", doc)
     _scale_trial_timings(cand, ttft_scale=0.5, tpot_scale=1.0)
     return plan, base, cand, bi, ci
+
+
+@pytest.mark.parametrize(
+    "minimum,ttft_ms,tpot_ms,verdict,quality_ok,reason",
+    [
+        (10, 50, 13.799999, "PASS", True, ""),
+        (10, 50, 13.800000, "PASS", True, ""),
+        (10, 50, 13.800001, "FAIL", False, "13.800001"),
+        (10, 89.999999, 12, "PASS", True, ""),
+        (10, 90.000000, 12, "PASS", True, ""),
+        (10, 90.000001, 12, "FAIL", True, "9.999999"),
+        (0.00025, 99.99975, 12, "PASS", True, ""),
+        (0, 100, 12, "FAIL", True, "did not improve"),
+    ],
+)
+def test_ttft_task_limits(tmp_path, minimum, ttft_ms, tpot_ms, verdict, quality_ok, reason):
+    gates = {
+        "min_improvement_pct": minimum,
+        "max_tpot_regression_pct": 15.0,
+        "min_needle_recall": 1.0,
+    }
+    plan, base, cand, bi, ci = _comparison(tmp_path, gates=gates)
+    policy, _, _ = qwen4.load_prepared(plan)
+    _set_trial_timings(base, ttft_ms=100, tpot_ms=12)
+    _set_trial_timings(cand, ttft_ms=ttft_ms, tpot_ms=tpot_ms)
+
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    opt = load_task_module("qwen4-35b-ttft-npu", "optimization")
+    assert report["verdict"] == verdict, report["reasons"]
+    assert qwen4._iterative_quality_passed(report, policy) is quality_ok
+    assert opt._quality_passed(report, policy) is quality_ok
+    if reason:
+        assert len(report["reasons"]) == 1
+        assert reason in report["reasons"][0]
 
 
 def test_offline_assessment_passes_and_recomputes_2x_speedup(comparison, capsys):
