@@ -111,7 +111,7 @@ _CLI_ACTIONS = (
      "--session DIR --candidate CHECKOUT", "Screening observations"),
     ("Evaluation", "candidate.evaluate", "session round", "device",
      "Evaluate a frozen candidate", "round_admission",
-     "--session DIR --candidate PATH --hypothesis TEXT",
+     "--session DIR --candidate PATH --hypothesis TEXT [--knowledge-ref RECEIPT]",
      "Round result or provisional attempt ID"),
     ("Evaluation", "session.final", "session final", "device",
      "Retest selected candidate", "final_admission",

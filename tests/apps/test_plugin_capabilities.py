@@ -50,7 +50,9 @@ def test_capabilities_source_runtime_and_legacy_main_call(capsys, monkeypatch):
     )
     for action in actions:
         assert action["effect"] and action["inputs"] and action["returns"]
-    assert "--hypothesis" in next(a["inputs"] for a in actions if a["id"] == "candidate.evaluate")
+    evaluate, = (a for a in actions if a["id"] == "candidate.evaluate")
+    assert "--hypothesis" in evaluate["inputs"]
+    assert "[--knowledge-ref RECEIPT]" in evaluate["inputs"]
     assert result == {
         "protocol_major": 1, "protocol_minor": 1, "runtime_version": __version__,
         "content_sha256": None,

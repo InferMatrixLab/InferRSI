@@ -1298,6 +1298,34 @@ def recovery_corpus(monkeypatch):
     return source
 
 
+def test_catalog_connects_directory_citation_to_candidate_round(session, capsys, recovery_corpus):
+    assert main(["plugin", "capabilities", "--json"]) == 0
+    actions = {row["id"]: row for row in json.loads(capsys.readouterr().out)["cli_actions"]}
+
+    def invoke(name, **values):
+        action = actions[name]
+        inputs, _, optional = action["inputs"].partition(" [")
+        tokens = inputs.split()
+        option = optional.removesuffix("]").split()
+        if option and option[-1] in values:
+            tokens.extend(option)
+        values["DIR"] = str(session)
+        args = [*action["command"].split(), *(values.get(t, t) for t in tokens)]
+        assert main(args) == 0
+        return json.loads(capsys.readouterr().out)
+
+    directory = invoke("knowledge.directory")
+    selected = next(p for p in Path(directory["path"]).rglob("*.md")
+                    if "source alpha" in p.read_text(encoding="utf-8"))
+    cited = invoke("knowledge.directory", **{"ID/FILE": selected.relative_to(session).as_posix()})
+    ref = cited["reference"]["path"]
+    assert cited["reference"]["kind"] == "delivered_context"
+    candidate = session / "work/candidate.py"
+    candidate.write_text("FACTOR = 2\n", encoding="utf-8")
+    result = invoke("candidate.evaluate", PATH=str(candidate), TEXT="Test factor 2", RECEIPT=ref)
+    assert result["latest_observation"]["knowledge_refs"] == [ref]
+
+
 @pytest.mark.parametrize("window", ["capture", "before_state", "after_state"])
 def test_interrupted_directory_registration(session, capsys, monkeypatch, recovery_corpus, window):
     state = session / "state.json"

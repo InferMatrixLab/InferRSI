@@ -118,7 +118,10 @@ own local search tools. Both commands below register evidence in the session.
 | `knowledge directory --session DIR --cite ID/FILE` | `delivered_context` | For a file that influenced the candidate, pass this `reference.path` to `session round --knowledge-ref`. |
 
 Use the returned `id` for `ID` and the file path relative to `path` for
-`FILE`. The inventory alone does not establish that a file was read.
+`FILE`. In the `candidate.evaluate` input synopsis, `RECEIPT` is the
+`reference.path` from the citation. Repeat `--knowledge-ref RECEIPT` for
+each file used, or omit it when no files were used. The inventory alone
+does not establish that a file was read.
 Search terms remain local. A new diagnosis requires a new directory.
 Knowledge-off, pending attempts and service reuse cannot use this entry.
 The session lock protects registration of both references. Files
