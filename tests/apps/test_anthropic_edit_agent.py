@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+import os
 from dataclasses import replace
 
 import pytest
@@ -46,13 +47,18 @@ def submit():
 
 
 @pytest.fixture
-def fixture(tmp_path):
+def initial_source():
+    return b"# initial visible linear scan\n"
+
+
+@pytest.fixture
+def fixture(tmp_path, initial_source):
     root = tmp_path / "exposed"
     root.mkdir()
-    (root / "task.json").write_text('{"request":"optimize public synthetic CPU work"}\n')
-    (root / "candidate.py").write_text("# initial visible linear scan\n")
-    (root / "contract.md").write_text("Public candidate contract.\n")
-    (tmp_path / "oracle.py").write_text("hidden oracle sentinel\n")
+    (root / "task.json").write_bytes(b'{"request":"optimize public synthetic CPU work"}\n')
+    (root / "candidate.py").write_bytes(initial_source)
+    (root / "contract.md").write_bytes(b"Public candidate contract.\n")
+    (tmp_path / "oracle.py").write_bytes(b"hidden oracle sentinel\n")
     spec = {"kind": edit.KIND, "provider": "yibuapi", "endpoint": provider.ENDPOINT,
             "api_version": "2023-06-01", "max_requests": 8, "max_output_tokens": 4096,
             "max_request_bytes": 1048576, "max_read_bytes": 65536, "max_tool_calls": 24}
@@ -141,7 +147,10 @@ def test_real_write_check_measure_feedback_rewrite_and_exact_final_snapshot(fixt
             **raw, "actor_sha256": answer["actor_sha256"]})
 
 
-def test_all_actual_revision_bytes_retained_before_checks(fixture):
+@pytest.mark.parametrize("initial_source", [
+    b"# initial visible linear scan\n", b"# initial visible linear scan\r\n",
+], ids=["lf", "crlf"])
+def test_all_actual_revision_bytes_retained_before_checks(fixture, initial_source):
     retained = []
     def retain(source, metadata, deadline):
         assert type(source) is bytes and deadline == 600
@@ -153,8 +162,8 @@ def test_all_actual_revision_bytes_retained_before_checks(fixture):
     answer, *_ = run(fixture, [read_task(), work("# first\n", "1"), work("# final\n", "2"),
                               submit()], retain=retain, checks=checks)
     assert [m["revision"] for _, m in retained] == [0, 1, 2]
-    assert [s for s, _ in retained] == [b"# initial visible linear scan\n", b"# first\n",
-                                      b"# final\n"]
+    assert [s for s, _ in retained] == [initial_source, b"# first\n", b"# final\n"]
+    assert retained[0][1]["sha256"] == hashlib.sha256(initial_source).hexdigest()
     assert retained[-1][1]["sha256"] == answer["sha256"]
 
 
@@ -215,6 +224,15 @@ def test_no_arbitrary_commands_paths_or_workloads(fixture, name, args):
         run(fixture, [read_task(), response(call(name, args))])
 
 
+def _symlink_or_skip(link, target, *, target_is_directory=False):
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except OSError as error:
+        if os.name == "nt" and error.winerror == 1314:
+            pytest.skip("creating symlinks requires Windows developer mode or privileges")
+        raise
+
+
 @pytest.mark.parametrize("change", ["protected", "extra", "symlink", "fifo", "hardlink"])
 def test_workspace_changes_and_special_nodes_fail_closed(fixture, tmp_path, change):
     root = fixture[0]
@@ -224,12 +242,12 @@ def test_workspace_changes_and_special_nodes_fail_closed(fixture, tmp_path, chan
         (root / "extra").mkdir()
     elif change == "symlink":
         (root / "candidate.py").unlink()
-        (root / "candidate.py").symlink_to(tmp_path / "oracle.py")
+        _symlink_or_skip(root / "candidate.py", tmp_path / "oracle.py")
     elif change == "fifo":
-        import os
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("creating a FIFO requires os.mkfifo")
         os.mkfifo(root / "extra")
     else:
-        import os
         os.link(root / "contract.md", tmp_path / "hardlink")
     events = []
     with pytest.raises(provider.AgentError):
@@ -240,7 +258,7 @@ def test_workspace_changes_and_special_nodes_fail_closed(fixture, tmp_path, chan
 def test_root_symlink_rejected(fixture, tmp_path):
     root, plan, spec = fixture
     link = tmp_path / "link"
-    link.symlink_to(root, target_is_directory=True)
+    _symlink_or_skip(link, root, target_is_directory=True)
     with pytest.raises(provider.AgentError, match="workspace_symlink"):
         run((link, plan, spec), [])
 

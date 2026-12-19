@@ -2,15 +2,21 @@
 
 import platform
 import re
+from collections.abc import Callable
+from typing import NamedTuple
 
 from .ascend import (
+    _HIGH_SPEED_TOPO_LINKS,
     _NPU_HEALTH_VALUES,
     _framed_cells,
     _is_npu_process_header,
     _npu_smi_records,
+    derive_topology_device_groups,
 )
+from .ascend import build_confinement_view as build_ascend_confinement_view
 from .ascend import inspect_devices as inspect_ascend
 from .ascend import qualify_devices as qualify_ascend
+from .ascend import validate_confinement_plan as validate_ascend_confinement_plan
 from .cuda import inspect_devices as inspect_cuda
 from .cuda import qualify_devices as qualify_cuda
 from .mlx import inspect_devices as inspect_mlx
@@ -128,10 +134,31 @@ PLATFORM_RESERVATION_ENV = {
 }
 
 
+class ConfinementViewProvider(NamedTuple):
+    """Per-backend confinement device-view builder and plan validator."""
+
+    build: Callable[..., dict[str, object]]
+    validate: Callable[..., None]
+
+
+PLATFORM_CONFINEMENT_VIEWS = {
+    "ascend": ConfinementViewProvider(
+        build=build_ascend_confinement_view,
+        validate=validate_ascend_confinement_plan,
+    ),
+}
+
+
 def get_platform_qualifier(backend: str):
     if backend not in PLATFORM_QUALIFIERS:
         raise ValueError(f"Device qualification is not supported for backend: {backend}")
     return PLATFORM_QUALIFIERS[backend], PLATFORM_RESERVATION_ENV[backend]
+
+
+def get_platform_confinement_view(backend: str) -> ConfinementViewProvider:
+    if backend not in PLATFORM_CONFINEMENT_VIEWS:
+        raise ValueError(f"Confinement device view is not supported for backend: {backend}")
+    return PLATFORM_CONFINEMENT_VIEWS[backend]
 
 
 def inspect_device(backend, *, device_ids, device_model, command):
@@ -145,13 +172,19 @@ def inspect_device(backend, *, device_ids, device_model, command):
 
 
 __all__ = [
+    "ConfinementViewProvider",
+    "PLATFORM_CONFINEMENT_VIEWS",
     "PLATFORM_PROBES",
     "PLATFORM_QUALIFIERS",
     "PLATFORM_RESERVATION_ENV",
+    "_HIGH_SPEED_TOPO_LINKS",
     "_NPU_HEALTH_VALUES",
     "_framed_cells",
     "_is_npu_process_header",
     "_npu_smi_records",
+    "build_ascend_confinement_view",
+    "derive_topology_device_groups",
+    "get_platform_confinement_view",
     "get_platform_qualifier",
     "inspect_ascend",
     "inspect_cpu",
@@ -163,4 +196,5 @@ __all__ = [
     "qualify_ascend",
     "qualify_cuda",
     "tool_facts",
+    "validate_ascend_confinement_plan",
 ]

@@ -5,6 +5,28 @@ description: Use InferRSI to look up inference mechanisms, facts and sources, or
 
 # InferRSI in WorkSwarm
 
+## Look up knowledge
+
+Call `inferrsi_find` directly with the engine and feature or symptom. Use
+`query` alone for Skills and Cases. Scoped Records require `purpose`; pass
+`conditions` as an object, not just words in the query.
+
+- For how something works, use `purpose: "mechanism"`. Include the backend
+  of the implementation you are explaining. For a general question you can
+  choose a concrete example, such as `conditions: {"backend":"cuda"}` for a
+  CUDA implementation. Identify it as an example, not the user's environment.
+- For a specific deployment, use only established facts. Ask for a missing
+  fact if it determines applicability. Never switch backends to obtain a hit.
+  Use `purpose: "action"` before recommending a change.
+
+If the results are unrelated or empty, check the scope before rephrasing.
+Do not loop over synonyms. Call `inferrsi_read` with the exact `read.target`
+from a relevant hit. Continue a partial read with `next_read.target` as needed.
+Cite the opened material and its source. If it does not answer the question,
+say what is missing; a navigation entry alone is not evidence of a mechanism.
+
+## Launch the CLI for a Task or setup
+
 Open this Skill with the host reader when only its discovery description is
 visible. Call `inferrsi_runtime_info({})` and require `success`. Use its absolute
 `launcher` path and the user's target workspace as cwd. Run
@@ -13,14 +35,6 @@ whichever runs Python 3.10+ on the host. For setup, check `--plugin-info` and
 `--help` and report readiness for the intended workspace.
 Repair the installed plugin or interpreter if missing. Core knowledge needs
 no separate pip install. Setup and lookups require no benchmark or device probe.
-
-## Look up knowledge
-
-For a question about how something works, a fact check or a request for sources,
-run `find "<question>" --json`. Use technical terms from the stack and mechanism.
-Choose a relevant hit and run its `read_args` exactly as returned through the
-same launcher. Answer from the material and cite its source. Continue a partial
-read with its returned `next_read_args`.
 
 ## Check a task without starting it
 
@@ -42,13 +56,13 @@ If it fails, stop and report which Task is unavailable.
 
 | Requested deliverable | Task entry command |
 | --- | --- |
-| Support a new model on day zero | `skills enter task-day-0` |
-| Meet a performance target on a working baseline | `skills enter task-performance` |
-| Diagnose a crash, hang or execution failure | `skills enter task-debug` |
-| Repair an accuracy or output-quality regression | `skills enter task-accuracy` |
-| Align engine, framework or plugin versions | `skills enter task-version-alignment` |
-| Build a fork retaining the parent engine's execution core | `skills enter task-derived-engine` |
-| Bring up an independently owned runtime on a target device and OS | `skills enter task-independent-engine` |
+| Support a new model on day zero | `read --task task-day-0` |
+| Meet a performance target on a working baseline | `read --task task-performance` |
+| Diagnose a crash, hang or execution failure | `read --task task-debug` |
+| Repair an accuracy or output-quality regression | `read --task task-accuracy` |
+| Align engine, framework or plugin versions | `read --task task-version-alignment` |
+| Build a fork retaining the parent engine's execution core | `read --task task-derived-engine` |
+| Bring up an independently owned runtime on a target device and OS | `read --task task-independent-engine` |
 
 Use the actual target stack, workload and gates. Load supporting material
 only when the Task calls for it. Frozen evaluations use their assigned Task and
@@ -97,8 +111,17 @@ Edit the working candidate, submit each hypothesis with `session round`, read
 feedback and keep failed rounds. When the frozen condition permits knowledge,
 run `find "<question>" --session <dir>` and use the selected hit's scoped Read.
 For AB/BA and benchmark rounds pass a used read's `reference.path` to
-`--knowledge-ref`. Service reuse retains prepared context. When a passage
-influences a choice, describe it in the hypothesis and append
+`--knowledge-ref`.
+
+With a per-attempt service instance, InferRSI retains prepared contexts
+automatically. Citations are optional. To cite a local Read, pass its
+`reference.path` with `--knowledge-ref`. The Read must match this session
+and the current reference epoch. In staged campaigns, it must also match
+the current evaluation stage. Find, external and stale receipts do not
+qualify. Each attempt records its own citations. To reuse a valid receipt
+on a retry, pass its path again with `--knowledge-ref`.
+
+When a passage influences a choice, describe it in the hypothesis and append
 `[use REF | EXACT SOURCE EXCERPT]` with its material ref and a verbatim excerpt
 on one line.
 
@@ -138,8 +161,9 @@ round data and observed usage.
 
 ## Gather evidence for a Task
 
-Use the [knowledge lookup procedure](#look-up-knowledge) for the Task's open
-questions. Add `--kinds case` for past observations. Browse sealed libraries
+For Task evidence outside a managed round, run `find "<question>" --json`
+through the CLI and open the selected hit with its returned `read_args`.
+Add `--kinds case` for past observations. Browse sealed libraries
 with `knowledge navigation` and source builds with `knowledge list`.
 Use `read <ref> --revision <revision>` to list bundle resources and `read --resource
 <key>` to read one. Use `resource` at the same source and revision for exact

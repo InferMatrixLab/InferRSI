@@ -20,7 +20,7 @@ from inferrsi.harness.analyzer.analysis_policy import (
     load_analysis_policy_file,
     managed_analysis_policy,
 )
-from inferrsi.harness.analyzer.profile_diagnostics import compare_manifest
+from inferrsi.harness.analyzer.profile_diagnostics import AnalysisReport, paired_analysis_reports
 from inferrsi.harness.records import load_profile_receipt
 from inferrsi.harness.records.optimization_log import read_regular
 
@@ -170,32 +170,7 @@ def _load_and_verify_case(suite_root: Path, case: Mapping) -> tuple[Path, dict]:
     return case_dir, manifest_doc
 
 
-def _replay_case_observation(
-    case_dir: Path,
-    manifest_doc: dict,
-    *,
-    bindings_sha256: str | None,
-    policy: AnalysisPolicy,
-) -> dict:
-    primary = compare_manifest(
-        case_dir,
-        manifest_doc,
-        bindings_sha256=bindings_sha256,
-        include_analysis=True,
-        analysis_policy=policy,
-    )["analysis_report"]
-    reversed_doc = {
-        **manifest_doc,
-        "baseline": list(reversed(manifest_doc["baseline"])),
-        "candidate": list(reversed(manifest_doc["candidate"])),
-    }
-    replayed = compare_manifest(
-        case_dir,
-        reversed_doc,
-        bindings_sha256=bindings_sha256,
-        include_analysis=True,
-        analysis_policy=policy,
-    )["analysis_report"]
+def _observation(primary: AnalysisReport, replayed: AnalysisReport) -> dict:
     # Full AnalysisReport equality covers hotspots, method, conditions,
     # retest_request and evidence_references under reversed manifest ordering.
     exact_replay = primary == replayed
@@ -259,13 +234,21 @@ def compare_analyzer_policies(
 
     for case, case_dir, manifest_doc in loaded_cases:
         cid = case["id"]
-        bindings_sha256 = case["bindings_sha256"]
-        baseline_obs[cid] = _replay_case_observation(
-            case_dir, manifest_doc, bindings_sha256=bindings_sha256, policy=base_policy
+        reversed_doc = {
+            **manifest_doc,
+            "baseline": list(reversed(manifest_doc["baseline"])),
+            "candidate": list(reversed(manifest_doc["candidate"])),
+        }
+        base, cand = paired_analysis_reports(
+            case_dir, manifest_doc, bindings_sha256=case["bindings_sha256"],
+            baseline_policy=base_policy, candidate_policy=cand_policy,
         )
-        candidate_obs[cid] = _replay_case_observation(
-            case_dir, manifest_doc, bindings_sha256=bindings_sha256, policy=cand_policy
+        replayed_base, replayed_cand = paired_analysis_reports(
+            case_dir, reversed_doc, bindings_sha256=case["bindings_sha256"],
+            baseline_policy=base_policy, candidate_policy=cand_policy,
         )
+        baseline_obs[cid] = _observation(base, replayed_base)
+        candidate_obs[cid] = _observation(cand, replayed_cand)
 
     metadata = {
         "suite_file": suite_file.name,

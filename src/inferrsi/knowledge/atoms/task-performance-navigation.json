@@ -3,7 +3,7 @@
     "id": "task-performance-navigation",
     "kind": "knowledge",
     "entrypoint": "body.md",
-    "title": "Optimize a measured inference bottleneck",
+    "title": "Improve a measured result or develop a native Ascend operator",
     "state": "candidate",
     "applicability": {
       "scope": "Optimization of a specified metric under fixed workload, quality and resource constraints.",
@@ -16,9 +16,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "80d0a33f24517e0cf4ab725786d380592b758a70",
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
-        "sha256": "bf5a137504566b6ee4eeaee18400d52aae99a1db3c8247dea7247d653103df0b"
+        "sha256": "66d3aec1142261c487ad422bc777e2e8e3bb22c564333af94c48dc3f058e0682"
       }
     ],
     "attribution": "InferRSI contributors",
@@ -36,10 +36,10 @@
         "source_index": 0,
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
         "byte_range": [
-          1361,
-          1405
+          1536,
+          1601
         ],
-        "sha256": "f87804ff7d31dc1ec3d1e4761f88e24a956b684e4c6aa0c653dad0f5336d52b7"
+        "sha256": "37fbd66bd8a1be3ef34471f2923adf6510f470155f43736c8f12b3cdf676fa11"
       }
     }
   },

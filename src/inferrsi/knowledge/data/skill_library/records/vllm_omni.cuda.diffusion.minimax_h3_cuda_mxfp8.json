@@ -1,90 +1,187 @@
 {
+  "schema_version": 2,
   "id": "vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8",
   "title": "MiniMax-H3 online CUDA MXFP8 is an opt-in approximate deployment lane",
+  "repo": "vllm_omni",
   "backend": "cuda",
+  "component": "diffusion",
   "scenario": "diffusion.video_generation",
-  "summary": "A Blackwell MXFP8 candidate quantizes selected DiT projections after loading/fixed-adapter fusion and preserves sensitive components; small/shared-host observations do not establish stable speed or quality equivalence.",
-  "tags": [
-    "minimax_h3",
-    "mxfp8",
-    "quantization",
-    "swiglu",
-    "blackwell",
-    "quality_tradeoff",
-    "memory_peak"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/vllm-project/vllm-omni/",
-      "type": "upstream_report",
-      "commit": "0c248c848b5dfadef7066d54cfeae1d78c898757",
-      "merge_commit": null,
-      "status": "open_draft",
-      "accessed_at": "2026-10-09"
-    }
-  ],
+  "tags": ["minimax_h3", "mxfp8", "quantization", "swiglu", "blackwell", "quality_tradeoff", "memory_peak"],
+  "summary": "Online CUDA MXFP8 targets selected DiT projections after checkpoint loading and fixed-adapter fusion. TP1 activation fusion and TP2 inference exercise different paths.",
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "upstream_reported"},
+  "when": {"model": "MiniMax-H3"},
   "applicability": {
-    "hardware": [
-      "NVIDIA device reported as NVIDIA Graphics Device, compute capability 12.0, approximately 71.12 GiB/device; exact SKU unspecified"
-    ],
+    "hardware": ["NVIDIA device reported as NVIDIA Graphics Device, compute capability 12.0, approximately 71.12 GiB/device; exact SKU unspecified"],
     "software": [
       "vLLM 0.29.0 wheel overlay, PyTorch 2.13.0+cu132, Python 3.12.13, driver 580.95.05",
       "Source revision 0c248c848b5dfadef7066d54cfeae1d78c898757 based on c7cd37b61e44fb51c61212ac9a317f2be26fe638",
       "Public PyTorch block-scaled scaled_mm; CUDA/partition capability guards"
     ],
-    "models": [
-      "Native FastH3 checkpoint with fixed vsa-datafree adapter"
-    ],
+    "models": ["Native FastH3 checkpoint with fixed vsa-datafree adapter"],
     "conditions": [
       "TP2/USP2/text-encoder TP4, eager, VAE tiling, 448×256, 4.4 seconds, seed 1101, four denoise steps",
       "Main DiT QKV/output/MLP quantized; conditioning/refiner/AdaLN/gates/output projections retain original precision",
       "Runtime adapter switching after conversion is unqualified"
     ]
   },
+  "limitations": [
+    "Source candidate 0c248c84, imported as a draft. Verify support on the target checkout.",
+    "The device name leaves the commercial SKU unknown.",
+    "A shared host, one prompt and a separate kernel test leave production speed and quality open."
+  ],
+  "sources": [
+    {
+      "id": "report",
+      "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/7988",
+      "type": "upstream_report",
+      "authors": ["lishunyang12"],
+      "content_sha256": "2ea1d4a4866f07fda91ebc8c35c90269dbfa7e3d25cc667842777f80513f3b8e",
+      "locator": "UTF-8 body, Purpose, Test Plan, Test Result and Microbenchmark. Reviewed head 0c248c848b5dfadef7066d54cfeae1d78c898757.",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "prefix",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/0c248c848b5dfadef7066d54cfeae1d78c898757/vllm_omni/diffusion/models/minimax_h3/quantization.py",
+      "commit": "0c248c848b5dfadef7066d54cfeae1d78c898757",
+      "type": "source_code",
+      "locator": "Lines 9–15, online CUDA projection selection",
+      "content_sha256": "8c14232921b007fb5fc2d861ab0201bd1ed2aca5b95bf0158f23c77078da2e0a",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "mlp",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/0c248c848b5dfadef7066d54cfeae1d78c898757/vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py",
+      "commit": "0c248c848b5dfadef7066d54cfeae1d78c898757",
+      "type": "source_code",
+      "locator": "Lines 722–753, MLP selection and fallbacks",
+      "content_sha256": "7b71ce1986a245675bd3435fa64665996a1769f696995c33d5d1df09ff59184d",
+      "rechecked_at": "2026-12-12"
+    },
+    {
+      "id": "layer",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/0c248c848b5dfadef7066d54cfeae1d78c898757/vllm_omni/diffusion/layers/mxfp8.py",
+      "commit": "0c248c848b5dfadef7066d54cfeae1d78c898757",
+      "type": "source_code",
+      "locator": "Lines 247–296, scaled_mm and silu_mxfp8_linear",
+      "content_sha256": "d13074c71873521a396c5ac743d311edcc30b098a690fce4cb79e0ea3f136ca1",
+      "rechecked_at": "2026-12-12"
+    }
+  ],
   "claims": [
     {
+      "id": "unit-coverage",
       "kind": "upstream_reported",
-      "description": "12 new CUDA tests and 30 regression tests passed (3 skipped). Three full-model requests produced decodable 107-frame/24-FPS MP4s with stereo 32-kHz audio; TP2 uses reduction-compatible fallback rather than TP1 fused activation path."
+      "use": "observation",
+      "description": "12 CUDA tests passed. The regression suite reported 30 passes and 3 skips.",
+      "when": {"hardware": "SM12.0", "engine_version": "0.29.0"},
+      "evidence_refs": ["report"],
+      "limitations": ["CUDA unit and regression suites on the reported branch. No TP1 deployment result."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:04Z", "reason": "The author reports separate unit and regression counts.", "revisit_when": ["Review if the author corrects test coverage."]}
     },
     {
+      "id": "tp2-decode",
       "kind": "upstream_reported",
-      "description": "Two warm shared-host client observations: branch 3018/2968 ms versus BF16/FastVideo 3419/3419 ms. Source explicitly disclaims a stable performance claim."
+      "use": "observation",
+      "description": "All three requests produced decodable MP4s with 107 frames at 24 FPS and stereo 32 kHz audio.",
+      "when": {"hardware": "SM12.0", "engine_version": "0.29.0", "workload": "fasth3-tp2-usp2"},
+      "evidence_refs": ["report"],
+      "limitations": ["NVIDIA Graphics Device, SM12.0, vLLM 0.29.0, PyTorch 2.13.0+cu132. Fixed vsa-datafree FastH3, TP2/USP2, text TP4, eager, tiled VAE, 448×256, 4.4 s, four steps, seed 1101. Decodability alone leaves perceptual quality unknown."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:04Z", "reason": "The three full requests exercised the TP2 fallback.", "revisit_when": ["Revisit changed checkpoint, routing or matched end-to-end comparisons."]}
     },
     {
+      "id": "warm-wall",
+      "kind": "upstream_reported",
+      "use": "observation",
+      "description": "MXFP8 client wall 3018 and 2968 ms versus BF16/FastVideo control 3419 and 3419 ms.",
+      "when": {"hardware": "SM12.0", "engine_version": "0.29.0", "workload": "fasth3-tp2-usp2"},
+      "evidence_refs": ["report"],
+      "limitations": ["NVIDIA Graphics Device, SM12.0, vLLM 0.29.0, PyTorch 2.13.0+cu132. Fixed vsa-datafree FastH3, TP2/USP2, text TP4, eager, tiled VAE, 448×256, 4.4 s, four steps, seed 1101. Two warm samples on a shared host. Speed stability unknown."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:04Z", "reason": "Read the paired client timings separately from the kernel test.", "revisit_when": ["Revisit changed checkpoint, routing or matched end-to-end comparisons."]}
+    },
+    {
+      "id": "decoded-drift",
       "kind": "quality_limit",
-      "description": "Single-prompt decoded-media drift: RGB PSNR 22.92 dB and audio MSE 0.00080053. These are not perceptual acceptance, byte equality or quality-equivalence evidence."
+      "use": "observation",
+      "description": "Reported RGB PSNR 22.92 dB at peak 255 and audio MSE 0.00080053 in PCM float. Outputs differed.",
+      "when": {"hardware": "SM12.0", "engine_version": "0.29.0", "workload": "fasth3-tp2-usp2"},
+      "evidence_refs": ["report"],
+      "limitations": ["NVIDIA Graphics Device, SM12.0, vLLM 0.29.0, PyTorch 2.13.0+cu132. Fixed vsa-datafree FastH3, TP2/USP2, text TP4, eager, tiled VAE, 448×256, 4.4 s, four steps, seed 1101. One prompt. Neither perceptual acceptance nor quality equivalence was tested."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:04Z", "reason": "Read the decoded media comparison against the BF16 control.", "revisit_when": ["Revisit changed checkpoint, routing or matched end-to-end comparisons."]}
     },
     {
+      "id": "fusion-peak",
       "kind": "counterexample",
-      "description": "Checkpoint-scale TP1/USP4 resident attempt exceeded ~71.12 GiB/device during fixed-adapter fusion. Lower post-quantization residency does not qualify the loading/fusion peak."
+      "use": "observation",
+      "description": "Fixed-adapter fusion exceeded approximately 71.12 GiB/device. Quantized residency cannot establish that this load fits.",
+      "when": {"hardware": "SM12.0", "engine_version": "0.29.0", "workload": "fasth3-tp1-usp4"},
+      "evidence_refs": ["report"],
+      "limitations": ["Checkpoint-scale resident TP1/USP4 attempt. The failure occurred before steady serving."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:04Z", "reason": "The author locates the failure during fixed-adapter fusion.", "revisit_when": ["Review changed loading order or device capacity."]}
     },
     {
+      "id": "linear-kernel",
       "kind": "upstream_reported",
-      "description": "Separate shared-host microbenchmark M=2048/K=14336/N=5376: median 0.8818→0.8491 ms after five warmups/30 CUDA-event samples, final GEMM output byte-identical. This is a kernel observation only."
+      "use": "observation",
+      "description": "M=2048/K=14336/N=5376, five warmups and 30 samples. Median 0.8818→0.8491 ms. Only the final GEMM outputs were reported byte-identical.",
+      "when": {"hardware": "SM12.0", "engine_version": "0.29.0", "workload": "m2048-k14336-n5376"},
+      "evidence_refs": ["report"],
+      "limitations": ["Separate microbenchmark on a shared host. No model-level quality or speed inference."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:04Z", "reason": "Checked the unfused and fused CUDA event medians.", "revisit_when": ["Check corrections to the kernel setup or measurements."]}
+    },
+    {
+      "id": "projection-routing",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "CUDA MXFP8 selects blocks.* attention QKV/output and MLP fc1/fc2 projections. Conditioning, token refinement, AdaLN, gates and final output remain outside that selector.",
+      "when": {"engine_version": "0.29.0"},
+      "evidence_refs": ["prefix", "report"],
+      "limitations": ["Candidate 0c248c84. Confirm CUDA capabilities and public block-scaled API availability. Fixed adapter only."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:04Z", "reason": "The selector matches block prefixes and four suffixes.", "revisit_when": ["Inspect changed model prefixes or conversion order."]}
+    },
+    {
+      "id": "activation-dispatch",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "The H3 MLP fuses SwiGLU and activation quantization only for online CUDA MXFP8, BF16 hidden states, TP1 and no fc2 forward or pre-forward hooks. TP2 calls the regular fc2 reduction path.",
+      "when": {"engine_version": "0.29.0"},
+      "evidence_refs": ["mlp", "layer", "report"],
+      "limitations": ["Candidate 0c248c84. Confirm CUDA capabilities and public block-scaled API availability."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:04Z", "reason": "Confirmed the TP size, dtype and both hook checks.", "revisit_when": ["Recheck hook instrumentation, tensor parallelism or quantization method changes."]}
     }
   ],
   "recommendations": [
-    "Keep opt-in quantization and explicit component routing; validate actual runtime prefixes and loading/fusion order.",
-    "Record raw hardware identity rather than mapping SM12.0 to an assumed product name.",
-    "Maintain separate TP1 fusion and TP>1 reduction paths, cold loading peaks and fixed-adapter/runtime-adapter policies."
+    {
+      "id": "verify-conversion",
+      "text": "Keep MXFP8 opt-in. Check projection names and confirm checkpoint loading, fixed-adapter fusion and TP partitioning precede conversion.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8", "id": "projection-routing"}],
+      "limitations": ["Runtime adapter switching requires separate qualification."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:04Z", "reason": "The selected projections depend on real module prefixes and fixed fusion.", "revisit_when": ["Review loader, adapter or prefix changes."]}
+    },
+    {
+      "id": "record-device",
+      "text": "Record the device string, compute capability, memory and driver. Leave an unidentified SKU unknown.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["report"],
+      "limitations": ["An exact commercial SKU was absent from the report."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:04Z", "reason": "The environment exposed a generic device name and compute capability.", "revisit_when": ["Review changed environment capture or hardware identifiers."]}
+    },
+    {
+      "id": "separate-paths",
+      "text": "Validate TP1 fusion separately from TP>1 reduction. Measure cold fusion peaks as well as steady residency, and distinguish fixed from runtime adapters.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.cuda.diffusion.minimax_h3_cuda_mxfp8", "id": "activation-dispatch"}],
+      "evidence_refs": ["report"],
+      "limitations": ["A kernel comparison cannot qualify an entire checkpoint."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:08:04Z", "reason": "The fused and distributed paths have different gates and loading costs.", "revisit_when": ["Recheck changes in partitioning, loading peak or adapter policy."]}
+    }
   ],
   "validation_plan": [
     "Run pinned-source tests/diffusion/quantization/test_cuda_mxfp8.py with registered GPU markers and the linear microbenchmark.",
     "On the intended H200/B200 check hardware/API capability; reject or use a known supported alternative instead of inferring support from Blackwell branding.",
     "Measure exact-source cold peak and at least three isolated warm E2E samples.",
     "Run broad task/prompt/resolution/media quality evaluation and trajectory metrics against a same-base control before acceptance."
-  ],
-  "limitations": [
-    "Unmerged candidate at import; broad quality/performance coverage and human review remain pending.",
-    "Reported SM12.0 hardware is not evidence for H200 or B200.",
-    "Shared-host observations, one prompt and a microbenchmark do not support production speed/quality claims."
-  ],
-  "schema_version": 1,
-  "repo": "vllm_omni",
-  "component": "diffusion",
-  "status": "imported",
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "upstream_reported"
-  }
+  ]
 }

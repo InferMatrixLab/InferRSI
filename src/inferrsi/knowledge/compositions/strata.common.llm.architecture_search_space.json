@@ -31,27 +31,33 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.architecture_search_space.json",
-        "sha256": "78ae2ba868ca225d2e80a545c684d012aaa34cd780bb18dd7ed1ddb10e94acfb"
+        "sha256": "4fd86f1916905c85c56d3fdc9d0116b7bad256f1c781ae8873291e7b5cecd2dd"
       },
       {
         "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/geometry.hpp#L20-L76",
         "type": "source",
         "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "geometry",
+        "locator": "Lines 20–76. Model family dimensions, attention interval and expert counts."
       },
       {
         "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/expert_cache.hpp#L37-L134",
         "type": "source",
         "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "residency",
+        "locator": "Lines 42–102. Routing profile, residency table and backed expert slots."
       },
       {
         "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/verify.hpp#L1-L21",
         "type": "source",
         "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "verification",
+        "locator": "Lines 1–21. Native speculative window, accepted state and configuration prerequisites."
       }
     ],
     "attribution": [
@@ -59,19 +65,25 @@
         "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/geometry.hpp#L20-L76",
         "type": "source",
         "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "geometry",
+        "locator": "Lines 20–76. Model family dimensions, attention interval and expert counts."
       },
       {
         "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/expert_cache.hpp#L37-L134",
         "type": "source",
         "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "residency",
+        "locator": "Lines 42–102. Routing profile, residency table and backed expert slots."
       },
       {
         "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/verify.hpp#L1-L21",
         "type": "source",
         "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "verification",
+        "locator": "Lines 1–21. Native speculative window, accepted state and configuration prerequisites."
       }
     ],
     "id": "strata.common.llm.architecture_search_space",
@@ -91,66 +103,47 @@
       "nodes": {
         "original": {
           "ref": "package:strata.common.llm.architecture_search_space.original",
-          "revision": "sha256:a83a6a0702b6d287e68f02b296c8f1d4e6e4a754396edeecfa40c8ec333c6c5a"
-        },
-        "identity": {
-          "ref": "package:strata.common.llm.architecture_search_space.original.identity",
-          "revision": "sha256:daa2d969e095c07d0585fd44f89ce7bbb563bf33f4e56c977d32b69533678d59"
-        },
-        "status": {
-          "ref": "package:strata.common.llm.architecture_search_space.original.status",
-          "revision": "sha256:aafc3c4d652fc1d228bc377c96a63d611d1a943cdd5c422ce7ebe1de43a06826"
-        },
-        "summary": {
-          "ref": "package:strata.common.llm.architecture_search_space.original.summary",
-          "revision": "sha256:484b27a130ee8da88a7e86a5f0ed71c7f312acab87b09654d0ceb82ed2b8e3cd"
-        },
-        "translation": {
-          "ref": "package:strata.common.llm.architecture_search_space.original.translation",
-          "revision": "sha256:3a00256894a4a078d7216e67a641f083d53ac6f28ca69c16e75e9db764eed4dd"
-        },
-        "identity-2": {
-          "ref": "package:strata.common.llm.architecture_search_space.original.identity-2",
-          "revision": "sha256:c057752efc771cb429d027f3cf4d325d26146b50404859488ca61fec6db20f72"
-        },
-        "sources": {
-          "ref": "package:strata.common.llm.architecture_search_space.original.sources",
-          "revision": "sha256:40c6feeda081b9fd7db34dfbe4297aa343a9c8220b09b6e5deefa35e585f699e"
-        },
-        "skill-documents": {
-          "ref": "package:strata.common.llm.architecture_search_space.original.skill-documents",
-          "revision": "sha256:8c2d57f39f2653f96143f9fdcbb86a4a179b70e3de0756a12a9a361603fc2b7c"
-        },
-        "scope": {
-          "ref": "package:strata.common.llm.architecture_search_space.original.scope",
-          "revision": "sha256:265060c6a1206fbede45d40864a90dade50bde3a4fa98416e58f857af5f0d275"
-        },
-        "actions": {
-          "ref": "package:strata.common.llm.architecture_search_space.original.actions",
-          "revision": "sha256:2b5121cefba05e4fa48a865f67671af141f321ed7338353c11b5dd3d5605dd92",
-          "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
-            "status"
-          ]
-        },
-        "validation": {
-          "ref": "package:strata.common.llm.architecture_search_space.original.validation",
-          "revision": "sha256:a5ac760038809df22870a7753a2a6d3f54aec9516555890ef6f2a475b720cf5e"
-        },
-        "limits": {
-          "ref": "package:strata.common.llm.architecture_search_space.original.limits",
-          "revision": "sha256:24613df6a82d1b4f6683621d48958ccea25ffb6bc7104db6b5b47e32807eb140"
-        },
-        "verification": {
-          "ref": "package:strata.common.llm.architecture_search_space.original.verification",
-          "revision": "sha256:512e78341c459e49e3be08e4235e5f9705603d884767df3554009f407c291068"
+          "revision": "sha256:fa669735eeadd196ace89e3881f191d66eea93f5669514c7f684b0e3a3ffa1b2"
         },
         "attachment-1": {
           "ref": "package:engine-directory.strata.design-space-guide.original",
-          "revision": "sha256:ba9ee4b4e7cd3e0ec7919e280fb95b24ad845cdb1637a1737fcb7acac73f5128"
+          "revision": "sha256:9f597a5e549bd10e4880afb71adc831a81bf4857d832318793cff6d0f4a05b66"
+        },
+        "identity": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.identity",
+          "revision": "sha256:7217ba0c5129d8dd041900bb1f42f27692ee7de715ab6d4b83ec72f7685881cf"
+        },
+        "status": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.status",
+          "revision": "sha256:cf9d4cf01315f6e10c80d7837fb19a6f01a29c1e94d28fb1806da72221b58cc4"
+        },
+        "summary": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.summary",
+          "revision": "sha256:81ba3361abfbe698c93bae2287d952116faa31130bb0d59fa5c8fa3a255b654c"
+        },
+        "translation": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.translation",
+          "revision": "sha256:95ed07fbdb428556b6c8fa4138ad1d4be4fdd62905a7a142efb937c699f634ba"
+        },
+        "skill-documents": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.skill-documents",
+          "revision": "sha256:42fe6e8f7ef9c46389f8397c5e7bc36d0a220d5a34a9e1a368e62a8928abddd9"
+        },
+        "actions": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:a875bb6ee246d61a06a017eeb944eba5b21fb99c4c1348653e40be658016a97a"
+        },
+        "validation": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.validation",
+          "revision": "sha256:b148c967754feee20fea46d7237bf2ac086c6c8fb69d408708366a0ae499b36c"
+        },
+        "when": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.when",
+          "revision": "sha256:2c023e4b1a47ab0f8e49e909d333d04d34f960c68d23cf080e444a0ced75bf97"
         }
       },
       "routes": {
@@ -159,9 +152,7 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {

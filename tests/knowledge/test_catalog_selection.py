@@ -294,7 +294,7 @@ def test_catalog_l1_invalid_finding_preserves_other_deliveries(catalog_case, sel
     )
 
 
-def test_catalog_l1_installed_package_skill_and_record():
+def test_catalog_l1_installed_package_skill_and_record(legacy_records):
     from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 
     catalog = CatalogSelection()
@@ -332,7 +332,9 @@ def test_catalog_l1_rejects_delivery_from_different_owner(catalog, monkeypatch):
     assert error.value.code == "revision_mismatch"
 
 
-def test_catalog_l1_projects_the_actual_body_bundle(tmp_path, tmp_path_factory, monkeypatch):
+def test_catalog_l1_projects_the_actual_body_bundle(
+    tmp_path, tmp_path_factory, monkeypatch, legacy_records,
+):
     from inferrsi.knowledge import decision_cards
     from inferrsi.knowledge.knowledge_operations import Bundle, KnowledgeReader
     from inferrsi.knowledge.knowledge_store import KnowledgeStore
@@ -390,7 +392,7 @@ def catalog(tmp_path):
     return CatalogSelection(skill_root=tmp_path)
 
 
-def test_complete_catalog_and_cross_directory_reads():
+def test_complete_catalog_and_cross_directory_reads(legacy_records):
     catalog = CatalogSelection()
     snapshot = catalog.snapshot()
     assert sum(snapshot["counts"].values()) == len(load_documents())
@@ -421,7 +423,7 @@ def test_keyword_preview_reports_multibyte_truncation(catalog):
     assert cards["beta"]["preview_truncated"]["keywords"] is False
 
 
-def test_exhausted_entry_budgets_report_projected_bytes(catalog):
+def test_exhausted_entry_budgets_report_projected_bytes(catalog, legacy_records):
     snapshot = catalog.snapshot()
     alpha, beta = "checkout:alpha", "checkout:beta"
     record = "package:vllm.common.llm.bounded_serving_measurement"
@@ -532,7 +534,9 @@ def test_explicit_case_resources_are_checked_even_with_incidental_names(catalog,
     assert error.value.code == "stale_snapshot"
 
 
-def test_authored_record_symlink_target_changes_are_not_cached(tmp_path, monkeypatch):
+def test_authored_record_symlink_target_changes_are_not_cached(
+    tmp_path, monkeypatch, legacy_records,
+):
     import shutil
 
     from inferrsi.knowledge import catalog as records
@@ -543,7 +547,7 @@ def test_authored_record_symlink_target_changes_are_not_cached(tmp_path, monkeyp
     shutil.copytree(knowledge_find.installed_skill_root(), library)
     path = library / "records" / "xdit.cuda.diffusion.parallelism_freshness_and_topology.json"
     target = tmp_path / "external-record.json"
-    target.write_bytes(path.read_bytes())
+    target.write_bytes((legacy_records / path.name).read_bytes())
     path.unlink()
     try:
         path.symlink_to(target)
@@ -697,7 +701,7 @@ def test_version_list_membership(field, source, actual, verdict):
     assert result["missing"] == ([field] if verdict == "unknown" else [])
 
 
-def test_record_backend_agrees_in_card_and_judgment():
+def test_record_backend_agrees_in_card_and_judgment(legacy_records):
     catalog = CatalogSelection()
     ref = "package:vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i"
     scope = {"kinds": ("record",)}
@@ -1034,7 +1038,7 @@ def test_direct_skill_required_resources_are_atomic(catalog):
     assert any(r["path"] == "alpha/LICENSE" for r in result["contexts"][0]["resources"])
 
 
-def test_record_declared_skill_link_reads_complete_resources():
+def test_record_declared_skill_link_reads_complete_resources(legacy_records):
     catalog = CatalogSelection()
     snapshot = catalog.snapshot()
     ref = "package:vllm.common.llm.bounded_serving_measurement"
@@ -1150,13 +1154,16 @@ def test_missing_optional_parser_keeps_visible_unreadable_cards(catalog, monkeyp
 
 
 @pytest.fixture
-def package_library(tmp_path, monkeypatch):
+def package_library(tmp_path, monkeypatch, legacy_records):
     from inferrsi.knowledge import catalog as records
     from inferrsi.knowledge import knowledge_find, knowledge_operations
 
     package = tmp_path / "package"
     library = package / "knowledge/data/skill_library"
     shutil.copytree(knowledge_find.installed_skill_root(), library)
+    for record in legacy_records.iterdir():
+        if record.name.endswith(".json"):
+            (library / "records" / record.name).write_bytes(record.read_bytes())
     for module in (records, knowledge_find, knowledge_operations):
         monkeypatch.setattr(module, "files", lambda _: package)
     return library
@@ -1188,7 +1195,9 @@ def test_optional_resource_failure_preserves_other_selections(package_library, i
     assert result["retrieval"]["assembly"]["expansion_bytes"] == delivered[0]["bytes"]
 
 
-def test_optional_read_error_omits_private_path_and_continues(monkeypatch, tmp_path):
+def test_optional_read_error_omits_private_path_and_continues(
+    monkeypatch, tmp_path, legacy_records,
+):
     catalog = CatalogSelection()
     snapshot = catalog.snapshot(kinds=("record",))
     refs = ["package:vllm.common.llm.bounded_serving_measurement",
@@ -1216,7 +1225,7 @@ def test_optional_read_error_omits_private_path_and_continues(monkeypatch, tmp_p
                for p in assembly["paths"] if p.get("via"))
 
 
-def test_optional_resource_revision_conflict_rejects_entire_snapshot(monkeypatch):
+def test_optional_resource_revision_conflict_rejects_entire_snapshot(monkeypatch, legacy_records):
     from inferrsi.knowledge.knowledge_operations import RevisionConflict
 
     catalog = CatalogSelection()
@@ -1306,7 +1315,7 @@ def test_priority_retries_uncovered_question_and_keeps_ties_stable(catalog):
         assert result["omissions"][0]["ref"] == "checkout:huge"
 
 
-def test_tts_priority_expands_the_same_blocking_guide_in_either_order():
+def test_tts_priority_expands_the_same_blocking_guide_in_either_order(legacy_records):
     catalog = CatalogSelection()
     refs = ("package:vllm_omni.common.audio.streaming_serving_measurement",
             "package:sglang_omni.common.audio.serving_and_streaming_quality")

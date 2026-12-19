@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from collections.abc import Iterable
+from datetime import date
 from importlib.resources import files
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from ...resources.repository_packs import REPO_TYPES
 from . import _source_snapshot
 from .delivery import observation
 from .ranking_policy import DEFAULT_RANKING_POLICY, RankingPolicy
+from .record_contract import index_records
 
 if TYPE_CHECKING:
     from .knowledge_find import Corpus
@@ -45,6 +48,22 @@ def packaged_skill_id(name: str, backend: str) -> str:
     return f"inferrsi.{backend}.skills.{name.replace('-', '_')}"
 
 
+def _package_files(root):
+    """Use extended Windows paths for physical package I/O, leaving Traversables intact."""
+    if os.name == "nt" and isinstance(root, Path):
+        from .generation import filesystem_root
+
+        return filesystem_root(root)
+    return root
+
+
+def _is_installed_library(root, installed: Path) -> bool:
+    """Compare resolved roots before using a Windows alias for package I/O."""
+    return root == installed or (
+        os.name == "nt" and _package_files(root) == _package_files(installed)
+    )
+
+
 def _walk(root, prefix=()):
     for child in sorted(root.iterdir(), key=lambda item: item.name):
         parts = (*prefix, child.name)
@@ -52,6 +71,60 @@ def _walk(root, prefix=()):
             yield from _walk(child, parts)
         else:
             yield parts, child
+
+
+def _validate_source_fields(source: dict, record_id: str) -> None:
+    extra = source.keys() - {
+        "id", "url", "locator", "commit", "content_sha256",
+        "type", "authors", "accessed_at", "rechecked_at", "trial",
+    }
+    if extra:
+        raise ValueError(f"{record_id}: unsupported v2 source fields: {sorted(extra)}")
+    if "type" in source and (not isinstance(source["type"], str) or not source["type"].strip()):
+        raise ValueError(f"{record_id}: invalid source type")
+    if "authors" in source:
+        authors = source["authors"]
+        if not isinstance(authors, list) or not authors or not all(
+            isinstance(author, str) and author.strip() for author in authors
+        ):
+            raise ValueError(f"{record_id}: invalid source authors")
+    for field in ("accessed_at", "rechecked_at"):
+        if field not in source:
+            continue
+        value = source[field]
+        try:
+            if date.fromisoformat(value).isoformat() != value:
+                raise ValueError
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{record_id}: expected YYYY-MM-DD for source {field}") from exc
+
+
+def _validate_attribution(source, version: int, record_id: str) -> None:
+    if (not isinstance(source, dict) or not isinstance(source.get("url"), str)
+            or not re.fullmatch(r"https://[^/\s]+(?:/\S*)?", source["url"])):
+        raise ValueError(f"Knowledge requires source attribution and revision: {record_id}")
+    if version == 2:
+        _validate_source_fields(source, record_id)
+    if version == 2 and "content_sha256" in source:
+        digest = source["content_sha256"]
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError(f"Invalid source content_sha256: {record_id}")
+        if "commit" not in source:
+            return
+    commit = source.get("commit")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError(f"Knowledge requires source attribution and revision: {record_id}")
+
+
+TRIAL_FIELDS = ("project", "session", "id", "arm")
+
+
+def _validate_trial(source: dict, record_id: str) -> None:
+    trial = source["trial"]
+    if ("content_sha256" not in source or not isinstance(trial, dict)
+            or trial.keys() != set(TRIAL_FIELDS)
+            or not all(isinstance(s, str) and s and s == s.strip() for s in trial.values())):
+        raise ValueError(f"{record_id}: expected exact trial identity and content_sha256")
 
 
 def _validate_record(
@@ -62,8 +135,18 @@ def _validate_record(
         not isinstance(record.get(key), str) or not record[key].strip() for key in required
     ):
         raise ValueError(f"Incomplete knowledge record: {repo}/{'/'.join(parts)}")
-    if record.get("schema_version") != 1:
+    version = record.get("schema_version")
+    versions = (1,) if record.get("index_type") == "packaged-skill" else (1, 2)
+    if type(version) is not int or version not in versions:
         raise ValueError(f"Unsupported knowledge schema: {record['id']}")
+    if version == 1 and record.get("index_type") != "packaged-skill":
+        claims = record.get("claims", [])
+        actions = record.get("recommendations", [])
+        item_fields = {"id", "review", "use", "when", "evidence_refs"}
+        if ("when" in record or not isinstance(claims, list) or not isinstance(actions, list)
+                or any(not isinstance(action, str) for action in actions)
+                or any(not isinstance(c, dict) or c.keys() & item_fields for c in claims)):
+            raise ValueError(f"Item-level fields require Record v2: {record['id']}")
     # Existing schema-v1 records retain their IDs and default to contribution.
     if record.get("tier", "contribution") != tier:
         raise ValueError(f"Knowledge tier disagrees with path: {record['id']}")
@@ -83,14 +166,9 @@ def _validate_record(
     if not isinstance(sources, list) or not sources:
         raise ValueError(f"Knowledge has no source: {record['id']}")
     for source in sources:
-        if (
-            not isinstance(source, dict)
-            or not isinstance(source.get("url"), str)
-            or not source["url"].startswith("https://")
-            or not isinstance(source.get("commit"), str)
-            or not re.fullmatch(r"[0-9a-f]{40}", source["commit"])
-        ):
-            raise ValueError(f"Knowledge requires source attribution and revision: {record['id']}")
+        _validate_attribution(source, version, record["id"])
+        if version == 2 and "trial" in source:
+            _validate_trial(source, record["id"])
     verification = record.get("verification", {})
     if not isinstance(verification, dict) or not isinstance(
         verification.get("locally_verified"), bool
@@ -165,19 +243,39 @@ def _skill_search_source(text: str) -> tuple[str, dict | None]:
     return text[:match.start(1)] + header + text[match.end(1):], metadata
 
 
-def skill_views(root, *, file_fingerprints=True, record_id: str | None = None):
+def _skill_catalog(root) -> tuple[bytes, bytes, bytes | None]:
+    """Return registry and manifest bytes, plus compiled inputs for a local overlay."""
+    from ._skill_build import checkout_catalog
+
+    overlay = checkout_catalog(root)
+    if overlay is not None:
+        return (
+            overlay["skill-index.json"].encode(),
+            overlay[f"{COMPILED}/{_source_snapshot.MANIFEST}"].encode(),
+            overlay[f"{COMPILED}/{INPUTS}"].encode(),
+        )
+    registry = root.joinpath("skill-index.json").read_bytes()
+    return registry, root.joinpath(COMPILED).joinpath(_source_snapshot.MANIFEST).read_bytes(), None
+
+
+def skill_views(root, *, file_fingerprints=True, record_id: str | None = None,
+                _catalog=_skill_catalog):
     """The only compiled inputs are YAML headers and immutable source hashes."""
-    built = root.joinpath(COMPILED)
-    snapshot = json.loads(built.joinpath(_source_snapshot.MANIFEST).read_bytes())
-    revision, registry_hash = _source_snapshot._snapshot(snapshot)
-    raw = root.joinpath("skill-index.json").read_bytes()
-    if file_fingerprints and hashlib.sha256(raw).hexdigest() != registry_hash:
-        raise ValueError("Skill registry disagrees with its pinned snapshot")
+    raw, manifest, compiled = _catalog(root)
+    snapshot = json.loads(manifest)
+    # Retained-source Find omits v1 fingerprints. A derived registry always
+    # requires proof of the bytes served, even for the hash-free projection.
+    version = snapshot.get("schema_version") if isinstance(snapshot, dict) else None
+    revision, registry_hash = _source_snapshot._snapshot(
+        snapshot, registry_bytes=raw if file_fingerprints or version == 2 else None,
+    )
     registry = json.loads(raw)
     if registry.get("schema_version") != 1 or not isinstance(registry.get("skills"), dict):
         raise ValueError("Invalid packaged skill registry")
     entries = registry["skills"]
-    inputs = json.loads(built.joinpath(INPUTS).read_bytes())
+    if compiled is None:
+        compiled = root.joinpath(COMPILED).joinpath(INPUTS).read_bytes()
+    inputs = json.loads(compiled)
     if not isinstance(inputs, dict) or (record_id is None and entries.keys() != inputs.keys()):
         raise ValueError("Compiled skill IDs disagree with registry")
     for name, registration in entries.items():
@@ -275,29 +373,35 @@ def skill_views(root, *, file_fingerprints=True, record_id: str | None = None):
         }
 
 
-def _authored_record(item) -> dict:
-    if not item.is_file() or not item.name.endswith(".json"):
-        raise ValueError(f"Unexpected authored knowledge resource: {item.name}")
-    parts = item.name[:-5].split(".", 3)
-    if len(parts) != 4:
-        raise ValueError(f"Invalid knowledge filename: {item.name}")
+def _unique_members(pairs):
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError(f"Duplicate Record field: {name}")
+        result[name] = value
+    return result
+
+
+def decode_record(filename: str, raw: bytes) -> dict:
+    """Decode the Record envelope. Resolve item identity and edges over the entire snapshot."""
+    parts = filename[:-5].split(".", 3)
+    if not filename.endswith(".json") or len(parts) != 4:
+        raise ValueError(f"Invalid knowledge filename: {filename}")
     repo, backend, component, entry = parts
-    record = json.loads(item.read_bytes())
+    record = json.loads(raw, object_pairs_hook=_unique_members)
     if not isinstance(record, dict) or record.get("index_type") == "packaged-skill":
-        raise ValueError(f"Invalid authored knowledge record: {item.name}")
+        raise ValueError(f"Invalid authored knowledge record: {filename}")
     tier = record.get("tier", "contribution")
-    if repo not in KNOWLEDGE_SCOPES.get(tier, ()):
-        raise ValueError(f"Knowledge tier disagrees with repository scope: {item.name}")
+    if not isinstance(tier, str) or repo not in KNOWLEDGE_SCOPES.get(tier, ()):
+        raise ValueError(f"Knowledge tier disagrees with repository scope: {filename}")
     _validate_record(record, repo, (backend, component, entry + ".json"), tier)
-    if item.name != record["id"] + ".json":
-        raise ValueError(f"Knowledge ID disagrees with filename: {item.name}")
+    if filename != record["id"] + ".json":
+        raise ValueError(f"Knowledge ID disagrees with filename: {filename}")
     return record
 
 
-def knowledge_records(
-    *, file_fingerprints: bool = True, include_skill_views: bool = True,
-) -> list[dict[str, Any]]:
-    root = files("inferrsi").joinpath("knowledge", "data", "skill_library")
+def authored_records(root) -> list[dict]:
+    """Validate all author files, including items that cannot yet be served by this reader."""
     records = []
     authored = root.joinpath("records")
     for item in sorted(authored.iterdir(), key=lambda p: p.name):
@@ -306,9 +410,20 @@ def knowledge_records(
             or item.name.casefold() in {"desktop.ini", "thumbs.db"}
         ):
             continue
-        records.append(_authored_record(item))
+        if not item.is_file() or not item.name.endswith(".json"):
+            raise ValueError(f"Unexpected authored knowledge resource: {item.name}")
+        records.append(decode_record(item.name, item.read_bytes()))
+    index_records(records)
+    return records
+
+
+def knowledge_records(
+    *, file_fingerprints: bool = True, include_skill_views: bool = True, _catalog=_skill_catalog,
+) -> list[dict[str, Any]]:
+    root = _package_files(files("inferrsi")).joinpath("knowledge", "data", "skill_library")
+    records = authored_records(root)
     if include_skill_views:
-        for view in skill_views(root, file_fingerprints=file_fingerprints):
+        for view in skill_views(root, file_fingerprints=file_fingerprints, _catalog=_catalog):
             parts = (view["backend"], "skills", view["title"] + ".json")
             _validate_record(view, "inferrsi", parts)
             records.append(view)
@@ -319,6 +434,8 @@ def knowledge_records(
     ))
     if len({row["id"] for row in records}) != len(records):
         raise ValueError("Duplicate knowledge ID")
+    # The legacy whole-record reader cannot enforce per-item applicability and review.
+    records = [row for row in records if row["schema_version"] == 1]
     return records if file_fingerprints else without_file_fingerprints(records)
 
 
@@ -444,23 +561,28 @@ def search_knowledge(query: str = "", *, ranking_policy: RankingPolicy = DEFAULT
 
 
 def lookup_record(
-    record_id: str, *, file_fingerprints: bool = True, package_root=None,
+    record_id: str, *, file_fingerprints: bool = True, package_root=None, _catalog=_skill_catalog,
 ) -> dict | None:
     """Validate a single package owner without parsing unrelated records or skill sidecars."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", record_id):
         return None
     if package_root is None:
-        package_root = files("inferrsi").joinpath("knowledge", "data", "skill_library")
+        package_root = _package_files(files("inferrsi")).joinpath(
+            "knowledge", "data", "skill_library"
+        )
     item = package_root.joinpath("records", record_id + ".json")
-    record = _authored_record(item) if item.is_file() else None
+    record = decode_record(item.name, item.read_bytes()) if item.is_file() else None
     if re.fullmatch(r"inferrsi\.[a-z0-9]+\.skills\.[a-z0-9_]+", record_id):
         for view in skill_views(
             package_root, record_id=record_id, file_fingerprints=file_fingerprints,
+            _catalog=_catalog,
         ):
             if record is not None:
                 raise ValueError(f"Duplicate knowledge ID: {record_id}")
             _validate_record(view, "inferrsi", (view["backend"], "skills", view["title"] + ".json"))
             record = view
+    if record is not None and record["schema_version"] != 1:
+        return None
     return record if file_fingerprints else without_file_fingerprints(record)
 
 

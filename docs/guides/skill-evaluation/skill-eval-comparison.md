@@ -1,9 +1,17 @@
 # Configured skill comparisons
 
-`python -m tools.skill_eval_compare` prepares addition/update comparisons and
+`python -m tools.skill_eval.compare` prepares addition/update comparisons and
 generates JSON and Markdown reports. It reuses the existing reader,
 `CodexClient`, `run_trial`, verifier and error handling. The original
 [pilot](README.md) remains available with its original interfaces.
+
+New comparison freezes carry `controller_version: 2`. The controller hashes
+cover the module entry point, core, local handoff, verifier and supporting
+sources even if a particular arm does not exercise all of them. The reader
+checks the exact expected path set as well as every digest. Use the original
+revision for old standalone plans. For retained PR data use the
+[trusted report bridge](../../skill-eval-pr.md). A changed plan needs fresh
+authorization before execution.
 
 The [PR integration](../../skill-eval-pr.md) adds automatic planning, explicit operator
 authorization and retained-result publication around these interfaces.
@@ -27,16 +35,16 @@ model placeholders. Run from the repository root with the development
 dependencies installed (`python -m pip install -e ".[dev]"`).
 
 ```bash
-python -m tools.skill_eval_compare prepare --repo . \
+python -m tools.skill_eval.compare prepare --repo . \
   --config tests/fixtures/skill-comparison/update.json --output <new-output-dir>
-python -m tools.skill_eval_compare report --output <new-output-dir>
+python -m tools.skill_eval.compare report --output <new-output-dir>
 ```
 
 Both commands are model-free. The initial report retains all scheduled pairs as
 missing. Configuration paths (`cases`, optional `schema`, optional `grader`)
 are relative to the configuration file. `skill_root` is relative to the Git
 repository. The default schema and standalone grader are the existing
-performance-report audit schema and `tools/skill_eval_verifier.py`.
+performance-report audit schema and `tools/skill_eval/compare/verifier.py`.
 
 | Field | Contract |
 | --- | --- |
@@ -142,7 +150,7 @@ Execution uses the existing real client and requires separate explicit
 authorization for the exact printed plan SHA-256, revisions and limits:
 
 ```bash
-python -m tools.skill_eval_compare execute --output <new-output-dir> \
+python -m tools.skill_eval.compare execute --output <new-output-dir> \
   --authorize <authorized-plan-sha256>
 ```
 

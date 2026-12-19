@@ -61,7 +61,7 @@ regenerate the bounded replay from the retained commit and bundle digest.
 
 The existing replay CLI now writes `replay.md` and a structured `guidance` field
 inside `replay.json`; Actions retains both. The existing local command
-`python -m tools.skill_eval_compare report --output <retained-run>` likewise emits
+`python -m tools.skill_eval.compare report --output <retained-run>` likewise emits
 `report.json.guidance` and a first-screen **What to do next** section for the
 engineering adapter. These paths use the trusted regenerated checks, not the
 model's explanation or a judge call.
@@ -87,7 +87,7 @@ through the documented review process. Do not execute source files from a receip
 PYTHONPATH=src python - <reviewed-replay.json> <<'PY'
 import json
 import sys
-from tools.skill_eval_artifact_guidance import markdown, replay
+from tools.skill_eval.compare.artifact_guidance import markdown, replay
 with open(sys.argv[1], encoding="utf-8") as stream:
     receipt = json.load(stream)
 print("Presentation preview of supplied receipt; no new verification performed.\n")

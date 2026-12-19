@@ -2,7 +2,7 @@
   "metadata": {
     "kind": "knowledge",
     "title": "MiniMax-H3 guarded Q/K RMSNorm and packed RoPE fusion",
-    "summary": "A merged CUDA fusion avoids normalized-Q/K and rotary intermediates for a specific packed BF16 geometry; reported denoise benefit is small and limited to a B300 workload.",
+    "summary": "The shared operator fuses packed Q/K normalization and rotation for a specific CUDA geometry. Denoise timing and operator error have separate evidence.",
     "applicability": {
       "hardware": [
         "4× NVIDIA B300 SXM6"
@@ -37,27 +37,91 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.json",
-        "sha256": "4c1c4acfb9cc0baa90bc28fed1903020ea1ea38755b84315711795db45e48bb6"
+        "sha256": "e2818697bed6b92b98d0332c586fae7c9c0d7f750c0166e5bc8ecb13383b4cf1"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/5990",
         "type": "upstream_report",
-        "commit": "0d0d42fe7b4a07581cd45ac67bbe1a2f6194fcdd",
-        "merge_commit": "596c16a550aa134faf7f3dcfa0f8adf513ccd9ce",
-        "status": "merged",
-        "accessed_at": "2026-10-09"
+        "authors": [
+          "bobboli"
+        ],
+        "content_sha256": "01f97617b143168f8443a9e6e0a1d3a268c6e718f169e3c40d20602fb34e2140",
+        "locator": "UTF-8 body, Performance and Testing. Reviewed head 0d0d42fe7b4a07581cd45ac67bbe1a2f6194fcdd.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "errors",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5251819347",
+        "type": "upstream_report",
+        "authors": [
+          "bobboli"
+        ],
+        "content_sha256": "1847fb70b4a74c08a7bdb7f21952195534943eff13928b32cc59e72317ec1679",
+        "locator": "UTF-8 body, operator errors and qualitative video comparison",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "operator",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/596c16a550aa134faf7f3dcfa0f8adf513ccd9ce/vllm_omni/diffusion/layers/fused_qk_norm_rope.py",
+        "commit": "596c16a550aa134faf7f3dcfa0f8adf513ccd9ce",
+        "type": "source_code",
+        "locator": "Lines 77–108, 133–148, 248–285, BF16 casts, dispatch and eager fallback",
+        "content_sha256": "d081cd9b78b2f098f67022cc8be6b4ecf70be23a2ddffc2ba8e4109287885ae7",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "unit",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/596c16a550aa134faf7f3dcfa0f8adf513ccd9ce/tests/diffusion/layers/test_fused_qk_norm_rope.py",
+        "commit": "596c16a550aa134faf7f3dcfa0f8adf513ccd9ce",
+        "type": "test_code",
+        "locator": "Lines 39–82, CUDA sequence lengths, reference and tolerances",
+        "content_sha256": "0085320d1f10cd65e44944084596c556887cce60320fcc601d254f1f8f8330f4",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/5990",
         "type": "upstream_report",
-        "commit": "0d0d42fe7b4a07581cd45ac67bbe1a2f6194fcdd",
-        "merge_commit": "596c16a550aa134faf7f3dcfa0f8adf513ccd9ce",
-        "status": "merged",
-        "accessed_at": "2026-10-09"
+        "authors": [
+          "bobboli"
+        ],
+        "content_sha256": "01f97617b143168f8443a9e6e0a1d3a268c6e718f169e3c40d20602fb34e2140",
+        "locator": "UTF-8 body, Performance and Testing. Reviewed head 0d0d42fe7b4a07581cd45ac67bbe1a2f6194fcdd.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "errors",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5251819347",
+        "type": "upstream_report",
+        "authors": [
+          "bobboli"
+        ],
+        "content_sha256": "1847fb70b4a74c08a7bdb7f21952195534943eff13928b32cc59e72317ec1679",
+        "locator": "UTF-8 body, operator errors and qualitative video comparison",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "operator",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/596c16a550aa134faf7f3dcfa0f8adf513ccd9ce/vllm_omni/diffusion/layers/fused_qk_norm_rope.py",
+        "commit": "596c16a550aa134faf7f3dcfa0f8adf513ccd9ce",
+        "type": "source_code",
+        "locator": "Lines 77–108, 133–148, 248–285, BF16 casts, dispatch and eager fallback",
+        "content_sha256": "d081cd9b78b2f098f67022cc8be6b4ecf70be23a2ddffc2ba8e4109287885ae7",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "unit",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/596c16a550aa134faf7f3dcfa0f8adf513ccd9ce/tests/diffusion/layers/test_fused_qk_norm_rope.py",
+        "commit": "596c16a550aa134faf7f3dcfa0f8adf513ccd9ce",
+        "type": "test_code",
+        "locator": "Lines 39–82, CUDA sequence lengths, reference and tolerances",
+        "content_sha256": "0085320d1f10cd65e44944084596c556887cce60320fcc601d254f1f8f8330f4",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original",
@@ -79,9 +143,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.json",
         "byte_range": [
           0,
-          3706
+          9126
         ],
-        "sha256": "4c1c4acfb9cc0baa90bc28fed1903020ea1ea38755b84315711795db45e48bb6"
+        "sha256": "e2818697bed6b92b98d0332c586fae7c9c0d7f750c0166e5bc8ecb13383b4cf1"
       }
     }
   },
@@ -94,16 +158,20 @@
     "identity": {
       "layer": "L0",
       "pointers": [
+        "/schema_version",
         "/id",
         "/title",
+        "/repo",
         "/backend",
-        "/scenario"
+        "/component",
+        "/scenario",
+        "/tags"
       ],
       "byte_range": [
         4,
-        193
+        348
       ],
-      "sha256": "7eb1ed4b942a59a254025a64acdfad79ca087b752ca8e89e09dc61a7c55a0ae4"
+      "sha256": "c7e649f0c5d26985745dfee04af7d524027a8e83482f590ac3a537218f5f2b9e"
     },
     "summary": {
       "layer": "L1",
@@ -111,79 +179,65 @@
         "/summary"
       ],
       "byte_range": [
-        197,
-        380
+        352,
+        516
       ],
-      "sha256": "d6bfcd47a641ade775d4b1ae8e106c5836ce9428f7600df673a7c820c080bffa"
+      "sha256": "73b4dcbe950311df410f7771d5c02357574b69f65dfcb0e6f2909a51ead527a4"
     },
-    "identity-2": {
-      "layer": "L0",
-      "pointers": [
-        "/tags"
-      ],
-      "byte_range": [
-        384,
-        485
-      ],
-      "sha256": "3b3edd7738a98b96b5a05ddb7bfa42a6db06ac6c74ad901663c89b12e7c2c276"
-    },
-    "sources": {
-      "layer": "L1",
-      "pointers": [
-        "/sources"
-      ],
-      "byte_range": [
-        489,
-        795
-      ],
-      "sha256": "8b7500a87ab9b088e0f0d07266b0316c6ef4d8dce2d1c94101365bc212a64a82"
-    },
-    "scope": {
-      "layer": "L1",
-      "pointers": [
-        "/applicability"
-      ],
-      "byte_range": [
-        799,
-        1406
-      ],
-      "sha256": "7f8247d44979253c5e410a3bed59e4a9443844872578be3dd2f4cf04a252dca9"
-    },
-    "claim-0": {
-      "summary": "Steady denoise latency fell from 109687 ms to 106205 ms, a reported 3.18% reduction. This is denoise timing, not client E2E or a statistical performance guarantee.",
+    "claim-denoise": {
       "layer": "L1",
       "pointers": [
         "/claims/0"
       ],
       "byte_range": [
-        1426,
-        1706
+        3377,
+        4097
       ],
-      "sha256": "ebdb95064c135b23036e2298bbc96ffc079fb350f06f275c68cbae0c73474f34"
+      "sha256": "caa89f3ab5a0b9bf4f090ec9f4d775b920f24fb7599131c34b7d718cce6187a4"
     },
-    "claim-1": {
-      "summary": "Three CUDA unit cases tested sequence lengths 1, 257 and 1024. Author comment reports max absolute operator error 0.0625, mean absolute error 0.00072–0.00077; qualitative near-identical E2E video is reported without objective media metrics.",
+    "claim-operator-error": {
       "layer": "L1",
       "pointers": [
         "/claims/1"
       ],
       "byte_range": [
-        1712,
-        2020
+        4103,
+        4807
       ],
-      "sha256": "6d0e4152f3074a1d76eb1e1d26dfdb934d3f4f3d80b6b8c06d2a2d1d7be4817b"
+      "sha256": "bda35620dc3a317083a66cba05dd11ad0406211572d01c36bca99c49aa46bf61"
     },
-    "claim-2": {
-      "summary": "The patch dispatches fusion only with HAS_TRITON, CUDA platform/tensors, BF16 and supported geometry; other valid inputs use the eager reference. It preserves a BF16 normalization materialization before RoPE but still tests tolerance rather than byte identity.",
+    "claim-video-inspection": {
       "layer": "L1",
       "pointers": [
         "/claims/2"
       ],
       "byte_range": [
-        2026,
-        2351
+        4813,
+        5386
       ],
-      "sha256": "c88d76dfedf4507d28dcbe3ca8aab3551749d456061980beda3ef4d9eac1831c"
+      "sha256": "b50ce7261039e35cf8a76359d3475eb85c856a86ba20041038fb3c2899f06337"
+    },
+    "claim-packed-dispatch": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/3"
+      ],
+      "byte_range": [
+        5392,
+        6120
+      ],
+      "sha256": "0a65b5dec27d7e4252e279d716325c4f72502cd67d08b4bfc94baa0c440dba9b"
+    },
+    "claim-bf16-boundary": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/4"
+      ],
+      "byte_range": [
+        6126,
+        6760
+      ],
+      "sha256": "d5edcbc7be8ca93a0f7fa2b2bcd5e5f30576c75dbb0eea8ae216d4cd18601c9b"
     },
     "actions": {
       "layer": "L2",
@@ -191,10 +245,10 @@
         "/recommendations"
       ],
       "byte_range": [
-        2359,
-        2726
+        6768,
+        8625
       ],
-      "sha256": "9d4b73715d1ecd72e9a1faa31299c209d3f6af979bcd280656180aaef22b2129"
+      "sha256": "92d33ab072997076da4d2d396bfa2e2f87a289a7ea0a34d8404b7c73cc15fca1"
     },
     "validation": {
       "layer": "L2",
@@ -202,56 +256,36 @@
         "/validation_plan"
       ],
       "byte_range": [
-        2730,
-        3224
+        8629,
+        9123
       ],
       "sha256": "870db151157e7f7b95cb8466e838d32db0a6f0a072759b3ba56ea5b01726d9da"
-    },
-    "limits": {
-      "layer": "L1",
-      "pointers": [
-        "/limitations"
-      ],
-      "byte_range": [
-        3228,
-        3507
-      ],
-      "sha256": "be773a11e51deea9bec5627ed0cc0daa863100005ea556939668a3774623109c"
-    },
-    "identity-3": {
-      "layer": "L0",
-      "pointers": [
-        "/schema_version",
-        "/repo",
-        "/component"
-      ],
-      "byte_range": [
-        3511,
-        3581
-      ],
-      "sha256": "29ba856e9ee6478ce7506769f0372cec7cf8a6a32ee41b476a4ad7f589929dac"
     },
     "status": {
       "layer": "L1",
       "pointers": [
-        "/status"
-      ],
-      "byte_range": [
-        3585,
-        3605
-      ],
-      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
-    },
-    "verification": {
-      "layer": "L1",
-      "pointers": [
+        "/status",
         "/verification"
       ],
       "byte_range": [
-        3609,
-        3703
+        520,
+        626
       ],
-      "sha256": "eafdc88d8ca22907a4e02ad9497c6cb609882831a11b027bded511c5898b77b9"
+      "sha256": "a40feb8463467f56dda656d347bc401a7b622132f70e4d1bab4a9af95e69906f"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        630,
+        3357
+      ],
+      "sha256": "dd9b0add401977ca52218a4f7f3b5d69c93a09c6a6d8004ade9a3d8a07429ec0"
     }
   }
 }

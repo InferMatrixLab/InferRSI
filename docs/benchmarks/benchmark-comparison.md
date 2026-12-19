@@ -164,11 +164,56 @@ campaign's start and end. Do not fill it from campaign timestamps or from the
 time you recorded the receipt. Omit it when the host does not report it; the
 attempt time then stays unknown, with a reason.
 
+### Optional device allocation receipts
+
+When the allocator exports the full session's reservations, the caller can
+include this field in the same terminal observation as `native_session_window`.
+Use the bound host and session, the trial ID and Unix seconds on that window's
+clock. Each alias identifies one device within this attempt. Use opaque aliases
+and keep the underlying receipts private.
+
+```json
+{
+  "benchmark_device_allocations": {
+    "trial_id": "<TRIAL_ID>",
+    "session_id": "<NATIVE_SESSION_ID>",
+    "scope": "trial_agent_session",
+    "unit": "seconds",
+    "complete": true,
+    "intervals": [
+      {"device": "a", "started_at": 100, "ended_at": 103},
+      {"device": "b", "started_at": 100, "ended_at": 104},
+      {"device": "a", "started_at": 102, "ended_at": 104}
+    ]
+  }
+}
+```
+
+These caller-reported reservations total eight device-seconds. The report
+merges overlapping half-open intervals per device, then adds the durations
+across devices. A retry starts a fresh set of aliases. Each interval must have
+positive duration and fit wholly inside the native window. An invalid interval
+or more than 4,096 intervals makes the attempt's allocation time unknown.
+Omit the field when unavailable or when adding it would exceed the existing
+2 MiB observation limit. Never truncate the list or omit the base receipt.
+No in-tree host collects allocations automatically.
+
+**Allocated device-seconds** counts failed attempts too. Only a complete empty
+export means zero. Missing or incomplete exports, unverifiable jobs, invalid
+windows and shared sessions yield unknown with a reason. The JSON report
+stores `attempts[].device_seconds` on each trial. Its `attempt_accounting`
+shows `observed_device_seconds` for attempts with complete exports and
+`device_coverage` (`complete`, `partial` or `unknown`). Only complete coverage
+gives a `device_seconds` total. Aliases and intervals stay out of the report.
+This measures reported allocation time independently of utilization, wall time
+and task outcomes. It has no effect on eligibility or scoring.
+
 ## Isolation and evidence
 
 Every trial has a separate workspace and frozen runtime. Shared code and task
-bytes match; on receives the pinned package corpus, off omits `knowledge/data`
-and disables managed session retrieval. Both prompts exclude other skill
+bytes match. The on runtime receives the pinned package corpus. The off runtime
+omits `knowledge/data`, authored atoms and compositions, the installed `_atomic`
+generation and its pin. Managed session retrieval is disabled there. Both prompts exclude other skill
 libraries, external knowledge tools, web research and prior trial solutions.
 Public task/CLI instructions and ordinary target APIs remain available to both.
 This is runtime-corpus isolation plus an instruction boundary; it is **not an OS
@@ -185,20 +230,29 @@ implementation and version, framework and runtime versions, device model and
 allocator profile. `python` selects the executable in the launch command.
 Report generation verifies the campaign again to detect changes after collection.
 
-Tasks can require delivery of a package knowledge card in the on arm. The
-task manifest's `knowledge_delivery` declares a `query`, `scenario`, and
-package `ref`. Its optional `context_bytes` sets the experiment allowance
-(default 65,536 bytes). Preparation freezes those fields, the card revision,
-and its body hash. The on dispatch prompt supplies the query and scenario to
-`find` in the trial session. Follow the required
-card's returned `read` command before submitting the first candidate. The report
-verifies the revision and body against that round's retained inputs. It sums the
-UTF-8 resource bytes delivered through each matching search, including repeated
-reads and attachments. An over-budget read stays visible as delivered. The pair
-is excluded if the card was missing, arrived late, or the actual delivery
-exceeded the plan’s allowance. A later retry cannot qualify it. Historical
-plans and receipts retain their original requested-budget checks.
-Plans without a required card keep their original comparison rules.
+A task can require a Record in each arm with Knowledge enabled. Its
+`knowledge_delivery` declares a `query`, `scenario`, package `ref`, and
+`decision` with a `purpose` and `target`. The
+[Qwen task](../../src/inferrsi/benchmark/tasks/qwen21-denoise-npu/task.json)
+asks only about a mechanism in the reference implementation. Those conditions
+do not establish the trial's actual software, hardware or performance.
+
+Preparation requires an installed generation that permits retention of the
+selected items. It freezes the revision, decision receipt and content digest.
+It also writes the target to a checked file in each enabled workspace.
+Follow the prompt's session `find` command, select the required `ref`, then
+execute its `read_args` before submitting the first candidate. Read rechecks
+eligibility at delivery. The report verifies both receipts, including the
+generation, purpose, target, sources and item identities. The evaluation time
+can change. A change to the selected content disqualifies the delivery.
+
+`context_bytes` sets the allowance per matching search (default 65,536).
+The report counts the actual UTF-8 bytes of every delivered view, including
+repeated reads. Missing or late delivery and an exceeded allowance exclude the
+pair. A later retry cannot erase an overrun. Historical plans keep their
+original whole-card, page and requested-budget checks. A new scoped request
+cannot fall back to a whole card. Tasks without a required Record keep their
+original comparison rules.
 
 Each round can supply `--strategy <description>` and repeated
 `--knowledge-ref <delivered-context-path>` in addition to `--hypothesis`.

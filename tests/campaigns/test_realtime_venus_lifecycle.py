@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools.realtime_venus_lifecycle import LifecycleGate, run
+from tools.experiments.realtime_venus_lifecycle import LifecycleGate, run
 
 
 def response(kind, rid="new", **fields):

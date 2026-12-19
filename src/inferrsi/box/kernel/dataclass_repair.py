@@ -10,6 +10,7 @@ from copy import copy
 from functools import wraps
 from inspect import signature
 from types import FunctionType, GenericAlias, ModuleType, UnionType
+from weakref import ref
 
 from ..protocol import BoxError
 from . import syntax
@@ -51,7 +52,7 @@ def _annotation(node, names):
             return GenericAlias(origin, _annotation(node.slice, names))
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
         left, right = (_annotation(item, names) for item in (node.left, node.right))
-        if all(
+        if (left is not None or right is not None) and all(
             value is None or syntax.exact_type(value, type, GenericAlias, UnionType)
             for value in (left, right)
         ):
@@ -87,6 +88,17 @@ def _plain_annotation(value):
     return syntax.exact_type(value, GenericAlias, UnionType) and all(
         map(_plain_annotation, value.__args__)
     )
+
+
+def verify_generated_idle(owner, functions):
+    codes = {id(code) for code, _, _ in functions}
+    if any(
+        id(frame.f_code) in codes
+        and type(frame.f_locals.get(frame.f_code.co_varnames[0])) is owner
+        for top in sys._current_frames().values()
+        for frame in _frames(top)
+    ):
+        raise BoxError("unsafe_point", "dataclass has an active generated method")
 
 
 class DataclassRepair(InstanceFieldHistory):
@@ -220,18 +232,22 @@ class DataclassRepair(InstanceFieldHistory):
             delattr(model, name)
         generated = self.members["__init__"]
         original_count = len(original)
+        # A discarded plan must release the old methods without waiting for cyclic GC.
+        repair_ref = ref(self)
 
         @wraps(generated)
         def init(obj, *args, **kwargs):
+            repair = repair_ref()
             if (
-                type(obj) is not cls
-                or syntax.raw_namespace(cls).get("__init__") is not self.members["__init__"]
+                repair is None
+                or type(obj) is not cls
+                or syntax.raw_namespace(cls).get("__init__") is not repair.members["__init__"]
             ):
                 syntax.reject("dataclass constructor has an unverified receiver or lifetime")
             generated(obj, *args, **kwargs)
             state = instance_dict(obj)
-            history = self._history(obj, state, None)
-            for index, (name, factory) in enumerate(self.defaults.items(), original_count):
+            history = repair._history(obj, state, None)
+            for index, (name, factory) in enumerate(repair.defaults.items(), original_count):
                 value = state[name]
                 if name in history.constructed:
                     previous = history.constructed[name][0]
@@ -305,14 +321,7 @@ class DataclassRepair(InstanceFieldHistory):
             for a, b in zip(old, current, strict=True)
         ):
             syntax.reject("a generated dataclass method changed since staging")
-        codes = {id(code) for code, _, _ in functions}
-        if any(
-            id(frame.f_code) in codes
-            and type(frame.f_locals.get(frame.f_code.co_varnames[0])) is self.owner
-            for top in sys._current_frames().values()
-            for frame in _frames(top)
-        ):
-            raise BoxError("unsafe_point", "dataclass has an active generated method")
+        verify_generated_idle(self.owner, functions)
 
     def _live(self):
         objects = gc.get_objects()

@@ -18,7 +18,7 @@ from inferrsi.knowledge.searchspace_index import (
     StaleSearchspaceIndex,
     load_searchspace_index,
 )
-from tools.build_skill_coverage import render_coordinate_index
+from tools.knowledge.build_skill_coverage import render_coordinate_index
 
 PROJECT = Path(__file__).resolve().parents[2]
 GRAPH = "ascend-graph-mode"
@@ -237,8 +237,26 @@ def test_exclusion_metadata_alone_stales_the_index_and_yields_conflict(checkout,
     assert entry.coordinates == set()
 
 
-def test_generated_file_matches_canonical_sources():
-    assert render_coordinate_index(PROJECT).encode("utf-8") == (PROJECT / INDEX).read_bytes()
+def test_fresh_checkout_and_verified_export_give_the_same_entries(checkout):
+    fresh = load_searchspace_index(checkout)
+    fresh.require_current()
+    assert not (checkout / INDEX).exists()
+    raw = _generate(checkout)
+    exported = load_searchspace_index(checkout)
+    assert fresh.same_source(exported)
+    assert dict(fresh.ranking_skills()) == dict(exported.ranking_skills())
+    for name in _read_json(checkout / CATALOG)["skills"]:
+        assert _entry(fresh, checkout, name) == _entry(exported, checkout, name)
+    assert (checkout / INDEX).read_bytes() == raw
+
+
+def test_fresh_checkout_detects_a_change_during_find(checkout):
+    index = load_searchspace_index(checkout)
+    matrix = checkout / MATRIX
+    matrix.write_bytes(matrix.read_bytes() + b"\n")
+    with pytest.raises(StaleSearchspaceIndex, match="changed during Find"):
+        index.require_current()
+    assert not (checkout / INDEX).exists()
 
 
 def test_generation_is_checkout_location_independent(checkout, tmp_path):

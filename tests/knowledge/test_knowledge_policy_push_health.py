@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock
 from urllib.error import HTTPError
 
-from tools import check_knowledge_model_policy as policy
+from tools.governance import check_knowledge_model_policy as policy
 
 SHA = "a" * 40
 HEAD = "b" * 40

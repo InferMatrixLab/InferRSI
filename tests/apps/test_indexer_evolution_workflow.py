@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from inferrsi.apps.cli import main
 from inferrsi.apps.workflows.indexer_evolution import run_indexer_evolution
 from inferrsi.harness.manager.search.indexer_evolution import collect_session_trace_evidence
 from inferrsi.harness.records.service_io import ATTEMPT_PLAN_SCHEMA
+from inferrsi.knowledge.atomic import skill_catalog
 from inferrsi.knowledge.ranking_policy import (
     DEFAULT_RANKING_POLICY,
     RankingPolicy,
@@ -18,6 +20,7 @@ from inferrsi.knowledge.ranking_policy import (
 )
 from tests.fixtures.service_reuse import begin
 from tests.fixtures.service_reuse import campaign as campaign
+from tests.fixtures.skill_yaml import reuse_skill_yaml as reuse_skill_yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEV_FIXTURE = REPO_ROOT / "tests/fixtures/indexer/development.json"
@@ -28,6 +31,34 @@ def _write_json(path: Path, payload: object) -> Path:
     return path
 
 
+def test_evolution_yaml_reuse_isolates_reads_and_rechecks_input(reuse_skill_yaml):
+    def read(header):
+        return skill_catalog._frontmatter_parts(BytesIO(b"---\n" + header + b"---\n"))
+
+    header = (
+        b"items: &items [one]\nalias: *items\n"
+        b'metadata:\n  inferrsi: |\n    {"name": "sample"}\n'
+    )
+    first, metadata = read(header)
+    first["items"].append("changed")
+    metadata.clear()
+    again, metadata = read(header)
+    assert again["items"] == ["one"] and again["alias"] is again["items"]
+    assert metadata == {"name": "sample"}
+    assert reuse_skill_yaml().hits == 1
+    assert read(header.replace(b"one", b"two"))[0]["items"] == ["two"]
+    assert reuse_skill_yaml().misses == 2
+
+    for _ in range(2):
+        with pytest.raises(ValueError, match="Invalid skill YAML"):
+            read(b"items: [\n")
+    assert reuse_skill_yaml().misses == 4
+    oversized = b"name: " + b"x" * (64 * 1024) + b"\n"
+    assert len(read(oversized)[0]["name"]) == 64 * 1024
+    assert reuse_skill_yaml().currsize == 2
+
+
+@pytest.mark.usefixtures("reuse_skill_yaml")
 def test_cli_deterministic_evolution_runs_end_to_end_on_dev_fixture(tmp_path, capsys):
     """Deterministic control finds improvement on dev fixture, reruns, and gates holdout."""
     space = RankingSpace(bounds={"applicability": (0.0, 6.0, 2.0)}, base=DEFAULT_RANKING_POLICY)
@@ -167,7 +198,8 @@ def test_cli_refuses_existing_output_and_incomplete_provider_flags(tmp_path, cap
     assert not (tmp_path / "missing_provider").exists()
 
 
-def test_cli_dev_session_ingests_service_reuse_session_end_to_end(tmp_path, capsys):
+@pytest.mark.usefixtures("reuse_skill_yaml")
+def test_cli_dev_session_ingests_service_reuse_session_end_to_end(tmp_path, capsys, legacy_records):
     """CLI ``--dev-session`` ingests a real-layout service_reuse session and emits H1 policy."""
     svc = tmp_path / "svc_session"
     (svc / "knowledge").mkdir(parents=True)
@@ -326,6 +358,7 @@ def test_indexer_ingests_scoped_captures_from_new_attempt_plan(campaign, tmp_pat
         assert not output.exists()
 
 
+@pytest.mark.usefixtures("reuse_skill_yaml")
 def test_workflow_pins_dev_and_holdout_suites_and_rejects_late_or_mutated_suites(tmp_path):
     """Missing holdout at prepare time or swapped dev/holdout mid-run never yields acceptance."""
     from inferrsi.harness.manager.search.indexer_evolution import IndexerEvolutionController
@@ -477,6 +510,7 @@ def test_workflow_pins_dev_and_holdout_suites_and_rejects_late_or_mutated_suites
         )
 
 
+@pytest.mark.usefixtures("reuse_skill_yaml")
 def test_max_rounds_exhaustion_finalizes_terminal_h0_and_feeds_round_history(tmp_path):
     """Exhausting max_rounds persists completed_h0_retained and feeds round-1 outcome to round 2."""
     from inferrsi.harness.manager.search.indexer_evolution import IndexerEvolutionController

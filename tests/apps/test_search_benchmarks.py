@@ -425,15 +425,17 @@ def test_skill_final_requires_holdout_before_claim_or_access(
         assert control.read("campaign") == before and not accesses
 
 
-@pytest.mark.parametrize("indexed", [False, True])
-def test_skill_comparator_preparation_does_not_access_holdout(tmp_path, indexed):
+@pytest.mark.parametrize(
+    "indexed_eol", [None, "\n", "\r\n"], ids=["legacy", "indexed-lf", "indexed-crlf"],
+)
+def test_skill_comparator_preparation_does_not_access_holdout(tmp_path, indexed_eol):
     from tests.fixtures.harness_improvement_demo import configuration
     from tests.fixtures.skill_eval_compare_support import git
-    from tools.speculative_skill import Comparator
+    from tools.skill_eval.speculative_skill import Comparator
 
     config, repo = configuration(tmp_path)
     prefix = "selected"
-    if indexed:
+    if indexed_eol is not None:
         # Match the categorized, single-file metadata catalog introduced in #516.
         prefix = "playbooks/testing/selected"
         library = repo / "library"
@@ -443,16 +445,20 @@ def test_skill_comparator_preparation_does_not_access_holdout(tmp_path, indexed)
         (target / "metadata.json").unlink()
         metadata = {"references": ["../../../shared/notes.md"]}
         skill = target / "SKILL.md"
+        # Freeze exact bytes in this temporary repo regardless of core.autocrlf.
+        with (repo / ".gitattributes").open("a", encoding="utf-8") as attrs:
+            attrs.write(f"library/{prefix}/SKILL.md -text\n")
         skill.write_text(
             "---\nname: selected\ndescription: indexed snapshot fixture\n"
             "metadata:\n  inferrsi: |\n    " + json.dumps(metadata) + "\n---\nOld body\n",
             encoding="utf-8",
+            newline=indexed_eol,
         )
         (library / "skill-index.json").write_text(json.dumps({
             "schema_version": 1,
             "skills": {"selected": {"path": prefix, "backend": "common"}},
         }), encoding="utf-8")
-        git(repo, "add", "library")
+        git(repo, "add", "library", ".gitattributes")
         git(repo, "commit", "--quiet", "-m", "Fixture indexed catalog")
         config["baseline"] = git(repo, "rev-parse", "HEAD")
         config["allowed_paths"] = [f"{prefix}/SKILL.md", f"{prefix}/resource.txt"]
@@ -481,19 +487,29 @@ def test_skill_comparator_preparation_does_not_access_holdout(tmp_path, indexed)
         tmp_path / "baseline-snapshot",
     )
     exported = bound.export_root(tmp_path / "candidate")
-    assert (exported / prefix / "SKILL.md").read_bytes() == bound.original[f"{prefix}/SKILL.md"]
+    candidate = exported / prefix / "SKILL.md"
+    original = bound.original[f"{prefix}/SKILL.md"]
+    assert candidate.read_bytes() == original
+    if indexed_eol is not None:
+        assert original.startswith(b"---" + indexed_eol.encode())
     assert (exported / "shared/notes.md").is_file()
     assert "skill-index.json" not in bound.original
     assert not (tmp_path / "holdout.json").exists()
     assert not (tmp_path / "development.json").exists()
     # The prepared adapter still fails before provider access if its split is missing.
     # Materializing an edit before that failure also exercises the indexed reader.
-    (exported / prefix / "SKILL.md").write_bytes(
-        bound.original[f"{prefix}/SKILL.md"].replace(b"Old body", b"Edited body")
-    )
+    candidate.write_bytes(original.replace(b"Old body", b"Edited body"))
     head_before = git(repo, "rev-parse", "HEAD")
     with pytest.raises(FileNotFoundError):
         bound.run(exported, tmp_path / "run", time.time() + 1, split="development")
+    other_eol = b"\n" if original.startswith(b"---\r\n") else b"\r\n"
+    for changed in (
+        original.replace(b"name: selected", b"name: other"),
+        b"---" + other_eol + original.partition(b"\n")[2],
+    ):
+        candidate.write_bytes(changed)
+        with pytest.raises(ValueError, match="Skill metadata must remain unchanged"):
+            bound.run(exported, tmp_path / "run", time.time() + 1, split="development")
     assert git(repo, "rev-parse", "HEAD") == head_before
     assert git(repo, "status", "--porcelain") == ""
     json.dumps(bound.config)
@@ -502,7 +518,7 @@ def test_skill_comparator_preparation_does_not_access_holdout(tmp_path, indexed)
 @pytest.fixture
 def skill_splits(tmp_path):
     from tests.fixtures.harness_improvement_demo import configuration
-    from tools import speculative_skill
+    from tools.skill_eval import speculative_skill
 
     config, repo = configuration(tmp_path)
     comparison = {k: config[k] for k in ("skill", "skill_root", "model", "limits")}
@@ -618,7 +634,7 @@ def _skill_final(tmp_path, comparator, name):
 def test_skill_final_validates_actual_splits_only_after_claim(
     tmp_path, monkeypatch, skill_splits, fault
 ):
-    from tools import speculative_skill
+    from tools.skill_eval import speculative_skill
 
     bind, dev, holdout = skill_splits
     if fault == "id-overlap":
@@ -649,7 +665,7 @@ def test_skill_final_validates_actual_splits_only_after_claim(
 
 
 def test_skill_final_reformatted_scope_and_single_read(tmp_path, monkeypatch, skill_splits):
-    from tools import speculative_skill
+    from tools.skill_eval import speculative_skill
 
     bind, dev, holdout = skill_splits
     first = bind("first", dev, holdout)
@@ -690,7 +706,7 @@ def test_skill_final_reformatted_scope_and_single_read(tmp_path, monkeypatch, sk
 def test_skill_legacy_holdout_migration_requires_consumed_authenticated_archive(
     tmp_path, skill_splits
 ):
-    from tools import speculative_skill
+    from tools.skill_eval import speculative_skill
 
     bind, dev, holdout = skill_splits
     old = bind("old", dev, holdout)
@@ -724,7 +740,7 @@ def test_skill_legacy_holdout_migration_requires_consumed_authenticated_archive(
 def test_skill_search_and_final_bind_the_actual_development_comparator(
     tmp_path, monkeypatch, skill_splits
 ):
-    from tools import speculative_skill
+    from tools.skill_eval import speculative_skill
 
     bind, dev, holdout = skill_splits
     first = bind("first", dev, holdout)

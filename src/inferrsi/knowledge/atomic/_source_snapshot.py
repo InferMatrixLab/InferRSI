@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any
 
@@ -25,21 +26,29 @@ def source_entry(original: str) -> str:
     return f"{LIBRARY}/{original[len(prefix):]}"
 
 
-def manifest(revision: str, registry_sha256: str) -> dict[str, Any]:
-    return {
-        "schema_version": 1,
+def manifest(
+    revision: str, registry_sha256: str, *, derived_registry: bytes | None = None,
+) -> dict[str, Any]:
+    result = {
+        "schema_version": 1 if derived_registry is None else 2,
         "repository": REPOSITORY,
         "source_revision": revision,
         "registry": {"path": REGISTRY, "sha256": registry_sha256},
     }
+    if derived_registry is not None:
+        result["derived_registry_sha256"] = hashlib.sha256(derived_registry).hexdigest()
+    return result
 
 
-def _snapshot(value: Any) -> tuple[str, str]:
+def _snapshot(value: Any, *, registry_bytes: bytes | None = None) -> tuple[str, str]:
+    """Verify the installed registry when supplied. Always return the Git pin."""
+    version = value.get("schema_version") if isinstance(value, dict) else None
+    keys = {"schema_version", "repository", "source_revision", "registry"}
+    if version == 2:
+        keys.add("derived_registry_sha256")
     if (
-        not isinstance(value, dict)
-        or set(value) != {"schema_version", "repository", "source_revision", "registry"}
-        or type(value["schema_version"]) is not int
-        or value["schema_version"] != 1
+        type(version) is not int or version not in (1, 2)
+        or set(value) != keys
         or value["repository"] != REPOSITORY
         or not isinstance(value["source_revision"], str)
         or not re.fullmatch(r"[0-9a-f]{40}", value["source_revision"])
@@ -54,11 +63,18 @@ def _snapshot(value: Any) -> tuple[str, str]:
         or not re.fullmatch(r"[0-9a-f]{64}", registry["sha256"])
     ):
         raise ValueError("Invalid knowledge source snapshot registry")
+    if version == 2 and registry_bytes is None:
+        raise ValueError("A derived skill snapshot requires registry bytes")
+    expected = value["derived_registry_sha256"] if version == 2 else registry["sha256"]
+    if registry_bytes is not None and hashlib.sha256(registry_bytes).hexdigest() != expected:
+        raise ValueError("Skill registry disagrees with its pinned snapshot")
     return value["source_revision"], registry["sha256"]
 
 
 def compact(record: dict[str, Any]) -> dict[str, Any]:
     """Store a generated schema-v1 record without its snapshot-wide fields."""
+    if record.get("schema_version") != 1 or record.get("index_type") != "packaged-skill":
+        raise ValueError("Only generated schema-v1 skills may use the stored Skill projection")
     stored = {key: value for key, value in record.items() if key != "sources"}
     stored["schema_version"] = STORED_SCHEMA
     stored["source_files"] = {
@@ -70,7 +86,8 @@ def compact(record: dict[str, Any]) -> dict[str, Any]:
 def resolve(stored: dict[str, Any], snapshot: Any) -> dict[str, Any]:
     """Rebuild the public schema-v1 record from a stored record and the shared snapshot."""
     revision, registry_sha256 = _snapshot(snapshot)
-    if stored.get("schema_version") != STORED_SCHEMA or "sources" in stored:
+    if (stored.get("index_type") != "packaged-skill"
+            or stored.get("schema_version") != STORED_SCHEMA or "sources" in stored):
         raise ValueError("Stored skill record is not a schema-v2 projection")
     files = stored.get("source_files")
     documents = stored.get("skill_documents")

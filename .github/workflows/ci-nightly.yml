@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "0 6 * * *"
   workflow_dispatch:
+    inputs:
+      knowledge_events:
+        description: 'Optional reviewed JSON with revision and public HTTPS urls only. No secrets or query strings.'
+        required: false
+        type: string
 
 concurrency:
   group: nightly-main
@@ -32,6 +37,9 @@ jobs:
       pull-requests: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -55,20 +63,47 @@ jobs:
             ${{ runner.temp }}/pytest-full.log
           if-no-files-found: warn
       - name: Read-only evidence inventory and manifest checks
-        run: python tools/validate_evidence.py
+        run: python tools/evidence/validate_evidence.py
       - name: Read-only label drift report
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/labels" \
             --jq '.[] | {name, description}' > "$RUNNER_TEMP/labels.jsonl"
-          python tools/check_labels.py "$RUNNER_TEMP/labels.jsonl"
+          python tools/governance/check_labels.py "$RUNNER_TEMP/labels.jsonl"
       - name: Inspect recently updated Issues and PRs
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python tools/audit_issue_labels.py --recent-hours 48 --cutover-pr 681 > "$RUNNER_TEMP/issue-label-audit.json"
+        run: python tools/governance/audit_issue_labels.py --recent-hours 48 --cutover-pr 681 > "$RUNNER_TEMP/issue-label-audit.json"
       - uses: actions/upload-artifact@v4
         with:
           name: issue-label-audit
           path: ${{ runner.temp }}/issue-label-audit.json
+          if-no-files-found: error
+      - name: Check Knowledge review deadlines and source changes
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          # Keep raw dispatch values out of the step environment and echoed commands.
+          events="$RUNNER_TEMP/knowledge-events.json"
+          python -I -S - "$GITHUB_EVENT_PATH" "$events" <<'PY'
+          import json, sys
+          from pathlib import Path
+          inputs = json.loads(Path(sys.argv[1]).read_bytes()).get("inputs") or {}
+          Path(sys.argv[2]).write_text(inputs.get("knowledge_events", ""), encoding="utf-8")
+          PY
+          args=()
+          if [[ -s "$events" ]]; then
+            args+=(--events "$events")
+          fi
+          PYTHONPATH=src python -B -m tools.knowledge.check_knowledge_lifecycle \
+            --head "$GITHUB_SHA" --as-of "$(date -u +%FT%TZ)" "${args[@]}" \
+            > "$RUNNER_TEMP/knowledge-lifecycle.json"
+      - name: Retain temporary review list
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-knowledge-lifecycle
+          path: ${{ runner.temp }}/knowledge-lifecycle.json
+          retention-days: 7
           if-no-files-found: error

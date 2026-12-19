@@ -239,8 +239,11 @@ flushed. After an interruption the host can do the same handoff. For scoped
 Find and read receipts with a `sha256`, add
 `--context-id <find-id> --context-id <read-id>` to the import.
 Take each ID from the respective `reference.path` (`knowledge/<id>.json`).
-A manual campaign creates each search receipt with `find QUERY --session DIR`. Follow the hit's scoped
-`read` to retain the selected body. For an inventory or assembly of already
+A manual campaign creates each search receipt with `find QUERY --session DIR`.
+On a sealed installation this uses the pinned generation. For a Record decision,
+add `--purpose` and any known `--conditions`. Explicit local sources stay separate
+from the sealed catalog. Follow the hit's scoped `read` to retain the selected
+body. For an inventory or assembly of already
 known IDs, use `collect --archive DIR --capture-id ID`. Captures can be imported with a
 rollout or on their own. Each verified capture supplies the recorded request,
 returned refs, revisions and resource paths. A tool return with the body

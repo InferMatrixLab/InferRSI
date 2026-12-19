@@ -23,7 +23,7 @@ class OptionalSkillsDependencyTests(unittest.TestCase):
 
     def test_comparison_reporting_without_yaml(self):
         self.run_without_yaml("""
-            from tools.skill_eval_compare import condition_summary, read_report
+            from tools.skill_eval.compare.core import condition_summary, read_report
 
             summary = condition_summary([])
             assert set(summary) == {'baseline', 'candidate'}
@@ -34,7 +34,7 @@ class OptionalSkillsDependencyTests(unittest.TestCase):
 
     def test_checkpoint_without_yaml(self):
         self.run_without_yaml("""
-            from tools.goal_checkpoint import recommend
+            from tools.skill_eval.goal_checkpoint import recommend
 
             result = recommend({'problems': ['missing_evidence'], 'sources': {},
                                 'input_sha256': '0' * 64})
@@ -45,8 +45,8 @@ class OptionalSkillsDependencyTests(unittest.TestCase):
 
     def test_daily_controller_without_yaml(self):
         self.run_without_yaml("""
-            from tools.skill_eval_auto import daily_anchor
-            from tools.skill_eval_budget import BudgetError
+            from tools.skill_eval.pr.auto import daily_anchor
+            from tools.skill_eval.pr.budget import BudgetError
 
             try:
                 daily_anchor({'schema_version': 1})
@@ -62,7 +62,7 @@ class OptionalSkillsDependencyTests(unittest.TestCase):
             import tempfile
             from pathlib import Path
             from unittest.mock import patch
-            from tools.skill_eval_snapshot import selected_snapshot
+            from tools.skill_eval.compare.snapshot import selected_snapshot
 
             with tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)

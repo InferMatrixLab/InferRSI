@@ -14,7 +14,7 @@ from inferrsi.benchmark import skill_eval_engineering as engineering
 from inferrsi.harness.executor import artifact_sandbox as sandbox
 from inferrsi.harness.executor import skill_evaluation as harness
 from tests.fixtures.skill_eval_compare_support import configuration
-from tools import skill_eval_compare as compare
+from tools.skill_eval.compare import core as compare
 
 TASK = {"id": "parser", "split": "development", "request": engineering.REQUEST,
         "provenance": "Reconstructed CPU public fixture"}
@@ -240,7 +240,7 @@ def test_cloud_capture_to_remote_report_preserves_error_and_shows_comparison(tmp
     assert all(pair[role]["evaluation_error"] == "artifact_verification_deferred"
                for role in compare.ROLES)
     assert "artifact_improved" in (output / "report.md").read_text()
-    from tools.skill_eval_cloud_export import export
+    from tools.skill_eval.cloud.export import export
     protocol = tmp_path / "protocol.md"
     protocol.write_text("Frozen prospective protocol")
     with pytest.raises(ValueError):
@@ -255,7 +255,7 @@ def test_cloud_capture_to_remote_report_preserves_error_and_shows_comparison(tmp
     assert all(a["sha256"] == hashlib.sha256(a["source"].encode()).hexdigest()
                for a in bundle["artifacts"])
     assert bundle["protocol_sha256"] == hashlib.sha256(protocol.read_bytes()).hexdigest()
-    from tools.skill_eval_cloud_replay import validate_bundle
+    from tools.skill_eval.cloud.replay import validate_bundle
     raw = json.dumps(bundle).encode()
     assert validate_bundle(raw, hashlib.sha256(raw).hexdigest()) == bundle
     protocol.write_text("Changed after admission")

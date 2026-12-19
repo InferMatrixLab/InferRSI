@@ -3,7 +3,7 @@ import json
 import pytest
 
 from inferrsi.apps import cli
-from inferrsi.harness import indexer
+from inferrsi.harness.indexer import find as indexer_find
 from inferrsi.harness.manager import _state
 from inferrsi.harness.records.knowledge_capture import read_retained
 from inferrsi.knowledge import atomic_generation
@@ -47,7 +47,7 @@ def test_fixed_find_parity_and_lock_boundary(session, find_ticket, monkeypatch):
     run, find, issued, operate = find_ticket
     assert issued == run(*find, "--delegate-indexer")
     held = []
-    prepare_find = indexer.prepare_find
+    prepare_find = indexer_find.prepare_find
 
     def observe(*args, **kwargs):
         try:
@@ -57,7 +57,7 @@ def test_fixed_find_parity_and_lock_boundary(session, find_ticket, monkeypatch):
             held.append(True)
         return prepare_find(*args, **kwargs)
 
-    monkeypatch.setattr(indexer, "prepare_find", observe)
+    monkeypatch.setattr(indexer_find, "prepare_find", observe)
     direct = run(*find)
     staged = operate("prepare")
     assert staged == operate("prepare")
@@ -153,13 +153,13 @@ def test_invalid_or_late_delivery_only_leaves_audit(
 
 def test_cancel_during_preparation(session, find_ticket, monkeypatch, capsys):
     _, _, issued, operate = find_ticket
-    original = indexer.prepare_find
+    original = indexer_find.prepare_find
 
     def cancel_while_preparing(*args, **kwargs):
         operate("cancel")  # a second lock owner while the worker is in Indexer
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(indexer, "prepare_find", cancel_while_preparing)
+    monkeypatch.setattr(indexer_find, "prepare_find", cancel_while_preparing)
     before = (session / "state.json").read_bytes()
     for action in ("prepare", "commit"):
         with pytest.raises(SystemExit):

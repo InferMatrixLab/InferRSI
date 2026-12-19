@@ -52,7 +52,7 @@ these unit tests do not establish that a particular host is qualified.
 After the authorized two-call capture, export only retained source and provenance:
 
 ```sh
-python -m tools.skill_eval_cloud_export --run /path/to/frozen-run \
+python -m tools.skill_eval.cloud.export --run /path/to/frozen-run \
   --protocol /path/to/prospective-protocol.json --output /path/to/bundle.json
 ```
 

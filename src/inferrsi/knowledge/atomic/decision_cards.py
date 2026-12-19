@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 
 from ._skill_selection import indexed_skill
@@ -22,7 +22,7 @@ def project_decision_card(
         raise ValueError("L1 requires an exact --revision")
     # Bundle mappings are mutable. Hash and project the same bytes, and keep
     # the returned Store declaration independent of the caller's held metadata.
-    bundle = Bundle(held.metadata, dict(held.content), dict(held.dependencies))
+    bundle = replace(held, content=dict(held.content), dependencies=dict(held.dependencies))
     view = bundle.view()
     authority, _, identity = reference.partition(":")
     if reference != resolved_ref or authority not in AUTHORITIES or identity != view["id"]:
@@ -68,6 +68,7 @@ class DecisionSource:
             if resource and record.get("index_type") == "packaged-skill":
                 body, _, _ = indexed_skill(
                     record, {**view, "authority": ref.partition(":")[0]}, bundle.content,
+                    snapshot=bundle._skill_snapshot,
                 )
                 kind = "skill"
         if kind == "skill":
@@ -127,6 +128,9 @@ class DecisionSource:
             raise ValueError("Select one --finding for a Case L1 read; omit it for other kinds")
 
         record = self.record
+        if (self.kind == "record" and self.ref.startswith("package:")
+                and record.get("schema_version") == 2):
+            raise ValueError("Record v2 requires a scoped decision view")
         atom = {"kind": self.kind, "resource": self.resource}
         declared = {key: record[key] for key in (
             "origin", "sources", "provenance_readsets", "source_pins", "attribution",

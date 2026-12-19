@@ -1,7 +1,7 @@
 # Select evidence from a complete catalog
 
 `catalog-select` is an explicit alternative to Find. Load the appropriate primary
-task with `skills enter <primary-id>` first. The seven task routes and the default
+task with `read --task <primary-id>` first. The seven task routes and the default
 Find command are unchanged. Knowledge builds and validates views; the current
 Agent or an application callback makes the selection. No model service, model
 credentials or autonomous Harness search is introduced.
@@ -262,6 +262,11 @@ caps card fields, never the candidate list. `read_bytes` is the complete bundle
 size, not a promise about budgeted context size. Missing parsers/resources remain
 visible as unreadable cards, never as successful reads.
 
+For [scoped Record decisions](knowledge-operations.md#ask-which-record-items-apply),
+pass the same `--purpose` and target facts on both calls to `catalog-select`.
+Only eligible decision text can enter the selected contexts. The following
+card comparison describes the search without a decision purpose.
+
 Pass a JSON object with `--conditions`. Supported fields are `backend`, `hardware`,
 `os`, `model`, `phase`, `engine`, `engine_version`, `dependency_version`, `dtype`,
 `workload`, `quality`, and `measurement`. Values are strings or explicit nulls.
@@ -345,6 +350,14 @@ rejects quotes not present in delivered bytes at that revision. It records a
 source-grounded Agent judgment without upgrading source validation or claiming
 that citation checking proves the interpretation. The application callback can
 use this function after its source-reading turn.
+
+With `--purpose`, omit `purpose` from each selection. The request already
+binds it. For an assessment, copy `ref` and `revision` from the returned
+context, set `path` to `"decision_view"` and quote a literal substring of its
+`content`. On resubmission the CLI checks the newly delivered view. A quote
+that has expired or no longer fits the budget fails even at the same Record
+revision. The returned `resource_sha256` identifies the delivered UTF-8
+view. The verifier never opens `record.json` or follows a link for a quote.
 
 The CLI emits the preparation as compact sorted JSON and counts that exact
 transport, including its accounting envelope. Reformatting the prompt, adding

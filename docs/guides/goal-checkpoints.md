@@ -1,6 +1,6 @@
 # Offline goal checkpoints
 
-`python -m tools.goal_checkpoint` rebuilds a goal view from explicit owner
+`python -m tools.skill_eval.goal_checkpoint` rebuilds a goal view from explicit owner
 records and one existing [configured skill comparison](skill-evaluation/skill-eval-comparison.md).
 It reads the retained artifacts through the comparison controller's
 `read_report` function. It does not call a model or write comparison reports.
@@ -96,7 +96,7 @@ A criterion acceptance file has exactly these fields:
 }
 ```
 
-Use `tools.goal_checkpoint.criterion_sha256(goal, criterion)` to compute the
+Use `tools.skill_eval.goal_checkpoint.criterion_sha256(goal, criterion)` to compute the
 binding before recording acceptance. It covers goal ID, pinned accepted scope,
 intended plan, criterion ID/description and its evidence references. Changing
 any of these needs fresh acceptance evidence. The acceptance pointer itself is
@@ -107,10 +107,10 @@ that comparison's grades or paired outcomes.
 ## Read, decide and save
 
 ```bash
-python -m tools.goal_checkpoint --goal <goal.json> --comparison <comparison-dir>
-python -m tools.goal_checkpoint --goal <goal.json> --comparison <comparison-dir> \
+python -m tools.skill_eval.goal_checkpoint --goal <goal.json> --comparison <comparison-dir>
+python -m tools.skill_eval.goal_checkpoint --goal <goal.json> --comparison <comparison-dir> \
   --output <new-checkpoint.md>
-python -m tools.goal_checkpoint --goal <goal.json> --comparison <comparison-dir> \
+python -m tools.skill_eval.goal_checkpoint --goal <goal.json> --comparison <comparison-dir> \
   --format json --output <new-checkpoint.json>
 ```
 

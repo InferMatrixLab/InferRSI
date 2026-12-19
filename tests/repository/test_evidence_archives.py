@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from tools import evidence_archives as archive
-from tools.validate_evidence import budget_assets, validate_inventory
-from tools.verify_evidence_archive import main
+from tools.evidence import evidence_archives as archive
+from tools.evidence.validate_evidence import budget_assets, validate_inventory
+from tools.evidence.verify_evidence_archive import main
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -537,8 +537,8 @@ def test_inventory_rejects_duplicate_archive_authority(bundle, tmp_path):
             }
         ],
     }
-    inventory = tmp_path / "tools/evidence_inventory.json"
-    inventory.parent.mkdir()
+    inventory = tmp_path / "tools/evidence/evidence_inventory.json"
+    inventory.parent.mkdir(parents=True)
     inventory.write_text(json.dumps({"version": 1, "bundles": {"synthetic": entry}}))
     assert not validate_inventory(tmp_path)["errors"]
     entry["external_assets"] = [copy.deepcopy(manifest["archive"])]

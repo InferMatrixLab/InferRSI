@@ -4,7 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-TOOL = Path(__file__).resolve().parents[2] / "tools" / "reproduce_external_skill.py"
+TOOL = Path(__file__).resolve().parents[2] / "tools" / "experiments/reproduce_external_skill.py"
 CLOSURE = "52fdf73e8e2cda67bc7ea121f411e699f9a1aef9dde61f5f8f2a15e073ab5d03"
 PATHS = {"LICENSE", "SKILL.md", "references/guide.md"}
 

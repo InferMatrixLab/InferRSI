@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 import yaml
 
-from tools.check_knowledge_model_policy import (
+from tools.governance.check_knowledge_model_policy import (
     APPROVAL,
     DECLARATION,
     EXIT_COMPLIANT,
@@ -93,7 +93,8 @@ def test_default_attribution_is_admitted(policy):
 
 
 @pytest.mark.parametrize("model", ["claude-opus-5-5", "anthropic.claude-opus-5-5",
-                                   "claude-fable-5-2", "gpt-6.2-astra", "gpt-6.2-sol"])
+                                   "claude-fable-5-2", "gpt-6.2-astra", "gpt-6.2-sol",
+                                   "gpt-6.3-astra"])
 @pytest.mark.parametrize("effort", ["xhigh", "max"])
 def test_verified_models_and_explicit_aliases_qualify(policy, model, effort):
     result = assess(pr(declared([attribution(model, effort)])), {KNOWLEDGE}, policy)
@@ -123,7 +124,7 @@ def test_removed_models_are_rejected_at_every_effort(policy, model, effort):
 @pytest.mark.parametrize("effort", ["low", "medium", "high", "ultra", "maximum", "unknown",
                                    "XHIGH", "xhigh ", "none", "minimal", "MAX", " max"])
 @pytest.mark.parametrize("model", ["claude-fable-5-2", "gpt-6.2-astra", "gpt-6.2-sol",
-                                   "gemini-4-neon"])
+                                   "gpt-6.3-astra", "gemini-4-neon"])
 def test_effort_is_exact_set_membership(policy, model, effort):
     assert model_errors([attribution(model=model, effort=effort)], policy)
 
@@ -134,7 +135,9 @@ def test_effort_is_exact_set_membership(policy, model, effort):
                                    "Claude Fable 5.2", "gpt-6.2", "astra", "sol",
                                    "GPT-6.2 Astra", "GPT-6.2 Sol", "GPT-6.2-SOL", "gpt-6.2-Astra",
                                    " gpt-6.2-astra", "gpt-6.2-sol ", "gpt-6.2-astra-latest",
-                                   "gpt-6.2-terra", "gemini-4", "neon", "Gemini 4 Neon",
+                                   "gpt-6.2-terra", "gpt-6.3", "GPT-6.3 Astra", "gpt-6.3-Astra",
+                                   "gpt-6.3-astra-latest", "gpt-6.3-astra ", "gpt-6.3-sol",
+                                   "gemini-4", "neon", "Gemini 4 Neon",
                                    "GEMINI-4-NEON", " gemini-4-neon", "gemini-4-neon ",
                                    "models/gemini-4-neon", "gemini-4-neon-latest",
                                    "gemini-4-neon-cyber-permissive", "gemini-4-hydrogen"])
@@ -147,6 +150,7 @@ def test_unknown_models_and_inferred_aliases_fail(policy, model):
     ("claude-fable-5-2", ("claude-fable-5-2",)),
     ("gpt-6.2-astra", ("gpt-6.2-astra",)),
     ("gpt-6.2-sol", ("gpt-6.2-sol",)),
+    ("gpt-6.3-astra", ("gpt-6.3-astra",)),
     ("gemini-4-neon", ("gemini-4-neon",)),
 ])
 def test_suspension_overrides_canonical_and_alias(policy, canonical, identities):
@@ -158,6 +162,7 @@ def test_suspension_overrides_canonical_and_alias(policy, canonical, identities)
 @pytest.mark.parametrize("bad", [attribution("unapproved-model"), attribution("gpt-6.1-sol"),
                                  attribution("sol"), attribution("GPT-6.2-Sol"),
                                  attribution("gpt-6.2-astra", "high"),
+                                 attribution("gpt-6.3-astra", "high"),
                                  attribution("gemini-4-neon", "max")])
 def test_one_noncompliant_author_fails_a_mixed_declaration(policy, bad):
     good = attribution("gpt-6.2-astra", "max")
@@ -414,8 +419,8 @@ def test_workflow_never_executes_pr_code_and_refreshes_metadata_and_base():
     steps = value["jobs"]["declarations"]["steps"]
     assert steps[0]["with"] == {"ref": "main", "persist-credentials": False}
     assert all("pip install" not in step.get("run", "") for step in steps)
-    assert steps[-1]["run"] == "bash tools/run_knowledge_model_policy.sh"
-    runner = (ROOT / "tools/run_knowledge_model_policy.sh").read_text(encoding="utf-8")
+    assert steps[-1]["run"] == "bash tools/governance/run_knowledge_model_policy.sh"
+    runner = (ROOT / "tools/governance/run_knowledge_model_policy.sh").read_text(encoding="utf-8")
     # The runner refetches trusted main and reruns only for the stale-base exit code.
     assert "git fetch --quiet origin main" in runner
     assert "--policy-sha" in runner and 'status" -ne 2' in runner
@@ -645,6 +650,86 @@ def separate_pr(number, head, base_ref="main"):
     item.update(number=number, head={"sha": head})
     item["base"]["ref"] = base_ref
     return item
+
+
+@pytest.mark.parametrize("missing_page", [2, 4], ids=["evaluation", "publication"])
+@pytest.mark.parametrize("cached", [False, True])
+def test_api_missing_owner_after_page_shift_requires_recheck(
+        api_fixture, policy, missing_page, cached):
+    api, state = api_fixture
+    state["prs"] = {n: separate_pr(n, f"{n:040x}", "release") for n in range(200, 300)}
+    state["prs"].update({123: pr(), 124: separate_pr(124, "c" * 40)})
+    plan = {"completed": {}}
+    if cached:
+        assert check_prs(api, policy, BASE, False, [123], plan=plan)[0]["kind"] == "compliant"
+        assert "123" in plan["completed"]
+    scans, writes = state["pulls_scans"], len(state["statuses"])
+
+    def shift(route):
+        if route == "pulls" and state["pulls_scans"] - scans + 1 == missing_page:
+            # Closing one row on page one moves #123 behind the cursor for page two.
+            state["prs"][200]["state"] = "closed"
+
+    state["before_request"] = shift
+    results = check_prs(api, policy, BASE, False, [123], plan=plan)
+    assert results[0]["kind"] == "unverified"
+    assert results[0]["rerun"] and exit_code(results) == EXIT_RERUN
+    assert "shared heads" not in json.dumps(results[0]["errors"])
+    assert not plan["completed"]
+    assert "success" not in [s["state"] for s in state["statuses"][writes:]]
+
+    writes = len(state["statuses"])
+    results = check_prs(api, policy, BASE, False, [123], plan=plan)
+    assert results[0]["kind"] == "compliant"
+    assert [s["state"] for s in state["statuses"][writes:]] == ["pending", "success"]
+
+
+def fail_open_list(state, scan):
+    attempt = state["requests"].count(("GET", "pulls")) + scan
+    state["fail"] = lambda route: (
+        route == "pulls" and state["requests"].count(("GET", "pulls")) == attempt)
+
+
+@pytest.mark.parametrize("scan", [1, 2], ids=["evaluation", "publication"])
+@pytest.mark.parametrize("cached", [False, True])
+def test_api_unavailable_scan_requires_both_scans_to_recover(api_fixture, policy, cached, scan):
+    api, state = api_fixture
+    plan = {"completed": {}}
+    if cached:
+        assert check_prs(api, policy, BASE, False, [123], plan=plan)[0]["kind"] == "compliant"
+        assert "123" in plan["completed"]
+    scans, writes = state["pulls_scans"], len(state["statuses"])
+    fail_open_list(state, scan)
+    results = check_prs(api, policy, BASE, False, [123], plan=plan)
+    assert state["requests"].count(("GET", "pulls")) == scans + 2
+    assert state["pulls_scans"] == scans + 1  # Only one successful scan of the sole owner.
+    assert results[0]["kind"] == "unverified"
+    assert results[0]["rerun"] and exit_code(results) == EXIT_RERUN
+    assert not plan["completed"]
+    expected = [] if cached and scan == 2 else ["pending", "failure"]
+    assert [s["state"] for s in state["statuses"][writes:]] == expected
+
+    writes = len(state["statuses"])
+    results = check_prs(api, policy, BASE, False, [123], plan=plan)
+    assert results[0]["kind"] == "compliant"
+    assert [s["state"] for s in state["statuses"][writes:]] == ["pending", "success"]
+
+
+@pytest.mark.parametrize("view", ["empty", "peer-only", "old-head"])
+def test_api_missing_owner_cannot_prove_unique_or_shared(api_fixture, policy, view):
+    api, state = api_fixture
+    original = api.pages
+    rows = {"empty": [], "peer-only": [separate_pr(124, HEAD, "release")],
+            "old-head": [separate_pr(123, "c" * 40)]}
+    api.pages = lambda route: rows[view] if route == "pulls?state=open" else original(route)
+    plan = {"completed": {}}
+    for _ in range(3):
+        results = check_prs(api, policy, BASE, False, [123], plan=plan)
+        assert results[0]["kind"] == "unverified"
+        assert results[0]["rerun"] and exit_code(results) == EXIT_RERUN
+        assert "shared heads" not in json.dumps(results[0]["errors"])
+        assert not plan["completed"]
+    assert "success" not in [s["state"] for s in state["statuses"]]
 
 
 def test_api_batch_bounds_open_list_requests_across_pages(api_fixture, policy):
@@ -896,7 +981,7 @@ def test_api_sweep_errors_still_fail_the_run(api_fixture, policy):
 
 
 def test_policy_runner_is_reported_as_a_control_path(policy):
-    runner = "tools/run_knowledge_model_policy.sh"
+    runner = "tools/governance/run_knowledge_model_policy.sh"
     assert runner in json.loads((ROOT / CONTROL).read_text(encoding="utf-8"))["policy_paths"]
     item = pr()
     result = assess(item, {runner}, policy)
@@ -1329,7 +1414,7 @@ def test_api_slow_history_scan_stops_before_the_workflow_deadline(api_fixture, p
     seed_history(state, 400, context="other-ci")
     # A page cap does not bound elapsed time, so slow successful responses must trip the time
     # budget on their own.
-    monkeypatch.setattr("tools.check_knowledge_model_policy.TARGET_SECONDS", 0)
+    monkeypatch.setattr("tools.governance.check_knowledge_model_policy.TARGET_SECONDS", 0)
     result = check_pr(api, 123, policy, BASE, False)
     assert result["kind"] == "history-unavailable"
     assert latest_status(state)["state"] == "failure"
@@ -1337,7 +1422,7 @@ def test_api_slow_history_scan_stops_before_the_workflow_deadline(api_fixture, p
 
 def test_target_deadline_gives_each_target_an_equal_share(monkeypatch):
     clock = {"now": 1000.0}
-    monkeypatch.setattr("tools.check_knowledge_model_policy.time",
+    monkeypatch.setattr("tools.governance.check_knowledge_model_policy.time",
                         SimpleNamespace(monotonic=lambda: clock["now"]))
     deadline = clock["now"] + SWEEP_SECONDS
     # The reserve is withheld once for publication, and the rest is split between the targets
@@ -1362,7 +1447,7 @@ def test_api_a_slow_target_cannot_starve_the_next(api_fixture, policy, monkeypat
     # before each page, not after the whole scan.
     seed_history(state, 400, context="other-ci")
     clock = {"now": 1000.0}
-    monkeypatch.setattr("tools.check_knowledge_model_policy.time",
+    monkeypatch.setattr("tools.governance.check_knowledge_model_policy.time",
                         SimpleNamespace(monotonic=lambda: clock["now"]))
 
     def slow(route):
@@ -1392,7 +1477,7 @@ def test_api_every_target_is_evaluated_past_the_former_shared_window(api_fixture
         state["prs"][number] = {**pr({**declared(), "head_sha": head}), "number": number,
                                 "head": {"sha": head}}
     clock = {"now": 1000.0}
-    monkeypatch.setattr("tools.check_knowledge_model_policy.time",
+    monkeypatch.setattr("tools.governance.check_knowledge_model_policy.time",
                         SimpleNamespace(monotonic=lambda: clock["now"]))
 
     def ordinary(route):
@@ -1420,7 +1505,7 @@ def test_api_retries_keep_completed_targets_instead_of_rewriting_them(api_fixtur
         state["prs"][number] = {**pr({**declared(), "head_sha": head}), "number": number,
                                 "head": {"sha": head}}
     clock = {"now": 1000.0}
-    monkeypatch.setattr("tools.check_knowledge_model_policy.time",
+    monkeypatch.setattr("tools.governance.check_knowledge_model_policy.time",
                         SimpleNamespace(monotonic=lambda: clock["now"]))
 
     def ordinary(route):
@@ -1508,6 +1593,47 @@ def test_api_a_new_shared_head_peer_invalidates_a_carried_success(api_fixture, p
     assert latest_status(state)["state"] == "failure"
 
 
+@pytest.mark.parametrize("stays,history,kind,writes", [
+    (True, 2, "noncompliant", ["pending", "failure"]),
+    (False, 2, "compliant", ["pending", "success"]),
+    (True, STATUS_LIMIT - STATUS_RESERVE, "budget-exhausted", ["failure"]),
+    (True, STATUS_LIMIT, "budget-saturated", []),
+])
+def test_api_peer_appearing_at_publication_invalidates_only_the_carried_success(
+        api_fixture, policy, stays, history, kind, writes):
+    api, state = api_fixture
+    state["prs"][124] = separate_pr(124, "c" * 40)
+    plan = {"completed": {}}
+    targets = [123, 124]
+    assert exit_code(check_prs(api, policy, BASE, False, targets, plan)) == EXIT_COMPLIANT
+    scans = state["pulls_scans"]
+    before = list(state["statuses"])
+
+    def add_peer(route):
+        if route == "pulls" and state["pulls_scans"] == scans + 1:
+            state["prs"][125] = separate_pr(125, HEAD, "release")
+
+    state["before_request"] = add_peer
+    reconciliation = {}
+    results = check_prs(api, policy, BASE, False, targets, plan, reconciliation=reconciliation)
+    assert [r["kind"] for r in results] == ["unverified", "compliant"]
+    assert "ownership changed" in results[0]["errors"][0]
+    assert results[0]["state"] == "failure" and results[0]["rerun"]
+    assert exit_code(results) == EXIT_RERUN
+    assert reconciliation["complete"] is False
+    assert set(plan["completed"]) == {"124"}
+    assert state["statuses"] == before
+
+    # Only the next attempt can replace the original success, within the usual write budget.
+    if not stays:
+        state["prs"][125]["state"] = "closed"
+    seed_history(state, history - 2)
+    start = len(state["statuses"])
+    retried = check_prs(api, policy, BASE, False, targets, plan)
+    assert [r["kind"] for r in retried] == [kind, "compliant"]
+    assert [s["state"] for s in state["statuses"][start:]] == writes
+
+
 def test_api_a_reassessed_verdict_carries_the_premises_it_actually_used(api_fixture, policy):
     api, state = api_fixture
     value = declared([attribution("unknown", "unknown")])
@@ -1591,7 +1717,7 @@ def test_plan_is_discarded_when_the_trusted_base_changes(tmp_path):
 
 
 def test_runner_keeps_one_plan_across_attempts():
-    runner = (ROOT / "tools/run_knowledge_model_policy.sh").read_text(encoding="utf-8")
+    runner = (ROOT / "tools/governance/run_knowledge_model_policy.sh").read_text(encoding="utf-8")
     # The runner owns the retry loop and passes one plan file to every attempt.
     assert '--plan "$plan"' in runner
     assert "rm -f \"$plan\"" in runner
@@ -1611,7 +1737,7 @@ def test_api_other_contexts_do_not_consume_the_budget(api_fixture, policy):
 def test_status_422_is_terminal_error_not_compliance(api_fixture, policy, capacity, stage):
     from io import BytesIO
 
-    from tools.check_knowledge_model_policy import GitHubHTTPError
+    from tools.governance.check_knowledge_model_policy import GitHubHTTPError
 
     api, state = api_fixture
     assert check_pr(api, 123, policy, BASE, False)["state"] == "success"
@@ -1648,40 +1774,54 @@ def test_status_422_is_terminal_error_not_compliance(api_fixture, policy, capaci
     assert len(posts) == (2 if stage == "verdict" else 1)
 
 
-def test_status_422_settled_only_in_current_plan(api_fixture, policy):
+@pytest.mark.parametrize("missing_on,unavailable",
+                         [(None, False), (0, False), (1, False), (0, True), (1, True)])
+@pytest.mark.parametrize("stage", ["pending", "verdict"])
+def test_status_422_settled_only_in_current_plan(
+        api_fixture, policy, missing_on, unavailable, stage):
     from io import BytesIO
 
-    from tools.check_knowledge_model_policy import GitHubHTTPError
+    from tools.governance.check_knowledge_model_policy import GitHubHTTPError
 
     api, state = api_fixture
     seed_history(state, 900)
     original = api.request
+    pages = api.pages
     posts = []
+
+    def incomplete(route):
+        return [separate_pr(124, HEAD, "release")] if route == "pulls?state=open" else pages(route)
 
     def request(route, payload=None, **kwargs):
         if payload is not None:
             posts.append(payload)
-            raise GitHubHTTPError(HTTPError(route, 422, "", {}, BytesIO(b'{}')))
+            if stage == "pending" or payload["state"] != "pending":
+                raise GitHubHTTPError(HTTPError(route, 422, "", {}, BytesIO(b'{}')))
         return original(route, payload, **kwargs)
 
     api.request = request
     plan = {"completed": {}}
-    for _ in range(2):
+    for attempt in range(2):
+        if unavailable and attempt == missing_on:
+            fail_open_list(state, 1)
+        api.pages = incomplete if not unavailable and attempt == missing_on else pages
         results = check_prs(api, policy, BASE, False, [123], plan=plan)
         assert results[0]["kind"] == "status-rejected"  # 900 is not capacity evidence.
         assert exit_code(results) == EXIT_NONCOMPLIANT
-    assert len(posts) == 1
+    expected = 1 if stage == "pending" else 2
+    assert len(posts) == expected
+    api.pages = pages
     state["prs"][123]["head"]["sha"] = "c" * 40
     check_prs(api, policy, BASE, False, [123], plan=plan)
-    assert len(posts) == 2  # A changed head invalidates the carried terminal error.
+    assert len(posts) == 2 * expected  # A changed head invalidates the carried terminal error.
     check_prs(api, policy, BASE, False, [123], plan={"completed": {}})
-    assert len(posts) == 3  # A new invocation can reassess after external remediation.
+    assert len(posts) == 3 * expected  # A new invocation can reassess after external remediation.
 
 
 @pytest.mark.parametrize("event_name", ["pull_request_target", "issue_comment"])
 def test_targeted_event_does_not_read_history_or_publish_to_unrelated_pr(
         api_fixture, policy, event_name):
-    from tools.check_knowledge_model_policy import admission_route
+    from tools.governance.check_knowledge_model_policy import admission_route
 
     api, state = api_fixture
     other = copy.deepcopy(pr())

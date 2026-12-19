@@ -18,10 +18,12 @@ from inferrsi.benchmark import registry
 from inferrsi.harness import manager
 from inferrsi.harness.manager import session_runtime_identity
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+from tests.fixtures.legacy_catalog import legacy_package as legacy_package
+from tests.fixtures.legacy_catalog import legacy_records as legacy_records
 
 
 @pytest.fixture
-def experiment(tmp_path, monkeypatch, capsys, request):
+def experiment(tmp_path, monkeypatch, capsys, request, legacy_records):
     source = tmp_path / "source/inferrsi"
     source.mkdir(parents=True)
     from importlib.resources import files
@@ -41,11 +43,12 @@ def experiment(tmp_path, monkeypatch, capsys, request):
     if card_budget is not None:
         qwen = actual / "benchmark/tasks/qwen21-denoise-npu/task.json"
         requirement = json.loads(qwen.read_text(encoding="utf-8"))["knowledge_delivery"]
+        requirement.pop("decision")  # Replay the v1 request along with the v1 bytes.
         requirement["scenario"] = "diffusion.t2i"
         manifest["knowledge_delivery"] = requirement
         card = "skill_library/records/" + requirement["ref"].split(":", 1)[1] + ".json"
         (corpus / card).parent.mkdir(parents=True)
-        shutil.copyfile(actual / "knowledge/data" / card, corpus / card)
+        (corpus / card).write_bytes((legacy_records / Path(card).name).read_bytes())
         if card_budget == "one-card":
             card_budget = len(KnowledgeReader().read(requirement["ref"]).content["record.json"])
         requirement["context_bytes"] = card_budget
@@ -376,13 +379,14 @@ def test_required_card_delivery_controls_pair_eligibility(
             assert "Delivered UTF-8 bytes" in text and "Requested bytes" not in text
 
 
-def test_single_capture_verifies_the_original_body_or_budget_omission(tmp_path):
+def test_single_capture_verifies_the_original_body_or_budget_omission(tmp_path, legacy_records):
     from inferrsi.apps.delivery.snapshot import Snapshot
     from inferrsi.apps.workflows.campaign import capture_context, create_campaign
 
     create_campaign(tmp_path, "single-delivery")
     task = "qwen21-denoise-npu"
     manifest = json.loads((compare.task_resources(task) / "task.json").read_bytes())
+    manifest["knowledge_delivery"].pop("decision")
     frozen = compare._freeze_knowledge_delivery(manifest, task)
     reader = KnowledgeReader()
     for budget in (frozen["context_bytes"], 1024):
@@ -417,12 +421,15 @@ def test_single_capture_verifies_the_original_body_or_budget_omission(tmp_path):
     (1024, [65536], "differs"), (1024, [1024, 65536], "exceeded"),
     (65536, [65536, 131072], "differs"),
 ])
-def test_historical_find_keeps_retry_limits(tmp_path, limit, declared, expected_gap):
+def test_historical_find_keeps_retry_limits(
+    tmp_path, limit, declared, expected_gap, legacy_records,
+):
     from inferrsi.apps.delivery.snapshot import Snapshot
     from inferrsi.harness.records.knowledge_capture import prepare_capture, store_capture
     from inferrsi.knowledge.context_projection import assemble_context_text
 
     manifest = json.loads((compare.task_resources("qwen21-denoise-npu") / "task.json").read_bytes())
+    manifest["knowledge_delivery"].pop("decision")
     frozen = compare._freeze_knowledge_delivery(manifest, "qwen21-denoise-npu")
     del frozen["budget_source"]
     frozen["context_bytes"] = limit
@@ -617,7 +624,36 @@ def test_default_cli_requires_environment_and_discovers_both_tasks(capsys, monke
     assert not list(tmp_path.iterdir())
 
 
-def test_real_default_preparation_and_off_runtime_boots(tmp_path, capsys):
+def test_unspecified_target_cannot_freeze_authored_actions(tmp_path, capsys, monkeypatch):
+    task = "qwen21-denoise-npu"
+    directory = tmp_path / task
+    shutil.copytree(compare.task_resources(task), directory)
+    path = directory / "task.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["knowledge_delivery"].pop("decision")
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    original = compare.task_resources
+    monkeypatch.setattr(compare, "task_resources",
+                        lambda n: directory if n == task else original(n))
+    root = tmp_path / "unscoped"
+    with pytest.raises(SystemExit) as refused:
+        main(["benchmarks", "compare", "--environment-id", "software-control",
+              "--output", str(root)])
+    assert refused.value.code == 2
+    assert "qwen_image_21_eager_t2i" in capsys.readouterr().err
+    assert not root.exists()
+
+
+def test_legacy_unsealed_preparation_and_off_runtime_boots(
+    tmp_path, capsys, legacy_package, monkeypatch,
+):
+    monkeypatch.setattr(compare, "files", lambda _: legacy_package)
+    tasks = legacy_package / "benchmark/tasks"
+    monkeypatch.setattr(compare, "task_resources", lambda name: tasks / name)
+    task = tasks / "qwen21-denoise-npu/task.json"
+    manifest = json.loads(task.read_bytes())
+    manifest["knowledge_delivery"].pop("decision")
+    task.write_text(json.dumps(manifest), encoding="utf-8")
     root = tmp_path / "real-corpus-comparison"
     assert main(["benchmarks", "compare", "--environment-id", "software-control",
                  "--output", str(root)]) == 0
@@ -627,6 +663,12 @@ def test_real_default_preparation_and_off_runtime_boots(tmp_path, capsys):
     plan = json.loads((root / "experiment.json").read_text(encoding="utf-8"))
     assert "knowledge_delivery" in plan["task_settings"]["qwen21-denoise-npu"]
     assert "knowledge_delivery" not in plan["task_settings"]["moe-forward-npu"]
+    on = next(t for t in prepared["trials"]
+              if t["condition"] == "on" and t["task"] == "qwen21-denoise-npu")
+    card = plan["task_settings"][on["task"]]["knowledge_delivery"]
+    path = "knowledge/data/skill_library/records/" + card["ref"].split(":", 1)[1] + ".json"
+    on_root = compare._io_path(root / on["workspace"] / "runtime/inferrsi")
+    assert (on_root / path).read_bytes() == (legacy_package / path).read_bytes()
     off = next(trial for trial in prepared["trials"]
                if trial["condition"] == "off" and trial["task"] == "qwen21-denoise-npu")
     assert "Knowledge argv" not in compare._prompt(root, plan, off, root / off["workspace"])
@@ -690,6 +732,46 @@ def test_preparation_separates_corpus_and_preserves_shared_runtime(experiment):
     assert [trial["state"] for trial in status["trials"]] == ["pending", "pending"]
 
 
+def test_off_runtime_omits_installed_and_authored_knowledge(tmp_path):
+    source = tmp_path / "package"
+    private = {"_release_intake_generation.txt", "_atomic/knowledge/seal.json",
+               "_atomic/skills/card.md", "knowledge/data/card.json",
+               "knowledge/atoms/claim.json", "knowledge/compositions/card.json"}
+    shared = {"knowledge/atomic/reader.py", "benchmark/tasks/task/task.json"}
+    for name in private | shared:
+        path = source / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(b"fixture")
+    root = tmp_path / "plan"
+    root.mkdir()
+    decision = {"purpose": "mechanism", "target": {"backend": "ascend"}}
+    settings = {"task": {"knowledge_delivery": {"decision": decision}}}
+    compare._prepare_at({"tasks": ["task"], "repeats": 1}, {}, source, settings, root)
+    plan, _ = compare._load(root)
+    assert set(plan["runtime_files"]) == shared
+    assert set(plan["knowledge_files"]) == private
+    on, off = plan["trials"]
+    conditions = root / on["workspace"] / on["knowledge_conditions_file"]
+    assert json.loads(conditions.read_bytes()) == decision["target"]
+    assert "knowledge_conditions_file" not in off
+    assert not (root / off["workspace"] / conditions.name).exists()
+    conditions.write_bytes(b"{}")
+    assert compare._runtime_error(root, plan, on, 1) == "changed_knowledge_conditions"
+    with pytest.raises(ValueError, match="Frozen comparison runtime changed"):
+        compare._load(root)
+    conditions.unlink()
+    assert compare._runtime_error(root, plan, on, 1) == "missing_knowledge_conditions"
+    for trial, expected in ((on, shared | private), (off, shared)):
+        runtime = root / trial["workspace"] / "runtime/inferrsi"
+        assert set(compare._manifest(runtime)) == expected
+    # A previously frozen common manifest could put the seal and pin in both arms.
+    plan["runtime_files"].update(plan["knowledge_files"])
+    for name in private:
+        (runtime / name).parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(source / name, runtime / name)
+    assert compare._runtime_error(root, plan, off, 1) == "changed"
+
+
 def test_dispatch_once_and_serial_order(experiment):
     first, second = [trial["id"] for trial in experiment[1]["trials"]]
     assert operation(experiment, "dispatch", first)["may_create"]
@@ -740,6 +822,7 @@ def test_full_pair_collects_independent_finals_trace_and_report(experiment):
 def test_report_excludes_legacy_duplicate_bindings(experiment):
     first, second = [trial["id"] for trial in experiment[1]["trials"]]
     finish(experiment, first)
+    _export_allocations(experiment, first)
     finish(experiment, second, legacy_session_id=first)
     report = operation(experiment, "report")
     assert report["assessment"]["counts"]["eligible_pairs"] == 0
@@ -760,6 +843,8 @@ def test_report_excludes_legacy_duplicate_bindings(experiment):
             "selected_attempt_current_evidence_not_verified"]
         # Both arms exported valid usage and windows for the one shared session; neither
         # arm may claim that usage or interval as its own.
+        assert row["device_seconds"] is None and row["device_seconds_missing"] == (
+            "native_session_bound_to_multiple_attempts")
         assert row["tokens"] is None and row["attempt_window"] is None
         assert row["tokens_missing"] == row["attempt_window_missing"] == (
             "native_session_bound_to_multiple_attempts")
@@ -1130,7 +1215,115 @@ def test_retry_rejects_reused_sessions_concurrency_and_changed_archives(experime
         compare.report(root)
 
 
-def fail_before_campaign(experiment, trial, *, session_id):
+def _export_allocations(experiment, trial, *spans, **overrides):
+    root, _, _ = experiment
+    trials = operation(experiment, "status")["trials"]
+    job = Path(next(row["job"] for row in trials if row["id"] == trial))
+    state = json.loads((job / "state.json").read_bytes())
+    data = json.loads((job / state["last_observation"]["path"]).read_bytes())
+    data["benchmark_device_allocations"] = {
+        "trial_id": trial, "session_id": data["session_id"], "scope": "trial_agent_session",
+        "unit": "seconds", "complete": True, "intervals": [
+            {"device": device, "started_at": start, "ended_at": end}
+            for device, start, end in spans], **overrides}
+    receipt = root / "allocation-export.json"
+    receipt.write_text(json.dumps(data), encoding="utf-8")
+    operation(experiment, "record", trial, "--observation", str(receipt))
+    return receipt
+
+
+def test_device_accounting_rereads_terminal_exports_without_changing_assessment(experiment):
+    on, off = [trial["id"] for trial in experiment[1]["trials"]]
+    fail_before_campaign(experiment, on, session_id=on, window=(0, 4))
+    _export_allocations(experiment, on, ("alias-A", 0, 3), ("alias-B", 0, 4), ("alias-A", 2, 4))
+    operation(experiment, "retry", on)
+    finish(experiment, on, session_id=on + "-retry", window={"started_at": 5})
+    finish(experiment, off)
+    before = operation(experiment, "report")
+    partial = _document(before)["trials"][0]["attempt_accounting"]
+    assert partial["device_seconds"] is None and partial["observed_device_seconds"] == 8
+    assert partial["device_coverage"] == "partial"
+    assert partial["missing_reasons"]["device_seconds"] == [
+        "attempt 2: device_allocations_not_exported"]
+
+    receipt = _export_allocations(experiment, on, ("alias-A", 5, 11))
+    after = operation(experiment, "report")
+    assert after["assessment"] == before["assessment"]
+    assert after["benchmark_metrics"] == before["benchmark_metrics"]
+    arm, other = _document(after)["trials"]
+    accounting = arm["attempt_accounting"]
+    assert [row["device_seconds"] for row in arm["attempts"]] == [8, 6]
+    assert accounting["device_seconds"] == accounting["observed_device_seconds"] == 14
+    assert accounting["device_coverage"] == "complete"
+    assert other["attempt_accounting"]["device_coverage"] == "unknown"
+    assert other["attempt_accounting"]["observed_device_seconds"] is None
+    for key in ("total_wall_seconds", "success_wall_seconds", "tokens", "failed_attempts"):
+        assert accounting[key] == partial[key]
+    for kind, path in after["reports"].items():
+        text = Path(path).read_text(encoding="utf-8")
+        assert "alias-A" not in text and "alias-B" not in text
+        if kind != "json":
+            assert "Allocated device-seconds" in text and "1: 8; 2: 6" in text
+    data = json.loads(receipt.read_bytes())
+    del data["benchmark_device_allocations"]
+    receipt.write_text(json.dumps(data), encoding="utf-8")
+    operation(experiment, "record", on, "--observation", str(receipt))
+    assert _document(operation(experiment, "report"))["trials"][0]["attempt_accounting"] == partial
+    # No stale allocation may survive a failed re-read of the archived runtime.
+    root, initial, _ = experiment
+    runtime = root / initial["trials"][0]["workspace"] / "runtime"
+    shutil.rmtree(runtime)
+    stale = _document(operation(experiment, "report"))["trials"][0]["attempt_accounting"]
+    assert stale["observed_device_seconds"] is None
+    assert stale["missing_reasons"]["device_seconds"][0] == (
+        "attempt 1: frozen_runtime_not_verifiable")
+
+
+def test_allocation_export_must_match_job_and_fit_observation(experiment):
+    on = experiment[1]["trials"][0]["id"]
+    finish(experiment, on)
+    for mismatch in ({"session_id": "other"}, {"trial_id": "other"}, {"scope": "round"}):
+        _export_allocations(experiment, on, **mismatch)
+        row = _document(operation(experiment, "report"))["trials"][0]["attempts"][0]
+        assert row["device_seconds"] is None
+        assert row["device_seconds_missing"] == "device_allocations_unbound"
+    before = operation(experiment, "report")
+    _export_allocations(experiment, on, *[("alias", 0, 1)] * 4097)
+    bounded = operation(experiment, "report")
+    assert bounded["assessment"] == before["assessment"]
+    row = _document(bounded)["trials"][0]["attempts"][0]
+    assert row["device_seconds"] is None and row["device_seconds_missing"] == (
+        "device_allocations_too_large")
+    receipt = _export_allocations(experiment, on)
+    arm = _document(operation(experiment, "report"))["trials"][0]
+    assert arm["attempt_accounting"]["device_seconds"] == 0
+    assert arm["attempt_accounting"]["device_coverage"] == "complete"
+    # Exercise the caller's omission rule just below and just above the receipt limit.
+    data = json.loads(receipt.read_bytes())
+    limit = 2 * 1024 * 1024
+    data["native_receipt"]["padding"] = ""
+    data["native_receipt"]["padding"] = "x" * (limit - 1 - len(json.dumps(data).encode()))
+    receipt.write_bytes(json.dumps(data).encode())
+    assert receipt.stat().st_size == limit - 1
+    operation(experiment, "record", on, "--observation", str(receipt))
+    before = operation(experiment, "report")
+    data["native_receipt"]["padding"] += "xx"
+    assert len(json.dumps(data).encode()) == limit + 1
+    del data["benchmark_device_allocations"]
+    receipt.write_bytes(json.dumps(data).encode())
+    operation(experiment, "record", on, "--observation", str(receipt))
+    after = operation(experiment, "report")
+    assert after["assessment"] == before["assessment"]
+    assert after["benchmark_metrics"] == before["benchmark_metrics"]
+    old, new = [_document(r)["trials"][0]["attempt_accounting"] for r in (before, after)]
+    for key in ("tokens", "total_wall_seconds", "success_wall_seconds"):
+        assert old[key] == new[key] is not None
+    assert old["device_seconds"] == 0 and new["device_seconds"] is None
+    assert new["missing_reasons"]["device_seconds"] == [
+        "attempt 1: device_allocations_not_exported"]
+
+
+def fail_before_campaign(experiment, trial, *, session_id, window=None):
     """A terminal native failure that never created a campaign, with its exported window."""
     root, _, _ = experiment
     opened = time.time()
@@ -1143,8 +1336,10 @@ def fail_before_campaign(experiment, trial, *, session_id):
         "host": "synthetic", "host_id": None, "session_id": session_id, "state": "failed",
         "native_receipt": {"synthetic_host_terminal": True},
         "usage_scope": "session_total", "usage": {"input_tokens": 30, "output_tokens": 5},
-        "native_session_window": {"session_id": session_id, "started_at": opened,
-                                  "ended_at": time.time()}}), encoding="utf-8")
+        "native_session_window": {"session_id": session_id,
+                                  "started_at": window[0] if window else opened,
+                                  "ended_at": window[1] if window else time.time()}}),
+        encoding="utf-8")
     operation(experiment, "record", trial, "--observation", str(receipt))
     return operation(experiment, "collect", trial)["trial"]
 
@@ -1154,6 +1349,7 @@ def test_unreadable_retained_attempt_keeps_recorded_failure(experiment, damage):
     root, initial, _ = experiment
     on, off = [trial["id"] for trial in initial["trials"]]
     early = fail_before_campaign(experiment, on, session_id=on)
+    _export_allocations(experiment, on)
     # No campaign: the failure, its tokens and its own session interval are still recorded.
     assert early["status"] == "failed" and early["campaign_window"] is None
     assert early["attempt_tokens"] == 35 and early["attempt_window"] is not None
@@ -1168,6 +1364,7 @@ def test_unreadable_retained_attempt_keeps_recorded_failure(experiment, damage):
                                        "added_gaps": []}
     assert arm["attempt_accounting"]["total_wall_seconds"] == (
         arm["attempts"][1]["attempt_window"]["ended_at"] - early["attempt_window"]["started_at"])
+    assert first["device_seconds"] == 0
     assert arm["attempt_accounting"]["tokens"] == 155
 
     job = root / "jobs" / on
@@ -1192,6 +1389,8 @@ def test_unreadable_retained_attempt_keeps_recorded_failure(experiment, damage):
     assert accounting["statuses"][0] == {"attempt": 1, "status": "failed", "eligible": False,
                                          "reverified": False}
     # Unverifiable cost is unknown with a reason, never a stale value or zero.
+    assert first["device_seconds"] is None
+    assert first["device_seconds_missing"] == "native_job_evidence_not_verifiable"
     assert first["tokens"] is None and first["attempt_window"] is None
     assert accounting["total_wall_seconds"] is None
     assert accounting["missing_reasons"]["total_wall_seconds"] == [
@@ -1245,6 +1444,8 @@ def test_unverifiable_archived_runtime_is_that_attempts_gap(experiment, damage, 
     # Its cost is unknown with a reason, never the recorded value.
     assert first["tokens"] is None and first["wall_seconds"] is None
     assert first["attempt_window"] is None and first["campaign_window"] is None
+    assert first["device_seconds"] is None
+    assert first["device_seconds_missing"] == "frozen_runtime_not_verifiable"
     assert accounting["total_wall_seconds"] is None
     assert accounting["missing_reasons"]["total_wall_seconds"] == [
         "attempt 1: frozen_runtime_not_verifiable"]
@@ -1404,7 +1605,10 @@ def test_attempt_time_requires_a_bound_session_window(experiment, window, reason
     assert collected["eligible"] and collected["campaign_window"]["started_at"] is not None
     assert collected["attempt_window"] is None
     assert collected["attempt_window_missing"] == reason
+    _export_allocations(experiment, on)
     accounting = _document(operation(experiment, "report"))["trials"][0]["attempt_accounting"]
+    assert accounting["device_seconds"] is None
+    assert accounting["missing_reasons"]["device_seconds"] == [f"attempt 1: {reason}"]
     # The campaign window never substitutes; the campaign's own wall is still kept.
     assert accounting["total_wall_seconds"] is None
     assert accounting["missing_reasons"]["total_wall_seconds"] == [f"attempt 1: {reason}"]

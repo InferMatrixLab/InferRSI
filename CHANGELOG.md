@@ -4,6 +4,21 @@
 
 ### Changed
 
+- **Breaking change targeted for v0.5.0** (Refs #1244). Replace
+  `inferrsi skills [--root DIR] enter NAME` with `inferrsi read --task NAME
+  [--root DIR]`. Keep any `--native` and `--target-*` flags on the new command.
+  The retired command exits 2 with migration guidance. Update the CLI and
+  navigation together and use `task_read_args` in place of `enter_args`.
+
+- **Breaking for source checkouts** (Refs #1402). Repository commands moved
+  into task directories. Update scripts and checkouts together using the
+  [command map](tools/README.md). Run `python -m tools.skill_eval.compare`
+  and `python -m tools.skill_eval.pr` for comparisons and PR automation.
+  Frozen reports use their original trusted revision. Installed `inferrsi`
+  commands and published evidence keep their existing contracts.
+
+- The Qwen Nightly relay rejects unchanged optimization submissions. General
+  project sessions continue to accept intentional A/A controls.
 - External knowledge reads use `inferrsi read` (Refs #1223). Replace
   `cannbot read <locator>` with `read --locator <locator>` and
   `mindie explain --input FILE` with `read --input FILE`. Search results
@@ -12,6 +27,12 @@
 
 ### Added
 
+- Packaged tasks can opt into [UCB direction selection](docs/guides/optimization-direction-policy.md)
+  after a search plateau (Refs #947). Use `session start benchmark --direction-policy policy.json
+  --round-mode up_to`. Both `session round` and `session exclude-mechanism` cite the current
+  `--direction-receipt` and `--mechanism-id`. An exclusion requires evidence and costs no
+  attempt. The summary reports effective UCB exposures and an independent round-robin replay.
+  `tools/experiments/direction_alpha_replay.py` compares exploration coefficients on synthetic rewards.
 - A service-reuse round can cite a local Read receipt with
   `session round --knowledge-ref` (Refs #893). Use a receipt from the same
   session and the current reference epoch. An invalid citation is refused

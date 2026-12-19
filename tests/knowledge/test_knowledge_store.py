@@ -22,6 +22,7 @@ from inferrsi.knowledge.knowledge_operations import (
 )
 from inferrsi.knowledge.knowledge_store import KnowledgeStore
 from inferrsi.knowledge.skill_catalog import is_bytecode_cache
+from tests.fixtures.legacy_catalog import legacy_package as legacy_package
 
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "src/inferrsi/knowledge/data/skill_library"
@@ -152,6 +153,49 @@ def test_store_cannot_shadow_read_only_identities(tmp_path):
     with pytest.raises(ValueError, match="authority"):
         store.create(malformed)
     assert store.identities() == []
+
+
+def test_store_reserves_derived_skill_ids_and_rejects_changed_registry(tmp_path, monkeypatch):
+    from inferrsi.knowledge import _source_snapshot as snapshot
+    from inferrsi.knowledge.atomic import knowledge_store
+
+    package = tmp_path / "package"
+    library = package / "knowledge/data/skill_library"
+    (library / "_compiled").mkdir(parents=True)
+    raw = json.dumps({"schema_version": 1, "skills": {
+        "new-skill": {"path": "playbooks/new-skill", "backend": "common"},
+    }}).encode()
+    registry = library / "skill-index.json"
+    registry.write_bytes(raw)
+    manifest = snapshot.manifest("b" * 40, "a" * 64, derived_registry=raw)
+    (library / "_compiled/_provenance.json").write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(knowledge_store.InstalledGeneration, "from_package", lambda **kw: None)
+    monkeypatch.setattr(knowledge_store, "files", lambda name: package)
+    monkeypatch.setattr(knowledge_store, "authored_records", lambda root: [])
+    workspace = tmp_path / "store"
+    workspace.mkdir()
+    store = store_at(workspace)
+    with pytest.raises(IdentityError, match="read-only package"):
+        store.create(adaptation(identity="inferrsi.common.skills.new_skill"))
+    assert not store.identities()
+    assert store.create(adaptation()) == store.read(LOCAL).revision
+
+    registry.write_bytes(raw + b"\n")
+    with pytest.raises(ValueError, match="registry disagrees"):
+        store_at(workspace).create(adaptation(identity="another-local-id"))
+
+
+def test_store_reserves_authored_records_hidden_from_legacy_readers(tmp_path, monkeypatch):
+    from inferrsi.knowledge.atomic import knowledge_store
+    from tests.knowledge.test_record_contract import record
+
+    row = record("decision_only")
+    monkeypatch.setattr(knowledge_store.InstalledGeneration, "from_package", lambda **kw: None)
+    monkeypatch.setattr(knowledge_store, "authored_records", lambda root: [row])
+    store = store_at(tmp_path)
+    with pytest.raises(IdentityError, match="read-only package"):
+        store.create(adaptation(identity=row["id"]))
+    assert not store.identities()
 
 
 def test_identity_added_later_to_checkout_is_ambiguous(tmp_path):
@@ -458,19 +502,23 @@ def test_operations_leave_sources_evidence_and_matrices_unchanged(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["knowledge.sqlite3"]
 
 
-def test_package_only_collect_without_checkout_or_yaml(tmp_path):
+@pytest.mark.parametrize("released", [False, True])
+def test_package_only_collect_without_checkout_or_yaml(tmp_path, released, request):
+    root = request.getfixturevalue("legacy_package").parent if released else REPO / "src"
     script = (
         "import sys; sys.modules['yaml'] = None\n"
         "from inferrsi.knowledge.knowledge_operations import KnowledgeReader\n"
         "reader = KnowledgeReader()\n"
         "result = reader.collect(tier='dependency', material=True, limit=2)\n"
+        f"if not {released}:\n"
+        "    assert result['items'] == []\n"
+        "    result = reader.collect(tier='contribution', material=True, limit=2)\n"
         "item = result['items'][0]\n"
         "assert item['authority'] == 'package', item\n"
         "assert reader.read(item['ref'], revision=item['revision']).revision == item['revision']\n"
         "assert 'inferrsi.knowledge.skill_catalog' not in sys.modules\n"
-        "assert 'inferrsi.knowledge.skill_catalog' not in sys.modules\n"
     )
-    env = {**os.environ, "PYTHONPATH": str(REPO / "src"), "PYTHONUTF8": "1"}
+    env = {**os.environ, "PYTHONPATH": str(root), "PYTHONUTF8": "1"}
     result = subprocess.run(
         [sys.executable, "-c", script],
         cwd=tmp_path,

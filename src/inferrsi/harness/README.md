@@ -74,10 +74,18 @@ The agent chooses a hypothesis and edits a candidate between rounds.
 
 - **Manager** owns the session ledger, round and time budgets, pending work, recovery and final
   retests. These operations share the [round controller](manager/_state.py).
+- A packaged session may freeze a [direction policy](manager/_direction_policy.py) in
+  `plan.json["direction_policy"]` with its rule version and configuration digest. Manager
+  stays its only writer: the round controller admits a round against the outstanding
+  one-time decision, settles the reward of a conclusive round, records an excluded infeasible
+  direction and reselects, resets statistics when the diagnosed bottleneck changes, and
+  recomputes the statistics from the retained records on every
+  load. See the
+  [direction policy guide](../../../docs/guides/optimization-direction-policy.md).
 - **Analyzer** [validates the reported bottleneck and measurement summary](analyzer/__init__.py).
   [Manager](manager/__init__.py) records the diagnosis ID, time and condition epoch. The performance-ceiling
   analysis skill lives in Knowledge.
-- **Indexer** [checks managed deliveries](indexer/__init__.py) against the frozen ranking.
+- **Indexer** [checks managed deliveries](indexer/README.md) against the frozen ranking.
   Apps supplies the Knowledge reader. Knowledge [ranks matches](../knowledge/atomic/knowledge_find.py)
   and reads the pinned resource selected from a Find result. The session retains a search
   receipt and a separate receipt for each read. A new session can use

@@ -1265,6 +1265,65 @@ def hold_replica_groups(
     return groups
 
 
+def _hold_devices_for_ticket(
+    round_dir: Path,
+    plan: dict,
+    count: int,
+    *,
+    qualify_devices,
+    device_env_var: str = "CUDA_VISIBLE_DEVICES",
+) -> tuple[list[tuple[str, object]] | None, str | None]:
+    """Hold and qualify ``count`` devices for a ticket, failing over across declared groups."""
+
+    def qualify_claim(
+        held: list[tuple[str, object]],
+    ) -> tuple[list[tuple[str, object]] | None, str | None]:
+        with ExitStack() as rollback:
+            for _device, lease in held:
+                rollback.callback(lease.release)
+            try:
+                if plan.get("device_model"):
+                    _qualify(
+                        plan["device_model"],
+                        [device for device, _lease in held],
+                        qualify_devices,
+                        device_env_var=device_env_var,
+                    )
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                return None, str(exc)
+            except BaseException:
+                with suppress(Exception):
+                    rollback.close()
+                raise
+            rollback.pop_all()
+            return held, None
+
+    if "device_groups" not in plan:
+        held = hold_devices(round_dir, plan, count)
+        if held is None:
+            return None, None
+        return qualify_claim(held)
+
+    if type(count) is not int or count < 1:
+        raise ValueError("count must be a positive integer")
+    groups = _validate_device_groups(plan["device_groups"], plan.get("device_ids"))
+    if count > max(len(group) for group in groups):
+        return None, None
+    leases = DeviceLease(round_dir / "leases")
+    last_qualify_error: str | None = None
+    for group in groups:
+        if len(group) < count:
+            continue
+        held = _hold_from_pool(leases, group, count, early_exit=True)
+        if held is None:
+            continue
+        qualified, reason = qualify_claim(held)
+        if qualified is not None:
+            return qualified, None
+        last_qualify_error = reason
+    return None, last_qualify_error
+
+
 def _sample_receipt(replica: str, workload: str, repetition: int, side: str) -> str:
     return f"{replica}:{workload}:{repetition}:{side}"
 
@@ -1415,20 +1474,18 @@ def serve_parallel_ticket(
                     advance(_load_ledger(round_dir, plan, lane), entry.binding, "cancelled"),
                 )
             return _record(round_dir, ticket, status="rejected", reason=str(exc))
-        held = hold_devices(round_dir, plan, lane["device_count"])
+        held, reason = _hold_devices_for_ticket(
+            round_dir,
+            plan,
+            lane["device_count"],
+            qualify_devices=qualify_devices,
+            device_env_var=device_env_var,
+        )
         if held is None:
+            if reason is not None:
+                return {"ticket": ticket, "status": "queued", "reason": reason}
             return {"ticket": ticket, "status": "queued"}
         try:
-            if plan.get("device_model"):
-                try:
-                    _qualify(
-                        plan["device_model"],
-                        [device for device, _lease in held],
-                        qualify_devices,
-                        device_env_var=device_env_var,
-                    )
-                except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                    return {"ticket": ticket, "status": "queued", "reason": str(exc)}
             return _measure(
                 round_dir,
                 plan,

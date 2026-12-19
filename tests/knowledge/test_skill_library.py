@@ -8,7 +8,9 @@ from urllib.parse import unquote, urlsplit
 import pytest
 
 from inferrsi.apps.cli import main
-from inferrsi.knowledge.catalog import get_knowledge, knowledge_records, search_knowledge
+from inferrsi.knowledge.catalog import authored_records, search_knowledge
+from inferrsi.knowledge.skill_catalog import skill_registrations
+from tests.knowledge.skill_inventory import skill_owners
 
 PACKAGE = Path(__file__).resolve().parents[2] / "src/inferrsi"
 LIBRARY = PACKAGE / "knowledge/data/skill_library"
@@ -16,7 +18,7 @@ REPOSITORIES = ("strata", "vllm", "sglang", "sglang_omni", "vllm_omni")
 
 
 @pytest.mark.parametrize("repo", REPOSITORIES)
-def test_imported_repository_cli_and_scope_boundaries(repo, capsys, tmp_path):
+def test_imported_repository_cli_and_scope_boundaries(repo, capsys, tmp_path, legacy_records):
     records = search_knowledge(repo=repo, backend="cpu", limit=100)
     imported = [record for record in records if "skill_documents" in record]
     assert len(imported) == 3
@@ -59,6 +61,7 @@ def test_imported_repository_cli_and_scope_boundaries(repo, capsys, tmp_path):
 
 
 def test_previous_twelve_records_keep_their_ids_and_scopes():
+    authored = {record["id"]: record for record in authored_records(LIBRARY)}
     original = {
         "ascend": (
             "minimax_h3_reference_kv_reuse",
@@ -81,7 +84,7 @@ def test_previous_twelve_records_keep_their_ids_and_scopes():
     }
     for backend, names in original.items():
         for name in names:
-            record = get_knowledge(f"vllm_omni.{backend}.diffusion.{name}")
+            record = authored[f"vllm_omni.{backend}.diffusion.{name}"]
             assert (record["repo"], record["backend"], record["component"]) == (
                 "vllm_omni",
                 backend,
@@ -98,7 +101,7 @@ def test_previous_twelve_records_keep_their_ids_and_scopes():
 
 def test_english_documents_are_packaged_local_and_repository_owned():
     records = [
-        record for record in knowledge_records()
+        record for record in authored_records(LIBRARY)
         if "en" in record.get("skill_documents", {})
     ]
     assert {record["repo"] for record in records} == set(REPOSITORIES)
@@ -164,12 +167,23 @@ def test_library_root_exposes_task_routing_and_supporting_categories():
     assert {path.name for path in LIBRARY.iterdir() if path.is_dir()} == {
         "tasks", "systems", "playbooks", "workflows", "casebooks", "records", "config", "_compiled",
     }
-    assert len(list(LIBRARY.rglob("SKILL.md"))) == 156
     assert not any(path.name == "zh-CN" for path in LIBRARY.rglob("*") if path.is_dir())
     references = LIBRARY / "workflows/research/inference-engine-research/references"
     assert (references / "import.md").is_file()
     manifest = json.loads((references / "source-manifest.json").read_text(encoding="utf-8"))
-    assert len(manifest["sources"]) == 5
+    assert {row["skill"] for row in manifest["sources"]} == {
+        repo.replace("_", "-") for repo in REPOSITORIES
+    }
+    assert {
+        name: directory.relative_to(LIBRARY).as_posix()
+        for name, (directory, _) in skill_registrations(LIBRARY).items()
+    } == skill_owners(LIBRARY)
+    entries = set(LIBRARY.rglob("SKILL.md"))
+    nested = {p for p in entries if "sub-skills" in p.relative_to(LIBRARY).parts}
+    assert nested == {
+        owner.parent / link for owner in entries - nested
+        for link in re.findall(r"sub-skills/[^/\s]+/SKILL\.md", owner.read_text(encoding="utf-8"))
+    }
     router = LIBRARY / "workflows/research/inference-engine-research"
     strata = LIBRARY / "systems/engines/strata"
     assert (router / "references/overview.md").is_file()

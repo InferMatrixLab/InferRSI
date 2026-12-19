@@ -2,6 +2,7 @@
 
 import copy
 import json
+import runpy
 import shutil
 from unittest.mock import Mock
 
@@ -10,8 +11,8 @@ import pytest
 from inferrsi.apps.storage.artifacts import write_json
 from tests.fixtures.skill_eval_compare_support import git
 from tests.fixtures.skill_eval_pr_support import SimulatedGitHub, dispatch_event, setup
-from tools import skill_eval_auto as auto
-from tools import skill_eval_pr as pr
+from tools.skill_eval.pr import auto
+from tools.skill_eval.pr import core as pr
 
 
 def prepare_cli(tmp_path, monkeypatch, config, *, two_skills=False):
@@ -48,12 +49,12 @@ def prepare_cli(tmp_path, monkeypatch, config, *, two_skills=False):
     dispatch_event(monkeypatch, tmp_path, output, {}, "prepare")
     write_json(tmp_path / "event.json", {"pull_request": {"number": 7}})
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request_target")
-    pr.main()
+    runpy.run_module("tools.skill_eval.pr", run_name="__main__")
     plan = pr.compare.read_json(output / "pr-plan.json")
     dispatch_event(monkeypatch, tmp_path, output, {}, "publish")
     write_json(tmp_path / "event.json", {"pull_request": {"number": 7}})
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request_target")
-    pr.main()
+    runpy.run_module("tools.skill_eval.pr", run_name="__main__")
     assert "### Advisory:" in api.comments[0]["body"]
     assert not pr.compare.read_json(output / "control-status.json")["eligible"]
     assert "auto_candidate=false" in (tmp_path / "github-output").read_text()

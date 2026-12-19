@@ -1,21 +1,26 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "transformers.common.llm.kv_cache_strategy_contracts",
+  "title": "Transformers cache strategies trade compilation, capacity and latency",
   "tier": "dependency",
   "repo": "transformers",
   "backend": "common",
   "component": "llm",
   "scenario": "llm.*",
-  "title": "Transformers cache strategies trade compilation, capacity and latency",
-  "status": "imported",
+  "tags": ["kv_cache", "static_cache", "quantization", "offload", "torch_compile", "api_compatibility"],
   "summary": "Dynamic, static, offloaded and quantized KV caches have different contracts; select by workload and API support rather than a universal ranking.",
-  "tags": [
-    "kv_cache",
-    "static_cache",
-    "quantization",
-    "offload",
-    "torch_compile",
-    "api_compatibility"
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
+  "applicability": {
+    "hardware": ["Device and quantization-backend support must be checked for the chosen model; this is API guidance"],
+    "software": ["huggingface/transformers at 2126f65b0ab267e113e78a002447fc7094de83d5; later revisions need reinspection"],
+    "conditions": ["Autoregressive generation with known length distribution, attention type and memory budget"]
+  },
+  "limitations": [
+    "Memory reduction alone is not throughput evidence.",
+    "This source documents Transformers interfaces; downstream serving-cache compatibility remains an unverified transfer hypothesis.",
+    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
   ],
   "sources": [
     {
@@ -23,28 +28,31 @@
       "type": "technical_document",
       "commit": "2126f65b0ab267e113e78a002447fc7094de83d5",
       "accessed_at": "2026-10-15",
-      "content_sha256": "70b4f34a7a10862ac48a697f998f65ecf446f423ab9adbd9d23137a259ba7dd0"
+      "content_sha256": "70b4f34a7a10862ac48a697f998f65ecf446f423ab9adbd9d23137a259ba7dd0",
+      "id": "strategies",
+      "locator": "KV cache guide lines 25–37, 72–76, 117–129 and 185. Support matrix, attention windows, static allocation, offloading and quantization."
     }
   ],
-  "applicability": {
-    "hardware": [
-      "Device and quantization-backend support must be checked for the chosen model; this is API guidance"
-    ],
-    "software": [
-      "huggingface/transformers at 2126f65b0ab267e113e78a002447fc7094de83d5; later revisions need reinspection"
-    ],
-    "conditions": [
-      "Autoregressive generation with known length distribution, attention type and memory budget"
-    ]
-  },
   "claims": [
     {
+      "id": "static-cache",
       "kind": "upstream_reported",
-      "description": "StaticCache reserves a maximum size and supports compilation, at the cost of reserved capacity and work on masked positions for shorter sequences."
+      "use": "mechanism",
+      "description": "StaticCache reserves a maximum size and supports compilation, at the cost of reserved capacity and work on masked positions for shorter sequences.",
+      "when": {},
+      "evidence_refs": ["strategies"],
+      "limitations": ["Sliding and chunked layers have their own growth limits. Check the actual model and generation mode."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "The guide ties fixed capacity to compilation and wasted work on masked positions when sequence lengths vary.", "revisit_when": ["Static allocation, compilation or attention window rules change."]}
     },
     {
+      "id": "cache-tradeoffs",
       "kind": "upstream_reported",
-      "description": "The inspected table distinguishes sliding-layer, offloading and torch.compile support. Quantized cache can hurt latency on short contexts with sufficient GPU memory; offload adds transfer work."
+      "use": "mechanism",
+      "description": "The inspected table distinguishes sliding-layer, offloading and torch.compile support. Quantized cache can hurt latency on short contexts with sufficient GPU memory; offload adds transfer work.",
+      "when": {},
+      "evidence_refs": ["strategies"],
+      "limitations": ["This is the Transformers generation API. Other serving engines have independent KV managers and device requirements."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "The table distinguishes the three cache types. The guide describes layer transfers and warns about short-context quantization latency.", "revisit_when": ["The cache support table, offload schedule or quantization backend changes."]}
     }
   ],
   "downstream_impact": [
@@ -52,19 +60,17 @@
     "vllm-ascend: test supported cache backends independently and retain model-specific sliding/chunked-attention behavior."
   ],
   "recommendations": [
-    "Treat downstream impact as an InferRSI transfer hypothesis, not an upstream compatibility or performance result."
+    {
+      "id": "compare-caches",
+      "text": "Compare supported cache strategies on short and long sequences. Track compilation, reserved memory, transfers and steady decode latency separately.",
+      "when": {},
+      "requires": [{"ref": "package:transformers.common.llm.kv_cache_strategy_contracts", "id": "static-cache"}, {"ref": "package:transformers.common.llm.kv_cache_strategy_contracts", "id": "cache-tradeoffs"}],
+      "limitations": ["Use the target model’s attention type and memory budget. Recheck downstream cache adapters independently."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:49:46Z", "reason": "Choice of cache changes allocation, transfer traffic and the work done on padded positions.", "revisit_when": ["The attention layout, decode implementation or length distribution changes."]}
+    }
   ],
   "validation_plan": [
     "Test mixed prompt lengths, prefix reuse and sliding/chunked layers with separate per-request cache state.",
     "Measure memory, TTFT and decode latency along with long-context output quality and compile behavior."
-  ],
-  "limitations": [
-    "Memory reduction alone is not throughput evidence.",
-    "This source documents Transformers interfaces; downstream serving-cache compatibility remains an unverified transfer hypothesis.",
-    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  ]
 }

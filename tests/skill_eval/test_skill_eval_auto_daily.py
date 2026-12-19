@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tools import skill_eval_auto as auto
-from tools import skill_eval_budget as b
+from tools.skill_eval.pr import auto
+from tools.skill_eval.pr import budget as b
 
 DAY = "2026-10-29"
 NEXT = "2026-10-30"
@@ -46,7 +46,8 @@ class ControllerTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.output = Path(self.temp.name)
-        self.plan = {"pr": 7, "reservation": {"amount": "10", "requests": 2}}
+        self.plan = {**auto.pr.controller_manifest(),
+                     "pr": 7, "reservation": {"amount": "10", "requests": 2}}
         (self.output / "pr-plan.json").write_text(json.dumps(self.plan))
         self.config = {"schema_version": 2, "repository_id": 123,
                        "daily_budget": copy.deepcopy(BUDGET)}

@@ -1,0 +1,9 @@
+name: SWR Login
+description: Authenticate to the configured SWR registry before running the job.
+author: https://github.com/InferMatrixLab
+requirements:
+  - bash
+  - docker
+configuration:
+  properties: {}
+  additionalProperties: false

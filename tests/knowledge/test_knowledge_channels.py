@@ -125,7 +125,9 @@ def test_external_hits_never_enter_items(corpus):
 @pytest.mark.parametrize("filter_matches, show_coordinates", [
     (True, False), (False, True), (True, True),
 ])
-def test_find_searchspace_options_leave_external_search_unchanged(filter_matches, show_coordinates):
+def test_find_searchspace_options_leave_external_search_unchanged(
+    filter_matches, show_coordinates, legacy_records,
+):
     checkout = Path(__file__).resolve().parents[2]
     coordinate = load_searchspace_coordinate(checkout / LIBRARY, "SSD", "Configure")
     corpus = load_corpus(kinds=("record",), searchspace_index=coordinate.index)

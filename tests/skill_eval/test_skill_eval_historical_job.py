@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 from inferrsi.apps.storage.artifacts import sha256, write_json
-from tools import skill_eval_historical_job as job
+from tools.skill_eval.historical import job
 
 
 @pytest.fixture

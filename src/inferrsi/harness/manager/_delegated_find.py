@@ -6,8 +6,9 @@ import re
 from dataclasses import asdict
 from functools import partial
 
-from .. import indexer
-from ..records import knowledge_capture, service_io
+from ..indexer import find as indexer_find
+from ..indexer import ranking as indexer_ranking
+from ..records import decision_capture, knowledge_capture, service_io
 from ..records.artifact_primitives import digest, file_lock
 from ..records.atomic_json import durable_write_json
 from . import _state
@@ -100,6 +101,7 @@ def _prepared(root, key, record):
                 or ticket.diagnosis_id != binding["diagnosis_id"]
                 or ticket.reference_epoch != binding["epoch"]
                 or any(request[field] != options[field] for field in fixed_fields)
+                or request.get("decision") != options.get("decision")
                 or (options["backend"] is not None and request["backend"] != options["backend"])
                 or request["external_source"] != "none" or len(context["items"]) > options["limit"]
                 or ref != expected_ref or context["context_id"] != ticket.context_id
@@ -107,6 +109,8 @@ def _prepared(root, key, record):
                 or context["retrieval"]["entrypoint"] != "find"
                 or request["knowledge_generation"] != binding["generation"]):
             raise ValueError("Prepared Find differs from its ticket")
+        if "decision" in options:
+            decision_capture.verify(context)
     except (KeyError, TypeError, ValueError) as exc:
         durable_write_json(_record_path(root, key, "rejection.json"),
                            {"reason": "Invalid prepared Find"})
@@ -131,10 +135,10 @@ def prepare(root, key, *, sealed, ranking_policy_for, assemble_context):
             if staged.exists():
                 return _summary(key, _prepared(root, key, record))
             ticket = _state._KnowledgeRequest(**record["ticket"])
-            policy = indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+            policy = indexer_ranking.resolve_frozen_ranking(plan, ranking_policy_for)
             campaign = knowledge_capture.capture_campaign(root, ticket.context_id)
         options = record["binding"]["options"]
-        prepared = indexer.prepare_find(
+        prepared = indexer_find.prepare_find(
             ticket, options, options["query"], reader=None,
             campaign_backend=campaign.get("backend"),
             plan=plan, policy=policy, sealed=sealed, retained_source=None,
@@ -182,7 +186,7 @@ def settle(root, key, *, sealed_source_for, cancel=False):
         else:
             plan, _ = _current(root, key, record, sealed_source_for())
             try:
-                indexer.check_context_ranking(plan, delivery["context"])
+                indexer_ranking.check_context_ranking(plan, delivery["context"])
                 _state._commit_knowledge(root, ticket, delivery)
             except ValueError as exc:
                 durable_write_json(_record_path(root, key, "rejection.json"), {"reason": str(exc)})

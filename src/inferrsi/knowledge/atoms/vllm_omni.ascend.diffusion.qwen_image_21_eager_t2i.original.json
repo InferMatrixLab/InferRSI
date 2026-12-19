@@ -2,14 +2,14 @@
   "metadata": {
     "kind": "knowledge",
     "title": "Qwen-Image-2.1 eager text-to-image on one 910B1: reuse plus interleaved RoPE, 30% not met",
-    "summary": "The author reports: On one Ascend 910B1, conditioning reuse plus npu_rotary_mul interleaved RoPE cuts the eager BF16 1280×704 eight-step mean from 3111.5 ms to 2459.6 ms with identical RGBA. Opt-in VAE fastpath reaches 2425.5 ms and passes the quality gate without pixel identity. A 30% line at 2178 ms was not met.",
+    "summary": "The author reports warm 910B1 means of 3111.5 ms at baseline, 2459.6 ms with reuse and interleaved RoPE, and 2425.5 ms with the optional VAE change. Only the last variant lost pixel identity. No variant achieved 30%.",
     "applicability": {
       "hardware": [
         "1× Ascend 910B1, 64 GiB HBM"
       ],
       "software": [
         "vLLM 0.31.0",
-        "vllm-omni branch amy/qwen-image-21-conditioning-reuse at 399cc01d1bc4542964d91aaa17fb43862a8cf3b3"
+        "vllm-omni 726b21a5e plus conditioning patch for reuse only, branch head 399cc01d1 for later NPU rounds"
       ],
       "models": [
         "Qwen-Image-2.1-Turbo"
@@ -41,33 +41,53 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.json",
-        "sha256": "ef107d43cc448219eda4d64ab961b61cda6350e20d30d94de1ff7c4ffff7e775"
+        "sha256": "6aa68eae177e56a671cbd8f88a0fac3f483424c518a1b243baf640ffb965606e"
       },
       {
+        "id": "cohort",
         "url": "https://github.com/vllm-project/vllm-omni/",
         "type": "upstream_report",
-        "commit": "399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
-        "merge_commit": null,
-        "status": "open",
-        "accessed_at": "2026-10-12",
         "authors": [
           "amy-why-3459"
-        ]
+        ],
+        "content_sha256": "b901ecf885f9b924c9bca4d1b660a2cd139c3275b1c5fb087cb0a4bb265c7597",
+        "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABWRx05c8AAAABBAiSKg at 2026-10-12T06:21:33Z, UTF-8 diff, Test Plan and Test Result",
+        "accessed_at": "2026-10-12",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "npu",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
+        "type": "source_code",
+        "commit": "399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
+        "locator": "vllm_omni/diffusion/models/qwen_image_21, transformer QWEN21_NPU_ROPE and VAE QWEN21_VAE_FASTPATH branches",
+        "accessed_at": "2026-10-12",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
+        "id": "cohort",
         "url": "https://github.com/vllm-project/vllm-omni/",
         "type": "upstream_report",
-        "commit": "399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
-        "merge_commit": null,
-        "status": "open",
-        "accessed_at": "2026-10-12",
         "authors": [
           "amy-why-3459"
-        ]
+        ],
+        "content_sha256": "b901ecf885f9b924c9bca4d1b660a2cd139c3275b1c5fb087cb0a4bb265c7597",
+        "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABWRx05c8AAAABBAiSKg at 2026-10-12T06:21:33Z, UTF-8 diff, Test Plan and Test Result",
+        "accessed_at": "2026-10-12",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "npu",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
+        "type": "source_code",
+        "commit": "399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
+        "locator": "vllm_omni/diffusion/models/qwen_image_21, transformer QWEN21_NPU_ROPE and VAE QWEN21_VAE_FASTPATH branches",
+        "accessed_at": "2026-10-12",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original",
@@ -89,9 +109,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.json",
         "byte_range": [
           0,
-          5268
+          12314
         ],
-        "sha256": "ef107d43cc448219eda4d64ab961b61cda6350e20d30d94de1ff7c4ffff7e775"
+        "sha256": "6aa68eae177e56a671cbd8f88a0fac3f483424c518a1b243baf640ffb965606e"
       }
     }
   },
@@ -104,16 +124,20 @@
     "identity": {
       "layer": "L0",
       "pointers": [
+        "/schema_version",
         "/id",
         "/title",
+        "/repo",
         "/backend",
-        "/scenario"
+        "/component",
+        "/scenario",
+        "/tags"
       ],
       "byte_range": [
         4,
-        233
+        420
       ],
-      "sha256": "cb231b621c8daa0e892d0447640a8dff3b2ca843f4dd499cbe0f37b74d8cd3ff"
+      "sha256": "228f79684ed96d5d42be9c404a0eea6b680d5b18a3f931a212966fbc9d777b01"
     },
     "summary": {
       "layer": "L1",
@@ -121,127 +145,98 @@
         "/summary"
       ],
       "byte_range": [
-        237,
-        566
+        424,
+        653
       ],
-      "sha256": "4f8945fd7b5b2971cc7cc4667bb7ade7f76530db2bc39e3f4711adba58a541ef"
+      "sha256": "f81680186029a6f99b5ead2929e4afc2c46e2be11a4bc953edc4393596c32ac5"
     },
-    "identity-2": {
-      "layer": "L0",
-      "pointers": [
-        "/tags"
-      ],
-      "byte_range": [
-        570,
-        711
-      ],
-      "sha256": "17a34a39817e77dd254af70c4e0e052aec49e70a6e10d5d67013df539ea4132d"
-    },
-    "sources": {
-      "layer": "L1",
-      "pointers": [
-        "/sources"
-      ],
-      "byte_range": [
-        715,
-        1032
-      ],
-      "sha256": "fb0bb1f541fe57679fb092f70dac4ec740a43600cbddce6f2c05b78bc5ab70de"
-    },
-    "scope": {
-      "layer": "L1",
-      "pointers": [
-        "/applicability"
-      ],
-      "byte_range": [
-        1036,
-        1761
-      ],
-      "sha256": "d50ffa61a35954859f224a230fc204894db8260729cf1fc7aff48687d6d6a311"
-    },
-    "claim-0": {
-      "summary": "Conditioning reuse only: mean 2654.3 ms, −14.7% vs 3111.5 ms, decoded RGBA identical. An earlier same-patch cohort on this host was 2658.2 ms (−14.6%).",
+    "claim-reuse": {
       "layer": "L1",
       "pointers": [
         "/claims/0"
       ],
       "byte_range": [
-        1781,
-        2002
+        3084,
+        3857
       ],
-      "sha256": "83e53b43c7775fefe9529910c3d755bb2c2f2a5cea82c10dbca1a8972f357f06"
+      "sha256": "b3e6f2e2e2da920f7b1113a1c64a8ba7cbec03fccd940a551b43394b9ca15c0b"
     },
-    "claim-1": {
-      "summary": "Reuse plus npu_rotary_mul interleaved RoPE: mean 2459.6 ms, −21.0%, RGBA identical. Atlas A2 npu_apply_rotary_pos_emb has no interleave mode. The fp32 cos/sin table follows the current freqs object; decode slices a longer table to the target-token tail.",
+    "claim-interleaved": {
       "layer": "L1",
       "pointers": [
         "/claims/1"
       ],
       "byte_range": [
-        2008,
-        2329
+        3863,
+        4603
       ],
-      "sha256": "e67f69dfae626006767bc0d6c58a6cdfb4a3b0666dc85fdffa83a3448d4da7f0"
+      "sha256": "7f5770e9e901d352fe0d6601de23eb4c2ee07f2f6d2cfc1f6e6d936202338c9c"
     },
-    "claim-2": {
-      "summary": "Reuse plus NPU RoPE plus QWEN21_VAE_FASTPATH=1: mean 2425.5 ms, −22.0%. Quality gate passed (SSIM≥0.99, PSNR≥35 dB) and pixels were not identical. A later rerun of the same stack was 2431.9 ms (−21.8%).",
+    "claim-pairing": {
       "layer": "L1",
       "pointers": [
         "/claims/2"
       ],
       "byte_range": [
-        2335,
-        2611
+        4609,
+        5305
       ],
-      "sha256": "5e65a407984356f94d287bb95b7d9a732ac6eeebc8b5ebfd1e691efd4ee02006"
+      "sha256": "46066b284ea67dc99ac184034892f649f05da2832c062bb11bcec91c3b4d230c"
     },
-    "claim-3": {
-      "summary": "A timed first request on the RoPE plus VAE stack spent about 550 ms in prompt encode, 1.5 s in the eight-step denoise, and 190 ms in the VAE.",
+    "claim-vae": {
       "layer": "L1",
       "pointers": [
         "/claims/3"
       ],
       "byte_range": [
-        2617,
-        2824
+        5311,
+        6155
       ],
-      "sha256": "0d14839809f13ec56e80b1e107f5f46b7e9aa659d215482df284f927c6d5ff70"
+      "sha256": "9d638044c8d7ecb2a7fc604da68e2accd83ff1b46926340e47a48c504f4751c3"
     },
-    "claim-4": {
-      "summary": "Rejected without changing steps, resolution, or the sampler: eager RoPE cos/sin cache 2657.2 ms; expanded SDPA mask cache 2667.5 ms; npu_fusion_attention precise=2 at 2655.2 ms and precise=0 at 2623.7 ms; decode-only fusion 2631.7 ms; TASK_QUEUE_ENABLE=1 at 2654.4 ms and =2 at 2661.1 ms; enforce_eager=0 at 2718.8 ms; dropping the prompt-cache autograd guard at 2474.7 ms.",
+    "claim-stage-profile": {
       "layer": "L1",
       "pointers": [
         "/claims/4"
       ],
       "byte_range": [
-        2830,
-        3266
+        6161,
+        6893
       ],
-      "sha256": "2db4dd9bf81bfea328cab665c4038cb3b1992fc3148ea3215cd7bf25ee82e3b5"
+      "sha256": "1e249fc4af939112ad5c9b08068c488a906b01396ac1a52bc31da68275fb9cb3"
     },
-    "claim-5": {
-      "summary": "Per-step mask/prompt tensor cache, and RoPE plus VAE fastpath plus fusion attention, failed with NPU out-of-memory during allocation or initialization.",
+    "claim-rejected-trials": {
       "layer": "L1",
       "pointers": [
         "/claims/5"
       ],
       "byte_range": [
-        3272,
-        3486
+        6899,
+        7915
       ],
-      "sha256": "53d352eb3a18b5fbe41ad15a57d496c78048e8eee35a2c402c767e6d0446cf56"
+      "sha256": "cb6b04d332e24fb3dff0dbd5b1cf7ad095f0202a89a21948ca912e1873d8a7f7"
     },
-    "claim-6": {
-      "summary": "The 2425.5 ms stack is not pixel-identical. Do not describe it as the B300 384.16→266.60 ms five-group HTTP PASS.",
+    "claim-resource-failures": {
       "layer": "L1",
       "pointers": [
         "/claims/6"
       ],
       "byte_range": [
-        3492,
-        3669
+        7921,
+        8699
       ],
-      "sha256": "f8dd910b2244e9e52f7e9f45b1798f4de02f06674f00f7689ffb31b01432ead2"
+      "sha256": "0aa137d46e07ecf896a9aa82cef3077c4e66df97169085d1bf6d4cf393415399"
+    },
+    "claim-quality-boundary": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/7"
+      ],
+      "byte_range": [
+        8705,
+        9485
+      ],
+      "sha256": "1446117ab5d93068a09d8dfb30b7cafad29e3666b29e8f4f127fc7fca28c9879"
     },
     "actions": {
       "layer": "L2",
@@ -249,10 +244,10 @@
         "/recommendations"
       ],
       "byte_range": [
-        3677,
-        4158
+        9493,
+        12026
       ],
-      "sha256": "b2431a2d8e20eadfbb530ecf0b512281f92c46f8c285132bbda355c7f9bacc5e"
+      "sha256": "f606e3917b8eeccb05cb8652bdc6047f8e8e8004f77854b5c11b2d8c508ac49e"
     },
     "validation": {
       "layer": "L2",
@@ -260,56 +255,36 @@
         "/validation_plan"
       ],
       "byte_range": [
-        4162,
-        4443
+        12030,
+        12311
       ],
       "sha256": "1107d2d6a54b09f7873cd9811a6a0a7cae3fbb7d0e390a878f64fe699b092968"
-    },
-    "limits": {
-      "layer": "L1",
-      "pointers": [
-        "/limitations"
-      ],
-      "byte_range": [
-        4447,
-        5069
-      ],
-      "sha256": "8290c96b718e01a4e387386920a9aa7ee4e98810547234c5d6757a401b89efd7"
-    },
-    "identity-3": {
-      "layer": "L0",
-      "pointers": [
-        "/schema_version",
-        "/repo",
-        "/component"
-      ],
-      "byte_range": [
-        5073,
-        5143
-      ],
-      "sha256": "29ba856e9ee6478ce7506769f0372cec7cf8a6a32ee41b476a4ad7f589929dac"
     },
     "status": {
       "layer": "L1",
       "pointers": [
-        "/status"
-      ],
-      "byte_range": [
-        5147,
-        5167
-      ],
-      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
-    },
-    "verification": {
-      "layer": "L1",
-      "pointers": [
+        "/status",
         "/verification"
       ],
       "byte_range": [
-        5171,
-        5265
+        657,
+        763
       ],
-      "sha256": "eafdc88d8ca22907a4e02ad9497c6cb609882831a11b027bded511c5898b77b9"
+      "sha256": "a40feb8463467f56dda656d347bc401a7b622132f70e4d1bab4a9af95e69906f"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        767,
+        3064
+      ],
+      "sha256": "f16a293dd46a54f27980477483869bd0561eade17fe67719554fa00f38b0acb2"
     }
   }
 }

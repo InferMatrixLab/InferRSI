@@ -29,7 +29,7 @@ jobs:
         shell: bash
         run: |
           env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONPATH=src \
-            /usr/bin/python3 -m tools.skill_eval_qualify \
+            /usr/bin/python3 -m tools.skill_eval.cloud.qualify \
             --output "$RUNNER_TEMP/verifier-qualification" \
             --revision "$GITHUB_SHA" --runner-image "${ImageOS:-unknown}/${ImageVersion:-unknown}"
       - name: Retain qualification, including unavailable isolation

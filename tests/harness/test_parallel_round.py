@@ -1301,7 +1301,7 @@ def test_serve_cli_runs_without_a_caller_supplied_clock(tmp_path):
     work = tmp_path / "work"
     _tree(work, "8")
     ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
-    tool = Path(__file__).parents[2] / "tools" / "parallel_round.py"
+    tool = Path(__file__).parents[2] / "tools" / "experiments/parallel_round.py"
     completed = subprocess.run(
         [
             sys.executable,

@@ -42,6 +42,8 @@ class Endpoint:
         repair_root=None,
         pristine_field: Callable[[object, str], bool] | None = None,
         observe_check: Callable[[Command, dict], dict] | None = None,
+        auto_bind_modules: bool = False,
+        allow_buffer_attachments: bool = False,
     ):
         if not modules and module_resolver is None and create_module_policy is None:
             raise BoxError("restart_required", "worker requires registered modules")
@@ -57,6 +59,8 @@ class Endpoint:
             allowed_import=allowed_import,
             repair_root=repair_root,
             pristine_field=pristine_field,
+            auto_bind_modules=auto_bind_modules,
+            allow_buffer_attachments=allow_buffer_attachments,
         )
         self._lock = Lock()
         self._journal: dict[str, tuple[bytes, bytes]] = {}
@@ -99,6 +103,8 @@ class Endpoint:
 
     def settle_reversal(self, command: Command, details: dict) -> bytes:
         with self._lock:
+            if self._isolated:
+                raise BoxError("in_doubt", "endpoint is isolated")
             self.identity = replace(
                 command.expected,
                 generation=command.expected.generation + 1,
@@ -114,7 +120,6 @@ class Endpoint:
                 )
             )
             self._journal[command.operation_id] = (command.wire(), result)
-            self._isolated = False
             return result
 
     def _require_admission(self, command: Command, started: float) -> None:
@@ -195,7 +200,7 @@ class Endpoint:
             targets = {
                 f"{module_name}:{target}": binding
                 for module_name, module in self.log.modules.items()
-                for target, binding in module.bindings.items()
+                for target, binding in module.registered_bindings.items()
             }
             if self._observe_check is None:
                 try:
@@ -232,11 +237,14 @@ class Endpoint:
             ]
             return self.log.install_group(patch_id, selected, install_summary(payload))
         if operation == "uninstall":
-            uninstall_rebuild(payload)
+            rebuild, _ = uninstall_rebuild(payload)
             if role is None and {"rebuild", "sizes"} & payload.keys():
                 raise BoxError("restart_required", "graph recapture requires a native serving Lab")
             patch_id = payload["patch_id"]
-            return self.log.uninstall(identifier(patch_id) if patch_id is not None else None)
+            plan = self.log.uninstall(identifier(patch_id) if patch_id is not None else None)
+            if rebuild and any(change.plan.buffer_repairs for change in plan[0]):
+                raise BoxError("invalid_request", "buffer attachments cannot use graph recapture")
+            return plan
         fields(payload, set())
         return [], self.log.stack, {}
 

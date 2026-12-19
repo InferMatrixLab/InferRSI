@@ -21,7 +21,7 @@ Offline `inferrsi profile summarize` and `inferrsi profile compare` replay
 retained diagnostic evidence and can produce a draft for `session diagnose`.
 See the [profiler contract](profiler.md).
 
-Open a Task procedure with `inferrsi skills enter <task>`. Use
+Open a Task procedure with `inferrsi read --task <task>`. Use
 `inferrsi knowledge navigation` for the installed Task and reference directory.
 For authoring, see [preview a local Knowledge contribution](knowledge/knowledge-contribution-workflow.md#preview-a-local-contribution).
 
@@ -59,23 +59,28 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 
 | Intent | Entry | Effect class | Boundary |
 | --- | --- | --- | --- |
-| Verify whether RSI knowledge or an Indexer policy improves optimization efficiency | CLI `benchmarks compare [--focus knowledge|indexer]`; [comparison workflow](../benchmarks/benchmark-comparison.md); [Indexer guide](indexer-evolution.md#paired-end-to-end-comparison-benchmarks-compare---focus-indexer) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (knowledge on/off, or Indexer baseline vs candidate `--candidate-ranking-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and `#509` delivery preconditions, and reports Benchmark comparisons; no hidden Agent launch |
+| Verify whether RSI knowledge, Indexer or Analyzer policy improves optimization efficiency | CLI `benchmarks compare [--focus knowledge\|indexer\|analyzer]`; [comparison workflow](../benchmarks/benchmark-comparison.md); [rule slots](rule-slots.md) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (knowledge on/off, Indexer `--candidate-ranking-policy-file`, or Analyzer `--candidate-analysis-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and frozen policy receipts, and reports Benchmark comparisons; no hidden Agent launch |
 | Compare two Indexer ranking rules on CPU | CLI `benchmarks indexer-compare`; Python `apps.workflows.indexer_comparison.compare_indexer_policies`; [Indexer guide](indexer-evolution.md#offline-cpu-comparison-benchmarks-indexer-compare) | Read-only (optional new JSON report via `--output`) | Deterministic CPU retrieval and byte-budgeted delivery comparison over a pinned corpus and frozen query suite; enforces split isolation and optional `RankingSpace` checks; descriptive offline retrieval only, never a task or service `PASS` |
 | Compare two Analyzer paired ranking rules on CPU | CLI `benchmarks analyzer-compare`; Python `apps.workflows.analyzer_comparison.compare_analyzer_policies`; [rule slots](rule-slots.md) | Read-only (optional new JSON report via `--output`) | Deterministic CPU paired stage-hotspot comparison over a frozen paired-Profile suite using `compare_manifest`; scores `top_k_hit_rate` plus hard `unavailable_preservation_rate == 1.0` and `exact_replay_consistent == True` gates; descriptive offline feedback only, never a task or service `PASS` |
+| Run a bounded P2 Analyzer evolution loop on CPU | CLI `benchmarks analyzer-evolve`; Python `apps.workflows.analyzer_evolution.run_analyzer_evolution`; [rule slots](rule-slots.md) | Local evolution records (`--output` directory) | Evolves only the four paired `AnalysisPolicy` parameters inside a frozen `AnalysisSpace` using deterministic coordinate search or an external provider routed through Harness `_agent_sessions.py`; enforces disjoint dev/held-out suites, verified delivery-boundary citations, budget reservation on interrupted calls, equal-budget repeated H0 control, mandatory rerun, and single-use held-out gate; offline CPU paired-Profile feedback only, never a task or service `PASS` |
 | Run a bounded P1 Indexer evolution loop on CPU | CLI `benchmarks indexer-evolve`; Python `apps.workflows.indexer_evolution.run_indexer_evolution`; [Indexer guide](indexer-evolution.md#bounded-evolution-loop-benchmarks-indexer-evolve) | Local evolution records (`--output` directory) | Evolves only the six `RankingPolicy` weights inside a frozen `RankingSpace` using deterministic coordinate search or an external provider routed through Harness `_agent_sessions.py`; enforces verified delivery-boundary citations, budget reservation on interrupted calls, mandatory rerun and single-use held-out gate; offline CPU retrieval only, never a task or service `PASS` |
 | Complete a task optimization in the current Agent | CLI `session start benchmark/round/status/final/recover`, `find --session` / `read` | Experiment-executing / local records | Frozen budget, actual candidates and independent task outcomes. The current Agent drives edits. Real usage is imported explicitly. Recovery collects an existing execution using its [pinned runtime](optimization-workflow-unification.md#release-boundary-recovery) |
 | Optimize an ordinary project in the current Agent | CLI `session start project --reference-guard <json>`, then `baseline/diagnose/round/status/final/recover` | Experiment-executing / local records | The default measures A once per reference epoch, then measures candidates in order. Use `--comparison abba` for paired samples. See [shared workflow](optimization-workflow-unification.md) |
 | Contribute a verified project optimization to GitHub | CLI `upstream review --session` / `upstream publish --session` | Local preview / explicitly approved GitHub write | Reuses a saved review to open a draft PR from the host account's fork. See [result delivery](result-delivery.md#contribute-a-verified-project-optimization-upstream) |
 | Run an evaluation with a per-attempt service instance | CLI `session start project --evaluation-config <json>`, then `baseline/round/profile/status/recover/final` | Experiment-executing / local records | The evaluation config contains the explicit reference guard and service commands. `refresh-references --drift` resets stale references after verified cleanup. See the [service instance protocol](service-reuse-campaigns.md) |
 | Screen an ordered batch of committed service candidates | CLI `session screen-candidates` or Python `ScreenServiceCandidates` | Experiment-executing / diagnostic records | Run independent attempts or use one Executor-owned parent service with an enrolled Box profile. See [managed candidate search](service-reuse-campaigns.md#managed-candidate-search) |
+| Replay a two-slot CPU fixture | CLI [`stream-pool`](#replay-a-two-slot-cpu-fixture) | Local control records | Explicit synthetic replay only. No candidate execution, device access or native session writes |
+| Inspect settled service attempts | CLI [`stream-pool collect`](#collect-settled-service-records) | JSON on stdout | Quiescent single-stage service roots only. No locks, recovery, execution or promotion |
+| Inspect an offline archive | CLI [`stream-pool archive`](#replay-an-offline-archive) | JSON on stdout | Historical index or synthetic MAP-Elites replay. No session access or dispatch |
 | Prepare and record a fresh native Agent | CLI `agents prepare/dispatch/bind/record/status` | Local records / explicit host handoff | The initiating Agent calls native host tools. Records prevent repeated dispatch; exported host observations do not establish task acceptance. See [native sessions](native-agent-sessions.md) |
 | Discover packaged tasks | CLI `benchmarks list [--iterative]` / `benchmarks show`; Python `benchmark.registry.builtin_tasks` / `describe_task` | Read-only | Reads the installed registry and [task manifests](../benchmarks/engineering-benchmarks.md). The optional filter selects task packages with an `optimization.py` file at their root |
 | Execute one packaged task | CLI `benchmarks run`; Python `apps.workflows.benchmark_operations.run_task` | Experiment-executing | Application launches the task entry, supplies the execution callback and preserves arguments and exit status. The task owns its device, measurement and assessment protocol |
-| Run and grade a public-suite task | CLI `benchmarks external list` / `run` / `selfcheck`; Python `apps.workflows.external_benchmark` | Experiment-executing / local records | Lands a reference control, candidate patch or agent command in a [Φ-Bench task](../benchmarks/public-benchmarks.md) and scores it with the suite's own grader. Docker delegates to the suite runner; `rootless` replays the image layout under proot and records its fidelity |
+| Run and grade a public-suite task | CLI `benchmarks external list` / `run` / `selfcheck`; Python `apps.workflows.external_benchmark` | Experiment-executing / local records | Lands a reference control, candidate patch or agent command in a [Φ-Bench task](../benchmarks/public-benchmarks.md) and scores it with the suite's own grader. Docker delegates to the suite runner; `rootless` replays the image layout under proot and records its fidelity. `--suite openrsi` delegates [OpenRSI oracle and agent runs](../benchmarks/public-benchmarks.md#openrsi-ai-infra-bench) to RSI-Harness |
 | Find relevant cases, skills and records | CLI `find` | Read-only standalone / local records with `--session` | Find returns hits with read commands. A scoped read records a delivery for the round |
 | Browse the L0 Knowledge directory | CLI `knowledge navigation` | Read-only | Lists the seven Task entries and supporting material grouped on the installed generation |
 | Inspect catalog records | CLI `knowledge list` / `knowledge show`; catalog API | Read-only | Filtered inventory and ID lookup in the current checkout or installed snapshot |
-| Enter an inference task or discover/read skills | CLI `skills enter` / `list` / `show` / `resource` / `reference` | Read-only | `enter` loads one primary owner's complete procedure before evidence search. `list`/ `show` inspect skill metadata and instructions. `resource`/`reference` resolve paths for your file reader. |
+| Enter an inference task or discover/read skills | CLI `read --task` / `list` / `show` / `resource` / `reference` | Read-only | `read --task` loads one primary owner's complete procedure before evidence search. `list`/ `show` inspect skill metadata and instructions. `resource`/`reference` resolve paths for your file reader. |
+| Consult a knowledge subagent | CLI `session assist knowledge` | Three scoped searches return up to five ranked readable hits; `--advice` requests a pinned quotation | Select a Codex model with `--model` or supply an OpenAI-compatible `--provider-base-url` and model ID. The default is Codex with Sol high. See [commands and examples](../../examples/session_assist.md). |
 | Retrieve and cite external session knowledge | CLI `find --session`, then execute the hit's `read_args` with `inferrsi` | Local evidence-writing | Select an external source at session start from an approved Git project. Cite a delivered receipt with `round --knowledge-ref`. [External knowledge in a session](../benchmarks/optimization-benchmarks.md#include-external-knowledge-in-a-session) |
 | Collect selected knowledge | CLI `collect`; Python `KnowledgeReader.collect` | Read-only | Inventory or batch assembly of known IDs, with revision pins, resources and omissions |
 | Select from a frozen catalog | CLI `catalog-select`; Python `select_catalog_evidence` | Read-only | Presents scoped entries for agent selection, then delivers pinned evidence and optional decision cards within the requested budgets. See [catalog selection](../catalog-selection.md) |
@@ -90,9 +95,9 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Inspect/prepare experiments | CLI `doctor`; `plan` or `--dry-run` | Read-only inspection / preview | `doctor` may invoke bounded probes and does not certify target compatibility; `plan` previews a specification without persisting a campaign or authorizing execution |
 | Execute/inspect experiments | CLI `run`; `status`; `report` | Experiment-executing / read-only / report-generating | `run` executes caller-supplied commands and records evidence; `status` reads recorded progress; `report` generates HTML from recorded evidence |
 | Deliver retained results | CLI `export --input --output [--agent-job]`; Python `apps.delivery.export_bundle` / `read_bundle` | Report-generating | Publishes Markdown, offline HTML, versioned result JSON and artifact index from one snapshot without remeasurement. Optional native-job input verifies standalone Benchmark terminal token usage. Iterative CLI final returns separate delivery status. See [result delivery](result-delivery.md) and [Benchmark metrics](../benchmarks/benchmark-metrics.md) |
-| Inspect/verify archived evidence | `python tools/verify_evidence_archive.py`; [archive contract](evidence-archiving.md) | Read-only by default; explicit network/local scratch with `--download` | Default validates metadata offline; `--archive`/`--download` authenticates and bounds archive reading; `--recomputed` compares separately generated v2 results; never executes archived code or changes verdicts |
-| Rebuild scoped legacy evidence views | `python tools/rebuild_model_evidence.py <manifest> --archive <path> --output <new-directory>` | CPU-only; creates a new output directory | Authenticates original bytes and pinned projection/code; no extraction, network, archived-code execution or campaign qualification |
-| Inspect evidence inventory / generate budget input | `python tools/validate_evidence.py [--budget-assets]` | Read-only | Offline layout/hash/schema checks; optional disposable #328 metadata view derived from campaign authority; no downloads |
+| Inspect/verify archived evidence | `python tools/evidence/verify_evidence_archive.py`; [archive contract](evidence-archiving.md) | Read-only by default; explicit network/local scratch with `--download` | Default validates metadata offline; `--archive`/`--download` authenticates and bounds archive reading; `--recomputed` compares separately generated v2 results; never executes archived code or changes verdicts |
+| Rebuild scoped legacy evidence views | `python tools/evidence/rebuild_model_evidence.py <manifest> --archive <path> --output <new-directory>` | CPU-only; creates a new output directory | Authenticates original bytes and pinned projection/code; no extraction, network, archived-code execution or campaign qualification |
+| Inspect evidence inventory / generate budget input | `python tools/evidence/validate_evidence.py [--budget-assets]` | Read-only | Offline layout/hash/schema checks; optional disposable #328 metadata view derived from campaign authority; no downloads |
 | Execute one ordinary local CPU command with a fixed record | Python `inferrsi.harness.records.allocate_attempt`, `inferrsi.harness.executor.execute_attempt` and `RunStoreReader.read(attempt_id, record_version)` | Experiment-executing / record-writing | One explicit RunStore root and one trusted local CPU target; ordinary command mode only; a record holds execution facts, so exit 0 is not a verdict; no device, model or network fallback |
 | Seal a generation request before execution | Python `inferrsi.harness.executor.prepare_generation`; [original bounds](../contracts/generation-bounds.md) | Local record-writing | Seals approved context, plan and original deadline/budget metadata; allocates no attempt, starts no process and does not enable generation-lineage evaluation |
 | Verify a frozen preparation binding before registration | Python `verify_prepared_binding`, `read_prepared_binding` and `project_prepared_binding` from `inferrsi.harness.executor` | Read-only / pure projection | Fixed ArtifactRef and read-only stream capability; no registration, entry resolution or execution; [binding contract](../contracts/harness-prepared-binding.md) |
@@ -119,19 +124,19 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Adapt existing Flare delivery evidence | [Offline qualification adapter](../benchmarks/flare-qualification.md), `python -m inferrsi.benchmark.validators.flare` | Read-only | Existing raw packets and a separate receipt; one HTTP delivery metric, no model/server/device execution |
 | Check a PD trace with the veriserve descriptor observer | [Offline descriptor adapter](../benchmarks/veriserve-qualification.md), `python -m inferrsi.benchmark.validators.veriserve` | Local evidence-writing | Runs the pinned CPU observer in a bounded subprocess and writes a separate receipt; no GPU, RDMA, model, or candidate-code execution |
 | Evaluate selected skill revisions | [Bounded skill-evaluation driver](skill-evaluation/README.md) | Experiment-executing | Explicitly authorized real Codex calls, independent task verdicts and private evidence; separate from numeric engine-performance scoring |
-| Compare skill additions or updates | [Configured skill comparison](skill-evaluation/skill-eval-comparison.md), `python -m tools.skill_eval_compare` | Read-only preparation / experiment-executing / report-generating | Fixed Git snapshots and one shared exam; explicit plan authorization for execution; JSON + Markdown regeneration makes no model calls |
-| Export a cloud-generated parser pair | [Generation-only protocol](skill-evaluation/skill-eval-generation-only.md), `python -m tools.skill_eval_cloud_export` | Local evidence-writing; no execution or publication | Validates frozen inputs and retained sources; writes one bounded inert JSON bundle, never executes parser source |
+| Compare skill additions or updates | [Configured skill comparison](skill-evaluation/skill-eval-comparison.md), `python -m tools.skill_eval.compare` | Read-only preparation / experiment-executing / report-generating | Fixed Git snapshots and one shared exam; explicit plan authorization for execution; JSON + Markdown regeneration makes no model calls |
+| Export a cloud-generated parser pair | [Generation-only protocol](skill-evaluation/skill-eval-generation-only.md), `python -m tools.skill_eval.cloud.export` | Local evidence-writing; no execution or publication | Validates frozen inputs and retained sources; writes one bounded inert JSON bundle, never executes parser source |
 | Review the historical parser generation pilot | [Main-only historical job record](skill-evaluation/skill-eval-historical-job.md) | Historical audit | The checked-in authorization expired at 16:00 UTC on 2026-10-30. The workflow and frozen controls remain available for audit. |
-| Qualify an artifact verifier host | [Manual reviewer qualification](skill-evaluation/skill-eval-reviewer-qualification.md), `python -m tools.skill_eval_qualify` | Trusted-control execution / report-generating | Manual main-only workflow; fixed software controls, no model or external artifact input; unavailable isolation fails rather than skips |
-| Replay a cloud-generated parser pair | [Isolated cloud replay](skill-evaluation/skill-eval-cloud-replay.md), `python -m tools.skill_eval_cloud_replay` | Untrusted-artifact execution / report-generating | Manual pinned data ingress; same-host controls before bubblewrap-only replay; no models or credentials |
-| Validate one harness-improvement step | [Offline improvement](harness-improvement.md), Python `tools.skill_eval_improve.prepare` / `run_offline` | Snapshot-writing / offline experiment-executing | Supplied declarative INV/DOM edits, shared total limits, rerun and one holdout gate; trusted fixed-output clients only; no real-model or Store execution |
+| Qualify an artifact verifier host | [Manual reviewer qualification](skill-evaluation/skill-eval-reviewer-qualification.md), `python -m tools.skill_eval.cloud.qualify` | Trusted-control execution / report-generating | Manual main-only workflow; fixed software controls, no model or external artifact input; unavailable isolation fails rather than skips |
+| Replay a cloud-generated parser pair | [Isolated cloud replay](skill-evaluation/skill-eval-cloud-replay.md), `python -m tools.skill_eval.cloud.replay` | Untrusted-artifact execution / report-generating | Manual pinned data ingress; same-host controls before bubblewrap-only replay; no models or credentials |
+| Validate one harness-improvement step | [Offline improvement](harness-improvement.md), Python `tools.skill_eval.compare.improve.prepare` / `run_offline` | Snapshot-writing / offline experiment-executing | Supplied declarative INV/DOM edits, shared total limits, rerun and one holdout gate; trusted fixed-output clients only; no real-model or Store execution |
 | Build an offline candidate tree and completion menu | Python `harness.manager.search.search_tree` / `harness.manager.search.verification_plans.completion_menu`; [control contract](speculative-search.md) | Read-only / in-memory transitions | Immutable candidates, scoped caller-supplied receipts and bounded exact plans; execution, durable state, accounting, learned roles and final acceptance require separate adapters |
 | Run bounded speculative Engine search and role updates | `inferrsi search engine`; [support and configuration](speculative-search.md) | Execution / candidate writes / CPU model updates | Explicit shared RunStore, permissions, checkpoint, budgets, domain and final gate; actual device allocation is caller-owned |
 | Inspect/export speculative search | `inferrsi search status` / `search export` | Read / output artifact | Reads the existing store; never restarts search, training or final evaluation |
-| Compose Skill speculative search | Python `apps.workflows.search_benchmarks.SkillEvaluator` and checkout `tools.speculative_skill.Comparator` | Explicit provider execution through existing comparator | Frozen original baseline, split descriptors, independent grader and bounded provider; see campaign accounting limits in the support matrix |
-| Plan and report skill PR evaluations | [Skill PR integration](../skill-eval-pr.md), `python -m tools.skill_eval_pr` | Read-only planning / authorized experiment-executing / PR-publishing | Trusted mapping, exact operator approval, consumed execution identity and credential-separated publication from retained evidence; no automatic paid trials |
-| Recover goal progress and the next proposal | [Offline goal checkpoints](goal-checkpoints.md), `python -m tools.goal_checkpoint` | Read-only | Explicit scope/criteria, pinned owner decisions and existing comparison receipts; a disposable view, never execution or acceptance authority |
-| Summarize campaign gains | `tools/campaign_summary_chart.py`; `report`/`run` figure | Figure-generating | Renders recorded values into one gain figure plus a matching table; validates the specification and computes nothing new |
+| Compose Skill speculative search | Python `apps.workflows.search_benchmarks.SkillEvaluator` and checkout `tools.skill_eval.speculative_skill.Comparator` | Explicit provider execution through existing comparator | Frozen original baseline, split descriptors, independent grader and bounded provider; see campaign accounting limits in the support matrix |
+| Plan and report skill PR evaluations | [Skill PR integration](../skill-eval-pr.md), `python -m tools.skill_eval.pr` | Read-only planning / authorized experiment-executing / PR-publishing | Trusted mapping, exact operator approval, consumed execution identity and credential-separated publication from retained evidence; no automatic paid trials |
+| Recover goal progress and the next proposal | [Offline goal checkpoints](goal-checkpoints.md), `python -m tools.skill_eval.goal_checkpoint` | Read-only | Explicit scope/criteria, pinned owner decisions and existing comparison receipts; a disposable view, never execution or acceptance authority |
+| Summarize campaign gains | `tools/evidence/campaign_summary_chart.py`; `report`/`run` figure | Figure-generating | Renders recorded values into one gain figure plus a matching table; validates the specification and computes nothing new |
 
 `knowledge list` enumerates the installed package catalog by tier, repository,
 backend and scenario. `collect`, `read` and `resource` can also open known IDs
@@ -177,10 +182,11 @@ in a selected checkout or store.
 ### Browse the installed Knowledge directory
 
 Run `inferrsi knowledge navigation` in an installation with a sealed Knowledge
-generation. The JSON includes the generation ID, each Task's `enter_args`, and
-each supporting entry's pinned `read_args`. Use `skills enter` for the full Task
-procedure. Use `find` to rank supporting material for a question, or opt into
-`catalog-select` for Agent selection over a frozen catalog.
+generation. The JSON includes the generation ID, each Task's `task_read_args`
+and each supporting entry's pinned `read_args`. Use
+`inferrsi read --task task-performance` for the full Task procedure as JSON.
+Add `--root <generation>/skills` to select a library. Upgrade the CLI and
+navigation together before switching scripts.
 
 ### List and inspect catalog records
 
@@ -230,14 +236,29 @@ commands. This keeps the questions, their hits and the selected reads separately
 addressable. When the same revision answers two questions, cite that revision
 once and identify both questions in the research notes.
 
-### Discover/read packaged or custom skills — `skills list` / `enter` / `show` / `resource` / `reference`
+### Discover/read packaged or custom skills — `read --task` / `skills list` / `show` / `resource` / `reference`
 
-- **Inputs:** The agent selects a primary skill by deliverable and runs `inferrsi skills enter task-accuracy`, for example. It returns the primary's complete procedure and host header before supporting evidence search. The base installation can omit the embedded search metadata from this delivery. A pinned `read --resource` exposes the complete source file, including its metadata. An unknown, unavailable or non-primary owner is an error. `list` reads skill frontmatter (and legacy sidecars in historical/custom checkouts); `show <skill>` selects one instruction body; `resource <skill> <relative-path>` and `reference <skill> <relative-path>` resolve one path. The default is the installed library's registered skills; an explicit `--root` selects a custom flat tree or a categorized library with `skill-index.json`. PyYAML, a core dependency, supplies the YAML parser for frontmatter operations; the `skills` extra remains a compatibility alias.
+- **Inputs:** The agent selects a primary skill by deliverable and runs `inferrsi read --task task-accuracy`, for example. It returns the primary's complete procedure and host header before supporting evidence search. The base installation can omit the embedded search metadata from this delivery. A pinned `read --resource` exposes the complete source file, including its metadata. An unknown, unavailable or non-primary owner is an error. `list` reads skill frontmatter (and legacy sidecars in historical/custom checkouts); `show <skill>` selects one instruction body; `resource <skill> <relative-path>` and `reference <skill> <relative-path>` resolve one path. The default is the installed library's registered skills; an explicit `--root` selects a custom flat tree or a categorized library with `skill-index.json`. PyYAML, a core dependency, supplies the YAML parser for frontmatter operations; the `skills` extra remains a compatibility alias.
 - **Scope:** complete packaged skills under `data/skill_library/`, or the explicitly selected custom root. The 21 English engine and research-router skills remain accessible through catalog records and library navigation, separately from the registry.
 - **Output:** metadata listing, one instruction body, or a resolved path.
 - **Side effects:** none. `resource`/`reference` do not load or execute the target.
 - **Failure behavior:** missing skill, undeclared reference or path escape is an error.
 - **Example:** `inferrsi skills show weight-loading-optimization`
+
+For an ordinary local Ascend operator task with retrieval enabled, use
+`inferrsi read --task task-performance --native <cann|vllm-ascend> --target-checkout "<confirmed checkout root>" --target-revision <tag-or-full-commit>`.
+Run it from the intended Git checkout. Confirm the checkout independently of
+the revision, for example from the task's recorded checkout or local package
+metadata. A local fork or offline checkout can use the same command.
+Use `--target-context` to include the operator, SoC and toolchain versions in
+the Find query. The read-only preflight verifies the checkout root and requested
+revision, searches installed Knowledge locally and returns the pinned
+implementation and verification guide. It exits nonzero when the checkout or
+guide cannot be verified and returns `next_action` for read-only preparation.
+Continue when `native_preflight.status` is `guide_ready` for the requested
+revision, the guide applies and the requested work is authorized. If the
+checkout or revision cannot be confirmed, report the request and the observed
+checkout and wait for the matching checkout or a confirmed target change.
 
 Reading instructions does not authorize their commands. The catalog links full
 packaged bodies; the two matrices remain authoritative.
@@ -377,10 +398,12 @@ is attached to the hit, and `searchspace_source` reports the matrix path and
 SHA-256 along with the Skill registry and metadata digests.
 
 Add `--searchspace-coordinate SSD Configure` to restrict the result to Skills
-with that exact pair. Each remaining hit still shows all its pairs. Find reports
-an error if the index is missing, stale or from a different checkout source.
-Run `python tools/build_skill_coverage.py --searchspace-index` in that checkout
-to regenerate the index, then retry.
+with that exact pair. Each remaining hit still shows all its pairs. In a clean
+checkout Find computes these pairs from the matrix, registry and Skill metadata
+without writing an index. Missing sources, invalid entries and foreign or stale
+local exports cause an error. Refresh an existing export with
+`python tools/knowledge/build_skill_coverage.py --searchspace-index` in that
+checkout and retry.
 
 #### External channels are not installed with this package
 
@@ -547,6 +570,299 @@ for the retired Apps imports and their canonical storage paths.
 delivery and generation handoff. The API still exports the one canonical
 `CandidateProvider`; `EvaluationPort` remains defined in `apps.api`.
 
+### Replay a two-slot CPU fixture
+
+**Synthetic contract data, not a hardware result.** This opt-in command runs
+one ordered script synchronously. The two slots can hold independent attempts
+on the same revision. Create two empty directories beside the fixture.
+
+```bash
+demo=$(mktemp -d)
+mkdir "$demo/a" "$demo/b"
+cat > "$demo/fixture.json" <<'JSON'
+{
+  "notice": "Synthetic contract data, not a hardware result",
+  "pool_id": "demo",
+  "slots": [
+    {"slot_id": "A", "slot_generation": 7, "root": "a"},
+    {"slot_id": "B", "slot_generation": 3, "root": "b"}
+  ],
+  "events": [
+    {"event_kind": "reserve", "slot_id": "A", "slot_generation": 7,
+     "operation_id": "a", "attempt_id": "try-a", "source_revision": "src"},
+    {"event_kind": "reserve", "slot_id": "B", "slot_generation": 3,
+     "operation_id": "b", "attempt_id": "try-b", "source_revision": "src"},
+    {"event_kind": "quality", "slot_id": "A", "slot_generation": 7,
+     "operation_id": "a", "attempt_id": "try-a", "source_revision": "src",
+     "event_id": "q", "stage_seq": 1, "assessment": {"verdict": "PASS", "eligible": true}},
+    {"event_kind": "cleanup", "slot_id": "A", "slot_generation": 7,
+     "operation_id": "a", "attempt_id": "try-a", "source_revision": "src",
+     "event_id": "c", "stage_seq": 1, "cleanup_verified": true}
+  ]
+}
+JSON
+inferrsi stream-pool --pool-root "$demo/pool" --fixture "$demo/fixture.json"
+```
+
+The output lists one outcome per input event. Only `a` settles. Slot B
+remains occupied until its own quality and verified cleanup receipts arrive.
+Exit code 0 means replay completed, including any scripted conflicts.
+The command writes the script and report to `pool/control/replay.json`.
+Append events and rerun the same command to extend the history.
+
+Changing only `event_id` cannot make a premature receipt valid. Use a fresh
+`stage_seq` after reservation or a fresh Final attempt after selection.
+While an attempt is pending, the highest cleanup sequence determines its
+cleanup status. Conflicting confirmations at that sequence require a newer
+verified cleanup receipt before the slot can be reused.
+
+To reassign an idle slot, send `release` for its current generation, then
+`bind` with a larger generation and a fresh directory. Only admitted roots
+require a directory check. Physical aliases of the control directory and
+previously admitted roots are rejected. Replaying a rejected binding does
+not require its directory to exist.
+
+To test Final identity, send `select_final` with a unique `selection_id`
+and `final_protocol`.
+The `final` receipt also carries the actual `candidate_revision`, `event_id`
+and a fresh `attempt_id`. A change to the target requires reselection.
+Even a match establishes only identity. See the
+[interleaving tests](../../tests/harness/test_stream_pool.py) for negative cases.
+
+Identifiers, including revisions and protocol references, are limited to
+256 UTF-8 bytes each. Directory paths are separate. Each Final selection
+references the original reservation by operation and attempt ID. The entire
+replay file, including native line endings, must fit within 4 MiB.
+
+### Collect settled service records
+
+Stop all writers or use an offline copy of each single-stage service
+session. The collector checks the root, directory entries, JSON contents,
+pending state and search cleanup before and after observation. These checks
+detect drift but cannot provide a consistent view of a live writer. Duplicate
+JSON members in the session state, Zygote owner or Zygote cleanup receipt
+quarantine the root regardless of member order. On each pass the native
+lookup for each of these files must match the exact spelling and file
+identity in the inventory, even on a case-insensitive volume. Any symbolic
+link, special file or JSON file larger than 4 MiB prevents a snapshot.
+JSON size limits apply regardless of the extension's capitalization.
+For diagnostic search batches, a case variant is indexed only when the
+native batch path resolves to the same file.
+The collector limits each root to 65,536 entries and 64 MiB of JSON in total.
+It compares the second pass one file at a time. A limit violation quarantines
+that root and leaves the other requests available for inspection.
+The command writes only to stdout. Keep any redirected output outside all
+session roots.
+
+```bash
+inferrsi stream-pool collect --session "$session"
+inferrsi stream-pool collect --session "$session" --session "$another_session"
+inferrsi stream-pool collect --request requests.json
+```
+
+Use `--session` to audit committed attempts, unrun attempts and retained
+`search/batch-*/search.json` batches without assigning operations or slots.
+Each search child must match its execution and request receipts. These
+diagnostics have no independently bound reference epoch. They carry a null
+epoch and a gap and cannot qualify for a formal round. Use `--request` for a specific
+reservation. Relative roots resolve against the request file. The following
+v1 example uses synthetic identities. Substitute the trusted reservation and
+the expected native run, independently of the payload under review.
+
+```json
+{
+  "version": 1,
+  "requests": [
+    {
+      "root": "session-a",
+      "pool_id": "demo",
+      "slot_id": "A",
+      "slot_generation": 1,
+      "session_id": "10:42",
+      "operation_id": "op-a",
+      "attempt_id": "attempt-a",
+      "source_revision": "reserved-source",
+      "revision": "native-candidate",
+      "protocol_id": "synthetic-service-control",
+      "reference_epoch": 0,
+      "run_id": "run-a"
+    }
+  ]
+}
+```
+
+The caller supplies the mapping from `source_revision` to `revision`.
+The collector verifies the latter against the committed attempt. The local
+`session_id` is the directory's `st_dev:st_ino` pair. An offline copy needs
+its own binding. Identifiers are nonempty strings up to 256 UTF-8 bytes.
+The generation is a positive integer and the epoch a nonnegative integer.
+Omit `run_id` for unrun attempts, confirmed pre-launch rejections and
+top-level refreshes. Child run identities stay in `execution.runs[]`.
+Use an explicit null `revision` only for a record without an evaluated
+revision because execution never started. The request document must fit
+within 4 MiB. Unknown versions fail before observation.
+
+The frozen v1 index has an integer `version` and a `sessions` array.
+Each session has a string `status`, a `records` array and a `gaps` array.
+An observed session includes the following fields.
+
+| Fields | Source and type | Interpretation |
+| --- | --- | --- |
+| `session_id`, `campaign_id`, `protocol_id`, `reference_epoch`, optional `binding` | Local identity, native header and state, verified request | Three strings and an integer. The optional object retains the reservation separately from the native records. |
+| `initial_reference`, `comparison_parent`, `best`, `accepted_attempt_ids` | Native state, nullable reference objects and an array of strings | Acceptance in this epoch, selection at settlement and current best are separate facts. |
+| `rounds[]` | Native settled rounds | Each object carries the round number, member IDs and native `comparable`, `search_only` and `promoted` flags. Current acceptance requires unique membership in a terminal round with a matching epoch. A missing membership list is null with a gap. |
+| `records[]` | Control entries matched to retained observations | Each object retains kind, attempt identity, available revision, epoch, protocol path, references and assessment. Optional `assessment_before_settlement` is diagnostic. |
+| `scenarios`, record `sampling` and `execution` | Protocol array, role settings and retained execution object when applicable | Step results, per-objective samples, aggregates and checkpoint paths remain distinct. A checkpoint path alone supplies no sample. |
+| Record `cleanup` and execution cleanup flags | Owner, stop and recovery receipts, where applicable | A confirmed skipped launch has `service: "not_performed"`. Domain evidence and inspection references remain separate from the native and client cleanup flags. |
+| Record `current_eligible` | Boolean check of current native evidence | Requires a completed ordinary candidate with a literal eligible PASS, current acceptance and verified evidence. Search-only, interrupted, unrun, baseline, final and refresh records cannot qualify. |
+| `gaps[]`, record `gaps[]`, `pool_gaps[]` | Collector diagnostics with string `field`, `source`, `reason_kind` and `reason` | Missing required fields are null with a reason. Optional fields such as `qualification` remain absent when inapplicable. Unavailable contexts affect only attempts that reference them. Native sessions alone cannot establish S0, S2 or same-window canary evidence. No archive decision is made. |
+
+Baseline, round and Final attempts require a receipt for each executed
+precheck, even when functional rejection prevents measurement. A rejection
+before execution has no such obligation. An empty service domain cannot
+establish completion if the service step or its retained result reports
+failure or an operation still in progress.
+A stop receipt supports cleanup only if both the stop step and
+its matching result completed and the result confirms cleanup. Missing or
+contradictory evidence leaves the native assessment intact and prevents
+current eligibility.
+
+Identical deliveries collapse within one invocation. Each physical root
+binds to a single pool, slot and generation, and each such tuple has a
+single root. An operation within a pool identifies one attempt. Conflicting
+bindings quarantine all participants. Failed batch entries retain zero-based
+`request_indices`, including all duplicate positions.
+Exit 0 means every requested snapshot was observed, even with a failed
+candidate or evidence gaps. Exit 2 indicates invalid input or at least one
+`pending` or `quarantined` result. These entries have no records. Check
+the other entries for independently observed sessions.
+
+**Synthetic contract data, not a hardware result.** The
+[v1 request](../../tests/fixtures/stream_pool/v1-request.json) and
+[expected report](../../tests/fixtures/stream_pool/v1-report.json) cover
+an observed candidate, a pending attempt and a rejected Boolean generation.
+The [CLI test](../../tests/apps/test_stream_pool_collect.py) replaces the
+example identities, paths and process ID with native CPU fixture values
+and compares every output field and JSON type. Run it from the checkout with
+`python -m pytest tests/apps/test_stream_pool_collect.py -k v1_examples`.
+
+### Replay an offline archive
+
+Choose exactly one input. The command reads only the supplied JSON file and
+prints the result to stdout. Paths in the input are inert identifiers.
+
+```bash
+inferrsi stream-pool archive --report tests/fixtures/stream_pool/v1-report.json
+inferrsi stream-pool archive --synthetic tests/fixtures/stream_pool/archive-log.json
+```
+
+**Historical index.** Use `--report` with the frozen v1 output of
+[`collect`](#collect-settled-service-records). The index preserves native
+eligibility, gaps and failed requests, including `root`, `request_indices`
+and `conflict_key` when present. Every session is excluded as
+`history_only`, even when an attempt is currently eligible. The archive stays
+empty. A v1 report supplies neither a global commit order nor same-window
+canary evidence.
+
+**Synthetic contract data, not a hardware result.** The [example log](../../tests/fixtures/stream_pool/archive-log.json)
+and [expected archive](../../tests/fixtures/stream_pool/archive-result.json)
+exercise the Benchmark fixture through `--synthetic`. Each event and the log
+must carry the example's synthetic label. Rules use the independent
+`map-elites/1` schema. The log contains all snapshots, with each
+`rule_version` naming one definition. No default policy or external protocol
+is loaded. Replay the complete log, including withdrawals.
+
+**Identity and order.** Only the log's nonnegative integer `commit_seq`
+orders events. Identical deliveries collapse by `event_id`. A committed
+round identifies one settlement by `binding.pool_id`, `binding.slot_id`,
+positive integer `binding.slot_generation`, `binding.session_id` and
+`attempt_id`. A new event ID or sequence number cannot change its evidence.
+Identical aliases count once. Conflicting settlements prevent publication.
+Use `accepted_event_ids` to distinguish attempts with the same local name
+in different sessions. Each receipt must match the binding, source revision,
+candidate revision, rule version, attempt, round and reference epoch.
+
+**Admission.** Only committed ordinary rounds with completed receipts,
+an eligible `PASS`, the reason `fixed_checks_satisfied` and a corresponding
+acceptance record can enter. Reference measurements and search-only results
+are excluded. A failed check explains the exclusion in `events`.
+
+- Match the entire execution domain to its snapshot. Freeze task, protocol ID
+  and path, benchmark reference, sampling and all `conditions`, including ID,
+  workload, model, hardware, topology, precision, runtime, timing scope and
+  effective configuration. Each scenario specifies a workload, request count
+  and minimum successes. Every repetition must report the same workload and
+  request count, with successes between the minimum and the request count.
+- The synthetic canary shares the measurement window and matches the frozen
+  manifest, mask and epoch. For every scenario, `valid_positions` repeats the
+  frozen list of distinct zero-based request positions once per repetition.
+  `coverage` counts the verified positions across these repetitions.
+- Verify cleanup in both the cleanup receipt and the execution, including
+  external and any reported client cleanup. S0 is required for classification.
+  A waiver for S2, precheck or quality requires `not_performed` and the exact
+  frozen reason.
+
+**Grid and comparison.** The grid maps the S0 mechanism to an aspect.
+Both S0 and the execution features must agree with that mapping. Ordinary
+prefill share at or below `decode_max` or at or above `prefill_min` enters
+the corresponding outer bin. For a hot switch, relative peak growth up to
+`compact_max` is compact. Other supported launch modes require a restart.
+Coverage uses only reachable `aspect/workload/resource` cells and is null
+with a reason when none are reachable.
+
+Every metric, including a guard outside `ranking`, requires its declared
+scenario, unit, full sample count, in-range samples and matching mean or
+median. Verify the reported signed changes against the receipt's
+`parent_value` and the snapshot's `initial_value`. All regression limits
+must hold. At least one gain objective must improve by a positive amount
+meeting its threshold. These checks only restrict synthetic admission.
+Only the ordered subset in `ranking` can break ties within one domain,
+epoch and cell. Exact equality advances to the next metric. For the first
+unequal metric, a win must exceed the absolute neutral band in that metric's
+units. Otherwise the incumbent stays.
+
+**Refresh and withdrawal.** A `refresh` names its source `rule_version`
+and the proposed **next** `reference_epoch`. Optional `previous_epoch`
+must match the current epoch. A committed, completed `PASS` clears the
+old acceptance list. A failed or incomplete refresh retains it and records
+the reason and resulting state. For a changed domain, provide a distinct
+`target_rule_version` whose snapshot starts at the proposed epoch.
+A stage switch also binds `switch_target` to the target domain's `stage_id`.
+The target waits for a successful refresh, which retires the source domain.
+
+To exercise withdrawal, append the following event to the example's
+`events` array and replay the full log. The output should have no active
+cells and exactly one revocation for `a`.
+
+```json
+{
+  "label": "Synthetic contract data, not a hardware result",
+  "event_id": "withdraw-a",
+  "kind": "withdraw",
+  "target_event_id": "a",
+  "commit_seq": 2,
+  "rule_version": "fixture-a",
+  "reference_epoch": 0,
+  "source_revision": "audit-a",
+  "committed": true,
+  "reason": "sample_retracted"
+}
+```
+
+A `withdraw` targets a known event or alias within its domain.
+`invalidate_reference` retires all survivors in the current epoch.
+Both require `committed: true` and, if supplied, `status: completed`.
+Later withdrawals of inactive entries preserve the reason and source
+revision without revoking twice. Replay rebuilds cells and stagnation
+counts from the surviving observations in commit order.
+
+Exit 0 reports a completed projection, including exclusions. Invalid input,
+unknown or conflicting rules, duplicate JSON members, unknown withdrawal
+targets, conflicting settlements, event IDs or commit positions exit 2
+without printing a partial archive.
+This operation never writes session state, promotes a candidate or starts
+a measurement.
+
 ### Validate/preview a task file — `task validate`, `task preview`
 
 - **Inputs:** one YAML task file (schema v1: `optimization`, `environment`, `acceptance`); `preview` alternatively accepts `--stdin --base-dir <absolute-directory>` and also takes the mapped `plan`/`run` flags as explicit overrides. `task schema` and `task template` print the packaged schema and template.
@@ -628,7 +944,7 @@ snapshot pinned at startup. The campaign Dashboard remains available through
 
 ## Campaign summary figure
 
-### Summarize a campaign figure — `tools/campaign_summary_chart.py`
+### Summarize a campaign figure — `tools/evidence/campaign_summary_chart.py`
 
 - **Inputs:** one JSON specification (chain of accumulating steps, or a set of independent trials); an output path.
 - **Scope:** recorded values only. The renderer computes gains, validates the specification and writes a figure; it measures nothing.
@@ -659,3 +975,9 @@ snapshot pinned at startup. The campaign Dashboard remains available through
   execution Agent owns the optimization lifecycle without redelegating. An
   explicit current-conversation request uses the same workflow directly.
   `benchmarks run` measures one candidate within that workflow.
+- **Hand later rounds to a direction policy after a plateau.** Start a packaged session with
+  `--direction-policy` and `--round-mode up_to`. Pass `--direction-receipt` and
+  `--mechanism-id` to `round` or, for an infeasible direction, to
+  `exclude-mechanism` with a supporting `--reason`. `tools/experiments/direction_alpha_replay.py`
+  shows the scale of the UCB coefficient on synthetic rewards. See the
+  [direction policy guide](optimization-direction-policy.md).

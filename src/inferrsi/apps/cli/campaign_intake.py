@@ -2,16 +2,23 @@
 
 import copy
 import errno
+import hashlib
+import json
+import os
+import re
 import shlex
 import shutil
 import stat
+import subprocess
 import tempfile
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 
 from ...harness.executor import service_revision
 from ...harness.executor.candidates import identity
 from ...harness.manager import MissingManagedReferenceGuard, resolve_project_start
+from ...harness.records.artifact_primitives import sha256
 from ..storage.artifacts import file_lock
 from . import intake_contract as intake
 from . import task_intake
@@ -19,6 +26,105 @@ from . import task_intake
 
 def _blocked(reason, **details):
     return {"status": "blocked", "execution": "not started", "reason": reason, **details}
+
+
+def _launch_digest(conditions, launch):
+    payload = json.dumps({"conditions": conditions, "launch": launch},
+                         sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _rolling_launch_digest(conditions, launch):
+    review = launch.get("target_review", {})
+    if review.get("status") != "exploratory":
+        return None
+    # Baseline and upstream runner code are retained per run. The selected
+    # case configuration, other protocol files and acceptance fields stay bound.
+    stable = copy.deepcopy(launch)
+    stable.pop("baseline_identity", None)
+    stable["target_review"].pop("baseline_snapshot", None)
+    stable["frozen_files"] = {
+        name: digest for name, digest in stable["frozen_files"].items()
+        if not name.startswith("baseline/") and (
+            not name.startswith("protocol/upstream-omni/")
+            or name == "protocol/upstream-omni/cases.json"
+        )
+    }
+    return _launch_digest({
+        key: value for key, value in conditions.items() if key != "acceptance.baseline_revision"
+    }, stable)
+
+
+def _tracked_revision(repo, expected_repository, upstream_ref):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), *args], text=True, encoding="utf-8", stderr=subprocess.DEVNULL,
+        ).strip()
+
+    if git("config", "--local", "--get", "remote.origin.url") != expected_repository:
+        return None
+    revision = git("rev-parse", "--verify", "HEAD^{commit}")
+    if not isinstance(upstream_ref, str) or not upstream_ref.startswith("refs/heads/"):
+        return None
+    git("check-ref-format", upstream_ref)
+    remote_ref = "refs/remotes/origin/" + upstream_ref.removeprefix("refs/heads/")
+    tracked = git("rev-parse", "--verify", remote_ref + "^{commit}")
+    if git("status", "--porcelain", "--untracked-files=all"):
+        return None
+    git("merge-base", "--is-ancestor", revision, tracked)
+    return revision
+
+
+def _matches_upstream_snapshot(repo, launch):
+    prefix = "protocol/upstream-omni/"
+    if identity(repo, launch["candidate_includes"]) != launch["baseline_identity"]:
+        return False
+    for name, digest in launch["frozen_files"].items():
+        if not name.startswith(prefix) or name == prefix + "cases.json":
+            continue
+        file = repo / name.removeprefix(prefix)
+        if file.is_symlink() or not file.is_file() or sha256(file) != digest:
+            return False
+    return True
+
+
+def _ci_authorization(path, rule_id, launch_digest, *, conditions, launch, repo):
+    try:
+        data = path.read_bytes()
+        policy = json.loads(data)
+        if policy["schema_version"] != 1:
+            return None
+        rule = policy["rules"][rule_id]
+        expires_at = rule["expires_at"]
+        if rule["enabled"] is not True:
+            return None
+        if expires_at is not None:
+            expires = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+            if expires <= datetime.now(timezone.utc):
+                return None
+        details = {}
+        if "launch_scope_sha256" in rule:
+            scope_digest = _rolling_launch_digest(conditions, launch)
+            if (not scope_digest or "launch_sha256" in rule
+                    or rule["launch_scope_sha256"] != scope_digest):
+                return None
+            repository = rule["upstream_repository"]
+            upstream_ref = rule.get("upstream_ref", "refs/heads/main")
+            revision = _tracked_revision(repo, repository, upstream_ref)
+            if (revision is None or revision != conditions.get("acceptance.baseline_revision")
+                    or not _matches_upstream_snapshot(repo, launch)):
+                return None
+            details = {"launch_scope_sha256": scope_digest, "upstream_repository": repository,
+                       "upstream_ref": upstream_ref, "upstream_revision": revision}
+        elif rule["launch_sha256"] != launch_digest:
+            return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        return None
+    commit = os.environ.get("BUILDKITE_COMMIT", "")
+    if re.fullmatch(r"[0-9a-f]{40}", commit):
+        details["inferrsi_revision"] = commit
+    return {"rule": rule_id, "policy_sha256": hashlib.sha256(data).hexdigest(),
+            "launch_sha256": launch_digest, "expires_at": expires_at, **details}
 
 
 def _execution(plan, args, staged, conditions, *, legacy_service):
@@ -148,6 +254,11 @@ def _stage_box_state(stage):
     if not any(key.startswith("box_") for key in stage):
         return None
     raw_mode = stage.get("box_enrollment_mode")
+    if "box_adapter" in stage:
+        if any(key in stage for key in ("box_search_profile", "box_local_spec",
+                                        "box_enrollment_mode")):
+            return "conflicting_box_enrollment_policy"
+        return "runtime_adapter"
     has_profile = "box_search_profile" in stage
     profile = stage.get("box_search_profile")
     valid_profile = isinstance(profile, str) and bool(profile.strip())
@@ -191,7 +302,7 @@ def _box_conflicts(plan, conditions, *, lifetime):
              "actual": mode, "stage": stage_id}
             for stage_id, settings in stages
             if (mode := _stage_box_state(settings)) not in (
-                None, "registered_profile", "incomplete_box_configuration"
+                None, "registered_profile", "incomplete_box_configuration", "runtime_adapter"
             )
         ]
     if approved_box != "screen_only":
@@ -258,6 +369,13 @@ def _legacy_launch_conflict():
 
 
 def start(args, request, run_session):
+    ci_policy = getattr(args, "ci_policy", None)
+    ci_rule = getattr(args, "ci_rule", None)
+    if bool(ci_policy) != bool(ci_rule) or (ci_policy and args.prepare_intake):
+        return _blocked(
+            "invalid_ci_options",
+            message="Supply --ci-policy and --ci-rule together without --prepare-intake.",
+        )
     missing_guard = None
     try:
         resolve_project_start(request)
@@ -299,14 +417,15 @@ def start(args, request, run_session):
                 record["ask_managed_box"] = True
                 intake._bump(record, record["revision"] + 1)
             gate, record = task_intake.campaign_gate(path, record=record)
-            if not gate["task_brief"] or (not args.prepare_intake and not gate["complete"]):
+            review_only = args.prepare_intake or ci_policy is not None
+            if not gate["task_brief"] or (not review_only and not gate["complete"]):
                 if record.get("ask_managed_box") and args.prepare_intake:
                     task_intake._evaluate_and_save(
                         path, record, task_intake.load_spec(record["task"]), None,
                         selecting_reference=False,
                     )
                 return gate
-            if not args.prepare_intake and "campaign_launch" not in record:
+            if not review_only and "campaign_launch" not in record:
                 return _blocked(
                     "unbound_brief", message="Use --prepare-intake and review the executable brief."
                 )
@@ -315,7 +434,9 @@ def start(args, request, run_session):
                 staged_args.session = Path(tmp) / "campaign"
                 result = run_session(
                     staged_args,
-                    complete_project=_approval_handler(args, path, record, gate, destination),
+                    complete_project=_approval_handler(
+                        args, path, record, gate, destination, ci_policy=ci_policy, ci_rule=ci_rule,
+                    ),
                 )
                 if result.get("execution") == "not started":
                     result.pop("instructions", None)
@@ -324,7 +445,70 @@ def start(args, request, run_session):
         return _blocked("record_busy", message="Retry when the intake update finishes.")
 
 
-def _approval_handler(args, path, record, gate, destination):
+def _freeze_box_round(args, staged, plan):
+    from ...harness.executor.device_lease import resolve_box_lease_dir
+    from ...harness.executor.serving.box_resident import ROUND_PROFILE_PATH
+    from ...harness.executor.serving.box_search import qualified_runtime_box_adapter
+    from ...harness.records.atomic_json import atomic_write_json
+    from . import _box_search_profile
+
+    settings = plan["evaluation_settings"]
+    anchor = {"protocol_path": "frozen/protocol", "conditions": settings["conditions"]}
+    if plan.get("stage_transitions"):
+        anchor["stage_protocol"] = "frozen/evaluation.json"
+    dynamic = args.box_profile is None
+    if dynamic:
+        plan["box_round"] = {"adapter": None, "registration": None}
+        if "box_adapter" not in settings:
+            return None
+        try:
+            profile = qualified_runtime_box_adapter(staged, plan, anchor, settings["box_adapter"])
+        except (OSError, ValueError):
+            plan["box_round"]["reason"] = "invalid_box_adapter"
+            return None
+    else:
+        if "box_adapter" in settings:
+            return _blocked("conflicting_box_enrollment_policy")
+        profile = _box_search_profile(args.box_profile)
+
+    config = {"registration": (settings["box_adapter"].get("qualified_registration")
+                               if dynamic else profile.registration)}
+    if profile.native_serve is not None:
+        config["native_tensor_parallel_size"] = profile.native_serve["engine_args"].get(
+            "tensor_parallel_size", 1,
+        )
+    if dynamic:
+        config["adapter"] = json.loads(json.dumps(asdict(profile)))
+        for name in ("modules", "conditions_digest", "protocol_digest"):
+            config["adapter"].pop(name)
+    plan["box_round"] = config
+    if not profile.supports(staged, plan, anchor, (), formal=True):
+        if dynamic:
+            plan["box_round"] = {
+                "adapter": None, "registration": None, "reason": "unqualified_box_adapter",
+            }
+            return None
+        return _blocked(
+            "unqualified_box_profile",
+            message="The registered profile must qualify the frozen managed protocol.",
+        )
+    try:
+        config["lease_dir"] = str(resolve_box_lease_dir(None, require_env=True))
+    except (OSError, ValueError):
+        if not dynamic:
+            raise
+        plan["box_round"] = {
+            "adapter": None, "registration": None, "reason": "box_lease_unavailable",
+        }
+        return None
+    if not dynamic:
+        profile_path = staged / ROUND_PROFILE_PATH
+        atomic_write_json(profile_path, asdict(profile))
+        profile_path.chmod(0o444)
+    return None
+
+
+def _approval_handler(args, path, record, gate, destination, *, ci_policy=None, ci_rule=None):
     brief = gate["task_brief"]
     conditions = brief["conditions"]
     legacy_service = args.evaluation_mode == "service_reuse" and intake.legacy_service_record(
@@ -349,41 +533,41 @@ def _approval_handler(args, path, record, gate, destination):
                 )
             return _blocked("launch_conflict", conflicts=conflicts)
         if conditions.get(intake.HOT_RELOAD_BOX) == "on":
-            from ...harness.executor.device_lease import resolve_box_lease_dir
-            from ...harness.executor.serving.box_resident import ROUND_PROFILE_PATH
-            from ...harness.records.atomic_json import atomic_write_json
-            from . import _box_search_profile
-
-            if args.box_profile is None:
-                return _blocked("missing_box_profile", message="Supply a qualified --box-profile.")
-            profile = _box_search_profile(args.box_profile)
-            settings = plan["evaluation_settings"]
-            plan["box_round"] = {
-                "registration": profile.registration,
-                "lease_dir": str(resolve_box_lease_dir(None, require_env=True)),
-                **({"native_tensor_parallel_size": profile.native_serve["engine_args"].get(
-                    "tensor_parallel_size", 1,
-                )} if profile.native_serve is not None else {}),
-            }
-            anchor = {"protocol_path": "frozen/protocol", "conditions": settings["conditions"]}
-            if plan.get("stage_transitions"):
-                anchor["stage_protocol"] = "frozen/evaluation.json"
-            if not profile.supports(staged, plan, anchor, (), formal=True):
-                return _blocked(
-                    "unqualified_box_profile",
-                    message="The registered profile must qualify the frozen managed protocol.",
-                )
+            unqualified = _freeze_box_round(args, staged, plan)
+            if unqualified:
+                return unqualified
             launch["box_round"] = plan["box_round"]
-            profile_path = staged / ROUND_PROFILE_PATH
-            atomic_write_json(profile_path, asdict(profile))
-            profile_path.chmod(0o444)
         if lifetime == "task_protocol":
             plan["evaluation_settings"]["quality_bound"] = {
                 key: conditions["protocol.quality_" + key]
                 for key in ("metric", "comparator", "limit", "unit")
             }
         if args.prepare_intake:
-            return task_intake.prepare_launch(path, record, launch)
+            prepared = task_intake.prepare_launch(path, record, launch)
+            return {**prepared, "ci_launch_sha256": _launch_digest(conditions, launch),
+                    "ci_launch_scope_sha256": _rolling_launch_digest(conditions, launch)}
+        if ci_policy is not None:
+            digest = _launch_digest(conditions, launch)
+            authorization = _ci_authorization(
+                ci_policy, ci_rule, digest, conditions=conditions, launch=launch, repo=args.repo,
+            )
+            if authorization is None:
+                return _blocked(
+                    "ci_policy_denied", rule=ci_rule, launch_sha256=digest,
+                    launch_scope_sha256=_rolling_launch_digest(conditions, launch),
+                )
+            prepared = task_intake.prepare_launch(path, record, launch)
+            current = task_intake.read_record(path)
+            spec = task_intake.load_spec(current["task"])
+            if not prepared["complete"]:
+                current = intake.answer(
+                    current, spec, question_id=prepared["task_brief"]["id"], value="approve",
+                )
+            approved, current = task_intake.campaign_gate(path, record=current)
+            if not approved["complete"]:
+                return approved
+            current["ci_authorization"] = authorization
+            return _publish(staged, destination, plan, current, approved, initialize)
         # Earlier executable briefs approved the same targets in their conditions only.
         if lifetime == "attempt" and "performance_target" not in brief["campaign_launch"]:
             launch.pop("performance_target")

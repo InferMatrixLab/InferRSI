@@ -3,8 +3,13 @@ from copy import deepcopy
 
 import pytest
 
-from tools import audit_issue_labels as audit
-from tools.label_cutover import handoff_gaps, hourly_area_plan_current, merge_event, replay_pr_kind
+from tools.governance import audit_issue_labels as audit
+from tools.governance.label_cutover import (
+    handoff_gaps,
+    hourly_area_plan_current,
+    merge_event,
+    replay_pr_kind,
+)
 
 BASE = "https://github.com/InferMatrixLab/InferRSI"
 HEAD = "a" * 40

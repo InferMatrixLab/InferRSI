@@ -1,10 +1,16 @@
 import json
+import shutil
 import subprocess
 import sys
+import zipfile
+from importlib.resources import files
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
+from inferrsi.knowledge.atomic import knowledge_find, knowledge_operations, source_catalog
+from inferrsi.knowledge.atomic.generation import filesystem_root
 from inferrsi.knowledge.knowledge_find import installed_skill_root
 from inferrsi.knowledge.knowledge_operations import (
     Bundle,
@@ -14,9 +20,82 @@ from inferrsi.knowledge.knowledge_operations import (
     resolve_resource_key,
     safe_path,
     service_body,
+    service_resources,
 )
 
 ROOT = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_library"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows extended-length filesystem paths")
+def test_deep_installed_library_keeps_find_read_and_retained_material(tmp_path, monkeypatch):
+    from tests.fixtures.legacy_catalog import stage_checkout_catalog
+
+    query = "reproducible diffusion baseline correctness fixed seed end to end benchmark design"
+
+    def lookup(reader):
+        result = reader.find(query, backend="cuda", limit=3, pin_material=True)
+        hits = result["items"]
+        assert any("--installed-library" in hit["material_read_args"] for hit in hits)
+        return result, [reader.read_hit(hit) for hit in hits]
+
+    def retain(destination):
+        reader = KnowledgeReader()
+        # Exercise only the installed source, independent of the snapshot destination depth.
+        destination = filesystem_root(destination)
+        result = reader.find(query, backend="cuda", limit=1, retained_source=destination)
+        hit, = result["items"]
+        return result, reader.read_hit(hit, retained_source=destination / hit["id"])
+
+    expected = lookup(KnowledgeReader())
+    retained = retain(tmp_path / "short")
+    identity = "inferrsi.common.skills.inference_benchmark_design"
+    record = source_catalog.lookup_record(identity)
+    link = record["skill_metadata"]["references"][0]
+    linked = service_body(record, link)
+
+    # Use the extended spelling only to populate and remove the test installation.
+    with TemporaryDirectory(dir=filesystem_root(tmp_path)) as stage:
+        base = tmp_path / Path(stage).name
+        package = base / ("p" * max(1, 175 - len(str(base)))) / "inferrsi"
+        data = filesystem_root(package) / "knowledge" / "data"
+        source = filesystem_root(files("inferrsi.knowledge") / "data")
+        shutil.copytree(source, data)
+        stage_checkout_catalog(source / "skill_library", data / "skill_library")
+        for module in (knowledge_find, knowledge_operations, source_catalog):
+            monkeypatch.setattr(module, "files", lambda name: (
+                package if name == "inferrsi" else package / "knowledge"
+            ))
+        root = package / "knowledge" / "data" / "skill_library"
+        assert lookup(KnowledgeReader()) == expected
+        assert lookup(KnowledgeReader(skill_root=root)) == expected
+        assert lookup(KnowledgeReader(skill_root=filesystem_root(root))) == expected
+        assert retain(tmp_path / "deep") == retained
+        assert service_body(record, link) == linked
+        assert service_resources(record)[linked[0]] == linked[1]
+        with pytest.raises(ValueError, match="Unsafe bundle path"):
+            service_body(record, "../" * 10 + "outside")
+
+        body = filesystem_root(package) / "knowledge" / record["skill_documents"]["original"]
+        body.write_bytes(b"corrupt")
+        with pytest.raises(ValueError, match="Stale skill metadata"):
+            KnowledgeReader().read("package:" + identity)
+        body.unlink()
+        with pytest.raises(ValueError, match="Unknown skill"):
+            KnowledgeReader().find(query)
+
+
+def test_package_traversable_is_not_coerced_to_a_filesystem_path(tmp_path, monkeypatch):
+    key = "data/skill_library/demo/SKILL.md"
+    record = {"skill_documents": {"original": key}}
+    with zipfile.ZipFile(tmp_path / "package.zip", "w") as archive:
+        archive.writestr("knowledge/" + key, "content")
+        archive.writestr("knowledge/data/skill_library/records/README.md", "")
+        package = zipfile.Path(archive)
+        for module in (knowledge_operations, source_catalog):
+            monkeypatch.setattr(module, "files", lambda _: package)
+        assert service_body(record, key)[:2] == (key, b"content")
+        assert service_resources(record)[key] == b"content"
+        assert source_catalog.knowledge_records(include_skill_views=False) == []
 
 
 @pytest.mark.parametrize(("reader_options", "find_options", "expected_ref"), [
@@ -61,7 +140,7 @@ def test_retained_service_read_obeys_package_scope(tmp_path):
         checkout_only.read_hit(hit, retained_source=material)
 
 
-def test_service_attachments_belong_to_the_source_record_or_a_declared_edition():
+def test_service_attachments_belong_to_the_source_record_or_a_declared_edition(legacy_records):
     from inferrsi.knowledge.catalog import lookup_record
 
     record = lookup_record("vllm.common.llm.bounded_serving_measurement", file_fingerprints=False)
@@ -83,7 +162,7 @@ def test_service_attachments_belong_to_the_source_record_or_a_declared_edition()
         service_body(skill, "")
 
 
-def test_normalized_sources_and_original_catalog_identity():
+def test_normalized_sources_and_original_catalog_identity(legacy_records):
     reader = KnowledgeReader(skill_root=ROOT)
     repository = reader.read("audit-vllm-kv-lifetimes")
     paper = reader.read("calibrate-serving-simulation")
@@ -163,7 +242,7 @@ def test_collect_limits_omissions_and_shared_resource_revision():
         reader.collect(query="doesnotmatchanyrecord", ids=["calibrate-serving-simulation"])
 
 
-def test_collect_filters_and_revision_conflicts():
+def test_collect_filters_and_revision_conflicts(legacy_records):
     reader = KnowledgeReader()
     result = reader.collect(repo="flashinfer", tier="dependency", material=True)
     assert len(result["items"]) == 1
@@ -212,7 +291,7 @@ def test_cross_adapter_collision_is_ambiguous_not_shadowed(tmp_path):
     assert [item["ref"] for item in everything["items"]] == [f"checkout:{package_id}"]
 
 
-def test_every_package_record_normalizes_with_legacy_types_kept():
+def test_every_package_record_normalizes_with_legacy_types_kept(legacy_records):
     reader = KnowledgeReader()
     references = reader.identities()
     legacy = []

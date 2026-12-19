@@ -2,7 +2,7 @@
   "metadata": {
     "kind": "knowledge",
     "title": "MiniMax-H3 guarded Q/K RMSNorm and packed RoPE fusion",
-    "summary": "A merged CUDA fusion avoids normalized-Q/K and rotary intermediates for a specific packed BF16 geometry; reported denoise benefit is small and limited to a B300 workload.",
+    "summary": "The shared operator fuses packed Q/K normalization and rotation for a specific CUDA geometry. Denoise timing and operator error have separate evidence.",
     "applicability": {
       "hardware": [
         "4× NVIDIA B300 SXM6"
@@ -37,27 +37,91 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.json",
-        "sha256": "4c1c4acfb9cc0baa90bc28fed1903020ea1ea38755b84315711795db45e48bb6"
+        "sha256": "e2818697bed6b92b98d0332c586fae7c9c0d7f750c0166e5bc8ecb13383b4cf1"
       },
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/5990",
         "type": "upstream_report",
-        "commit": "0d0d42fe7b4a07581cd45ac67bbe1a2f6194fcdd",
-        "merge_commit": "596c16a550aa134faf7f3dcfa0f8adf513ccd9ce",
-        "status": "merged",
-        "accessed_at": "2026-10-09"
+        "authors": [
+          "bobboli"
+        ],
+        "content_sha256": "01f97617b143168f8443a9e6e0a1d3a268c6e718f169e3c40d20602fb34e2140",
+        "locator": "UTF-8 body, Performance and Testing. Reviewed head 0d0d42fe7b4a07581cd45ac67bbe1a2f6194fcdd.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "errors",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5251819347",
+        "type": "upstream_report",
+        "authors": [
+          "bobboli"
+        ],
+        "content_sha256": "1847fb70b4a74c08a7bdb7f21952195534943eff13928b32cc59e72317ec1679",
+        "locator": "UTF-8 body, operator errors and qualitative video comparison",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "operator",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/596c16a550aa134faf7f3dcfa0f8adf513ccd9ce/vllm_omni/diffusion/layers/fused_qk_norm_rope.py",
+        "commit": "596c16a550aa134faf7f3dcfa0f8adf513ccd9ce",
+        "type": "source_code",
+        "locator": "Lines 77–108, 133–148, 248–285, BF16 casts, dispatch and eager fallback",
+        "content_sha256": "d081cd9b78b2f098f67022cc8be6b4ecf70be23a2ddffc2ba8e4109287885ae7",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "unit",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/596c16a550aa134faf7f3dcfa0f8adf513ccd9ce/tests/diffusion/layers/test_fused_qk_norm_rope.py",
+        "commit": "596c16a550aa134faf7f3dcfa0f8adf513ccd9ce",
+        "type": "test_code",
+        "locator": "Lines 39–82, CUDA sequence lengths, reference and tolerances",
+        "content_sha256": "0085320d1f10cd65e44944084596c556887cce60320fcc601d254f1f8f8330f4",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
-        "url": "https://github.com/vllm-project/vllm-omni/",
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/5990",
         "type": "upstream_report",
-        "commit": "0d0d42fe7b4a07581cd45ac67bbe1a2f6194fcdd",
-        "merge_commit": "596c16a550aa134faf7f3dcfa0f8adf513ccd9ce",
-        "status": "merged",
-        "accessed_at": "2026-10-09"
+        "authors": [
+          "bobboli"
+        ],
+        "content_sha256": "01f97617b143168f8443a9e6e0a1d3a268c6e718f169e3c40d20602fb34e2140",
+        "locator": "UTF-8 body, Performance and Testing. Reviewed head 0d0d42fe7b4a07581cd45ac67bbe1a2f6194fcdd.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "errors",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5251819347",
+        "type": "upstream_report",
+        "authors": [
+          "bobboli"
+        ],
+        "content_sha256": "1847fb70b4a74c08a7bdb7f21952195534943eff13928b32cc59e72317ec1679",
+        "locator": "UTF-8 body, operator errors and qualitative video comparison",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "operator",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/596c16a550aa134faf7f3dcfa0f8adf513ccd9ce/vllm_omni/diffusion/layers/fused_qk_norm_rope.py",
+        "commit": "596c16a550aa134faf7f3dcfa0f8adf513ccd9ce",
+        "type": "source_code",
+        "locator": "Lines 77–108, 133–148, 248–285, BF16 casts, dispatch and eager fallback",
+        "content_sha256": "d081cd9b78b2f098f67022cc8be6b4ecf70be23a2ddffc2ba8e4109287885ae7",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "unit",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/596c16a550aa134faf7f3dcfa0f8adf513ccd9ce/tests/diffusion/layers/test_fused_qk_norm_rope.py",
+        "commit": "596c16a550aa134faf7f3dcfa0f8adf513ccd9ce",
+        "type": "test_code",
+        "locator": "Lines 39–82, CUDA sequence lengths, reference and tolerances",
+        "content_sha256": "0085320d1f10cd65e44944084596c556887cce60320fcc601d254f1f8f8330f4",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope",
@@ -76,91 +140,75 @@
       "nodes": {
         "original": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original",
-          "revision": "sha256:27e42eba8acbc5ca2a3a10ccdc49a0db938de00bae97c3b45154d6fd63f9fbeb"
+          "revision": "sha256:61080345a653bd492c38158c6365c42c60ac83b910083733ecc04b97e30b8fb9"
         },
         "identity": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.identity",
-          "revision": "sha256:30205394464d5443131841811068e9cd31bd0871853d6081071e600c1157db93"
+          "revision": "sha256:d0020bfce5b5e694aebfb6a7739003f2ec2934350ca0064f0cb2ba607cce393b"
         },
         "summary": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.summary",
-          "revision": "sha256:500da008676cb9f1a2de7473d16b1443ab0e1bd491a6d3e5c46e756ad0d5d259"
+          "revision": "sha256:35362004b2f700bac07345117219c28f993098088a7133e4d80e2893a6b665ae"
         },
-        "identity-2": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.identity-2",
-          "revision": "sha256:e7f14b56893555a267dec3cb79cb10dfbac754da479571197883847631c24884"
-        },
-        "sources": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.sources",
-          "revision": "sha256:f130e8a910679dcec824a0d61f8e2e5e74ad5942529130ff382516e44c829d60"
-        },
-        "scope": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.scope",
-          "revision": "sha256:5d907e4785b51790c8fe5d6a3875cb0c3fd2172ce10268012808b248406fb96a"
-        },
-        "claim-0": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.claim-0",
-          "revision": "sha256:74e717461fe7374c83598e2bbafda4a6900da96393b10b58131dc60b440be8d8",
+        "claim-denoise": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.claim-denoise",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:1331567e8248ff5784fd9e07d23331406873bff0449253fddd169ad27294771c"
         },
-        "claim-1": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.claim-1",
-          "revision": "sha256:369f33f03d3b834a80423717c4a0aed4225a84d3db5b5b03b9bdbeeb44e64a89",
+        "claim-operator-error": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.claim-operator-error",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:200d1f7a2b455bdb52a5e7be30fd1f324b93ed5f18b9ffc17bafcbd9d59b4eed"
         },
-        "claim-2": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.claim-2",
-          "revision": "sha256:e424a940b9543744c481fee036e1ca69fe96f12ca10d5f01e1d3859cf622b472",
+        "claim-video-inspection": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.claim-video-inspection",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:6c2bff483a6ccedfffdd8c4c185f727e448c66a3b5b2428a36ad03c4269c280a"
+        },
+        "claim-packed-dispatch": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.claim-packed-dispatch",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:643e56168d69a602011fcd0c72892f35ea309cba62f66e1ffc196112a9e938c4"
+        },
+        "claim-bf16-boundary": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.claim-bf16-boundary",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:8cab034d7e7ef84b48835f4ec9c345dc9580aaa5fd12dbd05d9d03432681a716"
         },
         "actions": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.actions",
-          "revision": "sha256:9d605a425a7c0224cc05b36a176891612cd15ba54fb02169338b89f464446e51",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:54297669a52beed0da9d3c22bf12da6729719627b92d50f2bd62863f575afc89"
         },
         "validation": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.validation",
-          "revision": "sha256:790ba6ff900b9346ca6eccb76ab686dee123d0bee03f6e83bbc9a8dba0c2d15a"
-        },
-        "limits": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.limits",
-          "revision": "sha256:8dbf9a6ed1f993c12a4196cbcfed7ca07bca223bd90de864021ba86f572474d2"
-        },
-        "identity-3": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.identity-3",
-          "revision": "sha256:aec1c3ca9ffdd1f2b9113c8e29ba31096edf4c280ba1c5acfc906e552dad1294"
+          "revision": "sha256:ca96dc7685583a015b2668e19c7077a88f7f2650fb1266969a33f9446880f269"
         },
         "status": {
           "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.status",
-          "revision": "sha256:a6c9ab77ccde0e1d35f23866517beb0abc263eeee5d5931da6ecdeb7cfa8ede0"
+          "revision": "sha256:1b78f27885283842cf8101a2c2b6dc107fd836086f9a36a66be3fea245fc4fb7"
         },
-        "verification": {
-          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.verification",
-          "revision": "sha256:04afa4da3ad973e2abe080a9ab1f660f8c28e6041f9b3440fbfc2142521658e9"
+        "when": {
+          "ref": "package:vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.original.when",
+          "revision": "sha256:0a541566c92ea0f8c85ec30658a0dccbf54e0f219bb86de46de7d809e68ffdcf"
         }
       },
       "routes": {
@@ -169,19 +217,18 @@
           "required": [
             "identity",
             "summary",
-            "identity-2",
-            "identity-3",
-            "status",
-            "verification"
+            "status"
           ]
         },
         "decide": {
           "layer": "L1",
           "required": [
             "summary",
-            "claim-0",
-            "claim-1",
-            "claim-2",
+            "claim-denoise",
+            "claim-operator-error",
+            "claim-video-inspection",
+            "claim-packed-dispatch",
+            "claim-bf16-boundary",
             "actions",
             "validation"
           ]

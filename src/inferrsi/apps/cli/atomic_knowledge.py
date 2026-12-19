@@ -1,10 +1,59 @@
 """Translate public CLI arguments into installed Knowledge requests."""
 
+import json
 from argparse import Namespace
 
-from ...knowledge.atomic.generation import SEAL
+from ...knowledge.atomic.generation import SEAL, InstalledGeneration
+from ...knowledge.atomic.json import stable_json
+from ...knowledge.atomic.knowledge_find import launcher
+from ...knowledge.atomic.knowledge_operations import KnowledgeReader
 from ...knowledge.atomic.library import InstalledKnowledge
-from ...knowledge.atomic.read_contract import PinnedRead
+from ...knowledge.atomic.read_contract import DecisionQuery, PinnedRead
+
+
+def _unique_conditions(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate target condition")
+    return result
+
+
+def decision_query(args: Namespace) -> DecisionQuery | None:
+    """Bind one explicit purpose to caller facts. Only the reader supplies time."""
+    path = getattr(args, "conditions", None)
+    purpose = getattr(args, "purpose", None)
+    if purpose is None:
+        if path is not None:
+            raise ValueError("--conditions requires --purpose")
+        return None
+    target = {} if path is None else json.loads(
+        path.read_text(encoding="utf-8"), object_pairs_hook=_unique_conditions,
+    )
+    return DecisionQuery.from_request(target, purpose, backend=getattr(args, "backend", None))
+
+
+def bind_decision_reads(result: dict, decision: DecisionQuery) -> None:
+    """Standalone Find pins facts, never a mutable filename or a past delivery time."""
+    for hit in result["items"]:
+        binding = hit["decision_receipt"]["binding"]
+        data = stable_json({"target": decision.target, "binding": binding}).decode("utf-8")
+        args = ["read", binding["ref"], "--revision", binding["revision"],
+                "--decision-binding", data]
+        hit.update(read_args=args, open_argv=[*launcher(), *args])
+
+
+def _read_query(args: Namespace) -> tuple[DecisionQuery | None, dict | None]:
+    data = getattr(args, "decision_binding", None)
+    if data is None:
+        return decision_query(args), None
+    if args.purpose is not None or args.conditions is not None or args.history:
+        raise ValueError("A pinned decision cannot change its purpose or target. Repeat Find")
+    value = json.loads(data, object_pairs_hook=_unique_conditions)
+    if (not isinstance(value, dict) or set(value) != {"target", "binding"}
+            or not isinstance(value["binding"], dict)):
+        raise ValueError("Invalid decision binding. Repeat Find")
+    binding = value["binding"]
+    return DecisionQuery.from_request(value["target"], binding.get("purpose")), binding
 
 
 def bundled_knowledge_seal(files: dict[str, str]) -> str | None:
@@ -19,10 +68,23 @@ def bundled_knowledge_seal(files: dict[str, str]) -> str | None:
     seal = files.get(atomic + SEAL)
     if not isinstance(seal, str):
         raise ValueError("Plugin manifest is missing its bundled Knowledge generation seal")
+    InstalledGeneration.verify_bundled_pin(files)
     return seal
 
 
 class AtomicKnowledgeCLI(InstalledKnowledge):
+    def collect_decisions(self, decision: DecisionQuery, **options) -> dict:
+        if (options["kind"] not in (None, "knowledge") or options["material"]
+                or options["relevance"] or options["relevance_method"]
+                or options["decision_cards"]):
+            raise ValueError("Record decisions cannot select unscoped material or attachments")
+        reader = KnowledgeReader.for_decisions(self.records.decision_reader())
+        options["include_package"] = True
+        if options["context_bytes"] is None:
+            options["context_bytes"] = 65536
+        result = reader.collect(**options, decision=decision)
+        return {**result, "knowledge_generation": self.generation}
+
     def collect_inventory(self, args: Namespace, revisions: dict[str, str]) -> dict:
         if any((
             args.repo_type, args.tier, args.backend, args.scenario, args.material, args.relevance,
@@ -41,9 +103,14 @@ class AtomicKnowledgeCLI(InstalledKnowledge):
     def read(self, args: Namespace) -> dict:
         if args.skill_root is not None or args.store is not None:
             raise ValueError("A pinned installed generation is the only local read source")
+        history = getattr(args, "history", False)
+        if history and not self.records.scoped(args.id):
+            raise ValueError("--history requires a scoped Record")
+        decision, registered = _read_query(args)
         return super().read(PinnedRead(
             ref=args.id, revision=args.revision, layer=args.layer, finding=args.finding,
             resource=args.resource, max_bytes=args.max_bytes, compact=args.compact,
             material=args.material, omit_resources=args.omit_resources,
             installed_library=getattr(args, "installed_library", False),
+            decision=decision, registered=registered, history=history,
         ))

@@ -6,8 +6,8 @@ from dataclasses import replace
 import pytest
 
 from tests.skill_eval._budget_git_support import GitDataAPI
-from tools import skill_eval_budget as budget
-from tools.skill_eval_budget_git import GitHubGitStore, LedgerAnchor
+from tools.skill_eval.pr import budget
+from tools.skill_eval.pr.budget_git import GitHubGitStore, LedgerAnchor
 
 KEY = budget.PRKey(123, 7)
 REF = "refs/heads/skill-eval-budget/123/7"
@@ -299,7 +299,7 @@ def test_trusted_key_limit_verifies_old_chain_without_rewriting_history():
 
 
 def test_daily_store_cannot_receive_pr_limit_context():
-    from tools.skill_eval_budget_git import DailyLedgerAnchor, GitHubDailyStore
+    from tools.skill_eval.pr.budget_git import DailyLedgerAnchor, GitHubDailyStore
     anchor = DailyLedgerAnchor(budget.DailyKey(123),
         "refs/heads/skill-eval-budget/123/daily", "1" * 40, "1" * 40)
     with pytest.raises(budget.BudgetError, match="never a daily"):

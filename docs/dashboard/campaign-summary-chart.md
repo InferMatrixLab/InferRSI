@@ -5,7 +5,7 @@ how much". It is drawn automatically when an experiment finishes, and the same
 renderer produces a standalone figure for a multi-step campaign.
 
 The renderer is [inferrsi/apps/views/summary_chart.py](../../src/inferrsi/apps/views/summary_chart.py),
-also exposed as [tools/campaign_summary_chart.py](../../tools/campaign_summary_chart.py)
+also exposed as [tools/evidence/campaign_summary_chart.py](../../tools/evidence/campaign_summary_chart.py)
 and listed in the [operation guide](../guides/operations.md#campaign-summary-figure).
 It uses only the standard library and writes SVG, so a committed figure
 reproduces without installing a plotting package.
@@ -56,7 +56,7 @@ generated `summary-chart.svg` when the current evaluation cannot support it.
 ## Use the command line for a campaign figure
 
 ```bash
-python tools/campaign_summary_chart.py evidence/<campaign-id>/results/summary-chart.json \
+python tools/evidence/campaign_summary_chart.py evidence/<campaign-id>/results/summary-chart.json \
   -o evidence/<campaign-id>/results/summary-chart.svg \
   --markdown evidence/<campaign-id>/results/summary-chart.md
 ```

@@ -1,8 +1,8 @@
 {
   "metadata": {
     "kind": "knowledge",
-    "title": "MiniMax-H3 SP head buckets reduce exposed All-to-All with quality still pending",
-    "summary": "An open Ascend head-bucket pipeline overlaps projection/attention with communication; reported latency improves against the same-round chunk path, but full-model output equivalence remains unproven.",
+    "title": "MiniMax-H3 sequence-parallel head buckets and exposed All-to-All",
+    "summary": "The upstream comparison separates exposed communication from compute time. Its measurements precede the inspected refactor.",
     "applicability": {
       "hardware": [
         "4× Ascend 910B"
@@ -21,8 +21,8 @@
       ]
     },
     "limitations": [
-      "Unmerged candidate at import, not a main-supported feature declaration.",
-      "Only two unprofiled formal samples per arm; current-head E2E and full-model quality need revalidation.",
+      "Reported open at the 2026-10-09 import. No assertion of main-branch support.",
+      "Two formal samples per arm precede the imported refactor. Its E2E performance and quality require separate validation.",
       "Ascend910B/CANN evidence does not validate NVIDIA or ROCm transport."
     ],
     "state": "imported",
@@ -37,27 +37,95 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.json",
-        "sha256": "c4d29d1bceb5e2cf86151bf53c9dafb3d83428fb1e9d2a848d852bb8824bf857"
+        "sha256": "85834a5327cf6bf645ea25c974aa3779cc9909f16a62979e4851b96596d66822"
       },
       {
+        "id": "comparison",
         "url": "https://github.com/vllm-project/vllm-omni/",
         "type": "upstream_report",
+        "content_sha256": "cb65baa253b0da2f578dab0004f117734d08b77b28a738c39b9711162c96f9a3",
+        "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABRLP0Gs7tvB8a at 2026-09-14T14:30:09Z, UTF-8 diff, Design, same-round table, previous-round baseline and per-block breakdown",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "self-review",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5664200594",
+        "type": "upstream_report",
+        "content_sha256": "feb58a04817ca44533bdb083ef9a6da284105af76d0d5ac43de64dd0f6cfc36d",
+        "locator": "REST comment body (UTF-8), refactor checks, Performance evidence and cross-arm video hashes",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "tested",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/c36a9b6979a890c4ec9c3e8bf54000174134bea9",
+        "type": "source_code",
+        "commit": "c36a9b6979a890c4ec9c3e8bf54000174134bea9",
+        "locator": "vllm_omni/diffusion/offloader/submodule/common/head_buckets.py:1-62, measured revision named in the self-review",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "refactor",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+        "type": "source_code",
         "commit": "f9e5d544d33428e17b818be3a01cb7d0956e4ead",
-        "merge_commit": null,
-        "status": "open",
-        "accessed_at": "2026-10-09"
+        "locator": "vllm_omni/diffusion/offloader/submodule/common/head_buckets.py:3-54 and head_bucket_adapter.py:19-147, partitions, streams and workspace lifetime",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "tests",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+        "type": "test_code",
+        "commit": "f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+        "locator": "tests/diffusion/offloader/test_minimax_h3_head_split.py:103-127, workspace eviction and stream guard",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "attribution": [
       {
+        "id": "comparison",
         "url": "https://github.com/vllm-project/vllm-omni/",
         "type": "upstream_report",
+        "content_sha256": "cb65baa253b0da2f578dab0004f117734d08b77b28a738c39b9711162c96f9a3",
+        "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABRLP0Gs7tvB8a at 2026-09-14T14:30:09Z, UTF-8 diff, Design, same-round table, previous-round baseline and per-block breakdown",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "self-review",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5664200594",
+        "type": "upstream_report",
+        "content_sha256": "feb58a04817ca44533bdb083ef9a6da284105af76d0d5ac43de64dd0f6cfc36d",
+        "locator": "REST comment body (UTF-8), refactor checks, Performance evidence and cross-arm video hashes",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "tested",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/c36a9b6979a890c4ec9c3e8bf54000174134bea9",
+        "type": "source_code",
+        "commit": "c36a9b6979a890c4ec9c3e8bf54000174134bea9",
+        "locator": "vllm_omni/diffusion/offloader/submodule/common/head_buckets.py:1-62, measured revision named in the self-review",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "refactor",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+        "type": "source_code",
         "commit": "f9e5d544d33428e17b818be3a01cb7d0956e4ead",
-        "merge_commit": null,
-        "status": "open",
-        "accessed_at": "2026-10-09"
+        "locator": "vllm_omni/diffusion/offloader/submodule/common/head_buckets.py:3-54 and head_bucket_adapter.py:19-147, partitions, streams and workspace lifetime",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "tests",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+        "type": "test_code",
+        "commit": "f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+        "locator": "tests/diffusion/offloader/test_minimax_h3_head_split.py:103-127, workspace eviction and stream guard",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
       }
     ],
     "id": "vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.original",
@@ -79,9 +147,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.json",
         "byte_range": [
           0,
-          3742
+          9867
         ],
-        "sha256": "c4d29d1bceb5e2cf86151bf53c9dafb3d83428fb1e9d2a848d852bb8824bf857"
+        "sha256": "85834a5327cf6bf645ea25c974aa3779cc9909f16a62979e4851b96596d66822"
       }
     }
   },
@@ -94,16 +162,20 @@
     "identity": {
       "layer": "L0",
       "pointers": [
+        "/schema_version",
         "/id",
         "/title",
+        "/repo",
         "/backend",
-        "/scenario"
+        "/component",
+        "/scenario",
+        "/tags"
       ],
       "byte_range": [
         4,
-        226
+        379
       ],
-      "sha256": "a64ab1c51b88c3dc2612493b64414c2d0c3d8bcb1998e837c14e5c17d94200a8"
+      "sha256": "035fab03e21bd824cc70e51325905630eae58c8b9717532752cb3b0753556da6"
     },
     "summary": {
       "layer": "L1",
@@ -111,91 +183,54 @@
         "/summary"
       ],
       "byte_range": [
-        230,
-        441
+        383,
+        519
       ],
-      "sha256": "8355ae8fe7129d34eeff74f88fa628158c4a2b9ab122ac27c884848ee8a3cc9e"
+      "sha256": "f735b404c89d4b8326d9782f95bc44c2eafb4dfd5a0fa57eca46a994041a75f7"
     },
-    "identity-2": {
-      "layer": "L0",
-      "pointers": [
-        "/tags"
-      ],
-      "byte_range": [
-        445,
-        559
-      ],
-      "sha256": "c713012ad093d5ae766553ba8747127ef902ced49e3c32ba79cf5d830f1d4c19"
-    },
-    "sources": {
-      "layer": "L1",
-      "pointers": [
-        "/sources"
-      ],
-      "byte_range": [
-        563,
-        829
-      ],
-      "sha256": "0a5433120a0e5c483c29e1e2eb6520de89615e066d98cd3dd2c5f5a2d3aab09b"
-    },
-    "scope": {
-      "layer": "L1",
-      "pointers": [
-        "/applicability"
-      ],
-      "byte_range": [
-        833,
-        1438
-      ],
-      "sha256": "95e1e979b51e7012a2dd78cdeac443f870d20bb0a7f4d15739d2c39e5adb505d"
-    },
-    "claim-0": {
-      "summary": "Same-round chunk mean 88906±4 ms to head-split 85195±574 ms (sample SD, n=2 per arm), reported 4.174% client E2E reduction.",
+    "claim-same-round-e2e": {
       "layer": "L1",
       "pointers": [
         "/claims/0"
       ],
       "byte_range": [
-        1458,
-        1649
+        3740,
+        4747
       ],
-      "sha256": "6eab83a92a2b0f88805bd5be1a096d42f15976d7027a25c2caf9c0a64e3a0206"
+      "sha256": "e8c53a07d274d9bef4984994a508c9eb6a30e9a3a9b926287e4f4bb77917fc89"
     },
-    "claim-1": {
-      "summary": "Diagnostic per-block exposed All-to-All falls 16.359→2.455 ms while compute kernels rise 145.323→147.346 ms; reported benefit is overlap/critical-path shortening, not faster compute kernels.",
+    "claim-exposed-communication": {
       "layer": "L1",
       "pointers": [
         "/claims/1"
       ],
       "byte_range": [
-        1655,
-        1915
+        4753,
+        5791
       ],
-      "sha256": "9257de03b0b45120fef98db0714b56d37f240672b0dcbcc688c7b278530ef4f1"
+      "sha256": "6fc01b9adfd3b890b1d6ecbae514f0a67b4e34cd01cfd7155dd167ab0d215861"
     },
-    "claim-2": {
-      "summary": "Author self-review says cross-arm video hashes differ; operator/refactor equivalence checks do not establish full-model quality equivalence. E2E data precedes the current refactor.",
+    "claim-cross-arm-quality": {
       "layer": "L1",
       "pointers": [
         "/claims/2"
       ],
       "byte_range": [
-        1921,
-        2163
+        5797,
+        6571
       ],
-      "sha256": "4c40b34f12578d1c36f6b6754169f77d8268b722a2a257b4b0f377a208c2f5c3"
+      "sha256": "a862cb9120d85a38e0e11d9a9253d98e6fa2f7436cb562e59ee00dc38c2ff3f7"
     },
-    "claim-3": {
-      "summary": "A previous-round baseline appears only as reference and must not be used as a matched control for the current 4.17% claim.",
+    "claim-unmatched-control": {
       "layer": "L1",
       "pointers": [
         "/claims/3"
       ],
       "byte_range": [
-        2169,
-        2360
+        6577,
+        7354
       ],
-      "sha256": "791ab817c1b7a6cbbc212406dd6399322c442cf46c31f0d336fd81ab04c26665"
+      "sha256": "292bfde2ce5667533cadc8bc3687fb073daef4048c6b27b94480fc903860a329"
     },
     "actions": {
       "layer": "L2",
@@ -203,10 +238,10 @@
         "/recommendations"
       ],
       "byte_range": [
-        2368,
-        2770
+        7362,
+        9373
       ],
-      "sha256": "a20be98096d5400a5b74f77304dd553b8f4f4dc460aec5afd8f35dd198981bdc"
+      "sha256": "7c5ff054141af21d1d80752e03bb7b08705453d01641b19d8459901a3d3b81aa"
     },
     "validation": {
       "layer": "L2",
@@ -214,56 +249,36 @@
         "/validation_plan"
       ],
       "byte_range": [
-        2774,
-        3255
+        9377,
+        9864
       ],
-      "sha256": "4154a3b222ba7d9ca544a6cc57848b49165c53e93824d4027dcef43430af7b6e"
-    },
-    "limits": {
-      "layer": "L1",
-      "pointers": [
-        "/limitations"
-      ],
-      "byte_range": [
-        3259,
-        3543
-      ],
-      "sha256": "f64ea64ccca81c15ef5cfc41ea78cb784b6e3148d30d33c0d6ecd3f46f00829d"
-    },
-    "identity-3": {
-      "layer": "L0",
-      "pointers": [
-        "/schema_version",
-        "/repo",
-        "/component"
-      ],
-      "byte_range": [
-        3547,
-        3617
-      ],
-      "sha256": "29ba856e9ee6478ce7506769f0372cec7cf8a6a32ee41b476a4ad7f589929dac"
+      "sha256": "617aeb185f845cfcb668dea94c58c348e82df31efb837517f837daa92154b82f"
     },
     "status": {
       "layer": "L1",
       "pointers": [
-        "/status"
-      ],
-      "byte_range": [
-        3621,
-        3641
-      ],
-      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
-    },
-    "verification": {
-      "layer": "L1",
-      "pointers": [
+        "/status",
         "/verification"
       ],
       "byte_range": [
-        3645,
-        3739
+        523,
+        629
       ],
-      "sha256": "eafdc88d8ca22907a4e02ad9497c6cb609882831a11b027bded511c5898b77b9"
+      "sha256": "a40feb8463467f56dda656d347bc401a7b622132f70e4d1bab4a9af95e69906f"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        633,
+        3720
+      ],
+      "sha256": "86a922a5f358997cd870fb0ab454d9522d1dc816e75190f332c9c2479e265ed7"
     }
   }
 }

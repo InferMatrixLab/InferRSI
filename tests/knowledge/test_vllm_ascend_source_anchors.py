@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from tools import check_vllm_ascend_source_anchors as check
+from tools.knowledge import check_vllm_ascend_source_anchors as check
 
 SOURCE_PATH = "vllm_ascend/ascend_config.py"
 

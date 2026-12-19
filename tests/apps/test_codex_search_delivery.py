@@ -343,6 +343,7 @@ def test_read_tools_infer_only_reliable_line_numbers(tmp_path):
     cases = [
         ("cat case.md", "first\nsecond\n", [1, 2]),
         ("nl -ba case.md", "     1\tfirst\n     2\tsecond\n", [1, 2]),
+        ("nl -ba case.md", "     1\tsame\n\n       42\theader\n\n     1\tsame\n", [1, 5]),
     ]
     rows = [_meta(corpus)]
     for index, (command, output, _) in enumerate(cases):
@@ -355,9 +356,9 @@ def test_read_tools_infer_only_reliable_line_numbers(tmp_path):
     _rollout(trace, *rows)
 
     _, events, _, uncertain, _ = read_window(trace, (2, len(rows)), corpus, archive=True)
-    assert [event["delivery"]["state"] for event in events] == ["visible", "visible"]
+    assert [event["delivery"]["state"] for event in events] == ["visible"] * len(cases)
     assert [[passage["line"] for passage in event["delivery"]["passages"]]
-            for event in events] == [[1, 2], [1, 2]]
+            for event in events] == [line_numbers for _, _, line_numbers in cases]
     assert uncertain == []
 
 
@@ -522,8 +523,9 @@ def test_passage_text_normalizes_corpus_root_and_redacts_secret_values(tmp_path)
     corpus = tmp_path / "knowledge"
     corpus.mkdir()
     trace = tmp_path / "rollout.jsonl"
-    command = f"rg -n needle {corpus}"
-    output = f"{corpus}/a.md:4:source={corpus}/private.md token=synthetic-secret\n"
+    root = corpus.as_posix()
+    command = f"rg -n needle {shlex.quote(root)}"
+    output = f"{root}/a.md:4:source={root}/private.md token=synthetic-secret\n"
     _rollout(trace, _meta(corpus), _call(corpus, command, "call-search"),
              _command(corpus, command, output, "exec-search"),
              _result("call-search", output))
@@ -533,6 +535,7 @@ def test_passage_text_normalizes_corpus_root_and_redacts_secret_values(tmp_path)
     assert passage["ref"] == "a.md" and passage["line"] == 4
     assert passage["root_normalized"] is True and passage["redacted"] is True
     assert str(corpus) not in passage["text"]
+    assert root not in passage["text"]
     assert "synthetic-secret" not in passage["text"]
 
 
@@ -554,15 +557,17 @@ def test_pipeline_unresolved_detail_keeps_only_safe_operation_skeleton(tmp_path)
     assert "needle" not in json.dumps(details)
 
 
-def test_scoped_file_list_filter_keeps_only_a_few_normalized_path_samples(tmp_path):
-    corpus = tmp_path / "knowledge"
+@pytest.mark.parametrize("directory", ["knowledge", "knowledge with spaces"])
+def test_scoped_file_list_filter_keeps_only_a_few_normalized_path_samples(tmp_path, directory):
+    corpus = tmp_path / directory
     scope = corpus / "skill_library"
     scope.mkdir(parents=True)
+    scope_text = scope.as_posix()
     trace = tmp_path / "rollout.jsonl"
     for ignore_case, flag in ((False, ""), (True, "-i ")):
-        command = f"rg --files {scope} | rg {flag}needle"
+        command = f"rg --files {shlex.quote(scope_text)} | rg {flag}needle"
         call_id = f"call-list-{ignore_case}"
-        output = "".join(f"{scope}/case-{index}.md\n" for index in range(1, 6))
+        output = "".join(f"{scope_text}/case-{index}.md\n" for index in range(1, 6))
         _rollout(
             trace, _meta(corpus), _call(corpus, command, call_id),
             _command(corpus, command, output, f"exec-list-{ignore_case}"),
@@ -587,7 +592,9 @@ def test_scoped_file_list_filter_keeps_only_a_few_normalized_path_samples(tmp_pa
         assert detail["excerpt"][0]["text"] == (
             "<KNOWLEDGE_ROOT>/skill_library/case-1.md"
         )
-        assert str(corpus) not in json.dumps(detail)
+        archived = json.dumps(detail)
+        for root in (str(corpus), corpus.as_posix()):
+            assert json.dumps(root)[1:-1] not in archived
         assert "exec-list" not in json.dumps(detail)
         assert "materials" not in detail
 

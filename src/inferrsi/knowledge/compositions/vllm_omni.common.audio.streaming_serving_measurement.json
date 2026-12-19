@@ -31,27 +31,33 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.audio.streaming_serving_measurement.json",
-        "sha256": "c0fa74dca995748280ef053eae2159e1557c42a98502e631524b1c6d16000a69"
+        "sha256": "d23702cf21e55bd19fe43ad506bb24195dbcfa9b65e3cd5f3e66ab2f90331262"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/deploy/qwen3_omni_moe.yaml#L1-L102",
         "type": "source",
         "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "deploy",
+        "locator": "Lines 15–25 and 65–78, chunk configuration and stage connector"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/getting_started/quickstart.md#L1-L114",
         "type": "source",
         "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "quickstart",
+        "locator": "Lines 33–40, installation and CLI compatibility"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/design/architecture_overview.md#L44-L59",
         "type": "source",
         "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "metrics",
+        "locator": "Lines 45–59, media latency, duration and streaming stages"
       }
     ],
     "attribution": [
@@ -59,19 +65,25 @@
         "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/deploy/qwen3_omni_moe.yaml#L1-L102",
         "type": "source",
         "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "deploy",
+        "locator": "Lines 15–25 and 65–78, chunk configuration and stage connector"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/getting_started/quickstart.md#L1-L114",
         "type": "source",
         "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "quickstart",
+        "locator": "Lines 33–40, installation and CLI compatibility"
       },
       {
         "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/design/architecture_overview.md#L44-L59",
         "type": "source",
         "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "metrics",
+        "locator": "Lines 45–59, media latency, duration and streaming stages"
       }
     ],
     "id": "vllm_omni.common.audio.streaming_serving_measurement",
@@ -91,66 +103,47 @@
       "nodes": {
         "original": {
           "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original",
-          "revision": "sha256:f739127abf9c51c29ea301fda4edd95e57b09d521501fc51813460b48564aa80"
-        },
-        "identity": {
-          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.identity",
-          "revision": "sha256:ee442b4412c2f9aadab72a574fc8226475decee209a243b3d485f0e37842fb35"
-        },
-        "status": {
-          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.status",
-          "revision": "sha256:5e085cf9bfbcdc60c7e40dc90e9de798156aeefe40d3d84ac3c9551737e8bb6a"
-        },
-        "summary": {
-          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.summary",
-          "revision": "sha256:75c5489be9b1ec770733282b0520bce39ccbbee9ece4b5cdfeaa4c0f6832c988"
-        },
-        "translation": {
-          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.translation",
-          "revision": "sha256:834239ad01c75063995898ae488c862616b94ce1789dace3f4a72d410786cd98"
-        },
-        "identity-2": {
-          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.identity-2",
-          "revision": "sha256:5ca7226f6e31ed4e26dc8daeb37fc0fde03fba581727ba13483618cb08a459d6"
-        },
-        "sources": {
-          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.sources",
-          "revision": "sha256:671298348c7ac97b8bd357b74fc17ba2e61250cbc3f7cd00e092e29836d55912"
-        },
-        "skill-documents": {
-          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.skill-documents",
-          "revision": "sha256:585c9cd95478deafab817dc3e04b728d6d3f4aa5658f8cfbd3ca99c4caa4663a"
-        },
-        "scope": {
-          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.scope",
-          "revision": "sha256:2389c390202497d78e30298cdd2561b255b3cdf12df740a2806a46605c4417a1"
-        },
-        "actions": {
-          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.actions",
-          "revision": "sha256:426ae7ff25c5d042a9549d2e0709cd163d2161340791084ab2c7447625f7fe78",
-          "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
-            "status"
-          ]
-        },
-        "validation": {
-          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.validation",
-          "revision": "sha256:6e8c80b18d43847ca3acd3c2e87ec990cfa8616ad185527e1ed6737555f8e7a9"
-        },
-        "limits": {
-          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.limits",
-          "revision": "sha256:83f4ca8b57cc8abdc6fb114852eee01438d93047969fce747de2649775f2f9da"
-        },
-        "verification": {
-          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.verification",
-          "revision": "sha256:1a924cafa09f4cd37e77d185a67f1516d40b431623e3d3ebb96a158c9e60a980"
+          "revision": "sha256:fc20f56033925c7453477f50352ac14686a6a885ba1a9fb4f2be2635c6cef81f"
         },
         "attachment-1": {
           "ref": "package:engine-directory.vllm-omni.serving-guide.original",
-          "revision": "sha256:956d42d5db222f061d5231aeb34fce3a649550893a14ba6b0953f9e574f76e18"
+          "revision": "sha256:bcf268805c3a824555b65d3fdbff0671bc45411495cbe456945f9cd567abe4ba"
+        },
+        "identity": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.identity",
+          "revision": "sha256:26f73ceb564e371413c9de36b5902a02a2435282c15d286f96a943f7efd99f84"
+        },
+        "status": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.status",
+          "revision": "sha256:2aced0597fe4307bb5f8e1f839ecaf5f8c1eaaf2f250dc349d3f6c8f3549cddc"
+        },
+        "summary": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.summary",
+          "revision": "sha256:6592b1fb95f47022d20390369aebf7845f40308e7623836f227ee4e7e505c10a"
+        },
+        "translation": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.translation",
+          "revision": "sha256:62b3f0962e4a5392f70e9e3e3c0729467213f5b858161b674fdcee3cc89ee217"
+        },
+        "skill-documents": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.skill-documents",
+          "revision": "sha256:87453f2707be0a12397f4113ab5062dc3c435fe383230fa8a1e8b527825bc352"
+        },
+        "actions": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:be0edb8b67a2d62ae79cd1b3a0c768ec8f439bb9085d310f1af12040950b751f"
+        },
+        "validation": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.validation",
+          "revision": "sha256:3491f3c3a837de095f0e937cfb165e9b8054a408fd2748bc41c830ee6a80af64"
+        },
+        "when": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.when",
+          "revision": "sha256:ad10ce7159171c549af4ef83120f7513ede64f58df2b60ceaddb47f2e07d2993"
         }
       },
       "routes": {
@@ -159,9 +152,7 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {

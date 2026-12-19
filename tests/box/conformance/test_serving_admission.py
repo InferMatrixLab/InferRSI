@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import pytest
 
+from inferrsi.box import serving as serving_module
 from inferrsi.box.endpoint import Endpoint
 from inferrsi.box.kernel.swap import ManagedModule
 from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
@@ -884,3 +885,198 @@ def test_rolled_back_mutation_with_fresh_activation_keeps_admission_open(tmp_pat
     assert startup["identity"]["generation"] == 1
     with admission.request() as req:
         assert req.lineage["revision"] == "rev-base"
+
+
+@pytest.mark.parametrize("mode", ["deadline", "isolated"])
+def test_transaction_post_deadline_or_isolation_returns_in_doubt(tmp_path: Path, monkeypatch, mode):
+    now = [10.0]
+    monkeypatch.setattr(serving_module, "monotonic", lambda: now[0])
+    base_sha = "a" * 64
+    src = "def run(x):\n    return x + 2\n"
+    expected_sha = source_hash(src)
+    admission_ref: list[ServingAdmission] = []
+
+    class _LateEndpoint:
+        def __init__(self):
+            self.identity = Identity("inst-1", "lease-1", "worker", 0, "act-0")
+
+        def handle(self, data: bytes) -> bytes:
+            cmd = Command.parse(data)
+            self.identity = replace(
+                self.identity,
+                generation=self.identity.generation + 1,
+                activation_id=f"act-{self.identity.generation + 1}",
+            )
+            if mode == "deadline":
+                now[0] = cmd.deadline
+            else:
+                admission_ref[0].isolate()
+            return encode(
+                receipt(
+                    cmd,
+                    self.identity,
+                    "ok",
+                    phase="committed",
+                    details={
+                        "patch_id": "patch-1",
+                        "candidate_revision": "rev-1",
+                        "module": "mod_a",
+                        "source_hashes": {"mod_a": expected_sha},
+                        "patch_stack": ["patch-1"],
+                    },
+                )
+            )
+
+    endpoint = _LateEndpoint()
+    admission = ServingAdmission(
+        endpoint,
+        profile="fixture",
+        loaded_root=tmp_path,
+        loaded_revision="rev-base",
+        parent_hash=base_sha,
+    )
+    admission_ref.append(admission)
+    patch = PatchSpec(
+        "patch-1", "mod_a", "inst-1", 0, base_sha, ("run",), src, "rev-base", "rev-1"
+    )
+    cmd = Command("install", "op-1", "tx-1", 15.0, endpoint.identity, patch.payload())
+    response = _control(admission, {"action": "transaction", "command": decode(cmd.wire())})
+    assert response["error"] == "in_doubt"
+    assert "result" not in response
+    assert admission._isolated is True
+    assert admission._blocked is True
+    assert _control(admission, {"action": "startup"})["error"] == "in_doubt"
+    with pytest.raises(BoxError) as exc_info:
+        with admission.request():
+            pass
+    assert exc_info.value.code == "unsafe_point"
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        pytest.param({}, id="missing-action"),
+        pytest.param({"action": "startup", "extra": 1}, id="startup-extra-key"),
+        pytest.param({"action": "transaction"}, id="transaction-missing-command"),
+        pytest.param(
+            {"action": "transaction", "command": {}, "extra": 1},
+            id="transaction-extra-key",
+        ),
+        pytest.param({"action": "transaction", "command": "bad"}, id="transaction-non-dict"),
+        pytest.param({"action": "begin"}, id="begin-missing-stage"),
+        pytest.param(
+            {
+                "action": "begin",
+                "stage": {"stage_id": "s1", "provenance": {}, "limit": 1, "deadline": 1.0},
+                "extra": 1,
+            },
+            id="begin-extra-key",
+        ),
+        pytest.param({"action": "finish", "deadline": 1.0}, id="finish-missing-stage-id"),
+        pytest.param({"action": "finish", "stage_id": "s1"}, id="finish-missing-deadline"),
+        pytest.param(
+            {"action": "finish", "stage_id": "s1", "deadline": 1.0, "extra": 1},
+            id="finish-extra-key",
+        ),
+        pytest.param(
+            {"action": "finish", "stage_id": 123, "deadline": 1.0},
+            id="finish-invalid-stage-id",
+        ),
+    ],
+)
+def test_malformed_control_frames_return_invalid_request(serving_fixture, frame):
+    admission = serving_fixture["admission"]
+    response = _control(admission, frame)
+    assert response["error"] == "invalid_request"
+    assert "result" not in response
+    assert admission._blocked is False
+    assert admission._isolated is False
+    assert _control(admission, {"action": "startup"})["result"]["revision"] == "rev-base"
+
+
+@pytest.mark.parametrize(
+    "bad_deadline",
+    [
+        pytest.param("soon", id="str"),
+        pytest.param(None, id="none"),
+        pytest.param(True, id="bool-true"),
+        pytest.param(False, id="bool-false"),
+        pytest.param(0, id="zero"),
+        pytest.param(-1.0, id="negative"),
+        pytest.param(10**400, id="overflow-int"),
+    ],
+)
+def test_invalid_deadline_in_begin_and_finish_does_not_wedge_admission(
+    serving_fixture, bad_deadline
+):
+    admission = serving_fixture["admission"]
+    startup = _control(admission, {"action": "startup"})["result"]
+    provenance = {key: value for key, value in startup.items() if key != "pid"}
+
+    bad_begin = _control(
+        admission,
+        {
+            "action": "begin",
+            "stage": {
+                "stage_id": "stage-1",
+                "provenance": provenance,
+                "limit": 1,
+                "deadline": bad_deadline,
+            },
+        },
+    )
+    assert bad_begin["error"] == "invalid_request"
+    assert admission._blocked is False
+    assert admission._isolated is False
+
+    valid_deadline = time.monotonic() + 5.0
+    assert _control(
+        admission,
+        {
+            "action": "begin",
+            "stage": {
+                "stage_id": "stage-1",
+                "provenance": provenance,
+                "limit": 1,
+                "deadline": valid_deadline,
+            },
+        },
+    )["result"] == {"stage_id": "stage-1"}
+
+    bad_finish = _control(
+        admission,
+        {"action": "finish", "stage_id": "stage-1", "deadline": bad_deadline},
+    )
+    assert bad_finish["error"] == "invalid_request"
+    assert admission._blocked is False
+    assert admission._isolated is False
+
+    finished = _control(
+        admission,
+        {"action": "finish", "stage_id": "stage-1", "deadline": valid_deadline},
+    )
+    assert finished["result"] == {"stage_id": "stage-1", "requests": []}
+
+
+@pytest.mark.parametrize("bad_deadline", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_deadline_rejected_without_blocking(serving_fixture, bad_deadline):
+    admission = serving_fixture["admission"]
+    startup = _control(admission, {"action": "startup"})["result"]
+    provenance = {key: value for key, value in startup.items() if key != "pid"}
+    with pytest.raises(BoxError) as exc_info:
+        admission._begin(
+            {
+                "stage_id": "stage-1",
+                "provenance": provenance,
+                "limit": 1,
+                "deadline": bad_deadline,
+            }
+        )
+    assert exc_info.value.code == "invalid_request"
+    assert admission._blocked is False
+    assert admission._isolated is False
+    with pytest.raises(BoxError) as exc_info:
+        admission._finish("stage-1", bad_deadline)
+    assert exc_info.value.code == "invalid_request"
+    assert admission._blocked is False
+    assert admission._isolated is False

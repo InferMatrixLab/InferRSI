@@ -1,6 +1,6 @@
 """Verify retained knowledge references in candidate rounds."""
 
-from ..records import knowledge_capture
+from ..records import decision_capture, knowledge_capture
 
 _UNSET = object()
 
@@ -68,7 +68,15 @@ def verify_service_round_refs(
         ):
             raise ValueError("Cite a scoped Read receipt from this service-reuse session")
         delivered = capture.get("contexts")
-        if not isinstance(delivered, list) or not any(
+        if not isinstance(delivered, list):
+            raise ValueError("Cite a Read receipt that delivered resources")
+        decision_capture.check_service(reference, capture)
+        if "decision_registration" in reference:
+            if not any(not separator or context["ref"] == item
+                       for context in knowledge_capture.delivered_contexts(capture)):
+                raise ValueError("Cite a delivered Record decision")
+            continue
+        if not any(
             isinstance(entry, dict)
             and any(
                 isinstance(resource, dict) and resource.get("content")

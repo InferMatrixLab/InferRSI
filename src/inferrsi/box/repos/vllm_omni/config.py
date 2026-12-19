@@ -13,13 +13,18 @@ from ...protocol import BoxError, Command, fields, identifier
 from .dit_graph import DitGraphProfile
 
 WORKER_EXTENSION_CLS = "inferrsi.box.repos.vllm_omni.worker.AscendDiffusionWorkerExtension"
+STAGE_KINDS = ("dit_diffusion", "ar_encoder")
 
 
-def extension_for_device_prefix(device_prefix: str) -> str:
-    """Resolve the worker extension a backend publishes for one device prefix.
+def extension_for_device_prefix(device_prefix: str, *, stage_kind: str = "dit_diffusion") -> str:
+    """Resolve the worker extension one device prefix and stage kind publish.
 
     The backend registry is imported here so this module stays a leaf for ``backend.py``.
     """
+    if stage_kind == "ar_encoder":
+        from .ar_stage_worker import resolve_ar_stage_backend
+
+        return type(resolve_ar_stage_backend(device_prefix)).extension_cls
     from .backend import resolve_diffusion_backend
 
     return resolve_diffusion_backend(device_prefix).extension_cls
@@ -91,6 +96,7 @@ class VllmOmniConfig:
     default_request_fields: Mapping[str, Any] = field(default_factory=dict)
     env: Mapping[str, str] = field(default_factory=dict)
     stage_id: int = 0
+    stage_kind: str = "dit_diffusion"
     module_prefixes: tuple[str, ...] = DEFAULT_MODULE_PREFIXES
     allowed_modules: tuple[str, ...] | None = None
     allowed_targets: tuple[str, ...] | None = None
@@ -99,12 +105,15 @@ class VllmOmniConfig:
     expected_versions: Mapping[str, str] | None = None
     observed_distributions: tuple[str, ...] = DEFAULT_DISTRIBUTIONS
     dit_graph_profile: DitGraphProfile | None = None
+    connector_bindings: Mapping[str, str] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
             raise ValueError("model must be a non-empty string")
         if type(self.stage_id) is not int or self.stage_id < 0:
             raise ValueError("stage_id must be a non-negative integer")
+        if self.stage_kind not in STAGE_KINDS:
+            raise ValueError(f"stage_kind must be one of {STAGE_KINDS}")
         engine_args = _normalize_mapping(self.engine_args, field_name="engine_args")
         assert engine_args is not None
         if "model" in engine_args and engine_args["model"] != self.model:
@@ -141,6 +150,12 @@ class VllmOmniConfig:
                 field_name="observed_distributions",
                 allow_empty=True,
             ),
+            "connector_bindings": _normalize_mapping(
+                self.connector_bindings,
+                field_name="connector_bindings",
+                optional=True,
+                ident_values=True,
+            ),
         }
         if self.dit_graph_profile is not None and not isinstance(
             self.dit_graph_profile, DitGraphProfile
@@ -162,7 +177,7 @@ class VllmOmniConfig:
             "num_gpus": 1,
             "distributed_executor_backend": "mp",
             "worker_extension_cls": (
-                extension_for_device_prefix(device_prefix)
+                extension_for_device_prefix(device_prefix, stage_kind=self.stage_kind)
                 if device_prefix is not None
                 else WORKER_EXTENSION_CLS
             ),
@@ -279,6 +294,7 @@ class VllmOmniConfig:
             "default_request_fields": dict(self.default_request_fields),
             "env": dict(self.env),
             "stage_id": self.stage_id,
+            "stage_kind": self.stage_kind,
             "module_prefixes": list(self.module_prefixes),
             "allowed_modules": (
                 list(self.allowed_modules) if self.allowed_modules is not None else None
@@ -292,6 +308,9 @@ class VllmOmniConfig:
                 dict(self.expected_versions) if self.expected_versions is not None else None
             ),
             "observed_distributions": list(self.observed_distributions),
+            "connector_bindings": (
+                dict(self.connector_bindings) if self.connector_bindings is not None else None
+            ),
             "dit_graph_profile": (
                 self.dit_graph_profile.to_dict() if self.dit_graph_profile is not None else None
             ),
@@ -311,6 +330,7 @@ class VllmOmniConfig:
                 default_request_fields=data.get("default_request_fields") or {},
                 env=data.get("env") or {},
                 stage_id=data.get("stage_id", 0),
+                stage_kind=data.get("stage_kind", cls.stage_kind),
                 module_prefixes=tuple(data.get("module_prefixes") or cls.module_prefixes),
                 allowed_modules=tuple(allowed_modules) if allowed_modules is not None else None,
                 allowed_targets=tuple(allowed_targets) if allowed_targets is not None else None,
@@ -323,6 +343,7 @@ class VllmOmniConfig:
                 dit_graph_profile=(
                     DitGraphProfile.from_dict(raw_profile) if raw_profile is not None else None
                 ),
+                connector_bindings=data.get("connector_bindings"),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise BoxError("invalid_request", f"invalid VllmOmniConfig: {exc}") from exc

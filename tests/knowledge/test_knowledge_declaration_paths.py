@@ -1,7 +1,7 @@
 import json
 import subprocess
 
-from tools import knowledge_declaration_paths as helper
+from tools.governance import knowledge_declaration_paths as helper
 
 POLICY = {
     "protected_paths": [
@@ -41,7 +41,9 @@ def test_reports_every_protected_path_including_deletions_and_renames(tmp_path):
     base = _git(tmp_path, "rev-parse", "HEAD")
     _git(tmp_path, "switch", "-q", "-c", "contribution")
     _write(tmp_path, SKILL, "a\n" * 20 + "more\n")
-    (tmp_path / "docs").mkdir()
+    _write(tmp_path, "docs/searchspace-index.json", "{}\n")
+    _write(tmp_path, "docs/skill-coverage.generated.md", "view\n")
+    _write(tmp_path, "docs/skill-coverage.md", "guide\n")
     _git(tmp_path, "mv", MOVED, "docs/moved.md")
     _git(tmp_path, "rm", "-q", RECORD)
     _write(tmp_path, "README.md", "changed\n")
@@ -59,8 +61,13 @@ def test_reports_every_protected_path_including_deletions_and_renames(tmp_path):
     assert result["head_sha"] == _git(tmp_path, "rev-parse", "HEAD")
     assert result["protected_paths"] == result["exception_scope"] == protected
     assert result["policy_paths"] == [helper.POLICY]
-    assert result["generated_paths"] == [protected[0]]
-    assert result["other_paths"] == ["README.md", "docs/moved.md"]
+    assert result["generated_paths"] == [
+        "docs/searchspace-index.json", "docs/skill-coverage.generated.md", protected[0],
+    ]
+    assert result["other_paths"] == [
+        "README.md", "docs/moved.md", "docs/searchspace-index.json",
+        "docs/skill-coverage.generated.md", "docs/skill-coverage.md",
+    ]
     assert result["declaration_required"] is True
     assert "material_ai_authors" not in result and "model_id" not in json.dumps(result)
 

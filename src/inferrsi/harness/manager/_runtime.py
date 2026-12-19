@@ -9,6 +9,7 @@ import ast
 import functools
 import hashlib
 import json
+import os
 from importlib.resources import files
 from importlib.util import resolve_name
 from pathlib import Path
@@ -74,43 +75,87 @@ def _imports(tree, package, path):
 
 
 @functools.cache
-def _module_imports(source: bytes, package: str, relative: str) -> tuple[str, ...]:
-    # The result depends only on these arguments, so unchanged sources are parsed once.
-    return tuple(_imports(ast.parse(source, relative), package, relative))
+def _module_imports(source: bytes, package: str, relative: str):
+    # Keep the existing cache key's bytes for exact comparison on the second read.
+    imports = tuple(_imports(ast.parse(source, relative), package, relative))
+    return imports, source, hashlib.sha256(source).hexdigest()
 
 
-def source_files(root):
-    """Derive the internal import closure, including package initializers and lazy imports."""
+@functools.lru_cache(maxsize=2048)
+def _candidate_parts(name: str, package: bool):
+    # Cache only spelling, never existence, directory entries or package precedence.
+    parts = name.split(".")[1:]
+    if not all(part.isidentifier() for part in parts):
+        return None
+    if package:
+        return (*parts, "__init__.py")
+    if parts:
+        return (*parts[:-1], parts[-1] + ".py")
+
+
+def _source_name(root, name, directories, *, package):
+    parts = _candidate_parts(name, package)
+    if parts is None:
+        # Keep pathlib's handling of unusual import literals and a non-package root.
+        location = root.joinpath(*name.split(".")[1:])
+        path = location / "__init__.py" if package else location.with_suffix(".py")
+        if not path.is_file():
+            return None
+        parts = path.relative_to(root).parts
+    for depth, part in enumerate(parts):
+        parent = parts[:depth]
+        if parent not in directories:
+            with os.scandir(root.joinpath(*parent)) as entries:
+                directories[parent] = {entry.name: entry for entry in entries}
+        entry = directories[parent].get(part)
+        if entry is None:
+            return None
+        if depth == len(parts) - 1:
+            return "/".join(parts) if entry.is_file() else None
+        if not entry.is_dir():
+            return None
+
+
+def _scan_sources(root):
+    # Compare exact strings even on case-insensitive filesystems. Rescan on the next call.
+    directories = {}
     pending = list(_ROOTS)
-    visited, sources = set(), set()
+    visited, sources = set(), {}
     while pending:
         name = pending.pop()
         if name in visited or not included_module(name):
             continue
         visited.add(name)
-        parts = name.split(".")
-        location = root.joinpath(*parts[1:])
-        path = location / "__init__.py"
-        if path.is_file():
+        relative = _source_name(root, name, directories, package=True)
+        if relative is not None:
             package = name
         else:
-            path = location.with_suffix(".py")
-            if not path.is_file():
+            relative = _source_name(root, name, directories, package=False)
+            if relative is None:
                 continue  # A from-import name can be an attribute instead of a module.
             package = name.rpartition(".")[0]
         if name != "inferrsi":
             pending.append(name.rpartition(".")[0])
-        relative = path.relative_to(root).as_posix()
-        sources.add(relative)
-        pending.extend(_module_imports(path.read_bytes(), package, relative))
-    return sorted(sources)
+        imports, source, digest = _module_imports((root / relative).read_bytes(), package, relative)
+        pending.extend(imports)
+        sources[relative] = source, digest
+    return sources
+
+
+def source_files(root):
+    """Derive the internal import closure, including package initializers and lazy imports."""
+    return sorted(_scan_sources(root))
 
 
 def session_runtime_identity() -> dict[str, str]:
     """Hash the installed source files that define session execution."""
     root = Path(str(files("inferrsi")))
-    return {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
-            for name in source_files(root)}
+    identity = {}
+    # Reopen every file after discovery so edits and removals remain visible.
+    for name, (source, digest) in sorted(_scan_sources(root).items()):
+        latest = (root / name).read_bytes()
+        identity[name] = digest if latest == source else hashlib.sha256(latest).hexdigest()
+    return identity
 
 
 def session_runtime_digest() -> str:

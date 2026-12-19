@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from tools import check_labels as check
+from tools.governance import check_labels as check
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = json.loads((ROOT / ".github/labels.json").read_text(encoding="utf-8"))
@@ -33,7 +33,7 @@ def test_templates_and_configs_reference_only_listed_labels():
     references = check.referenced_labels(ROOT)
     assert references[".github/ISSUE_TEMPLATE/scoped-task.md"] == ["kind:task"]
     assert references[".github/ISSUE_TEMPLATE/campaign-acceptance.yml"] == ["kind:acceptance"]
-    assert references["tools/skill_eval_auto_config.json"] == ["skill-eval:execute"]
+    assert references["tools/skill_eval/pr/auto_config.json"] == ["skill-eval:execute"]
     assert check.drift(MANIFEST, LIVE, references, EXTERNAL_NAMES) == []
 
 
@@ -156,14 +156,15 @@ def test_template_and_config_label_forms(tmp_path):
     (templates / "form.yml").write_text(
         "name: Form\nlabels:\n  - kind:acceptance\nbody: []\n", encoding="utf-8")
     (templates / "config.yml").write_text("blank_issues_enabled: false\n", encoding="utf-8")
-    (tmp_path / "tools").mkdir()
-    (tmp_path / "tools/skill_eval_auto_config.json").write_text(
+    (tmp_path / "tools/skill_eval/pr").mkdir(parents=True)
+    (tmp_path / "tools/skill_eval/historical").mkdir()
+    (tmp_path / "tools/skill_eval/pr/auto_config.json").write_text(
         json.dumps({"label": "skill-eval:execute"}), encoding="utf-8")
-    (tmp_path / "tools/skill_eval_other_config.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "tools/skill_eval/historical/config.json").write_text("{}", encoding="utf-8")
     assert check.referenced_labels(tmp_path) == {
         ".github/ISSUE_TEMPLATE/form.yml": ["kind:acceptance"],
         ".github/ISSUE_TEMPLATE/task.md": ["kind:task", "area:process"],
-        "tools/skill_eval_auto_config.json": ["skill-eval:execute"],
+        "tools/skill_eval/pr/auto_config.json": ["skill-eval:execute"],
     }
 
 

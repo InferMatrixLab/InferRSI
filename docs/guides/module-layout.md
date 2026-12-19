@@ -348,7 +348,7 @@ The leaf's own import rule and `REPO_TYPES` object identity govern it.
   and `inferrsi.model` are retired as a whole, so any import of either fails. Before
   that, `inferrsi.infra` reached no Knowledge, Harness, Benchmark, or Apps module.
 - **Harness entries.** The registered component packages are
-  `inferrsi.harness.manager`, `inferrsi.harness.executor` and
+  `inferrsi.harness.manager`, `inferrsi.harness.executor`, `inferrsi.harness.evaluator` and
   `inferrsi.harness.profiler`. Profiler depends on Records and the standard
   library. Executor and Analyzer inject its decoder for retention and replay,
   and Evaluator can project independent diagnostic captures. The gate also
@@ -540,7 +540,7 @@ A2 (#408) deleted two more root modules the same way:
 | `inferrsi.summary_chart` | `inferrsi.apps.views.summary_chart` |
 | `inferrsi.benchmark_operations` | `inferrsi.apps.workflows.benchmark_operations` |
 
-`tools/campaign_summary_chart.py` keeps its command line and calls
+`tools/evidence/campaign_summary_chart.py` keeps its command line and calls
 `inferrsi.apps.views.summary_chart:main`, so its arguments, exit codes, output and
 the SVG and Markdown bytes it writes are unchanged. The dashboard, the HTML report
 and the CLI `benchmarks run` command import the canonical modules.

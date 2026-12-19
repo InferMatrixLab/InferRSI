@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from tools.build_antigravity_plugin import MAX_SKILL_BODY_BYTES, _skill_body_bytes
+from tools.plugins.build_antigravity_plugin import MAX_SKILL_BODY_BYTES, _skill_body_bytes
 
 MANAGED_ROUND_REFERENCE = "references/evidence-and-attribution.md"
 MANAGED_ROUND_LINK = f"]({MANAGED_ROUND_REFERENCE}#for-managed-rounds)"

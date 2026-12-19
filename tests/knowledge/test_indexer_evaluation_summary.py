@@ -5,8 +5,8 @@ import sys
 
 import pytest
 
-from tools import evaluate_indexer
-from tools.evaluate_indexer import encode, identity, percentile, summarize
+from tools.knowledge import evaluate_indexer
+from tools.knowledge.evaluate_indexer import encode, identity, percentile, summarize
 
 
 @pytest.mark.parametrize("relative", [
@@ -15,7 +15,8 @@ from tools.evaluate_indexer import encode, identity, percentile, summarize
 ])
 def test_corpus_fingerprint_covers_repository_pack(tmp_path, monkeypatch, relative):
     monkeypatch.setattr(
-        "tools.evaluate_indexer.subprocess.check_output", lambda *args, **kwargs: "fixture\n",
+        "tools.knowledge.evaluate_indexer.subprocess.check_output",
+        lambda *args, **kwargs: "fixture\n",
     )
     descriptor = tmp_path / relative
     descriptor.parent.mkdir(parents=True)

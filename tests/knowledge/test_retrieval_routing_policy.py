@@ -121,10 +121,16 @@ def test_captured_skill_rollout_respects_the_frozen_knowledge_condition():
     assert enabled["handoff"].strip() and disabled["handoff"].strip()
     off_dispatches = list(zip(disabled["dispatches"], disabled["dispatch_exit_codes"], strict=True))
     assert any(argv[:2] == ["session", "status"] and code == 0 for argv, code in off_dispatches)
-    assert all(argv[:1] not in (["find"], ["read"]) for argv, _ in off_dispatches)
+    task_entry = ["read", "--task", "task-performance"]
+    assert (task_entry, 0) in off_dispatches
+    assert all(
+        (argv == task_entry and code == 0) or argv[:1] not in (["find"], ["read"])
+        for argv, code in off_dispatches
+    )
     assert disabled["external_lookup_hints"] == []
 
-    on_dispatches = zip(enabled["dispatches"], enabled["dispatch_exit_codes"], strict=True)
+    on_dispatches = list(zip(enabled["dispatches"], enabled["dispatch_exit_codes"], strict=True))
+    assert (task_entry, 0) in on_dispatches
     (argv, code), = [(argv, code) for argv, code in on_dispatches if argv[:1] == ["find"]]
     assert code == 0
     check = parser().parse_args(argv)

@@ -2,6 +2,20 @@
 
 from .decoders import decode_profile
 from .decoders.kineto import summarize
-from .summary import ProfileSummary, project, select_trace
+from .summary import (
+    CrossRankArchiveSummary,
+    ProfileSummary,
+    project,
+    select_trace,
+    summarize_archive,
+)
 
-__all__ = ["ProfileSummary", "decode_profile", "project", "select_trace", "summarize"]
+__all__ = [
+    "CrossRankArchiveSummary",
+    "ProfileSummary",
+    "decode_profile",
+    "project",
+    "select_trace",
+    "summarize",
+    "summarize_archive",
+]

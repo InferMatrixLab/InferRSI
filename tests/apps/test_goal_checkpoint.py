@@ -7,8 +7,8 @@ import pytest
 
 from inferrsi.apps.storage.artifacts import sha256, write_json
 from tests.fixtures.skill_eval_compare_support import FixedOutputClient, configuration
-from tools import goal_checkpoint as checkpoint
-from tools import skill_eval_compare as compare
+from tools.skill_eval import goal_checkpoint as checkpoint
+from tools.skill_eval.compare import core as compare
 
 
 @pytest.fixture(scope="module")

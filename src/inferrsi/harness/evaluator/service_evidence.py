@@ -189,6 +189,22 @@ def native_stage_request_ids(activation, stage_id, required, trusted, claimed, p
     return ids
 
 
+def _valid_annotation_writes(value):
+    # Retained evidence is checked without importing a serving backend.
+    write_sets = (
+        ["class"], ["class", "cache"], ["class", "field"], ["class", "field", "cache"],
+        ["class", "field", "constructor"], ["class", "field", "constructor", "cache"],
+    )
+    return isinstance(value, dict) and all(
+        isinstance(module, str) and isinstance(fields, dict) and fields and all(
+            isinstance(name, str) and name.count(".") == 1
+            and all(part.isidentifier() for part in name.split(".")) and slots in write_sets
+            for name, slots in fields.items()
+        )
+        for module, fields in value.items()
+    )
+
+
 def _box_ready(root, plan, record, execution, ready, receipt):
     box = execution["box"]
     activation = box["activation"]
@@ -200,6 +216,33 @@ def _box_ready(root, plan, record, execution, ready, receipt):
     stages = windows["stages"]
     native_ranks = plan["box_round"].get("native_tensor_parallel_size")
     native_http = windows["mode"] == "native_vllm_pause"
+    adapter = plan["box_round"].get("adapter")
+    if adapter is not None:
+        install = box["install"]["details"]
+        runtime_targets = install.get("runtime_targets")
+        annotations = install.get("annotation_writes", {})
+        witnesses = box["check"]["details"]["witnesses"]
+        if (
+            not native_http
+            or type(native_ranks) is not int
+            or plan["evaluation_settings"]["box_adapter"].get("qualified_registration")
+            != plan["box_round"]["registration"]
+            or not isinstance(runtime_targets, dict)
+            or not runtime_targets
+            or not any(runtime_targets.values())
+            or not _valid_annotation_writes(annotations)
+            or not annotations.keys() <= runtime_targets.keys()
+            or any(not targets and module not in annotations
+                   for module, targets in runtime_targets.items())
+            or box.get("runtime_targets") != runtime_targets
+            or not all(
+                witnesses.get(f"{module}:{target}", {}).get(
+                    "policy_satisfied" if native_ranks > 1 else "hit"
+                ) is True
+                for module, targets in runtime_targets.items() for target in targets
+            )
+        ):
+            return False
     if native_ranks is not None:
         workers = box["workers"]
         check = box["check"]["details"]
@@ -221,6 +264,25 @@ def _box_ready(root, plan, record, execution, ready, receipt):
             )
         ):
             return False
+        if adapter is not None:
+            switches = box.get("measurement_instrumentation")
+            reset_items = box["evaluation_reset"]["details"]["reset_items"]
+            if (
+                not isinstance(switches, list) or len(switches) != len(workers)
+                or any(
+                    not isinstance(switch, dict)
+                    or type(switch.get("rank")) is not int
+                    or type(switch.get("pid")) is not int
+                    or switch.get("enabled") is not False
+                    or switch.get("identity") != identity
+                    or type(switch["identity"]["generation"]) is not int
+                    or switch.get("rank") != worker["rank"]
+                    or switch.get("pid") != worker["pid"]
+                    or switch.get("reset_items") != reset_items
+                    for switch, worker in zip(switches, workers)
+                )
+            ):
+                return False
     if not (
         activation["revision"] == record["revision"]
         and activation["profile"] == plan["box_round"]["registration"]
@@ -240,8 +302,8 @@ def _box_ready(root, plan, record, execution, ready, receipt):
     steps = {item["id"]: item for item in execution["steps"]}
     for stage in stages:
         name = stage["stage"]
-        if name.startswith("profile"):
-            continue  # Profiling is supplemental to the formal verdict.
+        if name.startswith(("profile", "screening-")):
+            continue
         audit = steps[name]["box_request_audit"]
         if native_http:
             if (
@@ -290,10 +352,25 @@ def _box_ready(root, plan, record, execution, ready, receipt):
             ):
                 return False
             observed.add(request_id)
+    required_phases = (
+        ("measure", "quality")
+        if _box_warmup_skipped(root, plan)
+        else ("warmup", "measure", "quality")
+    )
     required = {step["id"] for step in execution["steps"]
-                if step["id"].split("-", 1)[0] in ("warmup", "measure", "quality")
+                if step["id"].split("-", 1)[0] in required_phases
                 and step["status"] == "completed"}
     return required <= {stage["stage"] for stage in stages}
+
+
+def _box_warmup_skipped(root, plan) -> bool:
+    box_round = plan.get("box_round")
+    registration = box_round.get("registration") if isinstance(box_round, dict) else None
+    try:
+        data = service_io.read_verified_round_profile_data(root, registration)
+    except (OSError, UnicodeError, TypeError, ValueError):
+        return False
+    return type(data.get("warmup_requests")) is int and data["warmup_requests"] == 0
 
 
 def evaluation_reason(root, plan, record):

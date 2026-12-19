@@ -16,6 +16,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+# Keep worker modules (e.g. ``vllm_ascend.worker.worker``) out of the API-server
+# Zygote base preload: importing ``vllm_ascend.worker.worker`` transitively loads
+# ``vllm_ascend.ops.*``, ``vllm_ascend.attention.*``, and ``vllm_ascend.quantization.*``
+# into ``preloaded_modules``/``preloaded_files`` (forcing unexpected cold fallbacks on
+# hot-zone edits), while Box spawns fresh workers via ``VLLM_WORKER_MULTIPROC_METHOD=spawn``.
 DEFAULT_FROZEN_BASE_MODULES: tuple[str, ...] = (
     "torch",
     "torch_npu",
@@ -28,7 +33,6 @@ DEFAULT_FROZEN_BASE_MODULES: tuple[str, ...] = (
     "vllm.v1.executor.multiproc_executor",
     "vllm_ascend",
     "vllm_ascend.platform",
-    "vllm_ascend.worker.worker",
 )
 
 DEFAULT_HOT_ZONE_PREFIXES: tuple[str, ...] = (
@@ -64,6 +68,13 @@ class ZygotePreloadPolicy:
                 raise ValueError(
                     f"base module {mod!r} conflicts with excluded hot-zone prefixes"
                 )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "base_modules": list(self.base_modules),
+            "excluded_prefixes": list(self.excluded_prefixes),
+            "enable_forksafe_npu": self.enable_forksafe_npu,
+        }
 
 
 @dataclass(frozen=True)

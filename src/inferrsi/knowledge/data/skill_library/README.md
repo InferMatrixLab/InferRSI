@@ -1,12 +1,13 @@
 # InferRSI skill library
 
 The main InferRSI agent selects one of the [seven primary inference skills](tasks/)
-by the requested outcome, runs `inferrsi skills enter <task-id>` and reads
+by the requested outcome, runs `inferrsi read --task <task-id>` and reads
 the returned procedure before the first supporting evidence search. Use the actual model, device, engine version, script, gates
 and diagnosis to decide which supporting skill to load next. The
 [compatibility router](tasks/inference-task-router/SKILL.md) retains older route
-resource paths. The library has 90 registered bundles and 153 English
-`SKILL.md` documents, including nested and unregistered entries.
+resource paths. See [`skill-index.json`](skill-index.json) for the registered
+bundles. The library also includes nested English `SKILL.md` documents
+without a registry entry of their own.
 
 | Question | Directory | Choose a second-level category |
 | --- | --- | --- |
@@ -27,8 +28,8 @@ existing resource directory.
 
 ## Read registered skills
 
-[`skill-index.json`](skill-index.json) maps 90 stable skill IDs to their canonical
-paths and backend scopes. Install the optional `skills` extra for these commands:
+[`skill-index.json`](skill-index.json) maps stable skill IDs to their canonical
+paths and backend scopes. These commands use the packaged registry by default.
 
 ```bash
 inferrsi skills list --json
@@ -162,7 +163,7 @@ scheduling/placement proposals remain separate from both implementation pins.
 
 Five repository entry skills, 15 focused sub-skills and one research router
 provide source-grounded procedures. These 21 documents are available through
-the links and catalog records below, separately from the 90-ID registry.
+the links and catalog records below, independently of the skill registry.
 The registered ComfyUI and stable-diffusion.cpp audits are listed alongside
 these imports and use generated abstracts rather than runtime repository packs.
 
@@ -217,7 +218,7 @@ checks do not establish GPU correctness, model quality or performance gains.
 Edit the canonical owner directory. Keep the library in English, preserve source
 notices, negative results, candidate states and unknown-license declarations.
 For registered skills, update `skill-index.json` when paths or backends change
-and regenerate abstracts with `tools/build_skill_index.py`.
+and regenerate abstracts with `tools/knowledge/build_skill_index.py`.
 
 For engine knowledge, update the procedure and catalog abstract together and
 retain source revisions and licenses in the

@@ -10,7 +10,7 @@ From the InferRSI source checkout, build the standalone Antigravity plugin
 bundle:
 
 ```bash
-python tools/build_antigravity_plugin.py
+python tools/plugins/build_antigravity_plugin.py
 ```
 
 The local deliverable is `dist/antigravity-plugin.zip`, and its inspectable

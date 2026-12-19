@@ -5,7 +5,7 @@
     "summary": "Prepare CustomVoice prompt embeddings directly, reusing fixed special-token and speaker/language prefixes while recomputing request-dependent text and instruction projections.",
     "applicability": {
       "hardware": [
-        "Ascend 910B1 source campaign; other devices require independent qualification"
+        "Ascend 910B1 in the source project. Qualify other devices independently."
       ],
       "software": [
         "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
@@ -33,23 +33,27 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.json",
-        "sha256": "ea5e8fdf54cb731b255b73aa0cf47ef53fac103baa2bd5246be45f95d54cb593"
+        "sha256": "222a9f1af3d29bdcf3d5fa5d5441c512e99a239126c686e8de19440066da7569"
       },
       {
         "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/custom_voice_prompt.py",
         "type": "source_code",
         "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
         "accessed_at": "2026-10-19",
-        "content_sha256": "3c3b2d6a3c948159c85b0073d678b831b860f7c65aa68e6de43b7c3b9e64177c"
+        "content_sha256": "3c3b2d6a3c948159c85b0073d678b831b860f7c65aa68e6de43b7c3b9e64177c",
+        "id": "builder",
+        "locator": "CustomVoicePrompt lines 13–55 and 56–70, model guard, dialect key, prefix, per-request projection and returned embeddings."
       },
       {
         "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/continuous.py",
         "type": "source_code",
         "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
         "accessed_at": "2026-10-19",
-        "content_sha256": "ad803c1ebe062fce51b647c1f8ebedc8bf5a3acfaa2e4366bcfacfecb1549b3b"
+        "content_sha256": "ad803c1ebe062fce51b647c1f8ebedc8bf5a3acfaa2e4366bcfacfecb1549b3b",
+        "id": "runtime",
+        "locator": "Continuous runtime lines 244–255 and 335–340, direct prompt exclusion and builder dispatch."
       }
     ],
     "attribution": [
@@ -58,14 +62,18 @@
         "type": "source_code",
         "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
         "accessed_at": "2026-10-19",
-        "content_sha256": "3c3b2d6a3c948159c85b0073d678b831b860f7c65aa68e6de43b7c3b9e64177c"
+        "content_sha256": "3c3b2d6a3c948159c85b0073d678b831b860f7c65aa68e6de43b7c3b9e64177c",
+        "id": "builder",
+        "locator": "CustomVoicePrompt lines 13–55 and 56–70, model guard, dialect key, prefix, per-request projection and returned embeddings."
       },
       {
         "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/continuous.py",
         "type": "source_code",
         "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
         "accessed_at": "2026-10-19",
-        "content_sha256": "ad803c1ebe062fce51b647c1f8ebedc8bf5a3acfaa2e4366bcfacfecb1549b3b"
+        "content_sha256": "ad803c1ebe062fce51b647c1f8ebedc8bf5a3acfaa2e4366bcfacfecb1549b3b",
+        "id": "runtime",
+        "locator": "Continuous runtime lines 244–255 and 335–340, direct prompt exclusion and builder dispatch."
       }
     ],
     "id": "qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt",
@@ -84,87 +92,59 @@
       "nodes": {
         "original": {
           "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original",
-          "revision": "sha256:010cb018d49eaab58a98eb2b0334e77e54c87f1626144e06cafc56d930531447"
+          "revision": "sha256:cbaeaea88c67632a85ffa1be764eef3daede2f30bdbe215f28b149613caeb04e"
         },
         "identity": {
           "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.identity",
-          "revision": "sha256:4437ca087722fb6ac5dce7c0b4e0550e673045e4089c80eeccc98c5ec85e7d92"
+          "revision": "sha256:7872ae5ec68153e16092ede00766232872fd9e8dee91a737012de1e3fcd65b12"
         },
         "status": {
           "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.status",
-          "revision": "sha256:c45a02bb70072acee876c0a527b69c17ea2b70efd6ddfd7108d570b999f4f4e3"
+          "revision": "sha256:91d0b6002bee7fdbb373c375fb3195fd42301980ebba79723cb8c0626fd84316"
         },
         "summary": {
           "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.summary",
-          "revision": "sha256:c5bd5e4458f4366c75bddb195f4169c3ca48325c65ec223225ff34ffb27b0b47"
+          "revision": "sha256:73df25cb9730f51ac57aefacf1b1b5eb4a4b45617c85b3c203ad529358be445c"
         },
-        "identity-2": {
-          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.identity-2",
-          "revision": "sha256:f09338de4fda55fd85d147e936020f7c2ea327ddf272ac08f850166c35a0f8d9"
-        },
-        "sources": {
-          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.sources",
-          "revision": "sha256:5e3dbf6d1168ece7456a8f7f8ddf87c6d63234cae1b322469313e970a0b3ca89"
-        },
-        "scope": {
-          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.scope",
-          "revision": "sha256:286deb58b6a64e974feae88654fbefe5a09dfac91643d8b6d0a68b2822f53854"
-        },
-        "claim-0": {
-          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.claim-0",
-          "revision": "sha256:797fffce5aa30299c029761a19b2a9eb9f6af5b13febe83cc417a09615bdefdb",
+        "claim-prefix-key": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.claim-prefix-key",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:45d17fb9b2beab1fd40fe3bd7d7db4dfc0a8a1356cd65bc49ad8a9df49694a71"
         },
-        "claim-1": {
-          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.claim-1",
-          "revision": "sha256:d70215c81ceecd82938e4ead6ebbc53b537a4f9ff2123bb214f65c60b2093957",
+        "claim-request-text": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.claim-request-text",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:4ff96b49b3fb5ba99272a6174acf7c48c5cee25dc684d263fe0975f3c2a6641e"
         },
         "transfer": {
           "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.transfer",
-          "revision": "sha256:816b30272ecfd7d9b0ad16c22f674329e4fa0b4270e0b820483e7b9a28d0cc18",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:dd579659ad571eaa0c91dd274333f4090de7d6ec1adaf1381e79c67e1b8c0b34"
         },
         "actions": {
           "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.actions",
-          "revision": "sha256:b7a0288b8fc057c615ac62057e66f6f01827a416db6b48ab45623b0647f92abf",
           "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
+            "when",
             "status"
-          ]
+          ],
+          "revision": "sha256:9b52acc7c04d39927a60a0180bd6201d851c0bf6948d92db9cbf238ef49ae410"
         },
         "validation": {
           "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.validation",
-          "revision": "sha256:198f0cec5163912f53f79ea918bdc4e0cc0d5f4e7677c039c3a335783677eaee"
+          "revision": "sha256:47fa65ce79032de92db999bee13435682b4f59456ba7568aeaf21316e7d849c8"
         },
-        "limits": {
-          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.limits",
-          "revision": "sha256:7c26efbc9e92115e09f36c0aa377a17aec5ee50e19583085374508cc51069d50"
-        },
-        "verification": {
-          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.verification",
-          "revision": "sha256:c47a6888fcc734c6979ade470c84b9a38775023df61aadd6df578e5099837392"
+        "when": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.when",
+          "revision": "sha256:1eafcaadc573f18e9591c92b2a9c86f5c9f17290675969d755ad2a0bf4d4160e"
         }
       },
       "routes": {
@@ -173,17 +153,15 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {
           "layer": "L1",
           "required": [
             "summary",
-            "claim-0",
-            "claim-1",
+            "claim-prefix-key",
+            "claim-request-text",
             "transfer",
             "actions",
             "validation"

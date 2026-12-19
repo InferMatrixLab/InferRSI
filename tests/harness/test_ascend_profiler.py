@@ -752,3 +752,833 @@ def test_torch_npu_dir_tar_v2_cross_prefix_compare_suggestions_and_panels(tmp_pa
     panels = profile_panels(root, [{"profiling": {"capture_id": "cap-candidate-1"}}])
     assert {t["rank"] for t in panels["cap-candidate-1"]["traces"]} == {0, 1}
 
+
+def test_summarize_archive_ranked_kineto_and_torch_npu_v2():
+    from inferrsi.harness.profiler import summarize_archive
+
+    kineto_rank0 = {
+        "distributedInfo": {"rank": 0},
+        "traceEvents": [
+            {"ph": "X", "cat": "kernel", "name": "gemm", "pid": 1, "tid": 1, "ts": 100, "dur": 10},
+        ],
+    }
+    kineto_rank1 = {
+        "distributedInfo": {"rank": 1},
+        "traceEvents": [
+            {"ph": "X", "cat": "kernel", "name": "gemm", "pid": 2, "tid": 1, "ts": 5000, "dur": 25},
+        ],
+    }
+    kineto_archive = decode_bytes(
+        _tar_member_bytes({"r0.json": kineto_rank0, "r1.json": kineto_rank1}),
+        DecoderVersion.KINETO_DIRECTORY,
+    )
+    kineto_cross = summarize_archive(kineto_archive)
+    assert kineto_cross["decoder_version"] == "kineto-dir-tar-v1"
+    assert kineto_cross["formal_evidence"] is False
+    assert kineto_cross["duration_metric"] == "device_active_us"
+    assert kineto_cross["straggler_member"] == "r1.json"
+    assert kineto_cross["straggler_rank"] == 1
+    assert kineto_cross["distribution"] == {
+        "observed_member_count": 2,
+        "min_us": 10.0,
+        "median_us": 17.5,
+        "max_us": 25.0,
+        "imbalance_ratio": pytest.approx(25.0 / 17.5),
+    }
+    assert kineto_cross["coverage"] == {
+        "clock": "independent_trace_clocks",
+        "trace_count": 2,
+        "ranks_observed": [0, 1],
+        "duplicate_ranks": [],
+        "members_without_device_activity": [],
+        "members_with_suppressed_device_activity": [],
+    }
+
+    slow_rank1 = json.loads(json.dumps(_RANK1_TRACE))
+    slow_rank1["traceEvents"][4]["dur"] = 14
+    rank2_trace = json.loads(json.dumps(_RANK0_TRACE))
+    rank2_trace["distributedInfo"] = {"rank": 2}
+    npu_v2_archive = decode_bytes(
+        _tar_member_bytes(
+            {
+                "w0/trace_view.json": _RANK0_TRACE,
+                "w1/trace_view.json": slow_rank1,
+                "w2/trace_view.json": rank2_trace,
+            }
+        ),
+        DecoderVersion.TORCH_NPU_DIRECTORY_V2,
+    )
+    npu_v2_cross = summarize_archive(npu_v2_archive)
+    assert npu_v2_cross["decoder_version"] == "torch-npu-dir-tar-v2"
+    assert npu_v2_cross["formal_evidence"] is False
+    assert npu_v2_cross["straggler_member"] == "w1/trace_view.json"
+    assert npu_v2_cross["straggler_rank"] == 1
+    assert npu_v2_cross["distribution"] == {
+        "observed_member_count": 3,
+        "min_us": 6.0,
+        "median_us": 6.0,
+        "max_us": 18.0,
+        "imbalance_ratio": 3.0,
+    }
+    assert npu_v2_cross["coverage"]["ranks_observed"] == [0, 1, 2]
+    assert npu_v2_cross["coverage"]["duplicate_ranks"] == []
+
+
+def test_summarize_archive_unranked_torch_npu_v1_and_msprof():
+    from inferrsi.harness.profiler import summarize_archive
+
+    slower_rank1 = json.loads(json.dumps(_RANK1_TRACE))
+    slower_rank1["traceEvents"][4]["dur"] = 8
+    v1_archive = decode_bytes(
+        _tar_member_bytes(
+            {
+                "w0/trace_view.json": _RANK0_TRACE,
+                "w1/trace_view.json": slower_rank1,
+            }
+        ),
+        DecoderVersion.TORCH_NPU_DIRECTORY,
+    )
+    v1_cross = summarize_archive(v1_archive)
+    assert v1_cross["decoder_version"] == "torch-npu-dir-tar-v1"
+    assert v1_cross["formal_evidence"] is False
+    assert v1_cross["straggler_member"] == "w1/trace_view.json"
+    assert v1_cross["straggler_rank"] is None
+    assert v1_cross["distribution"] == {
+        "observed_member_count": 2,
+        "min_us": 6.0,
+        "median_us": 9.0,
+        "max_us": 12.0,
+        "imbalance_ratio": pytest.approx(12.0 / 9.0),
+    }
+    assert v1_cross["coverage"] == {
+        "clock": "independent_trace_clocks",
+        "trace_count": 2,
+        "ranks_observed": [],
+        "duplicate_ranks": [],
+        "members_without_device_activity": [],
+        "members_with_suppressed_device_activity": [],
+    }
+
+    msprof_a = [
+        {"ph": "M", "name": "process_name", "pid": 12, "args": {"name": "Ascend Hardware"}},
+        {
+            "ph": "X",
+            "name": "Add",
+            "pid": 12,
+            "tid": 1,
+            "ts": "1796306809783475.100",
+            "dur": 0.04,
+        },
+    ]
+    msprof_b = [
+        {"ph": "M", "name": "process_name", "pid": 12, "args": {"name": "Ascend Hardware"}},
+        {
+            "ph": "X",
+            "name": "MatMul",
+            "pid": 12,
+            "tid": 1,
+            "ts": "1796306809783999.200",
+            "dur": 0.12,
+        },
+    ]
+    msprof_archive = decode_bytes(
+        _tar_member_bytes({"msprof_0.json": msprof_a, "msprof_1.json": msprof_b}),
+        DecoderVersion.MSPROF,
+    )
+    msprof_cross = summarize_archive(msprof_archive)
+    assert msprof_cross["decoder_version"] == "msprof-tar-v1"
+    assert msprof_cross["straggler_member"] == "msprof_1.json"
+    assert msprof_cross["straggler_rank"] is None
+    assert msprof_cross["distribution"]["min_us"] == pytest.approx(0.04)
+    assert msprof_cross["distribution"]["median_us"] == pytest.approx(0.08)
+    assert msprof_cross["distribution"]["max_us"] == pytest.approx(0.12)
+    assert msprof_cross["distribution"]["imbalance_ratio"] == pytest.approx(1.5)
+    assert msprof_cross["coverage"]["ranks_observed"] == []
+    assert msprof_cross["coverage"]["duplicate_ranks"] == []
+
+
+def test_summarize_archive_multi_row_idle_and_overlap_exact_math():
+    from inferrsi.harness.profiler import summarize_archive
+
+    multi_row_member = {
+        "distributedInfo": {"rank": 0},
+        "traceEvents": [
+            {
+                "ph": "X",
+                "cat": "kernel",
+                "name": "gemm_a",
+                "pid": 10,
+                "tid": 1,
+                "ts": 0,
+                "dur": 10,
+                "args": {"device": 0},
+            },
+            {
+                "ph": "X",
+                "cat": "communication",
+                "name": "nccl_allreduce",
+                "pid": 10,
+                "tid": 2,
+                "ts": 4,
+                "dur": 10,
+                "args": {"device": 0},
+            },
+            {
+                "ph": "X",
+                "cat": "kernel",
+                "name": "gemm_b",
+                "pid": 10,
+                "tid": 1,
+                "ts": 20,
+                "dur": 5,
+                "args": {"device": 0},
+            },
+            {
+                "ph": "X",
+                "cat": "gpu_memcpy",
+                "name": "copy_h2d",
+                "pid": 10,
+                "tid": 3,
+                "ts": 5,
+                "dur": 5,
+                "args": {"device": 1, "bytes": 256},
+            },
+            {
+                "ph": "X",
+                "cat": "gpu_memset",
+                "name": "memset_zero",
+                "pid": 10,
+                "tid": 3,
+                "ts": 15,
+                "dur": 7,
+                "args": {"device": 1},
+            },
+        ],
+    }
+    shifted_clock_member = {
+        "distributedInfo": {"rank": 1},
+        "traceEvents": [
+            {
+                "ph": "X",
+                "cat": "kernel",
+                "name": "gemm_c",
+                "pid": 20,
+                "tid": 1,
+                "ts": 1_000_000,
+                "dur": 10,
+                "args": {"device": 0},
+            },
+        ],
+    }
+    archive = decode_bytes(
+        _tar_member_bytes({"m0.json": multi_row_member, "m1.json": shifted_clock_member}),
+        DecoderVersion.KINETO_DIRECTORY,
+    )
+    m0_devices = archive["traces"][0]["summary"]["devices"]
+    assert len(m0_devices) == 2
+    assert m0_devices[0]["category_us"] == {
+        "communication": 4,
+        "compute": 9,
+        "idle": 6,
+        "overlap": 6,
+    }
+    assert m0_devices[1]["category_us"] == {"copy": 5, "idle": 5, "memset": 7}
+    expected_m0 = sum(
+        (row["end_us"] - row["start_us"]) - row["category_us"].get("idle", 0)
+        for row in m0_devices
+    )
+    assert expected_m0 == 31
+
+    cross = summarize_archive(archive)
+    assert cross["members"] == [
+        {
+            "member": "m0.json",
+            "rank": 0,
+            "device_active_us": 31.0,
+            "device_activity_status": "observed",
+            "device_row_count": 2,
+        },
+        {
+            "member": "m1.json",
+            "rank": 1,
+            "device_active_us": 10.0,
+            "device_activity_status": "observed",
+            "device_row_count": 1,
+        },
+    ]
+    assert cross["distribution"] == {
+        "observed_member_count": 2,
+        "min_us": 10.0,
+        "median_us": 20.5,
+        "max_us": 31.0,
+        "imbalance_ratio": pytest.approx(31.0 / 20.5),
+    }
+    assert cross["straggler_member"] == "m0.json"
+    assert cross["straggler_rank"] == 0
+
+
+def test_summarize_archive_suppressed_device_rows_excluded_from_missing_and_distribution():
+    from inferrsi.harness.profiler import summarize_archive
+
+    active_0 = {
+        "distributedInfo": {"rank": 0},
+        "traceEvents": [
+            {"ph": "X", "cat": "kernel", "name": "k0", "pid": 1, "tid": 1, "ts": 0, "dur": 10},
+        ],
+    }
+    active_1 = {
+        "distributedInfo": {"rank": 1},
+        "traceEvents": [
+            {"ph": "X", "cat": "kernel", "name": "k1", "pid": 1, "tid": 1, "ts": 0, "dur": 30},
+        ],
+    }
+    suppressed_with_valid = {
+        "distributedInfo": {"rank": 2},
+        "traceEvents": [
+            {"ph": "X", "cat": "kernel", "name": "k2", "pid": 1, "tid": 1, "ts": 0, "dur": 50},
+            {"ph": "X", "cat": "kernel", "name": "bad", "pid": 1, "tid": 1, "ts": 60, "dur": 0},
+        ],
+    }
+    suppressed_only_invalid = {
+        "distributedInfo": {"rank": 3},
+        "traceEvents": [
+            {"ph": "X", "cat": "cpu_op", "name": "op", "pid": 1, "tid": 1, "ts": 0, "dur": 5},
+            {"ph": "X", "cat": "kernel", "name": "bad", "pid": 1, "tid": 2, "ts": 10, "dur": 0},
+        ],
+    }
+    archive = decode_bytes(
+        _tar_member_bytes(
+            {
+                "m0.json": active_0,
+                "m1.json": active_1,
+                "m2.json": suppressed_with_valid,
+                "m3.json": suppressed_only_invalid,
+            }
+        ),
+        DecoderVersion.KINETO_DIRECTORY,
+    )
+    assert "incomplete_device_activity" in archive["traces"][2]["summary"]["coverage"]["notes"]
+    assert archive["traces"][2]["summary"]["devices"] == []
+    assert "incomplete_device_activity" in archive["traces"][3]["summary"]["coverage"]["notes"]
+    assert "no_device_activity" in archive["traces"][3]["summary"]["coverage"]["notes"]
+    assert archive["traces"][3]["summary"]["devices"] == []
+
+    cross = summarize_archive(archive)
+    assert cross["distribution"] == {
+        "observed_member_count": 2,
+        "min_us": 10.0,
+        "median_us": 20.0,
+        "max_us": 30.0,
+        "imbalance_ratio": 1.5,
+    }
+    assert cross["straggler_member"] == "m1.json"
+    assert cross["straggler_rank"] == 1
+    assert cross["coverage"] == {
+        "clock": "independent_trace_clocks",
+        "trace_count": 4,
+        "ranks_observed": [0, 1, 2, 3],
+        "duplicate_ranks": [],
+        "members_without_device_activity": [],
+        "members_with_suppressed_device_activity": ["m2.json", "m3.json"],
+    }
+    by_member = {row["member"]: row for row in cross["members"]}
+    assert by_member["m2.json"]["device_active_us"] is None
+    assert by_member["m2.json"]["device_activity_status"] == "suppressed"
+    assert by_member["m3.json"]["device_active_us"] is None
+    assert by_member["m3.json"]["device_activity_status"] == "suppressed"
+
+
+def test_summarize_archive_no_device_activity_and_zero_median_imbalance_ratio():
+    from inferrsi.harness.profiler import summarize_archive
+
+    active_trace = {
+        "distributedInfo": {"rank": 0},
+        "traceEvents": [
+            {"ph": "X", "cat": "kernel", "name": "k0", "pid": 1, "tid": 1, "ts": 0, "dur": 20},
+        ],
+    }
+    host_only_a = {
+        "distributedInfo": {"rank": 1},
+        "traceEvents": [
+            {"ph": "X", "cat": "cpu_op", "name": "aten::mm", "pid": 1, "tid": 1, "ts": 0, "dur": 8},
+        ],
+    }
+    host_only_b = {
+        "distributedInfo": {"rank": 2},
+        "traceEvents": [
+            {
+                "ph": "X",
+                "cat": "cpu_op",
+                "name": "aten::add",
+                "pid": 1,
+                "tid": 1,
+                "ts": 0,
+                "dur": 4,
+            },
+        ],
+    }
+    mixed = decode_bytes(
+        _tar_member_bytes({"active.json": active_trace, "host_only.json": host_only_a}),
+        DecoderVersion.KINETO_DIRECTORY,
+    )
+    mixed_cross = summarize_archive(mixed)
+    assert mixed_cross["coverage"]["members_without_device_activity"] == ["host_only.json"]
+    assert mixed_cross["coverage"]["members_with_suppressed_device_activity"] == []
+    assert mixed_cross["distribution"] == {
+        "observed_member_count": 1,
+        "min_us": 20.0,
+        "median_us": 20.0,
+        "max_us": 20.0,
+        "imbalance_ratio": 1.0,
+    }
+    assert mixed_cross["straggler_member"] == "active.json"
+    assert mixed_cross["straggler_rank"] == 0
+
+    all_host = decode_bytes(
+        _tar_member_bytes({"a.json": host_only_a, "b.json": host_only_b}),
+        DecoderVersion.KINETO_DIRECTORY,
+    )
+    all_host_cross = summarize_archive(all_host)
+    assert all_host_cross["coverage"]["members_without_device_activity"] == ["a.json", "b.json"]
+    assert all_host_cross["distribution"] == {
+        "observed_member_count": 0,
+        "min_us": None,
+        "median_us": None,
+        "max_us": None,
+        "imbalance_ratio": None,
+    }
+    assert all_host_cross["straggler_member"] is None
+    assert all_host_cross["straggler_rank"] is None
+
+    zero_median_archive = {
+        "decoder_version": DecoderVersion.TORCH_NPU_DIRECTORY_V2.value,
+        "coverage": {"clock": "independent_trace_clocks", "trace_count": 3},
+        "traces": [
+            {
+                "member": "r0.json",
+                "summary": {
+                    "devices": [{"start_us": 0, "end_us": 10, "category_us": {"idle": 10}}],
+                    "coverage": {"rank": 0, "notes": []},
+                },
+            },
+            {
+                "member": "r1.json",
+                "summary": {
+                    "devices": [{"start_us": 0, "end_us": 10, "category_us": {"idle": 10}}],
+                    "coverage": {"rank": 1, "notes": []},
+                },
+            },
+            {
+                "member": "r2.json",
+                "summary": {
+                    "devices": [{"start_us": 0, "end_us": 10, "category_us": {"compute": 10}}],
+                    "coverage": {"rank": 2, "notes": []},
+                },
+            },
+        ],
+    }
+    zero_med_cross = summarize_archive(zero_median_archive)
+    assert zero_med_cross["distribution"] == {
+        "observed_member_count": 3,
+        "min_us": 0.0,
+        "median_us": 0.0,
+        "max_us": 10.0,
+        "imbalance_ratio": None,
+    }
+    assert zero_med_cross["straggler_member"] == "r2.json"
+    assert zero_med_cross["straggler_rank"] == 2
+    assert zero_med_cross["coverage"]["members_without_device_activity"] == []
+
+
+def test_summarize_archive_deterministic_straggler_tie_break_and_order_invariance():
+    from inferrsi.harness.profiler import summarize_archive
+
+    tied_ranked = {
+        "decoder_version": DecoderVersion.KINETO_DIRECTORY.value,
+        "coverage": {"clock": "independent_trace_clocks", "trace_count": 3},
+        "traces": [
+            {
+                "member": "worker_b.json",
+                "summary": {
+                    "devices": [{"start_us": 0, "end_us": 20, "category_us": {"compute": 20}}],
+                    "coverage": {"rank": 1, "notes": []},
+                },
+            },
+            {
+                "member": "worker_c.json",
+                "summary": {
+                    "devices": [{"start_us": 0, "end_us": 10, "category_us": {"compute": 10}}],
+                    "coverage": {"rank": 2, "notes": []},
+                },
+            },
+            {
+                "member": "worker_a.json",
+                "summary": {
+                    "devices": [{"start_us": 0, "end_us": 20, "category_us": {"compute": 20}}],
+                    "coverage": {"rank": 0, "notes": []},
+                },
+            },
+        ],
+    }
+    reversed_ranked = {**tied_ranked, "traces": list(reversed(tied_ranked["traces"]))}
+    result_a = summarize_archive(tied_ranked)
+    result_b = summarize_archive(reversed_ranked)
+    assert result_a == result_b
+    assert result_a["straggler_member"] == "worker_a.json"
+    assert result_a["straggler_rank"] == 0
+
+    tied_unranked = {
+        "decoder_version": DecoderVersion.TORCH_NPU_DIRECTORY.value,
+        "coverage": {"clock": "independent_trace_clocks", "trace_count": 2},
+        "traces": [
+            {
+                "member": "z.json",
+                "summary": {
+                    "devices": [{"start_us": 0, "end_us": 12, "category_us": {"compute": 12}}],
+                    "coverage": {"rank": None, "notes": []},
+                },
+            },
+            {
+                "member": "a.json",
+                "summary": {
+                    "devices": [{"start_us": 0, "end_us": 12, "category_us": {"compute": 12}}],
+                    "coverage": {"rank": None, "notes": []},
+                },
+            },
+        ],
+    }
+    unranked_result = summarize_archive(tied_unranked)
+    assert unranked_result["straggler_member"] == "a.json"
+    assert unranked_result["straggler_rank"] is None
+
+
+def test_summarize_archive_duplicate_ranks_none_handling_and_invalid_rank_rejection():
+    from inferrsi.harness.profiler import summarize_archive
+
+    def make_entry(member: str, rank: object, duration: float = 5.0) -> dict:
+        return {
+            "member": member,
+            "summary": {
+                "devices": [
+                    {"start_us": 0, "end_us": duration, "category_us": {"compute": duration}}
+                ],
+                "coverage": {"rank": rank, "notes": []},
+            },
+        }
+
+    dup_and_none = {
+        "decoder_version": DecoderVersion.TORCH_NPU_DIRECTORY_V2.value,
+        "coverage": {"clock": "independent_trace_clocks", "trace_count": 6},
+        "traces": [
+            make_entry("m0.json", 2, 10.0),
+            make_entry("m1.json", None, 5.0),
+            make_entry("m2.json", 0, 8.0),
+            make_entry("m3.json", 2, 12.0),
+            make_entry("m4.json", None, 7.0),
+            make_entry("m5.json", 0, 9.0),
+        ],
+    }
+    res = summarize_archive(dup_and_none)
+    assert res["coverage"]["ranks_observed"] == [0, 2]
+    assert res["coverage"]["duplicate_ranks"] == [0, 2]
+
+    only_none = {
+        "decoder_version": DecoderVersion.TORCH_NPU_DIRECTORY_V2.value,
+        "coverage": {"clock": "independent_trace_clocks", "trace_count": 2},
+        "traces": [make_entry("n0.json", None, 4.0), make_entry("n1.json", None, 8.0)],
+    }
+    res_none = summarize_archive(only_none)
+    assert res_none["coverage"]["ranks_observed"] == []
+    assert res_none["coverage"]["duplicate_ranks"] == []
+
+    for bad_rank in (True, False, -1, "0", 1.5, [0]):
+        bad = {
+            "decoder_version": DecoderVersion.TORCH_NPU_DIRECTORY_V2.value,
+            "traces": [make_entry("bad.json", bad_rank, 4.0)],
+        }
+        with pytest.raises(ValueError, match="invalid distributed trace rank"):
+            summarize_archive(bad)
+
+
+def test_summarize_archive_immutability_and_fail_closed_validation():
+    import copy
+
+    from inferrsi.harness.profiler import summarize_archive
+
+    valid = decode_bytes(
+        _tar_member_bytes({"w0.json": _RANK0_TRACE, "w1.json": _RANK1_TRACE}),
+        DecoderVersion.TORCH_NPU_DIRECTORY_V2,
+    )
+    snapshot = copy.deepcopy(valid)
+    _ = summarize_archive(valid)
+    assert valid == snapshot
+
+    single_trace = decode_bytes(
+        json.dumps(_RANK0_TRACE).encode("utf-8"), DecoderVersion.TORCH_NPU_V2
+    )
+    with pytest.raises(ValueError, match="registered archive decoder"):
+        summarize_archive(single_trace)
+
+    def _archive(
+        traces: object,
+        *,
+        version: object = "kineto-dir-tar-v1",
+        coverage: object = None,
+    ) -> dict:
+        doc: dict = {"decoder_version": version, "traces": traces}
+        if coverage is not None:
+            doc["coverage"] = coverage
+        return doc
+
+    def _entry(
+        devices: object = (),
+        *,
+        member: object = "a.json",
+        rank: object = 0,
+        notes: object = None,
+    ) -> dict:
+        cov: dict = {"rank": rank}
+        if notes is not None:
+            cov["notes"] = notes
+        return {"member": member, "summary": {"devices": list(devices), "coverage": cov}}
+
+    bad_inputs = [
+        None,
+        [],
+        "archive",
+        {**copy.deepcopy(valid), "decoder_version": "msprof-tar-v2"},
+        {**copy.deepcopy(valid), "decoder_version": "kineto-summary-v1"},
+        {**copy.deepcopy(valid), "decoder_version": "torch-npu-trace-v1"},
+        {**copy.deepcopy(valid), "decoder_version": "torch-npu-trace-v2"},
+        {**copy.deepcopy(valid), "decoder_version": "nsys-sqlite-v1"},
+        {**copy.deepcopy(valid), "decoder_version": None},
+        {"decoder_version": "kineto-dir-tar-v1"},
+        _archive([]),
+        _archive("not-a-list"),
+        _archive(["not-a-dict"]),
+        _archive([{"summary": {"devices": [], "coverage": {"rank": 0}}}]),
+        _archive([_entry(member="   ")]),
+        _archive([_entry(member=123)]),
+        _archive([_entry(member="dup.json", rank=0), _entry(member="dup.json", rank=1)]),
+        _archive([{"member": "a.json"}]),
+        _archive([{"member": "a.json", "summary": {"devices": []}}]),
+        _archive([{"member": "a.json", "summary": {"coverage": {"rank": 0}}}]),
+        _archive([{"member": "a.json", "summary": {"devices": "bad", "coverage": {"rank": 0}}}]),
+        _archive([_entry(notes="bad")]),
+        _archive([_entry()], coverage="not-a-dict"),
+        _archive([_entry()], coverage={"clock": "single_trace_us", "trace_count": 1}),
+        _archive([_entry()], coverage={"clock": "independent_trace_clocks", "trace_count": 2}),
+        _archive([_entry([{"start_us": 0, "end_us": 10, "category_us": {"compute": -1}}])]),
+        _archive(
+            [_entry([{"start_us": 0, "end_us": 10, "category_us": {"compute": float("nan")}}])]
+        ),
+        _archive(
+            [_entry([{"start_us": 0, "end_us": 10, "category_us": {"compute": float("inf")}}])]
+        ),
+        _archive([_entry([{"start_us": 0, "end_us": 10, "category_us": {"compute": True}}])]),
+        _archive([_entry([{"start_us": 0, "end_us": 10, "category_us": {"compute": 10**400}}])]),
+        _archive(
+            [_entry([{"category_us": {"compute": 1e308}}, {"category_us": {"compute": 1e308}}])]
+        ),
+        _archive([_entry([{"start_us": 10, "end_us": 5, "category_us": {"compute": 5}}])]),
+        _archive([_entry([{"start_us": 0, "category_us": {"compute": 5}}])]),
+        _archive(
+            [
+                _entry([{"category_us": {"compute": 1e-308}}], member="a.json", rank=0),
+                _entry([{"category_us": {"compute": 1e-308}}], member="b.json", rank=1),
+                _entry([{"category_us": {"compute": 1e308}}], member="c.json", rank=2),
+            ]
+        ),
+    ]
+    for bad in bad_inputs:
+        with pytest.raises(ValueError):
+            summarize_archive(bad)
+
+
+def test_profile_summarize_cross_rank_cli_contracts(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    from inferrsi.apps.cli import main
+    from inferrsi.apps.cli import profile as cli_profile
+
+    slower_rank1 = json.loads(json.dumps(_RANK1_TRACE))
+    slower_rank1["traceEvents"][4]["dur"] = 14
+    archive_bytes = _tar_member_bytes(
+        {
+            "worker0/trace_view.json": _RANK0_TRACE,
+            "worker1/trace_view.json": slower_rank1,
+        }
+    )
+    archive_path = tmp_path / "npu-v2.tar"
+    archive_path.write_bytes(archive_bytes)
+
+    root = tmp_path / "campaign"
+    root.mkdir()
+    (root / "plan.json").write_text(
+        json.dumps(
+            {
+                "profiler": {
+                    "decoder_version": DecoderVersion.TORCH_NPU_DIRECTORY_V2.value,
+                    "scopes": ["prefill"],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    archive_receipt = ProfileReceipt(
+        capture_id="cap-archive-01",
+        attempt_id="att-archive-01",
+        service_id="svc-1",
+        revision="rev-1",
+        metric="duration",
+        unit="us",
+        capture_started_at="2026-12-10T00:00:00Z",
+        capture_ended_at="2026-12-10T00:00:01Z",
+        artifact_ready_at="2026-12-10T00:00:02Z",
+        raw_sha256=hashlib.sha256(archive_bytes).hexdigest(),
+        decoder_version=DecoderVersion.TORCH_NPU_DIRECTORY_V2.value,
+    )
+    retain_profile(root, archive_path, archive_receipt, decode=decode_profile)
+
+    base_argv = [
+        "profile",
+        "summarize",
+        "--directory",
+        str(root),
+        "--capture-id",
+        "cap-archive-01",
+    ]
+    assert main(base_argv) == 0
+    default_out = capsys.readouterr().out
+    assert main(base_argv) == 0
+    assert capsys.readouterr().out == default_out
+
+    default_report = json.loads(default_out)
+    assert "cross_rank_summary" not in default_report
+    assert "suggestions" in default_report
+    assert "summary" in default_report
+    assert "projection" in default_report
+
+    assert main([*base_argv, "--cross-rank"]) == 0
+    cross_out = capsys.readouterr().out
+    cross_report = json.loads(cross_out)
+    cross_summary = cross_report.pop("cross_rank_summary")
+    assert cross_report == default_report
+    assert (json.dumps(cross_report, ensure_ascii=False, allow_nan=False, indent=2) + "\n") == (
+        default_out
+    )
+    assert cross_summary["decoder_version"] == "torch-npu-dir-tar-v2"
+    assert cross_summary["formal_evidence"] is False
+    assert cross_summary["straggler_member"] == "worker1/trace_view.json"
+    assert cross_summary["straggler_rank"] == 1
+    assert cross_summary["distribution"] == {
+        "observed_member_count": 2,
+        "min_us": 6.0,
+        "median_us": 12.0,
+        "max_us": 18.0,
+        "imbalance_ratio": 1.5,
+    }
+    assert cross_summary["coverage"]["clock"] == "independent_trace_clocks"
+    assert cross_summary["coverage"]["ranks_observed"] == [0, 1]
+
+    ext_argv = [
+        "profile",
+        "summarize",
+        "--source",
+        str(archive_path),
+        "--decoder-version",
+        DecoderVersion.TORCH_NPU_DIRECTORY_V2.value,
+        "--capture-id",
+        "ext-archive-01",
+    ]
+    assert main(ext_argv) == 0
+    ext_default_out = capsys.readouterr().out
+    assert main([*ext_argv, "--cross-rank"]) == 0
+    ext_cross = json.loads(capsys.readouterr().out)
+    ext_cross_summary = ext_cross.pop("cross_rank_summary")
+    assert ext_cross == json.loads(ext_default_out)
+    assert ext_cross_summary == cross_summary
+
+    single_bytes = json.dumps(_RANK0_TRACE).encode("utf-8")
+    single_path = tmp_path / "single.json"
+    single_path.write_bytes(single_bytes)
+    single_receipt = ProfileReceipt(
+        capture_id="cap-single-01",
+        attempt_id="att-single-01",
+        service_id="svc-1",
+        revision="rev-1",
+        metric="duration",
+        unit="us",
+        capture_started_at="2026-12-10T00:00:00Z",
+        capture_ended_at="2026-12-10T00:00:01Z",
+        artifact_ready_at="2026-12-10T00:00:02Z",
+        raw_sha256=hashlib.sha256(single_bytes).hexdigest(),
+        decoder_version=DecoderVersion.TORCH_NPU_V2.value,
+    )
+    retain_profile(root, single_path, single_receipt, decode=decode_profile)
+
+    with pytest.raises(ValueError, match="registered archive decoder"):
+        cli_profile.report(
+            SimpleNamespace(
+                profile_action="summarize",
+                directory=root,
+                source=None,
+                decoder_version=None,
+                capture_id="cap-single-01",
+                session_id=None,
+                ledger=None,
+                diagnosis_draft=False,
+                cross_rank=True,
+            )
+        )
+    with pytest.raises(SystemExit) as single_err:
+        main(
+            [
+                "profile",
+                "summarize",
+                "--directory",
+                str(root),
+                "--capture-id",
+                "cap-single-01",
+                "--cross-rank",
+            ]
+        )
+    assert single_err.value.code == 2
+    assert "registered archive decoder" in capsys.readouterr().err
+
+    with pytest.raises(SystemExit) as ext_single_err:
+        main(
+            [
+                "profile",
+                "summarize",
+                "--source",
+                str(single_path),
+                "--decoder-version",
+                DecoderVersion.TORCH_NPU_V2.value,
+                "--capture-id",
+                "ext-single-01",
+                "--cross-rank",
+            ]
+        )
+    assert ext_single_err.value.code == 2
+    assert "registered archive decoder" in capsys.readouterr().err
+
+    with pytest.raises(ValueError, match="--cross-rank cannot be combined with --diagnosis-draft"):
+        cli_profile.report(
+            SimpleNamespace(
+                profile_action="summarize",
+                directory=root,
+                source=None,
+                decoder_version=None,
+                capture_id="cap-archive-01",
+                session_id=None,
+                ledger=None,
+                diagnosis_draft=True,
+                cross_rank=True,
+            )
+        )
+    with pytest.raises(SystemExit) as combo_err:
+        main([*base_argv, "--cross-rank", "--diagnosis-draft"])
+    assert combo_err.value.code == 2
+    assert "--cross-rank cannot be combined with --diagnosis-draft" in capsys.readouterr().err
+

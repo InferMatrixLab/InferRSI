@@ -21,9 +21,9 @@ source = reader.resource(item["ref"], "playbooks/measurement/calibrate-serving-s
 
 Use `knowledge list` and `knowledge show` to inspect catalog records by ID.
 In a sealed release, `knowledge navigation` opens the L0 Task and reference
-directory, and `skills enter <task>` opens the full Task procedure.
+directory, and `read --task <task>` opens the full Task procedure.
 
-For discovery, use `find` and follow the hit's pinned `open_argv` with `read`.
+For discovery, use `find` and follow the hit's pinned `read_args` with `read`.
 Use `collect` to take a batch of known materials, `read --resource <path>` to
 open a named attachment, or `resource` to export its raw bytes. The
 [operation guide](operations.md) lists the flags. The
@@ -44,6 +44,48 @@ Direct reads of checkout Skill bodies require PyYAML, a core dependency (the
 `skills` extra remains a compatibility alias). On an install without PyYAML, `find`
 opens a matching indexed installed Skill through its package projection.
 Package-only operations and direct Case reads also work without it.
+
+### Ask which Record items apply
+
+This path requires a sealed release containing Record v2. The existing v1
+snapshot does not supply scoped decisions. A v2 inventory entry marked
+`requires_decision` identifies a Record without exposing its original text.
+
+For example, save the target facts in a UTF-8 file `target.json`.
+
+```json
+{"backend":"ascend","hardware":"910B1","engine_version":"0.28.0"}
+```
+
+```bash
+inferrsi find cache --purpose action --conditions target.json --json
+```
+
+Choose one use from `observation`, `mechanism`, `effect`, `quality`, `procedure`
+and `action`. Omit unknown facts or set them to null. A supplied `--backend`
+must agree with the file. The reader supplies the clock. A decision request
+only searches the sealed Records. It cannot fall back to a checkout, an
+external service, an attachment or the original prose.
+
+Pass the selected hit's entire `read_args` array to the same launcher.
+Standalone reads carry the binding in the arguments. With `--session`, Read
+uses the registered search. Either way, Read rechecks authorization, target,
+purpose, generation and current eligibility. Repeat Find for a new target.
+WorkSwarm's `inferrsi_find` takes `purpose` and a `conditions` object directly.
+Pass its exact `read.target` to `inferrsi_read`.
+
+Inspect `decision_view` and `decision_receipt` together. An expired item can
+disappear between calls. If a byte limit cannot fit the item with its
+restrictions, the reader omits the whole item. A receipt records what was
+prepared for delivery. It cannot establish that a model consumed the text.
+Ordinary receipts identify source and view bytes by digest. See
+[service reuse](guides/service-reuse-campaigns.md) for verification by value.
+
+The same options work with `knowledge list --json`, `knowledge show <id>`,
+`context`, `collect`, `catalog-select` and direct pinned `read`. For an
+authorized audit of a v2 original, use the separate standalone command
+`inferrsi read package:<id> --revision <revision> --layer L3 --history`.
+Never substitute this historical text for a current decision.
 
 ### Read a decision card
 
@@ -220,7 +262,11 @@ submitting round one. Reads return their content even when the allowance is
 zero. The report counts the real bytes returned for that request, including
 repeated reads and attachments. An over-budget delivery, a late read or a
 retry with a larger allowance excludes the pair from card-effect conclusions.
-A service-reuse Find retains the hit's actual body and available supporting
+
+For [service reuse](guides/service-reuse-campaigns.md) on a sealed installation,
+specify a Record `--purpose` with the session search. Include `--conditions` for
+known facts. The service verifies the retained sources by value on Read.
+The unsealed checkout's legacy Find retains the hit's actual body and supporting
 files before returning the search receipt. Reads and continuations use this
 retained source, including after the installed package changes. The source
 commit remains provenance. Each read retains its own content, resource path
@@ -298,7 +344,7 @@ blocks plus resource/owner omission codes.
 Collect validates a generated Skill projection against the packaged registry,
 owner mapping and resource hashes when building an exact context view. Missing or stale bindings produce `index_unavailable` in
 the corresponding item or context omissions. Refresh projections with the
-existing `tools/build_skill_index.py` after committing their inputs.
+existing `tools/knowledge/build_skill_index.py` after committing their inputs.
 
 Offline fixtures establish compatibility and bounded deterministic selection.
 Task outcomes, tokens and latency require a separately authorized comparison

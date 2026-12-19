@@ -1,76 +1,110 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "vllm.common.llm.runtime_and_kv_ownership",
   "title": "vLLM V1 scheduling, token budgets and KV ownership",
   "repo": "vllm",
   "backend": "common",
   "component": "llm",
   "scenario": "llm.*",
-  "status": "imported",
+  "tags": ["v1", "scheduler", "kv_cache", "prefix_cache", "speculation", "architecture"],
   "summary": "Trace frontend, engine core, scheduler, runner and completion to identify the binding resource and preserve token/KV lifetime invariants.",
-  "translations": {
-    "zh-CN": {
-      "title": "vLLM V1 调度、令牌预算与 KV 所有权",
-      "summary": "沿前端、引擎核心、调度器、执行器和完成路径定位瓶颈，保持令牌预算及 KV 生命周期约束。"
-    }
-  },
-  "tags": [
-    "v1",
-    "scheduler",
-    "kv_cache",
-    "prefix_cache",
-    "speculation",
-    "architecture"
-  ],
-  "sources": [
-    {
-      "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L1403-L1415",
-      "type": "source",
-      "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/block_pool.py#L666-L795",
-      "type": "source",
-      "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-      "accessed_at": "2026-10-14"
-    },
-    {
-      "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/scheduler.py#L238-L253",
-      "type": "source",
-      "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-      "accessed_at": "2026-10-14"
-    }
-  ],
-  "skill_documents": {
-    "en": "data/skill_library/systems/engines/vllm/sub-skills/architecture-search-space/SKILL.md"
-  },
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
   "applicability": {
     "hardware": [],
-    "software": [
-      "vllm-project/vllm source snapshot 2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5"
-    ],
+    "software": ["vllm-project/vllm source snapshot 2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5"],
     "conditions": [
       "Pin the target vLLM revision, effective serving configuration and request workload.",
       "Identify scheduled-token budget, runner input capacity, admitted sequences, KV blocks and encoder/communication demand separately."
     ]
   },
-  "recommendations": [
-    "Trace one request and an abort/overlap path before selecting the smallest responsible owner.",
-    "Include draft inputs in runner capacity and retain KV blocks until transfer/consumers complete; distinguish settings from experimental extension hooks."
-  ],
-  "validation_plan": [
-    "Exercise context limits, preemption with in-flight output, cache hits/misses and pressure/eviction.",
-    "Confirm effective serving defaults from resolution and match source assertions to the intended configuration."
-  ],
   "limitations": [
     "A custom scheduler or registered backend is not a stable compatibility or performance guarantee.",
     "Dataclass test defaults do not establish resolved serving defaults.",
     "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
     "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
   ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  "sources": [
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L1403-L1415",
+      "type": "source",
+      "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+      "accessed_at": "2026-10-14",
+      "id": "step",
+      "locator": "Scheduler lines 1403–1415. Scheduled tokens, input budget and running requests."
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/block_pool.py#L666-L795",
+      "type": "source",
+      "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+      "accessed_at": "2026-10-14",
+      "id": "pool",
+      "locator": "Block pool lines 666–727. Allocation, reference counting and return to the free queue."
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/scheduler.py#L238-L253",
+      "type": "source",
+      "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+      "accessed_at": "2026-10-14",
+      "id": "scheduler-api",
+      "locator": "Scheduler config lines 238–253. Custom class compatibility warning and resolution."
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L613-L857",
+      "type": "source",
+      "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+      "accessed_at": "2026-10-14",
+      "id": "draft-slots",
+      "locator": "Scheduler lines 613–614, 711 and 857. Per-request draft slots and batch input accounting."
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L2718-L2744",
+      "type": "source",
+      "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+      "accessed_at": "2026-10-14",
+      "id": "delay-release",
+      "locator": "Scheduler lines 2718–2744. Combining deferred release with the connector decision."
+    },
+    {
+      "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L3216-L3235",
+      "type": "source",
+      "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+      "accessed_at": "2026-10-14",
+      "id": "send-complete",
+      "locator": "Scheduler lines 3216–3235. Completing asynchronous saves and releasing blocks."
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "trace-limits",
+      "text": "Trace a successful request and an overlapping abort through scheduler, runner and completion. Compare scheduled and running counts, both token budgets and live block references before choosing an owner.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["step", "pool", "scheduler-api"],
+      "limitations": ["The custom scheduler interface carries a compatibility warning. Resolve the actual scheduler and async mode for the target version."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:59:14Z", "reason": "A running request may be unscheduled in a step. Pool references and the step budgets constrain different resources.", "revisit_when": ["Scheduler selection, request accounting or allocation policy changes."]}
+    },
+    {
+      "id": "account-draft-and-kv",
+      "text": "Include draft slots in runner capacity. Keep blocks until transfer and all consumers finish. Check the release path against the actual connector completion, including after abort.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["step", "pool", "draft-slots", "delay-release", "send-complete"],
+      "limitations": ["Exercise both connector completion and ordinary release. Check cancellation, preemption, stale completions and pressure before relying on early reuse."],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-12T23:59:14Z",
+        "reason": "The scheduler subtracts draft slots from available input capacity. It can defer release on connector completion, and the pool recycles blocks only after references reach zero.",
+        "revisit_when": ["Draft slot accounting, delayed release or connector completion handling changes."]
+      }
+    }
+  ],
+  "validation_plan": [
+    "Exercise context limits, preemption with in-flight output, cache hits/misses and pressure/eviction.",
+    "Confirm effective serving defaults from resolution and match source assertions to the intended configuration."
+  ],
+  "translations": {"zh-CN": {"title": "vLLM V1 调度、令牌预算与 KV 所有权", "summary": "沿前端、引擎核心、调度器、执行器和完成路径定位瓶颈，保持令牌预算及 KV 生命周期约束。"}},
+  "skill_documents": {"en": "data/skill_library/systems/engines/vllm/sub-skills/architecture-search-space/SKILL.md"}
 }

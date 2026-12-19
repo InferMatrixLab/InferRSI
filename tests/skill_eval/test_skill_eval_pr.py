@@ -1,5 +1,6 @@
 import copy
 import io
+import runpy
 import stat
 import sys
 import threading
@@ -21,8 +22,9 @@ from tests.fixtures.skill_eval_pr_support import (
     envelope,
     setup,
 )
-from tools import skill_eval_compare as compare
-from tools import skill_eval_pr as integration
+from tools.skill_eval.compare import core as compare
+from tools.skill_eval.pr import core as integration
+from tools.skill_eval.pr import retained as publisher_tools
 
 
 @pytest.mark.parametrize("mode", ["addition", "update"])
@@ -32,7 +34,7 @@ def test_plan_selects_addition_update_resources_without_execution(tmp_path, mode
     plan = integration.prepare(repo, mapping, identity, output)
     item = plan["comparisons"][0]
     assert item["mode"] == mode and item["calls"] == 12
-    assert item["exam"]["grader"] == sha256(ROOT / "tools/skill_eval_verifier.py")
+    assert item["exam"]["grader"] == sha256(ROOT / "tools/skill_eval/compare/verifier.py")
     frozen = compare.load_plan(output / "selected")
     assert (frozen["arms"]["baseline"]["bundle"] is None) == (mode == "addition")
     assert frozen["arms"]["candidate"]["git_revision"] == identity["head"]
@@ -90,7 +92,7 @@ def test_maintained_mapping_selects_real_acceptance_paths(tmp_path, skill, mode)
     assert selected["skill"] == skill
     assert selected["mode"] == ("update" if mode == "moved" else mode)
     assert selected["cases"] == [{"id": "audit-threshold", "split": "holdout"}]
-    assert selected["exam"]["grader"] == sha256(ROOT / "tools/skill_eval_verifier.py")
+    assert selected["exam"]["grader"] == sha256(ROOT / "tools/skill_eval/compare/verifier.py")
     assert {"status": "M" if mode == "update" else "A",
         "path": path.relative_to(repo).as_posix(), "coverage": "covered"} in plan["coverage"]
     if mode == "moved":
@@ -196,7 +198,8 @@ def test_dispatch_history_blocks_duplicate_failed_cancelled_and_rerun_attempts(t
 
 @pytest.fixture
 def history_plan():
-    return {"repository": "example/fixture", "pr": 7, "base": "a" * 40, "head": "b" * 40,
+    return {**integration.controller_manifest(),
+            "repository": "example/fixture", "pr": 7, "base": "a" * 40, "head": "b" * 40,
             "version": "c" * 40, "estimated_calls": 2,
             "limits": {"repeats": 1, "max_task_calls": 2, "timeout_seconds": 60,
                        "campaign_seconds": 900, "token_stop_new_trials": 20000},
@@ -230,7 +233,7 @@ def test_filtered_history_cap_cannot_authorize_an_omitted_older_execution(
     monkeypatch.setattr(integration, "GitHub", lambda repository, token: api)
     monkeypatch.setattr(sys, "argv", ["skill_eval_pr", "authorize", "--output", str(tmp_path)])
     with pytest.raises(ValueError, match="history"):
-        integration.main()
+        runpy.run_module("tools.skill_eval.pr", run_name="__main__")
     assert not (tmp_path / "approval.json").exists()
     assert api.pages_requested == [1]
 
@@ -376,9 +379,9 @@ def test_retained_results_publish_once_retry_without_model_and_reject_stale_jobs
                        display_title=f"skill-eval plan or publish PR {plan['pr']}")
     api.fail_response = True
     with pytest.raises(ConnectionError):
-        integration.publish_retained(api, publisher, 10, 11, 1)
+        publisher_tools.publish_retained(api, publisher, 10, 11, 1)
     calls = len(client.calls)
-    receipt = integration.publish_retained(api, publisher, 10, 11, 1)
+    receipt = publisher_tools.publish_retained(api, publisher, 10, 11, 1)
     assert receipt["html_url"].endswith("issuecomment-1")
     assert len(api.comments) == 1 and len(client.calls) == calls
     body = api.comments[0]["body"]
@@ -387,10 +390,10 @@ def test_retained_results_publish_once_retry_without_model_and_reject_stale_jobs
     assert '"inconclusive":1' in body and '"missing_pair":1' in body
     assert identity["head"] in body and "Uncovered/unsupported" in body
     with pytest.raises(ValueError, match="Older workflow"):
-        integration.publish_retained(api, publisher, 10, 9, 1)
+        publisher_tools.publish_retained(api, publisher, 10, 9, 1)
     api.current["head"] = "f" * 40
     with pytest.raises(ValueError, match="Stale report"):
-        integration.publish_retained(api, publisher, 10, 12, 1)
+        publisher_tools.publish_retained(api, publisher, 10, 12, 1)
     assert len(api.writes) == 2 and len(client.calls) == calls
 
 
@@ -400,16 +403,16 @@ def test_new_inputs_reject_old_artifact_and_expired_evidence_loses_verifiability
     plan = integration.prepare(repo, mapping, identity, output)
     api = SimulatedGitHub(plan)
     api.artifact["expired"] = True
-    integration.publish_retained(api, output, 10, 11, 1)
+    publisher_tools.publish_retained(api, output, 10, 11, 1)
     assert "EXPIRED" in api.comments[0]["body"]
     assert "Outcomes: `" not in api.comments[0]["body"]
     api.run["head_sha"] = "f" * 40
     with pytest.raises(ValueError, match="Untrusted or mismatched"):
-        integration.publish_retained(api, output, 10, 12, 1)
+        publisher_tools.publish_retained(api, output, 10, 12, 1)
     api.run["head_sha"] = plan["version"]
     api.change_during_read = True
     with pytest.raises(ValueError, match="PR changed before publication"):
-        integration.publish_retained(api, output, 10, 12, 1)
+        publisher_tools.publish_retained(api, output, 10, 12, 1)
     assert len(api.writes) == 1
 
 
@@ -471,10 +474,10 @@ def test_artifact_envelope_and_run_provenance_are_validated(tmp_path):
         original = api.run[field]
         api.run[field] = value
         with pytest.raises(ValueError, match="Untrusted or mismatched"):
-            integration.publish_retained(api, output, 10, 11, 1)
+            publisher_tools.publish_retained(api, output, 10, 11, 1)
         api.run[field] = original
     api.data = envelope(b"not a zip")
-    integration.publish_retained(api, output, 10, 11, 1)
+    publisher_tools.publish_retained(api, output, 10, 11, 1)
     assert "artifacts are invalid" in api.comments[0]["body"]
     assert "obtain missing evidence" in api.comments[0]["body"]
     assert len(api.writes) == 1
@@ -518,12 +521,12 @@ def test_download_redirect_drops_the_github_token():
 def test_plan_dispatch_prepare_publish_has_no_execution_side_effects(
     tmp_path, monkeypatch, mode, extra_inputs,
 ):
-    from tools import skill_eval_auto as auto
+    from tools.skill_eval.pr import auto
 
     repo, mapping, identity = setup(tmp_path, mode, ids=("one",))
     # This synthetic repository has no deployed controller configuration.
     # Do not let the real checkout's opt-in configuration change its plan.
-    monkeypatch.setattr(auto, "CONFIG", repo / "tools/skill_eval_auto_config.json")
+    monkeypatch.setattr(auto, "CONFIG", repo / "tools/skill_eval/pr/auto_config.json")
     plan = integration.prepare(repo, mapping, identity, tmp_path / "expected",
                                planning_blocked="Trusted automatic configuration is missing")
     api = SimulatedGitHub(plan)
@@ -532,7 +535,8 @@ def test_plan_dispatch_prepare_publish_has_no_execution_side_effects(
     monkeypatch.setattr(integration, "GitHub", lambda repository, token: api)
     monkeypatch.setattr(integration, "ROOT", repo)
     monkeypatch.setattr(integration, "MAPPING", mapping)
-    for name in ("authorize", "claim", "execute", "publish_retained", "result_archive"):
+    monkeypatch.setattr(publisher_tools, "publish_retained", Mock(side_effect=AssertionError))
+    for name in ("authorize", "claim", "execute", "result_archive"):
         monkeypatch.setattr(integration, name, Mock(side_effect=AssertionError(name)))
     monkeypatch.setattr(compare, "execute", Mock(side_effect=AssertionError("model call")))
     original_run = integration.subprocess.run
@@ -549,15 +553,15 @@ def test_plan_dispatch_prepare_publish_has_no_execution_side_effects(
     output = tmp_path / "prepared"
     inputs = {"action": "plan", "pr": "7", **extra_inputs}
     dispatch_event(monkeypatch, tmp_path, output, inputs, "prepare")
-    integration.main()
+    runpy.run_module("tools.skill_eval.pr", run_name="__main__")
     assert compare.read_json(output / "pr-plan.json") == plan and len(fetches) == 1
     dispatch_event(monkeypatch, tmp_path, output, inputs, "publish")
     api.fail_response = True
     with pytest.raises(ConnectionError):
-        integration.main()
+        runpy.run_module("tools.skill_eval.pr", run_name="__main__")
     assert len(api.writes) == 1 and len(api.comments) == 1
     dispatch_event(monkeypatch, tmp_path, output, inputs, "publish", run_id=12)
-    integration.main()
+    runpy.run_module("tools.skill_eval.pr", run_name="__main__")
     assert [write[0] for write in api.writes] == ["POST", "PATCH"]
     assert len(api.comments) == 1 and "**PLANNED:" in api.comments[0]["body"]
     assert identity["head"] in api.comments[0]["body"]
@@ -576,7 +580,7 @@ def test_plan_action_rejects_execution_cli_modes(tmp_path, monkeypatch, mode):
     for name in ("GitHub", "authorize", "claim", "execute", "result_archive"):
         monkeypatch.setattr(integration, name, forbidden)
     with pytest.raises(ValueError, match="Plan-only dispatch"):
-        integration.main()
+        runpy.run_module("tools.skill_eval.pr", run_name="__main__")
     forbidden.assert_not_called()
     assert not output.exists()
 
@@ -613,7 +617,7 @@ def test_execute_dispatch_requires_all_approval_inputs_before_claim(
     monkeypatch.setattr(integration, "execute", forbidden)
     dispatch_event(monkeypatch, tmp_path, output, inputs, "authorize")
     with pytest.raises((KeyError, ValueError)):
-        integration.main()
+        runpy.run_module("tools.skill_eval.pr", run_name="__main__")
     forbidden.assert_not_called()
     assert api.pages_requested == []
     assert not (output / "approval.json").exists()
@@ -638,7 +642,7 @@ def test_publish_dispatch_rejects_planning_source_before_artifact_access(
     dispatch_event(monkeypatch, tmp_path, output,
                    {"action": "publish", "pr": "7", "source_run": "10"}, "publish")
     with pytest.raises(ValueError, match="Untrusted retained source workflow"):
-        integration.main()
+        runpy.run_module("tools.skill_eval.pr", run_name="__main__")
     assert request.call_args_list[0].args == ("GET", "/actions/runs/10")
     assert not any("/artifacts" in call.args[1] for call in request.call_args_list)
     assert api.writes == [] and api.comments == []
@@ -653,10 +657,10 @@ def test_publish_dispatch_requires_source_run(tmp_path, monkeypatch, history_pla
         inputs["source_run"] = source
     forbidden = Mock(side_effect=AssertionError("Source validation bypassed"))
     monkeypatch.setattr(integration, "GitHub", Mock())
-    monkeypatch.setattr(integration, "publish_retained", forbidden)
+    monkeypatch.setattr(publisher_tools, "publish_retained", forbidden)
     dispatch_event(monkeypatch, tmp_path, output, inputs, "publish")
     with pytest.raises(ValueError, match="requires the original execution run ID"):
-        integration.main()
+        runpy.run_module("tools.skill_eval.pr", run_name="__main__")
     forbidden.assert_not_called()
 
 
@@ -692,7 +696,7 @@ def test_automatic_source_plan_rejects_new_head_with_same_trusted_main(
     api.run.update(event="pull_request_target", head_sha=api.current["head"],
                    display_title="skill-eval plan or publish PR 7")
     if prior_publication:
-        integration.publish_retained(api, execution, 10, 11, 1)
+        publisher_tools.publish_retained(api, execution, 10, 11, 1)
         assert '"unchanged_correct":1' in api.comments[0]["body"]
     # PR push after execution (or after the first publish), with unchanged main.
     # Even unchanged skill bytes do not establish that this new revision was tested.
@@ -707,10 +711,10 @@ def test_automatic_source_plan_rejects_new_head_with_same_trusted_main(
     api.reads.clear()
     calls = len(client.calls)
     with pytest.raises(ValueError, match="Untrusted"):
-        integration.publish_retained(api, publisher, 10, 12, 1)
+        publisher_tools.publish_retained(api, publisher, 10, 12, 1)
     # Even metadata matching the new head cannot rebind the old immutable plan.
     api.run["head_sha"] = new["head"]
-    integration.publish_retained(api, publisher, 10, 12, 1)
+    publisher_tools.publish_retained(api, publisher, 10, 12, 1)
     body = api.comments[0]["body"]
     assert "artifacts are invalid" in body and "obtain missing evidence" in body
     assert '"unchanged_correct":1' not in body
@@ -762,7 +766,7 @@ def test_automatic_missing_or_invalid_source_plan_never_imports_results(tmp_path
         api.plan_data = buffer.getvalue()
         if damage == "rerun_mismatch":
             api.run["run_attempt"] = 2
-    integration.publish_retained(api, output, 10, 11, 1)
+    publisher_tools.publish_retained(api, output, 10, 11, 1)
     assert "/actions/artifacts/90/zip" not in api.reads
     assert '"unchanged_correct":1' not in api.comments[0]["body"]
     assert "obtain missing evidence" in api.comments[0]["body"]
@@ -802,7 +806,7 @@ def test_retained_source_identity_rejected_before_artifacts(tmp_path, event, dam
     else:
         api.run["head_sha"] = plan["version"] if event == "pull_request_target" else plan["head"]
     with pytest.raises(ValueError, match="Untrusted"):
-        integration.publish_retained(api, output, 10, 11, 1)
+        publisher_tools.publish_retained(api, output, 10, 11, 1)
     assert not any("/artifacts" in path for path in api.reads)
     assert not api.writes
 
@@ -828,11 +832,11 @@ def test_observed_automatic_run_metadata_uses_pr_head_not_policy(tmp_path, monke
     original = api.request
     api.request = lambda method, path, *a, **kw: (run["repository"] if not path else
                                                 original(method, path, *a, **kw))
-    from tools import skill_eval_auto
+    from tools.skill_eval.pr import auto as skill_eval_auto
     monkeypatch.setattr(skill_eval_auto, "report_control", lambda *a: {})
     # Invalid synthetic results are harmless; reaching their download proves the
     # observed event metadata and full source-plan fingerprint both passed.
-    integration.publish_retained(api, output, run_id, run_id + 1, 1)
+    publisher_tools.publish_retained(api, output, run_id, run_id + 1, 1)
     assert api.reads.index("/actions/artifacts/91/zip") < api.reads.index(
         "/actions/artifacts/90/zip")
     assert len(api.writes) == 1
