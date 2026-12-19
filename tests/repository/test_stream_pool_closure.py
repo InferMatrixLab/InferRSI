@@ -35,7 +35,14 @@ def _digest(files):
 
 def _assert_isolated(files):
     assert files
-    imports = [name for name in files if "stream_pool" in name.removesuffix(".py").split("/")]
+    # Session identity walks manager/__init__.py, so optional offline packages
+    # must stay off that initializer. stream_pool and continuous_lane are both
+    # outside managed-session execution.
+    imports = [
+        name for name in files
+        if {"stream_pool", "continuous_lane", "_continuous_lane"}
+        & set(name.removesuffix(".py").split("/"))
+    ]
     assert not imports, imports
     baseline = json.loads(BASELINE.read_bytes())
     assert re.fullmatch(r"[0-9a-f]{40}", baseline["main_commit"])
