@@ -457,6 +457,55 @@ def _prospective_method_shape(module, plan, target, node, namespace):
     return _live_method_shape(syntax.raw_namespace(owner)[name], signature)
 
 
+def _binds_comprehension_target(target, receiver):
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return any(_binds_comprehension_target(item, receiver) for item in target.elts)
+    if isinstance(target, ast.Starred):
+        return _binds_comprehension_target(target.value, receiver)
+    return isinstance(target, ast.Name) and target.id == receiver
+
+
+def _scoped_comprehension(node, receiver):
+    if not any(_binds_comprehension_target(c.target, receiver) for c in node.generators):
+        return node
+
+    # A generator keeps the first iterable outside and the target inside, even
+    # when the compiler would inline a comprehension. Keep the container kind
+    # for consumers such as subscripts. These values are never executed.
+    if isinstance(node, ast.DictComp):
+        element = ast.copy_location(ast.Tuple(elts=[node.key, node.value], ctx=ast.Load()), node)
+    else:
+        element = node.elt
+    scope = ast.copy_location(ast.GeneratorExp(elt=element, generators=node.generators), node)
+    if isinstance(node, ast.DictComp):
+        wrapper = ast.Dict(keys=[ast.copy_location(ast.Constant(value=None), node)], values=[scope])
+    elif isinstance(node, ast.SetComp):
+        wrapper = ast.Set(elts=[scope])
+    else:
+        wrapper = ast.List(elts=[scope], ctx=ast.Load())
+    return ast.copy_location(wrapper, node)
+
+
+def _isolate_receiver_comprehensions(method):
+    """Preserve shadowing scopes in the validation tree without recursive AST traversal."""
+    params = method.args.posonlyargs or method.args.args
+    if not params:
+        return
+    receiver = params[0].arg
+    kinds = (ast.ListComp, ast.SetComp, ast.DictComp)
+    pending = list(method.body)
+    while pending:
+        parent = pending.pop()
+        for name, value in ast.iter_fields(parent):
+            if isinstance(value, kinds):
+                setattr(parent, name, _scoped_comprehension(value, receiver))
+            elif isinstance(value, list):
+                for index, child in enumerate(value):
+                    if isinstance(child, kinds):
+                        value[index] = _scoped_comprehension(child, receiver)
+        pending.extend(ast.iter_child_nodes(parent))
+
+
 def validate_method_removals(entries):
     """Check prospective method resolution across the enrolled modules in a transaction."""
     removed = {}
@@ -524,18 +573,27 @@ def validate_method_removals(entries):
             receiver_mros.setdefault(id(owner), []).append(mro)
 
     for module, locations, namespace, tree in views:
+        bindings = []
+        for target, (owner, name) in locations.items():
+            path = _node(tree, target, module.branch, module.class_branches)
+            descriptor = None
+            if isinstance(owner, (type, ClassPlan)):
+                shape = planned.get(id(owner), {}).get(name)
+                descriptor = shape[1] if shape else type(syntax.raw_namespace(owner)[name])
+                if sys.version_info >= (3, 12) and any(
+                    descriptor is kind for kind in (FunctionType, classmethod, property)
+                ):
+                    _isolate_receiver_comprehensions(path[-1])
+            bindings.append((path, owner, descriptor))
+
         # Unchanged live functions can still have line positions from an earlier source layout.
         if sys.version_info < (3, 11):
             # CPython 3.10 reports lines for member loads but has no bytecode columns.
             _mark_attribute_lines(tree)
         compiled = _compile(tree, str(module.path))
         calls = _call_shapes(tree)
-        for target, (owner, name) in locations.items():
-            descriptor = None
-            if isinstance(owner, (type, ClassPlan)):
-                shape = planned.get(id(owner), {}).get(name)
-                descriptor = shape[1] if shape else type(syntax.raw_namespace(owner)[name])
-            code = _code(compiled, _node(tree, target, module.branch, module.class_branches))
+        for path, owner, descriptor in bindings:
+            code = _code(compiled, path)
             if _reads_removed_method(
                 code,
                 owner,

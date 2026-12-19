@@ -65,9 +65,15 @@ and `assess`. The package `LICENSE` covers InferRSI task code only.
   the earliest cohort request emits its first non-empty token delta (excluding initial Prefill
   and P->D KV transfer wait) and ends when the last cohort request emits its final non-empty
   token delta. `decode_output_tok_per_s = sum(completion_tokens) / decode_span_seconds`.
-- **`wall_output_tok_per_s` and `ttft_ms`:** `wall_seconds` spans from just before cohort
-  dispatch until all cohort requests receive `[DONE]` (including Prefill, Mooncake KV
-  transfer, and queueing), so `wall_output_tok_per_s = sum(completion_tokens) / wall_seconds`.
+- **`wall_output_tok_per_s`, 6-metric cluster/power telemetry, and `ttft_ms`:** `wall_seconds`
+  spans from just before cohort dispatch until all cohort requests receive `[DONE]` (including
+  Prefill, Mooncake KV transfer, and queueing). Each cohort reports combined-cluster (Prefill +
+  Decode) per-device throughput (`input_tok_per_s_per_npu`, `output_tok_per_s_per_npu`,
+  `total_tok_per_s_per_npu`), interactivity tail latency (`tpot_p90_ms`,
+  `p90_interactivity_tok_per_s`, `chunk_itl_p99_ms`, `e2e_p95_ms`), and — when
+  `--sample-npu-power` (with optional `--power-npu-ids`) is passed to `collect` — real
+  `npu-smi info` board power (`avg_power_w`, `peak_power_w`, `j_per_tok`, `tok_per_mw`, plus
+  `input_tok_per_mw`, `output_tok_per_mw`, `total_tok_per_mw`).
   Per-request `ttft_ms = (first_token_ns - dispatch_ns) / 1e6` and
   `tpot_ms = (last_token_ns - first_token_ns) / 1e6 / (completion_tokens - 1)`.
 - **Cohort aggregation and gate scope:** `--concurrency` is an explicit required `prepare`
@@ -200,6 +206,17 @@ and `assess`. The package `LICENSE` covers InferRSI task code only.
    their original prepared plan. Preparing again with a changed evaluator produces
    a different policy hash and requires fresh trials.
 
+   `pd_summary.decode_mtp_accepted_per_draft` is diagnostic. Each quality or throughput
+   window uses the change in accepted tokens divided by the change in drafts. Both
+   Decode scrapes must report both counters for a measurement. A missing reading
+   or no new drafts yields an explicit `null`. A measured `0.0` means there were new
+   drafts and no tokens were accepted. A decrease between two observed readings
+   still invalidates the window, even if the other counter is unavailable.
+
+   `assess` and `verify-baseline` recompute availability from `present_metrics`. They
+   reject an omitted field or an older numeric value where `null` is expected.
+   Fully measured windows replay unchanged.
+
    Exit codes are `0` (`PASS`), `1` (`FAIL`), or `2` (`INCONCLUSIVE`).
 
 ## Native iterative optimization (`session start benchmark`)
@@ -212,6 +229,7 @@ baseline `serve` + `collect` pass to obtain `<prepared-dir>`, `<baseline-dir>`, 
 ```bash
 inferrsi session start benchmark qwen4-35b-pd-decode-npu \
   --session <session-dir> \
+  --condition current-agent-with-rsi \
   --rounds <N> --max-minutes <M> --evaluation-timeout-seconds <T> \
   --evaluation-args '--prepared <prepared-dir> --repo <vllm-ascend-repo> --model-path <local-qwen4-w4a8-dir> --reference-trial <baseline-dir> --reference-identity <baseline-identity.json> --local-ip <host-service-ip> --nic-name <service-network-interface>'
 ```

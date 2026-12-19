@@ -2003,6 +2003,77 @@ def test_runtime_identity_parses_only_changed_sources(tmp_path, monkeypatch):
     assert _runtime._module_imports.cache_info().misses == parsed + 1
 
 
+def test_runtime_identity_reuses_only_exact_bytes(tmp_path, monkeypatch):
+    path = tmp_path / "__init__.py"
+    original, changed = b"VALUE = 1\n", b"VALUE = 2\n"
+    path.write_bytes(original)
+    stamp = path.stat()
+    monkeypatch.setattr(_runtime, "files", lambda _: tmp_path)
+    monkeypatch.setattr(_runtime, "_ROOTS", ("inferrsi",))
+    hashed = []
+
+    def record(source):
+        hashed.append(source)
+        return hashlib.sha256(source)
+
+    monkeypatch.setattr(_runtime, "hashlib", SimpleNamespace(sha256=record))
+    first = session_runtime_identity()
+    assert first == {path.name: hashlib.sha256(original).hexdigest()}
+    hashed.clear()
+    assert session_runtime_identity() == first
+    assert not hashed
+    path.write_bytes(changed)
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert session_runtime_identity() == {path.name: hashlib.sha256(changed).hexdigest()}
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_runtime_identity_reopens_sources_after_discovery(tmp_path, monkeypatch, remove):
+    path = tmp_path / "__init__.py"
+    path.write_bytes(b"import inferrsi.child\n")
+    child = tmp_path / "child.py"
+    child.write_bytes(b"")
+    monkeypatch.setattr(_runtime, "files", lambda _: tmp_path)
+    monkeypatch.setattr(_runtime, "_ROOTS", ("inferrsi",))
+    read = Path.read_bytes
+    replacement = b"# no longer imports child\n"
+
+    def edit_after_import(self):
+        data = read(self)
+        if self == child:
+            if remove:
+                path.unlink()
+            else:
+                path.write_bytes(replacement)
+        return data
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", edit_after_import)
+        if remove:
+            with pytest.raises(FileNotFoundError):
+                session_runtime_identity()
+            return
+        result = session_runtime_identity()
+    assert list(result) == ["__init__.py", "child.py"]
+    assert result[path.name] == hashlib.sha256(replacement).hexdigest()
+    assert list(session_runtime_identity()) == ["__init__.py"]
+
+
+def test_runtime_identity_checks_package_precedence_each_time(tmp_path, monkeypatch):
+    (tmp_path / "__init__.py").write_bytes(b"import inferrsi.item\n")
+    (tmp_path / "item.py").touch()
+    monkeypatch.setattr(_runtime, "files", lambda _: tmp_path)
+    monkeypatch.setattr(_runtime, "_ROOTS", ("inferrsi",))
+    first = session_runtime_identity()
+    assert list(first) == ["__init__.py", "item.py"]
+    package = tmp_path / "item/__init__.py"
+    package.parent.mkdir()
+    package.touch()
+    assert list(session_runtime_identity()) == ["__init__.py", "item/__init__.py"]
+    package.unlink()
+    assert session_runtime_identity() == first
+
+
 def test_runtime_identity_rejects_computed_dynamic_imports(tmp_path, monkeypatch):
     identity = session_runtime_identity()
     installed = Path(str(_runtime.files("inferrsi")))
