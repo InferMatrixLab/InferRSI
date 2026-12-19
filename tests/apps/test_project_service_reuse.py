@@ -29,7 +29,7 @@ from tests.fixtures.diagnosis import diagnosis_steps
 from tests.fixtures.service_reuse import begin, call, commit, diagnose, rejected, settings, submit
 from tests.fixtures.service_reuse import campaign as campaign
 from tests.fixtures.service_reuse import no_fingerprints as no_fingerprints
-from tests.fixtures.target_review import calibrated_start
+from tests.fixtures.target_review import calibrated_start, parse_project_start
 
 
 def read_first_hit(campaign, question):
@@ -997,9 +997,31 @@ def test_missing_performance_evidence_blocks_without_quality_or_profile(campaign
 
 def test_service_mode_cli_does_not_require_legacy_metric_arguments(campaign):
     args = parser().parse_args(campaign["start"])
+    assert parse_project_start(campaign["start"]) == args
     assert args.evaluation_mode == "service_reuse" and args.metric_key is None
     with pytest.raises(SystemExit):
         parser().parse_args(["benchmarks", "session", "baseline", "--session", "unused"])
+
+
+def test_project_start_fixture_rebuilds_parser_and_preserves_other_commands(monkeypatch):
+    from tests.fixtures import target_review
+
+    argv = [
+        "session", "start", "project", "--repo", "repo", "--include", "engine.py",
+        "--protocol", "protocol", "--instructions", "TASK.md", "--session", "session",
+        "--rounds", "2", "--max-minutes", "3", "--evaluation-timeout-seconds", "4",
+    ]
+    with monkeypatch.context() as patch:
+        patch.setattr(target_review, "parser", lambda: pytest.fail("built full grammar"))
+        first = parse_project_start(argv)
+        first.include.append("extra")
+        patch.setattr(sys, "executable", "another-python")
+        second = parse_project_start(tuple(argv))
+        assert second.python == "another-python"
+        assert second.include == ["engine.py"]
+    with pytest.raises(SystemExit) as exit_info:
+        parse_project_start(["task", "intake", "--help"])
+    assert exit_info.value.code == 0
 
 
 def test_service_knowledge_uses_find_without_file_fingerprints(campaign):
@@ -1295,10 +1317,19 @@ def test_optional_profile_command_and_timeout_configuration(campaign):
     assert failure["profiling_error"]["message"]
 
 
+def _record_recovery_peak(request, when):
+    if sys.platform == "linux":
+        import resource
+
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        request.node.user_properties.append((f"worker_maxrss_{when}_recovery_kib", peak))
+
+
 @pytest.mark.parametrize("damage", [None, "missing", "empty", "receipt", "binding", "artifacts"])
 def test_recover_commits_existing_observation_once_without_remeasurement(
-    campaign, monkeypatch, damage
+    campaign, monkeypatch, damage, request
 ):
+    _record_recovery_peak(request, "before")
     begin(campaign)
     selected = submit(campaign, version="previous-selection", a=95)["best"]
     previous = service_io.read(
@@ -1371,6 +1402,7 @@ def test_recover_commits_existing_observation_once_without_remeasurement(
     again = call(campaign, "recover")
     assert again["latest_observation"] == attempt
     assert len(events(campaign, attempt)) == len(log)
+    _record_recovery_peak(request, "after")
 
 
 def check_frozen_service_recovery(campaign, monkeypatch):
