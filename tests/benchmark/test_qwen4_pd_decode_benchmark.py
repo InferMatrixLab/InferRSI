@@ -804,6 +804,10 @@ def test_needle_is_case_sensitive(tmp_path):
     _check_needle_recall(tmp_path, str.lower, 0)
 
 
+def test_needle_wrong_final_letter(tmp_path):
+    _check_needle_recall(tmp_path, lambda code: code[:-1] + "X", 0)
+
+
 def test_one_extended_code_fails_perfect_recall(tmp_path):
     def extend_first(code):
         return code + "X" if code.startswith("PDORBIT-") else code
@@ -837,6 +841,7 @@ def _check_needle_recall(tmp_path, render, hits):
     rows = probe["requests"]
     assert len(rows) == 6
     assert all(r["output_text"] == render(r["needle_value"]) for r in rows)
+    assert all(isinstance(r["needle_matched"], bool) for r in rows)
     assert sum(r["needle_matched"] for r in rows) == hits
     assert probe["metrics"]["needle_matched_count"] == hits
 
