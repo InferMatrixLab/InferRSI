@@ -598,6 +598,7 @@
       "tests/apps/test_ascend_confinement.py",
       "tests/apps/test_ascend_qualification.py",
       "tests/apps/test_ascend_topology_groups.py",
+      "tests/apps/test_musa_platform.py",
       "tests/harness/test_parallel_round.py",
       "tools/experiments/parallel_round.py"
     ],

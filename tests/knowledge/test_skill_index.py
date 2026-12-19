@@ -342,8 +342,9 @@ def test_hardware_filters_include_only_matching_and_shared_skills(inventory):
     owners = {name: item["registration"]["backend"] for name, item in inventory.items()}
     assert owners["torch-npu"] == owners["vllm-ascend"] == "ascend"
     assert owners["audit-afd-p2p-exchanges"] == owners["audit-flare-session-lifecycle"] == "cuda"
+    assert owners["vllm-musa"] == "musa"
     shared = {name for name, backend in owners.items() if backend == "common"}
-    for backend in ("ascend", "cuda", "cpu"):
+    for backend in ("ascend", "cuda", "musa", "cpu"):
         specific = {name for name, scope in owners.items() if scope == backend}
         records = search_knowledge(repo="inferrsi", backend=backend, limit=len(owners) + 1)
         assert sorted(row["title"] for row in records) == sorted(shared | specific)

@@ -309,7 +309,7 @@ def check_legacy_knowledge(checkout):
     # A development wheel carries the author files. It has no release grant
     # that would allow whole-Record reads or unscoped recommendations.
     records = authored_records(library)
-    assert len(records) == 49 and all(row["schema_version"] == 2 for row in records)
+    assert len(records) == 52 and all(row["schema_version"] == 2 for row in records)
     assert not knowledge_records(include_skill_views=False)
     reader = KnowledgeReader()
     for row in records:
@@ -720,6 +720,56 @@ def check_legacy_knowledge(checkout):
     assert resource(
         "data/skill_library/records/vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.json"
     ).is_file()
+    # MUSA knowledge ships in the packaged library, not in a sealed atomic
+    # generation. Its three Records are authored at schema 2, which the scoped
+    # reader serves and the legacy whole-Record surface deliberately does not
+    # resolve, so the absence asserted below is the boundary this block is about.
+    # `records` above is the authored set and does carry them.
+    musa_ids = {
+        "vllm_musa.musa.diffusion.omni_image_porting",
+        "vllm_musa.musa.llm.physical_device_identity",
+        "vllm_musa.musa.llm.torchada_dispatch_boundary",
+    }
+    authored_musa = {
+        row["id"]: row for row in authored_records(
+            files("inferrsi").joinpath("knowledge/data/skill_library")
+        ) if row["id"] in musa_ids
+    }
+    assert set(authored_musa) == musa_ids, sorted(authored_musa)
+    assert all(row["schema_version"] == 2 for row in authored_musa.values())
+    assert not find_records("MUSA", repo="vllm_musa", limit=100)
+    # The procedure itself is a packaged Skill, so it is still served by the
+    # legacy surface a default install has.
+    musa_skill = [
+        row for row in search_knowledge(repo="inferrsi", backend="musa", limit=100)
+        if row["id"] == "inferrsi.musa.skills.vllm_musa"
+    ]
+    assert len(musa_skill) == 1, [row["id"] for row in search_knowledge(
+        repo="inferrsi", backend="musa", limit=100)]
+    shown = io.StringIO()
+    with contextlib.redirect_stdout(shown):
+        assert main(["skills", "show", "vllm-musa"]) == 0
+    assert json.loads(shown.getvalue())["name"] == "vllm-musa"
+    musa_bundle = KnowledgeReader().read("package:inferrsi.musa.skills.vllm_musa")
+    assert musa_bundle.metadata["skill_documents"] == {
+        "original": "data/skill_library/systems/engines/vllm-musa/SKILL.md"
+    }, musa_bundle.metadata.get("skill_documents")
+    assert resource(
+        "data/skill_library/systems/engines/vllm-musa/SKILL.md"
+    ).is_file()
+    # The boundary is explicit, and it is about data rather than code: the atomic
+    # *implementation* ships in every wheel at knowledge/atomic, while a sealed
+    # *generation* lives at _atomic and exists only in an atomic release. A legacy
+    # wheel therefore proves both halves -- the reader that could load a sealed
+    # generation is present, and no such generation is there for it to load, so the
+    # records above can only have come from the legacy tree.
+    package_root = files("inferrsi")
+    assert package_root.joinpath("knowledge/atomic").is_dir()
+    sealed_generation = package_root.joinpath("_atomic")
+    assert not sealed_generation.exists(), (
+        "a legacy wheel must not carry a sealed generation; "
+        f"found {sealed_generation}"
+    )
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         assert main(["skills", "show", "ascend-operator-profiling"]) == 0
@@ -1829,7 +1879,7 @@ if checkout:
 
 # #451 C2: the neutral repository-pack facade and the evidence path rules ship at their
 # canonical paths. The two retired root modules are not in the wheel and have no alias.
-assert repository_packs.REPO_TYPES is REPO_TYPES and len(REPO_TYPES) == 7
+assert repository_packs.REPO_TYPES is REPO_TYPES and len(REPO_TYPES) == 8
 for consumer in ("inferrsi.knowledge.catalog", "inferrsi.apps.cli.arguments"):
     assert import_module(consumer).REPO_TYPES is REPO_TYPES, consumer
 for repo_name in REPO_TYPES:
