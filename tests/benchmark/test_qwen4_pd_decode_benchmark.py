@@ -305,6 +305,7 @@ def pd_stack_service(
     omit_done=False,
     omit_usage=False,
     omit_decode_ext_hit_metric=False,
+    decode_mtp_samples=None,
     throughput_finish_reason="length",
     completion_override=None,
 ):
@@ -313,19 +314,26 @@ def pd_stack_service(
     req_counter = [0]
     p_stats = {"prompt": 0.0, "gen": 0.0, "ext_q": 0.0, "ext_h": 0.0, "drafts": 0.0, "acc": 0.0}
     d_stats = {"prompt": 0.0, "gen": 0.0, "ext_q": 0.0, "ext_h": 0.0, "drafts": 0.0, "acc": 0.0}
+    # One (drafts, accepted) pair per Decode scrape. None omits that series.
+    mtp_samples = iter(decode_mtp_samples) if decode_mtp_samples is not None else None
 
     def _metrics_body(stats: dict, *, omit_ext_hit: bool = False) -> bytes:
         lbl = f'engine="0",model_name="{served_model_id}"'
+        drafts, accepted = stats["drafts"], stats["acc"]
+        if stats is d_stats and mtp_samples is not None:
+            drafts, accepted = next(mtp_samples)
         lines = [
             f'vllm:prompt_tokens_total{{{lbl}}} {stats["prompt"]}',
             f'vllm:generation_tokens_total{{{lbl}}} {stats["gen"]}',
             f'vllm:external_prefix_cache_queries_total{{{lbl}}} {stats["ext_q"]}',
-            f'vllm:spec_decode_num_drafts_total{{{lbl}}} {stats["drafts"]}',
-            f'vllm:spec_decode_num_accepted_tokens_total{{{lbl}}} {stats["acc"]}',
-            f'vllm:num_preemptions_total{{{lbl}}} 0.0',
         ]
         if not omit_ext_hit:
-            lines.insert(3, f'vllm:external_prefix_cache_hits_total{{{lbl}}} {stats["ext_h"]}')
+            lines.append(f'vllm:external_prefix_cache_hits_total{{{lbl}}} {stats["ext_h"]}')
+        if drafts is not None:
+            lines.append(f'vllm:spec_decode_num_drafts_total{{{lbl}}} {drafts}')
+        if accepted is not None:
+            lines.append(f'vllm:spec_decode_num_accepted_tokens_total{{{lbl}}} {accepted}')
+        lines.append(f'vllm:num_preemptions_total{{{lbl}}} 0.0')
         return ("\n".join(lines) + "\n").encode("utf-8")
 
     def _models_body() -> bytes:
@@ -614,12 +622,12 @@ def comparison(tmp_path):
     return _comparison(tmp_path)
 
 
-def _comparison(tmp_path, **overrides):
+def _comparison(tmp_path, *, decode_mtp_samples=None, **overrides):
     plan = _prepare_synthetic(tmp_path, **overrides)
     base, cand = tmp_path / "baseline", tmp_path / "candidate"
     base_src = _make_vllm_ascend_dir(tmp_path, "vllm-base", "v = 1\n")
     cand_src = _make_vllm_ascend_dir(tmp_path, "vllm-cand", "v = 2\n")
-    with pd_stack_service() as stack:
+    with pd_stack_service(decode_mtp_samples=decode_mtp_samples) as stack:
         bi = _write_identity(
             plan,
             tmp_path,
@@ -1021,6 +1029,288 @@ def test_assess_allows_counter_gaps_and_optional_metrics_on_wildcard_bind(compar
     report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert report["verdict"] == "PASS", report["reasons"]
     assert report["speedup"] == pytest.approx(2.0)
+
+
+_MTP_DRAFTS = "spec_decode_num_drafts_total"
+_MTP_ACCEPTED = "spec_decode_num_accepted_tokens_total"
+_MTP_RATIO = "decode_mtp_accepted_per_draft"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        pytest.param((100, 100), (110, 115), 1.5, id="observed"),
+        pytest.param((100, None), (110, 115), None, id="accepted-appears"),
+        pytest.param((100, 100), (110, 100), 0.0, id="zero-accepted"),
+        pytest.param((100, None), (110, None), None, id="accepted-absent"),
+        pytest.param((100, 100), (110, None), None, id="accepted-disappears"),
+        pytest.param((None, 100), (110, 115), None, id="drafts-appear"),
+        pytest.param((100, 100), (None, 115), None, id="drafts-disappear"),
+        pytest.param((None, 100), (None, 115), None, id="drafts-absent"),
+        pytest.param((100, 100), (100, 100), None, id="no-new-drafts"),
+        pytest.param((100, 100), (100, 115), None, id="only-accepted-advances"),
+        pytest.param((0, 0), (10, 15), 1.5, id="observed-zero-start"),
+        pytest.param((0, 0), (10, 0), 0.0, id="observed-zero-both-ends"),
+        pytest.param((0, None), (10, 0), None, id="missing-is-not-observed-zero"),
+        pytest.param((100, None), (None, 115), None, id="disjoint-series"),
+        pytest.param((None, None), (None, None), None, id="no-mtp"),
+    ],
+)
+def test_collect_and_replay_decode_mtp_window(tmp_path, before, after, expected):
+    plan, base, cand, bi, ci = _comparison(
+        tmp_path, decode_mtp_samples=[before, after, (200, 300), (210, 320)]
+    )
+    doc = qwen4_pd.read(base / "result.json")
+    quality = doc["quality_probe"]
+    for side, sample in (("before", before), ("after", after)):
+        snapshot = quality["pd_metrics"]["decode"][side]
+        for key, reading in zip((_MTP_DRAFTS, _MTP_ACCEPTED), sample):
+            assert (key in snapshot["present_metrics"]) == (reading is not None)
+            assert snapshot["counters"][key] == (0 if reading is None else reading)
+
+    actual = quality["pd_summary"][_MTP_RATIO]
+    assert actual == expected
+    assert actual is None or type(actual) in (float, int)
+    assert doc["cohorts"][0]["pd_summary"][_MTP_RATIO] == 2.0
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "PASS", report["reasons"]
+    assert report["speedup"] == pytest.approx(2.0)
+
+
+def test_collect_mtp_is_local_to_each_decode_window(tmp_path):
+    # Optional counters can reset between phases. The second cohort starts from
+    # measured zero even though the first one lost its final draft reading.
+    plan, base, cand, bi, ci = _comparison(
+        tmp_path,
+        concurrencies=[2, 1],
+        decode_mtp_samples=[
+            (100, 100), (110, 115),
+            (110, 115), (None, 135),
+            (0, 0), (8, 0),
+        ],
+    )
+    doc = qwen4_pd.read(base / "result.json")
+    first, second = doc["cohorts"]
+    assert doc["quality_probe"]["pd_summary"][_MTP_RATIO] == 1.5
+    assert first["pd_summary"][_MTP_RATIO] is None
+    assert second["pd_summary"][_MTP_RATIO] == 0.0
+    assert qwen4_pd.verify_baseline(plan, base, bi)["status"] == "verified"
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "PASS", report["reasons"]
+    assert [case["concurrency"] for case in report["cases"]] == [2, 1]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "counter"),
+    [
+        ((100, 100), (99, 115), _MTP_DRAFTS),
+        ((100, 100), (110, 99), _MTP_ACCEPTED),
+        ((100, 100), (100, 99), _MTP_ACCEPTED),
+        ((100, None), (99, 115), _MTP_DRAFTS),
+        ((100, 100), (None, 99), _MTP_ACCEPTED),
+    ],
+)
+def test_collect_rejects_observed_mtp_decrease(tmp_path, before, after, counter):
+    # A missing partner or a zero denominator must not conceal a real reset.
+    message = f"Negative /metrics delta for {counter}"
+    with pytest.raises(ValueError, match=message):
+        _comparison(tmp_path, decode_mtp_samples=[(0, 0), (10, 10), before, after])
+    doc = qwen4_pd.read(tmp_path / "baseline" / "result.json")
+    assert doc["status"] == "anti_bypass_failure"
+    assert doc["error_detail"] == message
+    assert doc["cohorts"][0]["pd_summary"] is None
+
+
+def test_missing_mtp_does_not_hide_a_candidate_gate_failure(tmp_path):
+    plan, base, cand, bi, ci = _comparison(
+        tmp_path, decode_mtp_samples=[(10, 10), (20, 30), (20, 30), (30, None)]
+    )
+    _set_trial_timings(cand, decode_span_s=1.95, wall_s=2.1)
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "FAIL", report["reasons"]
+    assert report["speedup"] is None
+    assert any("Decode throughput gain gate failed" in reason for reason in report["reasons"])
+
+
+@pytest.mark.parametrize(
+    ("arm", "before", "after", "legacy"),
+    [
+        ("Candidate", (100, None), (110, 115), 11.5),
+        ("Baseline", (None, 100), (110, 115), 15 / 110),
+        ("Candidate", (100, None), (110, None), 0.0),
+        ("Baseline", (100, 100), (100, 100), 0.0),
+    ],
+)
+def test_assess_rejects_legacy_numeric_mtp_for_unmeasured_window(
+    tmp_path, arm, before, after, legacy
+):
+    plan, base, cand, bi, ci = _comparison(
+        tmp_path, decode_mtp_samples=[before, after, (110, 115), (130, 145)]
+    )
+    path = (base if arm == "Baseline" else cand) / "result.json"
+    doc = qwen4_pd.read(path)
+    doc["quality_probe"]["pd_summary"][_MTP_RATIO] = legacy
+    qwen4_pd.write(path, doc)
+    original = path.read_bytes()
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["cases"] == []
+    assert report["speedup"] is None
+    assert f"{arm} trial 0: quality: inconsistent pd_summary.{_MTP_RATIO}" in report["reasons"][0]
+    assert path.read_bytes() == original
+
+
+def test_verify_baseline_requires_explicit_null_for_missing_mtp(tmp_path, capsys):
+    plan, base, _, bi, _ = _comparison(
+        tmp_path, decode_mtp_samples=[(0, 0), (100, 100), (100, None), (110, 115)]
+    )
+    args = [
+        "verify-baseline",
+        "--prepared", str(plan),
+        "--trial", str(base),
+        "--identity", str(bi),
+    ]
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "verified"
+
+    path = base / "result.json"
+    doc = qwen4_pd.read(path)
+    summary = doc["cohorts"][0]["pd_summary"]
+    del summary[_MTP_RATIO]
+    qwen4_pd.write(path, doc)
+    assert main(args) == 2
+    invalid = json.loads(capsys.readouterr().out)
+    assert invalid["status"] == "invalid"
+    assert f"C=2: inconsistent pd_summary.{_MTP_RATIO}" in invalid["reason"]
+
+    summary[_MTP_RATIO] = 11.5
+    qwen4_pd.write(path, doc)
+    assert main(args) == 2
+    legacy = json.loads(capsys.readouterr().out)
+    assert legacy["reason"] == invalid["reason"]
+
+
+@pytest.fixture(scope="module")
+def mtp_replay_files(tmp_path_factory):
+    # Collect once. Each replay test reads a private copy of the three windows
+    # (measured zero, unavailable, measured one) into memory.
+    _, base, _, bi, _ = _comparison(
+        tmp_path_factory.mktemp("mtp-replay"),
+        concurrencies=[2, 1],
+        decode_mtp_samples=[
+            (0, 0), (10, 0),
+            (None, 100), (110, 115),
+            (110, 115), (120, 125),
+        ],
+    )
+    return base / "result.json", bi
+
+
+@pytest.fixture
+def mtp_history(mtp_replay_files):
+    trial, identity = mtp_replay_files
+    return qwen4_pd.read(trial), qwen4_pd.read(identity)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, True, "1.0", 1.0000000000000002, float("nan"), float("inf")],
+)
+def test_replay_requires_exact_numeric_mtp_after_unavailable_window(mtp_history, value):
+    doc, ident = mtp_history
+    summary = doc["cohorts"][1]["pd_summary"]
+    assert summary[_MTP_RATIO] == 1.0
+    summary[_MTP_RATIO] = value
+    # Exercise the retained reader directly, including non-finite Python values
+    # which the collector's strict JSON writer cannot serialize.
+    with pytest.raises(ValueError, match=rf"C=1: inconsistent pd_summary\.{_MTP_RATIO}"):
+        qwen4_pd._verify_pd_history(doc, ident, 0.9)
+
+
+def test_mtp_replay_distinguishes_measured_zero_from_false_and_null(mtp_history):
+    doc, ident = mtp_history
+    quality = doc["quality_probe"]
+    for value in (0, 0.0):
+        quality["pd_summary"][_MTP_RATIO] = value
+        qwen4_pd._verify_pd_history(doc, ident, 0.9)
+    for value in (False, None):
+        quality["pd_summary"][_MTP_RATIO] = value
+        with pytest.raises(ValueError, match=rf"quality: inconsistent pd_summary\.{_MTP_RATIO}"):
+            qwen4_pd._verify_pd_history(doc, ident, 0.9)
+
+
+@pytest.mark.parametrize(
+    ("defect", "reason"),
+    [
+        ("no-presence-list", "Missing present_metrics list"),
+        ("invalid-presence-entry", "Missing present_metrics list"),
+        ("no-counter-slot", f"Invalid counter {_MTP_DRAFTS}"),
+        ("boolean-counter", f"Invalid counter {_MTP_DRAFTS}"),
+    ],
+)
+def test_unavailable_mtp_still_requires_valid_snapshot(mtp_history, defect, reason):
+    doc, ident = mtp_history
+    before = doc["cohorts"][0]["pd_metrics"]["decode"]["before"]
+    assert _MTP_DRAFTS not in before["present_metrics"]
+    if defect == "no-presence-list":
+        del before["present_metrics"]
+    elif defect == "invalid-presence-entry":
+        before["present_metrics"].append(None)
+    elif defect == "no-counter-slot":
+        del before["counters"][_MTP_DRAFTS]
+    elif defect == "boolean-counter":
+        before["counters"][_MTP_DRAFTS] = False
+
+    with pytest.raises(ValueError, match=f"C=2: {reason}"):
+        qwen4_pd._verify_pd_history(doc, ident, 0.9)
+
+
+def test_mtp_replay_uses_decode_presence_even_with_populated_counters(comparison):
+    plan, base, cand, bi, ci = comparison
+    doc = qwen4_pd.read(cand / "result.json")
+    quality = doc["quality_probe"]
+    snapshot = quality["pd_metrics"]["decode"]["before"]
+    # Every slot exists in retained snapshots. Only the Decode presence list
+    # tells us which of them were observed in this scrape.
+    assert snapshot["counters"][_MTP_ACCEPTED] > 0
+    snapshot["present_metrics"].remove(_MTP_ACCEPTED)
+    quality["pd_summary"][_MTP_RATIO] = None
+    qwen4_pd.write(cand / "result.json", doc)
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "PASS", report["reasons"]
+    assert report["speedup"] == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize(
+    ("defect", "reason"),
+    [
+        ("missing-hit-counter", "Missing required Prometheus counter"),
+        ("reset-between-phases", "decreased between phases"),
+        ("reset-within-phase", f"Negative /metrics delta for {_MTP_ACCEPTED}"),
+        ("null-preemptions", "inconsistent pd_summary.decode_preemptions"),
+        ("null-kv-ratio", "inconsistent pd_summary.external_kv_hit_ratio"),
+    ],
+)
+def test_unavailable_mtp_does_not_mask_inconsistent_history(mtp_history, defect, reason):
+    doc, ident = mtp_history
+    cohort = doc["cohorts"][0]
+    decode = cohort["pd_metrics"]["decode"]
+    if defect == "missing-hit-counter":
+        decode["after"]["present_metrics"].remove("external_prefix_cache_hits_total")
+    elif defect == "reset-between-phases":
+        for snapshot in decode.values():
+            snapshot["counters"]["generation_tokens_total"] -= 1
+    elif defect == "reset-within-phase":
+        decode["after"]["counters"][_MTP_ACCEPTED] = 99
+    elif defect == "null-preemptions":
+        cohort["pd_summary"]["decode_preemptions"] = None
+    elif defect == "null-kv-ratio":
+        cohort["pd_summary"]["external_kv_hit_ratio"] = None
+
+    with pytest.raises(ValueError, match=re.escape(reason)):
+        qwen4_pd._verify_pd_history(doc, ident, 0.9)
 
 
 def test_assess_rejects_missing_prometheus_counter_as_inconclusive(comparison):

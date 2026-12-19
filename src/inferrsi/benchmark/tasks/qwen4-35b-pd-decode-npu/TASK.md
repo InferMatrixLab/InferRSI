@@ -206,6 +206,17 @@ and `assess`. The package `LICENSE` covers InferRSI task code only.
    their original prepared plan. Preparing again with a changed evaluator produces
    a different policy hash and requires fresh trials.
 
+   `pd_summary.decode_mtp_accepted_per_draft` is diagnostic. Each quality or throughput
+   window uses the change in accepted tokens divided by the change in drafts. Both
+   Decode scrapes must report both counters for a measurement. A missing reading
+   or no new drafts yields an explicit `null`. A measured `0.0` means there were new
+   drafts and no tokens were accepted. A decrease between two observed readings
+   still invalidates the window, even if the other counter is unavailable.
+
+   `assess` and `verify-baseline` recompute availability from `present_metrics`. They
+   reject an omitted field or an older numeric value where `null` is expected.
+   Fully measured windows replay unchanged.
+
    Exit codes are `0` (`PASS`), `1` (`FAIL`), or `2` (`INCONCLUSIVE`).
 
 ## Native iterative optimization (`session start benchmark`)

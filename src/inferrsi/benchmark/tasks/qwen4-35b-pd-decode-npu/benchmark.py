@@ -2204,14 +2204,21 @@ def _compute_and_verify_pd_metrics(
             raise ValueError(f"Negative /metrics delta for {key}")
         return max(0.0, diff)
 
+    def _mtp_delta(key: str) -> float | None:
+        # The parser zero-fills absent counters. Check each pair independently
+        # so a missing sample cannot hide a reset of the other counter.
+        if key not in d_before["present_metrics"] or key not in d_after["present_metrics"]:
+            return None
+        return _delta(d_before, d_after, key)
+
     p_prompt = _delta(p_before, p_after, "prompt_tokens_total")
     p_gen = _delta(p_before, p_after, "generation_tokens_total")
     d_prompt = _delta(d_before, d_after, "prompt_tokens_total")
     d_gen = _delta(d_before, d_after, "generation_tokens_total")
     d_ext_hits = _delta(d_before, d_after, "external_prefix_cache_hits_total")
     d_ext_queries = _delta(d_before, d_after, "external_prefix_cache_queries_total")
-    d_drafts = _delta(d_before, d_after, "spec_decode_num_drafts_total")
-    d_accepted = _delta(d_before, d_after, "spec_decode_num_accepted_tokens_total")
+    d_drafts = _mtp_delta("spec_decode_num_drafts_total")
+    d_accepted = _mtp_delta("spec_decode_num_accepted_tokens_total")
     d_preempt = _delta(d_before, d_after, "num_preemptions_total")
 
     total_in = sum(int(r["usage"]["prompt_tokens"]) for r in records)
@@ -2253,7 +2260,11 @@ def _compute_and_verify_pd_metrics(
         "decode_external_kv_hits": d_ext_hits,
         "decode_external_kv_queries": d_ext_queries,
         "external_kv_hit_ratio": ext_hit_ratio,
-        "decode_mtp_accepted_per_draft": (d_accepted / d_drafts) if d_drafts > 0 else 0.0,
+        "decode_mtp_accepted_per_draft": (
+            d_accepted / d_drafts
+            if d_drafts is not None and d_drafts > 0 and d_accepted is not None
+            else None
+        ),
         "decode_preemptions": d_preempt,
     }
 
@@ -3311,7 +3322,13 @@ def _verify_pd_history(document: dict, ident: dict, min_external_kv_hit_ratio: f
             raise ValueError(f"{name}: missing or invalid pd_summary")
         for key, expected in summary.items():
             value = retained.get(key)
-            if type(value) not in (float, int) or value != expected or not math.isfinite(expected):
+            if key == "decode_mtp_accepted_per_draft" and expected is None:
+                matches = key in retained and value is None
+            else:
+                matches = (
+                    type(value) in (float, int) and value == expected and math.isfinite(expected)
+                )
+            if not matches:
                 raise ValueError(f"{name}: inconsistent pd_summary.{key}")
         previous, previous_name = metrics, name
 
