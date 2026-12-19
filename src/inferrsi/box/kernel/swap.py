@@ -348,6 +348,18 @@ def _mro_after(mro, anchor):
     return next((mro[index + 1 :] for index, cls in enumerate(mro) if cls is anchor), ())
 
 
+def _local_accesses(instruction):
+    """Keep CPython 3.13's paired local operations in execution order for receiver checks."""
+    name, value = instruction.opname, instruction.argval
+    if name == "LOAD_FAST_LOAD_FAST":
+        return ("LOAD_FAST", value[0]), ("LOAD_FAST", value[1])
+    if name == "STORE_FAST_LOAD_FAST":
+        return ("STORE_FAST", value[0]), ("LOAD_FAST", value[1])
+    if name == "STORE_FAST_STORE_FAST":
+        return ("STORE_FAST", value[0]), ("STORE_FAST", value[1])
+    return ((name, value),)
+
+
 def _reads_removed_method(
     code, owner, descriptor, namespace, removed, planned, class_mros, receiver_mros, calls
 ):
@@ -362,10 +374,10 @@ def _reads_removed_method(
             param = code.co_varnames[0]
             captures = {id(code), *(id(child) for child in _nested_codes(code, capture=param))}
             if not any(
-                op.argval == param
-                and op.opname in {"STORE_FAST", "STORE_DEREF", "DELETE_FAST", "DELETE_DEREF"}
+                name == param and op in {"STORE_FAST", "STORE_DEREF", "DELETE_FAST", "DELETE_DEREF"}
                 for identity in captures
-                for op in units[identity]
+                for instruction in units[identity]
+                for op, name in _local_accesses(instruction)
             ):
                 receiver = param
                 receiver_units = captures
@@ -385,7 +397,7 @@ def _reads_removed_method(
                 obj = owner
             elif base.opname == "LOAD_GLOBAL":
                 obj, fixed_class = namespace.get(base.argval), True
-            elif base.opname in {"LOAD_FAST", "LOAD_DEREF"} and base.argval == receiver:
+            elif _local_accesses(base)[-1] in (("LOAD_FAST", receiver), ("LOAD_DEREF", receiver)):
                 obj = owner
             else:
                 continue
