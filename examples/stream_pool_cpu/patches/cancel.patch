@@ -1,0 +1,8 @@
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -2039,0 +2040,5 @@
++                if request is None and req_id in self.finished_req_ids:
++                    late = sampled_token_ids[model_runner_output.req_id_to_index[req_id]]
++                    outputs[0].append(
++                        EngineCoreOutput(request_id=req_id, new_token_ids=late)
++                    )
