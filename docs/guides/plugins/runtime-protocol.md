@@ -110,12 +110,18 @@ In an eligible session, `knowledge directory --session DIR` materializes
 read-only local copies of authorized catalog text under the session. It
 returns a directory ID, path, counts and inventory reference. File permissions
 discourage edits. Integrity is checked again when a file is cited. Use your
-own local search tools. Only for files used, call the same command with
-`--cite ID/FILE` and use the resulting `reference.path` as a round's
-`--knowledge-ref`. The inventory alone does not establish that a file was
-read. Search terms remain local. A new diagnosis requires a new directory.
+own local search tools. Both commands below register evidence in the session.
+
+| Command | `reference.kind` | How to use the result |
+| --- | --- | --- |
+| `knowledge directory --session DIR` | `knowledge_directory` | Search under `path`. A round rejects the inventory's `reference.path` before execution. |
+| `knowledge directory --session DIR --cite ID/FILE` | `delivered_context` | For a file that influenced the candidate, pass this `reference.path` to `session round --knowledge-ref`. |
+
+Use the returned `id` for `ID` and the file path relative to `path` for
+`FILE`. The inventory alone does not establish that a file was read.
+Search terms remain local. A new diagnosis requires a new directory.
 Knowledge-off, pending attempts and service reuse cannot use this entry.
-Browsing and citation write session evidence under the session lock. Files
+The session lock protects registration of both references. Files
 become visible at the returned path after registration. If the process exits,
 the next directory command reconciles the pending capture with the registered
 path and digest before cleaning up or finishing publication. Recovery checks

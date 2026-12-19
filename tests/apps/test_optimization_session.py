@@ -1242,6 +1242,15 @@ def test_agent_searches_files_and_cites_only_the_selected_material(session, caps
     root = session / catalog["id"]
     assert root == Path(catalog["path"])
     assert catalog["files"] > 1 and catalog["reference"]["kind"] == "knowledge_directory"
+    candidate = round_arguments(session, 2)
+    state = session / "state.json"
+    before = state.read_bytes()
+    for args in (candidate[1:], candidate):
+        with pytest.raises(SystemExit) as error:
+            main([*args, "--knowledge-ref", catalog["reference"]["path"]])
+        assert error.value.code == 2
+        assert "Cite a delivered context" in capsys.readouterr().err
+        assert state.read_bytes() == before and not (session / "calls.log").exists()
     inventory = json.loads((session / catalog["reference"]["path"]).read_bytes())
     path = root / next(row["file"] for row in inventory["items"]
                        if row["resource"].endswith("qwen-ascend-rejected-directions.md"))
@@ -1254,14 +1263,16 @@ def test_agent_searches_files_and_cites_only_the_selected_material(session, caps
         capsys.readouterr()
     assert main([*command, "--cite", citation]) == 0
     result = json.loads(capsys.readouterr().out)
+    assert result["reference"]["kind"] == "delivered_context"
     ref = result["reference"]["path"]
     capture, check = verify_capture((session / ref).read_bytes())
     assert check == "verified"
     assert capture["request"]["search_ref"] == catalog["reference"]["path"]
     entry, = capture["contexts"]
     assert entry["resources"][0]["content"].encode() == path.read_bytes()
-    assert main([*round_arguments(session, 2), "--knowledge-ref", ref]) == 0
+    assert main([*candidate, "--knowledge-ref", ref]) == 0
     receipt = json.loads(capsys.readouterr().out)
+    assert receipt["completed_rounds"] == 1
     assert receipt["latest_observation"]["knowledge_refs"] == [ref]
     path.chmod(0o600)
     path.write_text("changed", encoding="utf-8")
@@ -1381,6 +1392,11 @@ main(sys.argv[3:])
 def test_directory_recovers_after_process_exit(session, capsys, recovery_corpus, committed):
     command = _exit_during_directory(session, recovery_corpus,
                                      "after_state" if committed else "before_state")
+    before = _session_hashes(session)
+    assert main(["session", "status", "--session", str(session)]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status.get("receipt", status)["completed_rounds"] == 0
+    assert _session_hashes(session) == before
     assert not list(session.glob("directory-*"))
     capture, = (session / "knowledge").glob("directory-*.json")
     marker = session / ".directory.pending"

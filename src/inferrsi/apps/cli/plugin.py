@@ -87,7 +87,8 @@ _CLI_ACTIONS = (
     ("Knowledge", "knowledge.directory", "knowledge directory", "session_write",
      "Browse local files with your own tools or cite a file used in a candidate",
      "knowledge_enabled_non_service_search", "--session DIR [--cite ID/FILE]",
-     "Read-only directory path and ID, or a session citation for --knowledge-ref"),
+     "Directory id, path and a knowledge_directory inventory for local search. "
+     "For --knowledge-ref use the delivered_context reference.path returned by --cite"),
     ("Profiler", "profile.analyze", "profile summarize", "offline_cpu",
      "Summarize a capture", "capture",
      "--directory DIR --capture-id ID", "Decoded profile summary"),
