@@ -1,6 +1,6 @@
 ---
 name: cuda-kernel-system-profiling
-description: "Configure and run scoped CUDA kernel and serving profiler collection across Nsight Systems (nsys), PyTorch Kineto (torch.profiler), Triton Proton, and NVTX/CUDA Profiler API hooks in vLLM and TensorRT-LLM: ProfilerConfig (torch/cuda/proton) schedule wait/warmup/active and delay/max iteration windows, ignore_frontend overhead guard, Proton CUPTI shadow/python context and node attribution (Triton >= 3.7), TLLM_PROFILE_START_STOP / TLLM_TORCH_PROFILE_TRACE / TLLM_PROFILE_CUSTOM_REGIONS, nsys -c cudaProfilerApi node tracing, and torch.cuda.nvtx / torch.cuda.profiler runtime boundaries. Source-derived candidate guidance with empirical_validation not_run."
+description: "Configure and run scoped GPU kernel and serving profiler collection across Nsight Systems (nsys), PyTorch Kineto (torch.profiler), Triton Proton, and NVTX / cudaProfilerApi hooks in vLLM and TensorRT-LLM: ProfilerConfig (torch/cuda/proton) wait/warmup/active schedules and delay/max iteration windows, ignore_frontend overhead guard, Proton CUPTI shadow/python context and node attribution (Triton >= 3.7), TLLM_PROFILE_START_STOP / TLLM_TORCH_PROFILE_TRACE / TLLM_PROFILE_CUSTOM_REGIONS, and NVTX start/end handle contracts. Source-derived candidate guidance with empirical_validation not_run."
 metadata:
   inferrsi: |
     {
@@ -14,7 +14,6 @@ metadata:
       "empirical_validation": "not_run",
       "license": "Apache-2.0; BSD-3-Clause",
       "tags": [
-        "cuda",
         "profiling",
         "nsys",
         "cupti",
@@ -68,13 +67,13 @@ metadata:
         }
       ],
       "applicability": {
-        "scope": "Scoped CUDA profiler configuration and instrumentation (Nsight Systems cudaProfilerApi, PyTorch Kineto schedules, Triton Proton CUPTI sessions, and NVTX scopes) for vLLM and TensorRT-LLM serving workloads.",
-        "hardware": "NVIDIA CUDA GPUs running PyTorch, vLLM, or TensorRT-LLM",
+        "scope": "Scoped GPU profiler configuration and instrumentation (Nsight Systems cudaProfilerApi, PyTorch Kineto schedules, Triton Proton CUPTI sessions, and NVTX scopes) for vLLM and TensorRT-LLM serving workloads.",
+        "hardware": "NVIDIA GPUs running PyTorch, vLLM, or TensorRT-LLM",
         "workload": "Steady-state inference serving and microbenchmarks requiring bounded trace windows with controlled profiler overhead",
         "prerequisites": [
           "Collect an unprofiled wall-clock baseline before interpreting profiled runs or computing non-GPU time",
           "Choose bounded iteration or time windows (delay_iterations/max_iterations, wait/warmup/active, or TLLM_PROFILE_START_STOP) so startup/warmup does not dominate traces",
-          "Verify Triton >= 3.7 before enabling Proton graph attribution, hatchet_msgpack output, or periodic_flushing"
+          "Verify Triton >= 3.7 before enabling Proton node attribution, hatchet_msgpack output, or periodic_flushing"
         ],
         "refusal_point": "Refuse to interpret elapsed time from an nsys-rep trace as unprofiled wall-clock runtime, enable ENABLE_PERFECT_ROUTER in production or quality-evaluated runs (it discards learned router outputs), or combine incompatible Proton options (proton_graph_attribution with proton_data='trace' or periodic_flushing).",
         "excluded_mechanisms": [
@@ -85,14 +84,14 @@ metadata:
         ]
       },
       "recommendations": [
-        "Always pair profiled runs with a matched unprofiled wall-clock timing baseline; for Nsight Systems on multi-process servers, pass -c cudaProfilerApi (or --delay/--duration), --trace-fork-before-exec=true, and --cuda-graph-trace=node so replayed graph kernels appear individually instead of opaque graph launches, and pass the unprofiled elapsed seconds to gputrc2graph.py rather than relying on nsys-rep duration.",
+        "Always pair profiled runs with a matched unprofiled wall-clock timing baseline; for Nsight Systems on multi-process servers, pass -c cudaProfilerApi (or --delay/--duration), --trace-fork-before-exec=true, and --cuda-graph-trace=node so replayed kernels appear per node instead of opaque launches, and pass the unprofiled elapsed seconds to gputrc2graph.py rather than relying on nsys-rep duration.",
         "In vLLM ProfilerConfig, select the smallest backend that answers the question: 'cuda' (CudaProfilerWrapper: cudaProfilerStart/Stop + torch.cuda.nvtx.range) for low-overhead nsys gating, 'torch' (TorchProfilerWrapper: Kineto CPU/CUDA traces with wait/warmup/active schedule and ignore_frontend=True when using delay_iterations/max_iterations to prevent unbounded AsyncLLM frontend overhead), or 'proton' (ProtonProfilerWrapper: Triton CUPTI tree/trace with context='shadow' for low overhead, keeping Triton >= 3.7 and proton_data='tree' without periodic_flushing for proton_graph_attribution).",
         "In TensorRT-LLM, bound both Nsight Systems and PyTorch traces with TLLM_PROFILE_START_STOP=A-B (or comma-separated windows such as 1-100,400-500, which append iteration suffixes so later windows do not overwrite earlier rank traces), enable TLLM_PROFILE_RECORD_GC=1 / TLLM_NVTX_DEBUG=1 and '-t cuda,nvtx,python-gil' when hunting host pauses, and configure TLLM_PROFILE_CUSTOM_REGIONS before startup (default workflow,mpi,nccl,nanobind; kv and moe are opt-in).",
-        "Use torch.cuda.nvtx.range_push/range_pop (or nvtx.range) strictly for single-thread nested scopes, torch.cuda.nvtx.range_start/range_end for cross-thread async spans, and isolate MoE routing imbalance from kernel efficiency using ENABLE_PERFECT_ROUTER=1 (or expert_ids where routed IDs are computed outside the MoE kernel) strictly as a non-production upper-bound diagnostic."
+        "Use torch.cuda.nvtx.range_push/range_pop (or nvtx.range) strictly for single-thread nested scopes, pair range_start(msg) (which returns the uint64_t handle) with range_end(handle) (which consumes it and returns None) for cross-thread async spans, and isolate MoE routing imbalance from kernel efficiency using ENABLE_PERFECT_ROUTER=1 (or expert_ids where routed IDs are computed outside the MoE kernel) strictly as a non-production upper-bound diagnostic."
       ],
       "validation_plan": [
         "Confirm the chosen ProfilerConfig or TLLM_PROFILE_* settings pass config validation without raising ValueError/RuntimeError and produce non-empty per-rank trace files covering only the intended active iteration window.",
-        "Verify --cuda-graph-trace=node (nsys) or proton_graph_attribution (Triton >= 3.7) resolves individual kernel nodes inside replayed graphs rather than collapsing them.",
+        "Verify --cuda-graph-trace=node (nsys) or proton_graph_attribution (Triton >= 3.7) resolves individual kernel nodes inside replayed sequences rather than collapsing them.",
         "Compare throughput and step latency against the matched unprofiled baseline to quantify profiler perturbation before attributing bottlenecks."
       ],
       "provenance_readsets": [
@@ -148,7 +147,7 @@ overhead:
      using `delay_iterations` or `max_iterations`, set `ignore_frontend=True`
      (otherwise `AsyncLLM` frontend CPU profiling does not track worker steps
      and profiles the entire window).
-   - **Schedule step math (`wrapper.py:280-322, 438-455`):** configuring
+   - **Schedule step math (`wrapper.py:279-323, 405-455`):** configuring
      `wait_iterations > 0` or `warmup_iterations > 0` builds a one-shot
      `torch.profiler.schedule(skip_first=0, wait=..., warmup=..., active=..., repeat=1)`.
      Because `profiler.start()` already consumes step 0, only
@@ -172,12 +171,12 @@ overhead:
 
 ## 2. Coordinate Nsight Systems (`nsys`) on multi-process servers
 
-1. **Multi-process and graph visibility (`vllm/.../nsys_profile_tools/README.md:50-80`,
+1. **Multi-process and node-level trace visibility (`vllm/.../nsys_profile_tools/README.md:50-80`,
    `TRT-LLM perf-analysis.md:181-199`):**
    - Pass `--trace-fork-before-exec=true` when launching serving frameworks that
      spawn worker subprocesses.
-   - Pass `--cuda-graph-trace=node` so kernels launched via CUDA graphs are
-     recorded per node instead of collapsed into single opaque graph launches.
+   - Pass `--cuda-graph-trace=node` so kernels launched via replayed sequences
+     are recorded per node instead of collapsed into single opaque launches.
    - Bound collection either via `-c cudaProfilerApi` (paired with
      `profiler="cuda"` in vLLM or `TLLM_PROFILE_START_STOP=A-B` in TRT-LLM) or
      via `--delay <sec> --duration <sec>`.
@@ -223,11 +222,16 @@ Verified against `NVIDIA/TensorRT-LLM@04c94629` `docs/source/developer-guide/per
 - Use `torch.cuda.nvtx.range_push` / `range_pop` (or context manager
   `torch.cuda.nvtx.range`) for nested spans starting and ending on the **same
   host thread**.
-- Use `torch.cuda.nvtx.range_start` / `range_end` (returning a `uint64_t`
-  handle) whenever a span starts on one thread and finishes on another.
-- `_device_range_start(msg, stream)` / `_device_range_end(handle, stream)`
-  defer start/end marking until prior tasks on that CUDA stream finish,
-  unlike immediate host-side `range_start`.
+- For cross-thread async spans (`torch/cuda/nvtx.py:42-68`), call
+  `range_start(msg) -> int` (which returns a `uint64_t` range handle) on the
+  starting thread and pass that handle to `range_end(range_id) -> None` (which
+  consumes the handle and returns `None`) on the ending thread.
+- For stream-ordered spans (`torch/cuda/nvtx.py:71-103`), call
+  `_device_range_start(msg, stream) -> object` (which defers start marking
+  until prior tasks on `stream` finish and returns an opaque heap-allocated
+  handle) and pair it with `_device_range_end(range_handle, stream) -> None`
+  (which consumes that handle and returns `None`, deferring end marking to
+  stream order).
 
 ## 5. Refusal points
 
