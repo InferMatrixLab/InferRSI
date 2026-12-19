@@ -8,15 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import test_direct_codex_optimization as direct
-from agent_measurement import _ready_for_retest
+from agent_measurement import _ready_for_retest, stream_measurement_logs
 from optimization_artifacts import metric_prefix
-from test_agent_optimization import _check_image_policy
-from test_direct_codex_optimization import (
-    _authorized_ci_revision,
-    _check_direct_image,
-    _retest_verdict,
-)
 
 from inferrsi.benchmark.omni_http import omni_profile, trial, upstream_omni
 from inferrsi.benchmark.omni_http.trial import compare_metrics, performance_gate
@@ -41,7 +34,7 @@ def test_profile_retry_log_redacts_and_preserves_diagnostics(tmp_path):
     output = tmp_path / "profile.log"
     retry = tmp_path / "retry/edit/pytest.log"
     retry.parent.mkdir(parents=True)
-    with direct._stream_measurement_logs(
+    with stream_measurement_logs(
         tmp_path, ["retry/*/pytest.log"], ["private-marker"], profile_errors=output,
     ):
         retry.write_text("Failed to start service: private-marker")
@@ -123,6 +116,8 @@ def test_profile_runner_retries_only_collection_failures(tmp_path, monkeypatch, 
     def pytest_run(command, *, env, check, **kwargs):
         assert check and "omni_profile" in command
         case = Path(env["INFERRSI_OMNI_RECEIPTS"])
+        args = json.loads((case / "case.json").read_bytes())[0]["server_params"]["extra_cli_args"]
+        assert args[0] == "--profiler-config" and "--stage-overrides" not in args
         calls.append(case.name)
         first = len(calls) == 1
         if first and failure == "programming":
@@ -160,66 +155,76 @@ def test_profile_runner_retries_only_collection_failures(tmp_path, monkeypatch, 
     assert set(summary["scenarios"]) == {"edit", "t2i"}
 
 
-def test_direct_retry_reuses_profile_and_remembers_previous_turns(tmp_path, monkeypatch):
-    session = json.loads(direct.TASK.read_text(encoding="utf-8"))["session"]
-    limit = session["evaluation_timeout_seconds"]
-    search = session["max_minutes"] * 60 - session["final_reserve_seconds"]
-    clock = [0]
-    monkeypatch.setattr(direct, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    for key in ("BUILDKITE", "BUILDKITE_BUILD_ID", "INFERRSI_CODEX_BASE_URL",
-                "INFERRSI_CODEX_MODEL", "INFERRSI_CODEX_API_KEY", "YIBU_API_KEY"):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("INFERRSI_TEST_DIRECT_CODEX_COMMIT", "a" * 40)
-    monkeypatch.setenv("TEST_SECRET", "private-marker")
-    monkeypatch.setattr(direct, "_find_omni_checkout", lambda: tmp_path)
-    monkeypatch.setattr(direct, "_checkout", lambda repo, rev, dst, *args: dst)
-    monkeypatch.setattr(direct, "freeze_runner", lambda _, dst, *a, **kw: dst.mkdir(parents=True))
-    monkeypatch.setattr(direct, "_model_environment",
-                        lambda _: {"INFERRSI_E2E_MODEL_SNAPSHOT": "mock"})
-    prompts, profiles = [], []
-    monkeypatch.setattr(direct, "_candidate_patch",
-                        lambda *_: b"patch" if len(prompts) >= 2 else b"")
+@pytest.mark.parametrize("incomplete", [None, "missing", "empty", "zero", "persistent"])
+def test_minicpm_scopes_profiler_to_stages_only_during_replay(
+    tmp_path, monkeypatch, capsys, incomplete,
+):
+    task = json.loads((Path(__file__).parent / "task/minicpmo-4-5-agent.json").read_bytes())
+    bench = task["omni_bench"]
+    (name,) = bench["upstream_cases"]
+    frozen = tmp_path / "upstream-omni"
+    (frozen / "tests").mkdir(parents=True)
+    (frozen / "pyproject.toml").touch()
+    server = {
+        "extra_cli_args": ["--deploy-config", "deploy.yaml"], "update": bench["deploy_updates"],
+    }
+    params = {**bench["expected_params"], "max_concurrency": [bench["concurrency"]]}
+    case = {"test_name": name, "server_params": server, "benchmark_params": [params]}
+    (frozen / "cases.json").write_text(json.dumps([case]))
+    (tmp_path / "diagnostic-profiling.json").write_text(json.dumps(task["profiling"]))
+    monkeypatch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", "fixture")
+    if sys.platform == "win32":
+        monkeypatch.setattr(Path, "symlink_to", lambda self, *a, **kw: self.mkdir())
+    attempts = []
 
-    def run(command, **kwargs):
-        if command[0] == "codex":
-            clock[0] = search - 30
-            prompts.append(kwargs["input"].decode())
-            event = {"type": "item.completed", "item": {
-                "type": "agent_message", "text": f"idea-{len(prompts)} private-marker",
-            }}
-            kwargs["stdout"].write(json.dumps(event).encode() + b"\n")
+    def pytest_run(command, *, env, **kwargs):
+        directory = Path(env["INFERRSI_OMNI_RECEIPTS"])
+        (config,) = json.loads((directory / "case.json").read_bytes())
+        launch = config["server_params"]
+        args = launch["extra_cli_args"]
+        assert launch["update"] == server["update"]
+        if "omni_profile" not in command:
+            assert args == server["extra_cli_args"]
+            assert config["benchmark_params"] == [params]
+            assert params["require_speculative_stage"] == 0
             return
-        path = Path(command[command.index("--snapshot") - 1])
-        assert float(command[command.index("--timeout-seconds") + 1]) == kwargs["timeout"]
-        remaining = (session["max_minutes"] * 60 if path.parent.name.startswith("final-")
-                     else search) - clock[0]
-        if "profile-snapshot" in command:
-            profiles.append(path.parent.name)
-            assert kwargs["timeout"] == remaining
-        else:
-            assert kwargs["timeout"] == min(remaining, limit)
-        latency = 100 if "baseline" in path.parent.name else 90
-        metrics = {"case": {"mean_e2el_ms": latency, "request_throughput": 1}}
-        path.write_text(json.dumps({"metrics": metrics, "benchmark_metrics": metrics}))
+        attempts.append(directory)
+        assert args[:-1] == [*server["extra_cli_args"], "--stage-overrides"]
+        overrides = json.loads(args[-1])
+        assert set(overrides) == {"0", "1", "2"}
+        for stage, options in overrides.items():
+            trace = directory / "traces" / f"stage-{stage}"
+            assert options["profiler_config"]["torch_profiler_dir"] == str(trace)
+            assert options["profiler_config"]["profiler"] == "torch"
+            row = "MatMul,5\n"
+            if stage == "1" and incomplete and (len(attempts) == 1 or incomplete == "persistent"):
+                if incomplete in ("missing", "persistent"):
+                    continue
+                row = "" if incomplete == "empty" else "MatMul,0\n"
+            trace = trace / "worker"
+            trace.mkdir(parents=True)
+            (trace / "kernel_details.csv").write_text("Name,Duration(us)\n" + row)
+        (replay,) = config["benchmark_params"]
+        assert replay["num_prompts"] == [2] and replay["max_concurrency"] == [64]
+        assert "seed_tts_wer_eval" not in replay
+        assert "require_speculative_stage" not in replay
+        (directory / "pytest.xml").write_text("<testsuite><testcase /></testsuite>")
+        (directory / "service-source-1.json").write_text("{}")
+        (directory / "reports/result_1.json").write_text(
+            '{"max_concurrency":64,"completed":2,"num_prompts":2,"failed":0}'
+        )
 
-    monkeypatch.setattr(direct, "subprocess", SimpleNamespace(
-        run=run, STDOUT=subprocess.STDOUT, TimeoutExpired=subprocess.TimeoutExpired,
-        CalledProcessError=subprocess.CalledProcessError,
-    ))
-    direct.test_direct_codex_optimization(tmp_path, monkeypatch)
-    assert profiles == ["round-profile-1", "round-profile-2"]
-    assert len(prompts) == 2 + direct.MAX_AGENT_ATTEMPTS
-    assert "idea-1" in prompts[1] and "private-marker" not in prompts[1]
-    assert "idea-2" in prompts[2] and '"outcome": "retained"' in prompts[2]
-    summaries = list(tmp_path.glob(f"{direct.TASK.stem}_????????_*optimization-metrics.json"))
-    assert len(summaries) == 1
-    prefix = summaries[0].name.removesuffix("optimization-metrics.json")
-    for name in (
-        "agent-usage", "direct-final", "direct-metrics-initial-baseline", "round-profile-1",
-    ):
-        assert (tmp_path / f"{prefix}{name}.json").is_file()
-    result = json.loads(summaries[0].read_text())
-    assert result["benchmark_summary"]["submitted_steps"] == 1
+    monkeypatch.setattr(upstream_omni.subprocess, "run", pytest_run)
+    if incomplete == "persistent":
+        with pytest.raises(ValueError, match="after retry"):
+            trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
+        assert len(attempts) == 2
+        assert "stage-1" in capsys.readouterr().out
+        return
+    summary = trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
+    assert len(attempts) == (2 if incomplete else 1)
+    assert summary["kernels"] == [{"name": "MatMul", "count": 3, "total_us": 15}]
+    upstream_omni.run_upstream(tmp_path, tmp_path / "normal", frozen, collect_only=True)
 
 
 @pytest.mark.parametrize(("latency", "throughput", "score", "passed"), [
@@ -246,100 +251,15 @@ def test_search_score_and_final_gate(latency, throughput, score, passed):
     assert _ready_for_retest(status, 1.05) is (score > 1)
 
 
-def test_retest_requires_both_gains_to_exceed_large_baseline_spread():
-    rows = [{"edit": {"ms": n}, "generation": {"ms": 100}} for n in [97, 100, 103]]
-    gains = {"generation": 6, "edit": 8}
-    gate = {"primary_metric": "ms", "min_improvement_pct": 5,
-            "primary_improvement_pct": gains, "passed": True}
-    assert _retest_verdict(rows, gate) == ("INCONCLUSIVE", {"edit": 6, "generation": 0})
-    gains["generation"] = 7
-    assert _retest_verdict(rows, gate)[0] == "PASS"
+def test_project_rejects_missing_job_identity(monkeypatch, tmp_path):
+    import test_agent_optimization as driver
 
-
-def test_image_branch_must_match_the_selected_policy():
-    policy = json.dumps({"rules": {"nightly": {}, "test": {"upstream_ref": "refs/heads/a/b"}}})
-    _check_image_policy(policy, "nightly", "main", None)
-    _check_image_policy(policy, "test", "a/b", "a" * 40)
-    with pytest.raises(ValueError, match="upstream_ref"):
-        _check_image_policy(policy, "test", "main", "a" * 40)
-    with pytest.raises(ValueError, match="pinned"):
-        _check_image_policy(policy, "test", "a/b", None)
-    with pytest.raises(ValueError, match="missing-rule"):
-        _check_image_policy(policy, "missing-rule", "main", None)
-
-
-def test_direct_image_requires_shared_source_and_honors_explicit_restrictions():
-    url = "https://example.org/omni.git"
-    baseline = {"enabled": True, "upstream_repository": url, "upstream_ref": "refs/heads/a/b"}
-    direct = {}
-
-    def check(origin=url, branch="a/b"):
-        policy = {"rules": {"direct": direct, "qwen-a2-baseline": baseline}}
-        _check_direct_image({"INFERRSI_E2E_CI_RULE": "direct",
-                             "INFERRSI_E2E_CI_POLICY_JSON": json.dumps(policy)}, origin, branch)
-
-    check()
-    with pytest.raises(ValueError, match="upstream_repository"):
-        check(origin=url + ".other")
-    with pytest.raises(ValueError, match="upstream_ref"):
-        check(branch="main")
-    for key in ("upstream_repository", "upstream_ref"):
-        direct[key] = "different"
-        with pytest.raises(ValueError, match=key):
-            check()
-        direct[key] = baseline[key]
-    check()
-    baseline["enabled"] = False
-    with pytest.raises(ValueError, match="enabled"):
-        check()
-
-
-def test_direct_policy_only_authorizes_the_selected_rule():
-    head, upstream = "a" * 40, "b" * 40
-    direct = {"enabled": True, "expires_at": None, "inferrsi_commit": head}
-    rules = {
-        "direct": direct,
-        "disabled": {**direct, "enabled": False},
-        "expired": {**direct, "expires_at": "2020-01-01T00:00:00Z"},
-        "rsi": {"enabled": True, "expires_at": None, "launch_scope_sha256": "a" * 64},
-    }
-    env = {
-        "BUILDKITE_COMMIT": head,
-        "INFERRSI_E2E_OMNI_COMMIT": upstream,
-        "INFERRSI_E2E_CI_POLICY_JSON": json.dumps({"schema_version": 1, "rules": rules}),
-    }
-    with pytest.raises(ValueError, match="authorization"):
-        _authorized_ci_revision(env, head)
-    for key in ("disabled", "expired", "rsi", "missing"):
-        env["INFERRSI_E2E_CI_RULE"] = key
-        with pytest.raises(ValueError, match="authorization"):
-            _authorized_ci_revision(env, head)
-    env["INFERRSI_E2E_CI_RULE"] = "direct"
-    assert _authorized_ci_revision(env, head) == upstream
-    with pytest.raises(ValueError, match="authorization"):
-        _authorized_ci_revision(env, "c" * 40)
-
-
-def test_direct_policy_authorizes_branch_and_job_selects_upstream():
-    head, upstream = "a" * 40, "b" * 40
-    env = {"BUILDKITE_COMMIT": head, "BUILDKITE_BRANCH": "main",
-           "INFERRSI_E2E_OMNI_COMMIT": upstream,
-           "INFERRSI_E2E_CI_RULE": "direct",
-           "INFERRSI_E2E_CI_POLICY_JSON": json.dumps({
-               "schema_version": 1, "rules": {"direct": {
-                   "enabled": True, "expires_at": None, "inferrsi_branch": "main",
-               }},
-           })}
-    assert _authorized_ci_revision(env, head) == upstream
-    env["INFERRSI_E2E_OMNI_COMMIT"] = "c" * 40
-    assert _authorized_ci_revision(env, head) == "c" * 40
-    env["BUILDKITE_BRANCH"] = "unapproved"
-    with pytest.raises(ValueError, match="authorization"):
-        _authorized_ci_revision(env, head)
-    env["BUILDKITE_BRANCH"] = "main"
-    env["INFERRSI_E2E_OMNI_COMMIT"] = "main"
-    with pytest.raises(ValueError, match="fixed vLLM-Omni commit"):
-        _authorized_ci_revision(env, head)
+    task = tmp_path / "task.json"
+    task.write_text("{}")
+    monkeypatch.setenv("INFERRSI_TEST_AGENT_TASK", str(task))
+    monkeypatch.delenv("INFERRSI_JOB_OIDC", raising=False)
+    with pytest.raises(ValueError, match="signed Buildkite job"):
+        driver.test_agent_optimization(tmp_path)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Nightly runner requires Linux symlinks")

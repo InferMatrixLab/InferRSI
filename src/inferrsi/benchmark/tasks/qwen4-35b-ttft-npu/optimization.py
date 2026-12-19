@@ -502,6 +502,20 @@ def build_iterative_result(
     }
 
 
+def _check_inputs(output: Path, candidate: Path, settings: dict) -> bytes:
+    observed_ref = {
+        "baseline-identity.json": sha_file(output / "baseline-identity.json"),
+        **_collect_tree_hashes(output / "baseline", prefix="baseline/"),
+    }
+    if observed_ref != settings["reference_files"]:
+        raise ValueError("Baseline reference changed after freeze")
+    baseline_bytes = (Path(settings["prepared"]) / "baseline.py").read_bytes()
+    patch = read_patch(candidate, baseline_bytes=baseline_bytes)
+    if (output / "engine.patch").read_bytes() != patch:
+        raise ValueError("Recorded engine.patch disagrees with submitted candidate")
+    return patch
+
+
 def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
     prepared = Path(settings["prepared"])
     if _collect_tree_hashes(prepared) != settings["prepared_files"]:
@@ -519,20 +533,9 @@ def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
         if not required.is_file() or required.is_symlink():
             raise ValueError(f"Missing measurement artifact: {required.name}")
 
-    observed_ref = {
-        "baseline-identity.json": sha_file(base_ident_path),
-        **_collect_tree_hashes(output / "baseline", prefix="baseline/"),
-    }
-    if observed_ref != settings["reference_files"]:
-        raise ValueError("Baseline reference changed after freeze")
-
+    patch = _check_inputs(output, candidate, settings)
     if sha_file(cand_ident_path) == settings["reference_files"]["baseline-identity.json"]:
         raise ValueError("The baseline identity cannot be reused for a candidate evaluation")
-
-    baseline_bytes = (prepared / "baseline.py").read_bytes()
-    patch = read_patch(candidate, baseline_bytes=baseline_bytes)
-    if patch_path.read_bytes() != patch:
-        raise ValueError("Recorded engine.patch disagrees with submitted candidate")
 
     policy = json.loads((prepared / "policy.json").read_bytes())
     commit = policy["baseline_vllm_ascend_commit"]
@@ -639,6 +642,19 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
 
     candidate = Path(directory) / "candidate.py"
     recorded = json.loads(result_path.read_bytes())
+
+    if execution.get("returncode") == 3 and execution.get("status") == "failed":
+        files = _collect_tree_hashes(output, prefix="measurement/")
+        if (recorded["log"] != "server.log" or (output / "checkout-receipt.json").exists()
+                or not _check_inputs(output, candidate, settings)
+                or recorded["patch_sha256"] != files["measurement/engine.patch"]
+                or recorded["log_sha256"] != files["measurement/server.log"]
+                or not re.fullmatch(r"\w+Error at vllm_ascend/[\w./-]+\.py:\d+",
+                                    recorded["diagnostic"])):
+            raise ValueError("Invalid candidate failure evidence")
+        return {**candidate_failure_result(candidate, "candidate_code_error"),
+                "diagnostic": recorded["diagnostic"], "quality_passed": None,
+                "evidence_files": files}
 
     if (
         recorded.get("status") == "candidate_failure"

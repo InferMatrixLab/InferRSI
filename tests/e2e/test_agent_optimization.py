@@ -6,15 +6,25 @@ import math
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
-from contextlib import contextmanager
+import time
+from datetime import datetime, timezone
 from pathlib import Path
-from threading import Event, Thread
 
 import pytest
-from agent_measurement import codex_usage, run_agent
-from optimization_artifacts import metric_prefix, write_optimization_metrics
+from agent_measurement import (
+    codex_command,
+    codex_usage,
+    private_log_values,
+    redact_log_line,
+    run_agent,
+    save_redacted_log,
+    stream_measurement_logs,
+)
+from optimization_artifacts import metric_prefix, optimization_metrics, record_metrics
+from qwen_accuracy import check_turbo
 
 from inferrsi.benchmark.omni_http.trial import performance_gate
 from inferrsi.benchmark.omni_http.upstream_omni import freeze_runner
@@ -35,24 +45,6 @@ OPTIMIZATION_GUIDANCE = (
 )
 
 
-def _private_log_values():
-    return sorted({
-        part for key, value in os.environ.items()
-        if any(word in key.upper() for word in (
-            "TOKEN", "KEY", "PASSWORD", "SECRET", "CREDENTIAL", "CI_POLICY",
-        ))
-        for part in value.splitlines() if part
-    }, key=len, reverse=True)
-
-
-def _redact_log_line(text, private_values):
-    from inferrsi.harness.records.evidence import sanitized_text
-
-    for value in private_values:
-        text = text.replace(value, "[redacted]")
-    return sanitized_text(text, default="", limit=None)
-
-
 def _turn_summary(log, offset, private_values):
     """Only carry bounded, redacted agent messages, never tool output."""
     messages = []
@@ -67,23 +59,8 @@ def _turn_summary(log, offset, private_values):
                 continue
             item = event.get("item")
             if isinstance(item, dict) and item.get("type") == "agent_message":
-                messages.append(_redact_log_line(str(item.get("text", "")), private_values))
+                messages.append(redact_log_line(str(item.get("text", "")), private_values))
     return "\n".join(messages)[-2400:]
-
-
-def _save_agent_log(log, artifact_directory, *, private_values=None):
-    if log.is_symlink() or not log.is_file():
-        return
-    artifact_directory.mkdir(parents=True, exist_ok=True)
-    if private_values is None:
-        private_values = _private_log_values()
-        encoded_values = {json.dumps(value, ensure_ascii=False)[1:-1] for value in private_values}
-        private_values = sorted(set(private_values) | encoded_values, key=len, reverse=True)
-    with log.open(encoding="utf-8", errors="replace") as source, (
-        artifact_directory / "agent.log"
-    ).open("w", encoding="utf-8") as destination:
-        for line in source:
-            destination.write(_redact_log_line(line, private_values))
 
 
 def _save_codex_usage(log, artifact_directory, prefix):
@@ -101,67 +78,69 @@ def _stream_upstream_logs(campaign, *attempt_patterns):
         for pattern in attempt_patterns
         for suffix in ("*/*/pytest.log", "*/stderr.log")
     ]
-    return _stream_measurement_logs(campaign, patterns, _private_log_values())
+    return stream_measurement_logs(campaign, patterns, private_log_values())
 
 
-@contextmanager
-def _stream_measurement_logs(campaign, patterns, private_values, *, profile_errors=None):
-    campaign = campaign.resolve()
-    offsets = {}
-    stop = Event()
-
-    def drain(*, complete=False):
-        for pattern in patterns:
-            for log in sorted(campaign.glob(pattern)):
-                try:
-                    if (log.is_symlink() or not log.is_file()
-                            or not log.resolve().is_relative_to(campaign)):
-                        continue
-                    with log.open("rb") as stream:
-                        stream.seek(offsets.get(log, 0))
-                        while line := stream.readline():
-                            if not complete and not line.endswith(b"\n"):
-                                break
-                            if log not in offsets:
-                                print(f"\nMeasurement log · {log.relative_to(campaign)}")
-                            text = line.decode("utf-8", errors="replace")
-                            clean = _redact_log_line(text, private_values)
-                            print(clean, end="", flush=True)
-                            retry = log.relative_to(campaign).parts[0] == "retry"
-                            warning = "profiler.py:" in text and (
-                                "[ERROR]" in text or "[WARNING]" in text
-                            )
-                            if profile_errors and (retry or warning):
-                                with profile_errors.open("a", encoding="utf-8") as errors:
-                                    errors.write(f"{log.relative_to(campaign)} {clean}")
-                            offsets[log] = stream.tell()
-                except OSError:
-                    continue
-
-    def monitor():
-        while not stop.wait(1):
-            drain()
-
-    reader = Thread(target=monitor, daemon=True)
-    reader.start()
-    try:
-        yield
-    finally:
-        stop.set()
-        reader.join()
-        drain(complete=True)
+def _run_profile(command, cwd, environment, deadline):
+    """Stop the diagnostic runner and its inner pytest before the final retest."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(command, 0)
+    command = [*command, "--timeout-seconds", str(remaining)]
+    with subprocess.Popen(
+        command, cwd=cwd, env=environment, start_new_session=True,
+    ) as process:
+        try:
+            code = process.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise
+    if code:
+        raise subprocess.CalledProcessError(code, command)
 
 
-def _check_image_policy(policy_json, rule_id, branch, pinned):
-    try:
-        rule = json.loads(policy_json)["rules"][rule_id]
-        expected = rule.get("upstream_ref", "refs/heads/main")
-    except (ValueError, KeyError, TypeError, AttributeError):
-        raise ValueError(f"Missing or invalid CI policy rule: {rule_id}") from None
-    if expected != f"refs/heads/{branch}":
-        raise ValueError(f"Image branch does not match upstream_ref for {rule_id}")
-    if branch != "main" and not pinned:
-        raise ValueError("A non-main image requires a pinned Omni commit")
+def _verified_task(config_path, token):
+    """Bind the signed job identity to the pipeline and task at its Buildkite commit."""
+    import jwt
+    import yaml
+
+    issuer = "https://agent.buildkite.com"
+    keys = jwt.PyJWKClient(issuer + "/.well-known/jwks", timeout=15)
+    claims = jwt.decode(
+        token, keys.get_signing_key_from_jwt(token).key, algorithms=["RS256"],
+        issuer=issuer, audience="inferrsi-omni", options={"require": ["exp", "iat"]},
+    )
+    expected = {
+        "organization_slug": "infermatrixlab", "pipeline_slug": "inferrsi",
+        "job_id": os.environ["BUILDKITE_JOB_ID"], "build_id": os.environ["BUILDKITE_BUILD_ID"],
+        "step_key": os.environ["BUILDKITE_STEP_KEY"],
+        "build_commit": os.environ["BUILDKITE_COMMIT"],
+        "build_branch": os.environ["BUILDKITE_BRANCH"],
+    }
+    if any(not value or claims.get(key) != value for key, value in expected.items()):
+        raise ValueError("Buildkite job identity mismatch")
+    git = ["git", "-c", f"safe.directory={REPOSITORY}", "-C", str(REPOSITORY)]
+    head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    if head != expected["build_commit"]:
+        raise ValueError("Buildkite commit differs from checkout")
+
+    def committed(path):
+        return subprocess.check_output([*git, "show", f"{head}:{path}"])
+
+    groups = yaml.safe_load(committed(".buildkite/test-nightly.yml"))["steps"]
+    step, = [step for group in groups for step in group["steps"]
+             if step["key"] == expected["step_key"] and step.get("agent_sandbox")]
+    path = config_path.relative_to(REPOSITORY).as_posix()
+    if step["env"]["INFERRSI_TEST_AGENT_TASK"] != path:
+        raise ValueError("Unexpected task for this Buildkite step")
+    content = committed(path)
+    if config_path.read_bytes() != content:
+        raise ValueError("Task changed after checkout")
+    return json.loads(content), {**expected, "expires": claims["exp"],
+                                 "task_sha256": hashlib.sha256(content).hexdigest()}
 
 
 def _find_omni_checkout():
@@ -196,34 +175,6 @@ def _model_environment(model):
         weights = snapshot_download(repo_id, revision=revision)
     snapshot = Path(weights).resolve(strict=True)
     return {"INFERRSI_E2E_MODEL_SNAPSHOT": str(snapshot)}
-
-
-def _codex_command(command, environment, *, prepare):
-    base_url = environment.get("INFERRSI_CODEX_BASE_URL")
-    model = environment.get("INFERRSI_CODEX_MODEL")
-    key_names = ("INFERRSI_CODEX_API_KEY", "YIBU_API_KEY")
-    key_name = next((name for name in key_names if environment.get(name)), None)
-    if not (base_url or model or key_name):
-        return command
-    assert Path(command[0]).stem == "codex", "Custom provider requires a Codex agent command"
-    assert base_url and model, "Set INFERRSI_CODEX_BASE_URL and INFERRSI_CODEX_MODEL"
-    if not prepare:
-        assert key_name, "Set INFERRSI_CODEX_API_KEY or YIBU_API_KEY"
-
-    overrides = {
-        "model": json.dumps(model, ensure_ascii=False),
-        "model_provider": '"inferrsi_runner"',
-        "model_providers.inferrsi_runner.name": '"InferRSI runner"',
-        "model_providers.inferrsi_runner.base_url": json.dumps(base_url, ensure_ascii=False),
-        "model_providers.inferrsi_runner.env_key": json.dumps(key_name or key_names[0]),
-        "model_providers.inferrsi_runner.wire_api": '"responses"',
-        "model_providers.inferrsi_runner.requires_openai_auth": "false",
-        "model_providers.inferrsi_runner.supports_websockets": "false",
-    }
-    argv = [command[0]]
-    for key, value in overrides.items():
-        argv.extend(["-c", f"{key}={value}"])
-    return [*argv, *command[1:]]
 
 
 def _managed_session_options(config):
@@ -304,27 +255,44 @@ def test_agent_optimization(tmp_path):
     if not config_path:
         pytest.skip("set INFERRSI_TEST_AGENT_TASK to an approved task JSON")
     config_path = Path(config_path).resolve(strict=True)
+    token = os.environ.pop("INFERRSI_JOB_OIDC", None)
+    if not token:
+        raise ValueError("Automatic Omni startup requires a signed Buildkite job")
+    config, job = _verified_task(config_path, token)
+    del token
     metrics_prefix = metric_prefix(config_path)
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    artifacts = ("buildkite-artifacts" if os.environ.get("BUILDKITE_BUILD_ID")
-                 else os.environ.get("INFERRSI_E2E_ARTIFACT_DIRECTORY"))
+    metrics = {"benchmark": "omni-http-e2e", "verdict": "INCONCLUSIVE"}
+    path = Path("buildkite-artifacts") / f"{metrics_prefix}optimization-metrics.json"
+    with record_metrics(path, metrics) as stage:
+        _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, stage)
+
+
+def _final_accuracy(config, report, campaign, environment, work, artifact, deadline, stage):
+    if not config.get("final_accuracy"):
+        return None
+    assert config["final_accuracy"] == "turbo-t2i"
+    selected = report["selected_candidate"]
+    final = report["final"]
+    if not (selected and selected.get("kind") == "candidate" and selected.get("verified")
+            and final and final["binding"]["verified"]
+            and report["acceptance"]["verdict"] in ("PASS", "FAIL")):
+        return "INCONCLUSIVE"
+    snapshot = (campaign / selected["path"]).resolve(strict=True)
+    assert snapshot.is_relative_to(campaign.resolve())
+    with stage("accuracy"):
+        return check_turbo(snapshot, environment["INFERRSI_E2E_MODEL_SNAPSHOT"], work,
+                           artifact, deadline - time.monotonic())
+
+
+def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, stage):
+    artifact_directory = Path("buildkite-artifacts")
     if platform := config.get("platform"):
         assert sys.platform == platform, f"this task requires platform {platform}"
-    prepare = os.environ.get("INFERRSI_E2E_PREPARE_INTAKE") == "1"
-    ci_policy = None if prepare else os.environ.get("INFERRSI_E2E_CI_POLICY_JSON")
-    ci_rule = None if prepare else os.environ.get("INFERRSI_E2E_CI_RULE")
-    assert bool(ci_policy) == bool(ci_rule), "Set both the CI policy and rule ID"
-    assert prepare or ci_rule, (
-        "Formal runs require INFERRSI_E2E_CI_POLICY_JSON and INFERRSI_E2E_CI_RULE. "
-        "For preparation only, set INFERRSI_E2E_PREPARE_INTAKE=1."
-    )
     project = _find_omni_checkout()
     source_revision = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=project, text=True,
     ).strip()
     pinned = os.getenv("INFERRSI_E2E_OMNI_COMMIT")
-    if ci_policy and (os.getenv("BUILDKITE") or os.getenv("BUILDKITE_BUILD_ID")):
-        _check_image_policy(ci_policy, ci_rule, os.environ["VLLM_OMNI_BRANCH"], pinned)
     if pinned:
         assert source_revision == pinned.lower(), "Image checkout differs from the pinned commit"
     task_prompt = config["prompt"]
@@ -350,7 +318,7 @@ def test_agent_optimization(tmp_path):
     timeout = config.get("agent_timeout_seconds", session["max_minutes"] * 60)
     assert isinstance(agent_command, list) and agent_command
     assert all(isinstance(arg, str) and arg for arg in agent_command)
-    agent_command = _codex_command(agent_command, os.environ, prepare=prepare)
+    agent_command = codex_command(agent_command, os.environ)
     assert type(timeout) in (int, float) and math.isfinite(timeout) and timeout > 0
     omni_config = config["omni_bench"]
     assert omni_config["dataset_id"], "Set omni_bench.dataset_id to the approved dataset ID"
@@ -371,10 +339,13 @@ def test_agent_optimization(tmp_path):
     assert type(count) is int and count > 0, "Set device.count to a positive integer"
     device_scope = f"{count} x {model.strip()}"
     objective = config["intake"]["optimization.objective"]
+    requirement = (
+        f"at least {minimum_gain:g}% improvement" if minimum_gain else "strict improvement"
+    )
     task_prompt = (
         f"Optimize {config['model']['repo_id']} on {device_scope}. "
         f"Run {options['--scope']}. {objective}. "
-        f"Final retest requires at least {minimum_gain:g}% improvement in {primary_metric} "
+        f"Final retest requires {requirement} in {primary_metric} "
         "in every scenario. Smaller gains can be retained during search. Keep improving "
         "the retained version until the target is reached or the search budget runs out. "
         f"No comparison may regress by more than {tolerance:g}%.\n{task_prompt.strip()}"
@@ -407,6 +378,8 @@ def test_agent_optimization(tmp_path):
         project, staged / "upstream-omni", omni_config["upstream_cases"],
         config["model"]["repo_id"], serve_args=omni_config.get("serve_args"),
         concurrency=omni_config.get("concurrency"),
+        deploy_updates=omni_config.get("deploy_updates"),
+        expected_params=omni_config.get("expected_params"),
     )
 
     campaign = tmp_path / "campaign"
@@ -423,7 +396,6 @@ def test_agent_optimization(tmp_path):
             "GH_TOKEN", "GITHUB_TOKEN", "HF_TOKEN",
             "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
             "INFERRSI_PR_GIT_NAME", "INFERRSI_PR_GIT_EMAIL",
-            "INFERRSI_E2E_CI_POLICY_JSON", "INFERRSI_E2E_CI_RULE",
         } | agent_keys},
         "PYTHONPATH": os.pathsep.join(pythonpath),
     }
@@ -443,62 +415,65 @@ def test_agent_optimization(tmp_path):
         config, options, project, tmp_path, cli, environment, measure, quality,
     )
     start_args.extend(["--intake", str(intake)])
-    policy_file = None
+    start = [
+        *cli, "session", "start", "project", "--repo", str(project),
+        "--directory", str(campaign), "--measure-command", measure,
+        "--quality-command", quality, *start_args,
+    ]
+    prepared = json.loads(subprocess.check_output(
+        [*start, "--prepare-intake"], cwd=config_path.parent, env=environment,
+    ))
+
+    ci_rule = job["job_id"]
+    scope = prepared["ci_launch_scope_sha256"]
+    if not scope or job["expires"] <= time.time():
+        raise ValueError("Missing launch scope or expired Buildkite job")
+    policy = {"schema_version": 1, "rules": {ci_rule: {
+        "enabled": True,
+        "expires_at": datetime.fromtimestamp(job["expires"], timezone.utc).isoformat(),
+        "launch_scope_sha256": scope,
+        "upstream_repository": "https://github.com/vllm-project/vllm-omni.git",
+        "upstream_ref": "refs/heads/main",
+    }}}
+    policy_file = tmp_path / "ci-policy.json"
+    policy_file.touch(mode=0o600, exist_ok=False)
     try:
-        if ci_rule:
-            policy_path = tmp_path / "ci-policy.json"
-            policy_path.touch(mode=0o600, exist_ok=False)
-            policy_file = policy_path
-            policy_file.write_text(ci_policy, encoding="utf-8")
-            start_args.extend(["--ci-policy", str(policy_file), "--ci-rule", ci_rule])
+        policy_file.write_text(json.dumps(policy), encoding="utf-8")
         subprocess.run(
-            [
-                *cli, "session", "start", "project", "--repo", str(project),
-                "--directory", str(campaign), "--measure-command", measure,
-                "--quality-command", quality, *start_args,
-                *(["--prepare-intake"] if prepare else []),
-            ],
-            cwd=config_path.parent,
-            env=environment,
-            check=True,
+            [*start, "--ci-policy", str(policy_file), "--ci-rule", ci_rule],
+            cwd=config_path.parent, env=environment, check=True,
         )
     finally:
-        if policy_file is not None:
-            policy_file.unlink(missing_ok=True)
-    if prepare:
-        if artifacts:
-            artifact_directory = Path(artifacts)
-            artifact_directory.mkdir(parents=True, exist_ok=True)
-            for name in ("intake.json", "acceptance.yaml"):
-                shutil.copyfile(tmp_path / name, artifact_directory / name)
-        return
-    if artifacts and ci_rule:
-        artifact_directory = Path(artifacts)
-        artifact_directory.mkdir(parents=True, exist_ok=True)
-        plan = json.loads((campaign / "plan.json").read_text(encoding="utf-8"))
-        receipt = json.loads(
-            (campaign / plan["intake_receipt"]).read_text(encoding="utf-8"),
-        )
-        intake_bytes = (campaign / "intake.json").read_bytes()
-        assert hashlib.sha256(intake_bytes).hexdigest() == receipt["sha256"]
-        authorization = json.loads(intake_bytes)["ci_authorization"]
-        assert authorization["rule"] == ci_rule
-        (artifact_directory / "ci-authorization.json").write_text(
-            json.dumps({
-                "baseline_revision": source_revision,
-                "intake_sha256": receipt["sha256"],
-                "authorization": authorization,
-            }, indent=2) + "\n",
-            encoding="utf-8",
-        )
-    with _stream_upstream_logs(campaign, "baseline/attempt-*"):
+        policy_file.unlink(missing_ok=True)
+    artifact_directory.mkdir(parents=True, exist_ok=True)
+    from inferrsi.harness.manager import read_session_records
+
+    plan, initial_state, _ = read_session_records(campaign)
+    # Use the Harness clock for the entire run, including baseline time.
+    deadline = time.monotonic() + (initial_state["deadline"] - time.time())
+    search_deadline = deadline - plan["final_reserve_seconds"]
+    receipt = json.loads(
+        (campaign / plan["intake_receipt"]).read_text(encoding="utf-8"),
+    )
+    intake_bytes = (campaign / "intake.json").read_bytes()
+    assert hashlib.sha256(intake_bytes).hexdigest() == receipt["sha256"]
+    authorization = json.loads(intake_bytes)["ci_authorization"]
+    assert authorization["rule"] == ci_rule
+    (artifact_directory / "ci-authorization.json").write_text(
+        json.dumps({
+            "baseline_revision": source_revision,
+            "intake_sha256": receipt["sha256"],
+            "authorization": authorization,
+            "buildkite": job,
+        }, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    with stage("baseline"), _stream_upstream_logs(campaign, "baseline/attempt-*"):
         subprocess.run(
             [*cli, "session", "baseline", "--directory", str(campaign)],
             cwd=config_path.parent, env=environment, check=True,
         )
-    def profile_retained(evidence_id, remaining):
-        from inferrsi.harness.manager import read_session_records
-
+    def profile_retained(evidence_id, profile_deadline):
         _, state, _ = read_session_records(campaign)
         retained = state["comparison_parent"]
         snapshot = (campaign / retained["path"]).resolve(strict=True)
@@ -506,27 +481,25 @@ def test_agent_optimization(tmp_path):
         output = tmp_path / "round-profiling" / evidence_id
         output.mkdir(parents=True)
         profile_result = output / "summary.json"
-        with _stream_measurement_logs(
-            output, ["*/pytest.log", "retry/*/pytest.log"], _private_log_values(),
-            profile_errors=Path(artifacts) / f"profile-{evidence_id}.log" if artifacts else None,
+        with stage("profile"), stream_measurement_logs(
+            output, ["*/pytest.log", "retry/*/pytest.log"], private_log_values(),
+            profile_errors=artifact_directory / f"profile-{evidence_id}.log",
         ):
-            subprocess.run(
+            _run_profile(
                 [*benchmark, "profile-snapshot", str(profile_result), "--snapshot", str(snapshot),
-                 "--protocol", str(staged), "--timeout-seconds", str(remaining)],
-                cwd=config_path.parent, env=environment, check=True, timeout=remaining,
+                 "--protocol", str(staged)],
+                config_path.parent, environment, profile_deadline,
             )
         summary = json.loads(profile_result.read_text(encoding="utf-8"))
         summary.update(evidence_id=evidence_id, snapshot_sha256=retained["sha256"],
                        retained_score=retained["score"])
         summary_text = json.dumps(summary, indent=2) + "\n"
-        if artifacts:
-            artifact_directory = Path(artifacts)
-            (artifact_directory / f"{metrics_prefix}round-profile-{evidence_id}.json").write_text(
-                summary_text, encoding="utf-8",
-            )
-            baseline_profile = artifact_directory / f"{metrics_prefix}baseline-profile-summary.json"
-            if retained["kind"] == "baseline" and not baseline_profile.exists():
-                baseline_profile.write_text(summary_text, encoding="utf-8")
+        (artifact_directory / f"{metrics_prefix}round-profile-{evidence_id}.json").write_text(
+            summary_text, encoding="utf-8",
+        )
+        baseline_profile = artifact_directory / f"{metrics_prefix}baseline-profile-summary.json"
+        if retained["kind"] == "baseline" and not baseline_profile.exists():
+            baseline_profile.write_text(summary_text, encoding="utf-8")
         return summary
     prompt = (
         f"{task_prompt.strip()}\n\n"
@@ -586,7 +559,8 @@ def test_agent_optimization(tmp_path):
         )
     prompt += (
         f"Submit revisions with {relay} round --hypothesis '<your hypothesis>'. "
-        "If a candidate blocks the session with a tensor device mismatch, inspect the "
+        "Fix static rejections and resubmit with the same profile ID. No round was used. "
+        "If the relay confirms a candidate code failure, inspect the "
         "failure and undo only the failed edits to restore the exact comparison parent. "
         f"Use {relay} resume --reason '<diagnosis and changes reverted>'. "
         "If resume succeeds, keep the failed round in the budget, profile the retained "
@@ -601,37 +575,35 @@ def test_agent_optimization(tmp_path):
     agent_failure = None
     final_initiators = {}
     try:
-        with _stream_upstream_logs(
+        with stage("optimization"), _stream_upstream_logs(
             campaign, "rounds/round-*/attempt-*", "final/attempt-*",
         ):
             search_summary, final_initiators = run_agent(
                 agent_command, tmp_path / "agent-prompt.txt", agent_log, project,
-                environment, agent_environment, timeout, cli, campaign,
+                environment, agent_environment, min(timeout, deadline - time.monotonic()),
+                cli, campaign, stage=stage, search_deadline=search_deadline,
                 profile=profile_retained if profiling is not None else None,
                 minimum_score=1 + minimum_gain / 100,
                 summarize_turn=_turn_summary if using_codex else None,
-                private_values=_private_log_values(),
+                private_values=private_log_values(),
             )
     except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as failure:
         agent_failure = failure
         if isinstance(failure, subprocess.TimeoutExpired):
             print("Optimization search stopped: agent or measurement timed out.", flush=True)
-        if not artifacts:
-            raise
     finally:
-        if artifacts:
-            artifact_directory = Path(artifacts)
-            _save_agent_log(agent_log, artifact_directory)
-            if using_codex and agent_log.is_file():
-                usage = _save_codex_usage(agent_log, artifact_directory, metrics_prefix)
+        save_redacted_log(agent_log, artifact_directory / f"{metrics_prefix}agent.log")
+        if using_codex and agent_log.is_file():
+            usage = _save_codex_usage(agent_log, artifact_directory, metrics_prefix)
 
     try:
-        subprocess.run(
-            [*cli, "export", "--input", str(campaign), "--output", str(export)],
-            cwd=config_path.parent,
-            env=environment,
-            check=True,
-        )
+        with stage("export"):
+            subprocess.run(
+                [*cli, "export", "--input", str(campaign), "--output", str(export)],
+                cwd=config_path.parent,
+                env=environment,
+                check=True,
+            )
     except subprocess.CalledProcessError as export_error:
         if agent_failure is not None:
             raise agent_failure from export_error
@@ -641,32 +613,46 @@ def test_agent_optimization(tmp_path):
     final = report["final"]
     final_id = final["attempt_id"] if final else None
     initiator = final_initiators.get(final_id)
-    if artifacts:
-        artifact_directory = Path(artifacts)
-        (artifact_directory / f"{metrics_prefix}final-retest.json").write_text(
-            json.dumps({
-                "baseline_revision": source_revision,
-                "campaign_result_sha256": hashlib.sha256(report_bytes).hexdigest(),
-                "final_attempt_id": final_id,
-                "final_retest_initiator": initiator,
-                "attempt_initiators": final_initiators,
-                "binding_verified": bool(final and final["binding"]["verified"]),
-                "verdict": report["acceptance"]["verdict"],
-            }, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        write_optimization_metrics(
-            artifact_directory / f"{metrics_prefix}optimization-metrics.json", campaign, report,
-            source_revision=source_revision, dataset=omni_config["dataset_id"],
-            primary_metric=primary_metric, usage=usage,
-        )
+    selected = report["selected_candidate"]
+    performance = report["acceptance"]["verdict"]
+    accuracy = _final_accuracy(
+        config, report, campaign, environment, tmp_path / "accuracy",
+        artifact_directory / f"{metrics_prefix}accuracy.json", deadline, stage,
+    )
+    if accuracy is not None:
+        metrics.update(performance_verdict=performance, accuracy_verdict=accuracy)
+        print(f"Final performance={performance}, accuracy={accuracy}", flush=True)
+        if accuracy != "PASS":
+            report = {**report, "acceptance": {
+                **report["acceptance"], "delivery_accepted": False,
+                "verdict": "FAIL" if performance == "FAIL" else accuracy,
+            }}
+    (artifact_directory / f"{metrics_prefix}final-retest.json").write_text(
+        json.dumps({
+            "baseline_revision": source_revision,
+            "campaign_result_sha256": hashlib.sha256(report_bytes).hexdigest(),
+            "final_attempt_id": final_id,
+            "final_retest_initiator": initiator,
+            "attempt_initiators": final_initiators,
+            "binding_verified": bool(final and final["binding"]["verified"]),
+            "performance_verdict": performance,
+            "accuracy_verdict": accuracy,
+            "verdict": report["acceptance"]["verdict"],
+        }, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    metrics.update(optimization_metrics(
+        campaign, report,
+        source_revision=source_revision, dataset=omni_config["dataset_id"],
+        primary_metric=primary_metric, usage=usage,
+    ))
     if agent_failure is not None:
         raise agent_failure
-    selected = report["selected_candidate"]
     assert selected and selected.get("kind") == "candidate", (
         search_summary or "No optimized candidate was selected.", report["acceptance"],
     )
     assert final and final["binding"]["verified"], report["acceptance"]
+    assert accuracy in (None, "PASS"), f"Turbo T2I accuracy: {accuracy}"
     assert initiator in ("agent", "pytest_fallback"), "Final retest has no recorded initiator"
     assert report["acceptance"]["delivery_accepted"], report["acceptance"]
     primary = next(
@@ -694,6 +680,7 @@ def test_agent_optimization(tmp_path):
         checked_gate = performance_gate(
             measurement["comparison"], tolerance,
             primary_metric=primary_metric, min_improvement_pct=minimum_gain,
+            no_regression_metrics=gate_config.get("no_regression_metrics", ()),
         )
         assert gate == checked_gate and checked_gate["passed"], checked_gate
         final_measurements.append({
@@ -721,20 +708,18 @@ def test_agent_optimization(tmp_path):
     )
     patch_file = export / "vllm-omni-optimization.patch"
     patch_file.write_bytes(patch.stdout)
-    if artifacts:
-        artifact_directory = Path(artifacts)
-        artifact_directory.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(patch_file, artifact_directory / patch_file.name)
-        if config.get("upstream_pr"):
-            (artifact_directory / "publication.json").write_text(
-                json.dumps({
-                    "schema_version": 2,
-                    "metrics_prefix": metrics_prefix,
-                    "baseline_revision": source_revision,
-                    "patch_sha256": hashlib.sha256(patch.stdout).hexdigest(),
-                    "final_attempt_id": final_id,
-                    "final_retest_initiator": initiator,
-                    "final_measurements": final_measurements,
-                }, indent=2) + "\n",
-                encoding="utf-8",
-            )
+    artifact_directory.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(patch_file, artifact_directory / patch_file.name)
+    if config.get("upstream_pr"):
+        (artifact_directory / "publication.json").write_text(
+            json.dumps({
+                "schema_version": 2,
+                "metrics_prefix": metrics_prefix,
+                "baseline_revision": source_revision,
+                "patch_sha256": hashlib.sha256(patch.stdout).hexdigest(),
+                "final_attempt_id": final_id,
+                "final_retest_initiator": initiator,
+                "final_measurements": final_measurements,
+            }, indent=2) + "\n",
+            encoding="utf-8",
+        )

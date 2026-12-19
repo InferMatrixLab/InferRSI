@@ -598,14 +598,16 @@ def _build_ttft_fixture(
     monkeypatch.setenv("ASCEND_VISIBLE_DEVICES", "6,7")
     monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES", raising=False)
 
-    prepared = tmp_path / "prepared-ttft"
+    reference = tmp_path / "reference-ttft"
     prep = subprocess.run(
         [
             sys.executable,
             str(task_dir / "benchmark.py"),
-            "prepare",
+            "prepare-baseline",
+            "--repo", str(repo),
+            "--model-path", str(model),
             "--output-dir",
-            str(prepared),
+            str(reference),
             "--profile",
             "a2",
             "--image-digest",
@@ -638,79 +640,16 @@ def _build_ttft_fixture(
     )
     assert json.loads(prep.stdout)["task_id"] == "qwen4-35b-ttft-npu-v1"
 
-    port = _free_port()
-    base_ident = tmp_path / "base-ttft-identity.json"
-    base_trial = tmp_path / "base-ttft-trial"
-    srv = subprocess.Popen(
-        [
-            sys.executable,
-            str(prepared / "baseline.py"),
-            "--model-path",
-            str(model),
-            "--port",
-            str(port),
-            "--host",
-            "127.0.0.1",
-            "--profile",
-            "a2",
-            "--vllm-ascend-dir",
-            str(repo),
-            "--image-digest",
-            TEST_IMAGE_DIGEST,
-            "--identity-output",
-            str(base_ident),
-            "--verify-assets",
-            "full",
-            "--ready-timeout-seconds",
-            "30",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    try:
-        deadline = time.monotonic() + 20.0
-        while not base_ident.is_file() and time.monotonic() < deadline:
-            assert srv.poll() is None, srv.stdout.read().decode("utf-8", "replace")
-            time.sleep(0.05)
-        assert base_ident.is_file()
-        col = subprocess.run(
-            [
-                sys.executable,
-                str(task_dir / "benchmark.py"),
-                "collect",
-                "--prepared",
-                str(prepared),
-                "--service-identity",
-                str(base_ident),
-                "--endpoint",
-                f"http://127.0.0.1:{port}/v1/chat/completions",
-                "--model",
-                "qwen4-35B",
-                "--tokenizer-path",
-                str(model),
-                "--timeout-seconds",
-                "30",
-                "--output-dir",
-                str(base_trial),
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
-        )
-        assert json.loads(col.stdout)["status"] == "collected"
-    finally:
-        srv.terminate()
-        srv.wait(timeout=15)
+    assert json.loads((reference / "verified.json").read_bytes())["status"] == "verified"
 
     return {
         "task_dir": task_dir,
-        "prepared": prepared,
+        "prepared": reference / "prepared",
         "repo": repo,
         "commit": commit,
         "model": model,
-        "base_trial": base_trial,
-        "base_ident": base_ident,
+        "base_trial": reference / "baseline",
+        "base_ident": reference / "baseline-identity.json",
     }
 
 
@@ -1454,7 +1393,12 @@ def test_ttft_iterative_static_rejections_and_tamper_guards(tmp_path, monkeypatc
     (fx["prepared"] / "policy.json").write_bytes(orig_policy)
 
 
-def test_ttft_full_managed_iterative_session_and_final(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("startup_error", [
+    None, "AttributeError", "ModuleNotFoundError", "KeyError",
+])
+def test_ttft_full_managed_iterative_session_and_final(
+    tmp_path, monkeypatch, capsys, startup_error,
+):
     fx = _build_ttft_fixture(tmp_path, monkeypatch)
     real_resources = registry.task_resources
     monkeypatch.setattr(
@@ -1511,11 +1455,17 @@ def test_ttft_full_managed_iterative_session_and_final(tmp_path, monkeypatch, ca
     assert cli_main(diagnosis_args(session, "session")) == 0
     capsys.readouterr()
 
+    broken_source = {
+        "AttributeError": "PREFILL_DELAY_S = object().missing\n",
+        "ModuleNotFoundError": "import missing_candidate_backend\n",
+        "KeyError": 'PREFILL_DELAY_S = {}["key"]\n',
+    }
     r1_patch = _make_patch_from_repo(
         fx["repo"],
         fx["commit"],
         {
             "vllm_ascend/tune.py": (
+                broken_source[startup_error] if startup_error else
                 "PREFILL_DELAY_S = 0.02\nCHUNK_DELAY_S = 0.005\nCORRUPT_NEEDLE = True\n"
             )
         },
@@ -1539,6 +1489,11 @@ def test_ttft_full_managed_iterative_session_and_final(tmp_path, monkeypatch, ca
     r1_status = json.loads(capsys.readouterr().out)
     assert r1_status["state"] == "active"
     assert r1_status["best"]["kind"] == "baseline"
+    if startup_error:
+        assessment = r1_status["latest_observation"]["assessment"]
+        assert assessment["reason"] == "candidate_code_error"
+        assert assessment["diagnostic"] == f"{startup_error} at vllm_ascend/tune.py:1"
+        assert assessment["score"] is None and not assessment["eligible"]
 
     r2_patch = _make_patch_from_repo(
         fx["repo"],
@@ -1605,7 +1560,9 @@ def test_ttft_full_managed_iterative_session_and_final(tmp_path, monkeypatch, ca
     assert summary["optimization_speedup"] > 1.5
     state = json.loads((session / "state.json").read_bytes())
     assert state["rounds"][0]["assessment"]["status"] == "candidate_failure"
-    assert state["rounds"][0]["assessment"]["reason"] == "quality_or_guardrail_rejected"
+    assert state["rounds"][0]["assessment"]["reason"] == (
+        "candidate_code_error" if startup_error else "quality_or_guardrail_rejected"
+    )
     assert state["rounds"][1]["assessment"]["verdict"] == "FAIL"
     assert state["rounds"][1]["selection"]["outcome"] == "adopted"
     assert state["rounds"][2]["assessment"]["verdict"] == "PASS"

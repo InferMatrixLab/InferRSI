@@ -11,6 +11,35 @@ Decode 阶段 TPOT（同时记录 MTP-3 下的 SSE chunk ITL 作为参考指标�
 `inferrsi session start benchmark qwen4-35b-ttft-npu`），发现与 `--help` 仅依赖标准库，
 不导入 `torch`、`torch_npu`、`vllm` 或 `vllm_ascend`。
 
+## Buildkite 双卡运行
+
+在受信任的 Buildkite 夜间构建中设置以下变量。Qwen4 与 Qwen-Image 同属
+`test-nightly.yml` 的 `RSI Test` 组。未启用 Qwen4 时，无需设置它的镜像和基线参数。
+
+```dotenv
+NIGHTLY=1
+BENCHMARK_TASKS=qwen4-35b-ttft-npu
+```
+
+省略 `BENCHMARK_TASKS` 时同时启用两个任务。Qwen4 的 CPU 构建任务使用
+`tests/e2e/qwen4_ttft/Dockerfile` 从参考镜像内的 vLLM-Ascend 安装信息解析源码提交，
+无法唯一确认时停止构建。编译对应提交后推送到 SWR，缓存标签为
+`build-cache-arm64-qwen4-ttft`。四个优化任务在 `910B4_2` 队列按推送摘要拉取，
+无需手填 `QWEN4_TTFT_IMAGE`。镜像内 `/workspace/vllm-ascend` 是包含构建产物的干净 Git 工作树。
+调度侧通过 `ASCEND_VISIBLE_DEVICES` 提供两张卡。模型须提前放在共享模型目录的
+`Qwen4-35B-A3B-w4a8` 子目录，运行时完整校验题包资产清单。
+可用 `QWEN4_TTFT_MODEL` 覆盖本地权重路径。CI 从
+`tests/e2e/qwen4_ttft/acceptance.json` 读取验收要求，指标文件同时记录源码提交、镜像摘要和门槛。
+
+本地单独测量基线使用 `inferrsi benchmarks run qwen4-35b-ttft-npu prepare-baseline`。
+沿用下文 `prepare` 的参数，另传 `--repo` 指向干净的 vLLM-Ascend 源码目录，
+`--model-path` 指向本地权重，`--output-dir` 指向尚未创建的目录。
+题包检查基线提交，启动独立服务，完成采集并清理服务后校验结果。
+
+输出目录中的 `prepared/`、`baseline/` 和 `baseline-identity.json` 分别供优化会话的
+`--prepared`、`--reference-trial` 和 `--reference-identity` 使用。
+`verified.json` 记录基线指标。仅完成基线校验时，性能提升结论仍为 `INCONCLUSIVE`。
+
 ## 题包文件与职责
 
 | 文件 | 作用 |

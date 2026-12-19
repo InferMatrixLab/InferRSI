@@ -1,5 +1,5 @@
 ARG ASCEND_BASE_IMAGE=quay.io/atlas-ci/vllm-ascend:v0.35.0
-FROM ${ASCEND_BASE_IMAGE}
+FROM ${ASCEND_BASE_IMAGE} AS agent
 
 USER root
 ARG NODE_VERSION=22.23.5
@@ -27,41 +27,41 @@ RUN set -eu; \
     npm install --global --no-audit --no-fund "@openai/codex@${CODEX_VERSION}"; \
     npm cache clean --force
 
+ARG PIP_INDEX_URL
+RUN python3 -m pip install --no-cache-dir 'ruff>=0.11,<1' && ruff --version
+
+FROM agent AS qwen-http
+ARG QWEN_REPOSITORY
+ARG QWEN_REVISION
+ENV PYTHONPATH=/workspace/inferrsi/src:/opt/qwen/deps:/opt/qwen \
+    HF_HUB_OFFLINE=0
+RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh set -eu; \
+    git init -q /opt/source; \
+    sh /tmp/git-retry.sh -C /opt/source fetch --depth=1 --no-tags "$QWEN_REPOSITORY" "$QWEN_REVISION"; \
+    git -C /opt/source checkout --detach "$QWEN_REVISION"; \
+    test -f /opt/source/tests/e2e/accuracy/qwen_image_21/run_ci.sh; \
+    codex --version
+ENTRYPOINT []
+
+FROM agent AS omni
 ENV PYTHONPATH=/workspace/inferrsi/src \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 
 WORKDIR /workspace/inferrsi
-ARG PIP_INDEX_URL
-ARG RSI_TEST_IMAGE=0
-COPY direct-codex-constraints.txt /opt/inferrsi/direct-codex-constraints.txt
 # Upstream runtime fixtures import pytest_asyncio even with autoload disabled.
-# The Omni packages below follow upstream requirements/common.txt for the Qwen image path.
+# MiniCPM Code2Wav loads the speaker model with ONNX Runtime's CPU provider.
 RUN set -eu; \
-    set -- diffusers==0.42.1 'accelerate>=1.13.0,<2'; \
-    if [ "${RSI_TEST_IMAGE}" = 1 ]; then \
-        set -- --constraint /opt/inferrsi/direct-codex-constraints.txt \
-            transformers diffusers accelerate kernels; \
-    fi; \
+    set -- diffusers==0.42.1 'accelerate>=1.13.0,<2' 'soundfile>=0.12,<1' scipy; \
     python3 -m pip install --no-cache-dir "$@" \
         'pytest>=7.4' 'pytest-asyncio==1.4.0' 'PyYAML>=6.0' 'tomli>=2.0; python_version < "3.11"' \
         'aenum==3.1.16' 'omegaconf>=2.3.0' 'janus>=1.0.0' 'prettytable>=3.8.0' \
-        'cache-dit==1.5.0' \
-        huggingface_hub requests prometheus-client jiwer zhon \
+        'cache-dit==1.5.0' 'onnxruntime>=1.23.2' \
+        'PyJWT[crypto]>=2.10.1,<3' huggingface_hub requests prometheus-client jiwer zhon \
+    && python3 -c 'import onnxruntime as ort; assert "CPUExecutionProvider" in ort.get_available_providers()' \
     && node --version \
     && codex --version \
     && python3 -m pytest --noconftest --version
-
-# Check the fixture and the lazy Ascend RoPE import without loading torch_npu
-# on the CPU build worker. Test collection alone never executes the latter.
-RUN if [ "$RSI_TEST_IMAGE" = 1 ]; then \
-        python3 -c 'import ast, sys; from importlib.util import find_spec; from pathlib import Path; \
-            (Path(find_spec("vllm").origin).parent / "v1/sample/sampler.py").stat(); \
-            rope = Path(find_spec("diffusers").origin).parent / "models/transformers/transformer_qwenimage21.py"; \
-            tree = ast.parse(rope.read_bytes(), filename=str(rope)); \
-            any(isinstance(n, ast.FunctionDef) and n.name == "apply_rotary_emb_qwen" for n in tree.body) \
-                or sys.exit("Missing Qwen-Image 2.1 apply_rotary_emb_qwen")'; \
-    fi
 
 RUN set -eu; \
     tbe=$(find /usr/local/Ascend -type d -path '*/python/site-packages/tbe' -print -quit); \
@@ -69,25 +69,29 @@ RUN set -eu; \
     site=$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))'); \
     dirname "$tbe" > "$site/inferrsi-cann.pth"
 
+# Keep the reference worker's required version out of the performance runtime.
+RUN python3 -m pip install --no-cache-dir --no-deps torchmetrics==1.8.2 lightning-utilities==0.15.2 \
+    && python3 -m pip install --no-cache-dir --no-deps --target /opt/inferrsi/turbo-reference diffusers==0.42.0
+
+# step-audio2 provides the cosyvoice2 classes referenced by MiniCPM's flow.yaml.
+# Keep the Ascend image's NumPy when resolving the audio and ONNX dependencies.
+RUN python3 -m pip install --no-cache-dir \
+    "numpy==$(python3 -c 'import numpy; print(numpy.__version__)')" \
+    's3tokenizer==0.3.0' 'hyperpyyaml>=1.2.0' 'onnx>=1.16.0' 'step-audio2==1.0.0'
+
+ARG TURBO_TEST_URL
+ARG QWEN_REVISION
 ARG VLLM_OMNI_COMMIT
 ARG VLLM_OMNI_TRACK_MAIN=0
 ARG VLLM_OMNI_BRANCH=main
 ENV VLLM_OMNI_BRANCH=$VLLM_OMNI_BRANCH
 ARG VLLM_OMNI_GIT_URL=https://github.com/vllm-project/vllm-omni.git
-RUN set -eu; \
+RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh set -eu; \
     if [ -n "$VLLM_OMNI_COMMIT" ]; then \
         checkout=/workspace/vllm-omni; \
         git init -q "$checkout"; \
         git -C "$checkout" remote add origin "$VLLM_OMNI_GIT_URL"; \
-        fetch_upstream() { \
-            for attempt in 1 2 3; do \
-                if git -C "$checkout" -c http.version=HTTP/1.1 \
-                    fetch --no-tags "$@"; then return 0; fi; \
-                if [ "$attempt" -eq 3 ]; then return 1; fi; \
-                printf 'vLLM-Omni fetch attempt %s failed; retrying\n' "$attempt" >&2; \
-                sleep "$((attempt * 5))"; \
-            done; \
-        }; \
+        fetch_upstream() { sh /tmp/git-retry.sh -C "$checkout" fetch --no-tags "$@"; }; \
         if [ "$VLLM_OMNI_TRACK_MAIN" = 1 ]; then \
             fetch_upstream origin "$VLLM_OMNI_COMMIT"; \
             git -C "$checkout" update-ref refs/remotes/origin/main "$VLLM_OMNI_COMMIT"; \
@@ -99,7 +103,52 @@ RUN set -eu; \
         git -C "$checkout" checkout --detach "$VLLM_OMNI_COMMIT"; \
         git -C "$checkout" fsck --connectivity-only --no-dangling; \
         test "$(git -C "$checkout" rev-parse HEAD)" = "$VLLM_OMNI_COMMIT"; \
+        if [ -n "$QWEN_REVISION" ]; then \
+            if [ "$QWEN_REVISION" != "$VLLM_OMNI_COMMIT" ]; then \
+                fetch_upstream --depth=1 "$TURBO_TEST_URL" "$QWEN_REVISION"; \
+            fi; \
+            suite=/opt/inferrsi/turbo-suite; \
+            mkdir -p "$suite"; \
+            git -C "$checkout" archive "$QWEN_REVISION" tests > /tmp/turbo-tests.tar; \
+            tar -xf /tmp/turbo-tests.tar -C "$suite"; \
+            rm /tmp/turbo-tests.tar; \
+            test -f "$suite/tests/e2e/accuracy/qwen_image_21/run_accuracy.py"; \
+            printf '%s\n' "$QWEN_REVISION" > "$suite/revision"; \
+        fi; \
     fi
+
+# Check lazy Code2Wav and English Seed-TTS dependencies without an NPU or weights.
+RUN --network=none <<'SH'
+set -e
+if [ -z "$VLLM_OMNI_COMMIT" ]; then exit 0; fi
+cd /workspace/vllm-omni
+export TORCH_DEVICE_BACKEND_AUTOLOAD=0 VLLM_PLUGINS="" OMP_NUM_THREADS=1
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/usr/local/Ascend/cann/aarch64-linux/devlib"
+python3 - <<'PY'
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    version("stepaudio2-minicpmo")
+except PackageNotFoundError:
+    pass
+else:
+    raise RuntimeError("stepaudio2-minicpmo conflicts with step-audio2")
+
+from cosyvoice2.flow.flow import CausalMaskedDiffWithXvec
+from cosyvoice2.flow.decoder_dit import DiT
+from cosyvoice2.flow.flow_matching import CausalConditionalCFM
+from cosyvoice2.transformer.upsample_encoder_v2 import UpsampleConformerEncoderV2
+from vllm_omni.model_executor.models.step_audio2.step_audio2_token2wav import StepAudio2Token2WavCore
+from vllm_omni.model_executor.models.minicpmo_4_5.minicpmo_4_5_code2wav import MiniCPMO45Code2Wav
+from vllm_omni.model_executor.models.cosyvoice3.speaker_embedding_torch import get_campplus_torch
+from transformers import AutoFeatureExtractor, WavLMModel, WhisperForConditionalGeneration, WhisperProcessor
+from vllm_omni.benchmarks.data_modules.seed_tts_eval import process_one_official
+
+if process_one_official("hello", "hello world", "en")[0] != 0.5:
+    raise RuntimeError("Seed-TTS English WER self-check failed")
+print("Code2Wav, speaker embedding, English WER and WavLM import checks passed")
+PY
+SH
 
 ENTRYPOINT []
 CMD ["python3", "-m", "pytest", "tests/e2e/test_agent_optimization.py", "-v"]

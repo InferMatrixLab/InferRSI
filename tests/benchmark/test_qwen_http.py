@@ -29,7 +29,7 @@ def put(root, name, obj):
     path.write_text(json.dumps(obj, allow_nan=False), encoding="utf-8")
 
 
-def fixture_ci(path, model, *, latency=5, ssim=0.99, psnr=40, skip=False, patch=""):
+def fixture_ci(path, model, *, latency=5, ssim=0.99, psnr=40, skip=False, patch="", offload=False):
     passed = ssim >= 0.99 and float(psnr) >= 40
     problem = "" if passed else "<failure/>"
     path.mkdir(parents=True)
@@ -39,6 +39,9 @@ def fixture_ci(path, model, *, latency=5, ssim=0.99, psnr=40, skip=False, patch=
         '<testcase name="test_qwen_image_21_matches_reference">' + problem
         + '</testcase></testsuite></testsuites>', encoding="utf-8")
     status = "M  vllm_omni/a.py" if patch else ""
+    if offload:
+        suite = Path(SPEC["entrypoint"]).parent.as_posix()
+        status = f"M {suite}/http_server.py\n M {suite}/run_reference.py\n{status}".strip()
     for file in ("performance/server.json", "accuracy/native/server.json"):
         put(path, file, {"commit": SPEC["revision"], "status": status,
                          "checkout": "/engine", "import": "/engine/vllm_omni/__init__.py",
@@ -47,7 +50,8 @@ def fixture_ci(path, model, *, latency=5, ssim=0.99, psnr=40, skip=False, patch=
                                      "--served-model-name", SPEC["model"], "--enforce-eager",
                                      "--dtype", "bfloat16", "--num-gpus", "1",
                                      "--tensor-parallel-size", "1", "--usp", "1",
-                                     "--max-num-seqs", "1"]})
+                                     "--max-num-seqs", "1",
+                                     *(["--enable-cpu-offload"] if offload else [])]})
     counts = {"completed_requests": 6, "failed_requests": 0}
     put(path, "performance/summary.json", {
         **counts, "model": SPEC["model"], "latency_median_s": latency,
@@ -64,7 +68,8 @@ def fixture_ci(path, model, *, latency=5, ssim=0.99, psnr=40, skip=False, patch=
         "model": SPEC["model"], "case": "t2i", "metrics": {"ssim": ssim, "psnr_db": psnr},
         "accuracy_passed": passed})
     put(path, "accuracy/reference/reference.json", {
-        "assets": assets, "device": "Ascend910B1", "versions": {"diffusers": "0.42.0"},
+        "assets": assets, "device": "Ascend910B4" if offload else "Ascend910B1",
+        "versions": {"diffusers": "0.42.0"}, "cpu_offload": offload,
         "generator_device": "cpu", "use_kv_cache": True,
         "sigmas": SPEC["sigmas"], "requests": [SPEC["case"]]})
     if patch is not None:
@@ -84,6 +89,21 @@ def protocol(tmp_path):
             "--repo", str(tmp_path)]
     module = runpy.run_path(str(TASK / "optimization.py"))
     return module, args
+
+
+def test_910b4_freezes_offload_across_baseline_and_candidates(tmp_path, protocol):
+    mod, args = protocol
+    with pytest.raises(ValueError, match="910B4"):
+        mod["validate_arguments"]([*args, "--cpu-offload"])
+    args[1] = str(tmp_path / "b4")
+    fixture_ci(tmp_path / "b4", tmp_path / "model", offload=True)
+    settings = mod["validate_arguments"]([*args, "--cpu-offload"])
+    assert "--cpu-offload" in mod["arguments"](tmp_path / "candidate.py", tmp_path, settings)
+    with pytest.raises(ValueError):
+        mod["validate_arguments"](args)
+    fixture_ci(tmp_path / "changed", tmp_path / "model", offload=True, patch="x")
+    result = mod["inspect_ci"](tmp_path / "changed", patch=b"x", cpu_offload=True)
+    assert result["device"] == "Ascend910B4"
 
 
 def test_managed_task_and_round_ceiling(tmp_path, protocol, capsys):
@@ -208,8 +228,124 @@ def test_malformed_patch_is_a_candidate_failure(tmp_path, protocol, source):
     candidate.write_text('""', encoding="utf-8")
     with pytest.raises(ValueError, match="mismatch"):
         mod["assess"](tmp_path, settings, execution)
-    put(output, "result.json", mod["invalid_patch_result"](candidate))
+    put(output, "result.json", mod["rejection"](candidate, "invalid_patch_encoding"))
     with pytest.raises(ValueError, match="Valid patch encoding"):
+        mod["assess"](tmp_path, settings, execution)
+
+
+@pytest.mark.parametrize("fault", [
+    "NameError", "KeyError", "RuntimeError", "ModuleNotFoundError", "ImportError",
+    "OutOfMemoryError", "unrelated_runtime", "unmodified", "other", "external_key_error",
+])
+def test_broken_engine_requires_matching_startup_evidence(tmp_path, protocol, monkeypatch, fault):
+    mod, args = protocol
+    settings = mod["validate_arguments"](args)
+    monkeypatch.syspath_prepend(str(TASK))
+    bench = runpy.run_path(str(TASK / "benchmark.py"))
+    output = tmp_path / "measurement"
+    candidate = tmp_path / "candidate.py"
+    error = "OutOfMemoryError" if fault == "OutOfMemoryError" else "NameError"
+    lookup = ('cached_key = branch_cache["key"]', "KeyError: 'private'")
+    code, message = {
+        "KeyError": lookup,
+        "external_key_error": lookup,
+        "RuntimeError": ("out = x * cos",
+                         "RuntimeError: Expected all tensors to be on the same device. private"),
+        "unrelated_runtime": ("out = x * cos", "RuntimeError: device unavailable"),
+        "ModuleNotFoundError": ("from vllm.attention import AttentionMetadata",
+                                "ModuleNotFoundError: No module named 'vllm.attention'"),
+        "ImportError": ("from vllm import Missing",
+                        "ImportError: cannot import name 'Missing' from 'vllm' (private)"),
+    }.get(fault, ("cached = getattr(self, _cache, None)", f"{error}: private"))
+    patch = ("diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
+             "--- a/vllm_omni/a.py\n+++ b/vllm_omni/a.py\n@@ -1,2 +1,2 @@\n"
+             f" unchanged()\n-x\n+{code}\n")
+    candidate.write_text(repr(patch), encoding="utf-8")
+    log = output / ("ci/accuracy/native/server.log" if fault == "KeyError"
+                    else "ci/performance/server.log")
+
+    def measure(*args, **kwargs):
+        log.parent.mkdir(parents=True)
+        row = 1 if fault == "unmodified" else 2
+        external = fault in ("other", "external_key_error")
+        inner = 'File "/lib/external.py", line 7\n' if external else ""
+        prefix = "(DiffusionWorker pid=1) ERROR [diffusion_worker.py:1890] "
+        log.write_text(f'{prefix}  File "/engine/vllm_omni/a.py", line {row}, in forward\n'
+                       f"{prefix}    {code}\n{prefix}    ^^^^^\n{inner}{prefix}{message}\n")
+        return subprocess.CompletedProcess([], 1)
+
+    monkeypatch.setitem(bench["run"].__globals__, "measure", measure)
+    parsed = mod["parser"]().parse_args(args)
+    parsed.output_dir, parsed.candidate = output, candidate
+    if fault not in ("NameError", "KeyError", "RuntimeError", "ModuleNotFoundError", "ImportError"):
+        with pytest.raises(RuntimeError, match="before producing a receipt"):
+            bench["run"](parsed)
+        assert not (output / "result.json").exists()
+        return
+    with pytest.raises(SystemExit) as exc:
+        bench["run"](parsed)
+    assert exc.value.code == 3
+    execution = {"status": "failed", "returncode": 3}
+    assessment = run_task_protocol(TASK, digest(TASK / "optimization.py"), "assess",
+                                   directory=tmp_path, settings=settings, execution=execution)
+    assert assessment["status"] == "candidate_failure" and not assessment["eligible"]
+    assert assessment["score"] is None and assessment["verdict"] == "FAIL"
+    assert assessment["diagnostic"] == f"{fault} at vllm_omni/a.py:2"
+    assert "private" not in json.dumps(assessment)
+    log.write_text("different failure")
+    with pytest.raises(ValueError, match="Invalid candidate failure evidence"):
+        mod["assess"](tmp_path, settings, execution)
+
+
+@pytest.mark.parametrize("case", ["both", "one", "different", "untouched", "external"])
+def test_device_mismatch_in_unchanged_consumer_needs_two_launches(
+    tmp_path, protocol, monkeypatch, case,
+):
+    mod, args = protocol
+    settings = mod["validate_arguments"](args)
+    monkeypatch.syspath_prepend(str(TASK))
+    bench = runpy.run_path(str(TASK / "benchmark.py"))
+    output = tmp_path / "measurement"
+    candidate = tmp_path / "candidate.py"
+    patch = ("diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
+             "--- a/vllm_omni/a.py\n+++ b/vllm_omni/a.py\n@@ -1,2 +1,2 @@\n"
+             "-x = source()\n+x = packed()\n out = x * cos\n")
+    candidate.write_text(repr(patch), encoding="utf-8")
+    logs = [output / "ci/performance/server.log", output / "ci/accuracy/native/server.log"]
+
+    def measure(*args, **kwargs):
+        source = {"untouched": "vllm_omni/b.py", "external": "lib/b.py"}.get(
+            case, "vllm_omni/a.py")
+        for index, log in enumerate(logs):
+            if index and case == "one":
+                break
+            line = 3 if index and case == "different" else 2
+            log.parent.mkdir(parents=True)
+            log.write_text(f'File "/engine/{source}", line {line}, in forward\n'
+                           '    out = x * cos\n'
+                           'RuntimeError: Expected all tensors to be on the same device. '
+                           'Expected NPU tensor, private details\n')
+        return subprocess.CompletedProcess([], 1)
+
+    monkeypatch.setitem(bench["run"].__globals__, "measure", measure)
+    parsed = mod["parser"]().parse_args(args)
+    parsed.output_dir, parsed.candidate = output, candidate
+    if case != "both":
+        with pytest.raises(RuntimeError, match="before producing a receipt"):
+            bench["run"](parsed)
+        return
+    with pytest.raises(SystemExit) as exc:
+        bench["run"](parsed)
+    assert exc.value.code == 3
+    execution = {"status": "failed", "returncode": 3}
+    assessment = run_task_protocol(TASK, digest(TASK / "optimization.py"), "assess",
+                                   directory=tmp_path, settings=settings, execution=execution)
+    assert assessment["status"] == "candidate_failure" and assessment["score"] is None
+    assert assessment["diagnostic"] == "RuntimeError at vllm_omni/a.py:2"
+    for log in logs:
+        assert assessment["evidence_files"][log.relative_to(tmp_path).as_posix()] == digest(log)
+    logs[0].write_text("tampered")
+    with pytest.raises(ValueError, match="Invalid candidate failure evidence"):
         mod["assess"](tmp_path, settings, execution)
 
 

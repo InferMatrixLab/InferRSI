@@ -35,7 +35,8 @@ if "vllm_omni.entrypoints.cli.main" in args and "serve" in args:
 '''
 
 
-def freeze_runner(project, destination, names, model_id, *, serve_args=None, concurrency=None):
+def freeze_runner(project, destination, names, model_id, *, serve_args=None, concurrency=None,
+                  deploy_updates=None, expected_params=None):
     if not names or len(set(names)) != len(names) or any(
         not re.fullmatch(r"[A-Za-z0-9_]+", name) for name in names
     ):
@@ -72,17 +73,31 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
     for case in cases.values():
         if serve_args:
             case["server_params"].setdefault("serve_args", {}).update(serve_args)
+        if deploy_updates:
+            server = case["server_params"]
+            if "--deploy-config" not in server.get("extra_cli_args", []):
+                raise ValueError(f"Missing upstream deploy config for {case['test_name']}")
+            server.setdefault("update", {}).update(deploy_updates)
         if concurrency is not None:
+            selected = [
+                (params, index) for params in case["benchmark_params"]
+                if params.get("enabled", True)
+                for index, load in enumerate(params["max_concurrency"]) if load == concurrency
+            ]
+            if len(selected) != 1:
+                raise ValueError(f"Expected one enabled C{concurrency} in {case['test_name']}")
+            params, index = selected[0]
+            params["max_concurrency"] = [concurrency]
+            params["num_prompts"] = [params["num_prompts"][index]]
+            for metrics in params.get("baseline", {}).values():
+                for name, values in metrics.items():
+                    metrics[name] = [values[index]]
+            case["benchmark_params"] = [params]
+        if expected_params:
             for params in case["benchmark_params"]:
-                loads = params["max_concurrency"]
-                if concurrency not in loads:
-                    raise ValueError(f"Upstream workload {params['name']} has no C{concurrency}")
-                index = loads.index(concurrency)
-                params["max_concurrency"] = [concurrency]
-                params["num_prompts"] = [params["num_prompts"][index]]
-                for metrics in params.get("baseline", {}).values():
-                    for name, values in metrics.items():
-                        metrics[name] = [values[index]]
+                for key, value in expected_params.items():
+                    if params.get(key) != value:
+                        raise ValueError(f"Unexpected {key} in {case['test_name']}")
     (destination / "cases.json").write_text(
         json.dumps([cases[name] for name in names]), encoding="utf-8",
     )
@@ -90,6 +105,26 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
 
 class UpstreamReportError(ValueError):
     """An upstream run produced missing or invalid evidence."""
+
+
+def _profiler_args(profile, traces):
+    def config(directory):
+        return {"profiler": "torch", "torch_profiler_dir": str(directory),
+                "torch_profiler_record_shapes": True}
+
+    if "stages" not in profile:
+        return ["--profiler-config", json.dumps(config(traces))]
+    stages = profile["stages"]
+    if (not isinstance(stages, list) or not stages
+            or any(type(stage) is not int or stage < 0 for stage in stages)
+            or len(set(stages)) != len(stages)):
+        raise ValueError("profiling.stages must list unique non-negative stage IDs")
+    # A flat profiler flag is ambiguous when multiple engines own it.
+    overrides = {
+        str(stage): {"profiler_config": config(traces / f"stage-{stage}")}
+        for stage in stages
+    }
+    return ["--stage-overrides", json.dumps(overrides)]
 
 
 def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadline=None,
@@ -132,17 +167,21 @@ def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadli
         if profile is not None:
             traces = directory / "traces"
             server = case["server_params"]
-            server.setdefault("extra_cli_args", []).extend([
-                "--profiler-config",
-                json.dumps({"profiler": "torch", "torch_profiler_dir": str(traces),
-                            "torch_profiler_record_shapes": True}),
-            ])
+            server.setdefault("extra_cli_args", []).extend(_profiler_args(profile, traces))
             for params in case["benchmark_params"]:
                 params["num_prompts"] = [
                     min(count, profile["requests"]) for count in params["num_prompts"]
                 ]
                 params["num_warmups"] = 0
                 params.pop("baseline", None)
+                # A short replay may accept zero draft tokens. Keep decoding
+                # enabled and enforce token acceptance on the scored run only.
+                params.pop("require_speculative_stage", None)
+                # The diagnostic replay profiles generation only. Scoring models
+                # would add unrelated operators to the MiniCPM trace.
+                if params.pop("seed_tts_wer_eval", False):
+                    params.pop("require_seed_tts_sim_coverage", None)
+                    params["benchmark_env"].update(SEED_TTS_WER_EVAL="0", SEED_TTS_SIM_EVAL="0")
             shutil.copyfile(Path(__file__).with_name("omni_profile.py"), runner / "omni_profile.py")
             profile_args = ["-p", "omni_profile"]
         config = directory / "case.json"
@@ -198,4 +237,17 @@ def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadli
                     raise UpstreamReportError(
                         f"Missing complete upstream result for {name} C{load}"
                     )
+                if params.get("require_seed_tts_sim_coverage"):
+                    validate_seed_tts_coverage(report, count)
     return reports
+
+
+def validate_seed_tts_coverage(report, count):
+    """Require a scored English turn per request before comparing quality."""
+    for key in ("seed_tts_content_evaluated", "seed_tts_sim_evaluated"):
+        if report.get(key) != count:
+            raise UpstreamReportError(f"Incomplete {key}: expected {count}")
+    for key in ("seed_tts_eval_setup_error", "seed_tts_no_pcm", "seed_tts_empty_audio",
+                "seed_tts_asr_failed", "seed_tts_sim_failed", "seed_tts_sim_skipped_no_ref"):
+        if report.get(key):
+            raise UpstreamReportError(f"Invalid Seed-TTS audio evidence: {key}")

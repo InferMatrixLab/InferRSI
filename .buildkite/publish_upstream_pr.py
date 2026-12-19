@@ -116,6 +116,11 @@ def _validation_section(manifest, benchmark, build_url):
     labels = {
         "mean_e2el_ms": "Mean E2E latency (ms)",
         "request_throughput": "Request throughput (req/s)",
+        "mean_audio_rtf": "Mean audio RTF",
+        "mean_audio_ttfp_ms": "Mean audio TTFP (ms)",
+        "audio_throughput": "Audio throughput",
+        "seed_tts_content_error_mean": "Mean WER",
+        "seed_tts_sim_mean": "Mean speaker similarity",
     }
     lines = [
         "## Validation",
@@ -144,12 +149,14 @@ def _validation_section(manifest, benchmark, build_url):
                         or direction not in ("minimize", "maximize")
                         or row["direction"] != direction
                         or any(type(value) not in (float, int) or not math.isfinite(value)
-                               or value <= 0 for value in (before, after))):
+                               or value < 0
+                               or (value == 0 and metric != "seed_tts_content_error_mean")
+                               for value in (before, after))):
                     raise ValueError("Invalid final measurement comparison")
-                change = (after / before - 1) * 100
+                change = f"{(after / before - 1) * 100:+.2f}%" if before else "N/A"
                 lines.append(
                     f"| {sample} | `{workload}` | {labels.get(metric, metric)} | "
-                    f"{before:.3f} | {after:.3f} | {change:+.2f}% |"
+                    f"{before:.3f} | {after:.3f} | {change} |"
                 )
             verified[workload] = compare_metrics(
                 {key: row["candidate"] for key, row in rows.items()},

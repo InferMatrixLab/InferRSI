@@ -21,6 +21,44 @@ def test_url_uses_experiment_prefix(monkeypatch):
             filename(TASK, {"metrics_prefix": invalid})
 
 
+def test_minicpm_publication_uses_its_own_experiment_and_quality_gates():
+    pipeline = runpy.run_path(str(PUBLISHER.with_name("upload_pipeline.py")))["pipeline_for"]
+    steps = {step["key"]: step for step in pipeline({"BENCHMARK_TASKS": ""})["steps"][0]["steps"]}
+    experiment = "minicpmo-4-5-agent-a2"
+    publish = steps[experiment + "-publish"]
+    assert publish["depends_on"] == publish["env"]["EXPERIMENT_STEP"] == experiment
+    task = steps[experiment]["env"]["INFERRSI_TEST_AGENT_TASK"]
+    assert publish["env"]["INFERRSI_TEST_AGENT_TASK"] == task
+    config = json.loads((REPOSITORY / task).read_bytes())
+    assert config["upstream_pr"]["repository"] == "vllm-project/vllm-omni"
+    benchmark = config["omni_bench"]
+    rows = {name: {"baseline": 1, "candidate": 1, "direction": direction}
+            for name, direction in benchmark["metrics"].items()}
+    rows["mean_audio_rtf"]["candidate"] = 0.95
+    wer = rows["seed_tts_content_error_mean"]
+    wer.update(baseline=0, candidate=0)
+    comparison = {f"{case}.c64": rows for case in benchmark["upstream_cases"]}
+    manifest = {
+        "final_attempt_id": "a" * 32,
+        "final_retest_initiator": "agent",
+        "final_measurements": [{"receipt_sha256": "b" * 64, "comparison": comparison}],
+    }
+    validation = runpy.run_path(str(PUBLISHER))["_validation_section"]
+    body = validation(manifest, benchmark, None)
+    assert "Mean audio RTF | 1.000 | 0.950 | -5.00%" in body
+    assert "Mean WER | 0.000 | 0.000 | N/A" in body
+    for metric, value in (
+        ("mean_audio_rtf", 0.951), ("mean_audio_ttfp_ms", 1.01),
+        ("request_throughput", 0.99), ("audio_throughput", 0.99),
+        ("seed_tts_content_error_mean", 0.01), ("seed_tts_sim_mean", 0.99),
+    ):
+        original = rows[metric]["candidate"]
+        rows[metric]["candidate"] = value
+        with pytest.raises(ValueError, match="performance gate"):
+            validation(manifest, benchmark, None)
+        rows[metric]["candidate"] = original
+
+
 def test_publish_describes_verified_final_performance():
     validation = runpy.run_path(str(PUBLISHER))["_validation_section"]
     benchmark = json.loads(TASK.read_text(encoding="utf-8"))["omni_bench"]
