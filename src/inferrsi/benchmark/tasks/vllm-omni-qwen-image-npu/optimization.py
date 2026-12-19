@@ -216,6 +216,16 @@ def assess(directory, settings, execution):
                                     recorded["diagnostic"])):
             raise ValueError("Invalid candidate failure evidence")
         files = ["result.json", "engine.patch", log, *["baseline/" + name for name in FILES]]
+        if "corroborating_log_sha256" in recorded:
+            other = "ci/performance/server.log"
+            first = output / other
+            if (log != "ci/accuracy/native/server.log"
+                    or not recorded["diagnostic"].startswith("RuntimeError at ")
+                    or not first.is_file() or first.resolve() != first.absolute()
+                    or first.samefile(output / log)
+                    or sha(first) != recorded["corroborating_log_sha256"]):
+                raise ValueError("Invalid candidate failure evidence")
+            files.append(other)
         return {**rejection(candidate, "candidate_code_error"),
                 "diagnostic": recorded["diagnostic"],
                 "evidence_files": {"measurement/" + name: sha(output / name) for name in files}}

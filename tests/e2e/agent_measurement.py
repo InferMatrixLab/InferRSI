@@ -21,6 +21,11 @@ def candidate_feedback(diagnostic):
     hint = ""
     if diagnostic.startswith(("ModuleNotFoundError at ", "ImportError at ")):
         hint = "Check the installed module path and exported names before retrying. "
+    elif diagnostic.startswith("KeyError at "):
+        hint = "Check that the key exists on first use during warm-up and empty-cache paths. "
+    elif diagnostic == "tensor device mismatch" or diagnostic.startswith("RuntimeError at "):
+        hint = ("Tensor device mismatch. Check that inputs, caches and temporary tensors "
+                "use the same device after CPU offload and during warm-up. ")
     return (f"Candidate rejected: {diagnostic}. This measurement used one round. {hint}"
             "Investigate the failed change and correct it from the retained source. "
             "Do not resubmit the same failing edit or rerun the baseline.")
@@ -206,10 +211,12 @@ def redact_log_line(text, private_values):
     return sanitized_text(text, default="", limit=None)
 
 
-def save_agent_log(log, path, *, private_values=None):
-    if log.is_symlink() or not log.is_file():
-        return
+def save_redacted_log(log, path, *, private_values=None):
+    if not log.is_file() or log.resolve() != log.absolute() or log.stat().st_nlink != 1:
+        return False
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise ValueError("Refusing a symlink as a log destination")
     if private_values is None:
         private_values = private_log_values()
     encoded = {json.dumps(value, ensure_ascii=False)[1:-1] for value in private_values}
@@ -219,6 +226,7 @@ def save_agent_log(log, path, *, private_values=None):
     ) as destination:
         for line in source:
             destination.write(redact_log_line(line, private_values))
+    return True
 
 
 def codex_usage(log):

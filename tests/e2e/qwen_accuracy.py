@@ -6,6 +6,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from agent_measurement import save_redacted_log
+
 CASE = Path("tests/e2e/accuracy/qwen_image_21")
 
 
@@ -13,6 +15,7 @@ def check_turbo(snapshot, model, work, artifact, timeout, *,
                 suite=Path("/opt/inferrsi/turbo-suite")):
     """Keep the measured engine separate from the trusted tests and reference."""
     result = {"case": "t2i", "verdict": "INCONCLUSIVE"}
+    server_log = None
     try:
         if timeout <= 0:
             raise TimeoutError("No time left for independent Turbo accuracy")
@@ -37,6 +40,7 @@ def check_turbo(snapshot, model, work, artifact, timeout, *,
             word in k.upper() for word in ("KEY", "TOKEN", "SECRET", "PASSWORD", "POLICY_JSON")
         )}
         env.update(PYTHONPATH=str(runner), PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTEST_ADDOPTS="")
+        server_log = output / "accuracy/native/server.log"
         proc = subprocess.run(
             ["bash", str(CASE / "run_ci.sh"), str(model), str(output), "accuracy"],
             cwd=runner, env=env, timeout=timeout, check=False,
@@ -55,6 +59,16 @@ def check_turbo(snapshot, model, work, artifact, timeout, *,
             result["verdict"] = "PASS"
     except (OSError, KeyError, ValueError, TypeError, subprocess.TimeoutExpired) as error:
         result["error"] = type(error).__name__
+    if result["verdict"] != "PASS" and server_log is not None:
+        # The server can exit before the upstream accuracy report exists.
+        destination = artifact.with_name(f"{artifact.stem}-server.log")
+        try:
+            if save_redacted_log(server_log, destination):
+                result["server_log"] = destination.name
+            else:
+                result["server_log_error"] = "unavailable"
+        except (OSError, ValueError, RuntimeError) as error:
+            result["server_log_error"] = type(error).__name__
     artifact.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print("Turbo T2I accuracy", result, flush=True)
     return result["verdict"]

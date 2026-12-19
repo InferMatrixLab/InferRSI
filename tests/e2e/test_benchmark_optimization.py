@@ -19,7 +19,7 @@ from agent_measurement import (
     codex_command,
     codex_usage,
     private_log_values,
-    save_agent_log,
+    save_redacted_log,
     stream_measurement_logs,
 )
 from benchmark_profile import profile_retained
@@ -250,7 +250,16 @@ def ask(root, cwd, prompt, fields, command, environment, deadline, *,
                     feedback += " Reapply your corrected edit to a fresh copy of the retained code."
 
 
-def _settle(cli, binding, stage, report):
+def _export_metrics(cli, session, stage, report):
+    delivery = session.parent / "delivery"
+    with stage("export"):
+        cli("export", "--input", str(session), "--output", str(delivery))
+    result = json.loads((delivery / "campaign-result.json").read_bytes())
+    report.update(benchmark_metrics=result["benchmark_metrics"], outcome=result["outcome"])
+
+
+def _settle(cli, session, stage, report):
+    binding = ["--session", str(session)]
     state = cli("session", "status", *binding)
     if state.get("pending") and not state.get("cleanup_unconfirmed"):
         with stage("resume"):
@@ -266,9 +275,16 @@ def _settle(cli, binding, stage, report):
         report.setdefault("attempts", []).append(packaged_attempt(
             last, report["rounds"], profiles[-1] if profiles else None,
         ))
-    if state.get("pending") or state.get("cleanup_unconfirmed") or state["state"] == "blocked":
+    unsettled = state.get("pending") or state.get("cleanup_unconfirmed")
+    if unsettled or state["state"] == "blocked":
         report["stop_reason"] = "session_requires_recovery"
         reason = (last.get("assessment") or {}).get("reason") or state.get("next_action")
+        if not unsettled:
+            # Preserve checked steps without replaying a blocked round or running final.
+            try:
+                _export_metrics(cli, session, stage, report)
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+                print(f"Blocked session export failed: {type(error).__name__}", flush=True)
         raise RuntimeError(f"Session cannot safely continue: {reason}")
     return state
 
@@ -389,7 +405,7 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
                 )
                 candidate.write_text(proposed["source"], encoding="utf-8")
         except (subprocess.SubprocessError, TimeoutError, ValueError) as error:
-            state = _settle(cli, binding, stage, report)
+            state = _settle(cli, session, stage, report)
             report["stop_reason"] = f"search_interrupted:{type(error).__name__}"
             if not state["can_finalize"] or state["best"]["kind"] != "candidate":
                 raise
@@ -402,14 +418,14 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
                     "--hypothesis", proposed["hypothesis"],
                     "--strategy", proposed["strategy"], *refs)
         except (subprocess.SubprocessError, json.JSONDecodeError):
-            state = _settle(cli, binding, stage, report)
+            state = _settle(cli, session, stage, report)
             if state["completed_rounds"] == before:
                 report["stop_reason"] = "round_not_committed"
                 if not state["can_finalize"] or state["best"]["kind"] != "candidate":
                     raise
                 break
         else:
-            state = _settle(cli, binding, stage, report)
+            state = _settle(cli, session, stage, report)
         observation = state["latest_observation"]
         assessment = observation.get("assessment") or {}
         entry = {"hypothesis": proposed["hypothesis"], "result": observation}
@@ -432,12 +448,8 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
     report["final"] = packaged_metrics(final)
     if reason := packaged_reason(final):
         report["final"]["reason"] = reason
-    delivery = root / "delivery"
-    with stage("export"):
-        cli("export", "--input", str(session), "--output", str(delivery))
-    result = json.loads((delivery / "campaign-result.json").read_bytes())
-    report.update(benchmark_metrics=result["benchmark_metrics"], outcome=result["outcome"])
-    if (settled["state"] != "completed" or result["outcome"]["kind"] != "improved"
+    _export_metrics(cli, session, stage, report)
+    if (settled["state"] != "completed" or report["outcome"]["kind"] != "improved"
             or final.get("verdict") != "PASS" or final.get("target_met") is False):
         report["status"] = "FAIL" if final.get("verdict") == "FAIL" else "INCONCLUSIVE"
         raise RuntimeError(
@@ -476,5 +488,5 @@ def test_benchmark_optimization():
                 search(task, mode, root, report, stage, codex_home, output, prefix)
         finally:
             log = root / "agent.jsonl"
-            save_agent_log(log, output / f"{prefix}agent.log", private_values=secrets)
+            save_redacted_log(log, output / f"{prefix}agent.log", private_values=secrets)
             report["codex_usage"] = codex_usage(log)

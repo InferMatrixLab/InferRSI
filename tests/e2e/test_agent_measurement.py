@@ -71,6 +71,8 @@ def test_turbo_accuracy_leaves_output_creation_to_upstream(tmp_path, monkeypatch
 
     def write_report():
         report.parent.mkdir(parents=True)
+        (report.parent / "native").mkdir()
+        (report.parent / "native/server.log").write_text("unused")
         report.write_text(json.dumps({
             "case": "t2i", "model": "Qwen/Qwen-Image-2.1-Turbo",
             "accuracy_passed": True, "metrics": {}, "thresholds": {},
@@ -88,6 +90,51 @@ def test_turbo_accuracy_leaves_output_creation_to_upstream(tmp_path, monkeypatch
     result = omni.check_turbo(tmp_path, "model", work, artifact, 60, suite=suite)
     assert result == ("INCONCLUSIVE" if stale else "PASS")
     assert json.loads(artifact.read_bytes())["verdict"] == result
+    assert not artifact.with_name("artifact-server.log").exists()
+
+
+@pytest.mark.parametrize("failure", ["startup", "timeout", "quality", "missing", "symlink"])
+def test_failed_accuracy_preserves_only_current_redacted_server_log(tmp_path, monkeypatch, failure):
+    suite = tmp_path / "suite"
+    (suite / "tests").mkdir(parents=True)
+    (suite / "revision").write_text("test")
+    (tmp_path / "vllm_omni").mkdir()
+    artifact = tmp_path / "task_20261218_step_accuracy.json"
+    monkeypatch.setenv("HF_TOKEN", "fake-credential")
+
+    def run(argv, **kwargs):
+        assert "HF_TOKEN" not in kwargs["env"]
+        root = Path(argv[-2]) / "accuracy"
+        root.mkdir(parents=True)
+        if failure == "symlink":
+            (tmp_path / "server.log").write_text("not from this run")
+            (root / "native").symlink_to(tmp_path, target_is_directory=True)
+        elif failure != "missing":
+            (root / "native").mkdir()
+            (root / "native/server.log").write_text(
+                "fake-credential /private/model\nRuntimeError: server failed\n"
+            )
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, 60)
+        if failure == "quality":
+            (root / "accuracy.json").write_text(json.dumps({
+                "case": "t2i", "model": "Qwen/Qwen-Image-2.1-Turbo",
+                "accuracy_passed": False, "metrics": {}, "thresholds": {},
+            }))
+        return CompletedProcess(argv, 1)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    verdict = omni.check_turbo(tmp_path, "model", tmp_path / "work", artifact, 60, suite=suite)
+    result = json.loads(artifact.read_bytes())
+    assert verdict == result["verdict"] == ("FAIL" if failure == "quality" else "INCONCLUSIVE")
+    log = artifact.with_name("task_20261218_step_accuracy-server.log")
+    if failure in ("missing", "symlink"):
+        assert not log.exists() and result["server_log_error"] == "unavailable"
+    else:
+        assert result["server_log"] == log.name
+        text = log.read_text()
+        assert "RuntimeError: server failed" in text
+        assert "fake-credential" not in text and "/private/model" not in text
 
 
 def test_query_retry_keeps_deadline_and_redacts_log(tmp_path, monkeypatch):
@@ -107,8 +154,8 @@ def test_query_retry_keeps_deadline_and_redacts_log(tmp_path, monkeypatch):
     assert b"non-blank string for query" in calls[1]["input"]
     assert 0 < calls[1]["timeout"] <= calls[0]["timeout"] <= 60
     output = tmp_path / "redacted.log"
-    agent_measurement.save_agent_log(tmp_path / "agent.jsonl", output,
-                                     private_values=["test-secret"])
+    agent_measurement.save_redacted_log(tmp_path / "agent.jsonl", output,
+                                        private_values=["test-secret"])
     assert "test-secret" not in output.read_text()
     assert "query" in output.read_text()
 
@@ -313,7 +360,7 @@ def test_retained_profile_retries_in_isolation_and_requires_citation(tmp_path, m
         _validated_reply(response, ["bottleneck"], profile["evidence_id"])
 
 
-def test_recovery_checks_committed_state_without_replaying_round():
+def test_recovery_checks_committed_state_without_replaying_round(tmp_path):
     calls = []
     state = {"state": "active", "completed_rounds": 0, "pending": {"id": 1}}
 
@@ -324,17 +371,19 @@ def test_recovery_checks_committed_state_without_replaying_round():
         return state
 
     report = {}
-    _settle(cli, [], nullcontext, report)
+    _settle(cli, tmp_path / "session", nullcontext, report)
     assert calls == ["status", "recover", "status"]
     assert report["rounds"] == 1
-    state.update(cleanup_unconfirmed=True)
+    state.update(state="blocked", cleanup_unconfirmed=True)
     with pytest.raises(RuntimeError, match="cannot safely continue"):
-        _settle(cli, [], nullcontext, report)
+        _settle(cli, tmp_path / "session", nullcontext, report)
     assert calls[-2:] == ["status", "status"]
 
 
-def test_packaged_round_measurements_survive_failure_without_duplicates(tmp_path):
+@pytest.mark.parametrize("export_fails", [False, True])
+def test_packaged_round_measurements_survive_failure_without_duplicates(tmp_path, export_fails):
     path = tmp_path / "test_optimization-metrics.json"
+    session = tmp_path / "session"
     report = {"profiles": ["profile-1"]}
     assessment = {
         "status": "candidate_failure", "reason": "accuracy_rejected", "verdict": "FAIL",
@@ -348,20 +397,38 @@ def test_packaged_round_measurements_survive_failure_without_duplicates(tmp_path
                                "selection": {"outcome": "not_eligible"}, "assessment": assessment},
     }
 
-    def status(*args):
+    def cli(*args):
+        if args[0] == "export":
+            delivery = tmp_path / "delivery"
+            assert args == ("export", "--input", str(session), "--output", str(delivery))
+            if export_fails:
+                raise CalledProcessError(1, args)
+            delivery.mkdir()
+            (delivery / "campaign-result.json").write_text(json.dumps({
+                "benchmark_metrics": {"assessed_steps": 1, "step_acceptance_rate": 0.0},
+                "outcome": {"kind": "inconclusive"},
+            }))
+            return
+        assert args[:2] == ("session", "status")
         return state
 
     with pytest.raises(RuntimeError, match="cannot safely continue"):
         with optimization_artifacts.record_metrics(path, report) as stage:
-            _settle(status, [], stage, report)
+            _settle(cli, session, stage, report)
             report["profiles"].append("profile-2")
-            _settle(status, [], stage, report)
+            _settle(cli, session, stage, report)
             state.update(state="blocked", completed_rounds=2, latest_observation={
                 "assessment": {"verdict": "INCONCLUSIVE", "status": "infrastructure_failure",
                                "reason": "RuntimeError: private-path"},
             })
-            _settle(status, [], stage, report)
-    first, second = json.loads(path.read_bytes())["attempts"]
+            _settle(cli, session, stage, report)
+    saved = json.loads(path.read_bytes())
+    assert saved["session_state"] == "blocked" and "final" not in saved
+    if export_fails:
+        assert "benchmark_metrics" not in saved
+    else:
+        assert saved["benchmark_metrics"] == {"assessed_steps": 1, "step_acceptance_rate": 0.0}
+    first, second = saved["attempts"]
     assert first["round"] == 1 and first["profile_id"] == "profile-1"
     assert first["elapsed_seconds"] == 51.0 and first["selected"] is False
     assert first["reason"] == "accuracy_rejected"
@@ -438,7 +505,8 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
     def ask(*args, **kwargs):
         prompt, fields, command = args[2:5]
         if rejected and len(profiles) == 2:
-            assert "AttributeError at vllm_ascend/model.py:14" in prompt
+            assert "KeyError at vllm_ascend/model.py:14" in prompt
+            assert "empty-cache" in prompt
             assert "Do not resubmit" in prompt
         assert 'shell_environment_policy.inherit="none"' in command
         assert set(packaged._sandbox_command()).issubset(command)
@@ -477,7 +545,7 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
                     "best": {"kind": "baseline", "path": str(baseline)},
                     "latest_observation": {"assessment": {
                         "status": "candidate_failure", "reason": "candidate_code_error",
-                        "diagnostic": "AttributeError at vllm_ascend/model.py:14",
+                        "diagnostic": "KeyError at vllm_ascend/model.py:14",
                     }},
                 })
             return json.dumps({
@@ -649,6 +717,7 @@ def test_only_one_recovery_turn_for_same_failed_attempt(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(("edit", "error"), [
     ("broken()", "TypeError: private details"),
+    ('cached_key = branch_cache["key"]', "KeyError: 'key'"),
     ("from vllm.attention import AttentionMetadata",
      "ModuleNotFoundError: No module named 'vllm.attention'"),
     ("from vllm import Missing", "ImportError: cannot import name 'Missing' from 'vllm'"),

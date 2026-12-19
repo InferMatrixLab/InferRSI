@@ -234,7 +234,8 @@ def test_malformed_patch_is_a_candidate_failure(tmp_path, protocol, source):
 
 
 @pytest.mark.parametrize("fault", [
-    "NameError", "ModuleNotFoundError", "ImportError", "OutOfMemoryError", "unmodified", "other",
+    "NameError", "KeyError", "RuntimeError", "ModuleNotFoundError", "ImportError",
+    "OutOfMemoryError", "unrelated_runtime", "unmodified", "other", "external_key_error",
 ])
 def test_broken_engine_requires_matching_startup_evidence(tmp_path, protocol, monkeypatch, fault):
     mod, args = protocol
@@ -244,7 +245,13 @@ def test_broken_engine_requires_matching_startup_evidence(tmp_path, protocol, mo
     output = tmp_path / "measurement"
     candidate = tmp_path / "candidate.py"
     error = "OutOfMemoryError" if fault == "OutOfMemoryError" else "NameError"
+    lookup = ('cached_key = branch_cache["key"]', "KeyError: 'private'")
     code, message = {
+        "KeyError": lookup,
+        "external_key_error": lookup,
+        "RuntimeError": ("out = x * cos",
+                         "RuntimeError: Expected all tensors to be on the same device. private"),
+        "unrelated_runtime": ("out = x * cos", "RuntimeError: device unavailable"),
         "ModuleNotFoundError": ("from vllm.attention import AttentionMetadata",
                                 "ModuleNotFoundError: No module named 'vllm.attention'"),
         "ImportError": ("from vllm import Missing",
@@ -254,20 +261,23 @@ def test_broken_engine_requires_matching_startup_evidence(tmp_path, protocol, mo
              "--- a/vllm_omni/a.py\n+++ b/vllm_omni/a.py\n@@ -1,2 +1,2 @@\n"
              f" unchanged()\n-x\n+{code}\n")
     candidate.write_text(repr(patch), encoding="utf-8")
-    log = output / "ci/performance/server.log"
+    log = output / ("ci/accuracy/native/server.log" if fault == "KeyError"
+                    else "ci/performance/server.log")
 
     def measure(*args, **kwargs):
         log.parent.mkdir(parents=True)
         row = 1 if fault == "unmodified" else 2
-        inner = 'File "/lib/external.py", line 7\n' if fault == "other" else ""
-        log.write_text(f'ERROR File "/engine/vllm_omni/a.py", line {row}, in decode\n'
-                       f"ERROR {code}\n{inner}ERROR {message}\n")
+        external = fault in ("other", "external_key_error")
+        inner = 'File "/lib/external.py", line 7\n' if external else ""
+        prefix = "(DiffusionWorker pid=1) ERROR [diffusion_worker.py:1890] "
+        log.write_text(f'{prefix}  File "/engine/vllm_omni/a.py", line {row}, in forward\n'
+                       f"{prefix}    {code}\n{prefix}    ^^^^^\n{inner}{prefix}{message}\n")
         return subprocess.CompletedProcess([], 1)
 
     monkeypatch.setitem(bench["run"].__globals__, "measure", measure)
     parsed = mod["parser"]().parse_args(args)
     parsed.output_dir, parsed.candidate = output, candidate
-    if fault not in ("NameError", "ModuleNotFoundError", "ImportError"):
+    if fault not in ("NameError", "KeyError", "RuntimeError", "ModuleNotFoundError", "ImportError"):
         with pytest.raises(RuntimeError, match="before producing a receipt"):
             bench["run"](parsed)
         assert not (output / "result.json").exists()
@@ -283,6 +293,58 @@ def test_broken_engine_requires_matching_startup_evidence(tmp_path, protocol, mo
     assert assessment["diagnostic"] == f"{fault} at vllm_omni/a.py:2"
     assert "private" not in json.dumps(assessment)
     log.write_text("different failure")
+    with pytest.raises(ValueError, match="Invalid candidate failure evidence"):
+        mod["assess"](tmp_path, settings, execution)
+
+
+@pytest.mark.parametrize("case", ["both", "one", "different", "untouched", "external"])
+def test_device_mismatch_in_unchanged_consumer_needs_two_launches(
+    tmp_path, protocol, monkeypatch, case,
+):
+    mod, args = protocol
+    settings = mod["validate_arguments"](args)
+    monkeypatch.syspath_prepend(str(TASK))
+    bench = runpy.run_path(str(TASK / "benchmark.py"))
+    output = tmp_path / "measurement"
+    candidate = tmp_path / "candidate.py"
+    patch = ("diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
+             "--- a/vllm_omni/a.py\n+++ b/vllm_omni/a.py\n@@ -1,2 +1,2 @@\n"
+             "-x = source()\n+x = packed()\n out = x * cos\n")
+    candidate.write_text(repr(patch), encoding="utf-8")
+    logs = [output / "ci/performance/server.log", output / "ci/accuracy/native/server.log"]
+
+    def measure(*args, **kwargs):
+        source = {"untouched": "vllm_omni/b.py", "external": "lib/b.py"}.get(
+            case, "vllm_omni/a.py")
+        for index, log in enumerate(logs):
+            if index and case == "one":
+                break
+            line = 3 if index and case == "different" else 2
+            log.parent.mkdir(parents=True)
+            log.write_text(f'File "/engine/{source}", line {line}, in forward\n'
+                           '    out = x * cos\n'
+                           'RuntimeError: Expected all tensors to be on the same device. '
+                           'Expected NPU tensor, private details\n')
+        return subprocess.CompletedProcess([], 1)
+
+    monkeypatch.setitem(bench["run"].__globals__, "measure", measure)
+    parsed = mod["parser"]().parse_args(args)
+    parsed.output_dir, parsed.candidate = output, candidate
+    if case != "both":
+        with pytest.raises(RuntimeError, match="before producing a receipt"):
+            bench["run"](parsed)
+        return
+    with pytest.raises(SystemExit) as exc:
+        bench["run"](parsed)
+    assert exc.value.code == 3
+    execution = {"status": "failed", "returncode": 3}
+    assessment = run_task_protocol(TASK, digest(TASK / "optimization.py"), "assess",
+                                   directory=tmp_path, settings=settings, execution=execution)
+    assert assessment["status"] == "candidate_failure" and assessment["score"] is None
+    assert assessment["diagnostic"] == "RuntimeError at vllm_omni/a.py:2"
+    for log in logs:
+        assert assessment["evidence_files"][log.relative_to(tmp_path).as_posix()] == digest(log)
+    logs[0].write_text("tampered")
     with pytest.raises(ValueError, match="Invalid candidate failure evidence"):
         mod["assess"](tmp_path, settings, execution)
 

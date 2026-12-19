@@ -68,10 +68,13 @@ or publication. The rolling image also uses the pinned tests, while the
 engine comes from the rolling candidate. The reference worker alone uses Diffusers
 0.42.0. The upstream test compares a seeded T2I RGBA render with an independent
 reference. It does not verify image editing. The prefixed `accuracy.json`
-records the thresholds, metrics and verdict. A skipped test, missing evidence
-or timeout blocks delivery. The raw campaign export covers performance and
-collection only. The final retest and optimization metrics JSON files record
-the performance and accuracy verdicts separately. Both must pass for delivery.
+records the thresholds, metrics and verdict. On failure or timeout the job
+also uploads the redacted native server log as `*_accuracy-server.log` when
+available. The JSON references this artifact or reports why it is missing.
+A skipped test, missing evidence or timeout blocks delivery. The raw campaign
+export covers performance and collection only. The final retest and
+optimization metrics JSON files record the performance and accuracy verdicts
+separately. Both must pass for delivery.
 
 The exploratory session requires a zero per-step floor. A candidate must
 strictly improve the retained score. The score is one plus the smallest
@@ -109,15 +112,26 @@ Omni can reuse the current profile for these corrections. The packaged
 driver gives each retry a fresh workspace containing the retained edits.
 
 The drivers share traceback attribution and feedback. A measured candidate
-failure uses one round and cannot replace the retained version. The packaged
-tasks require a failed startup with a traceback on a line added by the patch
-and bind the diagnostic to the patch and log digests. For a missing module
-or symbol, the failing import must name it on that edited line. An unrelated
-missing dependency or native library load error still blocks the run.
+failure uses one round and cannot replace the retained version. Packaged
+tasks bind the startup diagnostic to the patch and log digests. Python errors
+such as `KeyError` during warm-up qualify only when the innermost frame
+points to a line added by the patch.
+For a missing module or symbol, the failing import must name it on that
+edited line. An unrelated missing dependency or native library load error
+still blocks the run.
+For a tensor device mismatch, an edited line in the innermost frame qualifies.
+If the line itself is unchanged, the Qwen-Image task requires the same
+device mismatch at the same location in a patched Python file during both
+performance and accuracy startup. Both server logs are bound to the attempt.
 Omni also recognizes tensor device mismatches. Its relay requires the agent
 to restore the exact comparison parent and record a reason before resuming.
 The next round profiles the retained version again. Missing evidence alone,
 timeouts, unconfirmed cleanup and reference drift never authorize a retry.
+
+If a packaged session is blocked with no pending work or unconfirmed cleanup,
+the driver attempts to export the recorded steps before reporting the failure.
+Step acceptance stays null when there are no assessed steps. The export
+does not run a final retest or change the verdict.
 
 ### MiniCPM-o 4.5 on two A2 devices
 

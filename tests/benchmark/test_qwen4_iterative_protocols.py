@@ -1073,7 +1073,9 @@ def test_ttft_iterative_static_rejections_and_tamper_guards(tmp_path, monkeypatc
     (fx["prepared"] / "policy.json").write_bytes(orig_policy)
 
 
-@pytest.mark.parametrize("startup_error", [None, "AttributeError", "ModuleNotFoundError"])
+@pytest.mark.parametrize("startup_error", [
+    None, "AttributeError", "ModuleNotFoundError", "KeyError",
+])
 def test_ttft_full_managed_iterative_session_and_final(
     tmp_path, monkeypatch, capsys, startup_error,
 ):
@@ -1136,6 +1138,7 @@ def test_ttft_full_managed_iterative_session_and_final(
     broken_source = {
         "AttributeError": "PREFILL_DELAY_S = object().missing\n",
         "ModuleNotFoundError": "import missing_candidate_backend\n",
+        "KeyError": 'PREFILL_DELAY_S = {}["key"]\n',
     }
     r1_patch = _make_patch_from_repo(
         fx["repo"],

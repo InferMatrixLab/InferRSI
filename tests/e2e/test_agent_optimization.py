@@ -20,7 +20,7 @@ from agent_measurement import (
     private_log_values,
     redact_log_line,
     run_agent,
-    save_agent_log,
+    save_redacted_log,
     stream_measurement_logs,
 )
 from optimization_artifacts import metric_prefix, optimization_metrics, record_metrics
@@ -592,7 +592,7 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
         if isinstance(failure, subprocess.TimeoutExpired):
             print("Optimization search stopped: agent or measurement timed out.", flush=True)
     finally:
-        save_agent_log(agent_log, artifact_directory / f"{metrics_prefix}agent.log")
+        save_redacted_log(agent_log, artifact_directory / f"{metrics_prefix}agent.log")
         if using_codex and agent_log.is_file():
             usage = _save_codex_usage(agent_log, artifact_directory, metrics_prefix)
 
