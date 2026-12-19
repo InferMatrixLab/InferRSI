@@ -33,12 +33,13 @@ metadata:
           "paths": [
             "LICENSE",
             "cpp/src/defaults.cpp",
+            "cpp/src/file_handle.cpp",
             "cpp/include/kvikio/file_handle.hpp",
             "cpp/include/kvikio/shim/cufile.hpp"
           ],
           "readset": "references/sources.md",
           "license": "Apache-2.0",
-          "scope": "KvikIO runtime environment variables and defaults (KVIKIO_COMPAT_MODE, KVIKIO_NTHREADS/KVIKIO_NUM_THREADS, KVIKIO_TASK_SIZE, KVIKIO_GDS_THRESHOLD, KVIKIO_BOUNCE_BUFFER_SIZE, KVIKIO_AUTO_DIRECT_IO_*, KVIKIO_THREAD_POOL_PER_BLOCK_DEVICE), dual-fd O_DIRECT FileHandle contract, cuFile default-stream ordering (sync_default_stream), fsync/O_SYNC durability rules, and cuFile dynamic shim directly inspected; no GDS I/O run executed."
+          "scope": "KvikIO runtime environment variables and defaults (KVIKIO_COMPAT_MODE, KVIKIO_NTHREADS/KVIKIO_NUM_THREADS, KVIKIO_TASK_SIZE, KVIKIO_GDS_THRESHOLD, KVIKIO_BOUNCE_BUFFER_SIZE, KVIKIO_AUTO_DIRECT_IO_*, KVIKIO_THREAD_POOL_PER_BLOCK_DEVICE), dual-fd O_DIRECT FileHandle contract and pread/pwrite size < gds_threshold POSIX shortcut (cpp/src/file_handle.cpp), cuFile default-stream ordering (sync_default_stream), fsync/O_SYNC durability rules, and cuFile dynamic shim directly inspected; no GDS I/O run executed."
         },
         {
           "type": "git",
@@ -65,7 +66,7 @@ metadata:
           "Confirm filesystem support (ordered-mode ext4/XFS on NVMe/NVMeOF or supported RDMA parallel FS) and O_DIRECT compatibility",
           "Record baseline storage throughput and CPU bounce-buffer memory before changing KVIKIO_* or nvidia-fs module parameters"
         ],
-        "refusal_point": "Refuse to claim GDS zero-copy DMA is active without verifying KVIKIO_COMPAT_MODE did not silently fall back to CompatMode::ON (POSIX bounce buffer), assume cuFileRead/Write is implicitly ordered on the CUDA default stream without sync_default_stream=true, or rely on GDS writes surviving crash without explicit fsync(2) or O_SYNC.",
+        "refusal_point": "Refuse to claim GDS zero-copy DMA is active from KVIKIO_COMPAT_MODE=OFF alone without verifying I/O buffer size >= gds_threshold (pread/pwrite take a POSIX shortcut below gds_threshold regardless of compat mode) and per-window /proc/driver/nvidia-fs/stats counter deltas, assume cuFileRead/Write is implicitly ordered on the CUDA default stream without sync_default_stream=true, or rely on GDS writes surviving crash without explicit fsync(2) or O_SYNC.",
         "excluded_mechanisms": [
           "General Linux NVMe blk-mq, I/O schedulers, ext4/XFS mount flags, and io_uring tuning (covered by nvme-filesystem-io-tuning)",
           "PCIe ACS, root-complex P2PDMA topology, and IOMMU domain configuration (covered by pcie-iommu-hardware-topology)",
@@ -80,9 +81,9 @@ metadata:
         "Handle durability and buffer lifetimes explicitly: GDS updates filesystem metadata in system memory without guaranteeing disk persistence on crash (call fsync(2) or open with O_SYNC when durability is required), pass the registered allocation base address as devPtr_base with relative devPtr_offset for cuFileBufRegister'd buffers, and ensure any std::future returned by FileHandle::pread/pwrite is consumed before destroying the FileHandle or ThreadPool."
       ],
       "validation_plan": [
-        "Read /proc/driver/nvidia-fs/{version,modules,bridges,peer_affinity,peer_distance,stats} before and after a run (writing to /proc/driver/nvidia-fs/stats resets counters) to confirm direct Reads/Writes increment with zero unexplained err / io_state_err / dma-map / cpu-gpu-pages errors.",
-        "Confirm KVIKIO_COMPAT_MODE resolves to OFF (or explicitly test OFF vs ON) so GDS DMA throughput is not conflated with POSIX bounce-buffer compatibility mode.",
-        "Check max_bar_memory_pinned and cross_root_port(%) in /proc/driver/nvidia-fs/stats (with peer_stats_enabled=1) to verify NVMe-to-GPU locality avoids cross-root-port PCIe bottlenecks."
+        "Treat KVIKIO_COMPAT_MODE resolving to OFF as a precondition only (not proof of GDS DMA): for each measured I/O window, also verify the API path, device buffer size >= KVIKIO_GDS_THRESHOLD (since pread/pwrite route size < gds_threshold to POSIX regardless of compat mode, cpp/src/file_handle.cpp:334-335, 385-397, 530-543), and matching backend/counter increments.",
+        "Read /proc/driver/nvidia-fs/{version,modules,bridges,peer_affinity,peer_distance,stats} before and after each I/O window (writing to /proc/driver/nvidia-fs/stats resets counters; enable rw_stats_enabled=1 for full throughput/byte counts) to confirm direct Reads/Writes increment for that window with zero unexplained err / io_state_err / dma-map / cpu-gpu-pages errors.",
+        "Check per-GPU max_pinned_MiB= (and Registered_MiB= / Cache_MiB=) plus cross_root_port(%) in /proc/driver/nvidia-fs/stats (with peer_stats_enabled=1) to verify NVMe-to-GPU locality avoids cross-root-port PCIe bottlenecks."
       ],
       "provenance_readsets": [
         "references/gds-cufile-contracts.md",
@@ -149,8 +150,10 @@ Inspect `/proc/driver/nvidia-fs/stats` before and after a matched I/O window
 
 - **`Active Shadow-Buffer (MiB)`** & **`Bar1-map` (`n`, `ok`, `err`, `free`,
   `callbacks`, `active`, `delay-frees`):** rising `Bar1-map err` or high
-  `max_bar_memory_pinned` indicates GPU BAR1 mapping exhaustion (`nvfs-core.c`
-  maps GPU pages into BAR1 via `nvidia_p2p_get_page`).
+  per-GPU `max_pinned_MiB=` (printed alongside `Registered_MiB=` and
+  `Cache_MiB=` at `nvfs-stat.c:134-147`) indicates GPU BAR1 mapping exhaustion
+  (`nvfs-core.c:1246-1252` pins GPU pages via
+  `nvfs_nvidia_p2p_get_pages_persistent`).
 - **`Error` (`cpu-gpu-pages`, `sg-ext`, `dma-map`, `dma-ref`):** flags mixed
   CPU/GPU buffers, scatter-gather limits, or IOMMU/DMA mapping failures
   (cross-check `pcie-iommu-hardware-topology`).
@@ -172,9 +175,13 @@ Verified against `rapidsai/kvikio@e4bd3f9d` (`cpp/src/defaults.cpp:82-182`,
    - `KVIKIO_TASK_SIZE` defaults to **`4 MiB`** (`4 * 1024 * 1024`) — `pread` /
      `pwrite` partition each operation into `task_size` tasks across the thread
      pool.
-   - `KVIKIO_GDS_THRESHOLD` defaults to **`16 KiB`** (`16 * 1024`) — when
-     `size < gds_threshold`, `pread`/`pwrite` bypasses the thread pool and uses
-     POSIX directly.
+   - `KVIKIO_GDS_THRESHOLD` defaults to **`16 KiB`** (`16 * 1024`) — in
+     `cpp/src/file_handle.cpp:334-335, 385-397, 530-543`, `pread`/`pwrite`
+     evaluate `uses_posix = is_host || size < gds_threshold || is_compat_mode_preferred()`
+     and take a direct synchronous POSIX shortcut whenever `size < gds_threshold`,
+     **even when `KVIKIO_COMPAT_MODE=OFF`**. Never treat `CompatMode::OFF` alone
+     as proof that small-buffer I/O used GDS DMA; verify both buffer size
+     `>= gds_threshold` and per-window `/proc/driver/nvidia-fs/stats` deltas.
    - `KVIKIO_BOUNCE_BUFFER_SIZE` defaults to **`16 MiB`** (`16 * 1024 * 1024`)
      for host-staging / compatibility paths.
 3. **`O_DIRECT` dual-descriptor contract:**
@@ -214,9 +221,10 @@ Verified against `rapidsai/kvikio@e4bd3f9d` (`cpp/src/defaults.cpp:82-182`,
 
 ## 5. Refusal points
 
-- Refuse to report GDS performance numbers when `KVIKIO_COMPAT_MODE` resolved
-  to `ON` (POSIX bounce buffer) or without verifying `/proc/driver/nvidia-fs/stats`
-  counter increments.
+- Refuse to report GDS performance numbers from `KVIKIO_COMPAT_MODE=OFF` alone
+  without also confirming `size >= KVIKIO_GDS_THRESHOLD` (for `pread`/`pwrite`,
+  small buffers still take the POSIX shortcut when mode is `OFF`) and per-window
+  `/proc/driver/nvidia-fs/stats` counter increments.
 - Refuse to disable `sync_default_stream` while launching dependent GPU kernels
   on the default CUDA stream without explicit stream synchronization.
 - Refuse to assume GDS writes are crash-durable without `fsync(2)` or `O_SYNC`.

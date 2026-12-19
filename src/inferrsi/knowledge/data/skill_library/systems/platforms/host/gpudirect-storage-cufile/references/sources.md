@@ -11,7 +11,7 @@ NVMe, `cuFile`, KvikIO, or `nvidia-fs` benchmark was executed
    - **Commit:** `e4bd3f9ddb3b946f998429ba704696a72be5d0dc` (2026-12-17)
    - **License:** Apache-2.0 (`LICENSE`)
    - **Inspected paths:** `LICENSE`, `cpp/src/defaults.cpp`,
-     `cpp/include/kvikio/file_handle.hpp`,
+     `cpp/src/file_handle.cpp`, `cpp/include/kvikio/file_handle.hpp`,
      `cpp/include/kvikio/shim/cufile.hpp`.
 2. **`NVIDIA/gds-nvidia-fs`** (`https://github.com/NVIDIA/gds-nvidia-fs`)
    - **Commit:** `6a65099b667e1838109952a87dcc6c9414ebf81f` (`2.31.5`, 2026-10-20)
