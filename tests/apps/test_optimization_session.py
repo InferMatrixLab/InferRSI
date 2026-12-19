@@ -852,6 +852,11 @@ def test_interrupted_final_requires_an_explicit_retry(session, capsys, monkeypat
     assert (session / "calls.log").read_text().splitlines() == ["2", "3", "4", "4"]
 
 
+def _session_hashes(root):
+    return {path.relative_to(root): hashlib.sha256(path.read_bytes()).digest()
+            for path in root.rglob("*") if path.is_file()}
+
+
 @pytest.mark.parametrize("operation", ["status", "recover"])
 @pytest.mark.parametrize("has_receipt", [False, True])
 def test_frozen_drift_settles_a_pending_attempt(
@@ -872,8 +877,19 @@ def test_frozen_drift_settles_a_pending_attempt(
     with pytest.raises(KeyboardInterrupt):
         submit(session, 2, capsys)
     (session / "frozen/TASK.md").write_text("Changed task\n", encoding="utf-8")
+    if operation == "status":
+        assert json.loads((session / "state.json").read_bytes())["pending"] is not None
+        before = _session_hashes(session)
+        for enabled in ("0", "1"):
+            monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", enabled)
+            with pytest.raises(SystemExit) as error:
+                main(["session", "status", "--session", str(session)])
+            assert error.value.code == 2
+            assert "Frozen task resources changed" in capsys.readouterr().err
+            assert _session_hashes(session) == before
     assert main(["benchmarks", "session", operation, "--session", str(session)]) == 2
     view = json.loads(capsys.readouterr().out)
+    assert "agent_guidance" not in view
     assert view["state"] == "blocked" and view["pending"] is None
     assert not view["can_finalize"] and view["summary"] is None
     assert "Frozen task resources changed" in view["integrity_error"]
@@ -1183,7 +1199,7 @@ def test_scoped_read_records_bytes_independently_of_the_experiment_limit(
 def test_component_view_is_limited_to_live_status(session, capsys, monkeypatch):
     command = ["session", "status", "--session", str(session)]
     state = session / "state.json"
-    before = state.read_bytes()
+    before = _session_hashes(session)
     monkeypatch.setattr(optimization, "time", SimpleNamespace(time=lambda now=time.time(): now))
     for value in ("0", "yes", "2"):
         monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", value)
@@ -1195,7 +1211,10 @@ def test_component_view_is_limited_to_live_status(session, capsys, monkeypatch):
     view = json.loads(capsys.readouterr().out)
     assert view["receipt"] == original
     assert view["agent_guidance"]["knowledge"]["actions"] == ["knowledge.directory"]
-    assert state.read_bytes() == before
+    assert _session_hashes(session) == before
+    assert main(["benchmarks", *command]) == 0
+    assert "agent_guidance" not in json.loads(capsys.readouterr().out)
+    assert _session_hashes(session) == before
     assert not list(session.glob("directory-*"))
     monkeypatch.setattr(optimization, "time", time)
     assert main(round_arguments(session, 2)[1:]) == 0
@@ -1305,8 +1324,7 @@ def _assert_registered_directory(session):
     assert len([f for f in folder.rglob("*") if f.is_file()]) == len(record["items"]) > 0
 
 
-@pytest.mark.parametrize("committed", [False, True])
-def test_directory_recovers_after_process_exit(session, capsys, monkeypatch, committed):
+def _exit_during_directory(session, monkeypatch, window):
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
     command = ["knowledge", "directory", "--session", str(session)]
     program = """
@@ -1315,21 +1333,37 @@ from pathlib import Path
 from inferrsi.apps.cli import main
 
 replace = Path.replace
+rename = Path.rename
 def crash(path, target):
-    if target == Path(sys.argv[-1]) / "state.json":
-        if sys.argv[1] == "True":
+    if sys.argv[1] != "published" and target == Path(sys.argv[-1]) / "state.json":
+        if sys.argv[1] == "after_state":
             replace(path, target)
         os._exit(72)
     return replace(path, target)
+
+def publish(path, target):
+    result = rename(path, target)
+    if sys.argv[1] == "published" and target.name.startswith("directory-"):
+        os._exit(73)
+    return result
+
 Path.replace = crash
+Path.rename = publish
 main(sys.argv[2:])
 """
     result = subprocess.run(
-        [sys.executable, "-c", program, str(committed), *command],
+        [sys.executable, "-c", program, window, *command],
         env={**os.environ, "PYTHONPATH": str(Path(manager.__file__).resolve().parents[3])},
         capture_output=True, timeout=60,
     )
-    assert result.returncode == 72, result.stderr
+    assert result.returncode == (73 if window == "published" else 72), result.stderr
+    return command
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_directory_recovers_after_process_exit(session, capsys, monkeypatch, committed):
+    command = _exit_during_directory(session, monkeypatch,
+                                     "after_state" if committed else "before_state")
     assert not list(session.glob("directory-*"))
     capture, = (session / "knowledge").glob("directory-*.json")
     marker = session / ".directory.pending"
@@ -1346,6 +1380,44 @@ main(sys.argv[2:])
     assert (restored["id"] == capture.stem) is committed
     assert not list(session.glob(".directory*"))
     _assert_registered_directory(session)
+
+
+@pytest.mark.parametrize("damage", ["intact", "missing", "modified", "linked"])
+def test_directory_rechecks_published_files_on_retry(session, capsys, monkeypatch, damage):
+    command = _exit_during_directory(session, monkeypatch, "published")
+    marker = session / ".directory.pending"
+    capture = session / json.loads(marker.read_bytes())["path"]
+    record = json.loads(capture.read_bytes())
+    folder = session / record["context_id"]
+    path = folder / record["items"][0]["file"]
+    original = path.read_bytes()
+    if damage != "intact":
+        evidence = {p: p.read_bytes() for p in (marker, capture, session / "state.json")}
+        path.chmod(0o600)
+        if damage == "missing":
+            path.unlink()
+        elif damage == "modified":
+            path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+        else:
+            link = session.parent / "other"
+            link.hardlink_to(path)
+        with pytest.raises(SystemExit) as error:
+            main(command)
+        assert error.value.code == 2
+        assert not capsys.readouterr().out
+        assert all(p.read_bytes() == before for p, before in evidence.items())
+        if damage == "linked":
+            link.unlink()
+        path.write_bytes(original)
+        path.chmod(0o444)
+    assert main(command) == 0
+    restored = json.loads(capsys.readouterr().out)
+    assert restored["id"] == folder.name and restored["files"] == len(record["items"])
+    assert not marker.exists()
+    _assert_registered_directory(session)
+    citation = path.relative_to(session).as_posix()
+    assert main([*command, "--cite", citation]) == 0
+    assert json.loads(capsys.readouterr().out)["file"] == citation
 
 
 def test_directory_names_fit_deep_windows_sessions(monkeypatch):

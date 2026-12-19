@@ -41,6 +41,10 @@ def test_capabilities_source_runtime_and_legacy_main_call(capsys, monkeypatch):
     assert all(a["effect"] == "session_write" for a in knowledge)
     assert "--cite" in knowledge[0]["inputs"]
     assert commands["candidate.evaluate"] == "session round"
+    status, = (a for a in actions if a["id"] == "session.status")
+    assert (status["command"], status["inputs"], status["effect"]) == (
+        "session status", "--session DIR", "observe",
+    )
     for action in actions:
         assert action["effect"] and action["inputs"] and action["returns"]
     assert "--hypothesis" in next(a["inputs"] for a in actions if a["id"] == "candidate.evaluate")

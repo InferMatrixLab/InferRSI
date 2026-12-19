@@ -65,7 +65,8 @@ def validate_capabilities(document: dict) -> None:
 
 
 _CLI_ACTIONS = (
-    ("Session", "session.status", "session status", "observe", "Read best, budget and gates",
+    ("Session", "session.status", "session status", "observe",
+     "Read best, budget and gates using only the exact session status --session DIR command",
      "session", "--session DIR", "Original status with optional agent_guidance"),
     ("Session", "evidence.read", "session status --round-receipt", "observe",
      "Verify a retained round", "completed_round",
@@ -94,8 +95,10 @@ _CLI_ACTIONS = (
      "Request diagnostic backfill", "reproducible_settled_service_round",
      "--session DIR --round N", "Diagnostic capture status"),
     ("Analyzer", "profile.compare", "profile compare", "offline_cpu",
-     "Compare paired profiles", "verified_manifest",
-     "--directory DIR --manifest FILE", "Evidence availability and paired changes"),
+     "Compare paired profiles using the frozen bindings digest from an independent workload record",
+     "verified_manifest_and_bindings_sha256_from_independent_workload_record",
+     "--directory DIR --manifest FILE --bindings-sha256 SHA256",
+     "Evidence availability and paired changes"),
     ("Analyzer", "session.diagnose", "session diagnose", "session_write",
      "Record a supported bottleneck", "measurement",
      "--session DIR --bottleneck TEXT --evidence FILE", "Session with retained diagnosis"),

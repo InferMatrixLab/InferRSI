@@ -89,8 +89,22 @@ status unchanged. A pending attempt has no new hint. Device availability stays
 unknown. A summary suggestion requires replaying the retained profile with
 its pinned decoder on the local CPU. The receipt alone is insufficient.
 Guidance does not change exit codes, authorization or verdicts.
-`status --round-receipt N`, `round`, `wait`, `final` and the benchmark alias
-keep their original results with either setting.
+`status --round-receipt N`, `round`, `wait` and `final` keep their original
+results with either setting.
+
+The `observe` effect for `session.status` applies to the exact invocation
+`session status --session DIR`. If frozen inputs change during a pending
+attempt, this command reports an error and preserves the session files.
+The legacy `benchmarks session status --session DIR` can instead settle that
+attempt as `INCONCLUSIVE` and block the session. Both commands can exit 2.
+
+For `profile compare --directory DIR --manifest FILE --bindings-sha256 SHA256`,
+use the comparison manifest as `FILE`. Obtain the SHA-256 of
+`profile-evidence/diagnostic-bindings.json` from an independently frozen
+workload record. Do not derive the expected digest from the files under test.
+The host can supply this trusted value to status via
+`INFERRSI_PROFILE_BINDINGS_SHA256`. The comparison command still requires
+the explicit flag for available evidence. Check `evidence.status` even on exit 0.
 
 In an eligible session, `knowledge directory --session DIR` materializes
 read-only local copies of authorized catalog text under the session. It
@@ -104,5 +118,8 @@ Knowledge-off, pending attempts and service reuse cannot use this entry.
 Browsing and citation write session evidence under the session lock. Files
 become visible at the returned path after registration. If the process exits,
 the next directory command reconciles the pending capture with the registered
-path and digest before cleaning up or finishing publication. Status does not
-perform this recovery. Existing Find and Read commands retain their own rules.
+path and digest before cleaning up or finishing publication. Recovery checks
+every inventory entry even if the directory has already been renamed. Missing,
+modified or linked files leave the pending marker and registration intact.
+Status does not perform this recovery. Existing Find and Read commands retain
+their own rules.

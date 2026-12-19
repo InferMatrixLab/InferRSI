@@ -4,7 +4,9 @@ Use the existing task and session entry points. Read `plugin capabilities --json
 to discover CLI operations, their inputs, effects and prerequisites. Inspect
 command help for task-specific options. Discovery grants no permission.
 
-Read `session status --session DIR` before deciding what to do next. If the
+Read `session status --session DIR` before deciding what to do next. Use
+that exact command for observation. The legacy `benchmarks session status`
+can settle a pending attempt if frozen inputs change. If the
 result contains `agent_guidance` version 1, use the original `receipt` for
 budget, pending work, the current best and eligibility. A plain result is
 already the original status. Ignore unknown or missing suggestions. Leave
@@ -13,7 +15,10 @@ pending field says nothing about device availability.
 
 - If only the end-to-end latency is known, inspect logs and existing
   measurements first. Use `profile summarize` for a verified capture and
-  `profile compare` for a comparable pair. Request `session profile` only
+  `profile compare --directory DIR --manifest FILE --bindings-sha256 SHA256`
+  for a comparable pair. Supply the independently frozen workload record's
+  digest for `profile-evidence/diagnostic-bindings.json`. If that record is
+  missing, skip comparison. Request `session profile` only
   if the session supports it and the task permits another device run.
   Save the measured bottleneck with `session diagnose` when needed.
 - If the measurements support a hypothesis, test it directly. If uncertain

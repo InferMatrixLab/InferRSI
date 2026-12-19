@@ -40,27 +40,44 @@ def test_summarize_requires_replayable_raw_capture(tmp_path, profile_view):
     assert present(tmp_path, profile_view) is profile_view
 
 
-def test_never_guess_profile_comparability(tmp_path, monkeypatch, profile_view):
-    from inferrsi.harness.analyzer import profile_diagnostics
+def test_discovered_profile_compare_replays_the_suggested_pair(tmp_path, monkeypatch, capsys):
+    from inferrsi.apps.cli import main
+    from tests.harness.test_profiler import _captures, _frozen_plan, _paired_manifest
 
-    view = profile_view
+    plan = _frozen_plan(tmp_path)
+    digest = plan["manifest_sha256"]
+    base = _captures(tmp_path, "base", 30)
+    candidate = _captures(tmp_path, "candidate", 20)
+    view = {**_ACTIVE, "latest_observation": {"profiling": {"capture_id": candidate[0].capture_id}}}
+    directory = tmp_path / "profile-evidence"
+    plan["manifest"].rename(directory / "diagnostic-bindings.json")
     assert "summarize_profile" in guidance(tmp_path, view, _PLAN)["suggestions"]
-    manifest = tmp_path / "profile-evidence/comparison.json"
+    manifest = directory / "comparison.json"
     manifest.write_text("{}", encoding="utf-8")
     assert "compare_profiles" not in guidance(tmp_path, view, _PLAN)["suggestions"]
 
-    manifest.write_text(json.dumps({"candidate": [{"capture_id": "first"}]}))
-
-    def replay(*args, **kwargs):
-        return {"evidence": {"status": status}}
-
-    monkeypatch.setattr(profile_diagnostics, "compare_manifest", replay)
-    status = "unavailable"
+    manifest.write_text(json.dumps(_paired_manifest(base, candidate)))
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.delenv("INFERRSI_PROFILE_BINDINGS_SHA256", raising=False)
     assert "compare_profiles" not in guidance(tmp_path, view, _PLAN)["suggestions"]
-    status = "available"
+    monkeypatch.setenv("INFERRSI_PROFILE_BINDINGS_SHA256", digest)
     assert "compare_profiles" in guidance(tmp_path, view, _PLAN)["suggestions"]
-    manifest.write_text(json.dumps({"candidate": [{"capture_id": "stale"}]}))
+    assert main(["plugin", "capabilities", "--json"]) == 0
+    actions = json.loads(capsys.readouterr().out)["cli_actions"]
+    action, = (row for row in actions if row["id"] == "profile.compare")
+    values = {"DIR": str(tmp_path), "FILE": str(manifest), "SHA256": digest}
+    command = action["command"].split()
+    args = [*command, *(values.get(token, token) for token in action["inputs"].split())]
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["evidence"]["status"] == "available"
+    assert "independent_workload_record" in action["requires"]
+    assert args[-2:] == ["--bindings-sha256", digest]
+    for invalid in (args[:-2], [*args[:-1], "0" * 64]):
+        assert main(invalid) == 0
+        assert json.loads(capsys.readouterr().out)["evidence"]["status"] == "unavailable"
+    view["latest_observation"]["profiling"]["capture_id"] = base[0].capture_id
     assert "compare_profiles" not in guidance(tmp_path, view, _PLAN)["suggestions"]
+    view["latest_observation"]["profiling"]["capture_id"] = candidate[0].capture_id
     view["pending"] = {"kind": "round"}
     assert guidance(tmp_path, view, _PLAN) is None
 

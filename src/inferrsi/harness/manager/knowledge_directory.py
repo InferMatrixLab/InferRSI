@@ -5,17 +5,52 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import time
 from functools import partial
 from pathlib import Path
 
 from ..indexer import directory, ranking
 from ..records import knowledge_capture, service_io
-from ..records.atomic_json import durable_write_json, sync_directory
+from ..records.atomic_json import (
+    REPLACE_ATTEMPTS,
+    REPLACE_DELAY_SECONDS,
+    durable_write_json,
+    sync_directory,
+)
 from ..records.evidence import bounded_record_bytes
 from . import _state
 from ._runtime import session_runtime_identity
 
 _PENDING = ".directory.pending"
+
+
+def _rename(staging, target):
+    for attempt in range(REPLACE_ATTEMPTS):
+        try:
+            staging.rename(target)
+            return
+        except PermissionError as error:
+            if (getattr(error, "winerror", None) not in (5, 32) or target.exists()
+                    or attempt + 1 == REPLACE_ATTEMPTS):
+                raise
+            time.sleep(REPLACE_DELAY_SECONDS * (attempt + 1))
+
+
+def _finish_directory(root, staging, target, items):
+    folder = staging if staging.exists() else target
+    if not folder.is_dir():
+        raise ValueError("Missing registered knowledge directory")
+    if folder == staging and target.exists():
+        raise ValueError("Conflicting knowledge directory")
+    for item in items:
+        path = service_io.safe_path(folder, item["file"])
+        if path.stat().st_nlink != 1:
+            raise ValueError("Linked file in knowledge directory")
+        directory.verified_file(root, folder.name, item)
+        if folder == staging:
+            path.chmod(0o444)
+    if folder == staging:
+        _rename(staging, target)
 
 
 def _recover(root):
@@ -45,18 +80,7 @@ def _recover(root):
         staging = service_io.safe_path(root, "." + identifier)
         target = service_io.safe_path(root, identifier)
         if matches:
-            if staging.exists():
-                if target.exists():
-                    raise ValueError("Conflicting knowledge directory")
-                for item in record["items"]:
-                    path = service_io.safe_path(staging, item["file"])
-                    if path.stat().st_nlink != 1:
-                        raise ValueError("Linked file in staged knowledge directory")
-                    directory.verified_file(root, staging.name, item)
-                    path.chmod(0o444)
-                staging.rename(target)
-            if not target.is_dir():
-                raise ValueError("Missing registered knowledge directory")
+            _finish_directory(root, staging, target, record["items"])
         elif staging.exists():
             shutil.rmtree(staging)
     if not matches:
