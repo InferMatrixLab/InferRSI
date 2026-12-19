@@ -398,6 +398,7 @@ def _supervise(
     step_limited: bool = False,
     launch=None,
     before_spawn=None,
+    cleanup_deadline=None,
 ) -> dict:
     """Run one command inside its own process domain and return the observed facts.
 
@@ -422,6 +423,9 @@ def _supervise(
         "domain_empty": None,
         "elapsed_seconds": None,
     }
+    def drain_bound():
+        return None if cleanup_deadline is None else max(0, cleanup_deadline - time.monotonic())
+
     started, process, windows_job, attached, launched = time.monotonic(), None, None, False, None
     spawned = False
     timeout_before_launch = ("step timeout expired before command start" if step_limited
@@ -477,7 +481,7 @@ def _supervise(
                     )
                 except subprocess.TimeoutExpired:
                     run["termination_requested"] = True
-                    _stop_tree(process, windows_job)
+                    _stop_tree(process, windows_job, drain_seconds=drain_bound())
                     run.update(
                         status="timeout",
                         returncode=process.returncode,
@@ -491,7 +495,7 @@ def _supervise(
                             "caller" if isinstance(exc, _Cancelled) else "keyboard_interrupt"
                         ),
                     )
-                    _stop_tree(process, windows_job)
+                    _stop_tree(process, windows_job, drain_seconds=drain_bound())
                     run.update(
                         status="cancelled",
                         returncode=process.returncode,
@@ -507,21 +511,22 @@ def _supervise(
             spawned = False
         if process is not None and process.poll() is None:
             run["termination_requested"] = True
-            _stop_tree(process, windows_job)
+            _stop_tree(process, windows_job, drain_seconds=drain_bound())
         run.update(status="error", error=str(exc))
     finally:
         if windows_job is not None:
-            windows_job.close()
+            windows_job.close(drain_seconds=drain_bound())
         if process is not None and os.name != "nt":
             try:
-                _stop_tree(process)
+                _stop_tree(process, drain_seconds=drain_bound())
             except (OSError, subprocess.SubprocessError):
                 pass
         if process is not None:
             # A process that never joined its domain leaves that domain unconfirmed.
             if attached:
                 run["domain_empty"] = (
-                    windows_job.emptied if windows_job is not None else _group_empty(process.pid)
+                    windows_job.emptied if windows_job is not None
+                    else _group_empty(process.pid, drain_seconds=drain_bound())
                 )
             run["ended_at"] = _utc_now()
             if launched is not None:
@@ -551,7 +556,8 @@ def run_device_allocation(child, cwd, work, deadline, *, scheduler_prefix, cance
 
 def execute_command(command: tuple[str, ...], cwd: Path, trial_dir: Path, deadline: float, *,
                     environment: dict | None = None, include_cleanup: bool = False,
-                    record_launch=None, cancellation=None, before_spawn=None) -> dict:
+                    record_launch=None, cancellation=None, before_spawn=None,
+                    cleanup_deadline=None) -> dict:
     """Execute argv under a whole-run deadline, optionally recording the expanded command."""
     trial_dir.mkdir(parents=True)
     result_path = trial_dir / "result.json"
@@ -572,6 +578,8 @@ def execute_command(command: tuple[str, ...], cwd: Path, trial_dir: Path, deadli
     options = {"launch": record_launch(argv)} if record_launch is not None else {}
     if before_spawn is not None:
         options["before_spawn"] = before_spawn
+    if cleanup_deadline is not None:
+        options["cleanup_deadline"] = cleanup_deadline
     run = _supervise(
         argv, cwd, environment, trial_dir / "stdout.log", trial_dir / "stderr.log", deadline,
         cancellation=cancellation, **options,
