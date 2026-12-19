@@ -3785,7 +3785,8 @@ def assess(
             elif _exceeds_regression_limit(cm["tpot_median_ms"], tpot_limit):
                 failed.append(
                     f"Decode TPOT regression gate failed at C={conc}: "
-                    f"limit {tpot_limit:.12g} ms exceeded by "
+                    f"observed {cm['tpot_median_ms']:.15g} ms, "
+                    f"limit {tpot_limit:.15g} ms exceeded by "
                     f"{cm['tpot_median_ms'] - tpot_limit:.6g} ms"
                 )
             max_tpot_p95 = gates["max_tpot_p95_ms"]
@@ -3798,7 +3799,8 @@ def assess(
             if _exceeds_regression_limit(cm["ttft_p95_ms"], ttft_limit):
                 failed.append(
                     f"TTFT P95 regression gate failed at C={conc}: "
-                    f"limit {ttft_limit:.12g} ms exceeded by "
+                    f"observed {cm['ttft_p95_ms']:.15g} ms, "
+                    f"limit {ttft_limit:.15g} ms exceeded by "
                     f"{cm['ttft_p95_ms'] - ttft_limit:.6g} ms"
                 )
 

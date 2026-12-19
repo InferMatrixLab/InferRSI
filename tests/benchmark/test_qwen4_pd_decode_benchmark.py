@@ -822,7 +822,8 @@ def test_latency_regression_boundary(
         assert report["speedup"] is None
         reason, = report["reasons"]
         assert reason.startswith(f"{gate} regression gate failed at C=2")
-        assert "1e-06 ms" in reason
+        assert f"observed {observed_ms:.15g} ms" in reason
+        assert f"limit {limit_ms:g} ms exceeded by 1e-06 ms" in reason
 
 
 def test_latency_limits_do_not_relax_absolute_tpot_cap(tmp_path):
@@ -901,6 +902,9 @@ def test_long_ttft_retains_nanosecond_resolution(tmp_path, offset_ns):
     report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert report["verdict"] == ("FAIL" if offset_ns else "PASS"), report["reasons"]
     _assert_iterative_quality(report, policy, offset_ns == 0)
+    if offset_ns:
+        reason, = report["reasons"]
+        assert "observed 1150000.000001 ms, limit 1150000 ms" in reason
 
 
 @pytest.mark.parametrize(
