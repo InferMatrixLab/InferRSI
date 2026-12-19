@@ -10,10 +10,43 @@ from types import SimpleNamespace
 
 import pytest
 
+from inferrsi.harness.evaluator import _static_check
 from inferrsi.harness.executor import _git_worker
 from inferrsi.harness.executor.candidates import identity, private_git_environment
 from inferrsi.harness.manager import _round_worker
 from inferrsi.harness.records.artifact_primitives import digest
+
+
+@pytest.mark.parametrize("platform", ["nt", "posix"])
+def test_scanner_rebuilds_the_private_git_environment(monkeypatch, tmp_path, platform):
+    host = SimpleNamespace(name=platform, devnull=os.devnull, environ={
+        "PATH": "tools", "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "core.longpaths", "GIT_CONFIG_VALUE_0": "false",
+        "GIT_CONFIG_KEY_1": "user.name", "GIT_CONFIG_VALUE_1": "other",
+    })
+    monkeypatch.setattr(_static_check.candidates, "os", host)
+    monkeypatch.setattr(_static_check, "os", host)
+    argv = ["scan", "a", "b", "c", "d", "v", "1", str(tmp_path)]
+    monkeypatch.setattr(_static_check.sys, "argv", argv)
+    monkeypatch.setattr(_git_worker, "await_launch", lambda *args: False)
+    _static_check.main()
+
+    expected = {
+        "PATH": "tools", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_ATTR_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
+    }
+    if platform == "nt":
+        expected.update(
+            GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.longpaths", GIT_CONFIG_VALUE_0="true",
+        )
+    assert host.environ == expected
+
+    def read_blob(args, *, env, stderr):
+        assert env == expected
+        return b"candidate"
+
+    monkeypatch.setattr(subprocess, "check_output", read_blob)
+    assert _static_check._read_candidate_blob(tmp_path, "candidate.py") == b"candidate"
 
 
 def test_windows_redirector_bypass_requires_the_current_standard_venv(tmp_path, monkeypatch):
