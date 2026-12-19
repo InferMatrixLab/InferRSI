@@ -296,6 +296,7 @@ def pd_stack_service(
     reported_max_model_len=524288,
     cached_tokens=0,
     corrupt_needle=False,
+    needle_response=None,
     repetitive_output=False,
     bypass_prefill=False,
     bypass_kv_transfer=False,
@@ -438,6 +439,9 @@ def pd_stack_service(
                     needle = "WRONG-0000-CODE"
                 if repetitive_output:
                     pieces = [f"Code {needle}. ", "stuck loop phrase " * 30]
+                elif needle_response is not None:
+                    answer = needle_response(needle)
+                    pieces = [answer[:3], answer[3:8], answer[8:]]
                 else:
                     pieces = ["The confirmation code is ", needle, "."]
                 comp_tokens = 12
@@ -766,6 +770,105 @@ def test_assess_checks_the_second_cohort_in_policy_order(tmp_path, arm):
     assert invalid["cases"] == []
     reason = invalid["reasons"][0]
     assert all(k in reason for k in (arm, "C=2 -> C=1", "prefill", "prompt_tokens_total"))
+
+
+@pytest.mark.parametrize(
+    "answer,hits",
+    [
+        ("{}", 6),
+        ("The confirmation code is {}.", 6),
+        ("确认码为{}。", 6),
+        ("确认码是{}。", 6),
+        ("唯一确认码为 {}，请勿混淆。", 6),
+        ("{}。", 6),
+        ("{}中", 6),
+        ("{}２", 6),  # Only ASCII digits extend the identifier.
+        ("{}X，正确的是{}。", 6),
+        ("{}X", 0),
+        ("X{}", 0),
+        ("{}2", 0),
+        ("_{}", 0),
+        ("{}_", 0),
+        ("-{}", 0),
+        ("{}-", 0),
+    ],
+)
+def test_needle_boundaries(tmp_path, answer, hits):
+    def render(code):
+        return answer.replace("{}", code)
+
+    _check_needle_recall(tmp_path, render, hits)
+
+
+def test_needle_is_case_sensitive(tmp_path):
+    _check_needle_recall(tmp_path, str.lower, 0)
+
+
+def test_one_extended_code_fails_perfect_recall(tmp_path):
+    def extend_first(code):
+        return code + "X" if code.startswith("PDORBIT-") else code
+
+    _check_needle_recall(tmp_path, extend_first, 5)
+
+
+def _check_needle_recall(tmp_path, render, hits):
+    plan = _prepare_synthetic(tmp_path)
+    policy, _, _ = qwen4_pd.load_prepared(plan)
+
+    def collect(name, response, span):
+        folder = tmp_path / name
+        src = _make_vllm_ascend_dir(tmp_path, f"src-{name}", f"arm = '{name}'\n")
+        with pd_stack_service(needle_response=response) as stack:
+            ident = _write_identity(
+                plan, tmp_path, f"{name}.json", proxy_port=stack["proxy_port"],
+                prefill_port=stack["prefill_port"], decode_port=stack["decode_port"],
+                vllm_ascend_dir=src, git_dirty=(name == "candidate"),
+            )
+            _collect_live(
+                plan, folder, endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+                timeout=5, service_identity=ident, trial_nonce=name,
+            )
+        _set_trial_timings(folder, decode_span_s=span, wall_s=2.2)
+        return folder, ident
+
+    base, bi = collect("baseline", None, 2)
+    cand, ci = collect("candidate", render, 1)
+    probe = qwen4_pd.read(cand / "result.json")["quality_probe"]
+    rows = probe["requests"]
+    assert len(rows) == 6
+    assert all(r["output_text"] == render(r["needle_value"]) for r in rows)
+    assert sum(r["needle_matched"] for r in rows) == hits
+    assert probe["metrics"]["needle_matched_count"] == hits
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["quality"]["candidate"]["needle_recall"] == hits / 6
+    ok = hits == 6
+    assert report["verdict"] == ("PASS" if ok else "FAIL"), report["reasons"]
+    opt = load_task_module("qwen4-35b-pd-decode-npu", "optimization")
+    assert qwen4_pd._iterative_quality_passed(report, policy) is ok
+    assert opt._quality_passed(report, policy) is ok
+
+
+@pytest.mark.parametrize("suffix,verdict", [("。", "PASS"), ("X", "INCONCLUSIVE")])
+def test_replay_archived_needle_hit(comparison, suffix, verdict):
+    plan, base, cand, bi, ci = comparison
+    doc = qwen4_pd.read(cand / "result.json")
+    probe = doc["quality_probe"]
+    row = probe["requests"][0]
+    # Recreate the old substring scorer's saved hit, including the per-request copy.
+    text = "确认码为" + row["needle_value"] + suffix
+    row["output_text"] = text
+    row["output_sha256"] = qwen4_pd.sha(text.encode("utf-8"))
+    row["repetition_ratio"] = qwen4_pd.compute_repetition_ratio(text)
+    row["needle_matched"] = row["needle_value"] in text
+    probe["metrics"] = qwen4_pd.summarize_quality(probe["requests"])
+    qwen4_pd.write(cand / (row["id"] + ".json"), row)
+    qwen4_pd.write(cand / "result.json", doc)
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == verdict, report["reasons"]
+    if verdict == "INCONCLUSIVE":
+        assert any("Inconsistent needle_matched flag" in reason for reason in report["reasons"])
 
 
 def test_repetition_ratio_helper():

@@ -91,7 +91,10 @@ and `assess`. The package `LICENSE` covers InferRSI task code only.
   `--min-external-kv-hit-ratio` is a required `prepare` input with no hardcoded default; any
   missing or renamed required `/metrics` counter fails closed as `INCONCLUSIVE`.
 - **`finish_reason` separation:** Quality probe requests (`ignore_eos=false`, `temperature=0`)
-  require `finish_reason == "stop"` and exact Needle recall. Fixed-length throughput and
+  require `finish_reason == "stop"` and exact Needle recall. A hit requires at least one
+  case-sensitive occurrence of the code with no ASCII letter, digit, underscore or
+  hyphen immediately before or after it. For example, `确认码为PDORBIT-4821-ALPHA。`
+  is a hit, while `PDORBIT-4821-ALPHAX` is a miss. Fixed-length throughput and
   warmup requests (`ignore_eos=true`) require `finish_reason == "length"` and
   `abs(completion_tokens - target_output_tokens) <= output_token_tolerance`.
 
@@ -202,9 +205,23 @@ and `assess`. The package `LICENSE` covers InferRSI task code only.
    cannot detect a consistent rewrite of the whole history. A role total can also
    hide a reset of one worker when another worker advances. These checks apply when
    replaying older bundles with the current evaluator. Contradictory evidence can
-   change a previous verdict without changing any saved files. Replay old trials with
-   their original prepared plan. Preparing again with a changed evaluator produces
-   a different policy hash and requires fresh trials.
+   change a previous verdict without changing any saved files.
+
+   The running evaluator recomputes Needle matches. An archived substring hit for
+   a longer identifier can now yield `INCONCLUSIVE` if the stored flag disagrees.
+   Flags that still agree pass this check. To reproduce the original verdict,
+   run the archived evaluator explicitly with the original trials and identities.
+   Passing `--prepared` alone checks the plan but does not select the running script.
+
+   ```bash
+   python "$OLD_PREPARED/benchmark.py" assess \
+     --prepared "$OLD_PREPARED" \
+     --baseline "$BASELINE" --baseline-identity "$BASELINE_IDENTITY" \
+     --candidate "$CANDIDATE" --candidate-identity "$CANDIDATE_IDENTITY"
+   ```
+
+   Preparing again with a changed evaluator produces a different policy hash and
+   requires fresh trials.
 
    `pd_summary.decode_mtp_accepted_per_draft` is diagnostic. Each quality or throughput
    window uses the change in accepted tokens divided by the change in drafts. Both

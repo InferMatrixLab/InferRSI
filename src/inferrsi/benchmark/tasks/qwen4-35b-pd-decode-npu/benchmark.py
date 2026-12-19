@@ -707,6 +707,12 @@ def _extract_cached_tokens(usage: dict) -> int:
     )
 
 
+def _matches_needle(code: str, text: str) -> bool:
+    """Match a complete ASCII code even when adjacent Chinese text has no spaces."""
+    pattern = rf"(?<![A-Za-z0-9_-]){re.escape(code)}(?![A-Za-z0-9_-])"
+    return re.search(pattern, text) is not None
+
+
 def _request(
     endpoint: str,
     payload: dict,
@@ -897,7 +903,9 @@ def _request(
             record["chunk_itl_median_ms"] = 0.0
             record["chunk_itl_p99_ms"] = 0.0
 
-        record["needle_matched"] = bool(expect_needle and case_row["needle_value"] in output_text)
+        record["needle_matched"] = expect_needle and _matches_needle(
+            case_row["needle_value"], output_text
+        )
         record["success"] = True
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
         end_ns = time.perf_counter_ns()
@@ -2950,7 +2958,7 @@ def _verify_request_row(
     ):
         raise ValueError(f"Inconsistent repetition_ratio: {row['id']}")
 
-    recomputed_needle = bool(expect_needle and spec["needle_value"] in output_text)
+    recomputed_needle = expect_needle and _matches_needle(spec["needle_value"], output_text)
     if row["needle_matched"] is not recomputed_needle:
         raise ValueError(f"Inconsistent needle_matched flag: {row['id']}")
 
