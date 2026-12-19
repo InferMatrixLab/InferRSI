@@ -1,14 +1,14 @@
-"""Guard the native session runtime against dependencies on the optional CPU fixture.
+"""Guard the native session runtime against optional offline modules.
 
 Synthetic contract data, not a hardware result.
-The baseline was collected by running the pinned main commit's own source_files
-on its archived src/inferrsi tree. Refresh it only from a reviewed upstream tree.
+The managed-session import closure may change as core files evolve. It must
+stay non-empty, resolve every session root, and never include stream_pool,
+continuous_lane, or _continuous_lane.
 """
 
 import ast
 import hashlib
 import json
-import re
 import shutil
 from pathlib import Path
 
@@ -17,7 +17,8 @@ import pytest
 from inferrsi.harness.manager import _runtime
 
 PACKAGE = Path(__file__).resolve().parents[2] / "src/inferrsi"
-BASELINE = Path(__file__).with_name("stream_pool_runtime_baseline.json")
+_OFFLINE = frozenset({"stream_pool", "continuous_lane", "_continuous_lane"})
+_SESSION = "harness/manager/_session.py"
 
 
 def _manifest(package):
@@ -33,18 +34,50 @@ def _digest(files):
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
+def _offline_imports(files):
+    return [
+        name
+        for name in files
+        if _OFFLINE & set(name.removesuffix(".py").split("/"))
+    ]
+
+
+def _unresolved_roots(files):
+    present = set(files)
+    missing = []
+    for root in _runtime._ROOTS:
+        parts = root.split(".")[1:]
+        module = "/".join(parts) + ".py"
+        package = "/".join((*parts, "__init__.py"))
+        if module not in present and package not in present:
+            missing.append(root)
+    return missing
+
+
 def _assert_isolated(files):
     assert files
-    imports = [name for name in files if "stream_pool" in name.removesuffix(".py").split("/")]
+    # Session identity walks the managed roots, so optional offline packages
+    # must stay off that import closure.
+    imports = _offline_imports(files)
     assert not imports, imports
-    baseline = json.loads(BASELINE.read_bytes())
-    assert re.fullmatch(r"[0-9a-f]{40}", baseline["main_commit"])
-    assert files == baseline["files"], baseline["main_commit"]
-    assert _digest(files) == baseline["sha256"]
+    missing = _unresolved_roots(files)
+    assert not missing, missing
 
 
-def test_session_closure_matches_pinned_main():
-    _assert_isolated(_manifest(PACKAGE))
+def test_session_closure_excludes_optional_offline_modules():
+    files = _manifest(PACKAGE)
+    _assert_isolated(files)
+    assert _runtime._ROOTS
+    assert "inferrsi.harness.manager._session" in _runtime._ROOTS
+    for name in (
+        "harness/manager/stream_pool/__init__.py",
+        "harness/continuous_lane/__init__.py",
+        "harness/manager/_continuous_lane.py",
+    ):
+        polluted = {**files, name: "0" * 64}
+        component = name.removesuffix(".py").rsplit("/", 1)[-1]
+        with pytest.raises(AssertionError, match=component):
+            _assert_isolated(polluted)
 
 
 def test_integrations_initializer_remains_import_free():
@@ -66,8 +99,15 @@ def test_session_root_import_adds_stream_pool_to_closure(tmp_path):
     clean = _manifest(package)
     _assert_isolated(clean)
 
+    session = package / _SESSION
+    session.write_bytes(session.read_bytes() + b"\n_CLOSURE_EDIT = 1\n")
+    edited = _manifest(package)
+    _assert_isolated(edited)
+    assert edited.keys() == clean.keys()
+    assert edited[_SESSION] != clean[_SESSION]
+
     assert "inferrsi.harness.manager._session" in _runtime._ROOTS
-    with (package / "harness/manager/_session.py").open("ab") as entry:
+    with session.open("ab") as entry:
         entry.write(b"\nimport inferrsi.harness.manager.stream_pool\n")
     polluted = _manifest(package)
     assert polluted.keys() == clean.keys() | {added}

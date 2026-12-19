@@ -68,7 +68,7 @@ NO_PUBLISH = {"closed", "advanced"}
 # that the target is still open against the policy branch at the same head.
 TERMINAL_WRITES = {"budget-exhausted", "budget-saturated", "status-rejected"}
 COMPLETED_KINDS = {"compliant", "noncompliant", "closed"} | TERMINAL_WRITES
-MISSING_OWNER = "Open PR list omitted this PR at its current head. Ownership is unverified."
+MISSING_OWNER = "Open PR list did not confirm this PR at its current head. Ownership is unverified."
 
 
 def summarize(results):
@@ -699,9 +699,8 @@ def still_current(api, number, entry, policy, open_prs, scan_error):
     # stored premise that is missing cannot be revalidated, so it falls back to full evaluation.
     if "comments" not in entry or "ownership" not in entry:
         return False
-    if scan_error is not None:
-        # Without the open-PR collection the target alone looks like a unique owner, which is the
-        # same assumption `lifecycle_result` refuses for a fresh verdict.
+    # A failed scan invalidates cached verdicts. Terminal writes still need a target check.
+    if scan_error is not None and entry["result"]["kind"] not in TERMINAL_WRITES:
         return False
     try:
         live = api.get(f"pulls/{number}")
@@ -824,7 +823,8 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
             continue
         failure, publish = invalidated(api, head, dry_run,
                                       target_deadline(deadline, len(numbers) - index))
-        ownership = None if scan_error is not None else head_owner(open_prs, number, head)
+        # A failed scan contributes no rows. Only a verified sole owner may yield None.
+        ownership = head_owner(open_prs, number, head)
         if failure is not None:
             # No admission verdict exists without invalidation. Terminal write errors can be
             # carried only as errors within this invocation, after premise revalidation.
@@ -942,16 +942,30 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
     # A cached admission also needs the target in the publication scan. A retry must
     # invalidate and evaluate it afresh, without writing to a head missing from this scan.
     for number, entry in list(carried.items()):
-        if (scan_error is None and entry["result"]["kind"] not in TERMINAL_WRITES
+        if (entry["result"]["kind"] not in TERMINAL_WRITES
                 and head_owner(open_prs, number, entry["head"]) == MISSING_OWNER):
             del carried[number]
             initial_scan_complete = False
             published[number] = {**unverified(MISSING_OWNER), "head": entry["head"], "rerun": True}
     # Carried verdicts are reported as they were published by the earlier attempt. Nothing is
-    # rewritten for them here: their head was re-confirmed as current at the start of this run.
-    for number, entry in carried.items():
-        if number not in published:
-            published[number] = {**entry["result"], "head": entry["head"], "rerun": False}
+    # rewritten here. A peer appearing after revalidation invalidates the cached admission,
+    # leaving any replacement status to the next attempt's normal write budget.
+    owners = {}
+    if carried:
+        for pr in open_prs:
+            owners.setdefault(pr["head"]["sha"], set()).add(pr["number"])
+    for number, entry in list(carried.items()):
+        if number in published:
+            continue
+        head = entry["head"]
+        peers = owners.get(head, ())
+        if entry["result"]["kind"] == "compliant" and number in peers and len(peers) > 1:
+            del carried[number]
+            initial_scan_complete = False
+            reason = "Head ownership changed before publication (multiple open PRs share this head)"
+            published[number] = {**unverified(reason), "head": head, "rerun": True}
+        else:
+            published[number] = {**entry["result"], "head": head, "rerun": False}
     if plan is not None:
         # Page shifts can omit a target from either a narrow route or a full sweep.
         for key, head in plan.get("deferred", {}).items():
