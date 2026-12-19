@@ -186,6 +186,10 @@ def _final_reason(plan, state, now, *, retrying_probe=False):
         return "incomplete_round_policy"
     if now >= state["deadline"]:
         return "deadline_exhausted"
+    from ..evaluator.project_runtime import fits
+
+    if not fits(plan, state["deadline"] - now):
+        return "insufficient_final_validation_budget"
     return None
 
 
@@ -267,6 +271,7 @@ def _settled_rounds(state):
 
 
 def _status(root, plan, state):
+    from ..evaluator.project_runtime import fits
     from ._state import _diagnosis
 
     now = time.time()
@@ -305,6 +310,8 @@ def _status(root, plan, state):
         "completed_rounds": completed_rounds(state), "allocated_rounds": len(state["rounds"]),
         "round_limit": plan["round_limit"], "round_mode": plan["round_mode"],
         "remaining_seconds": remaining, "remaining_search_seconds": search,
+        **({"validation_budget": plan["validation_budget"]} if "validation_budget" in plan
+           else {}),
         "task_instructions": str(root / "frozen/TASK.md"),
         "working_candidate": plan["working_candidate"], "diagnosis": diagnosis,
         **({"retrieval_guidance": guidance} if guidance is not None else {}),
@@ -333,9 +340,12 @@ def _status(root, plan, state):
         action = "completed"
     elif not remaining:
         action = "deadline_exhausted_incomplete_session"
+    elif not fits(plan, remaining):
+        action = "insufficient_final_validation_budget"
     elif state["state"] == "needs_baseline":
-        action = "campaign_baseline"
-    elif not search or next_round_number(state) > plan["round_limit"]:
+        action = ("campaign_baseline" if fits(plan, search)
+                  else "insufficient_search_validation_budget")
+    elif not search or not fits(plan, search) or next_round_number(state) > plan["round_limit"]:
         action = ("independently_retest_selected_candidate_with_final" if reason is None
                   else "search_budget_exhausted_incomplete_session")
     elif diagnosis is None:
@@ -1030,4 +1040,10 @@ def run_command(root, request, *, ranking_policy_for=None):
         deadline = state["deadline"] - (0 if kind == "final" else plan["final_reserve_seconds"])
         if time.time() >= deadline:
             raise ValueError("Optimization deadline exhausted")
+        from ..evaluator.project_runtime import admit
+
+        parent = state.get("comparison_parent")
+        sides = 2 if (kind == "refresh" and parent
+                      and parent["sha256"] != plan["baseline_sha256"]) else 1
+        admit(plan, deadline - time.time(), sides=sides)
         return _attempt(root, plan, state, request, kind, deadline=deadline, previous=previous)
