@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from typing import TYPE_CHECKING
 
@@ -41,6 +42,11 @@ def run(
 ) -> dict:
     """Run a managed session request with its selected task and knowledge providers."""
     from ...harness.manager import SessionStatus, StartBenchmarkSession, StartProjectSession
+
+    if request.action not in ("start", "status"):
+        plan = request.session / "plan.json"
+        if plan.is_file() and json.loads(plan.read_bytes()).get("grading_job"):
+            raise ValueError("Use the bound comparison job to grade plain submissions")
 
     if isinstance(request, SessionStatus):
         if round_receipt is not None:
