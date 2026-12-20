@@ -713,8 +713,14 @@ def _request(
                 if isinstance(event.get("usage"), dict):
                     usage = event["usage"]
                 choices = event.get("choices") or []
-                if choices:
-                    choice = choices[0]
+                for choice in choices:
+                    if not isinstance(choice, dict):
+                        raise ValueError("SSE choice must be a JSON object")
+                    index = choice.get("index", 0)
+                    if type(index) is not int:
+                        raise ValueError("SSE choice index must be an integer")
+                    if index != 0:
+                        continue
                     delta = choice.get("delta") or {}
                     text_piece = delta.get("content") or ""
                     reasoning_piece = delta.get("reasoning_content") or delta.get("reasoning") or ""
@@ -728,8 +734,14 @@ def _request(
                             output_parts.append(text_piece)
                         if reasoning_piece:
                             reasoning_parts.append(reasoning_piece)
-                    if choice.get("finish_reason") is not None:
-                        record["finish_reason"] = choice["finish_reason"]
+                    reason = choice.get("finish_reason")
+                    if reason is not None:
+                        previous = record["finish_reason"]
+                        if previous is not None and previous != reason:
+                            raise ValueError(
+                                f"Conflicting finish_reason: {previous!r} then {reason!r}"
+                            )
+                        record["finish_reason"] = reason
             _remaining(deadline)
 
         end_ns = time.perf_counter_ns()
