@@ -20,7 +20,10 @@ def read_continuation(args, view):
         return None
     command = ["read", args.id, "--revision", view["revision"], "--omit-resources"]
     if args.resource is not None:
-        command.extend(["--resource", args.resource])
+        if args.resource.startswith("-"):
+            command.append(f"--resource={args.resource}")
+        else:
+            command.extend(["--resource", args.resource])
     elif args.material:
         command.append("--material")
     for flag, value in (("--skill-root", args.skill_root), ("--store", args.store),

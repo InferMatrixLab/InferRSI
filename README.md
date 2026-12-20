@@ -17,8 +17,9 @@ change. Bring an engine checkout, a workload, and your quality checks.
 
 ## 🚀 Quickstart
 
-**🖥️ Use the CLI.** Install from source and list the packaged benchmarks on a
-development machine with Python 3.10+.
+**🖥️ Use the CLI.** Build from a clean checkout with Python 3.10+ and Git 2.45+.
+For older Git versions or offline hosts, use a release wheel and its dependencies.
+Installing a wheel requires no Git.
 
 ```bash
 git clone https://github.com/InferMatrixLab/InferRSI.git
@@ -28,6 +29,9 @@ source .venv/bin/activate
 python -m pip install .
 inferrsi benchmarks list
 ```
+
+To rebuild without Git, use a [sealed setuptools sdist](docs/quickstart.md#install-and-smoke).
+GitHub's automatic source archives lack the skill catalog seal.
 
 From a target vLLM-Omni checkout, run the CPU readiness probe.
 

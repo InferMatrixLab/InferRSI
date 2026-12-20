@@ -10,15 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sys
-import tempfile
 import uuid
 from importlib.resources import files
 from pathlib import Path
 
 from ...knowledge.atomic.generation import InstalledGeneration
 from ...knowledge.atomic.reader import AtomicReader
+from ..storage._staging import ensure_output_parent, staged
 from ..storage.artifacts import file_lock
 from . import intake_contract as intake
 
@@ -100,16 +99,10 @@ def _payload(record: dict) -> str:
 def write_record(path: Path, record: dict) -> str:
     """Write the record atomically; return the sha256 of the written bytes."""
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_output_parent(path)
     raw = _payload(record).encode("utf-8")
-    descriptor, temp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
-    try:
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(raw)
-        os.replace(temp, path)
-    except BaseException:
-        Path(temp).unlink(missing_ok=True)
-        raise
+    with staged(path, path.name, "wb") as stream:
+        stream.write(raw)
     return hashlib.sha256(raw).hexdigest()
 
 

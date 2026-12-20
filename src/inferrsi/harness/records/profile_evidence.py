@@ -26,6 +26,7 @@ class DecoderVersion(str, Enum):
     KINETO_SUMMARY = "kineto-summary-v1"
     KINETO_DIRECTORY = "kineto-dir-tar-v1"
     NSYS = "nsys-sqlite-v1"
+    NSYS_V2 = "nsys-sqlite-v2"
     MSPROF = "msprof-tar-v1"
     TORCH_NPU = "torch-npu-trace-v1"
     TORCH_NPU_DIRECTORY = "torch-npu-dir-tar-v1"

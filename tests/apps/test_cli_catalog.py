@@ -18,6 +18,8 @@ from inferrsi.apps.cli.arguments import make_spec, parser
 from inferrsi.knowledge import catalog as knowledge_catalog
 from inferrsi.knowledge.catalog import get_knowledge, knowledge_records, search_knowledge
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
+from tests.fixtures.skill_yaml import reuse_navigation_yaml as reuse_navigation_yaml
+from tests.knowledge.skill_inventory import skill_owners
 
 PROJECT = Path(__file__).resolve().parents[2]
 LIBRARY = PROJECT / "src/inferrsi/knowledge/data/skill_library"
@@ -217,12 +219,13 @@ def test_records_still_reject_unrecognized_or_invalid_data(tmp_path, monkeypatch
         knowledge_records(include_skill_views=False)
 
 
+@pytest.mark.usefixtures("reuse_navigation_yaml")
 def test_knowledge_has_one_canonical_record_and_complete_navigation():
     root = LIBRARY / "records"
-    originals = search_knowledge(
-        records=knowledge_catalog.authored_records(LIBRARY), tier="contribution", limit=200,
-    )
-    records = search_knowledge(tier="contribution", limit=200)
+    owners = skill_owners(LIBRARY)
+    sources = knowledge_catalog.authored_records(LIBRARY)
+    originals = search_knowledge(records=sources, tier="contribution", limit=len(sources) + 1)
+    records = search_knowledge(tier="contribution", limit=len(sources) + len(owners) + 1)
     authored = [r for r in records if r.get("index_type") != "packaged-skill"]
     assert {r["id"] for r in originals} == {
         path.stem for path in root.glob("*.json")
@@ -234,7 +237,8 @@ def test_knowledge_has_one_canonical_record_and_complete_navigation():
     for record in originals:
         assert "/pull/" not in json.dumps(record)
         assert record["verification"]["evidence_level"] in ("guidance", "upstream_reported")
-    assert sum(r.get("index_type") == "packaged-skill" for r in records) == 93
+    packaged = [r["title"] for r in records if r.get("index_type") == "packaged-skill"]
+    assert sorted(packaged) == sorted(owners)
     for record in records:
         assert "/pull/" not in json.dumps(record)
         assert record["verification"]["evidence_level"] in ("guidance", "upstream_reported")

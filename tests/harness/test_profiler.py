@@ -2,12 +2,16 @@ import gzip
 import hashlib
 import io
 import json
+import os
+import socketserver
+import sqlite3
 import tarfile
 from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
 
+from inferrsi.apps.cli import main
 from inferrsi.harness.analyzer import profile_diagnostics as analyzer_profiles
 from inferrsi.harness.analyzer import replay_profile
 from inferrsi.harness.evaluator import MIN_PAIRS, explain
@@ -60,6 +64,61 @@ def test_versioned_offline_bytes_and_legacy_overview(tmp_path, compressed):
     assert hashlib.sha256(old.encode()).hexdigest() == (
         "71d3be6d78b1ecc05d01ccacc868c4d482c64cef34f7ef45da1a9eb34fb7491f"
     )
+
+
+@pytest.mark.parametrize(
+    "version", ["chrome-trace-json-v1", "chrome-trace-gzip-v1", "kineto-summary-v1"]
+)
+@pytest.mark.parametrize("source", ["external", "retained"])
+@pytest.mark.parametrize("draft", [False, True])
+def test_profile_summarize_replays_single_trace(tmp_path, capsys, version, source, draft):
+    raw = gzip.compress(_RAW, mtime=0) if version == "chrome-trace-gzip-v1" else _RAW
+    path = tmp_path / "capture"
+    path.write_bytes(raw)
+    receipt = _receipt(raw, version)
+    args = ["profile", "summarize", "--capture-id", receipt.capture_id]
+    if source == "retained":
+        retain_profile(tmp_path, path, receipt, decode=decode_profile)
+        path.unlink()
+        args.extend(["--directory", str(tmp_path)])
+    else:
+        args.extend(["--source", str(path), "--decoder-version", version])
+    if draft:
+        args.append("--diagnosis-draft")
+
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["source"] == source
+    assert report["capture_id"] == receipt.capture_id
+    assert report["decoder_version"] == version
+    assert report["raw_sha256"] == receipt.raw_sha256
+    if draft:
+        assert "summary" not in report
+    else:
+        assert report["summary"] == decode_bytes(raw, version)
+    if version == "kineto-summary-v1":
+        assert report["suggestions"][0]["evidence"]["decoder_version"] == version
+    else:
+        assert report["suggestions"] == []
+
+
+@pytest.mark.parametrize(
+    "version,raw,options,error",
+    [
+        ("chrome-trace-json-v1", b'{"traceEvents":[', [], "truncated profile"),
+        ("chrome-trace-gzip-v1", b"\x1f\x8b", [], "invalid compressed profile"),
+        ("chrome-trace-json-v1", _RAW, ["--cross-rank"], "registered archive decoder"),
+    ],
+    ids=["truncated-json", "truncated-gzip", "cross-rank"],
+)
+def test_profile_summarize_rejects_invalid_chrome(tmp_path, capsys, version, raw, options, error):
+    path = tmp_path / "capture"
+    path.write_bytes(raw)
+    args = ["profile", "summarize", "--source", str(path), "--decoder-version", version]
+    with pytest.raises(SystemExit) as exc:
+        main([*args, "--capture-id", "capture", *options])
+    assert exc.value.code == 2
+    assert error in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -603,19 +662,10 @@ def test_trace_directory_validation_emptiness_and_drain_guards(tmp_path):
 
     base = tmp_path / "resident"
     base.mkdir()
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    sentinel = outside / "keep.txt"
-    sentinel.write_text("keep", encoding="utf-8")
 
     for bad in (".", "..", "../outside", "/tmp/abs", ""):
         with pytest.raises(ValueError):
             validate_trace_directory(base, bad, create=True)
-
-    sym_dir = base / "sym-traces"
-    os.symlink(str(outside), str(sym_dir))
-    with pytest.raises(ValueError, match="Symbolic|symbolic"):
-        validate_trace_directory(base, "sym-traces", create=True)
 
     loose = base / "loose-traces"
     loose.mkdir(mode=0o755)
@@ -637,18 +687,45 @@ def test_trace_directory_validation_emptiness_and_drain_guards(tmp_path):
     assert drain_trace_directory(base, "profile-traces") == 0
     require_empty_trace_directory(trace_dir)
 
-    os.symlink(str(sentinel), str(trace_dir / "escape.json"))
-    with pytest.raises(ValueError, match="symbolic"):
-        drain_trace_directory(base, "profile-traces")
+
+@pytest.mark.parametrize("directory", [True, False], ids=["directory", "file"])
+def test_trace_directory_rejects_symlinks(tmp_path, directory):
+    import os
+
+    from inferrsi.harness.profiler.capture import drain_trace_directory, validate_trace_directory
+
+    base = tmp_path / "resident"
+    base.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    trace_dir = validate_trace_directory(base, "profile-traces", create=True)
+    link = base / "sym-traces" if directory else trace_dir / "escape.json"
+    try:
+        link.symlink_to(outside if directory else sentinel, target_is_directory=directory)
+    except OSError as error:
+        if os.name == "nt" and error.winerror == 1314:
+            pytest.skip("creating symlinks requires Windows developer mode or privileges")
+        raise
+
+    if directory:
+        with pytest.raises(ValueError, match="Symbolic|symbolic"):
+            validate_trace_directory(base, "sym-traces", create=True)
+    else:
+        with pytest.raises(ValueError, match="symbolic"):
+            drain_trace_directory(base, "profile-traces")
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
 
+@pytest.mark.skipif(
+    os.name != "posix" or not hasattr(socketserver, "ThreadingUnixStreamServer"),
+    reason="UDS profiler tests require POSIX and socketserver.ThreadingUnixStreamServer",
+)
 def test_uds_profile_capture_multi_round_timeout_and_failure_guards(tmp_path):
-    import os
     import tempfile
     import time
     from http.server import BaseHTTPRequestHandler
-    from socketserver import ThreadingUnixStreamServer
     from threading import Thread
     from types import SimpleNamespace
 
@@ -658,9 +735,6 @@ def test_uds_profile_capture_multi_round_timeout_and_failure_guards(tmp_path):
     from inferrsi.harness.executor.serving.box_search import BoxSearchError, NativeVllmBoxSearch
     from inferrsi.harness.profiler.capture import UdsProfileCapture, capture_session
     from inferrsi.harness.profiler.plan import ProfilerPlan
-
-    if os.name != "posix":
-        pytest.skip("Unix domain sockets require POSIX")
 
     with tempfile.TemporaryDirectory(prefix="bx-p2-", dir="/tmp") as td:
         uds_dir = Path(td)
@@ -747,7 +821,7 @@ def test_uds_profile_capture_multi_round_timeout_and_failure_guards(tmp_path):
                     return
                 self._send(200, {})
 
-        server = ThreadingUnixStreamServer(str(uds_path), Handler)
+        server = socketserver.ThreadingUnixStreamServer(str(uds_path), Handler)
         os.chmod(uds_path, 0o600)
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -1001,3 +1075,159 @@ def test_uds_profile_capture_multi_round_timeout_and_failure_guards(tmp_path):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2.0)
+
+
+def _nsys_bytes(tmp_path, script):
+    path = tmp_path / "capture.sqlite"
+    if path.exists():
+        path.unlink()
+    with sqlite3.connect(path) as db:
+        db.executescript(script)
+    return path.read_bytes()
+
+
+def test_nsys_v2_correlates_24bit_pid_and_host_tid_while_v1_stays_unchanged(tmp_path):
+    global_pid = (0xAB << 48) | (1234 << 24)
+    global_tid = global_pid | 5678
+    raw = _nsys_bytes(
+        tmp_path,
+        f"""
+        CREATE TABLE StringIds (id INTEGER PRIMARY KEY, value TEXT);
+        INSERT INTO StringIds VALUES (1, 'gemm'), (2, 'cudaLaunchKernel');
+        CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+            (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+             deviceId INTEGER, shortName INTEGER);
+        INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (2000, 6000, {global_pid}, 2, 0, 1);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_RUNTIME
+            (start INTEGER, end INTEGER, globalTid INTEGER, nameId INTEGER);
+        INSERT INTO CUPTI_ACTIVITY_KIND_RUNTIME VALUES (1000, 2000, {global_tid}, 2);
+        CREATE TABLE NVTX_EVENTS
+            (start INTEGER, end INTEGER, globalTid INTEGER, text TEXT, textId INTEGER);
+        INSERT INTO NVTX_EVENTS VALUES (500, 7000, {global_tid}, 'stage', NULL);
+        """,
+    )
+    summary = decode_bytes(raw, "nsys-sqlite-v2")
+    assert summary["decoder_version"] == "nsys-sqlite-v2"
+    assert summary["devices"][0]["pid"] == "1234"
+    assert summary["host_lanes"] == [
+        {"pid": "1234", "tid": "5678", "busy_us": 1.0, "busy_share": 1.0}
+    ]
+    assert summary["scopes"] == [
+        {"domain": "host", "pid": "1234", "tid": "5678", "path": ["stage"], "total_us": 6.5}
+    ]
+    assert summary["coverage"]["lanes"] == [["1234", "2"], ["1234", "5678"]]
+
+    legacy = decode_bytes(raw, "nsys-sqlite-v1")
+    assert legacy["decoder_version"] == "nsys-sqlite-v1"
+    assert legacy["devices"][0]["pid"] == str(global_pid)
+
+
+def test_nsys_v2_degrades_null_host_global_tid_across_runtime_driver_and_nvtx(tmp_path):
+    global_pid = 1234 << 24
+    raw = _nsys_bytes(
+        tmp_path,
+        f"""
+        CREATE TABLE StringIds (id INTEGER PRIMARY KEY, value TEXT);
+        INSERT INTO StringIds VALUES (1, 'gemm');
+        CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+            (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+             deviceId INTEGER, shortName INTEGER);
+        INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (2000, 6000, {global_pid}, 2, 0, 1);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_RUNTIME
+            (start INTEGER, end INTEGER, globalTid INTEGER, nameId INTEGER);
+        INSERT INTO CUPTI_ACTIVITY_KIND_RUNTIME VALUES (1000, 2000, NULL, NULL);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_DRIVER
+            (start INTEGER, end INTEGER, globalTid INTEGER, nameId INTEGER);
+        INSERT INTO CUPTI_ACTIVITY_KIND_DRIVER VALUES (1500, 2500, NULL, NULL);
+        CREATE TABLE NVTX_EVENTS
+            (start INTEGER, end INTEGER, globalTid INTEGER, text TEXT, textId INTEGER);
+        INSERT INTO NVTX_EVENTS VALUES (1000, 7000, NULL, 'process_scope', NULL);
+        """,
+    )
+    summary = decode_bytes(raw, "nsys-sqlite-v2")
+    assert summary["operators"] == [{"kind": "device", "name": "gemm", "self_us": 4.0, "calls": 1}]
+    assert summary["devices"][0]["pid"] == "1234"
+    assert summary["coverage"]["incomplete_events"] == 3
+    assert summary["coverage"]["scopes_complete"] is False
+
+
+def test_nsys_v2_null_device_id_falls_back_to_decoded_pid(tmp_path):
+    global_pid = 1234 << 24
+    raw = _nsys_bytes(
+        tmp_path,
+        f"""
+        CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+            (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+             deviceId INTEGER, shortName INTEGER);
+        INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (2000, 6000, {global_pid}, 2, NULL, NULL);
+        """,
+    )
+    summary = decode_bytes(raw, "nsys-sqlite-v2")
+    assert summary["devices"][0]["pid"] == "1234"
+    assert summary["devices"][0]["device"] == "1234"
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        pytest.param(
+            """
+            CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+                (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+                 deviceId INTEGER, shortName INTEGER);
+            INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES
+                (1000, 5000, 16777216, 2, 0, NULL),
+                ('bad', 5000, 16777216, 2, 0, NULL);
+            """,
+            id="mixed-valid-and-text-start",
+        ),
+        pytest.param(
+            """
+            CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+                (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+                 deviceId INTEGER, shortName INTEGER);
+            INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (1000, 'bad', 16777216, 2, 0, NULL);
+            """,
+            id="text-end",
+        ),
+        pytest.param(
+            """
+            CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+                (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+                 deviceId INTEGER, shortName INTEGER);
+            INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES ('a', 'b', 16777216, 2, 0, NULL);
+            """,
+            id="text-start-end",
+        ),
+        pytest.param(
+            """
+            CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+                (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+                 deviceId INTEGER, shortName INTEGER);
+            INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (1000, 5000, NULL, 2, 0, NULL);
+            """,
+            id="null-global-pid",
+        ),
+        pytest.param(
+            """
+            CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL
+                (start INTEGER, end INTEGER, globalPid INTEGER, streamId INTEGER,
+                 deviceId INTEGER, shortName INTEGER);
+            INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (1000, 5000, 'bad', 2, 0, NULL);
+            """,
+            id="text-global-pid",
+        ),
+        pytest.param(
+            """
+            CREATE TABLE NVTX_EVENTS
+                (start INTEGER, end INTEGER, globalTid INTEGER, text TEXT, textId INTEGER);
+            INSERT INTO NVTX_EVENTS VALUES (1000, 5000, 'bad', 'bad_nvtx', NULL);
+            """,
+            id="text-nvtx-global-tid",
+        ),
+    ],
+)
+def test_nsys_v2_rejects_malformed_row_values_as_value_error(tmp_path, script):
+    raw = _nsys_bytes(tmp_path, script)
+    with pytest.raises(ValueError):
+        decode_bytes(raw, "nsys-sqlite-v2")

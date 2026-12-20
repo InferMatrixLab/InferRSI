@@ -1,0 +1,329 @@
+{
+  "label": "Synthetic contract data, not a hardware result",
+  "rules": [
+    {
+      "schema": "map-elites/1",
+      "version": "fixture-a",
+      "initial_epoch": 0,
+      "domain": {
+        "task": "synthetic-service",
+        "protocol_id": "fixture-protocol",
+        "protocol_path": "frozen/protocol",
+        "benchmark_reference": "baseline-a",
+        "conditions": {
+          "id": "c0",
+          "workload": "synthetic",
+          "model": "fixture",
+          "hardware": "cpu",
+          "precision": "integers",
+          "runtime": "stdlib",
+          "timing_scope": "synthetic-value",
+          "topology": "one-process",
+          "effective_config": {"mode": "offline"}
+        },
+        "scenarios": {
+          "short": {"workload": "short-requests", "requests": 2, "required_successes": 2},
+          "long": {"workload": "long-requests", "requests": 3, "required_successes": 2}
+        },
+        "canary": {
+          "manifest_id": "fixture-canaries",
+          "mask_id": "ordinary-only",
+          "epoch": 0,
+          "positions": {"short": [0], "long": [1]}
+        },
+        "sampling": {"repetitions": 2, "warmups": 1}
+      },
+      "grid": {
+        "axes": ["aspect", "workload", "resource"],
+        "mechanisms": {"batching": "scheduler", "kernel-change": "kernel"},
+        "decode_max": 0.3,
+        "prefill_min": 0.7,
+        "compact_max": 0.05,
+        "reachable": [
+          "scheduler/balanced/hotswap_compact",
+          "scheduler/balanced/hotswap_heavy",
+          "scheduler/prefill_heavy/restart_required",
+          "scheduler/decode_heavy/restart_required",
+          "kernel/balanced/hotswap_compact"
+        ]
+      },
+      "metrics": {
+        "latency": {
+          "unit": "ms",
+          "scenario": "short",
+          "domain": {"min": 0, "max": 10000},
+          "initial_value": 100,
+          "gain": true,
+          "direction": "minimize",
+          "aggregate": "median",
+          "neutral": 0.1,
+          "thresholds": {
+            "threshold_type": "relative_percent",
+            "gain_threshold": 4,
+            "parent_regression_limit": 3,
+            "cumulative_regression_limit": 3
+          }
+        },
+        "rate": {
+          "unit": "requests/s",
+          "scenario": "long",
+          "domain": {"min": 1, "max": 10000},
+          "initial_value": 10,
+          "gain": false,
+          "direction": "maximize",
+          "aggregate": "mean",
+          "neutral": 0,
+          "thresholds": {
+            "threshold_type": "relative_percent",
+            "gain_threshold": 4,
+            "parent_regression_limit": 3,
+            "cumulative_regression_limit": 3
+          }
+        }
+      },
+      "ranking": ["latency", "rate"],
+      "required": [
+        "assessment",
+        "acceptance",
+        "execution",
+        "measurements",
+        "canary",
+        "cleanup",
+        "quality",
+        "S0",
+        "S2",
+        "precheck"
+      ],
+      "waivers": {}
+    }
+  ],
+  "events": [
+    {
+      "label": "Synthetic contract data, not a hardware result",
+      "event_id": "a",
+      "commit_seq": 1,
+      "kind": "round",
+      "source_revision": "source-a",
+      "binding": {"pool_id": "demo", "slot_id": "A", "slot_generation": 1, "session_id": "session-a"},
+      "rule_version": "fixture-a",
+      "attempt_id": "attempt-a",
+      "revision": "revision-a",
+      "reference_epoch": 0,
+      "round_number": 1,
+      "committed": true,
+      "receipts": {
+        "assessment": {
+          "rule_version": "fixture-a",
+          "attempt_id": "attempt-a",
+          "revision": "revision-a",
+          "source_revision": "source-a",
+          "binding": {"pool_id": "demo", "slot_id": "A", "slot_generation": 1, "session_id": "session-a"},
+          "reference_epoch": 0,
+          "round_number": 1,
+          "status": "completed",
+          "verdict": "PASS",
+          "reason": "fixed_checks_satisfied",
+          "eligible": true,
+          "quality_passed": true,
+          "performance": {
+            "passed": true,
+            "reason": "performance_gate_satisfied",
+            "metrics": {
+              "latency": {
+                "unit": "ms",
+                "value": 90,
+                "parent_value": 100,
+                "parent_change": 10,
+                "initial_change": 10,
+                "limits_passed": true,
+                "gain_passed": true,
+                "thresholds": {
+                  "threshold_type": "relative_percent",
+                  "gain_threshold": 4,
+                  "parent_regression_limit": 3,
+                  "cumulative_regression_limit": 3
+                }
+              },
+              "rate": {
+                "unit": "requests/s",
+                "value": 30,
+                "parent_value": 10,
+                "parent_change": 200,
+                "initial_change": 200,
+                "limits_passed": true,
+                "gain_passed": false,
+                "thresholds": {
+                  "threshold_type": "relative_percent",
+                  "gain_threshold": 4,
+                  "parent_regression_limit": 3,
+                  "cumulative_regression_limit": 3
+                }
+              }
+            }
+          }
+        },
+        "acceptance": {
+          "rule_version": "fixture-a",
+          "attempt_id": "attempt-a",
+          "revision": "revision-a",
+          "source_revision": "source-a",
+          "binding": {"pool_id": "demo", "slot_id": "A", "slot_generation": 1, "session_id": "session-a"},
+          "reference_epoch": 0,
+          "round_number": 1,
+          "status": "completed",
+          "accepted_attempt_ids": ["attempt-a"]
+        },
+        "execution": {
+          "rule_version": "fixture-a",
+          "attempt_id": "attempt-a",
+          "revision": "revision-a",
+          "source_revision": "source-a",
+          "binding": {"pool_id": "demo", "slot_id": "A", "slot_generation": 1, "session_id": "session-a"},
+          "reference_epoch": 0,
+          "round_number": 1,
+          "status": "completed",
+          "search_only": false,
+          "cleanup_verified": true,
+          "external_cleanup_verified": true,
+          "client_cleanup_verified": true,
+          "domain": {
+            "task": "synthetic-service",
+            "protocol_id": "fixture-protocol",
+            "protocol_path": "frozen/protocol",
+            "benchmark_reference": "baseline-a",
+            "conditions": {
+              "id": "c0",
+              "workload": "synthetic",
+              "model": "fixture",
+              "hardware": "cpu",
+              "precision": "integers",
+              "runtime": "stdlib",
+              "timing_scope": "synthetic-value",
+              "topology": "one-process",
+              "effective_config": {"mode": "offline"}
+            },
+            "scenarios": {
+              "short": {"workload": "short-requests", "requests": 2, "required_successes": 2},
+              "long": {"workload": "long-requests", "requests": 3, "required_successes": 2}
+            },
+            "canary": {
+              "manifest_id": "fixture-canaries",
+              "mask_id": "ordinary-only",
+              "epoch": 0,
+              "positions": {"short": [0], "long": [1]}
+            },
+            "sampling": {"repetitions": 2, "warmups": 1}
+          },
+          "runs": {
+            "short": [
+              {"workload": "short-requests", "requests": 2, "successes": 2},
+              {"workload": "short-requests", "requests": 2, "successes": 2}
+            ],
+            "long": [
+              {"workload": "long-requests", "requests": 3, "successes": 2},
+              {"workload": "long-requests", "requests": 3, "successes": 3}
+            ]
+          },
+          "window_id": "window-a",
+          "features": {
+            "aspect": "scheduler",
+            "prefill_tokens": 5,
+            "decode_tokens": 5,
+            "mode": "hot",
+            "peak_baseline": 100,
+            "peak_candidate": 105,
+            "canary_isolated": true
+          }
+        },
+        "measurements": {
+          "rule_version": "fixture-a",
+          "attempt_id": "attempt-a",
+          "revision": "revision-a",
+          "source_revision": "source-a",
+          "binding": {"pool_id": "demo", "slot_id": "A", "slot_generation": 1, "session_id": "session-a"},
+          "reference_epoch": 0,
+          "round_number": 1,
+          "status": "completed",
+          "window_id": "window-a",
+          "samples": {"latency": [89, 91], "rate": [29, 31]},
+          "scenarios": {"latency": "short", "rate": "long"},
+          "values": {"latency": 90, "rate": 30}
+        },
+        "canary": {
+          "rule_version": "fixture-a",
+          "attempt_id": "attempt-a",
+          "revision": "revision-a",
+          "source_revision": "source-a",
+          "binding": {"pool_id": "demo", "slot_id": "A", "slot_generation": 1, "session_id": "session-a"},
+          "reference_epoch": 0,
+          "round_number": 1,
+          "status": "completed",
+          "window_id": "window-a",
+          "manifest_id": "fixture-canaries",
+          "mask_id": "ordinary-only",
+          "epoch": 0,
+          "valid_positions": {"short": [[0], [0]], "long": [[1], [1]]},
+          "coverage": {"short": 2, "long": 2},
+          "passed": true
+        },
+        "cleanup": {
+          "rule_version": "fixture-a",
+          "attempt_id": "attempt-a",
+          "revision": "revision-a",
+          "source_revision": "source-a",
+          "binding": {"pool_id": "demo", "slot_id": "A", "slot_generation": 1, "session_id": "session-a"},
+          "reference_epoch": 0,
+          "round_number": 1,
+          "status": "completed",
+          "verified": true
+        },
+        "quality": {
+          "rule_version": "fixture-a",
+          "attempt_id": "attempt-a",
+          "revision": "revision-a",
+          "source_revision": "source-a",
+          "binding": {"pool_id": "demo", "slot_id": "A", "slot_generation": 1, "session_id": "session-a"},
+          "reference_epoch": 0,
+          "round_number": 1,
+          "status": "completed",
+          "passed": true
+        },
+        "S0": {
+          "mechanism": "batching",
+          "aspect": "scheduler",
+          "rule_version": "fixture-a",
+          "attempt_id": "attempt-a",
+          "revision": "revision-a",
+          "source_revision": "source-a",
+          "binding": {"pool_id": "demo", "slot_id": "A", "slot_generation": 1, "session_id": "session-a"},
+          "reference_epoch": 0,
+          "round_number": 1,
+          "status": "completed",
+          "passed": true
+        },
+        "S2": {
+          "rule_version": "fixture-a",
+          "attempt_id": "attempt-a",
+          "revision": "revision-a",
+          "source_revision": "source-a",
+          "binding": {"pool_id": "demo", "slot_id": "A", "slot_generation": 1, "session_id": "session-a"},
+          "reference_epoch": 0,
+          "round_number": 1,
+          "status": "completed",
+          "passed": true
+        },
+        "precheck": {
+          "rule_version": "fixture-a",
+          "attempt_id": "attempt-a",
+          "revision": "revision-a",
+          "source_revision": "source-a",
+          "binding": {"pool_id": "demo", "slot_id": "A", "slot_generation": 1, "session_id": "session-a"},
+          "reference_epoch": 0,
+          "round_number": 1,
+          "status": "completed",
+          "passed": true
+        }
+      }
+    }
+  ]
+}

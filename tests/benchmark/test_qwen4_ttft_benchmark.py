@@ -1593,9 +1593,14 @@ def _stop(*_a):
 
 signal.signal(signal.SIGTERM, _stop)
 signal.signal(signal.SIGINT, _stop)
-threading.Timer(20.0, server.shutdown).start()
-server.serve_forever(poll_interval=0.02)
-server.server_close()
+timer = threading.Timer(20.0, server.shutdown)
+timer.start()
+try:
+    server.serve_forever(poll_interval=0.02)
+finally:
+    timer.cancel()
+    timer.join()
+    server.server_close()
 """
 
 
@@ -1807,6 +1812,34 @@ def test_collect_rejects_old_receipt_after_service_restart_on_same_port(tmp_path
         except subprocess.TimeoutExpired:
             bare_proc.kill()
             bare_proc.wait()
+    if os.name == "posix":
+        assert bare_proc.returncode == 0
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signal and process-group semantics")
+def test_terminate_and_reap_kills_child_ignoring_sigterm():
+    import select
+
+    child = """
+import signal
+import time
+
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print("ready", flush=True)
+time.sleep(30)
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", child], stdout=subprocess.PIPE, start_new_session=True
+    ) as proc:
+        try:
+            assert select.select([proc.stdout], [], [], 5)[0], "child did not signal readiness"
+            assert proc.stdout.readline() == b"ready\n"
+            launcher._terminate_and_reap(proc, timeout=0.25, kill_timeout=2.0)
+            assert proc.returncode == -signal.SIGKILL
+            assert not launcher._pgroup_exists(proc.pid)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
 
 
 def test_collect_fails_closed_if_service_exits_mid_collection(tmp_path):

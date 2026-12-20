@@ -9,6 +9,8 @@ import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.knowledge.catalog import authored_records, search_knowledge
+from inferrsi.knowledge.skill_catalog import skill_registrations
+from tests.knowledge.skill_inventory import skill_owners
 
 PACKAGE = Path(__file__).resolve().parents[2] / "src/inferrsi"
 LIBRARY = PACKAGE / "knowledge/data/skill_library"
@@ -165,12 +167,23 @@ def test_library_root_exposes_task_routing_and_supporting_categories():
     assert {path.name for path in LIBRARY.iterdir() if path.is_dir()} == {
         "tasks", "systems", "playbooks", "workflows", "casebooks", "records", "config", "_compiled",
     }
-    assert len(list(LIBRARY.rglob("SKILL.md"))) == 156
     assert not any(path.name == "zh-CN" for path in LIBRARY.rglob("*") if path.is_dir())
     references = LIBRARY / "workflows/research/inference-engine-research/references"
     assert (references / "import.md").is_file()
     manifest = json.loads((references / "source-manifest.json").read_text(encoding="utf-8"))
-    assert len(manifest["sources"]) == 5
+    assert {row["skill"] for row in manifest["sources"]} == {
+        repo.replace("_", "-") for repo in REPOSITORIES
+    }
+    assert {
+        name: directory.relative_to(LIBRARY).as_posix()
+        for name, (directory, _) in skill_registrations(LIBRARY).items()
+    } == skill_owners(LIBRARY)
+    entries = set(LIBRARY.rglob("SKILL.md"))
+    nested = {p for p in entries if "sub-skills" in p.relative_to(LIBRARY).parts}
+    assert nested == {
+        owner.parent / link for owner in entries - nested
+        for link in re.findall(r"sub-skills/[^/\s]+/SKILL\.md", owner.read_text(encoding="utf-8"))
+    }
     router = LIBRARY / "workflows/research/inference-engine-research"
     strata = LIBRARY / "systems/engines/strata"
     assert (router / "references/overview.md").is_file()

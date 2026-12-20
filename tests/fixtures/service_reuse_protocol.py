@@ -1,14 +1,14 @@
 """Synthetic HTTP service exercising real process ownership, never model performance."""
 
+import errno
 import json
 import os
 import runpy
 import sys
-import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from urllib.request import urlopen
+
+HOST = "127.0.0.1"
 
 phase, candidate, receipt_path, result_path = sys.argv[1:]
 candidate, receipt_path, result_path = map(Path, (candidate, receipt_path, result_path))
@@ -21,7 +21,27 @@ def write(path, data):
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
+def read_ready_receipt(path):
+    until = time.monotonic() + 5
+    while True:
+        try:
+            return path.read_text()
+        except (FileNotFoundError, PermissionError) as exc:
+            retryable = isinstance(exc, FileNotFoundError) or (
+                os.name == "nt" and exc.errno == errno.EACCES
+            )
+            remaining = until - time.monotonic()
+            if not retryable or remaining <= 0:
+                raise
+            time.sleep(min(0.01, remaining))
+            if time.monotonic() >= until:
+                raise
+
+
+# Each phase starts a fresh interpreter. Only the service hosts an HTTP server.
 if phase == "service":
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -106,9 +126,9 @@ if phase == "service":
             self.end_headers()
             self.wfile.write(encoded)
 
-    server = HTTPServer(("127.0.0.1", 0), Handler)
+    server = HTTPServer((HOST, 0), Handler)
     temporary_receipt = receipt_path.with_suffix(".tmp")
-    write(temporary_receipt, {"endpoint": f"http://127.0.0.1:{server.server_port}"})
+    write(temporary_receipt, {"endpoint": f"http://{HOST}:{server.server_port}"})
     os.replace(temporary_receipt, receipt_path)
     server.serve_forever()
     server.server_close()
@@ -120,6 +140,9 @@ elif phase == "precheck":
         result_path, {"status": "completed", "passed": not functional_failure}
     )
 else:
+    from contextlib import closing
+    from http.client import HTTPConnection
+
     if phase == "screening" and config.get("screen_error"):
         sys.exit("synthetic screening error")
     if phase == "measure" and config.get("measure_timeout"):
@@ -127,9 +150,18 @@ else:
     if phase == "profile" and config.get("profile_mode") == "timeout":
         time.sleep(30)
     if phase == "ready":
-        until = time.monotonic() + 5
-        while not receipt_path.is_file() and time.monotonic() < until:
-            time.sleep(0.01)
-    endpoint = json.loads(receipt_path.read_text())["endpoint"]
-    with urlopen(endpoint + "/" + phase, timeout=5) as response:
-        write(result_path, json.load(response))
+        receipt = read_ready_receipt(receipt_path)
+    else:
+        receipt = receipt_path.read_text()
+    endpoint = json.loads(receipt)["endpoint"]
+    # Each short-lived client talks only to this fixture's loopback server.
+    prefix = f"http://{HOST}:"
+    if not endpoint.startswith(prefix):
+        raise ValueError("unexpected service endpoint")
+    port = int(endpoint.removeprefix(prefix))
+    with closing(HTTPConnection(HOST, port, timeout=5)) as client:
+        client.request("GET", "/" + phase)
+        with client.getresponse() as response:
+            if response.status != 200:
+                raise RuntimeError(f"unexpected service status {response.status}")
+            write(result_path, json.load(response))

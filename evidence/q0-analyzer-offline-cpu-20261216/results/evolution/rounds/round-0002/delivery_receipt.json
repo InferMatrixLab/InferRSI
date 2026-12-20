@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "context_sha256": "a103925c08627b0faab413a59f2f92fb837d7187d85908c2444d0c13b59b8697",
+  "context_bytes_used": 6669,
+  "context_bytes_limit": 65536,
+  "delivered_evidence": [
+    {
+      "evidence_id": "h0-dev-baseline",
+      "kind": "h0_analyzer_development_baseline",
+      "sha256": "1c01e1b1c2df6ae8ee482ea607ea82d17ced4dfe8e38a62e52e9457b945521d0",
+      "state": "verified",
+      "bytes": 5710
+    }
+  ],
+  "omitted_evidence": []
+}

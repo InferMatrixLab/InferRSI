@@ -348,7 +348,7 @@ window.InferRSIExperiments = (() => {
     'No plottable measurement':'无可绘制测量值','No records for this filter':'当前筛选下无记录',
     'Select a measurement or event to inspect its evidence.':'选择测量点或事件查看证据。',
     'Related measurements':'关联测量','Recorded events':'已记录事件','Measurements':'测量记录','Events':'事件记录','Unit':'单位','Scope':'测量范围',
-    'Statistic':'统计口径','Samples':'样本数','Quality':'质量状态','Evidence verdict':'证据结论',
+    'Statistic':'统计口径','Samples':'样本数','Check':'检查','Quality':'质量状态','Evidence verdict':'证据结论',
     'Narrative category':'叙述分类','Experiment':'实验','Measurement':'测量身份',
     'Configuration':'运行配置','Evidence':'证据','Reason':'原因','Value':'数值',
     'Not recorded':'未记录','Unavailable':'不可用','Open experiment':'打开实验详情',
@@ -401,6 +401,9 @@ window.InferRSIExperiments = (() => {
       for(const [prefix,label] of [['missing configuration: ','缺少配置：'],['unknown configuration: ','未知配置：'],['missing dimension: ','缺少维度：'],['missing axis: ','缺少坐标信息：']])if(s?.startsWith(prefix))return label+s.slice(prefix.length);
       return s;
     };
+    const checkLabel=item=>item.refs?.some(ref=>ref.kind==='external_record' && ref.state==='present')?'Quality':'Check';
+    const checkResult=item=>t(item.quality && item.quality!=='not_recorded'?item.quality:'Not recorded');
+    const checkCell=item=>checkLabel(item)==='Quality'?t('Quality')+': '+checkResult(item):checkResult(item);
     const description=item=>item.description_kind==='recorded'?t(item.description):narrative(item.description||'');
     const projection=()=>getData().experiments||{points:[],events:[]};
     const shown=p=>(!state.workload||p.workload===state.workload)&&(!state.metric||p.metric===state.metric);
@@ -442,7 +445,7 @@ window.InferRSIExperiments = (() => {
       if(p){field('Measurement',p.measurement_id);field('Value',number(p.value)+' '+(p.unit||''));field('Workload',p.workload);field('Metric',p.metric);field('Scope',p.scope);field('Statistic',p.statistic);field('Samples',p.sample_count);
         field('Configuration',JSON.stringify(p.configuration));field('Reason',[...p.plot_reasons,...p.comparison_reasons,p.group_note].filter(Boolean).map(t).join('; ')||p.series_id);
       }
-      field('Quality',t(item.quality)||t('Not recorded'));field('Evidence verdict',item.verdict);
+      field(checkLabel(item),checkResult(item));field('Evidence verdict',item.verdict);
       field('Narrative category',item.narrative_category?t(item.narrative_category):t('Not recorded'));
       field('Description',description(item));
       if(item.cause_stage)field('Reason',item.cause_stage);
@@ -559,7 +562,7 @@ window.InferRSIExperiments = (() => {
         for(const ref of showReferences?p.references:[]){if(ref.value===null)continue;const c=ref.role==='frozen_target'?'#70d5b2':ref.role==='external_reference'?'#e1b980':'#abb7ca';
           const n=svg('line',{class:'xp-reference',x1:Math.max(70,x(position(p,state.axis))-35),x2:Math.min(800,x(position(p,state.axis))+35),y1:y(ref.value),y2:y(ref.value),stroke:c,'stroke-dasharray':ref.role==='external_reference'?'2 4':'6 4'});n.append(svg('title',{},t(roleLabel[ref.role])+': '+number(ref.value)+' '+p.unit+' · '+ref.provenance));picture.append(n);
         }
-        const label=`${p.title} · ${p.run_id||p.source_record} · ${number(p.value)} ${p.unit} · ${p.statistic} · ${p.verdict} · ${t('Quality')}: ${p.quality}`;
+        const label=`${p.title} · ${p.run_id||p.source_record} · ${number(p.value)} ${p.unit} · ${p.statistic} · ${p.verdict} · ${t(checkLabel(p))}: ${checkResult(p)}`;
         const circle=svg('circle',{cx:x(position(p,state.axis)),cy:y(p.value),r:6,fill:p.quality==='FAIL'||p.quality==='failed'||p.verdict==='FAIL'?'#ef8bac':color(p),class:'xp-point',tabindex:0,role:'button','aria-label':label});circle.append(svg('title',{},label));bind(circle,p.id);
         circle.addEventListener('mouseenter',()=>{circle.querySelector('title').textContent=label+' · '+[...p.comparison_reasons,...p.plot_reasons].map(t).join('; ');});picture.append(circle);
       }
@@ -582,14 +585,14 @@ window.InferRSIExperiments = (() => {
     function table(root,points,events){
       const more=el('details');more.dataset.xpTable='records';more.append(el('summary',`${t('All records')} · ${points.length} ${t('Measurements')} · ${events.length} ${t('Events')}`));root.append(more);
       const scroll=scrollRegion(t('All records')),table=el('table'),head=el('thead'),row=el('tr');
-      for(const label of ['Experiment','Axis','Value','Scope','Statistic','Quality','Evidence verdict','Reason']){
+      for(const label of ['Experiment','Axis','Value','Scope','Statistic','Check','Evidence verdict','Reason']){
         const cell=el('th',t(label));cell.scope='col';row.append(cell);
       }
       head.append(row);table.append(head);const body=el('tbody');table.append(body);scroll.append(table);more.append(scroll);
       for(const p of points){const tr=el('tr'),cell=el('td'),button=el('button',p.title);button.type='button';bind(button,p.id);cell.append(button);tr.append(cell);
-        for(const text of [xText(p),number(p.value)+' '+(p.unit||''),p.scope,p.statistic,t(p.quality),p.verdict,[...p.plot_reasons,...p.comparison_reasons,p.group_note].filter(Boolean).map(t).join('; ')])tr.append(el('td',text||'—'));body.append(tr);}
+        for(const text of [xText(p),number(p.value)+' '+(p.unit||''),p.scope,p.statistic,checkCell(p),p.verdict,[...p.plot_reasons,...p.comparison_reasons,p.group_note].filter(Boolean).map(t).join('; ')])tr.append(el('td',text||'—'));body.append(tr);}
       for(const e of events){const tr=el('tr'),cell=el('td'),button=el('button',[e.title,t(e.category)].filter(Boolean).join(' · '));button.type='button';bind(button,e.id);cell.append(button);tr.append(cell);
-        for(const text of [xText(e),t('No plottable measurement'),'—','—',t(e.quality)||'—',e.verdict||'—',description(e)])tr.append(el('td',text));body.append(tr);}
+        for(const text of [xText(e),t('No plottable measurement'),'—','—',checkCell(e),e.verdict||'—',description(e)])tr.append(el('td',text));body.append(tr);}
     }
     function render(targets){
       roots=targets.filter(Boolean);const {points,events}=projection();const visible=points.filter(shown),ev=events.filter(eventShown).sort((a,b)=>(position(a,state.axis)??Infinity)-(position(b,state.axis)??Infinity));

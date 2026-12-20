@@ -6,15 +6,18 @@
 （Needle 召回）与非退化输出多样性（n-gram 重复率上限）。
 
 题包位于 [`qwen4-35b-pd-decode-npu`](../../src/inferrsi/benchmark/tasks/qwen4-35b-pd-decode-npu/TASK.md)，
-采用与 `qwen4-35b-ttft-npu` 一致的 `prepare / serve / collect / assess` 四阶段 CLI，发现与
-`--help` 仅依赖标准库，不导入 `torch`、`torch_npu`、`vllm` 或 `vllm_ascend`。
+提供 `prepare / serve / collect / assess / verify-baseline / evaluate` CLI 以及原生多轮迭代协议
+`optimization.py`（已注册在 `inferrsi benchmarks list --iterative`，可直接运行
+`inferrsi session start benchmark qwen4-35b-pd-decode-npu`），发现与 `--help` 仅依赖标准库，
+不导入 `torch`、`torch_npu`、`vllm` 或 `vllm_ascend`。
 
 ## 题包文件与职责
 
 | 文件 | 作用 |
 | --- | --- |
-| `benchmark.py` | 题包可执行入口：冻结策略、1P1D 并发吞吐与质量探针 SSE 采集、双端 `/metrics` 防绕过与离线验收判定 |
-| `baseline.py` | 统一托管 Prefill + Decode + Proxy 三进程、全量模型校验、三进程存活会话证明与异常全回收 |
+| `benchmark.py` | 题包可执行入口：冻结策略、1P1D 并发吞吐与质量探针 SSE 采集、双端 `/metrics` 防绕过、离线验收、基线校验与单轮候选补丁评测（`evaluate`） |
+| `optimization.py` | 无设备库迭代协议：冻结基线与策略哈希、限定 `vllm_ascend/` 补丁范围（保护 PD Proxy 脚本）、在 `session round` / `session final` 中离线复核与打分 |
+| `baseline.py` | 统一托管 Prefill + Decode + Proxy 三进程、全量模型校验、三进程存活会话证明与 POSIX 进程组全回收 |
 | `task.json` | 硬件基线配置（`hardware_profiles`：`a2` 默认 4 卡，预留 `a3` / `a5`）、模型版本与 1P1D 评测口径 |
 | `model-assets.json` | `Eco-Tech/Qwen4-35B-A3B-w4a8`（rev `2b3c6317`）全部 37 个文件的字节数与 SHA256 清单 |
 | `workload.jsonl` | 6 条中英文 4K 用例规格（早/中/晚 Needle 质量探针 + 非重复长文生成指令，`temperature=0`） |
@@ -108,6 +111,31 @@ inferrsi benchmarks run qwen4-35b-pd-decode-npu assess \
 - **实机 Qualification 单独推进**：正式 Ascend A2 4 卡 1P1D 基线 qualification 与任意配对 AB/BA 优化结论须在目标硬件上基于本合同全新运行，并将脱敏后的逐请求原始证据与 `/metrics` 快照留存至对应 campaign 的 `evidence/<campaign-id>/`。
 - **未验证边界**：`a2` 4 卡实机组合目前尚无正式 qualification 证据；`a3`、`a5`（950DT / `w4a8-mxfp`）以及 `a2` 上超出 `524288` 的上下文配置默认 fail-closed 且在 `assess` 中返回 `INCONCLUSIVE`。
 
-## 对接多轮 RSI 优化（`session start project`）
+## 原生多轮迭代优化（`session start benchmark`）
 
-本题包为 run-only 任务（`has_iterative_protocol == false`），不包含内置多轮 wrapper 脚本。由于 `serve` 已将 Prefill、Decode 与 Proxy 三个进程封装在单条命令内且优化对象为 `vllm-ascend` 目录（`candidate_kind: "directory"`），操作者可在 `inferrsi session start project --repo <vllm-ascend-checkout> --include vllm_ascend --comparison abba` 的自定义协议脚本中每轮调用 `serve`、`collect` 与 `assess`。
+本题包已内置 `optimization.py`（`has_iterative_protocol == true`），可通过
+`inferrsi benchmarks list --iterative` 发现，并直接使用 Harness 管理多轮优化、知识检索、
+淘汰留痕与独立 `session final` 复测。先运行一次 `prepare` 与干净 1P1D 基线 `serve` + `collect`
+得到 `<prepared-dir>`、`<baseline-dir>` 与 `<baseline-identity.json>`，然后启动迭代会话：
+
+```bash
+inferrsi session start benchmark qwen4-35b-pd-decode-npu \
+  --session <session-dir> \
+  --condition current-agent-with-rsi \
+  --rounds <N> --max-minutes <M> --evaluation-timeout-seconds <T> \
+  --evaluation-args '--prepared <prepared-dir> --repo <vllm-ascend-repo> --model-path <local-qwen4-w4a8-dir> --reference-trial <baseline-dir> --reference-identity <baseline-identity.json> --local-ip <host-service-ip> --nic-name <service-network-interface>'
+```
+
+每轮候选以相对钉死基线提交的累积 Git 补丁提交至 `work/candidate.py`（编码为单个 Python 字符串字面量
+`repr(patch_text)`，评测器仅以 `ast.literal_eval` 按数据解析，永不执行其中代码），且补丁严格限定于
+`vllm_ascend/` 目录内（`examples/` 下的 PD Proxy 脚本不可修改，同时禁止符号链接、子模块及编译产物）。
+每轮 `session round` 与 `session final` 会在隔离临时克隆（`git clone --shared`）中打补丁、将 `vllm_ascend/` 下被
+gitignore 的预编译产物以普通文件方式暂存并把其摘要 `staged_artifacts_sha256` 写入 `checkout-receipt.json`
+（拒绝越界或悬空符号链接）、动态或按指定端口启动全新三进程 1P1D 栈、采集质量探针/吞吐队列/双端 `/metrics`
+并确认 launcher 以退出码 `0` 有序退出且 launcher 与三组服务进程组均已清空，再由 `optimization.py:assess`
+离线复核冻结哈希、预编译产物摘要、树摘要与 `benchmark.py assess` 全量门禁（含 P/D 计数器连续性）。
+若有序回收无法确认（如退出码 `86`、采集后 launcher 被异常杀死如 `-9`，或任意服务进程组残留），
+`evaluate` 返回退出码 `86` 且不产出可晋级结果，`assess` 将其（或缺失 `cleanup_confirmed=true` 与
+`launcher_exit_code=0` 的回执）拒收为不可晋级 `INCONCLUSIVE`（`launcher_cleanup_failed`）。
+
+若使用自定义外部协议，仍可通过 `inferrsi session start project --repo <vllm-ascend-checkout> --include vllm_ascend --comparison abba` 直接调用 `prepare / serve / collect / assess`。
