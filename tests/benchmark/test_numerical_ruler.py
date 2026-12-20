@@ -73,6 +73,19 @@ def _missing_record(sample_id: str) -> dict:
     return {"id": sample_id, "status": "INCONCLUSIVE", "reasons": ["ruler_missing"]}
 
 
+def _retained_for(records: list[dict]) -> dict[str, str]:
+    retained: dict[str, str] = {}
+    for rec in records:
+        sid = rec["id"]
+        for role, meta in (rec.get("artifacts") or {}).items():
+            if role == "metamorphic":
+                for rule_name, rule_meta in meta.items():
+                    retained[f"tensors/{sid}_meta_{rule_name}.pt"] = rule_meta["sha256"]
+            else:
+                retained[f"tensors/{sid}_{role}.pt"] = meta["sha256"]
+    return retained
+
+
 def _inspect_harness(tmp_path, report: dict, settings: dict) -> dict:
     result = tmp_path / "execution" / "quality-candidate" / "result.json"
     result.parent.mkdir(parents=True, exist_ok=True)
@@ -218,7 +231,13 @@ def test_legal_tiled_accumulation_order_passes_while_core_downgrade_fails():
     good = TensorArtifact(tiled_cand, CONTROL)
 
     res_good = measure_sample("tiled_bf16", ruler, ref, good, CONTRACT, GATE)
-    report_good = summarize([res_good], CONTRACT, GATE, dataset=DATASET)
+    report_good = summarize(
+        [res_good],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+        retained_evidence=_retained_for([res_good]),
+    )
     assert report_good["verdict"] == "PASS" and report_good["passed"] is True
     assert json.loads(json.dumps(report_good, allow_nan=False))["verdict"] == "PASS"
 
@@ -297,11 +316,13 @@ def test_dual_mode_nan_and_padded_tail_isolation():
     r_art = TensorArtifact(ruler_t, CONTROL, valid_tokens=12, padding_dim=0)
     p_art = TensorArtifact(ref_t, CONTROL, valid_tokens=12, padding_dim=0)
     c_ok = TensorArtifact(cand_ok, CONTROL, valid_tokens=12, padding_dim=0)
+    res_isolated = measure_sample("isolated", r_art, p_art, c_ok, prop_contract, GATE)
     rep_ok = summarize(
-        [measure_sample("isolated", r_art, p_art, c_ok, prop_contract, GATE)],
+        [res_isolated],
         prop_contract,
         GATE,
         dataset=DATASET,
+        retained_evidence=_retained_for([res_isolated]),
     )
     assert rep_ok["verdict"] == "PASS"
 
@@ -352,7 +373,16 @@ def test_propagate_infinity_respects_format_infinity_capability():
         fnuz_contract,
         GATE,
     )
-    assert summarize([fnuz_res], fnuz_contract, GATE, dataset=DATASET)["verdict"] == "PASS"
+    assert (
+        summarize(
+            [fnuz_res],
+            fnuz_contract,
+            GATE,
+            dataset=DATASET,
+            retained_evidence=_retained_for([fnuz_res]),
+        )["verdict"]
+        == "PASS"
+    )
 
     e5m2_contract = TensorContract(dtype="float8_e5m2", ndim=2, nan_policy="propagate")
     ref_e5m2 = ruler.to(torch.float8_e5m2)
@@ -394,7 +424,16 @@ def test_zero_ulp_power_of_two_metamorphic_rule_catches_double_scaling():
         meta_gate,
         metamorphic={"qk_descale_reciprocal": TensorArtifact(cand_t.clone(), CONTROL)},
     )
-    assert summarize([ok], CONTRACT, meta_gate, dataset=DATASET)["verdict"] == "PASS"
+    assert (
+        summarize(
+            [ok],
+            CONTRACT,
+            meta_gate,
+            dataset=DATASET,
+            retained_evidence=_retained_for([ok]),
+        )["verdict"]
+        == "PASS"
+    )
 
     # Candidate accidentally multiplied descale twice on one branch (off by 1+ ULP).
     broken_scaled = (cand_t.float() * 1.015625).to(torch.bfloat16)
@@ -438,11 +477,51 @@ def test_aggregate_limit_and_harness_quality_step_mapping(tmp_path):
     )
     assert mixed["verdict"] == "FAIL" and mixed["passed"] is False
 
+    step_dir = tmp_path / "execution" / "quality-candidate" / "tensors"
+    step_dir.mkdir(parents=True)
+    ok_files = {}
+    for role, payload in (
+        ("ruler", b"ok-ruler"),
+        ("precision_ref", b"ok-ref"),
+        ("candidate", b"ok-cand"),
+    ):
+        fpath = step_dir / f"ok_{role}.pt"
+        fpath.write_bytes(payload)
+        ok_files[role] = sha256(fpath)
+    ok_rec = {
+        **_measured_record("ok", 0.4),
+        "artifacts": {
+            "ruler": {"dtype": "float64", "shape": [4, 8], "sha256": ok_files["ruler"]},
+            "precision_ref": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": ok_files["precision_ref"],
+            },
+            "candidate": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": ok_files["candidate"],
+            },
+        },
+    }
+
     for settings in HARNESS_SETTINGS.values():
-        pass_rep = summarize([_measured_record("ok", 0.4)], CONTRACT, GATE, dataset=DATASET)
+        pass_rep = summarize(
+            [ok_rec],
+            CONTRACT,
+            GATE,
+            dataset=DATASET,
+            retained_evidence=_retained_for([ok_rec]),
+        )
+        unretained_rep = summarize([ok_rec], CONTRACT, GATE, dataset=DATASET)
+        assert unretained_rep["verdict"] == "INCONCLUSIVE" and unretained_rep["passed"] is None
+        assert unretained_rep["reasons"] == ["missing_or_incomplete_retained_evidence"]
         fail_rep = summarize([_measured_record("bad", 1.3)], CONTRACT, GATE, dataset=DATASET)
         inc_rep = summarize([_missing_record("gap")], CONTRACT, GATE, dataset=DATASET)
         assert _inspect_harness(tmp_path, pass_rep, settings)["status"] == "completed"
+        unretained_harness = _inspect_harness(tmp_path, unretained_rep, settings)
+        assert unretained_harness["status"] == "infrastructure_failure"
+        assert unretained_harness["reason"] == "missing_boolean_quality_evidence"
         rejected = _inspect_harness(tmp_path, fail_rep, settings)
         assert rejected["status"] == "candidate_failure"
         assert rejected["reason"] == "candidate_check_rejected"
@@ -477,7 +556,18 @@ def test_retained_evidence_validation_and_step_tamper_detection_without_torch(tm
         "tensors/cand.pt": c_sha,
     }
     report = summarize([rec], CONTRACT, GATE, dataset=DATASET, retained_evidence=retained)
+    assert report["verdict"] == "PASS" and report["passed"] is True
     assert report["retained_evidence"] == retained
+
+    partial_rep = summarize(
+        [rec],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+        retained_evidence={"tensors/ruler.pt": r_sha, "tensors/ref.pt": p_sha},
+    )
+    assert partial_rep["verdict"] == "INCONCLUSIVE" and partial_rep["passed"] is None
+    assert partial_rep["reasons"] == ["missing_or_incomplete_retained_evidence"]
 
     with pytest.raises(ValueError, match="step-relative"):
         summarize(
@@ -495,7 +585,7 @@ def test_retained_evidence_validation_and_step_tamper_detection_without_torch(tm
             dataset=DATASET,
             retained_evidence={"tensors/cand.pt": "0" * 64},
         )
-    with pytest.raises(ValueError, match="ruler and precision_ref"):
+    with pytest.raises(ValueError, match="ruler, precision_ref, and candidate"):
         summarize(
             [{k: v for k, v in rec.items() if k != "artifacts"}],
             CONTRACT,
@@ -557,10 +647,13 @@ def test_compare_tensors_verifies_file_hashes_and_weights_only_loading(tmp_path)
             "candidate": {"path": str(cand_path), "control": CONTROL},
         }
 
-    ok_report = compare_tensors(
+    unretained_report = compare_tensors(
         [make_entry("clean", paths["cand"])], CONTRACT, GATE, dataset=DATASET
     )
-    assert ok_report["verdict"] == "PASS" and ok_report["passed"] is True
+    assert unretained_report["samples"][0]["status"] == "PASS"
+    assert unretained_report["verdict"] == "INCONCLUSIVE"
+    assert unretained_report["passed"] is None
+    assert unretained_report["reasons"] == ["missing_or_incomplete_retained_evidence"]
 
     mixed_report = compare_tensors(
         [
@@ -611,6 +704,7 @@ def test_compare_tensors_verifies_file_hashes_and_weights_only_loading(tmp_path)
     step_report = compare_tensors(
         [step_entry], CONTRACT, GATE, dataset=DATASET, step_dir=step_dir
     )
+    assert step_report["verdict"] == "PASS" and step_report["passed"] is True
     assert set(step_report["retained_evidence"]) == {
         "tensors/ruler.pt",
         "tensors/ref.pt",

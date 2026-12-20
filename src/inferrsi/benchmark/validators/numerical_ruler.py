@@ -768,10 +768,11 @@ def _aggregate_violations(median_metrics: Mapping, limit: float) -> list[str]:
 
 def _validate_sample_artifacts(sample: Mapping) -> set[str]:
     artifacts = sample.get("artifacts")
+    required_roles = {"ruler", "precision_ref", "candidate"}
     if sample.get("status") == "MEASURED":
-        if not isinstance(artifacts, Mapping) or not {"ruler", "precision_ref"} <= set(artifacts):
+        if not isinstance(artifacts, Mapping) or not required_roles <= set(artifacts):
             raise ValueError(
-                f"measured sample {sample['id']} requires ruler and precision_ref artifacts"
+                f"measured sample {sample['id']} requires ruler, precision_ref, and candidate"
             )
     if artifacts is None:
         return set()
@@ -896,6 +897,9 @@ def summarize(
         verdict = "FAIL"
     elif "INCONCLUSIVE" in statuses:
         verdict = "INCONCLUSIVE"
+    elif not checked_retained or not (recorded_digests <= set(checked_retained.values())):
+        verdict = "INCONCLUSIVE"
+        reasons.append("missing_or_incomplete_retained_evidence")
     else:
         verdict = "PASS"
 
