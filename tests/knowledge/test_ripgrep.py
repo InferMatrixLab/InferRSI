@@ -51,7 +51,7 @@ def test_ripgrep_limit_applies_per_literal_in_corpus_order():
 
 
 @pytest.mark.skipif(not shutil.which("rg"), reason="requires ripgrep")
-def test_snippet_uses_first_match_byte_column_and_only_the_pinned_line():
+def test_first_match_maps_to_a_utf8_aligned_read_without_disclosing_text():
     prefix = "private line\r\n" + "测" * 400
     body = prefix + "Kv.[key] 调用" + "🚀" * 300 + "\nother line KV.[key]"
     corpus = Corpus([document(body), document(body, decision=True)])
@@ -61,10 +61,15 @@ def test_snippet_uses_first_match_byte_column_and_only_the_pinned_line():
     )
     result = source.ripgrep(lambda: 2)
     assert result["matched"] == 1
-    snippet = result["items"][0]["match_snippet"]
-    assert len(snippet) == 240 and snippet.startswith("测" * 80 + "Kv.[key] 调用")
-    assert snippet in body
-    assert _ripgrep.match_snippet("other\r\n短 match\r\nhidden", 11) == "短 match"
+    # A renderer with no pinned material cannot authorize a byte window.
+    assert result["items"] == [{"material_read_args": ["read", "pinned"]}]
+    positions = _ripgrep.matching_positions("kv.[key]", corpus.documents, lambda: 2)
+    assert positions == [(0, len(prefix.encode()))]
+    offset = positions[0][1]
+    start = _ripgrep.match_read_start(body, body.encode(), offset)
+    assert 0 < offset - start <= 256
+    assert body.encode()[start:offset].decode() == "测" * 85
+    assert _ripgrep.match_read_start(body, body.replace("\r", "").encode(), offset) is None
 
 
 def test_scoped_input_truncation_and_projection(monkeypatch):
@@ -117,3 +122,15 @@ def test_errors_never_become_matches_or_misses(monkeypatch, outcome):
     monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(ValueError, match="ripgrep"):
         _ripgrep.matching_positions("x", [document("x")], lambda: 10)
+
+
+@pytest.mark.parametrize("marker", [
+    {"search_mode": "ripgrep"}, {"relevance_method": "ripgrep-literal-v1"},
+])
+def test_unranked_search_cannot_be_replayed_as_lexical(marker):
+    from inferrsi.knowledge.atomic.ranking_replay import replay_find, verify_replay
+
+    with pytest.raises(ValueError, match="unranked ripgrep"):
+        replay_find(marker, Corpus([]))
+    with pytest.raises(ValueError, match="unranked ripgrep"):
+        verify_replay({}, {"request": marker}, Corpus([]))

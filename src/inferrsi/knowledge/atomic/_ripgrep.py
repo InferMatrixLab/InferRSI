@@ -58,12 +58,13 @@ def matching_positions(query, documents, remaining_time):
     return matches
 
 
-def match_snippet(body, offset):
-    """Show up to 240 characters of the matching line, including the match start."""
-    raw = body.encode("utf-8")
-    # Columns are byte offsets. Decode only a small window on either side.
-    before = raw[max(0, offset - 4 * 80):offset].decode("utf-8", errors="ignore")
-    after = raw[offset:offset + 4 * 240].decode("utf-8", errors="ignore")
-    left = before.rsplit("\n", 1)[-1].rsplit("\r", 1)[-1][-80:]
-    right = after.split("\n", 1)[0].split("\r", 1)[0]
-    return (left + right)[:240]
+def match_read_start(body, material, offset):
+    """Suggest a byte start only when the searchable and pinned Read views coincide."""
+    if body.encode("utf-8") != material:
+        return None
+    if not 0 <= offset < len(material) or material[offset] & 0xc0 == 0x80:
+        raise ValueError("Invalid ripgrep match offset")
+    start = max(0, offset - 256)
+    while material[start] & 0xc0 == 0x80:
+        start += 1
+    return start

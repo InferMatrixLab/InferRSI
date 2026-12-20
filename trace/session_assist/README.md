@@ -1,6 +1,6 @@
 # Ask a knowledge question inside one optimization session
 
-In a project with knowledge enabled, a caller can ask a question after diagnosis. By default, the helper proposes three distinct queries in one model call. Manager runs local Find once per query under the session’s frozen policy and merges readable hits by source and revision. With `--search-mode ripgrep`, the helper can refine its next search after seeing matching lines. The helper ranks the combined previews and returns the best five, or all if fewer are available. The caller can open any item using its original pinned `read_args`.
+In a project with knowledge enabled, a caller can ask a question after diagnosis. By default, the helper proposes three distinct queries in one model call. Manager runs local Find once per query under the session’s frozen policy and merges readable hits by source and revision. With `--search-mode ripgrep`, the helper can refine its next search after inspecting the previews and optionally reading one pinned passage per search. The helper ranks the combined previews and returns the best five, or all if fewer are available. The caller can open any item using its original pinned `read_args`.
 
 ## Try the knowledge helper
 
@@ -33,7 +33,7 @@ The [model adapters](../../src/inferrsi/apps/integrations/session_assist.py) use
 The helper uses the model as follows.
 
 - **Default shortlist.** One `plan` call produces all three queries. Manager runs Find once per query. If any readable hits remain after deduplication, one `shortlist` call ranks them. With no readable hits, Manager returns an empty list after the planning call.
-- **Adaptive shortlist (`--search-mode ripgrep`).** The helper sees where each literal matched before deciding whether to search again. It can make up to three `literal` calls and one `shortlist` call.
+- **Adaptive shortlist (`--search-mode ripgrep`).** Up to three `literal` calls propose searches or stop. After each search with an eligible hit, one `open_hit` call can select a bounded Read or abstain. A final `shortlist` call ranks readable hits. This takes at most seven model calls within the session deadline.
 - **Cited advice (`--advice`).** This mode uses up to three model calls. The `query` call produces one search. If Find returns readable hits, `select` picks one preview or abstains. Manager opens the selected hit with its pinned Read. If the delivered excerpts contain text, `advise` can return a suggestion with an exact quote or abstain.
 
 For example, an `advise` reply can cite the first excerpt.
@@ -55,28 +55,40 @@ inferrsi session assist knowledge --session "$SESSION" --search-mode ripgrep \
 ```
 
 1. The helper proposes a single literal, for example `staging_completion`.
-2. Manager runs a case-insensitive literal search over the session's local Knowledge bodies. The helper sees the match count, whether results were truncated, and the titles and matching snippets of readable hits. Each snippet contains up to 240 characters from the first matching line.
-3. The helper can use a name from a snippet to narrow the next search or try a different spelling after a miss. It can stop by returning `null` after any completed search. Manager permits at most three searches and rejects repeated literals.
-4. Manager merges hits by source and revision. The helper selects up to five from the combined previews. With no readable hits, Manager skips selection and returns an empty list.
+2. Manager searches local Knowledge bodies. Find returns bounded previews and pinned Read handles. The assistant sees titles, summaries, the literal, match counts and truncation status. The Find receipt contains no body excerpts.
+3. The helper can choose one eligible hit or decline. Manager runs its pinned `read_args` with `--byte-range`. A Read starts up to 256 bytes before the match at a UTF-8 boundary and returns at most 1,024 bytes. Manager verifies the retained delivery before sharing that text with the helper.
+4. The helper can use the delivered passage to refine the next literal or try another spelling after a miss. It can stop by returning `null` after any completed search. Manager rejects repeated literals.
+5. Manager merges readable hits by source and revision. The helper ranks the best five, or all if fewer are available. With no readable hits, Manager skips ranking and returns an empty list.
 
-The caller receives `search_mode: "ripgrep"`, search references and the pinned
-`read_args` for the selected sources. The matching lines stay in the search
-receipts. To cite a source, use its pinned Read.
+The default window is 12 documents per literal in corpus order. Set
+`--limit` to a value from 1 to 20. Only hits whose searchable text matches
+the pinned material view byte for byte can supply `match_read_start`.
+The assistant uses metadata alone for other hits, including sealed views
+and flattened Records. The caller can still use their original `read_args`.
 
-Knowledge sends only the session corpus's searchable body fields to `rg` on
-standard input. The model cannot supply paths, flags or regular expressions.
-The first `--limit` matching documents in corpus order reach the normal preview
-and pin checks. A common term can exhaust that window. Each literal must fit
-in 512 UTF-8 bytes on a single line. For example, `staging_completion` skips
+The result separates Find receipts in `references` from Read receipts in
+`read_references`. A consultation can issue at most three searches and three
+Reads. The 3 KiB cap covers text delivered by those Reads. It excludes preview
+metadata and repeated model inputs. The caller retains the pinned `read_args`
+for the recommended sources.
+
+### Search limits
+
+Knowledge sends only scoped local body fields to `rg` on standard input.
+Each literal must fit in 512 UTF-8 bytes on one line. Matching ignores case
+and treats punctuation literally. For example, `staging_completion` skips
 `staging completion`. The default Find can match both spellings.
 
-Manager checks the frozen policy and records `ripgrep-literal-v1`, matching
-counts, truncation and `ranking_applied: false` for each search. Each scan
-accepts up to 64 MiB of framed input and has at most ten seconds within the
-remaining search budget. A missing executable, invalid input, search error
-or timeout fails the consultation. There is no automatic fallback to Find.
+Manager checks the frozen policy. Each search records `ripgrep-literal-v1`,
+counts, truncation and `ranking_applied: false`. Lexical ranking replay
+rejects these unranked searches. Exact literal replay remains unsupported.
 
-## Scope of the draft
+Each scan has at most ten seconds within the remaining search budget. A NUL
+in a searchable body or more than 64 MiB of framed input aborts the scan.
+A missing executable, invalid input, search error or timeout fails the
+consultation. There is no automatic fallback to Find.
+
+## Session limits
 
 This synchronous prototype targets a single active caller. Advice can cite up to the first 4 KiB of each of three text resources in the delivery. Offsets are UTF-8 byte offsets in the cited receipt resource.
 

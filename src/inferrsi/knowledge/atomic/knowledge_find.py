@@ -1300,6 +1300,7 @@ def _complete_find(result, warnings):
 def _project_hits(
     corpus, scored, query_tokens, *, explain, pin_material, render,
     decision_cards=False, query_backend=None, unreadable_hits=None, coordinates=None,
+    match_offsets=None,
 ):
     readers: dict = {}
     for value, _, position, detail in scored:
@@ -1334,6 +1335,15 @@ def _project_hits(
                     view.update(id=document.package_record["id"], authority="package")
                 if pin_material:
                     view.update(preview.session_pin())
+                    if match_offsets is not None:
+                        from ._ripgrep import match_read_start
+
+                        path = preview.body_resource
+                        material, _ = skill_procedure(path, preview.bundle.content[path])
+                        start = match_read_start(document.fields["body"], material,
+                                                 match_offsets[position])
+                        if start is not None:
+                            view["match_read_start"] = start
             if decision_cards:
                 try:
                     reason = mismatch or _decision_links(
@@ -1407,24 +1417,22 @@ def _ranked_find_source(query, corpus, limit, ranking_policy, project) -> FindSo
 
 
 def pinned_find_source(query, corpus, *, limit, explain, ranking_policy, render=None) -> FindSource:
-    def project(query_tokens, applied, matched, selected, warnings):
+    def project(query_tokens, applied, matched, selected, warnings, *, match_offsets=None):
         items = list(_project_hits(corpus, selected, query_tokens, explain=explain,
-                                   pin_material=True, render=render))
+                                   pin_material=True, render=render, match_offsets=match_offsets))
         result = _find_result(query, corpus, query_tokens, applied, matched, items,
                               pin_material=True, ranking_policy=ranking_policy)
         return _complete_find(result, warnings)
 
     def ripgrep(remaining_time):
-        from ._ripgrep import match_snippet, matching_positions
+        from ._ripgrep import matching_positions
 
         positions = matching_positions(query, corpus.documents, remaining_time)
-        rows = [(0, 0, index, {}) for index, _ in positions[:limit]]
-        result = project([], {}, len(positions), rows, [])
-        for item, (index, offset) in zip(result["items"], positions[:limit], strict=True):
+        offsets = dict(positions[:limit])
+        rows = [(0, 0, index, {}) for index in offsets]
+        result = project([], {}, len(positions), rows, [], match_offsets=offsets)
+        for item in result["items"]:
             item.pop("score", None)
-            if item.get("material_read_args"):
-                body = corpus.documents[index].fields["body"]
-                item["match_snippet"] = match_snippet(body, offset)
         result["truncated"] = len(positions) > limit
         result["limitations"][0] = (
             "Case-insensitive literal matches in searchable body fields, in corpus order."

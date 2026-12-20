@@ -165,7 +165,7 @@ def test_invalid_knowledge_limit_rejected_before_model_call(capsys, limit, messa
 
 @pytest.mark.skipif(not shutil.which("rg"), reason="requires ripgrep")
 def test_ripgrep_shortlist_records_unranked_searches_and_pinned_reads(session, monkeypatch, capsys):
-    from inferrsi.knowledge.atomic import knowledge_find
+    from inferrsi.knowledge.atomic import knowledge_find, ranking_replay
 
     queries = ["inference", "inferen", "no-such-identifier-9805ed"]
     stages = []
@@ -173,6 +173,9 @@ def test_ripgrep_shortlist_records_unranked_searches_and_pinned_reads(session, m
     def provider(stage, payload, *, deadline):
         stages.append(stage)
         hits = payload["hits"]
+        if stage == "open_hit":
+            assert hits and all(set(h) == {"title", "summary"} for h in hits)
+            return 0
         if stage == "literal":
             prior = payload["searches"]
             assert payload["remaining"] == 3 - len(prior)
@@ -182,16 +185,16 @@ def test_ripgrep_shortlist_records_unranked_searches_and_pinned_reads(session, m
                 return queries[0]
             assert prior[0]["truncated"] and prior[0]["matched"] > 2
             assert len(hits) == 2
-            assert all(set(hit) == {"title", "matches"} for hit in hits)
-            first_match = hits[0]["matches"][0]
-            assert first_match["literal"] == queries[0]
-            snippet = first_match["snippet"].lower()
-            # Derive the second literal from the actual first-round preview.
+            assert all(set(hit) == {"title", "summary", "matches"} for hit in hits)
+            opened = [h["matches"][0] for h in hits if "excerpt" in h["matches"][0]]
+            assert len(opened) == 1 and opened[0]["literal"] == queries[0]
+            snippet = opened[0]["excerpt"].lower()
+            # Derive the second literal from the pinned first-round Read.
             if len(prior) == 1:
                 return snippet[snippet.index("inference"):][:7]
             return queries[2]
         assert stage == "shortlist"
-        assert all(set(hit) == {"title", "index", "matches"} for hit in hits)
+        assert all(set(hit) == {"title", "summary", "index", "matches"} for hit in hits)
         assert [m["literal"] for m in hits[0]["matches"]] == queries[:2]
         return list(range(payload["count"]))
 
@@ -200,22 +203,33 @@ def test_ripgrep_shortlist_records_unranked_searches_and_pinned_reads(session, m
     assert main(["session", "assist", "knowledge", "--session", str(session), "--limit", "2",
                  "--search-mode", "ripgrep", "--question", "Which sources should I read?"]) == 0
     result = json.loads(capsys.readouterr().out)
-    assert stages == ["literal", "literal", "literal", "shortlist"]
+    assert stages == ["literal", "open_hit", "literal", "open_hit", "literal", "shortlist"]
     assert result["search_mode"] == "ripgrep" and len(result["references"]) == 3
     for ref, query in zip(result["references"], queries, strict=True):
         receipt = read_retained(session, ref)
         assert receipt["request"]["query"] == query
         assert ref["kind"] == "knowledge_search"
         assert receipt["contexts"] == [] and receipt["context_bytes_used"] == 0
-        for row in receipt["items"]:
-            assert query in row["match_snippet"].lower()
+        assert "match_snippet" not in json.dumps(receipt)
         assert receipt["request"]["external_source"] == "none"
         assert receipt["selection"]["method"] == "ripgrep-literal-v1"
         assert receipt["selection"]["ranking_applied"] is False
+        with pytest.raises(ValueError, match="unranked ripgrep"):
+            ranking_replay.verify_replay({}, receipt, knowledge_find.Corpus([]))
         display = receipt["retrieval"]["display"]
         assert display["truncated"] is (display["matched"] > 2)
         assert len(receipt["items"]) == min(2, display["matched"])
     assert receipt["retrieval"]["display"]["no_match"]
+    assert len(result["read_references"]) == 2
+    for i, ref in enumerate(result["read_references"]):
+        delivery = read_retained(session, ref)
+        assert ref["kind"] == "delivered_context"
+        assert delivery["request"]["search_ref"] == result["references"][i]["path"]
+        assert delivery["request"]["byte_range"][1] == 1024
+        assert 0 < delivery["context_bytes_used"] <= 1024
+        body = delivery["contexts"][0]["resources"][0]["content"]
+        assert queries[i] in body.lower()
+        assert body not in json.dumps(read_retained(session, result["references"][i]))
     hit = result["items"][0]
     assert "match_snippet" not in hit and "score" not in hit
     assert hit["revision"] in hit["read_args"]
@@ -238,6 +252,9 @@ def test_ripgrep_recovers_from_miss_then_stops_and_ranks_five(session, monkeypat
         if stage == "shortlist":
             assert len(payload["hits"]) == 12 and payload["count"] == 5
             action = [4, 3, 2, 1, 0]
+        elif stage == "open_hit":
+            assert payload["hits"]
+            action = None
         else:
             assert stage == "literal"
             previous = payload["searches"]
@@ -248,7 +265,7 @@ def test_ripgrep_recovers_from_miss_then_stops_and_ranks_five(session, monkeypat
                 action = "inference"
             else:
                 assert len(payload["hits"]) == 12 and previous[1]["truncated"]
-                assert "inference" in payload["hits"][0]["matches"][0]["snippet"].lower()
+                assert all(h["matches"] == [{"literal": "inference"}] for h in payload["hits"])
                 action = None
         (cwd / "reply.json").write_text(json.dumps({"action": action}))
         return ""
@@ -257,7 +274,8 @@ def test_ripgrep_recovers_from_miss_then_stops_and_ranks_five(session, monkeypat
     assert main(["session", "assist", "knowledge", "--session", str(session),
                  "--search-mode", "ripgrep", "--question", "Which documents?"]) == 0
     result = json.loads(capsys.readouterr().out)
-    assert stages == ["literal"] * 3 + ["shortlist"]
+    assert stages == ["literal", "literal", "open_hit", "literal", "shortlist"]
+    assert result["read_references"] == []
     assert len(result["references"]) == 2
     receipt = read_retained(session, result["references"][1])
     assert receipt["request"]["limit"] == 12
@@ -277,8 +295,9 @@ def test_ripgrep_no_readable_hits_skips_ranking_and_withholds_text():
         return {"reference": query, "matched": 1, "truncated": False,
                 "items": [{"id": "hidden", "match_snippet": "private"}]}
 
-    result = _ripgrep_shortlist(None, "Which?", provider, find, lambda: None)
-    assert result == {"status": "shortlist", "references": ["3", "2", "1"], "items": []}
+    result = _ripgrep_shortlist(None, "Which?", provider, find, lambda: None, read=None)
+    assert result == {"status": "shortlist", "references": ["3", "2", "1"], "items": [],
+                      "read_references": []}
 
 
 @pytest.mark.parametrize("invalid", [None, "", "中" * 171, "a\0b", "a\rb", ["A", "B"]])
@@ -287,7 +306,8 @@ def test_ripgrep_rejects_invalid_first_action(invalid):
 
     with pytest.raises(ValueError):
         _ripgrep_shortlist(None, "Which?", lambda *_: invalid,
-                            lambda *a, **k: pytest.fail("unexpected search"), lambda: None)
+                            lambda *a, **k: pytest.fail("unexpected search"),
+                            lambda: None, read=None)
 
 
 def test_ripgrep_rejects_a_repeated_literal_before_searching_again():
@@ -301,8 +321,80 @@ def test_ripgrep_rejects_a_repeated_literal_before_searching_again():
 
     actions = iter(["attention", " ATTENTION "])
     with pytest.raises(ValueError, match="new search literal"):
-        _ripgrep_shortlist(None, "Which?", lambda *_: next(actions), find, lambda: None)
+        _ripgrep_shortlist(None, "Which?", lambda *_: next(actions), find, lambda: None,
+                            read=None)
     assert calls == ["attention"]
+
+
+@pytest.mark.parametrize("choice", [False, -1, 1, "0"])
+def test_ripgrep_rejects_unlisted_reads(choice):
+    from inferrsi.harness.manager._session_assist import _ripgrep_shortlist
+
+    def find(*args, **kwargs):
+        return {"matched": 1, "truncated": False, "reference": {"path": "search"},
+                "items": [{"id": "one", "kind": "skill", "title": "one", "read_args": ["read"],
+                           "match_read_start": 3}]}
+
+    def provider(stage, payload):
+        return "name" if stage == "literal" else choice
+
+    with pytest.raises(ValueError, match="Read choice"):
+        _ripgrep_shortlist(None, "Which?", provider, find, lambda: None,
+                           read=lambda *_: pytest.fail("invalid choice triggered a Read"))
+
+
+def test_ripgrep_metadata_only_hit_cannot_trigger_an_excerpt():
+    from inferrsi.harness.manager._session_assist import _ripgrep_shortlist
+
+    def find(*args, **kwargs):
+        return {"matched": 1, "truncated": False, "reference": {"path": "search"},
+                "items": [{"id": "one", "kind": "record", "title": "one",
+                           "summary": "allowed", "read_args": ["read"]}]}
+
+    def provider(stage, payload):
+        assert stage in ("literal", "shortlist")
+        if not payload["hits"]:
+            return "needle"
+        assert payload["hits"][0]["summary"] == "allowed"
+        assert payload["hits"][0]["matches"] == [{"literal": "needle"}]
+        return None if stage == "literal" else [0]
+
+    result = _ripgrep_shortlist(None, "Which?", provider, find, lambda: None,
+                                 read=lambda *_: pytest.fail("unmapped body was read"))
+    assert result["items"][0]["id"] == "one" and not result["read_references"]
+
+
+@pytest.mark.parametrize("wrong", ["search", "revision", "digest", "range", "oversize"])
+def test_ripgrep_rejects_mismatched_read_delivery(monkeypatch, wrong):
+    import hashlib
+
+    from inferrsi.harness.manager import _session_assist as manager
+
+    content = "x" * (1025 if wrong == "oversize" else 1024)
+    hit = {"ref": "skill", "revision": "v1", "body_resource": "SKILL.md",
+           "read_args": ["read", "skill"], "match_read_start": 33}
+    resource = {"path": "SKILL.md", "content": content, "content_range": {"start": 33},
+                "sha256": hashlib.sha256(content.encode()).hexdigest()}
+    context = {"ref": "skill", "revision": "v1", "resources": [resource]}
+    request = {"search_ref": "registered", "byte_range": [33, 1024]}
+    if wrong == "search":
+        request["search_ref"] = "another search"
+    if wrong == "revision":
+        context["revision"] = "v2"
+    if wrong == "digest":
+        resource["sha256"] = "0" * 64
+    if wrong == "range":
+        request["byte_range"] = [0, 1024]
+
+    def read(args):
+        assert args == ["read", "skill", "--byte-range", "33", "1024"]
+        return {"reference": {"kind": "delivered_context"}}
+
+    monkeypatch.setattr(manager.knowledge_capture, "read_retained", lambda *_: {
+        "request": request, "contexts": [context], "context_bytes_used": len(content),
+    })
+    with pytest.raises(ValueError, match="pinned search hit"):
+        manager._read_match(None, hit, {"path": "registered"}, read)
 
 
 def test_missing_ripgrep_fails_before_starting_the_model(monkeypatch, capsys):

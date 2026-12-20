@@ -98,7 +98,7 @@ def prepare_find(
         items = [decision_capture.register(hit, request, service=retained_source is not None)
                  for hit in result["items"]]
     else:
-        fields = (*_HIT, "match_snippet") if mode == "ripgrep" else _HIT
+        fields = (*_HIT, "match_read_start") if mode == "ripgrep" else _HIT
         items = [{key: hit[key] for key in fields if key in hit} for hit in result["items"]]
     for item in items:
         item["ref"] = item.get("material_ref") or f"{item['authority']}:{item['id']}"
