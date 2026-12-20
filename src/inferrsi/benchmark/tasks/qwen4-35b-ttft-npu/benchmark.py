@@ -11,6 +11,7 @@ import concurrent.futures
 import hashlib
 import http.client
 import io
+import ipaddress
 import json
 import math
 import os
@@ -521,6 +522,28 @@ def build_calibrated_prompt(
     return best_messages, meta
 
 
+def _is_loopback_host(host: str | None) -> bool:
+    if not host:
+        return False
+    if host.lower().removesuffix(".") == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped.is_loopback
+    return address.is_loopback
+
+
+def _opener_for_url(url: str, deadline: float) -> urllib.request.OpenerDirector:
+    handlers: list[urllib.request.BaseHandler] = []
+    if _is_loopback_host(urllib.parse.urlsplit(url).hostname):
+        handlers.append(urllib.request.ProxyHandler({}))
+    handlers.append(_DeadlineHandler(deadline))
+    return urllib.request.build_opener(*handlers)
+
+
 def _make_token_counter(
     *,
     mode: str,
@@ -576,7 +599,7 @@ def _make_token_counter(
                 data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
             )
-            opener = urllib.request.build_opener(_DeadlineHandler(deadline))
+            opener = _opener_for_url(tokenize_url, deadline)
             with opener.open(req, timeout=_remaining(deadline)) as resp:
                 if resp.status != 200:
                     raise ValueError(f"/tokenize returned status {resp.status}")
@@ -664,7 +687,7 @@ def _request(
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
         )
-        opener = urllib.request.build_opener(_DeadlineHandler(deadline))
+        opener = _opener_for_url(endpoint, deadline)
         with opener.open(req, timeout=_remaining(deadline)) as response:
             content_type = response.headers.get("Content-Type", "")
             if response.status != 200 or "text/event-stream" not in content_type:
@@ -950,11 +973,7 @@ def _attest_live_session(
     url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, ""))
     deadline = time.perf_counter() + min(timeout, 30.0)
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
-    handlers: list[urllib.request.BaseHandler] = []
-    if parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
-        handlers.append(urllib.request.ProxyHandler({}))
-    handlers.append(_DeadlineHandler(deadline))
-    opener = urllib.request.build_opener(*handlers)
+    opener = _opener_for_url(url, deadline)
     try:
         with opener.open(req, timeout=_remaining(deadline)) as resp:
             if resp.status != 200:
@@ -980,11 +999,7 @@ def _probe_models_endpoint(endpoint: str, expected_model: str, timeout: float) -
     models_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "/v1/models", "", ""))
     deadline = time.perf_counter() + min(timeout, 30.0)
     req = urllib.request.Request(models_url, headers={"Accept": "application/json"})
-    handlers: list[urllib.request.BaseHandler] = []
-    if parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
-        handlers.append(urllib.request.ProxyHandler({}))
-    handlers.append(_DeadlineHandler(deadline))
-    opener = urllib.request.build_opener(*handlers)
+    opener = _opener_for_url(models_url, deadline)
     with opener.open(req, timeout=_remaining(deadline)) as resp:
         if resp.status != 200:
             raise ValueError(f"/v1/models returned HTTP {resp.status}")
