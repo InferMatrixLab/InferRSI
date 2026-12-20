@@ -516,7 +516,9 @@ def assess(prepared, baseline, candidate, quality):
             )
     except _TimingError as error:
         result["reasons"].append(str(error))
-    except (OSError, ValueError, KeyError, TypeError, wave.Error, ZeroDivisionError) as error:
+    except (
+        OSError, ValueError, KeyError, TypeError, wave.Error, EOFError, ZeroDivisionError
+    ) as error:
         result["reasons"].append(type(error).__name__ + ": incomplete or inconsistent evidence")
     return result
 

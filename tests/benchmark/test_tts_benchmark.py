@@ -256,6 +256,25 @@ def test_offline_assessment_recomputes_ratio(comparison):
     assert result["speedup"] == pytest.approx(2)
 
 
+@pytest.mark.parametrize("side", ["baseline", "candidate"])
+@pytest.mark.parametrize("name", ["c1-r0.wav", "c1-w0.wav"])
+def test_truncated_wav_is_inconclusive(comparison, capsys, side, name):
+    directory = comparison[1] if side == "baseline" else comparison[2]
+    wav = directory / name
+    original = wav.read_bytes()
+    # Cover the RIFF header, the fmt chunk and the start of the PCM body.
+    for size in range(49):
+        wav.write_bytes(original[:size])
+        report = tts.assess(*comparison)
+        assert (report["verdict"], report["speedup"]) == ("INCONCLUSIVE", None), size
+        assert_cli_assessment(comparison, capsys, report, 2)
+
+    wav.write_bytes(original)
+    report = tts.assess(*comparison)
+    assert report["verdict"] == "PASS"
+    assert_cli_assessment(comparison, capsys, report, 0)
+
+
 def test_missing_audio_quality_is_inconclusive(comparison):
     plan, before, after, quality = comparison
     quality.unlink()
