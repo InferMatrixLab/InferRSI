@@ -213,6 +213,7 @@ def sse_service(
     ttft_delay_s=0.01,
     itl_delay_s=0.005,
     corrupt_needle=False,
+    format_needle=None,
     use_reasoning_first=False,
     empty_output=False,
     served_model_id="qwen4-35B",
@@ -272,6 +273,8 @@ def sse_service(
             needle = match.group(1) if match else "UNKNOWN-0000-NONE"
             if corrupt_needle:
                 needle = "WRONG-0000-CODE"
+            if format_needle is not None:
+                needle = format_needle(needle)
 
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -863,53 +866,95 @@ def test_assess_rejects_mixed_launch_identity_across_abba_trials(tmp_path):
     assert any("does not match its launch identity" in r for r in report["reasons"])
 
 
-def test_faster_candidate_with_needle_loss_fails(tmp_path):
+@pytest.mark.parametrize(
+    ("template", "hit"),
+    [
+        ("{}", True),
+        ("X{}", False), ("{}X", False),
+        ("_{}", False), ("{}_", False),
+        ("-{}", False), ("{}-", False),
+        ("2{}", False), ("{}2", False),
+        ("确认码为{}。", True),
+        ("The confirmation code is {}.", True),
+        ("{},", True), ("{}:", True), ('"{}"', True),
+        ("{}中", True), ("{}２", True),
+        ("{0}X，正确的是{0}。", True),
+    ],
+)
+def test_needle_boundaries(tmp_path, template, hit):
     plan = _prepare_synthetic(tmp_path)
+    with sse_service(format_needle=template.format, ttft_delay_s=0, itl_delay_s=0) as (url, _):
+        port = _url_port(url)
+        bi, ci = _write_identity_pair(plan, tmp_path, base_port=port, cand_port=port)
+        base, cand = tmp_path / "base", tmp_path / "cand"
+        for folder, ident in ((base, bi), (cand, ci)):
+            doc = _collect_live(
+                plan, folder, endpoint=url, model="qwen4-35B", timeout=5, service_identity=ident
+            )
+            cohort, = doc["cohorts"]
+            assert all(r["needle_matched"] is hit for r in cohort["warmups"] + cohort["requests"])
+    _set_trial_timings(base, ttft_ms=20, tpot_ms=2)
+    _set_trial_timings(cand, ttft_ms=8, tpot_ms=2)
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == ("PASS" if hit else "INCONCLUSIVE")
+    if not hit:
+        assert "Baseline failed Needle recall" in report["reasons"][0]
+
+
+@pytest.mark.parametrize("phase", ["warmups", "requests"])
+def test_needle_replay_detects_stale_substring_hit(comparison, phase):
+    plan, base, cand, bi, ci = comparison
+    doc = qwen4.read(cand / "result.json")
+    row = doc["cohorts"][0][phase][0]
+    row["output_text"] = row["needle_value"] + "X"
+    row["output_sha256"] = qwen4.sha(row["output_text"].encode())
+    assert row["needle_matched"] is True
+    qwen4.write(cand / (row["id"] + ".json"), row)
+    qwen4.write(cand / "result.json", doc)
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert (report["verdict"], report["speedup"]) == ("INCONCLUSIVE", None)
+    assert "Inconsistent needle_matched flag" in report["reasons"][0]
+
+
+@pytest.mark.parametrize(
+    ("change", "recall"),
+    [("extend", 5 / 6), ("lowercase", 5 / 6), ("replace", 5 / 6), ("all_wrong", 0)],
+)
+def test_faster_candidate_with_needle_loss_fails(tmp_path, change, recall):
+    plan = _prepare_synthetic(tmp_path)
+    policy, workload, _ = qwen4.load_prepared(plan)
+    first = workload[0]["needle_value"]
+
+    def change_one(code):
+        if code != first:
+            return code
+        if change == "extend":
+            return code + "X"
+        if change == "lowercase":
+            return code.lower()
+        return code[:-1] + "X"
+
     base, cand = tmp_path / "base", tmp_path / "cand"
-    with sse_service(corrupt_needle=False) as (url, _):
-        bi = _write_identity(
-            plan,
-            tmp_path,
-            "base-ident.json",
-            port=_url_port(url),
-            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-base", "# base\n"),
-            git_head=_TEST_BASE_COMMIT,
-            git_dirty=False,
+    candidate = {"corrupt_needle": True} if change == "all_wrong" else {"format_needle": change_one}
+    with sse_service() as (base_url, _), sse_service(**candidate) as (cand_url, _):
+        bi, ci = _write_identity_pair(
+            plan, tmp_path, base_port=_url_port(base_url), cand_port=_url_port(cand_url)
         )
-        _collect_live(
-            plan,
-            base,
-            endpoint=url,
-            model="qwen4-35B",
-            timeout=5,
-            service_identity=bi,
-            trial_nonce="b",
-        )
-    with sse_service(corrupt_needle=True) as (url, _):
-        ci = _write_identity(
-            plan,
-            tmp_path,
-            "cand-ident.json",
-            port=_url_port(url),
-            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-cand", "# optimized\n"),
-            git_head=_TEST_BASE_COMMIT,
-            git_dirty=True,
-        )
-        _collect_live(
-            plan,
-            cand,
-            endpoint=url,
-            model="qwen4-35B",
-            timeout=5,
-            service_identity=ci,
-            trial_nonce="c",
-        )
+        for folder, url, ident in ((base, base_url, bi), (cand, cand_url, ci)):
+            doc = _collect_live(
+                plan, folder, endpoint=url, model="qwen4-35B", timeout=5, service_identity=ident
+            )
+            assert doc["status"] == "collected"
     _set_trial_timings(base, ttft_ms=20.0, tpot_ms=2.0)
     _set_trial_timings(cand, ttft_ms=8.0, tpot_ms=2.0)
     report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert report["verdict"] == "FAIL"
     assert report["speedup"] is None
     assert any("Needle recall" in r for r in report["reasons"])
+    assert report["cases"][0]["candidate"]["needle_recall"] == recall
+    opt = load_task_module("qwen4-35b-ttft-npu", "optimization")
+    assert not qwen4._iterative_quality_passed(report, policy)
+    assert not opt._quality_passed(report, policy)
 
 
 def test_faster_candidate_with_decode_tpot_regression_fails(comparison):
