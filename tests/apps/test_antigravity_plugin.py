@@ -17,7 +17,7 @@ from tests.fixtures.plugin_references import (
     assert_relative_links_resolve,
 )
 from tools.plugins.build_antigravity_plugin import MAX_SKILL_BODY_BYTES, build_plugin
-from tools.plugins.plugin_bundle import PROJECT, _io_path
+from tools.plugins.plugin_bundle import FEEDBACK_SCRIPTS, PROJECT, _io_path
 
 ALLOWED_PLUGIN_JSON_KEYS = {
     "name",
@@ -46,6 +46,11 @@ def test_antigravity_plugin_bundle_layout_and_manifest(tmp_path):
         assert "inferrsi/assets/infermatrix-icon.png" in names
         assert "inferrsi/skills/inferrsi/SKILL.md" in names
         assert "inferrsi/skills/inferrsi/scripts/inferrsi.py" in names
+        assert "inferrsi/skills/inferrsi-feedback/SKILL.md" in names
+        for name in FEEDBACK_SCRIPTS:
+            assert archive.read(f"inferrsi/skills/inferrsi-feedback/scripts/{name}") == (
+                PROJECT / "tools/evidence" / name
+            ).read_bytes()
         assert "inferrsi/skills/inferrsi-grilling/SKILL.md" in names
         assert "inferrsi/skills/inferrsi-grilling/references/grilling.md" in names
         assert "inferrsi/skills/inferrsi-grilling/references/brief-template.md" in names
@@ -152,6 +157,9 @@ def test_antigravity_build_counts_raw_crlf_body_bytes(tmp_path):
     project = tmp_path / "repo"
     for rel in ("plugins/inferrsi", "plugins/inferrsi-antigravity", "src/inferrsi"):
         shutil.copytree(_io_path(PROJECT / rel), _io_path(project / rel))
+    (project / "tools/evidence").mkdir(parents=True)
+    for name in FEEDBACK_SCRIPTS:
+        shutil.copyfile(PROJECT / "tools/evidence" / name, project / "tools/evidence" / name)
     shutil.copyfile(PROJECT / "LICENSE", project / "LICENSE")
     guide = project / "docs/guides/plugins/antigravity-plugin.md"
     guide.parent.mkdir(parents=True, exist_ok=True)
