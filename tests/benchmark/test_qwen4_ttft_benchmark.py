@@ -467,8 +467,9 @@ def test_stream_finish_reasons(tmp_path, first, second, index, expected):
         )
     assert doc["status"] == expected
     if expected == "request_failure":
-        detail = doc["cohorts"][0]["warmups"][0]["error_detail"]
-        assert "length" in detail and "stop" in detail
+        row = doc["cohorts"][0]["warmups"][0]
+        assert row["error"] == "ValueError"
+        assert row["error_detail"] == f"Conflicting finish_reason: {first!r} then {second!r}"
 
 
 @pytest.mark.parametrize(

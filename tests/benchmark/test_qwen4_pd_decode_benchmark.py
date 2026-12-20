@@ -1104,7 +1104,9 @@ def test_pd_stream_finish_reasons(tmp_path, phase, reasons):
         row = doc["quality_probe"]["requests"][0]
     else:
         row = doc["cohorts"][0]["requests"][0]
-    assert "stop" in row["error_detail"] and "length" in row["error_detail"]
+    first, second = reasons
+    assert row["error"] == "ValueError"
+    assert row["error_detail"] == f"Conflicting finish_reason: {first!r} then {second!r}"
 
 
 def test_throughput_premature_stop_finish_reason_fails_closed(tmp_path):
