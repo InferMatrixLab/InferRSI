@@ -800,8 +800,11 @@ def test_needle_replay_detects_stale_substring_hit(comparison, phase):
     assert "Inconsistent needle_matched flag" in report["reasons"][0]
 
 
-@pytest.mark.parametrize("change", ["extend", "lowercase", "replace"])
-def test_faster_candidate_with_needle_loss_fails(tmp_path, change):
+@pytest.mark.parametrize(
+    ("change", "recall"),
+    [("extend", 5 / 6), ("lowercase", 5 / 6), ("replace", 5 / 6), ("all_wrong", 0)],
+)
+def test_faster_candidate_with_needle_loss_fails(tmp_path, change, recall):
     plan = _prepare_synthetic(tmp_path)
     policy, workload, _ = qwen4.load_prepared(plan)
     first = workload[0]["needle_value"]
@@ -816,10 +819,8 @@ def test_faster_candidate_with_needle_loss_fails(tmp_path, change):
         return code[:-1] + "X"
 
     base, cand = tmp_path / "base", tmp_path / "cand"
-    with (
-        sse_service() as (base_url, _),
-        sse_service(format_needle=change_one) as (cand_url, _),
-    ):
+    candidate = {"corrupt_needle": True} if change == "all_wrong" else {"format_needle": change_one}
+    with sse_service() as (base_url, _), sse_service(**candidate) as (cand_url, _):
         bi, ci = _write_identity_pair(
             plan, tmp_path, base_port=_url_port(base_url), cand_port=_url_port(cand_url)
         )
@@ -834,7 +835,7 @@ def test_faster_candidate_with_needle_loss_fails(tmp_path, change):
     assert report["verdict"] == "FAIL"
     assert report["speedup"] is None
     assert any("Needle recall" in r for r in report["reasons"])
-    assert report["cases"][0]["candidate"]["needle_recall"] == 5 / 6
+    assert report["cases"][0]["candidate"]["needle_recall"] == recall
     opt = load_task_module("qwen4-35b-ttft-npu", "optimization")
     assert not qwen4._iterative_quality_passed(report, policy)
     assert not opt._quality_passed(report, policy)

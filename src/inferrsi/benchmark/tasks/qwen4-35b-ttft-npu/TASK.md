@@ -202,9 +202,11 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
    or hyphen makes the code part of a longer identifier. Punctuation and Chinese
    text can touch the code. Warmup flags are verified but do not count toward recall.
 
-   The prepared plan pins the running grader. After a grader change, prepare
-   and collect fresh trials. To reproduce an old verdict, run the archived
-   evaluator with its original plan, trials and identities:
+   The prepared plan pins the grader by hash. Running a new grader on an old
+   plan returns `INCONCLUSIVE` with `Prepared grader or baseline launcher changed`
+   before any answers are scored. Prepare and collect fresh trials after a
+   grader change. To reproduce an old verdict, run the archived evaluator with
+   its original plan, trials and identities:
 
    ```bash
    python "$OLD_PREPARED/benchmark.py" assess --prepared "$OLD_PREPARED" \
