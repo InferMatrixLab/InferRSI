@@ -145,6 +145,12 @@ in a selected checkout or store.
 
 ## Discovery and reading
 
+For an explicit component-driven optimization, see the
+[opt-in CLI directory](plugins/runtime-protocol.md#optimization-components).
+Discovery and status hints are read-only. Opening a session knowledge directory
+or citing a file records a delivery under the existing session lock.
+The default plugin and session commands keep their original output.
+
 ### Discover MLX hardware — doctor --backend mlx
 
 - **Inputs:** a prepared Git checkout and its existing repo type, target Python,
