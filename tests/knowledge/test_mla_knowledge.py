@@ -1,6 +1,7 @@
 """CUDA MLA, FlashMLA, and sparse-MLA (DSA) knowledge discovery and contrast."""
 
 import json
+import sys
 from pathlib import Path
 
 from inferrsi.knowledge.catalog import get_knowledge, search_knowledge
@@ -10,7 +11,9 @@ from inferrsi.knowledge.skill_catalog import (
     skill_metadata,
     skill_reference,
 )
-from tests.knowledge._catalog_find import find_package_records
+from tests.fixtures.skill_yaml import _record_worker_peak
+from tests.knowledge import _catalog_find
+from tests.knowledge._catalog_find import find_package_records, make_package_finder
 
 ROOT = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_library"
 NAME = "reason-mla-kernels"
@@ -24,8 +27,27 @@ PREFIX = f"data/skill_library/systems/platforms/cuda/{NAME}/"
 CHECKOUT_PREFIX = f"systems/platforms/cuda/{NAME}/"
 
 
-def test_mla_discovery_keeps_cuda_scope_and_unverified_candidate_state():
+def test_mla_queries_share_only_the_inventory_snapshot(monkeypatch):
+    enumerations = []
+
+    def inventory(*, repo, backend, limit):
+        enumerations.append((repo, backend, limit))
+        return [{"tags": ["mla"]}]
+
+    monkeypatch.setattr(_catalog_find, "list_knowledge", inventory)
+    monkeypatch.setattr(_catalog_find, "_find_in_inventory", lambda query, rows, limit: rows)
+    lookup = make_package_finder(repo="inferrsi", backend="cuda")
+    lookup("FlashMLA")[0]["tags"].clear()
+    assert lookup("sparse-mla")[0]["tags"] == ["mla"]
+    assert enumerations == [("inferrsi", "cuda", sys.maxsize)]
+    find_package_records("FlashMLA", repo="inferrsi", backend="cuda")
+    assert len(enumerations) == 2
+
+
+def test_mla_discovery_keeps_cuda_scope_and_unverified_candidate_state(request):
     record = get_knowledge(IDENTITY)
+    _record_worker_peak(request, "before", "mla")
+    find_cuda_records = make_package_finder(repo="inferrsi", backend="cuda")
     for query in (
         "FlashMLA",
         "sparse-mla",
@@ -36,9 +58,8 @@ def test_mla_discovery_keeps_cuda_scope_and_unverified_candidate_state():
         "fp8_ds_mla",
         "mla_kv_pack",
     ):
-        assert record in find_package_records(
-            query, repo="inferrsi", backend="cuda", limit=100
-        )
+        assert record in find_cuda_records(query, limit=100)
+    _record_worker_peak(request, "after", "mla")
     assert record not in search_knowledge(repo="inferrsi", backend="ascend", limit=100)
     assert record not in search_knowledge(repo="inferrsi", backend="cpu", limit=100)
     assert record["status"] == "imported"
