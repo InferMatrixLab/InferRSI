@@ -308,6 +308,7 @@ def pd_stack_service(
     omit_decode_ext_hit_metric=False,
     decode_mtp_samples=None,
     throughput_finish_reason="length",
+    finish_sequence=None,
     completion_override=None,
 ):
     """Three loopback HTTP servers simulating Prefill, Decode, and Proxy with /metrics."""
@@ -471,10 +472,14 @@ def pd_stack_service(
                 )
                 self.wfile.write(line)
                 self.wfile.flush()
-            finish_chunk = json.dumps(
-                {"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}
-            ).encode()
-            self.wfile.write(b"data: " + finish_chunk + b"\n\n")
+            phase = "quality"
+            if ignore_eos:
+                phase = "warmup" if user_content.startswith("PREFIX_NONCE::w") else "throughput"
+            reasons = (finish_sequence or {}).get(phase, (finish,))
+            for reason in reasons:
+                choice = {"index": 0, "delta": {}, "finish_reason": reason}
+                finish_chunk = json.dumps({"choices": [choice]}).encode()
+                self.wfile.write(b"data: " + finish_chunk + b"\n\n")
             if not omit_usage:
                 usage = {
                     "prompt_tokens": prompt_tokens,
@@ -1071,6 +1076,35 @@ def test_1p1d_anti_bypass_rejects_non_disaggregated_execution(tmp_path, bypass_m
         retained = qwen4_pd.read(tmp_path / "trial" / "result.json")
         assert retained["status"] == "anti_bypass_failure"
         assert expected_msg in retained["error_detail"]
+
+
+@pytest.mark.parametrize("phase", ["warmup", "quality", "throughput"])
+@pytest.mark.parametrize("reasons", [("stop", "length"), ("length", "stop"), None])
+def test_pd_stream_finish_reasons(tmp_path, phase, reasons):
+    plan = _prepare_synthetic(tmp_path)
+    normal = "stop" if phase == "quality" else "length"
+    sequence = reasons or (normal, normal)
+    with pd_stack_service(finish_sequence={phase: sequence}) as stack:
+        ident = _write_identity(
+            plan, tmp_path, "ident.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"],
+        )
+        doc = _collect_live(
+            plan, tmp_path / "trial", endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=ident,
+        )
+    if reasons is None:
+        assert doc["status"] == "collected"
+        return
+    assert doc["status"] == "request_failure"
+    if phase == "warmup":
+        row = doc["warmups"][0]
+    elif phase == "quality":
+        row = doc["quality_probe"]["requests"][0]
+    else:
+        row = doc["cohorts"][0]["requests"][0]
+    assert "stop" in row["error_detail"] and "length" in row["error_detail"]
 
 
 def test_throughput_premature_stop_finish_reason_fails_closed(tmp_path):

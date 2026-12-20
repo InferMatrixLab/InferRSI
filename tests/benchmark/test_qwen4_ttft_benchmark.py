@@ -204,6 +204,7 @@ def sse_service(
     *,
     chunked=False,
     finish_reason="stop",
+    extra_finish=None,
     omit_done=False,
     omit_usage=False,
     prompt_tokens_override=None,
@@ -318,6 +319,10 @@ def sse_service(
                 ).encode()
                 + b"\n\n"
             )
+            if extra_finish is not None:
+                index, reason = extra_finish
+                choice = {"index": index, "delta": {}, "finish_reason": reason}
+                emit(b"data: " + json.dumps({"choices": [choice]}).encode() + b"\n\n")
             if not omit_usage:
                 usage = {
                     "prompt_tokens": prompt_tokens,
@@ -441,6 +446,29 @@ def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
         )
     assert result["status"] == "collected"
     assert result["cohorts"][0]["metrics"]["needle_recall"] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "index", "expected"),
+    [
+        ("length", "stop", 0, "request_failure"),
+        ("stop", "length", 0, "request_failure"),
+        ("stop", "stop", 0, "collected"),
+        ("stop", "length", 1, "collected"),
+    ],
+)
+def test_stream_finish_reasons(tmp_path, first, second, index, expected):
+    plan = _prepare_synthetic(tmp_path)
+    with sse_service(finish_reason=first, extra_finish=(index, second)) as (url, _):
+        ident = _write_identity(plan, tmp_path, "ident.json", port=_url_port(url))
+        doc = _collect_live(
+            plan, tmp_path / "trial", endpoint=url, model="qwen4-35B",
+            timeout=5, service_identity=ident,
+        )
+    assert doc["status"] == expected
+    if expected == "request_failure":
+        detail = doc["cohorts"][0]["warmups"][0]["error_detail"]
+        assert "length" in detail and "stop" in detail
 
 
 @pytest.mark.parametrize(
