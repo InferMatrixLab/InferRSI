@@ -6,7 +6,6 @@ import json
 import os
 import shutil
 import time
-from pathlib import Path
 
 import pytest
 
@@ -27,13 +26,14 @@ _ARGS = ["--public-repo", _SPEC]
 
 def _grant(monkeypatch, root, spec=_SPEC):
     (root / ".git").mkdir(exist_ok=True)
-    home = root.parent / "operator"
-    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(public, "_runtime_uid", lambda: 1051)
     project_id = hashlib.sha256(os.fsencode(root.resolve())).hexdigest()
-    path = home / ".config/inferrsi/public-repositories" / (project_id + ".json")
+    path = root.parent / "operator" / (project_id + ".json")
+    monkeypatch.setattr(public, "_policy_bytes",
+                        lambda key: (path.parent / (key + ".json")).read_bytes())
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({
-        "project": str(root.resolve()), "checkout": checkout_identity(root),
+        "uid": 1051, "project": str(root.resolve()), "checkout": checkout_identity(root),
         "source": spec, "license_path": "LICENSE", "allow_model_previews": True,
     }))
     path.chmod(0o600)
@@ -88,28 +88,30 @@ def _source(monkeypatch, rows, responses, *, truncated=False):
     return requests
 
 
-def test_file_window_is_pinned_capped_and_skips_symlinks(monkeypatch):
+def test_file_window_is_pinned_capped_and_skips_symlinks(monkeypatch, tmp_path):
+    grant = _grant(monkeypatch, tmp_path)
     raw = b"document"
     rows = [_blob(f"docs/{i}.md", raw) for i in range(15)]
     rows.extend([_blob("docs/SKILL.md", raw), _blob("outside/SKILL.md", raw),
                  {**_blob("docs/a.md", raw), "mode": "120000"},
                  {**_blob("docs/b.md", raw), "size": 200000}, _blob("docs/xx.py", raw)])
     requests = _source(monkeypatch, rows, {row["path"]: raw for row in rows})
-    snapshot = public._snapshot(_SPEC)
+    snapshot = public._snapshot(_SPEC, grant.stem, public.approval(grant.stem, _SPEC))
     assert snapshot["truncated"] and len(requests) == 14
     assert snapshot["documents"][0]["path"] == "docs/SKILL.md"
     assert all(d["path"].startswith("docs/") and d["path"].endswith(".md")
                and d["path"] not in ("docs/a.md", "docs/b.md") for d in snapshot["documents"])
 
 
-def test_incomplete_tree_or_wrong_blob_fails_closed(monkeypatch):
+def test_incomplete_tree_or_wrong_blob_fails_closed(monkeypatch, tmp_path):
+    grant = _grant(monkeypatch, tmp_path)
     rows = [_blob("docs/test.md", b"correct")]
     _source(monkeypatch, rows, {}, truncated=True)
     with pytest.raises(ValueError, match="tree"):
-        public._snapshot(_SPEC)
+        public._snapshot(_SPEC, grant.stem, public.approval(grant.stem, _SPEC))
     _source(monkeypatch, rows, {"docs/test.md": b"changed"})
     with pytest.raises(ValueError, match="content"):
-        public._snapshot(_SPEC)
+        public._snapshot(_SPEC, grant.stem, public.approval(grant.stem, _SPEC))
 
 
 @pytest.mark.skipif(not shutil.which("rg"), reason="requires ripgrep")
@@ -122,9 +124,11 @@ def test_assistant_uses_public_source_only_after_local_previews(project, capsys,
     stages = []
 
     def worker(argv, *, data, stage, deadline, cwd):
-        assert json.loads(data) == _SPEC and stage == "public snapshot"
+        assert json.loads(data) == {"spec": _SPEC, "project_id": grant.stem,
+                                    "expected": public.approval(grant.stem, _SPEC)}
+        assert stage == "public snapshot"
         assert 0 < deadline - time.monotonic() <= 20
-        return json.dumps(public._snapshot(_SPEC))
+        return json.dumps(public._snapshot(**json.loads(data)))
 
     def provider(stage, payload, *, deadline):
         stages.append(stage)
@@ -168,8 +172,6 @@ def test_assistant_uses_public_source_only_after_local_previews(project, capsys,
         assert "KV.[wait]" not in json.dumps(payload)
         if stage == "plan":
             return ["inference", "cache", "kernel"]
-        if stage == "public_query":
-            return "--kv.[wait]"
         assert stage == "shortlist"
         return list(range(payload["count"]))
 
@@ -289,10 +291,13 @@ def test_a_real_miss_is_distinct_from_an_unavailable_source(monkeypatch, tmp_pat
                                   deadline=time.monotonic() + 10)
     assert result["state"] == "ok" and result["matched"] == 0 and result["truncated"]
 
-@pytest.mark.parametrize("reason", ["missing", "wrong_pin", "bad_json", "permission", "checkout"])
+
+@pytest.mark.parametrize("reason", [
+    "missing", "wrong_pin", "bad_json", "permission", "checkout", "uid", "license_type",
+])
 def test_missing_or_revoked_operator_approval_prevents_fetch(monkeypatch, tmp_path, reason):
     path = _grant(monkeypatch, tmp_path)
-    assert public._approval(path.stem, _SPEC)
+    assert public.approval(path.stem, _SPEC)
     if reason == "missing":
         path.unlink()
     elif reason == "bad_json":
@@ -302,7 +307,11 @@ def test_missing_or_revoked_operator_approval_prevents_fetch(monkeypatch, tmp_pa
         (tmp_path / ".git").mkdir()
     else:
         grant = json.loads(path.read_text())
-        if reason == "wrong_pin":
+        if reason == "uid":
+            grant["uid"] = 1052
+        elif reason == "license_type":
+            grant["license_path"] = ["LICENSE"]
+        elif reason == "wrong_pin":
             grant["source"] = _SPEC + "/other"
         else:
             grant["allow_model_previews"] = False
@@ -325,3 +334,134 @@ def test_revocation_during_fetch_discards_results(monkeypatch, tmp_path):
     monkeypatch.setattr(shutil, "which", lambda _: "rg")
     assert public.search_public(_SPEC, "cache", project_id=path.stem,
                                 deadline=time.monotonic() + 20)["state"] == "not_enabled"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX grant directory")
+@pytest.mark.parametrize("failure", ["none", "owner", "writable", "symlink", "file", "root"])
+def test_policy_walk_ignores_home_and_checks_every_component(monkeypatch, tmp_path, failure):
+    from types import SimpleNamespace
+
+    project_id = "d" * 64
+    base = tmp_path / "system"
+    directory = base / "etc/inferrsi/public-repositories"
+    directory.mkdir(parents=True)
+    for path in (base, base / "etc", directory.parent, directory):
+        path.chmod(0o755)
+    grant = directory / (project_id + ".json")
+    grant.write_bytes(b"system policy")
+    grant.chmod(0o640)
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    if failure == "writable":
+        directory.parent.chmod(0o777)
+    if failure == "symlink":
+        directory.rename(base / "other")
+        directory.symlink_to(base / "other", target_is_directory=True)
+    if failure == "file":
+        grant.chmod(0o666)
+
+    class Sandbox:
+        def __getattr__(self, key):
+            return getattr(os, key)
+
+        def open(self, name, flags, *, dir_fd):
+            if dir_fd is None:
+                assert name == "/"
+                return os.open(base, flags)
+            return os.open(name, flags, dir_fd=dir_fd)
+
+        def fstat(self, fd):
+            info = os.fstat(fd)
+            owner = 1051 if failure == "owner" and info.st_ino == directory.stat().st_ino else 0
+            return SimpleNamespace(st_uid=owner, st_mode=info.st_mode, st_size=info.st_size)
+
+    monkeypatch.setattr(public, "os", Sandbox())
+    if failure == "root":
+        monkeypatch.setattr(public.os, "geteuid", lambda: 0)
+        monkeypatch.setattr(public, "_policy_bytes", _no_network)
+        assert public.approval(project_id, _SPEC) is None
+    elif failure == "none":
+        assert public._policy_bytes(project_id) == b"system policy"
+    else:
+        with pytest.raises((ValueError, OSError)):
+            public._policy_bytes(project_id)
+
+
+@pytest.mark.parametrize("withdraw_after", [1, 2, 3])
+def test_revoke_before_next_http_request(monkeypatch, tmp_path, withdraw_after):
+    grant = _grant(monkeypatch, tmp_path)
+    files = {f"docs/{i}.md": b"cache" for i in range(3)}
+    calls = _source(monkeypatch, [_blob(p, raw) for p, raw in files.items()], files)
+    fetch = public.open_provider_request
+
+    def withdraw(*args, **kwargs):
+        response = fetch(*args, **kwargs)
+        if len(calls) == withdraw_after:
+            grant.unlink()
+        return response
+
+    monkeypatch.setattr(public, "open_provider_request", withdraw)
+    with pytest.raises(public._Revoked):
+        public._snapshot(_SPEC, grant.stem, public.approval(grant.stem, _SPEC))
+    assert len(calls) == withdraw_after
+
+
+def test_worker_rechecks_policy_in_real_subprocess(monkeypatch):
+    # The child gets no grant from its parent. An invalid project key cannot access a file.
+    monkeypatch.setattr(public, "approval", lambda *_: "test-only")
+    monkeypatch.setattr(shutil, "which", lambda _: "rg")
+    result = public.search_public(_SPEC, "cache", project_id="invalid",
+                                  deadline=time.monotonic() + 10)
+    assert result == {"state": "not_enabled", "items": []}
+
+
+@pytest.mark.parametrize("failure", ["invalid_index", "provider_error", "revoke_before_model"])
+def test_record_precedes_ranking_even_on_failure(project, capsys, monkeypatch, failure):
+    from inferrsi.harness.manager import _session_assist
+
+    grant = _grant(monkeypatch, project[0])
+    start(project, capsys, extra=_ARGS)
+    records = []
+    retain = _session_assist._retain_public
+
+    def save(*args):
+        saved = retain(*args)
+        records.append(read_retained(project[3], saved["reference"]))
+        if failure == "revoke_before_model":
+            grant.unlink()
+        return saved
+
+    def search(*args, **kwargs):
+        return {"state": "ok", "matched": 1, "grant_sha256": public.approval(grant.stem, _SPEC),
+                "items": [{"repository": "example/engine", "title": "README.md",
+                           "snippet": "transient excerpt", "path": "README.md"}]}
+
+    def provider(stage, payload, *, deadline):
+        if stage == "plan":
+            return ["inference", "cache", "kernel"]
+        if stage == "public_query":
+            return "private-literal"
+        assert len(records) == 1 and records[0]["matched"] == 1
+        assert "transient excerpt" not in json.dumps(records)
+        assert "private-literal" not in json.dumps(records)
+        if failure == "revoke_before_model":
+            assert stage == "shortlist" and "transient excerpt" not in json.dumps(payload)
+            return list(range(payload["count"]))
+        assert stage == "public_shortlist"
+        if failure == "provider_error":
+            raise ValueError("ranking unavailable")
+        return [999]
+
+    monkeypatch.setattr(public, "search_public", search)
+    monkeypatch.setattr(_session_assist, "_retain_public", save)
+    monkeypatch.setattr(session_assist, "make_provider", lambda **_: provider)
+    if failure == "revoke_before_model":
+        assert cli.main(_assist(project, "--search-public")) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["public_search"]["previews_withheld"] and not result["public_leads"]
+    else:
+        with pytest.raises(SystemExit):
+            cli.main(_assist(project, "--search-public"))
+        assert len(records) == 1
+        assert len(list((project[3] / "knowledge").glob("public_search-*.json"))) == 1

@@ -60,27 +60,39 @@ may request. The project operator separately controls whether a lookup can run.
 
 ### Operator approval
 
-The operator reviews the source licence and whether excerpts may go to the
-selected model provider. Only the operator provisions a private JSON file at
-`~/.config/inferrsi/public-repositories/<project-id>.json` (mode 0600 on POSIX).
-InferRSI has no grant writer. For a checkout with resolved path `root`, use
+A system administrator reviews the licence and whether short excerpts may
+be shared with the project's configured model provider. The grant applies to
+the approved project and runtime user across consultations. It permits any
+provider configured for that project, so the administrator must restrict
+provider selection separately if needed.
+
+On POSIX, provision a root-owned JSON file of at most 8 KiB under
+`/etc/inferrsi/public-repositories/<project-id>.json`. Use a mode such as
+0640 with a group that permits the designated user to read it. The file and
+every directory from the filesystem root must be root-owned, free of symlinks
+and unwritable by group and others. The application has no grant writer and
+ignores `HOME`. Public lookup stays disabled for root, mismatched real and
+effective user IDs, and unsupported platforms.
+
+For a checkout with resolved path `root`, use
 `hashlib.sha256(os.fsencode(root)).hexdigest()` as the project ID. The file
 contains these fields.
 
 | Field | Value |
 | --- | --- |
+| `uid` | Numeric non-root user ID permitted to run the lookup |
 | `project` | Absolute resolved project checkout path |
 | `checkout` | Object returned by [checkout_identity(root)](../src/inferrsi/apps/integrations/project_binding.py) |
 | `source` | Exact approved `OWNER/REPO@SHA[:DIR]` |
-| `license_path` | Repository-relative path of the licence the operator reviewed |
+| `license_path` | Repository-relative path of the licence the administrator reviewed |
 | `allow_model_previews` | Boolean `true` only after approval |
 
-The licence path records operator attestation. The prototype does not decide
-licensing or enforce a registry. Keep the grant outside agent-writable paths
-and protect it with host permissions. A process with the operator's filesystem
-privileges can change it. Remove the file to revoke future lookups, including
-in resumed sessions. A changed or missing grant after a fetch discards results.
-Revocation cannot retract text already delivered to a model.
+The licence path records an attestation. Registry enforcement remains open.
+Remove the file to revoke access, including in resumed sessions. The worker
+checks the grant before each GitHub request and the assistant checks it before
+sharing excerpts for ranking. An in-flight request can finish. Revocation
+cannot retract text already sent to a model. Protect the runtime and provider
+settings separately. The grant controls this lookup only.
 
 ### Run a consultation
 
@@ -91,8 +103,9 @@ inferrsi session assist knowledge --session "$SESSION" --search-public \
   --question "How does CANNBot limit external knowledge to an approved checkout?"
 ```
 
-After the three local Find calls, the helper can decline the lookup or supply
-one literal. This decision costs one extra model call. Apps requests the pinned
+After the three local Find calls, the helper checks the live grant. With a
+valid grant, it can decline the lookup or supply one literal. This decision
+costs one extra model call. Apps requests the pinned
 commit and tree from `api.github.com` and retrieves a fixed file window from
 `raw.githubusercontent.com`. Only the grant determines those requests. The
 question and literal stay out of GitHub requests. The configured model provider
@@ -115,10 +128,14 @@ sees the question, local previews and any matching upstream excerpts.
   completed scan (including zero matches), or `unavailable` when the source
   cannot be searched. Missing ripgrep, a failed fetch, an incomplete GitHub
   tree or the 20-second lookup deadline leaves local results eligible while
-  session time remains. The lookup also respects the final evaluation reserve.
+  session time remains. Shared hosts can also hit GitHub's anonymous request
+  limits, which return `unavailable`. The lookup also respects the final evaluation reserve.
 - `public_search.reference` points to the search record in the session's
   `knowledge/` directory. It contains the search outcome and, for a completed
-  scan, file digests and matching locators. Match text is transient. Local hits retain their
+  scan, file digests and matching locators. Manager writes the record before
+  model ranking, so a failed ranking leaves the search trace intact. If the
+  grant changes after recording the search, only the response adds
+  `previews_withheld`. Match text stays transient. Local hits retain their
   pinned `read_args`. Public links are discovery leads and cannot be used as
   `--knowledge-ref` evidence.
 

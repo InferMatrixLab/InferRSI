@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import quote
 from urllib.request import Request
@@ -25,7 +26,8 @@ _SPEC = re.compile(r"([A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100})"
 
 
 def _safe_path(path):
-    return (0 < len(path) <= 512 and all(p not in ("", ".", "..") for p in path.split("/"))
+    return (isinstance(path, str) and 0 < len(path) <= 512
+            and all(p not in ("", ".", "..") for p in path.split("/"))
             and path.isprintable() and "\\" not in path)
 
 
@@ -37,19 +39,47 @@ def repository_spec(value):
     return value
 
 
-def _approval(project_id, spec):
-    """Read operator policy outside the checkout. A launch flag cannot create a grant."""
-    if not re.fullmatch("[a-f0-9]{64}", project_id):
+def _policy_bytes(project_id):
+    """Walk the system policy directory without following links or trusting HOME."""
+    flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
+    with ExitStack() as files:
+        parent = None
+        for name in ("/", "etc", "inferrsi", "public-repositories"):
+            parent = os.open(name, flags, dir_fd=parent)
+            files.callback(os.close, parent)
+            info = os.fstat(parent)
+            if info.st_uid != 0 or info.st_mode & 0o022:
+                raise ValueError("Untrusted public policy directory")
+        fd = os.open(project_id + ".json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     dir_fd=parent)
+        files.callback(os.close, fd)
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+                or info.st_size > 8192):
+            raise ValueError("Untrusted public policy file")
+        raw = os.read(fd, 8193)
+        if len(raw) != info.st_size:
+            raise ValueError("Public policy changed while reading")
+        return raw
+
+
+def _runtime_uid():
+    if os.name != "posix" or os.getuid() != os.geteuid() or not os.geteuid():
         return None
-    path = Path.home() / ".config/inferrsi/public-repositories" / (project_id + ".json")
+    return os.geteuid()
+
+
+def approval(project_id, spec):
+    """A public lookup requires a live administrator grant for this non-root UID."""
+    uid = _runtime_uid()
+    if uid is None or not re.fullmatch("[a-f0-9]{64}", project_id):
+        return None
     try:
-        info = path.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_size > 8192
-                or (os.name == "posix" and (info.st_uid != os.getuid() or info.st_mode & 0o077))):
-            return None
-        grant = json.loads(path.read_bytes())
+        grant = json.loads(_policy_bytes(project_id))
         root = Path(grant["project"])
-        if (not root.is_absolute() or hashlib.sha256(os.fsencode(root)).hexdigest() != project_id
+        if (type(grant["uid"]) is not int or grant["uid"] != uid
+                or not root.is_absolute()
+                or hashlib.sha256(os.fsencode(root)).hexdigest() != project_id
                 or grant["source"] != spec or grant["allow_model_previews"] is not True
                 or not _safe_path(grant["license_path"])
                 or not matches_checkout(root, grant["checkout"])):
@@ -57,6 +87,10 @@ def _approval(project_id, spec):
         return grant_digest(grant)
     except (KeyError, TypeError, OSError, ValueError, RecursionError):
         return None
+
+
+class _Revoked(Exception):
+    """Stop scheduling new requests if the operator withdraws or changes the grant."""
 
 
 def _get(url, limit):
@@ -69,15 +103,20 @@ def _get(url, limit):
         return raw
 
 
-def _snapshot(spec):
-    """The worker receives only the frozen grant. No model input affects its requests."""
+def _snapshot(spec, project_id, expected):
+    """Check the same grant before each request, including individual file downloads."""
+    def fetch(url, limit):
+        if not expected or approval(project_id, spec) != expected:
+            raise _Revoked
+        return _get(url, limit)
+
     repo, revision, directory = _SPEC.fullmatch(repository_spec(spec)).groups()
     api = f"https://api.github.com/repos/{repo}/git"
-    commit = json.loads(_get(f"{api}/commits/{revision}", 256 * 1024))
+    commit = json.loads(fetch(f"{api}/commits/{revision}", 256 * 1024))
     tree = commit["tree"]["sha"]
     if commit["sha"] != revision or not re.fullmatch("[a-f0-9]{40}", tree):
         raise ValueError("Wrong public commit")
-    listing = json.loads(_get(f"{api}/trees/{tree}?recursive=1", _MAX_TREE_BYTES))
+    listing = json.loads(fetch(f"{api}/trees/{tree}?recursive=1", _MAX_TREE_BYTES))
     if listing["sha"] != tree or listing["truncated"] is not False:
         raise ValueError("Incomplete public tree")
     candidates = {}
@@ -101,7 +140,7 @@ def _snapshot(spec):
     documents = []
     for path in paths[:_MAX_FILES]:
         row = candidates[path]
-        raw = _get(f"https://raw.githubusercontent.com/{repo}/{revision}/{quote(path)}",
+        raw = fetch(f"https://raw.githubusercontent.com/{repo}/{revision}/{quote(path)}",
                    _MAX_FILE_BYTES)
         blob = b"blob %d\0" % len(raw) + raw
         if (len(raw) != row["size"] or b"\0" in raw
@@ -134,18 +173,21 @@ def _snippet(body, literal, deadline):
 def search_public(spec, literal, *, project_id, deadline):
     """Keep the deadline even if DNS, response headers or a response body stalls."""
     repo, revision, _ = _SPEC.fullmatch(repository_spec(spec)).groups()
-    approval = _approval(project_id, spec)
-    if approval is None:
+    expected = approval(project_id, spec)
+    if expected is None:
         return {"state": "not_enabled", "items": []}
     deadline = min(time.monotonic() + 20, deadline - 1)
     if not shutil.which("rg") or deadline <= time.monotonic():
         return {"state": "unavailable", "items": []}
     try:
         output = _run_until(
-            [sys.executable, "-m", __name__], stage="public snapshot", data=json.dumps(spec),
+            [sys.executable, "-m", __name__], stage="public snapshot",
+            data=json.dumps({"spec": spec, "project_id": project_id, "expected": expected}),
             cwd=Path(__file__).resolve().parents[3], deadline=deadline,
         )
         snapshot = json.loads(output)
+        if snapshot is None:
+            return {"state": "not_enabled", "items": []}
         items, files = [], []
         for document in snapshot["documents"]:
             body = document.pop("body")
@@ -157,9 +199,9 @@ def search_public(spec, literal, *, project_id, deadline):
                               "title": path, "repository": repo, "revision": revision,
                               "url": f"https://github.com/{repo}/blob/{revision}/{quote(path)}",
                               "snippet": snippet})
-        if _approval(project_id, spec) != approval:
+        if approval(project_id, spec) != expected:
             return {"state": "not_enabled", "items": []}
-        return {"state": "ok", "grant_sha256": approval,
+        return {"state": "ok", "grant_sha256": expected,
                 "files": files, "truncated": snapshot["truncated"],
                 "matched": len(items), "items": items}
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -167,4 +209,7 @@ def search_public(spec, literal, *, project_id, deadline):
 
 
 if __name__ == "__main__":
-    print(json.dumps(_snapshot(json.load(sys.stdin))))
+    try:
+        print(json.dumps(_snapshot(**json.load(sys.stdin))))
+    except _Revoked:
+        print("null")

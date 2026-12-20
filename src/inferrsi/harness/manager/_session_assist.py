@@ -126,23 +126,21 @@ def _shortlist(root, question, provider, find, check_scope, *, public_lookup=Non
     hits = list(by_source.values())
     check_scope()
     previews = [dict(hit, index=i) for i, hit in enumerate(_previews(hits))]
-    public = public_lookup(previews) if public_lookup else None
+    public, leads = public_lookup(previews, references) if public_lookup else (None, [])
     local_count = len(hits)
-    include_public = bool(public and public["items"])
-    if include_public:
-        for item in public["items"]:
-            previews.append({"index": len(hits), "unverified_public_source": item["repository"],
-                             "title": item["title"], "snippet": item["snippet"]})
-            hits.append({k: v for k, v in item.items() if k != "snippet"})
+    for item in leads:
+        previews.append({"index": len(hits), "unverified_public_source": item["repository"],
+                         "title": item["title"], "snippet": item["snippet"]})
+        hits.append({k: v for k, v in item.items() if k != "snippet"})
     count = min(5, len(hits))
     request = {"question": question, "hits": previews, "count": count}
-    stage = "public_shortlist" if include_public else "shortlist"
+    stage = "public_shortlist" if leads else "shortlist"
     indices = provider(stage, request) if hits else []
     if (not isinstance(indices, list) or len(indices) > count
-            or (not include_public and len(indices) != count)
+            or (not leads and len(indices) != count)
             or any(type(i) is not int or not 0 <= i < len(hits) for i in indices)
             or len(set(indices)) != len(indices)):
-        expected = f"up to {count}" if include_public else str(count)
+        expected = f"up to {count}" if leads else str(count)
         raise ValueError(f"Expected {expected} distinct search hit indices")
     result = {"status": "shortlist", "references": references,
               "items": [hits[i] for i in indices if i < local_count]}
@@ -181,7 +179,7 @@ def _research(root, question, provider, find, read, check_scope):
 
 
 def consult_session(root, question, *, provider=None, find=None, read=None, advice=False,
-                    public_search=None):
+                    public_search=None, public_approval=None):
     """Return ranked, readable Find hits, or explicit advice from a pinned Read."""
     if provider is None:
         return {"status": "disabled"}
@@ -189,6 +187,8 @@ def consult_session(root, question, *, provider=None, find=None, read=None, advi
         raise ValueError("Missing session knowledge adapter")
     if public_search is not None and advice:
         raise ValueError("--search-public cannot be combined with --advice")
+    if public_search is not None and public_approval is None:
+        raise ValueError("Missing public repository authorization adapter")
     _text(question, 2048)
     root = Path(root).resolve()
     scope, cutoff = _scope(root, public=public_search is not None)
@@ -206,14 +206,22 @@ def consult_session(root, question, *, provider=None, find=None, read=None, advi
         check_scope()
         result = _consult(ask, question, sources)
     elif public_search is not None:
-        def lookup(previews):
-            return _public_lookup(question, previews, ask, public_search, check_scope,
-                                  scope, deadline)
+        def current_grant():
+            return public_approval(scope["project_id"], scope["public_repo"])
+
+        def lookup(previews, references):
+            if current_grant() is None:
+                report = {"state": "not_enabled", "items": []}
+            else:
+                report = _public_lookup(question, previews, ask, public_search, check_scope,
+                                        scope, deadline)
+            # Commit the search independently of the model's subsequent ranking.
+            receipt = _retain_public(root, scope, cutoff, report, references)
+            if report["items"] and current_grant() != report["grant_sha256"]:
+                return {**receipt, "previews_withheld": True}, []
+            return receipt, report["items"]
 
         result = _shortlist(root, question, ask, find, check_scope, public_lookup=lookup)
-        result["public_search"] = _retain_public(
-            root, scope, cutoff, result["public_search"], result["references"],
-        )
     else:
         result = _shortlist(root, question, ask, find, check_scope)
     check_scope()
