@@ -193,7 +193,9 @@ def test_ripgrep_shortlist_records_unranked_searches_and_pinned_reads(session, m
         assert receipt["request"]["external_source"] == "none"
         assert receipt["selection"]["method"] == "ripgrep-literal-v1"
         assert receipt["selection"]["ranking_applied"] is False
-        assert len(receipt["items"]) <= 2
+        display = receipt["retrieval"]["display"]
+        assert display["truncated"] is (display["matched"] > 2)
+        assert len(receipt["items"]) == min(2, display["matched"])
     assert receipt["retrieval"]["display"]["no_match"]
     hit = result["items"][0]
     assert "score" not in hit and hit["revision"] in hit["read_args"]

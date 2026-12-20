@@ -10,8 +10,8 @@ from inferrsi.knowledge.atomic.knowledge_find import Corpus, Document, pinned_fi
 from inferrsi.knowledge.atomic.ranking_policy import DEFAULT_RANKING_POLICY
 
 
-def document(body, *, decision=False):
-    return Document("skill", "skill", "current", None, "needle", "needle",
+def document(body, *, decision=False, identity="skill"):
+    return Document(identity, "skill", "current", None, "needle", "needle",
                     {"body": body, "title": "needle"}, requires_decision=decision)
 
 
@@ -23,6 +23,31 @@ def test_matches_body_literally_once_per_document(monkeypatch):
     assert _ripgrep.matching_positions("--a.[b]", docs, lambda: 2) == [1, 4]
     assert _ripgrep.matching_positions("汉字", docs, lambda: 2) == [4]
     assert _ripgrep.matching_positions("needle", docs, lambda: 2) == []
+
+
+@pytest.mark.skipif(not shutil.which("rg"), reason="requires ripgrep")
+def test_ripgrep_limit_applies_per_literal_in_corpus_order():
+    docs = [document("cache entry", identity=f"doc-{i}") for i in range(20)]
+    docs.append(document("cache staging_completion", identity="target"))
+    corpus = Corpus(docs)
+
+    def search(literal):
+        source = pinned_find_source(
+            literal, corpus, limit=20, ranking_policy=DEFAULT_RANKING_POLICY, explain=False,
+        )
+        return source.ripgrep(lambda: 2)
+
+    broad = search("cache")
+    assert broad["matched"] == 21 and broad["truncated"]
+    assert [hit["id"] for hit in broad["items"]] == [doc.identity for doc in docs[:20]]
+
+    exact_fit = search("entry")
+    assert exact_fit["matched"] == 20 and not exact_fit["truncated"]
+    assert exact_fit["items"] == broad["items"]
+
+    specific = search("staging_completion")
+    assert specific["matched"] == 1 and not specific["truncated"]
+    assert [hit["id"] for hit in specific["items"]] == ["target"]
 
 
 def test_scoped_input_truncation_and_projection(monkeypatch):
