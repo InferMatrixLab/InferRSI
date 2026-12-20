@@ -146,5 +146,8 @@ their own rules.
 The directory response's `omitted` count matches the retained inventory's
 `omissions` list. Each skipped catalog entry or resource has a reason code
 and, when safe, its catalog reference and relative path. This includes
-duplicates and file name collisions. The list excludes skipped content,
-private paths and diagnostic details. Only files in `items` can be cited.
+duplicates and file name collisions. If one entry needs a file where another
+needs a directory, the first keeps its place. The later entry is skipped with
+`path_collision`, including when the names differ only in case. Other files
+remain available. The list excludes skipped content, private paths and
+diagnostic details. Only files in `items` can be cited.

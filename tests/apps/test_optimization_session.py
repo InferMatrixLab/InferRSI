@@ -1600,6 +1600,42 @@ def test_directory_retains_omission_reasons_without_skipped_content(session, cap
         assert private not in json.dumps(capture)
 
 
+@pytest.mark.parametrize(("first", "conflict"), [
+    ("docs/a.md", "docs/a.md/guide.txt"),
+    ("docs/a.md/guide.txt", "docs/a.md"),
+    ("docs/A.md", "docs/a.md/guide.txt"),
+    ("docs/A.md/guide.txt", "docs/a.md"),
+])
+def test_directory_file_and_parent_collision(session, capsys, monkeypatch, first, conflict):
+    from inferrsi.knowledge.atomic import catalog
+
+    contexts = [
+        {"ref": ref, "revision": "v1", "resources": [{"path": path, "content": ref}]}
+        for ref, path in (("first", first), ("skipped", conflict), ("other", "docs/a.md.txt"))
+    ]
+    fake = SimpleNamespace(
+        snapshot=lambda **kw: {"snapshot_id": "test", "cards": contexts},
+        complete=lambda *args, **kw: {"contexts": contexts, "omissions": []},
+    )
+    monkeypatch.setattr(catalog, "open_catalog_selection", lambda **kw: fake)
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    command = ["knowledge", "directory", "--session", str(session)]
+    assert main(command) == 0
+    view = json.loads(capsys.readouterr().out)
+    capture = optimization.knowledge_capture.read_retained(session, view["reference"])
+    assert view["files"] == 2 and view["omitted"] == 1
+    assert capture["omissions"] == [
+        {"ref": "skipped", "path": conflict, "reason": "path_collision"},
+    ]
+    assert (Path(view["path"]) / first).read_bytes() == b"first"
+    assert (Path(view["path"]) / "docs/a.md.txt").read_bytes() == b"other"
+    with pytest.raises(SystemExit):
+        main([*command, "--cite", f"{view['id']}/{conflict}"])
+    assert "Cite an exact file" in capsys.readouterr().err
+    assert main([*command, "--cite", f"{view['id']}/{first}"]) == 0
+    assert json.loads(capsys.readouterr().out)["reference"]["kind"] == "delivered_context"
+
+
 def test_knowledge_delivery_is_retained_and_bound_to_round(session, capsys):
     from inferrsi.apps.workflows.campaign import verify_capture
     from inferrsi.knowledge.knowledge_find import installed_skill_root

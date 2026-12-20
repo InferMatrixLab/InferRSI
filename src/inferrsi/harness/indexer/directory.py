@@ -65,6 +65,7 @@ def export(root: Path, catalog, campaign, plan, ticket):
                               context_bytes=_MAX_BYTES, expansion_depth=0)
     contents = {}
     files = {}
+    directories = set()
     total = 0
     omissions = [_omission(o.get("ref"), o.get("path"), o["reason"]) for o in result["omissions"]]
     for context in result["contexts"]:
@@ -89,15 +90,22 @@ def export(root: Path, catalog, campaign, plan, ticket):
             if prior and prior["sha256"] != digest:
                 path = f"variants/{digest[:16]}/{path}"
             path = _portable(root, path, identifier)
-            if prior := files.get(path.casefold()):
+            key = path.casefold()
+            if prior := files.get(key):
                 reason = "duplicate_resource" if prior["sha256"] == digest else "path_collision"
                 omissions.append(_omission(ref, resource["path"], reason))
                 continue
+            # Different catalog entries can use the same location as a file and a folder.
+            parents = [parent.as_posix() for parent in PurePosixPath(key).parents]
+            if key in directories or any(parent in files for parent in parents):
+                omissions.append(_omission(ref, resource["path"], "path_collision"))
+                continue
+            directories.update(parents)
             total += len(raw)
             if total > _MAX_BYTES:
                 raise ValueError("Directory exceeds the local snapshot limit")
             contents[path] = raw
-            files[path.casefold()] = {
+            files[key] = {
                 "file": path, "resource": resource["path"], "ref": context["ref"],
                 "revision": context["revision"], "sha256": digest, "bytes": len(raw),
             }
