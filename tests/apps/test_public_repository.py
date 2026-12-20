@@ -337,8 +337,11 @@ def test_revocation_during_fetch_discards_results(monkeypatch, tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX grant directory")
-@pytest.mark.parametrize("failure", ["none", "owner", "writable", "symlink", "file", "root"])
-def test_policy_walk_ignores_home_and_checks_every_component(monkeypatch, tmp_path, failure):
+@pytest.mark.parametrize("case", [
+    "regular", "short_read", "shrink", "grow", "oversized", "owner", "writable",
+    "symlink", "file", "root",
+])
+def test_policy_walk_ignores_home_and_checks_every_component(monkeypatch, tmp_path, case):
     from types import SimpleNamespace
 
     project_id = "d" * 64
@@ -348,17 +351,18 @@ def test_policy_walk_ignores_home_and_checks_every_component(monkeypatch, tmp_pa
     for path in (base, base / "etc", directory.parent, directory):
         path.chmod(0o755)
     grant = directory / (project_id + ".json")
-    grant.write_bytes(b"system policy")
+    content = b"system policy"
+    grant.write_bytes(content)
     grant.chmod(0o640)
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     monkeypatch.setenv("HOME", str(fake_home))
-    if failure == "writable":
+    if case == "writable":
         directory.parent.chmod(0o777)
-    if failure == "symlink":
+    if case == "symlink":
         directory.rename(base / "other")
         directory.symlink_to(base / "other", target_is_directory=True)
-    if failure == "file":
+    if case == "file":
         grant.chmod(0o666)
 
     class Sandbox:
@@ -373,16 +377,24 @@ def test_policy_walk_ignores_home_and_checks_every_component(monkeypatch, tmp_pa
 
         def fstat(self, fd):
             info = os.fstat(fd)
-            owner = 1051 if failure == "owner" and info.st_ino == directory.stat().st_ino else 0
-            return SimpleNamespace(st_uid=owner, st_mode=info.st_mode, st_size=info.st_size)
+            owner = 1051 if case == "owner" and info.st_ino == directory.stat().st_ino else 0
+            size = info.st_size
+            if info.st_ino == grant.stat().st_ino:
+                # Model a file changing size between fstat and the first read.
+                size = {"shrink": size + 1, "grow": size - 1, "oversized": 8193}.get(case, size)
+            return SimpleNamespace(st_uid=owner, st_mode=info.st_mode, st_size=size)
+
+        def read(self, fd, count):
+            assert case != "oversized"
+            return os.read(fd, min(3, count) if case == "short_read" else count)
 
     monkeypatch.setattr(public, "os", Sandbox())
-    if failure == "root":
+    if case == "root":
         monkeypatch.setattr(public.os, "geteuid", lambda: 0)
         monkeypatch.setattr(public, "_policy_bytes", _no_network)
         assert public.approval(project_id, _SPEC) is None
-    elif failure == "none":
-        assert public._policy_bytes(project_id) == b"system policy"
+    elif case in ("regular", "short_read"):
+        assert public._policy_bytes(project_id) == content
     else:
         with pytest.raises((ValueError, OSError)):
             public._policy_bytes(project_id)

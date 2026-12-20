@@ -60,11 +60,13 @@ may request. The project operator separately controls whether a lookup can run.
 
 ### Operator approval
 
-A system administrator reviews the licence and whether short excerpts may
-be shared with the project's configured model provider. The grant applies to
-the approved project and runtime user across consultations. It permits any
-provider configured for that project, so the administrator must restrict
-provider selection separately if needed.
+A system administrator reviews the licence and decides whether short excerpts
+may be shared with the model chosen for each consultation. The grant binds
+the checkout, runtime user and source. It does not bind a model or endpoint.
+For example, a caller can switch from Codex to a compatible endpoint with
+`--provider-base-url` and `--model` without changing the grant. If only certain
+providers may receive excerpts, enforce that restriction on the host before
+enabling public lookup.
 
 On POSIX, provision a root-owned JSON file of at most 8 KiB under
 `/etc/inferrsi/public-repositories/<project-id>.json`. Use a mode such as
@@ -88,6 +90,10 @@ contains these fields.
 | `allow_model_previews` | Boolean `true` only after approval |
 
 The licence path records an attestation. Registry enforcement remains open.
+If the helper reports `not_enabled`, check the file location and permissions,
+then compare the UID, checkout identity and full source pin with the running
+project. A missing or malformed grant also returns `not_enabled`.
+
 Remove the file to revoke access, including in resumed sessions. The worker
 checks the grant before each GitHub request and the assistant checks it before
 sharing excerpts for ranking. An in-flight request can finish. Revocation

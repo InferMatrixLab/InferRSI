@@ -57,10 +57,16 @@ def _policy_bytes(project_id):
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
                 or info.st_size > 8192):
             raise ValueError("Untrusted public policy file")
-        raw = os.read(fd, 8193)
+        # A short read need not mean EOF. Probe one extra byte to detect growth.
+        raw = bytearray()
+        while len(raw) <= info.st_size:
+            chunk = os.read(fd, info.st_size + 1 - len(raw))
+            if not chunk:
+                break
+            raw.extend(chunk)
         if len(raw) != info.st_size:
             raise ValueError("Public policy changed while reading")
-        return raw
+        return bytes(raw)
 
 
 def _runtime_uid():
