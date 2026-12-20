@@ -1,6 +1,6 @@
 ---
 name: inferrsi-feedback
-description: Use when the user chooses to preview or submit a redacted trace for one InferRSI optimization run, including “提交这次优化的 trace”. Publishing to InferMatrixLab/InferRSI requires separate approval of the exact preview.
+description: Use when the user chooses to preview or submit a redacted trace for one InferRSI optimization run, including “使用inferrsi-feedback反馈优化trace”. Publishing to InferMatrixLab/InferRSI requires separate approval of the exact preview.
 ---
 
 # Share an optimization trace
@@ -20,8 +20,13 @@ Leave reconstructed multi-session records to the maintainers.
 Resolve `<launcher>` from the [installed launcher](../inferrsi/scripts/inferrsi.py)
 or the absolute `launcher` returned by `inferrsi_runtime_info({})` on WorkSwarm.
 Use Python 3.10+ on the host with the selected session or its native v1 delivery.
-For a remote run use only an authorized local copy of the delivery. Never
-transfer private files or Git credentials as part of the offer.
+For a remote run use only an authorized local copy of the delivery. In DSH,
+after opt-in, use the tested `inferrsi_remote` connection with operation `cli`
+and `args: ["export", "--input", "<session>", "--output", "<new-delivery>"]`.
+Keep both paths inside the selected remote workspace. Transfer `campaign-result.json`,
+`artifacts.json`, `report.md` and `report.html` only with permission, preserving
+their exact bytes in private local scratch. Stop if that transfer is unavailable.
+Run all `feedback` commands locally. Keep Git credentials on the publishing host.
 
 Create a private, empty scratch directory outside all checkouts and the session.
 Use absolute paths. Skip export when a retained v1 delivery is available.

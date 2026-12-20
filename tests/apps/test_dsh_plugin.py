@@ -15,6 +15,7 @@ import pytest
 
 from inferrsi.knowledge.atomic.generation import RELEASE_INTAKE_PIN, SEAL
 from tests.apps.test_project_optimization import project, start_arguments  # noqa: F401
+from tests.apps.test_result_delivery import make_campaign
 from tests.fixtures.campaign_intake import approved_start
 from tests.fixtures.plugin_preview import assert_preview_contract
 from tests.fixtures.plugin_references import assert_packaged_skill_references
@@ -71,7 +72,7 @@ def test_manual_bundle_runs_from_an_external_workspace(tmp_path, project):  # no
         ], check=True, capture_output=True, text=True, timeout=30)
         subprocess.run([
             "node", str(PROJECT / "tests/apps/check_dsh_bridge.cjs"),
-            str(package / "remote-host.cjs"), str(package / "index.js"),
+            str(package / "remote-host.cjs"), str(package / metadata["main"]),
         ], check=True, capture_output=True, text=True, timeout=30)
     assert (package / "LICENSE").read_bytes() == (PROJECT / "LICENSE").read_bytes()
     skill = package / "assets/inferrsi"
@@ -81,6 +82,9 @@ def test_manual_bundle_runs_from_an_external_workspace(tmp_path, project):  # no
     for ref_file in (shared_skill / "references").glob("*.md"):
         assert (skill / "references" / ref_file.name).read_bytes() == ref_file.read_bytes()
     assert_packaged_skill_references(skill)
+    assert (skill.parent / "inferrsi-feedback/SKILL.md").read_bytes() == (
+        shared_skill.parent / "inferrsi-feedback/SKILL.md"
+    ).read_bytes()
     guide = PROJECT / "docs/dashboard.md"
     assert (skill / "docs/dashboard.md").read_bytes() == guide.read_bytes()
 
@@ -301,6 +305,15 @@ def _check_remote_runtime(package, target):
     assert opened["revision"].startswith("sha256:")
     library = package / "runtime/inferrsi/knowledge/data/skill_library"
     assert opened["content"] == (library / hit["path"]).read_bytes().decode("utf-8")
+
+    workspace = target / "feedback workspace"
+    campaign = make_campaign(workspace)
+    delivery = workspace / "delivery"
+    exported = invoke_remote("export", "--input", str(campaign), "--output", str(delivery))
+    assert exported.returncode == 0, exported.stderr
+    assert {file.name for file in delivery.iterdir()} == {
+        "campaign-result.json", "artifacts.json", "report.md", "report.html",
+    }
 
     evidence = target / "remote-evidence"
     init = ("init", "--directory", evidence.name, "--id", "dsh-cutover")

@@ -195,6 +195,10 @@ def test_installed_feedback_previews_then_reviews_one_record(distribution, tmp_p
     feedback = distribution / "skills/inferrsi-feedback"
     guide = (feedback / "SKILL.md").read_text(encoding="utf-8")
     assert yaml.safe_load(guide.split("---", 2)[1])["name"] == "inferrsi-feedback"
+    assert guide == (PROJECT / "plugins/inferrsi/skills/inferrsi-feedback/SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "使用inferrsi-feedback反馈优化trace" in guide
     assert "../inferrsi/scripts/inferrsi.py" in guide
     assert (feedback.parent / "inferrsi/scripts/inferrsi.py").is_file()
     assert "feedback prepare" in guide and "--approved-review" in guide
@@ -864,6 +868,23 @@ def test_release_requires_feedback_workflow(release_distribution, tmp_path, brok
             output.writestr(item, data)
     with pytest.raises(ValueError, match="feedback"):
         check_plugin(changed, "v0.2.0", result["host"])
+
+
+@pytest.mark.parametrize("release_distribution", ["workswarm"], indirect=True)
+def test_release_requires_workswarm_feedback_registration(release_distribution, tmp_path):
+    result = release_distribution[2]
+    changed = tmp_path / "unregistered-feedback.zip"
+    with zipfile.ZipFile(result["archive"]) as source, zipfile.ZipFile(changed, "w") as output:
+        for item in source.infolist():
+            data = source.read(item)
+            if item.filename == "inferrsi/manifest.json":
+                manifest = json.loads(data)
+                manifest["skills"] = [s for s in manifest["skills"]
+                                      if s["dir"] != "./skills/inferrsi-feedback"]
+                data = json.dumps(manifest).encode()
+            output.writestr(item, data)
+    with pytest.raises(ValueError, match="both skills"):
+        check_plugin(changed, "v0.2.0", "workswarm")
 
 
 def test_release_archive_rejects_changed_runtime_bytes(release_distribution, tmp_path):
