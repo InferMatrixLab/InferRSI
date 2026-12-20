@@ -474,7 +474,11 @@ def test_collect_rejects_invalid_or_cheating_sse_responses(tmp_path, kwargs):
             service_identity=ident,
         )
     assert result["status"] == "request_failure"
-    assert not result["cohorts"][0]["warmups"][0]["success"]
+    row = result["cohorts"][0]["warmups"][0]
+    assert not row["success"]
+    if "completion_tokens_override" in kwargs:
+        assert row["error"] == "ValueError"
+        assert "completion_tokens=129 exceeds max_tokens=128" in row["error_detail"]
 
 
 @pytest.mark.parametrize("stream", ["heartbeats", "partial_line", "headers", "chunked", "stall"])
@@ -827,7 +831,8 @@ def test_completion_cap_on_replay(comparison, capsys, arm, phase):
 
     report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert (report["verdict"], report["speedup"]) == ("INCONCLUSIVE", None)
-    assert "max_tokens" in report["reasons"][0]
+    assert report["cases"] == []
+    assert "completion_tokens=129 exceeds max_tokens=128" in report["reasons"][0]
     assert not qwen4._iterative_quality_passed(report, qwen4.load_prepared(plan)[0])
     if arm == "baseline":
         assert main([
