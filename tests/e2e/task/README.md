@@ -165,14 +165,17 @@ throughput must not decrease. Per-round profiling runs separately from timing.
 The C64 runner scores all requests with Whisper large-v3 and WavLM base-plus
 on logical NPU 0. Mean WER must not increase and mean speaker similarity must
 not decrease relative to the local baseline. Missing scores block acceptance.
-The two-request diagnostic profile disables scoring and skips the assertion
+Each diagnostic replay disables scoring and skips the assertion
 that the model accepted speculative tokens. Speculative decoding stays enabled.
 The full C64 measurement requires token acceptance on the configured stage.
 The task lists the
-Thinker, Talker and Code2Wav stage IDs in `profiling.stages`. Diagnostic
-replays pass separate profiler settings through `--stage-overrides` and
-write traces under `traces/stage-<id>/`. Each configured stage must report
-positive kernel time in the same attempt. Timed runs omit these settings.
+Thinker, Talker and Code2Wav stage IDs in `profiling.stages`. On one running
+service, the driver profiles one stage at a time to avoid overlapping
+collectors on a shared NPU. Each stage receives the same two-request replay
+(`profiling.requests` per stage). The driver checks each report under
+`reports/stage-<id>/` and requires positive kernel time under
+`traces/stage-<id>/` for all three stages in the same attempt. The profile
+log records each window and its kernel file count. Timed runs omit profiling.
 When `INFERRSI_E2E_PR_FORK`
 is set, `minicpmo-4-5-agent-a2-publish` downloads only this experiment's
 manifest and patch and publishes a draft independently of Qwen-Image.

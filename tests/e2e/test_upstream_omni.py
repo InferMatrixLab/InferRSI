@@ -32,13 +32,17 @@ def test_metric_prefix_rejects_unsafe_step_keys(monkeypatch, key):
 
 def test_profile_retry_log_redacts_and_preserves_diagnostics(tmp_path):
     output = tmp_path / "profile.log"
+    first = tmp_path / "edit/pytest.log"
+    first.parent.mkdir()
     retry = tmp_path / "retry/edit/pytest.log"
     retry.parent.mkdir(parents=True)
     with stream_measurement_logs(
-        tmp_path, ["retry/*/pytest.log"], ["private-marker"], profile_errors=output,
+        tmp_path, ["*/pytest.log", "retry/*/pytest.log"], ["private-marker"], profile_errors=output,
     ):
+        first.write_text("[omni-profile] Stopped stage-2, kernel_details.csv files=0\n")
         retry.write_text("Failed to start service: private-marker")
     text = output.read_text()
+    assert "stage-2, kernel_details.csv files=0" in text
     assert "Failed to start service" in text and "private-marker" not in text
 
 
@@ -155,7 +159,7 @@ def test_profile_runner_retries_only_collection_failures(tmp_path, monkeypatch, 
     assert set(summary["scenarios"]) == {"edit", "t2i"}
 
 
-@pytest.mark.parametrize("incomplete", [None, "missing", "empty", "zero", "persistent"])
+@pytest.mark.parametrize("incomplete", [None, "missing", "empty", "zero", "persistent", "report"])
 def test_minicpm_scopes_profiler_to_stages_only_during_replay(
     tmp_path, monkeypatch, capsys, incomplete,
 ):
@@ -189,6 +193,9 @@ def test_minicpm_scopes_profiler_to_stages_only_during_replay(
             assert params["require_speculative_stage"] == 0
             return
         attempts.append(directory)
+        assert [arg for arg in command if arg.startswith("--inferrsi-profile-stage=")] == [
+            f"--inferrsi-profile-stage={stage}" for stage in (0, 1, 2)
+        ]
         assert args[:-1] == [*server["extra_cli_args"], "--stage-overrides"]
         overrides = json.loads(args[-1])
         assert set(overrides) == {"0", "1", "2"}
@@ -197,7 +204,15 @@ def test_minicpm_scopes_profiler_to_stages_only_during_replay(
             assert options["profiler_config"]["torch_profiler_dir"] == str(trace)
             assert options["profiler_config"]["profiler"] == "torch"
             row = "MatMul,5\n"
-            if stage == "1" and incomplete and (len(attempts) == 1 or incomplete == "persistent"):
+            reports = directory / "reports" / f"stage-{stage}"
+            reports.mkdir()
+            if not (stage == "0" and incomplete == "report" and len(attempts) == 1):
+                (reports / "result_1.json").write_text(
+                    '{"max_concurrency":64,"completed":2,"num_prompts":2,"failed":0}'
+                )
+            if stage == "2" and (incomplete == "persistent" or (
+                len(attempts) == 1 and incomplete in ("missing", "empty", "zero")
+            )):
                 if incomplete in ("missing", "persistent"):
                     continue
                 row = "" if incomplete == "empty" else "MatMul,0\n"
@@ -210,21 +225,57 @@ def test_minicpm_scopes_profiler_to_stages_only_during_replay(
         assert "require_speculative_stage" not in replay
         (directory / "pytest.xml").write_text("<testsuite><testcase /></testsuite>")
         (directory / "service-source-1.json").write_text("{}")
-        (directory / "reports/result_1.json").write_text(
-            '{"max_concurrency":64,"completed":2,"num_prompts":2,"failed":0}'
-        )
 
     monkeypatch.setattr(upstream_omni.subprocess, "run", pytest_run)
     if incomplete == "persistent":
         with pytest.raises(ValueError, match="after retry"):
             trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
         assert len(attempts) == 2
-        assert "stage-1" in capsys.readouterr().out
+        assert "stage-2" in capsys.readouterr().out
         return
     summary = trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
     assert len(attempts) == (2 if incomplete else 1)
     assert summary["kernels"] == [{"name": "MatMul", "count": 3, "total_us": 15}]
     upstream_omni.run_upstream(tmp_path, tmp_path / "normal", frozen, collect_only=True)
+
+
+@pytest.mark.parametrize("fail_stage", [None, 1])
+def test_profile_windows_isolate_devices_and_restore_reports(tmp_path, monkeypatch, fail_stage):
+    events = []
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    monkeypatch.setenv("BENCHMARK_DIR", str(reports))
+    monkeypatch.setenv("INFERRSI_OMNI_RECEIPTS", str(tmp_path))
+
+    def control(request, *, timeout):
+        stage, = json.loads(request.data)["stages"]
+        events.append((request.full_url.rsplit("/", 1)[-1], stage))
+        return nullcontext(SimpleNamespace(status=200))
+
+    def measure(**kwargs):
+        stage = events[-1][1]
+        assert Path(os.environ["BENCHMARK_DIR"]) == reports / f"stage-{stage}"
+        events.append(("measure", stage))
+        if stage == fail_stage:
+            raise ValueError("replay failed")
+        return {"completed": 2}
+
+    monkeypatch.setattr(omni_profile, "urlopen", control)
+    module = SimpleNamespace(run_benchmark=measure)
+    item = SimpleNamespace(module=module, addfinalizer=lambda fn: None,
+                           config=SimpleNamespace(getoption=lambda _: [0, 1, 2]))
+    omni_profile.pytest_runtest_call(item)
+    args = ["--host", "127.0.0.1", "--port", "8091"]
+    if fail_stage is None:
+        assert module.run_benchmark(args=args) == {"completed": 2}
+    else:
+        with pytest.raises(ValueError, match="replay failed"):
+            module.run_benchmark(args=args)
+    assert events == [
+        (action, stage) for stage in range(3 if fail_stage is None else fail_stage + 1)
+        for action in ("start_profile", "measure", "stop_profile")
+    ]
+    assert os.environ["BENCHMARK_DIR"] == str(reports)
 
 
 @pytest.mark.parametrize(("latency", "throughput", "score", "passed"), [
@@ -324,6 +375,7 @@ def test_diagnostic_profile_brackets_upstream_benchmark(monkeypatch, stop_fails)
 
     def control(request, *, timeout):
         assert request.get_method() == "POST"
+        assert json.loads(request.data) == {}
         action = request.full_url.rsplit("/", 1)[-1]
         events.append(action)
         if stop_fails and action == "stop_profile":
@@ -332,7 +384,8 @@ def test_diagnostic_profile_brackets_upstream_benchmark(monkeypatch, stop_fails)
 
     monkeypatch.setattr(omni_profile, "urlopen", control)
     module = SimpleNamespace(run_benchmark=measure)
-    item = SimpleNamespace(module=module, addfinalizer=finalizers.append)
+    item = SimpleNamespace(module=module, addfinalizer=finalizers.append,
+                           config=SimpleNamespace(getoption=lambda _: []))
     omni_profile.pytest_runtest_call(item)
     with pytest.raises(ValueError, match="request failed") as error:
         module.run_benchmark(args=["--host", "127.0.0.1", "--port", "8091"])

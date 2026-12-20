@@ -1,11 +1,18 @@
 """Bracket diagnostic upstream benchmark requests with the Omni profiler API."""
 
 import csv
+import json
 import math
+import os
 from collections import Counter
+from pathlib import Path
 from urllib.request import Request, urlopen
 
 import pytest
+
+
+def pytest_addoption(parser):
+    parser.addoption("--inferrsi-profile-stage", action="append", type=int, default=[])
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -14,8 +21,9 @@ def pytest_runtest_call(item):
     if module is None or not hasattr(module, "run_benchmark"):
         return
     original = module.run_benchmark
+    stages = item.config.getoption("--inferrsi-profile-stage")
 
-    def capture(*, args, **kwargs):
+    def replay(stage, args, kwargs):
         try:
             host = args[args.index("--host") + 1]
             port = int(args[args.index("--port") + 1])
@@ -24,8 +32,10 @@ def pytest_runtest_call(item):
         if host not in {"127.0.0.1", "localhost"} or not 0 < port < 65536:
             raise ValueError("The profiler requires a local benchmark service")
 
+        body = json.dumps({"stages": [stage]} if stage is not None else {}).encode()
+
         def control(action, timeout):
-            request = Request(f"http://{host}:{port}/{action}_profile", data=b"{}", method="POST",
+            request = Request(f"http://{host}:{port}/{action}_profile", data=body, method="POST",
                               headers={"Content-Type": "application/json"})
             with urlopen(request, timeout=timeout) as response:
                 if response.status != 200:
@@ -41,6 +51,26 @@ def pytest_runtest_call(item):
                 raise benchmark_error from stop_error
             raise
         control("stop", 900)
+        return result
+
+    def capture(*, args, **kwargs):
+        if not stages:
+            return replay(None, args, kwargs)
+        # Stages can share a device. Separate trace directories alone do not
+        # prevent concurrent device collectors from losing NPU task events.
+        reports = Path(os.environ["BENCHMARK_DIR"])
+        traces = Path(os.environ["INFERRSI_OMNI_RECEIPTS"]) / "traces"
+        for stage in stages:
+            label = f"stage-{stage}"
+            directory = reports / label
+            directory.mkdir(exist_ok=True)
+            print(f"[omni-profile] Starting {label}", flush=True)
+            with pytest.MonkeyPatch.context() as env:
+                env.setenv("BENCHMARK_DIR", str(directory))
+                result = replay(stage, list(args), kwargs)
+            files = sum(1 for _ in (traces / label).rglob("kernel_details.csv"))
+            print(f"[omni-profile] Stopped {label}, kernel_details.csv files={files}", flush=True)
+        # Upstream expects one result. The parent validates every replay's report.
         return result
 
     module.run_benchmark = capture

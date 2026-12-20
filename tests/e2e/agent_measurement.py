@@ -145,7 +145,7 @@ def stream_measurement_logs(campaign, patterns, private_values, *, profile_error
                             warning = "profiler.py:" in text and (
                                 "[ERROR]" in text or "[WARNING]" in text
                             )
-                            if profile_errors and (retry or warning):
+                            if profile_errors and (retry or warning or "[omni-profile]" in text):
                                 with profile_errors.open("a", encoding="utf-8") as errors:
                                     errors.write(f"{log.relative_to(campaign)} {clean}")
                             offsets[log] = stream.tell()

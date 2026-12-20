@@ -164,6 +164,7 @@ def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadli
         model = os.environ["INFERRSI_E2E_MODEL_SNAPSHOT"]
         case["server_params"]["model"] = model
         profile_args = []
+        stages = ()
         if profile is not None:
             traces = directory / "traces"
             server = case["server_params"]
@@ -184,6 +185,8 @@ def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadli
                     params["benchmark_env"].update(SEED_TTS_WER_EVAL="0", SEED_TTS_SIM_EVAL="0")
             shutil.copyfile(Path(__file__).with_name("omni_profile.py"), runner / "omni_profile.py")
             profile_args = ["-p", "omni_profile"]
+            stages = profile.get("stages", ())
+            profile_args.extend(f"--inferrsi-profile-stage={stage}" for stage in stages)
         config = directory / "case.json"
         config.write_text(json.dumps([case]), encoding="utf-8")
         environment = {
@@ -218,28 +221,36 @@ def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadli
             raise UpstreamReportError(f"The upstream test was not executed for {name}")
         if not list(directory.glob("service-source-*.json")):
             raise UpstreamReportError(f"No upstream server source receipt for {name}")
-        for path in Path(environment["BENCHMARK_DIR"]).glob("result_*.json"):
-            try:
-                report = json.loads(path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise UpstreamReportError(f"Malformed report: {path.name}") from exc
-            fields = {"max_concurrency", "completed", "num_prompts", "failed"}
-            if not isinstance(report, dict) or not fields.issubset(report):
-                raise UpstreamReportError(f"Incomplete upstream benchmark report: {path.name}")
-            key = f"{name}.c{report['max_concurrency']}"
-            if key in reports or report["completed"] != report["num_prompts"] or report["failed"]:
-                raise UpstreamReportError(f"Invalid upstream benchmark report: {path.name}")
-            reports[key] = report
-        for params in case["benchmark_params"]:
-            for load, count in zip(params["max_concurrency"], params["num_prompts"], strict=True):
-                report = reports.get(f"{name}.c{load}")
-                if report is None or report["completed"] != count:
-                    raise UpstreamReportError(
-                        f"Missing complete upstream result for {name} C{load}"
-                    )
-                if params.get("require_seed_tts_sim_coverage"):
-                    validate_seed_tts_coverage(report, count)
+        report_dir = Path(environment["BENCHMARK_DIR"])
+        if stages:
+            for stage in stages:
+                label = f"stage-{stage}"
+                _read_reports(report_dir / label, f"{name}.{label}", case, reports)
+        else:
+            _read_reports(report_dir, name, case, reports)
     return reports
+
+
+def _read_reports(directory, name, case, reports):
+    for path in directory.glob("result_*.json"):
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise UpstreamReportError(f"Malformed report: {path.name}") from exc
+        fields = {"max_concurrency", "completed", "num_prompts", "failed"}
+        if not isinstance(report, dict) or not fields.issubset(report):
+            raise UpstreamReportError(f"Incomplete upstream benchmark report: {path.name}")
+        key = f"{name}.c{report['max_concurrency']}"
+        if key in reports or report["completed"] != report["num_prompts"] or report["failed"]:
+            raise UpstreamReportError(f"Invalid upstream benchmark report: {path.name}")
+        reports[key] = report
+    for params in case["benchmark_params"]:
+        for load, count in zip(params["max_concurrency"], params["num_prompts"], strict=True):
+            report = reports.get(f"{name}.c{load}")
+            if report is None or report["completed"] != count:
+                raise UpstreamReportError(f"Missing complete upstream result for {name} C{load}")
+            if params.get("require_seed_tts_sim_coverage"):
+                validate_seed_tts_coverage(report, count)
 
 
 def validate_seed_tts_coverage(report, count):
