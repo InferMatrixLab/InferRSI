@@ -205,6 +205,7 @@ def sse_service(
     chunked=False,
     finish_reason="stop",
     extra_finish=None,
+    finish_peers=(),
     omit_done=False,
     omit_usage=False,
     prompt_tokens_override=None,
@@ -312,13 +313,9 @@ def sse_service(
                     + b"\n\n"
                 )
 
-            emit(
-                b"data: "
-                + json.dumps(
-                    {"choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]}
-                ).encode()
-                + b"\n\n"
-            )
+            choice = {"index": 0, "delta": {}, "finish_reason": finish_reason}
+            finish_chunk = json.dumps({"choices": [choice, *finish_peers]}).encode()
+            emit(b"data: " + finish_chunk + b"\n\n")
             if extra_finish is not None:
                 index, reason = extra_finish
                 choice = {"index": index, "delta": {}, "finish_reason": reason}
@@ -448,6 +445,16 @@ def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
     assert result["cohorts"][0]["metrics"]["needle_recall"] == 1.0
 
 
+def _collect_finish_stream(tmp_path, **stream):
+    plan = _prepare_synthetic(tmp_path)
+    with sse_service(**stream) as (url, _):
+        ident = _write_identity(plan, tmp_path, "ident.json", port=_url_port(url))
+        return _collect_live(
+            plan, tmp_path / "trial", endpoint=url, model="qwen4-35B",
+            timeout=5, service_identity=ident,
+        )
+
+
 @pytest.mark.parametrize(
     ("first", "second", "index", "expected"),
     [
@@ -458,18 +465,28 @@ def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
     ],
 )
 def test_stream_finish_reasons(tmp_path, first, second, index, expected):
-    plan = _prepare_synthetic(tmp_path)
-    with sse_service(finish_reason=first, extra_finish=(index, second)) as (url, _):
-        ident = _write_identity(plan, tmp_path, "ident.json", port=_url_port(url))
-        doc = _collect_live(
-            plan, tmp_path / "trial", endpoint=url, model="qwen4-35B",
-            timeout=5, service_identity=ident,
-        )
+    doc = _collect_finish_stream(tmp_path, finish_reason=first, extra_finish=(index, second))
     assert doc["status"] == expected
     if expected == "request_failure":
         row = doc["cohorts"][0]["warmups"][0]
         assert row["error"] == "ValueError"
         assert row["error_detail"] == f"Conflicting finish_reason: {first!r} then {second!r}"
+
+
+@pytest.mark.parametrize(
+    ("peer", "error"),
+    [
+        (None, "SSE choice must be a JSON object"),
+        ({"index": "0"}, "SSE choice index must be an integer"),
+        ({"index": None}, "SSE choice index must be an integer"),
+    ],
+)
+def test_malformed_finish_choice(tmp_path, peer, error):
+    doc = _collect_finish_stream(tmp_path, finish_peers=[peer])
+    assert doc["status"] == "request_failure"
+    row = doc["cohorts"][0]["warmups"][0]
+    assert row["error"] == "ValueError"
+    assert row["error_detail"] == error
 
 
 @pytest.mark.parametrize(

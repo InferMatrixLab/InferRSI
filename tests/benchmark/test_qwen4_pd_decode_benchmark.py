@@ -309,6 +309,7 @@ def pd_stack_service(
     decode_mtp_samples=None,
     throughput_finish_reason="length",
     finish_sequence=None,
+    finish_peers=(),
     completion_override=None,
 ):
     """Three loopback HTTP servers simulating Prefill, Decode, and Proxy with /metrics."""
@@ -478,7 +479,7 @@ def pd_stack_service(
             reasons = (finish_sequence or {}).get(phase, (finish,))
             for reason in reasons:
                 choice = {"index": 0, "delta": {}, "finish_reason": reason}
-                finish_chunk = json.dumps({"choices": [choice]}).encode()
+                finish_chunk = json.dumps({"choices": [choice, *finish_peers]}).encode()
                 self.wfile.write(b"data: " + finish_chunk + b"\n\n")
             if not omit_usage:
                 usage = {
@@ -1078,22 +1079,26 @@ def test_1p1d_anti_bypass_rejects_non_disaggregated_execution(tmp_path, bypass_m
         assert expected_msg in retained["error_detail"]
 
 
-@pytest.mark.parametrize("phase", ["warmup", "quality", "throughput"])
-@pytest.mark.parametrize("reasons", [("stop", "length"), ("length", "stop"), None])
-def test_pd_stream_finish_reasons(tmp_path, phase, reasons):
+def _collect_finish_stream(tmp_path, **stream):
     plan = _prepare_synthetic(tmp_path)
-    normal = "stop" if phase == "quality" else "length"
-    sequence = reasons or (normal, normal)
-    with pd_stack_service(finish_sequence={phase: sequence}) as stack:
+    with pd_stack_service(**stream) as stack:
         ident = _write_identity(
             plan, tmp_path, "ident.json",
             proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
             decode_port=stack["decode_port"],
         )
-        doc = _collect_live(
+        return _collect_live(
             plan, tmp_path / "trial", endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
             timeout=5, service_identity=ident,
         )
+
+
+@pytest.mark.parametrize("phase", ["warmup", "quality", "throughput"])
+@pytest.mark.parametrize("reasons", [("stop", "length"), ("length", "stop"), None])
+def test_pd_stream_finish_reasons(tmp_path, phase, reasons):
+    normal = "stop" if phase == "quality" else "length"
+    sequence = reasons or (normal, normal)
+    doc = _collect_finish_stream(tmp_path, finish_sequence={phase: sequence})
     if reasons is None:
         assert doc["status"] == "collected"
         return
@@ -1107,6 +1112,26 @@ def test_pd_stream_finish_reasons(tmp_path, phase, reasons):
     first, second = reasons
     assert row["error"] == "ValueError"
     assert row["error_detail"] == f"Conflicting finish_reason: {first!r} then {second!r}"
+
+
+@pytest.mark.parametrize(
+    ("peer", "error"),
+    [
+        ({"index": 1, "finish_reason": "stop"}, None),
+        (None, "SSE choice must be a JSON object"),
+        ({"index": "0"}, "SSE choice index must be an integer"),
+        ({"index": None}, "SSE choice index must be an integer"),
+    ],
+)
+def test_pd_finish_choice_after_index_zero(tmp_path, peer, error):
+    doc = _collect_finish_stream(tmp_path, finish_peers=[peer])
+    if error is None:
+        assert doc["status"] == "collected"
+        return
+    assert doc["status"] == "request_failure"
+    row = doc["warmups"][0]
+    assert row["error"] == "ValueError"
+    assert row["error_detail"] == error
 
 
 def test_throughput_premature_stop_finish_reason_fails_closed(tmp_path):

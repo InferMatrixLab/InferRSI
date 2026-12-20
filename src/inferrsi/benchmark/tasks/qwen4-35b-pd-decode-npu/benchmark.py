@@ -808,7 +808,12 @@ def _request(
                     usage = event["usage"]
                 choices = event.get("choices") or []
                 for choice in choices:
-                    if choice.get("index", 0) != 0:
+                    if not isinstance(choice, dict):
+                        raise ValueError("SSE choice must be a JSON object")
+                    index = choice.get("index", 0)
+                    if type(index) is not int:
+                        raise ValueError("SSE choice index must be an integer")
+                    if index != 0:
                         continue
                     delta = choice.get("delta") or {}
                     text_piece = delta.get("content") or ""
