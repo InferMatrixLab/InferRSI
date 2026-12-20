@@ -101,28 +101,35 @@ def test_pcm_sample_split_and_terminal_are_accepted(tmp_path, chunked):
     assert result["pcm_bytes"] == 480
 
 
-@pytest.mark.parametrize(
-    "fields",
-    [{}, {"finish_reason": None}, {"finish_reason": "timeout"}, {"finish_reason": "other"}],
+@pytest.fixture(
+    params=[{}, {"finish_reason": None}, {"finish_reason": "timeout"}, {"finish_reason": "other"}],
+    ids=["missing", "null", "timeout", "unknown"],
 )
-def test_done_requires_natural_completion(tmp_path, fields):
+def invalid_done(request):
+    return {"type": "speech.audio.done", **request.param}
+
+
+def test_done_requires_natural_completion(tmp_path, invalid_done):
     stream = events(terminal=None)
-    stream.append({"type": "speech.audio.done", **fields})
+    stream.append(invalid_done)
     with service(stream) as url:
         doc = tts.collect(
             prepared(tmp_path), tmp_path / "trial", endpoint=url, model="synthetic-model", timeout=2
         )
     assert doc["status"] == "request_failure"
-    assert not doc["cohorts"][0]["warmups"][0]["success"]
+    row = doc["cohorts"][0]["warmups"][0]
+    assert not row["success"] and row["error"] == "ValueError"
+    assert row["pcm_bytes"] > 0
 
 
 @pytest.mark.parametrize("side", ["baseline", "candidate"])
-@pytest.mark.parametrize("fields", [{}, {"finish_reason": None}, {"finish_reason": "timeout"}])
-def test_replay_requires_natural_completion(comparison, capsys, side, fields):
+@pytest.mark.parametrize("phase", ["warmups", "requests"])
+def test_replay_requires_natural_completion(comparison, capsys, side, phase, invalid_done):
     directory = comparison[1] if side == "baseline" else comparison[2]
     doc = tts.read(directory / "result.json")
-    row = doc["cohorts"][0]["requests"][-1]
-    row["terminal"] = {"type": "speech.audio.done", **fields}
+    row = doc["cohorts"][0][phase][-1]
+    # Keep both copies consistent so replay checks the terminal event itself.
+    row["terminal"] = invalid_done
     tts.write(directory / (row["id"] + ".json"), row)
     tts.write(directory / "result.json", doc)
 
