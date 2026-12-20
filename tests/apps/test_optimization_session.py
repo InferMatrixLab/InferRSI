@@ -1564,6 +1564,8 @@ def test_directory_retains_omission_reasons_without_skipped_content(session, cap
     ]
     contexts[-1]["resources"][0]["content_encoding"] = "base64"
     contexts[0]["omissions"] = [{"path": "docs/extra.txt", "reason": "context_limit"}]
+    # The installed AtomicReader returns a composition route, not a file name.
+    contexts[2]["omissions"] = [{"path": ["acceptance", "evidence"], "reason": "over_budget"}]
     result = {"contexts": contexts, "omissions": [
         {"ref": "absent", "reason": "unreadable", "detail": "internal detail"},
     ]}
@@ -1580,14 +1582,16 @@ def test_directory_retains_omission_reasons_without_skipped_content(session, cap
     assert view["files"] == 3
     assert {item["ref"] for item in capture["items"]} == {"first", "second", "existing"}
     skipped = capture["omissions"]
-    assert view["omitted"] == len(skipped) == 9
+    assert view["omitted"] == len(skipped) == 10
     assert {item["ref"]: item["reason"] for item in skipped} == {
         "absent": "unreadable", "first": "context_limit", "alias": "duplicate_resource",
+        "second": "over_budget",
         "repeat": "duplicate_resource", "empty": "empty_content", "large": "file_too_large",
         "conflict": "path_collision", "unsafe": "unsupported_path",
         "binary": "unsupported_encoding",
     }
     assert next(item for item in skipped if item["ref"] == "first")["path"] == "docs/extra.txt"
+    assert {"ref": "second", "reason": "over_budget"} in skipped
     for private in ("private.md", "internal detail", "too long", "YWJj"):
         assert private not in json.dumps(capture)
 

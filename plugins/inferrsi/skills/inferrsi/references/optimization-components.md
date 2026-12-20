@@ -13,6 +13,11 @@ already the original status. Ignore unknown or missing suggestions. Leave
 in-flight work and recovery to the existing session protocol. An empty
 pending field says nothing about device availability.
 
+Use guided status at decision points. Avoid polling it in a loop. Each query
+can replay multiple retained profiles on the local CPU, and larger or more
+numerous traces take more work. For a pending attempt, use the session's
+wait command when available.
+
 - If only the end-to-end latency is known, inspect logs and existing
   measurements first. Use `profile summarize` for a verified capture and
   `profile compare --directory DIR --manifest FILE --bindings-sha256 SHA256`

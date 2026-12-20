@@ -75,7 +75,7 @@ task permissions, frozen inputs, budget and current state on every operation.
 
 | Component | Purpose | Possible effects |
 | --- | --- | --- |
-| Session | Inspect status or a verified round, wait, recover, refresh or resume | Observation, session writes or device work |
+| Session | Inspect status or a verified round, wait, recover, refresh or resume | Observation, local CPU replay for status hints, session writes or device work |
 | Knowledge | Expose authorized text files and cite individual selections | Session writes |
 | Profiler | Summarize an existing capture or request a permitted capture | Offline CPU or device work |
 | Analyzer | Compare profiles and retain a measured diagnosis | Offline CPU or session writes |
@@ -97,6 +97,12 @@ The `observe` effect for `session.status` applies to the exact invocation
 attempt, this command reports an error and preserves the session files.
 The legacy `benchmarks session status --session DIR` can instead settle that
 attempt as `INCONCLUSIVE` and block the session. Both commands can exit 2.
+
+`observe` means the query leaves session files unchanged. CPU time can vary.
+With guidance enabled, a status query can decode the latest capture or replay
+all baseline and candidate captures in a comparison. Cost grows with trace
+count and size. Use guided status at decision points. For frequent polling,
+use the regular CLI with `INFERRSI_AGENT_GUIDANCE` unset to skip hint replay.
 
 For `profile compare --directory DIR --manifest FILE --bindings-sha256 SHA256`,
 use the comparison manifest as `FILE`. Obtain the SHA-256 of

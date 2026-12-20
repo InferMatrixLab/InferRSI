@@ -66,7 +66,9 @@ def validate_capabilities(document: dict) -> None:
 
 _CLI_ACTIONS = (
     ("Session", "session.status", "session status", "observe",
-     "Read best, budget and gates using only the exact session status --session DIR command",
+     "Read best, budget and gates with session status --session DIR. Each eligible query may "
+     "replay all paired profiles on the local CPU. Cost grows with trace count and size. "
+     "Avoid polling with guidance enabled.",
      "session", "--session DIR",
      "Original status with optional agent_guidance. Computing hints may replay retained "
      "profiles on the local CPU"),
