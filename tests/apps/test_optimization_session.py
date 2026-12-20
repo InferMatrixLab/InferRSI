@@ -1543,6 +1543,55 @@ def test_no_browsing_when_knowledge_disabled(task, tmp_path, capsys, monkeypatch
     assert "agent_guidance" not in result
 
 
+def test_directory_retains_omission_reasons_without_skipped_content(session, capsys, monkeypatch):
+    import hashlib
+
+    from inferrsi.harness.indexer import directory
+    from inferrsi.knowledge.atomic import catalog
+
+    def entry(ref, path, text):
+        return {"ref": ref, "revision": "v1", "resources": [{"path": path, "content": text}]}
+
+    # A real file can occupy the variant location before a case-folded conflict arrives.
+    variant = hashlib.sha256(b"three").hexdigest()[:16]
+    contexts = [
+        entry("first", "docs/a.md", "one"), entry("alias", "docs/A.md", "one"),
+        entry("second", "docs/A.md", "two"), entry("repeat", "docs/A.md", "two"),
+        entry("existing", f"variants/{variant}/docs/A.md", "other"),
+        entry("conflict", "docs/A.md", "three"),
+        entry("empty", "docs/empty.txt", ""), entry("large", "docs/large.md", "too long"),
+        entry("unsafe", "../private.md", "omit"), entry("binary", "docs/raw.txt", "YWJj"),
+    ]
+    contexts[-1]["resources"][0]["content_encoding"] = "base64"
+    contexts[0]["omissions"] = [{"path": "docs/extra.txt", "reason": "context_limit"}]
+    result = {"contexts": contexts, "omissions": [
+        {"ref": "absent", "reason": "unreadable", "detail": "internal detail"},
+    ]}
+    fake = SimpleNamespace(
+        snapshot=lambda **kw: {"snapshot_id": "test", "cards": contexts},
+        complete=lambda *args, **kw: result,
+    )
+    monkeypatch.setattr(catalog, "open_catalog_selection", lambda **kw: fake)
+    monkeypatch.setattr(directory, "_MAX_FILE", 5)
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    assert main(["knowledge", "directory", "--session", str(session)]) == 0
+    view = json.loads(capsys.readouterr().out)
+    capture = optimization.knowledge_capture.read_retained(session, view["reference"])
+    assert view["files"] == 3
+    assert {item["ref"] for item in capture["items"]} == {"first", "second", "existing"}
+    skipped = capture["omissions"]
+    assert view["omitted"] == len(skipped) == 9
+    assert {item["ref"]: item["reason"] for item in skipped} == {
+        "absent": "unreadable", "first": "context_limit", "alias": "duplicate_resource",
+        "repeat": "duplicate_resource", "empty": "empty_content", "large": "file_too_large",
+        "conflict": "path_collision", "unsafe": "unsupported_path",
+        "binary": "unsupported_encoding",
+    }
+    assert next(item for item in skipped if item["ref"] == "first")["path"] == "docs/extra.txt"
+    for private in ("private.md", "internal detail", "too long", "YWJj"):
+        assert private not in json.dumps(capture)
+
+
 def test_knowledge_delivery_is_retained_and_bound_to_round(session, capsys):
     from inferrsi.apps.workflows.campaign import verify_capture
     from inferrsi.knowledge.knowledge_find import installed_skill_root

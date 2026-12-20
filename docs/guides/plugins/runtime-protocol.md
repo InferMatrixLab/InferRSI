@@ -136,3 +136,9 @@ every inventory entry even if the directory has already been renamed. Missing,
 modified or linked files leave the pending marker and registration intact.
 Status does not perform this recovery. Existing Find and Read commands retain
 their own rules.
+
+The directory response's `omitted` count matches the retained inventory's
+`omissions` list. Each skipped catalog entry or resource has a reason code
+and, when safe, its catalog reference and relative path. This includes
+duplicates and file name collisions. The list excludes skipped content,
+private paths and diagnostic details. Only files in `items` can be cited.

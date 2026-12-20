@@ -41,6 +41,15 @@ def _portable(root, path, identifier):
     return path
 
 
+def _omission(ref, path, reason):
+    """Retain only portable identifiers and a reason code, never skipped content or details."""
+    row = {"reason": reason}
+    for key, value in (("ref", ref), ("path", path)):
+        if value and relative_location(value) == value:
+            row[key] = value
+    return row
+
+
 def export(root: Path, catalog, campaign, plan, ticket):
     """Use the same scoped snapshot and grant checks as explicit catalog selection."""
     backend = campaign.get("backend")
@@ -57,22 +66,32 @@ def export(root: Path, catalog, campaign, plan, ticket):
     contents = {}
     files = {}
     total = 0
-    omitted = len(result["omissions"])
+    omissions = [_omission(o.get("ref"), o.get("path"), o["reason"]) for o in result["omissions"]]
     for context in result["contexts"]:
+        ref = context["ref"]
+        omissions.extend(_omission(ref, o.get("path"), o["reason"])
+                         for o in context.get("omissions", ()))
         for resource in context["resources"]:
             path = _location(context, resource)
             raw = resource["content"].encode("utf-8")
-            if not path or not raw or len(raw) > _MAX_FILE or resource.get("content_encoding"):
-                omitted += 1
+            if not path:
+                omissions.append(_omission(ref, resource["path"], "unsupported_path"))
+                continue
+            if resource.get("content_encoding"):
+                omissions.append(_omission(ref, resource["path"], "unsupported_encoding"))
+                continue
+            if not raw or len(raw) > _MAX_FILE:
+                reason = "file_too_large" if raw else "empty_content"
+                omissions.append(_omission(ref, resource["path"], reason))
                 continue
             digest = hashlib.sha256(raw).hexdigest()
             prior = files.get(path.casefold())
-            if prior:
-                if prior["sha256"] == digest:
-                    continue
+            if prior and prior["sha256"] != digest:
                 path = f"variants/{digest[:16]}/{path}"
             path = _portable(root, path, identifier)
-            if path.casefold() in files:
+            if prior := files.get(path.casefold()):
+                reason = "duplicate_resource" if prior["sha256"] == digest else "path_collision"
+                omissions.append(_omission(ref, resource["path"], reason))
                 continue
             total += len(raw)
             if total > _MAX_BYTES:
@@ -85,7 +104,8 @@ def export(root: Path, catalog, campaign, plan, ticket):
     if not files:
         raise ValueError("No readable material in the authorized catalog")
     info = {"snapshot_id": snapshot["snapshot_id"], "files": len(files), "bytes": total,
-            "omitted": omitted, "groups": sorted({f["file"].split("/")[0] for f in files.values()})}
+            "omitted": len(omissions),
+            "groups": sorted({f["file"].split("/")[0] for f in files.values()})}
     request = {"relevance_method": "directory-v1", "ranking_policy": plan["ranking_policy"],
                "snapshot_id": snapshot["snapshot_id"], "backend": backend}
     selection = {"method": "directory-v1", "ranking_applied": False,
@@ -97,7 +117,7 @@ def export(root: Path, catalog, campaign, plan, ticket):
     inventory = knowledge_capture.prepare_capture(
         campaign_id=campaign["campaign_id"], context_id=identifier,
         captured_by=f"inferrsi directory {__version__}", diagnosis_binding=ticket.binding,
-        request=request, selection=selection, items=list(files.values()), omissions=[],
+        request=request, selection=selection, items=list(files.values()), omissions=omissions,
         contexts=[], context_omissions=[], context_budget=None, context_bytes_used=0,
         assembled_text="", retrieval=observation,
     )

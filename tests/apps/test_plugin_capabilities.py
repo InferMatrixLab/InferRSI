@@ -48,6 +48,7 @@ def test_capabilities_source_runtime_and_legacy_main_call(capsys, monkeypatch):
     assert (status["command"], status["inputs"], status["effect"]) == (
         "session status", "--session DIR", "observe",
     )
+    assert "local CPU" in status["returns"] and "replay" in status["returns"]
     for action in actions:
         assert action["effect"] and action["inputs"] and action["returns"]
     evaluate, = (a for a in actions if a["id"] == "candidate.evaluate")

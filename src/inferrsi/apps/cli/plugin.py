@@ -67,7 +67,9 @@ def validate_capabilities(document: dict) -> None:
 _CLI_ACTIONS = (
     ("Session", "session.status", "session status", "observe",
      "Read best, budget and gates using only the exact session status --session DIR command",
-     "session", "--session DIR", "Original status with optional agent_guidance"),
+     "session", "--session DIR",
+     "Original status with optional agent_guidance. Computing hints may replay retained "
+     "profiles on the local CPU"),
     ("Session", "evidence.read", "session status --round-receipt", "observe",
      "Verify a retained round", "completed_round",
      "N --session DIR", "Verified round receipt"),
