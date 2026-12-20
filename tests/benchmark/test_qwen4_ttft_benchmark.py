@@ -445,8 +445,12 @@ def recording_proxy(monkeypatch):
     class Proxy(BaseHTTPRequestHandler):
         def do_GET(self):
             paths.append(self.path)
-            self.send_response(204)
+            body = json.dumps({"data": [{"id": "qwen4-35B"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
+            self.wfile.write(body)
 
         do_POST = do_GET
 
@@ -485,11 +489,10 @@ def test_loopback_collection(tmp_path, recording_proxy, monkeypatch, mode, expli
 
 
 def test_remote_endpoint_still_uses_proxy(recording_proxy):
-    url = "http://example.invalid/v1/models"
-    opener = qwen4._opener_for_url(url, time.perf_counter() + 5)
-    with opener.open(url, timeout=5) as response:
-        assert response.status == 204
-    assert recording_proxy == [url]
+    endpoint = "http://example.invalid:8000/v1/chat/completions"
+    result = qwen4._probe_models_endpoint(endpoint, "qwen4-35B", timeout=5)
+    assert result["served_model_id"] == "qwen4-35B"
+    assert recording_proxy == ["http://example.invalid:8000/v1/models"]
 
 
 def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
