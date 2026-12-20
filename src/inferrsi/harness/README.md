@@ -37,12 +37,13 @@ measurement and assessment rules.
   and replays submitted artifacts.
 - [Profiler](profiler/__init__.py) decodes verified traces offline and projects named scope
   totals for one diagnostic capture.
-- [Numerical trace capture](profiler/numerical_trace.py) records per-operator tensor
+- [Numerical trace capture](profiler/numerical_trace.py) records per-operator JSON
   fingerprints (`NumericalTraceCapture`) and static device tap slots (`GraphTapBuffer`)
-  for graph capture and replay.
-- [Numerical divergence replay](analyzer/numerical_divergence.py) compares retained
-  `inferrsi-numerical-trace-v1` traces on CPU (`compare_numerical_traces` and
-  `compare_multi_rank_traces`) under an explicit `NumericalDivergencePolicy`.
+  inside an isolated trial worker without re-exporting `torch` from `profiler/__init__.py`.
+- [Numerical divergence replay](analyzer/numerical_divergence.py) verifies frozen trace
+  manifests (`compare_manifest_traces`) and compares `inferrsi-numerical-trace-v1`
+  captures offline on CPU (`compare_numerical_traces`, `compare_multi_rank_traces`)
+  under an explicit `NumericalDivergencePolicy` (`formal_evidence: False`).
 - [Manager](manager/__init__.py) exposes the common session loop as
   `from inferrsi.harness.manager import run_experiment`. Apps supplies the
   `execute`, `snapshot`, `assess` and `report` ports. Manager records the

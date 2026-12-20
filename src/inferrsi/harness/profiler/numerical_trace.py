@@ -1,18 +1,17 @@
 """Per-operator numerical trace capture and static graph tap buffers.
 
-PyTorch is imported lazily inside capture methods so importing this module requires
-only the Python standard library. Exported trace manifests are strict JSON
-(``allow_nan=False``): non-finite counts are integers, summary statistics cover finite
-active elements (or ``None`` when no active element is finite), and boundary samples
-encode non-finite scalars as ``"NaN"``, ``"Inf"``, or ``"-Inf"``.
+Installed opt-in inside an isolated trial or worker process owned by Executor (never
+imported by Manager, Evaluator, or ``profiler/__init__.py``), writing trace JSON outside
+Executor's Kineto profiler drain directory. PyTorch is imported lazily inside capture
+methods so importing this module requires only the Python standard library. Exported
+trace files are strict JSON (``allow_nan=False``) containing summary statistics and
+boundary scalar samples only; no ``.pt`` or pickle artifacts are written.
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 import math
-import stat
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
@@ -21,9 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..records.atomic_json import atomic_write_json
-
-TRACE_SCHEMA = "inferrsi-numerical-trace-v1"
-MAX_TRACE_BYTES = 16 << 20
+from .numerical_trace_schema import MAX_TRACE_BYTES, TRACE_SCHEMA, sample_digest
 
 # Uninitialized allocations and scalar/bookkeeping calls must be skipped so random
 # allocator bytes never trigger false non-finite diffs.
@@ -125,13 +122,6 @@ def _encode_sample_scalar(value: float):
     return float(value)
 
 
-def _sample_digest(first_values: list, last_values: list) -> str:
-    payload = json.dumps(
-        [first_values, last_values], separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
-
-
 def _unwrap_tensor(tensor):
     to_local = getattr(tensor, "to_local", None)
     if callable(to_local) and hasattr(tensor, "placements"):
@@ -153,18 +143,6 @@ def _iter_tensors(tree, prefix: str):
     elif isinstance(tree, Mapping):
         for key in sorted(tree, key=str):
             yield from _iter_tensors(tree[key], f"{prefix}.{key}")
-
-
-def _validate_snapshot_dir(path: Path) -> Path:
-    path = Path(path)
-    if path.is_symlink():
-        raise ValueError("snapshot_dir must not be a symbolic link")
-    if not path.exists():
-        path.mkdir(parents=True, mode=0o700, exist_ok=True)
-    st = path.lstat()
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-        raise ValueError("snapshot_dir must be a regular directory")
-    return path
 
 
 @contextmanager
@@ -338,7 +316,7 @@ def _materialize_slot(meta: dict, stats_row: list[float], sample_row: list[float
         "l2_norm": l2_norm,
         "first_values": first_values,
         "last_values": last_values,
-        "sample_sha256": _sample_digest(first_values, last_values),
+        "sample_sha256": sample_digest(first_values, last_values),
     }
     if "global_shape" in meta:
         out["global_shape"] = meta["global_shape"]
@@ -512,7 +490,6 @@ class GraphRegionHandle:
                 "replay_index": self.replay_count - 1,
                 "inputs": {k: decoded[idx] for k, idx in entry.input_slots.items()},
                 "outputs": {k: decoded[idx] for k, idx in entry.output_slots.items()},
-                "snapshot_path": None,
             }
             self._parent.records.append(rec)
             emitted.append(rec)
@@ -522,11 +499,13 @@ class GraphRegionHandle:
 
 
 class NumericalTraceCapture:
-    """Context manager capturing per-operator numerical fingerprints without model edits."""
+    """Context manager capturing per-operator numerical fingerprints inside a worker process."""
 
     def __init__(
         self,
         *,
+        attempt_id: str,
+        capture_id: str,
         workload: str,
         revision: str,
         rank: int = 0,
@@ -535,10 +514,9 @@ class NumericalTraceCapture:
         max_ops: int = 4096,
         include_views: bool = False,
         op_filter: Sequence[str] | None = None,
-        snapshot_dir: Path | None = None,
-        snapshot_ops: Sequence[str] = (),
-        max_snapshots: int = 8,
     ) -> None:
+        self.attempt_id = _check_identifier(attempt_id, "attempt_id")
+        self.capture_id = _check_identifier(capture_id, "capture_id")
         self.workload = _check_identifier(workload, "workload")
         self.revision = _check_identifier(revision, "revision")
         self.rank = _check_int(rank, "rank", minimum=0)
@@ -558,17 +536,6 @@ class NumericalTraceCapture:
             self.op_filter: tuple[str, ...] | None = tuple(item.strip() for item in op_filter)
         else:
             self.op_filter = None
-        if not isinstance(snapshot_ops, (tuple, list)) or any(
-            not isinstance(item, str) or not item.strip() for item in snapshot_ops
-        ):
-            raise ValueError("snapshot_ops must be a sequence of nonempty op names")
-        self.snapshot_ops = tuple(item.strip() for item in snapshot_ops)
-        self.max_snapshots = _check_int(max_snapshots, "max_snapshots", minimum=0)
-        self.snapshot_dir = (
-            _validate_snapshot_dir(snapshot_dir) if snapshot_dir is not None else None
-        )
-        if self.snapshot_ops and self.snapshot_dir is None:
-            raise ValueError("snapshot_dir is required when snapshot_ops is configured")
 
         self.records: list[dict] = []
         self.truncated = False
@@ -577,7 +544,6 @@ class NumericalTraceCapture:
         self._graphs: dict[str, dict] = {}
         self._active_graph: GraphRegionHandle | None = None
         self._mode = None
-        self._snapshots_written = 0
 
     @property
     def current_stage(self) -> tuple[str, int | None, int | None]:
@@ -687,47 +653,6 @@ class NumericalTraceCapture:
         if mode is not None:
             mode.__exit__(exc_type, exc, tb)
 
-    def _maybe_save_snapshot(
-        self,
-        stage_name: str,
-        op_name: str,
-        call_index: int,
-        in_tensors: list[tuple[str, object]],
-        out_tensors: list[tuple[str, object]],
-        valid_tokens: int | None,
-    ) -> str | None:
-        if (
-            self.snapshot_dir is None
-            or not self.snapshot_ops
-            or self._snapshots_written >= self.max_snapshots
-        ):
-            return None
-        base = _base_op_name(op_name)
-        if not any(
-            op_name == target or base == target or op_name.startswith(target)
-            for target in self.snapshot_ops
-        ):
-            return None
-        import torch
-
-        with suspend_numerical_capture():
-            filename = f"rank{self.rank}_seq{len(self.records):04d}_{base.replace('.', '_')}.pt"
-            dest = self.snapshot_dir / filename
-            if dest.is_symlink():
-                raise ValueError("Refusing to write snapshot through a symbolic link")
-            payload = {
-                "schema": TRACE_SCHEMA,
-                "stage": stage_name,
-                "op": op_name,
-                "call_index": call_index,
-                "valid_tokens": valid_tokens,
-                "inputs": {k: t.detach().cpu().clone() for k, t in in_tensors},
-                "outputs": {k: t.detach().cpu().clone() for k, t in out_tensors},
-            }
-            torch.save(payload, dest)
-            self._snapshots_written += 1
-            return filename
-
     def _dispatch_and_record(self, func, op_name: str, args: tuple, kwargs: dict):
         stage_name, valid_tokens, padded_tokens = self.current_stage
         in_tensors = [
@@ -794,9 +719,6 @@ class NumericalTraceCapture:
         }
         call_idx = self._counts[(stage_name, op_name)]
         self._counts[(stage_name, op_name)] += 1
-        snap_rel = self._maybe_save_snapshot(
-            stage_name, op_name, call_idx, in_tensors, out_tensors, valid_tokens
-        )
         self.records.append({
             "seq": len(self.records),
             "stage": stage_name,
@@ -807,7 +729,6 @@ class NumericalTraceCapture:
             "replay_index": None,
             "inputs": in_fps,
             "outputs": out_fps,
-            "snapshot_path": snap_rel,
         })
         return out
 
@@ -824,6 +745,8 @@ class NumericalTraceCapture:
         )
         return {
             "schema": TRACE_SCHEMA,
+            "attempt_id": self.attempt_id,
+            "capture_id": self.capture_id,
             "workload": self.workload,
             "revision": self.revision,
             "rank": self.rank,

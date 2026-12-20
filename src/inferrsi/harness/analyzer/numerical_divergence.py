@@ -13,11 +13,25 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..profiler.numerical_trace import MAX_TRACE_BYTES, TRACE_SCHEMA
+from ..profiler.numerical_trace_schema import MAX_TRACE_BYTES, TRACE_SCHEMA, sample_digest
 from ..records.optimization_log import read_regular
 
+MAX_MANIFEST_BYTES = 1 << 20
+_REQUIRED_FORMAL_EVIDENCE = ["formal_quality_gate", "formal_performance_samples"]
 _FINITE_SUMMARY_FIELDS = ("abs_max", "max", "min", "mean", "std")
 _NONFINITE_TOKENS = frozenset({"NaN", "Inf", "-Inf"})
+_HEX64 = frozenset("0123456789abcdef")
+
+
+def _is_sha256(value: object) -> bool:
+    return isinstance(value, str) and len(value) == 64 and set(value) <= _HEX64
+
+
+def _unique_object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("Duplicate key in numerical trace JSON")
+    return out
 
 
 def _nonneg_real(value: object) -> bool:
@@ -124,15 +138,20 @@ def _validate_fingerprint(fp: object, label: str) -> None:
             raise ValueError(f"{label}.{stat_field} must be finite when finite_numel > 0")
     _validate_sample_list(fp["first_values"], f"{label}.first_values")
     _validate_sample_list(fp["last_values"], f"{label}.last_values")
+    if not _is_sha256(fp["sample_sha256"]) or fp["sample_sha256"] != sample_digest(
+        fp["first_values"], fp["last_values"]
+    ):
+        raise ValueError(f"{label}.sample_sha256 does not match boundary samples")
 
 
 def validate_numerical_trace(doc: Mapping) -> dict:
     """Validate an ``inferrsi-numerical-trace-v1`` document in memory."""
     if not isinstance(doc, Mapping) or doc.get("schema") != TRACE_SCHEMA:
-        raise ValueError(f"Expected schema {TRACE_SCHEMA!r}")
-    for str_field in ("workload", "revision"):
-        if not isinstance(doc.get(str_field), str) or not doc[str_field].strip():
-            raise ValueError(f"Trace {str_field} must be a nonempty string")
+        raise ValueError(f"Unsupported or missing trace schema (expected {TRACE_SCHEMA!r})")
+    for str_field in ("attempt_id", "capture_id", "workload", "revision"):
+        val = doc.get(str_field)
+        if not isinstance(val, str) or not val.strip() or len(val) > 256:
+            raise ValueError(f"Trace {str_field} must be a nonempty string <= 256 chars")
     if not _strict_int(doc.get("rank"), 0) or not _strict_int(doc.get("world_size"), 1):
         raise ValueError("Trace rank and world_size must be valid integers")
     if doc["rank"] >= doc["world_size"]:
@@ -164,13 +183,15 @@ def validate_numerical_trace(doc: Mapping) -> dict:
 
 def load_numerical_trace(path: Path, *, expected_sha256: str | None = None) -> tuple[dict, str]:
     """Read, hash-verify, and schema-validate a retained numerical trace JSON file."""
+    if expected_sha256 is not None and not _is_sha256(expected_sha256):
+        raise ValueError("expected_sha256 must be a 64-character lowercase hex digest")
     raw = read_regular(Path(path), MAX_TRACE_BYTES)
     if not raw or len(raw) > MAX_TRACE_BYTES:
         raise ValueError("Numerical trace file is empty or exceeds MAX_TRACE_BYTES")
     digest = hashlib.sha256(raw).hexdigest()
     if expected_sha256 is not None and digest != expected_sha256:
         raise ValueError("Numerical trace SHA-256 does not match expected_sha256")
-    doc = json.loads(raw.decode("utf-8"))
+    doc = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object_pairs)
     return validate_numerical_trace(doc), digest
 
 
@@ -342,6 +363,7 @@ def compare_numerical_traces(
             "schema_version": 1,
             "source": "retained_numerical_trace_replay",
             "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
             "status": "unavailable",
             "reason": str(exc),
             "coverage_gaps": [str(exc)],
@@ -353,6 +375,11 @@ def compare_numerical_traces(
         gaps.append(f"workload_mismatch: {base_doc['workload']} != {cand_doc['workload']}")
     if base_doc["rank"] != cand_doc["rank"] or base_doc["world_size"] != cand_doc["world_size"]:
         gaps.append("rank_topology_mismatch")
+    if (base_doc["attempt_id"], base_doc["capture_id"]) == (
+        cand_doc["attempt_id"],
+        cand_doc["capture_id"],
+    ):
+        gaps.append("duplicate_capture_identity")
     if not allow_same_revision and base_doc["revision"] == cand_doc["revision"]:
         gaps.append("revisions_must_be_distinct")
     if not base_doc["records"] or not cand_doc["records"]:
@@ -366,6 +393,10 @@ def compare_numerical_traces(
         "workload": base_doc["workload"],
         "baseline_revision": base_doc["revision"],
         "candidate_revision": cand_doc["revision"],
+        "baseline_attempt_id": base_doc["attempt_id"],
+        "baseline_capture_id": base_doc["capture_id"],
+        "candidate_attempt_id": cand_doc["attempt_id"],
+        "candidate_capture_id": cand_doc["capture_id"],
         "rank": base_doc["rank"],
         "world_size": base_doc["world_size"],
         "policy": policy.record(),
@@ -376,6 +407,7 @@ def compare_numerical_traces(
             "schema_version": 1,
             "source": "retained_numerical_trace_replay",
             "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
             "status": "unavailable",
             "conditions": conditions,
             "reason": gaps[0],
@@ -397,6 +429,7 @@ def compare_numerical_traces(
                 "schema_version": 1,
                 "source": "retained_numerical_trace_replay",
                 "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
                 "status": "diverged",
                 "conditions": conditions,
                 "coverage_gaps": [],
@@ -434,6 +467,7 @@ def compare_numerical_traces(
             "schema_version": 1,
             "source": "retained_numerical_trace_replay",
             "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
             "status": "diverged",
             "conditions": conditions,
             "coverage_gaps": [],
@@ -449,10 +483,6 @@ def compare_numerical_traces(
                 "attribution": attribution,
                 "output_mismatch": out_diff,
                 "input_mismatch": in_diff,
-                "snapshots": {
-                    "baseline": b_rec.get("snapshot_path"),
-                    "candidate": c_rec.get("snapshot_path"),
-                },
             },
         }
 
@@ -465,6 +495,7 @@ def compare_numerical_traces(
             "schema_version": 1,
             "source": "retained_numerical_trace_replay",
             "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
             "status": "diverged",
             "conditions": conditions,
             "coverage_gaps": [],
@@ -489,6 +520,7 @@ def compare_numerical_traces(
             "schema_version": 1,
             "source": "retained_numerical_trace_replay",
             "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
             "status": "inconclusive",
             "conditions": conditions,
             "reason": "trace_truncated_before_completion",
@@ -528,6 +560,7 @@ def compare_multi_rank_traces(
             "schema_version": 1,
             "source": "retained_numerical_trace_replay",
             "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
             "status": "unavailable",
             "reason": "empty_rank_trace_collection",
             "coverage_gaps": ["empty_rank_trace_collection"],
@@ -551,6 +584,7 @@ def compare_multi_rank_traces(
             "schema_version": 1,
             "source": "retained_numerical_trace_replay",
             "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
             "status": "unavailable",
             "reason": missing[0],
             "coverage_gaps": missing,
@@ -562,6 +596,10 @@ def compare_multi_rank_traces(
     per_rank = {}
     world_sizes = set()
     workloads = set()
+    base_revs = set()
+    cand_revs = set()
+    seen_captures: set[tuple[str, str]] = set()
+    duplicate_captures = []
     for r in ranks:
         rep = compare_numerical_traces(
             baseline_by_rank[r],
@@ -577,6 +615,7 @@ def compare_multi_rank_traces(
                     "schema_version": 1,
                     "source": "retained_numerical_trace_replay",
                     "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
                     "status": "unavailable",
                     "reason": f"rank_key_mismatch:{r}",
                     "coverage_gaps": [f"rank_key_mismatch:{r}"],
@@ -586,6 +625,15 @@ def compare_multi_rank_traces(
                 }
             world_sizes.add(cond["world_size"])
             workloads.add(cond["workload"])
+            base_revs.add(cond["baseline_revision"])
+            cand_revs.add(cond["candidate_revision"])
+            for pair in (
+                (cond["baseline_attempt_id"], cond["baseline_capture_id"]),
+                (cond["candidate_attempt_id"], cond["candidate_capture_id"]),
+            ):
+                if pair in seen_captures:
+                    duplicate_captures.append(f"duplicate_cross_rank_capture:{pair[0]}:{pair[1]}")
+                seen_captures.add(pair)
 
     unavailable = [r for r, rep in per_rank.items() if rep["status"] == "unavailable"]
     if unavailable:
@@ -594,6 +642,7 @@ def compare_multi_rank_traces(
             "schema_version": 1,
             "source": "retained_numerical_trace_replay",
             "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
             "status": "unavailable",
             "reason": gaps[0] if gaps else "rank_trace_unavailable",
             "coverage_gaps": gaps,
@@ -602,14 +651,29 @@ def compare_multi_rank_traces(
             "per_rank": per_rank,
         }
 
-    if len(world_sizes) != 1 or len(workloads) != 1:
+    if duplicate_captures:
         return {
             "schema_version": 1,
             "source": "retained_numerical_trace_replay",
             "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
             "status": "unavailable",
-            "reason": "cross_rank_workload_or_world_size_mismatch",
-            "coverage_gaps": ["cross_rank_workload_or_world_size_mismatch"],
+            "reason": duplicate_captures[0],
+            "coverage_gaps": duplicate_captures,
+            "earliest_divergent_rank": None,
+            "earliest_divergence": None,
+            "per_rank": per_rank,
+        }
+
+    if len(world_sizes) != 1 or len(workloads) != 1 or len(base_revs) != 1 or len(cand_revs) != 1:
+        return {
+            "schema_version": 1,
+            "source": "retained_numerical_trace_replay",
+            "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
+            "status": "unavailable",
+            "reason": "cross_rank_workload_revision_or_world_size_mismatch",
+            "coverage_gaps": ["cross_rank_workload_revision_or_world_size_mismatch"],
             "earliest_divergent_rank": None,
             "earliest_divergence": None,
             "per_rank": per_rank,
@@ -621,6 +685,19 @@ def compare_multi_rank_traces(
         for r in range(expected_world)
         if r not in per_rank
     ]
+    if missing_world_ranks:
+        return {
+            "schema_version": 1,
+            "source": "retained_numerical_trace_replay",
+            "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
+            "status": "unavailable",
+            "reason": missing_world_ranks[0],
+            "coverage_gaps": missing_world_ranks,
+            "earliest_divergent_rank": None,
+            "earliest_divergence": None,
+            "per_rank": per_rank,
+        }
 
     diverged = [
         (per_rank[r]["first_divergence"]["seq"], r, per_rank[r]["first_divergence"])
@@ -634,24 +711,12 @@ def compare_multi_rank_traces(
             "schema_version": 1,
             "source": "retained_numerical_trace_replay",
             "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
             "status": "diverged",
-            "coverage_gaps": missing_world_ranks,
+            "coverage_gaps": [],
             "divergent_ranks": [item[1] for item in diverged],
             "earliest_divergent_rank": first_rank,
             "earliest_divergence": {"rank": first_rank, **first_div},
-            "per_rank": per_rank,
-        }
-
-    if missing_world_ranks:
-        return {
-            "schema_version": 1,
-            "source": "retained_numerical_trace_replay",
-            "formal_evidence": False,
-            "status": "unavailable",
-            "reason": missing_world_ranks[0],
-            "coverage_gaps": missing_world_ranks,
-            "earliest_divergent_rank": None,
-            "earliest_divergence": None,
             "per_rank": per_rank,
         }
 
@@ -661,6 +726,7 @@ def compare_multi_rank_traces(
             "schema_version": 1,
             "source": "retained_numerical_trace_replay",
             "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
             "status": "inconclusive",
             "reason": "trace_truncated_before_completion",
             "coverage_gaps": [f"rank_{r}:trace_truncated_before_completion" for r in inconclusive],
@@ -679,4 +745,137 @@ def compare_multi_rank_traces(
         "earliest_divergent_rank": None,
         "earliest_divergence": None,
         "per_rank": per_rank,
+    }
+
+
+def _manifest_unavailable(reason: str) -> dict:
+    return {
+        "schema_version": 1,
+        "source": "retained_numerical_trace_replay",
+        "formal_evidence": False,
+        "status": "unavailable",
+        "reason": reason,
+        "coverage_gaps": [reason],
+        "evidence_references": [],
+        "first_divergence": None,
+    }
+
+
+def compare_manifest_traces(
+    root: Path,
+    *,
+    manifest: Path,
+    manifest_sha256: str,
+    workload: str,
+    baseline_revision: str,
+    candidate_revision: str,
+    policy: NumericalDivergencePolicy,
+) -> dict:
+    """Verify a frozen trace manifest and compare bound baseline vs candidate traces offline."""
+    if not isinstance(policy, NumericalDivergencePolicy):
+        raise ValueError("policy must be a NumericalDivergencePolicy")
+    if not _is_sha256(manifest_sha256):
+        return _manifest_unavailable("invalid_manifest_sha256")
+    if baseline_revision == candidate_revision:
+        return _manifest_unavailable("revisions_must_be_distinct")
+
+    root_path = Path(root)
+    try:
+        if root_path.is_symlink() or not root_path.is_dir():
+            return _manifest_unavailable("invalid_trace_root")
+        root_resolved = root_path.resolve()
+        raw_manifest = read_regular(Path(manifest), MAX_MANIFEST_BYTES)
+        if not raw_manifest or len(raw_manifest) > MAX_MANIFEST_BYTES:
+            return _manifest_unavailable("manifest_empty_or_oversize")
+        if hashlib.sha256(raw_manifest).hexdigest() != manifest_sha256:
+            return _manifest_unavailable("manifest_sha256_mismatch")
+        table = json.loads(
+            raw_manifest.decode("utf-8"), object_pairs_hook=_unique_object_pairs
+        )
+    except (OSError, UnicodeDecodeError, ValueError):
+        return _manifest_unavailable("manifest_unreadable_or_invalid_json")
+
+    if not isinstance(table, Mapping) or not table:
+        return _manifest_unavailable("empty_trace_manifest")
+
+    arms: dict[str, dict[int, dict]] = {"baseline": {}, "candidate": {}}
+    references = []
+    for capture_id, entry in table.items():
+        if (
+            not isinstance(capture_id, str)
+            or not capture_id.strip()
+            or not isinstance(entry, Mapping)
+        ):
+            return _manifest_unavailable("invalid_manifest_entry")
+        if entry.get("workload") != workload:
+            continue
+        rev = entry.get("revision")
+        if rev == baseline_revision:
+            side = "baseline"
+        elif rev == candidate_revision:
+            side = "candidate"
+        else:
+            continue
+
+        rank = entry.get("rank")
+        world_size = entry.get("world_size")
+        attempt_id = entry.get("attempt_id")
+        rel_path = entry.get("trace_path")
+        trace_sha = entry.get("trace_sha256")
+        if (
+            not isinstance(attempt_id, str)
+            or not attempt_id.strip()
+            or not _strict_int(rank, 0)
+            or not _strict_int(world_size, 1)
+            or rank >= world_size
+            or not isinstance(rel_path, str)
+            or not rel_path
+            or not _is_sha256(trace_sha)
+        ):
+            return _manifest_unavailable(f"invalid_manifest_binding:{capture_id}")
+        if rank in arms[side]:
+            return _manifest_unavailable(f"duplicate_rank_binding:{side}:{rank}")
+
+        trace_file = root_path / rel_path
+        try:
+            if trace_file.is_symlink() or not trace_file.resolve().is_relative_to(root_resolved):
+                return _manifest_unavailable(f"trace_path_outside_root:{capture_id}")
+            doc, digest = load_numerical_trace(trace_file, expected_sha256=trace_sha)
+        except (OSError, UnicodeDecodeError, ValueError):
+            return _manifest_unavailable(f"trace_verification_failed:{capture_id}")
+
+        if (
+            doc["attempt_id"] != attempt_id
+            or doc["capture_id"] != capture_id
+            or doc["workload"] != workload
+            or doc["revision"] != rev
+            or doc["rank"] != rank
+            or doc["world_size"] != world_size
+        ):
+            return _manifest_unavailable(f"trace_header_binding_mismatch:{capture_id}")
+
+        arms[side][rank] = doc
+        references.append({
+            "side": side,
+            "attempt_id": attempt_id,
+            "capture_id": capture_id,
+            "revision": rev,
+            "rank": rank,
+            "world_size": world_size,
+            "trace_sha256": digest,
+        })
+
+    if not arms["baseline"] or not arms["candidate"]:
+        return _manifest_unavailable("missing_baseline_or_candidate_bindings")
+
+    references.sort(key=lambda item: (item["side"], item["rank"], item["capture_id"]))
+    world_sizes = {doc["world_size"] for side_map in arms.values() for doc in side_map.values()}
+    if world_sizes == {1} and set(arms["baseline"]) == {0} and set(arms["candidate"]) == {0}:
+        report = compare_numerical_traces(arms["baseline"][0], arms["candidate"][0], policy)
+    else:
+        report = compare_multi_rank_traces(arms["baseline"], arms["candidate"], policy)
+    return {
+        **report,
+        "manifest_sha256": manifest_sha256,
+        "evidence_references": references,
     }
