@@ -425,6 +425,73 @@ def test_collect_measures_sse_ttft_and_unique_prefixes(tmp_path, chunked, use_re
     assert all(h.startswith("PREFIX_NONCE::c1-") for h in headers)
 
 
+@pytest.mark.parametrize(
+    "host",
+    ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1", "localhost", "localhost.", "LOCALHOST"],
+)
+def test_loopback_proxy_hosts(host):
+    assert qwen4._is_loopback_host(host)
+
+
+@pytest.mark.parametrize("host", ["10.0.0.1", "::2", "::ffff:192.0.2.1", "localhost.example", None])
+def test_other_proxy_hosts(host):
+    assert not qwen4._is_loopback_host(host)
+
+
+@pytest.fixture
+def recording_proxy(monkeypatch):
+    paths = []
+
+    class Proxy(BaseHTTPRequestHandler):
+        def do_GET(self):
+            paths.append(self.path)
+            self.send_response(204)
+            self.end_headers()
+
+        do_POST = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    for key in list(os.environ):
+        if key.lower().endswith("_proxy"):
+            monkeypatch.delenv(key)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as proxy:
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy.server_port}")
+        worker = threading.Thread(target=proxy.serve_forever, args=(0.02,), daemon=True)
+        worker.start()
+        try:
+            yield paths
+        finally:
+            proxy.shutdown()
+            worker.join()
+
+
+@pytest.mark.parametrize("mode", ["server", "whitespace"])
+@pytest.mark.parametrize("explicit_bypass", [False, True])
+def test_loopback_collection(tmp_path, recording_proxy, monkeypatch, mode, explicit_bypass):
+    if explicit_bypass:
+        monkeypatch.setenv("no_proxy", "127.0.0.1")
+    plan = _prepare_synthetic(tmp_path, tokenizer_mode=mode)
+    with sse_service() as (url, requests):
+        ident = _write_identity(plan, tmp_path, "ident.json", port=_url_port(url))
+        doc = _collect_live(
+            plan, tmp_path / "trial", endpoint=url, model="qwen4-35B",
+            timeout=5, service_identity=ident,
+        )
+    assert recording_proxy == []
+    assert doc["status"] == "collected"
+    assert len(requests) == 7
+
+
+def test_remote_endpoint_still_uses_proxy(recording_proxy):
+    url = "http://example.invalid/v1/models"
+    opener = qwen4._opener_for_url(url, time.perf_counter() + 5)
+    with opener.open(url, timeout=5) as response:
+        assert response.status == 204
+    assert recording_proxy == [url]
+
+
 def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
     plan = _prepare_synthetic(tmp_path, tokenizer_mode="server")
     out = tmp_path / "trial"
