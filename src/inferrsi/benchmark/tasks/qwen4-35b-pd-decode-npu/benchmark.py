@@ -3774,10 +3774,21 @@ def assess(
                     f"Candidate output repetition gate failed at C={conc}: "
                     f"{cm['max_repetition_ratio']:.3f} > {gates['max_repetition_ratio']:.3f}"
                 )
-            if gain_pct <= 0 or gain_pct < gates["min_improvement_pct"]:
+            # Subtracting 1 from the throughput ratio loses precision near equality.
+            # Allow rounding in percentage points only at the target, never at zero.
+            minimum = gates["min_improvement_pct"]
+            if gain_pct <= 0:
                 failed.append(
                     f"Decode throughput gain gate failed at C={conc}: "
-                    f"{gain_pct:.2f}% < {gates['min_improvement_pct']:.2f}%"
+                    f"throughput did not improve (gain {gain_pct:.12g}%, minimum {minimum:.15g}%)"
+                )
+            elif gain_pct < minimum and not math.isclose(
+                gain_pct, minimum, rel_tol=0.0, abs_tol=1e-12
+            ):
+                failed.append(
+                    f"Decode throughput gain gate failed at C={conc}: "
+                    f"{gain_pct:.15g}% gain, {minimum:.15g}% required "
+                    f"(short by {minimum - gain_pct:.3g} percentage points)"
                 )
             tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
             if not positive(cm["tpot_median_ms"]):
