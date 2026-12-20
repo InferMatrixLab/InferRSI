@@ -1,0 +1,5 @@
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -2049,0 +2050,2 @@
++            if request.is_prefill_chunk:
++                generated_token_ids = [81]

@@ -499,6 +499,14 @@ def arguments(candidate: Path, output: Path, settings: dict) -> list[str]:
     return argv
 
 
+def _exceeds_regression_limit(value_ms: float, limit_ms: float) -> bool:
+    # Replay uses the same half-nanosecond ceiling as the standalone evaluator.
+    return value_ms > limit_ms and (
+        value_ms - limit_ms >= 0.5e-6
+        or not math.isclose(value_ms, limit_ms, rel_tol=1e-12, abs_tol=0.0)
+    )
+
+
 def _quality_passed(assess_report: dict, policy: dict) -> bool:
     gates = policy["gates"]
     cases = assess_report.get("cases")
@@ -522,13 +530,15 @@ def _quality_passed(assess_report: dict, policy: dict) -> bool:
         if cm["max_repetition_ratio"] > gates["max_repetition_ratio"]:
             return False
         tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
-        if not _positive(cm["tpot_median_ms"]) or cm["tpot_median_ms"] > tpot_limit:
+        if not _positive(cm["tpot_median_ms"]) or _exceeds_regression_limit(
+            cm["tpot_median_ms"], tpot_limit
+        ):
             return False
         max_tpot_p95 = gates.get("max_tpot_p95_ms")
         if max_tpot_p95 is not None and cm["tpot_p95_ms"] > max_tpot_p95:
             return False
         ttft_limit = bm["ttft_p95_ms"] * (1.0 + gates["max_ttft_regression_pct"] / 100.0)
-        if cm["ttft_p95_ms"] > ttft_limit:
+        if _exceeds_regression_limit(cm["ttft_p95_ms"], ttft_limit):
             return False
     return True
 

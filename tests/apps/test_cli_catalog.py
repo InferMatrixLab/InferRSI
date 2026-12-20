@@ -18,6 +18,7 @@ from inferrsi.apps.cli.arguments import make_spec, parser
 from inferrsi.knowledge import catalog as knowledge_catalog
 from inferrsi.knowledge.catalog import get_knowledge, knowledge_records, search_knowledge
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
+from tests.fixtures.skill_yaml import reuse_navigation_yaml as reuse_navigation_yaml
 from tests.knowledge.skill_inventory import skill_owners
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -218,6 +219,7 @@ def test_records_still_reject_unrecognized_or_invalid_data(tmp_path, monkeypatch
         knowledge_records(include_skill_views=False)
 
 
+@pytest.mark.usefixtures("reuse_navigation_yaml")
 def test_knowledge_has_one_canonical_record_and_complete_navigation():
     root = LIBRARY / "records"
     owners = skill_owners(LIBRARY)

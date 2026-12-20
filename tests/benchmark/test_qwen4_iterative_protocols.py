@@ -24,6 +24,7 @@ from inferrsi.benchmark import registry
 from inferrsi.harness.executor import run_task_protocol
 from inferrsi.harness.executor._ordinary import execute_ordinary
 from tests.benchmark.engineering_task_support import load_task_module
+from tests.benchmark.test_qwen4_pd_decode_benchmark import _set_trial_timings
 from tests.fixtures.diagnosis import diagnosis_args
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -714,7 +715,11 @@ def _build_ttft_fixture(
 
 
 def _build_pd_fixture(
-    tmp_path: Path, monkeypatch, *, extra_repo_files: dict[str, str] | None = None
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    extra_repo_files: dict[str, str] | None = None,
+    max_latency_regression_pct: int = 400,
 ) -> dict:
     model, manifest = _make_local_model(tmp_path)
     task_dir = _stage_task_copy(PD_TASK_DIR, tmp_path / "task-pd", manifest)
@@ -774,9 +779,9 @@ def _build_pd_fixture(
             "--min-improvement-pct",
             "25",
             "--max-tpot-regression-pct",
-            "400",
+            str(max_latency_regression_pct),
             "--max-ttft-regression-pct",
-            "400",
+            str(max_latency_regression_pct),
             "--min-needle-recall",
             "1.0",
             "--max-repetition-ratio",
@@ -1765,6 +1770,92 @@ def test_pd_decode_iterative_static_rejections_and_tamper_guards(tmp_path, monke
         assert assessment["reason"] == expected_reason
         assert assessment["score"] is None
         assert assessment["eligible"] is False
+
+
+@pytest.mark.parametrize(
+    ("ttft_ms", "tpot_ms", "span_s", "reason"),
+    [
+        (115.0, 13.8, 0.45, "target_reached"),
+        (115.0, 13.8, 0.55, "target_not_reached"),
+        (115.000001, 13.8, 0.45, "quality_or_guardrail_rejected"),
+        (115.0, 13.800001, 0.45, "quality_or_guardrail_rejected"),
+    ],
+)
+def test_pd_latency_boundary_survives_isolated_replay(
+    tmp_path, monkeypatch, ttft_ms, tpot_ms, span_s, reason
+):
+    fx = _build_pd_fixture(tmp_path, monkeypatch, max_latency_regression_pct=15)
+    _set_trial_timings(fx["base_trial"], ttft_ms=100, tpot_ms=12, decode_span_s=0.6)
+    task = fx["task_dir"]
+    protocol = runpy.run_path(str(task / "optimization.py"))
+    settings = protocol["validate_arguments"](
+        [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+            "--local-ip",
+            "127.0.0.1",
+        ]
+    )
+    patch = _make_patch_from_repo(
+        fx["repo"],
+        fx["commit"],
+        {"vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 0.03\n"},
+    )
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text(repr(patch), encoding="utf-8")
+    measurement = tmp_path / "measurement"
+    benchmark = load_task_module("qwen4-35b-pd-decode-npu", "benchmark")
+    collect = benchmark.collect
+
+    def collect_at_boundary(prepared, output, **kwargs):
+        # Keep the launch, identities, counters and cleanup from the loopback
+        # stack. Set deterministic timestamps before evaluate calls assess.
+        collected = collect(prepared, output, **kwargs)
+        _set_trial_timings(output, ttft_ms=ttft_ms, tpot_ms=tpot_ms, decode_span_s=span_s)
+        return collected
+
+    monkeypatch.setattr(benchmark, "collect", collect_at_boundary)
+    rc, recorded = benchmark.evaluate(
+        candidate=candidate,
+        output=measurement,
+        prepared=fx["prepared"],
+        repo=fx["repo"],
+        model_path=fx["model"],
+        reference_trial=fx["base_trial"],
+        reference_identity=fx["base_ident"],
+        ready_timeout_seconds=30,
+        collect_timeout_seconds=30,
+    )
+    assert rc == 0
+    quality_ok = reason != "quality_or_guardrail_rejected"
+    assert recorded["quality_passed"] is quality_ok
+    assert recorded["target_met"] is (reason == "target_reached")
+    assert recorded["raw_speedup"] == pytest.approx(0.6 / span_s)
+
+    replay = run_task_protocol(
+        task,
+        _sha256(task / "optimization.py"),
+        "assess",
+        directory=tmp_path,
+        settings=settings,
+        execution={"status": "completed", "returncode": rc},
+    )
+    assert replay["reason"] == reason
+    assert replay["status"] == ("completed" if quality_ok else "candidate_failure")
+    assert replay["eligible"] is quality_ok
+    assert replay["score"] == (recorded["speedup"] if quality_ok else None)
+    assert replay["assess_reasons"] == recorded["assess_reasons"]
+    assert replay["evidence_files"]["measurement/result.json"] == _sha256(
+        measurement / "result.json"
+    )
 
 
 def test_pd_decode_full_managed_iterative_session_and_final(tmp_path, monkeypatch, capsys):

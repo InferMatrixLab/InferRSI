@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -20,9 +21,12 @@ from inferrsi.apps.workflows import benchmark_compare as compare
 from inferrsi.benchmark import registry
 from inferrsi.harness import manager
 from inferrsi.harness.manager import benchmark_grading, session_runtime_identity
+from inferrsi.knowledge.atomic import skill_catalog
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from tests.fixtures.legacy_catalog import legacy_package as legacy_package
 from tests.fixtures.legacy_catalog import legacy_records as legacy_records
+from tests.fixtures.skill_yaml import _use_c_safe_loader
+from tests.fixtures.skill_yaml import retrieval_skill_yaml as retrieval_skill_yaml
 
 
 @pytest.fixture
@@ -301,6 +305,27 @@ def test_metrics_summary_is_first_and_complete_token_ratio_has_explicit_directio
     assert (root / "experiment.json").exists()
 
 
+@pytest.mark.parametrize("without_extension", [False, True])
+def test_retrieval_skill_yaml_scope(monkeypatch, without_extension):
+    yaml = skill_catalog._yaml()
+    safe_load = yaml.safe_load
+    source = b'---\nname: sample\nmetadata:\n  inferrsi: |\n    {"tags": ["x"]}\n---\n'
+    expected = skill_catalog._frontmatter_parts(BytesIO(source))
+    if without_extension:
+        monkeypatch.delattr(yaml, "CSafeLoader", raising=False)
+    with monkeypatch.context() as scoped:
+        enabled = _use_c_safe_loader(scoped)
+        assert enabled == hasattr(yaml, "CSafeLoader")
+        assert (skill_catalog._yaml() is yaml) == (not enabled)
+        assert yaml.safe_load is safe_load
+        assert skill_catalog._frontmatter_parts(BytesIO(source)) == expected
+        for bad in (b"name: [", b"name: !!python/tuple [1]"):
+            with pytest.raises(ValueError, match="Invalid skill YAML"):
+                skill_catalog._frontmatter_parts(BytesIO(b"---\n" + bad + b"\n---\n"))
+    assert skill_catalog._yaml() is yaml
+
+
+@pytest.mark.usefixtures("retrieval_skill_yaml")
 @pytest.mark.parametrize(
     "experiment,card_timing,extra_read,scenario,expected_gap",
     [
