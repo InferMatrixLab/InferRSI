@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+import inferrsi.harness.profiler.numerical_trace as numerical_trace_mod
 from inferrsi.harness.analyzer.numerical_divergence import (
     NumericalDivergencePolicy,
     compare_manifest_traces,
@@ -149,7 +150,9 @@ def test_importing_trace_and_analyzer_modules_does_not_load_torch() -> None:
     assert proc.returncode == 0, proc.stderr + proc.stdout
 
 
-def test_unknown_schema_and_invalid_contracts_fail_closed() -> None:
+def test_unknown_schema_and_invalid_contracts_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     with pytest.raises(ValueError, match="atol"):
         NumericalDivergencePolicy(atol=True, rtol=1e-4, l2_rel_tol=1e-4)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="rtol"):
@@ -209,6 +212,15 @@ def test_unknown_schema_and_invalid_contracts_fail_closed() -> None:
     )
     with pytest.raises(ValueError, match="must be None when finite_numel == 0"):
         validate_numerical_trace(bad_nonfin_doc)
+
+    cap = NumericalTraceCapture(
+        attempt_id="a0", capture_id="c0", workload="w", revision="r0"
+    )
+    monkeypatch.setattr(numerical_trace_mod, "MAX_TRACE_BYTES", 64)
+    oversize_out = tmp_path / "oversize_trace.json"
+    with pytest.raises(ValueError, match="MAX_TRACE_BYTES"):
+        cap.write_json(oversize_out)
+    assert not oversize_out.exists()
 
 
 def test_offline_analyzer_local_vs_upstream_attribution_without_torch() -> None:

@@ -11,6 +11,7 @@ boundary scalar samples only; no ``.pt`` or pickle artifacts are written.
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -768,9 +769,14 @@ class NumericalTraceCapture:
     def write_json(self, path: Path) -> str:
         """Atomically write the strict-JSON trace manifest and return its SHA-256 digest."""
         path = Path(path)
+        if path.is_symlink() or path.parent.is_symlink():
+            raise ValueError("Trace output path must not traverse a symbolic link")
         doc = self.to_dict()
-        atomic_write_json(path, doc)
-        raw = path.read_bytes()
-        if len(raw) > MAX_TRACE_BYTES:
+        encoded = (
+            json.dumps(doc, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+            + b"\n"
+        )
+        if len(encoded) > MAX_TRACE_BYTES:
             raise ValueError("Serialized numerical trace exceeds MAX_TRACE_BYTES")
-        return hashlib.sha256(raw).hexdigest()
+        atomic_write_json(path, doc)
+        return hashlib.sha256(path.read_bytes()).hexdigest()
