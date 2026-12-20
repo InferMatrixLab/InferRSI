@@ -1202,11 +1202,15 @@ def test_component_view_is_limited_to_live_status(session, capsys, monkeypatch):
     state = session / "state.json"
     before = _session_hashes(session)
     monkeypatch.setattr(optimization, "time", SimpleNamespace(time=lambda now=time.time(): now))
+    monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE", raising=False)
+    assert main(command) == 0
+    default = capsys.readouterr().out
+    original = json.loads(default)
+    assert "agent_guidance" not in original
     for value in ("0", "yes", "2"):
         monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", value)
         assert main(command) == 0
-        original = json.loads(capsys.readouterr().out)
-        assert "agent_guidance" not in original
+        assert capsys.readouterr().out == default
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
     assert main(command) == 0
     view = json.loads(capsys.readouterr().out)
@@ -1218,8 +1222,29 @@ def test_component_view_is_limited_to_live_status(session, capsys, monkeypatch):
     assert _session_hashes(session) == before
     assert not list(session.glob("directory-*"))
     monkeypatch.setattr(optimization, "time", time)
+
+    # Stop at the synchronous executor boundary, after admission but before round returns.
+    execute = executor.execute_ordinary
+    pending = []
+
+    def observe_before_execution(*args):
+        with monkeypatch.context() as scope:
+            scope.setattr(optimization, "time", SimpleNamespace(time=lambda now=time.time(): now))
+            for enabled in ("0", "1"):
+                scope.setenv("INFERRSI_AGENT_GUIDANCE", enabled)
+                pending.append((main(command), capsys.readouterr().out))
+        return execute(*args)
+
+    monkeypatch.setattr(executor, "execute_ordinary", observe_before_execution)
     assert main(round_arguments(session, 2)[1:]) == 0
-    assert json.loads(capsys.readouterr().out)["completed_rounds"] == 1
+    result = json.loads(capsys.readouterr().out)
+    without_hints, with_hints = pending
+    assert without_hints == with_hints
+    code, output = with_hints
+    assert code == 0
+    busy = json.loads(output)
+    assert busy["pending"] is not None and "agent_guidance" not in busy
+    assert result["completed_rounds"] == 1 and "agent_guidance" not in result
     receipt = [*command, "--round-receipt", "1"]
     assert main(receipt) == 0
     enabled = capsys.readouterr().out
@@ -1510,6 +1535,12 @@ def test_no_browsing_when_knowledge_disabled(task, tmp_path, capsys, monkeypatch
         main(["knowledge", "directory", "--session", str(root)])
     assert "disabled by the frozen condition" in capsys.readouterr().err
     assert not list(root.glob("directory-*"))
+    assert main(["session", "status", "--session", str(root)]) == 0
+    assert "agent_guidance" not in json.loads(capsys.readouterr().out)
+    assert main(round_arguments(root, 2)[1:]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["latest_observation"]["assessment"]["verdict"] == "PASS"
+    assert "agent_guidance" not in result
 
 
 def test_knowledge_delivery_is_retained_and_bound_to_round(session, capsys):
