@@ -832,14 +832,15 @@ def test_decode_gain_boundary(tmp_path, base_s, target_s, offset_ns):
     plan, base, cand, bi, ci = _latency_comparison(tmp_path)
     policy, _, _ = qwen4_pd.load_prepared(plan)
     # Same output count on both sides. Both exact span ratios are 11/10.
-    _set_trial_timings(base, decode_span_s=base_s)
-    _set_trial_timings(cand, decode_span_s=target_s + offset_ns / 1e9)
+    candidate_s = target_s + offset_ns / 1e9
+    _set_trial_timings(base, decode_span_s=base_s, wall_s=base_s + 0.2)
+    _set_trial_timings(cand, decode_span_s=candidate_s, wall_s=candidate_s + 0.2)
     report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
 
     _assert_iterative_quality(report, policy, True)
     if offset_ns <= 0:
         assert report["verdict"] == "PASS", report["reasons"]
-        assert report["speedup"] == pytest.approx(base_s / (target_s + offset_ns / 1e9))
+        assert report["speedup"] == pytest.approx(base_s / candidate_s)
     else:
         assert report["verdict"] == "FAIL"
         assert report["speedup"] is None
@@ -848,7 +849,7 @@ def test_decode_gain_boundary(tmp_path, base_s, target_s, offset_ns):
         assert "short by" in reason and "percentage points" in reason
 
 
-@pytest.mark.parametrize(("offset_ns", "expected"), [(0, "FAIL"), (-1, "PASS")])
+@pytest.mark.parametrize(("offset_ns", "expected"), [(-1, "PASS"), (0, "FAIL"), (1, "FAIL")])
 def test_decode_gain_zero_minimum(tmp_path, offset_ns, expected):
     plan, base, cand, bi, ci = _latency_comparison(tmp_path, min_improvement_pct=0)
     policy, _, _ = qwen4_pd.load_prepared(plan)
@@ -857,7 +858,10 @@ def test_decode_gain_zero_minimum(tmp_path, offset_ns, expected):
 
     assert report["verdict"] == expected
     _assert_iterative_quality(report, policy, True)
-    if offset_ns == 0:
+    if expected == "PASS":
+        assert report["speedup"] > 1
+    else:
+        assert report["speedup"] is None
         reason, = report["reasons"]
         assert "did not improve" in reason and "minimum 0%" in reason
 
