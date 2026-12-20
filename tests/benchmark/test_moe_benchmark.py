@@ -2,7 +2,9 @@
 
 import copy
 import errno
+import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -33,8 +35,9 @@ def fixture_run(tmp_path):
     Rank 0 takes 10/5ms and rank 1 takes 12/6ms. The expected score is 2,
     and suite latency is 6, using rank MAX rather than rank-0 latency.
     """
-    task = {"cases": [{"id": "timed", "measured": True},
-                      {"id": "edge", "measured": False}],
+    task = {"cases": [{"id": "timed", "measured": True, "rank_tokens": [2, 2]},
+                      {"id": "edge", "measured": False, "rank_tokens": [0, 1]}],
+            "tolerance": {"nrmse": 0.01},
             "measurement": {"warmups": 0, "samples_per_pair": 1}}
     _write(tmp_path / "task/task.json", task)
     cases = [{"id": "timed", "baseline_median_ms": 12.0, "candidate_median_ms": 6.0,
@@ -47,25 +50,31 @@ def fixture_run(tmp_path):
     ranks = []
     for rank in (0, 1):
         calls = []
-        for case, seed in (("timed", 100000), ("timed", 100001),
-                           ("edge", 110000), ("edge", 110001)):
+
+        def add_calls(case, seed, phase, pair=None, sample=None):
             for label in ("baseline", "candidate"):
-                calls.append({"case_id": case, "seed": seed, "label": label,
-                              "phase": "correctness", "variant": "standard",
-                              "pair": None, "sample": None, "included_in_score": False})
-        for phase, variant, scored in (("shape_warmup", "shape_warmup", False),
-                                       ("measurement", "standard", True)):
-            for label in ("baseline", "candidate"):
-                calls.append({"case_id": "timed", "seed": 100100, "label": label,
-                              "phase": phase, "variant": variant, "pair": 0, "sample": 0,
-                              "included_in_score": scored})
+                calls.append({"case_id": case, "seed": seed, "label": label, "phase": phase,
+                              "variant": "shape_warmup" if phase == "shape_warmup" else "standard",
+                              "pair": pair, "sample": sample,
+                              "included_in_score": phase == "measurement"})
+
+        add_calls("timed", 100000, "correctness")
+        add_calls("timed", 100001, "correctness")
+        add_calls("timed", 100100, "shape_warmup", 0, 0)
+        add_calls("timed", 100100, "measurement", 0, 0)
+        add_calls("edge", 110000, "correctness")
+        add_calls("edge", 110001, "correctness")
         samples = []
         for call in calls:
             latency = (10.0 + 2 * rank) / (2 if call["label"] == "candidate" else 1)
+            data = f"{rank}-{call['seed']}-{call['variant']}".encode()
+            if rank == 0 and call["case_id"] == "edge":
+                data = b""
             call.update(all_ranks_correct=True, local_elapsed_ms=latency,
-                        input_sha256=f"rank{rank}-{call['seed']}-{call['variant']}",
-                        checks={k: True for k in ("shape_dtype_device", "finite", "values",
-                                                  "nrmse_pass", "input_parameters_preserved")})
+                        input_sha256=hashlib.sha256(data).hexdigest(),
+                        checks={"shape_dtype_device": True, "finite": True, "values": True,
+                                "nrmse_pass": True, "input_parameters_preserved": True,
+                                "nrmse": 0.0, "max_abs_error": 0.0})
             if call["included_in_score"]:
                 sample = {k: call[k] for k in ("case_id", "seed", "label", "pair", "sample",
                                                "local_elapsed_ms", "input_sha256")}
@@ -94,6 +103,106 @@ def test_complete_two_rank_result_is_recomputed(fixture_run):
     assert result["completed"] and result["correctness"] == "PASS"
     assert result["speedup"] == 2.0 and result["metrics"]["suite_latency_ms"] == 6.0
     assert (root / "results/rank-0.json").read_bytes() == before
+
+
+def _check_unscored(fixture_run, rank):
+    root, _, ranks, *_ = fixture_run
+    _write(root / f"results/rank-{rank}.json", ranks[rank])
+    result = _adjudicate(fixture_run)
+    assert result["status"] == "infrastructure_failure"
+    assert result["correctness"] == "INCONCLUSIVE"
+    assert result["round_consumed"] is True
+    assert result["speedup"] is None and result["metrics"] == {}
+    return result["error"]
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+@pytest.mark.parametrize("change", [
+    "different_input", "warmup_reused", "late_warmup", "flipped_warmup", "flipped_samples",
+    "swapped_seeds", "wrong_variant", "bool_pair", "float_seed", "bool_sample",
+])
+def test_paired_forward_evidence_must_follow_the_grader(fixture_run, rank, change):
+    record = fixture_run[2][rank]
+    calls, samples = record["calls"], record["samples"]
+    if change == "different_input":
+        # The sample still agrees with its own call. Only its partner disagrees.
+        calls[7]["input_sha256"] = samples[1]["input_sha256"] = "a" * 64
+    elif change == "warmup_reused":
+        for warm in calls[4:6]:
+            warm["input_sha256"] = calls[6]["input_sha256"]
+    elif change == "late_warmup":
+        calls[4:8] = calls[6:8] + calls[4:6]
+    elif change == "flipped_warmup":
+        calls[4], calls[5] = calls[5], calls[4]
+    elif change == "flipped_samples":
+        samples.reverse()
+    elif change == "swapped_seeds":
+        calls[:4] = calls[2:4] + calls[:2]
+    elif change == "wrong_variant":
+        calls[4]["variant"] = "standard"
+    elif change == "bool_pair":
+        calls[6]["pair"] = False
+    elif change == "float_seed":
+        calls[0]["seed"] = float(calls[0]["seed"])
+    elif change == "bool_sample":
+        samples[1]["sample"] = False
+    assert _check_unscored(fixture_run, rank)
+
+
+@pytest.mark.parametrize("digest", [
+    None, False, "a" * 63, "A" * 64, "x" * 64, "a" * 64 + "\n", hashlib.sha256(b"").hexdigest(),
+])
+def test_even_matching_nonempty_inputs_need_valid_digests(fixture_run, digest):
+    for call in fixture_run[2][0]["calls"][:2]:
+        call["input_sha256"] = digest
+    assert "input" in _check_unscored(fixture_run, 0).lower()
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+def test_only_zero_token_inputs_may_repeat(fixture_run, rank):
+    # Like the frozen pack, only a correctness case can have an empty rank.
+    calls = fixture_run[2][rank]["calls"]
+    if rank == 0:
+        for call in calls[-2:]:
+            call["input_sha256"] = "a" * 64
+    else:
+        for call in calls[-2:]:
+            call["input_sha256"] = calls[-4]["input_sha256"]
+    assert "input" in _check_unscored(fixture_run, rank).lower()
+
+
+@pytest.mark.parametrize("field", ["nrmse", "max_abs_error"])
+@pytest.mark.parametrize("value", [None, True, -0.01, "0", math.nan, math.inf, 10**400])
+def test_numeric_errors_must_support_the_pass_flags(fixture_run, field, value):
+    fixture_run[2][1]["calls"][4]["checks"][field] = value
+    assert _check_unscored(fixture_run, 1)
+
+
+@pytest.mark.parametrize("field", ["nrmse", "max_abs_error"])
+def test_correctness_only_calls_also_need_both_errors(fixture_run, field):
+    del fixture_run[2][0]["calls"][-1]["checks"][field]
+    assert field in _check_unscored(fixture_run, 0)
+
+
+def test_input_freshness_is_local_to_each_case_and_rank(fixture_run):
+    root, _, ranks, *_ = fixture_run
+    # Equal digests outside the same rank and case are not proof of reuse.
+    other_rank = ranks[0]["calls"][0]["input_sha256"]
+    for call in ranks[1]["calls"][:2] + ranks[1]["calls"][-2:]:
+        call["input_sha256"] = other_rank
+    _write(root / "results/rank-1.json", ranks[1])
+    assert _adjudicate(fixture_run)["speedup"] == 2.0
+
+
+def test_only_nrmse_has_an_absolute_ceiling(fixture_run):
+    root, task, ranks, *_ = fixture_run
+    checks = ranks[1]["calls"][7]["checks"]
+    limit = task["tolerance"]["nrmse"]
+    checks.update(nrmse=limit, max_abs_error=0.1)
+    _write(root / "results/rank-1.json", ranks[1])
+    assert _adjudicate(fixture_run)["speedup"] == 2.0
+    checks["nrmse"] = math.nextafter(limit, math.inf)
+    assert "nrmse" in _check_unscored(fixture_run, 1).lower()
 
 
 @pytest.mark.parametrize("status,returncode", [("timeout", 0), ("failed", 2), ("cancelled", -9)])
@@ -145,6 +254,21 @@ def test_candidate_failure_is_not_an_infrastructure_retry(fixture_run, phase, ki
     result = _adjudicate(fixture_run, status="failed", returncode=2)
     assert result["correctness"] == expected and result["speedup"] is None
     assert result["round_consumed"] is (expected == "FAIL")
+
+
+def test_invalid_candidate_output_may_have_null_errors(fixture_run):
+    root, _, ranks, *_ = fixture_run
+    record = ranks[1]
+    record.update(completed=False, correctness="FAIL", phase="trusted_output_validation",
+                  failure_kind="candidate_invalid_output", samples=[], calls=record["calls"][:2])
+    call = record["calls"][-1]
+    call["all_ranks_correct"] = False
+    call["checks"].update(shape_dtype_device=False, nrmse=None, max_abs_error=None)
+    del call["checks"]["nrmse_pass"]
+    _write(root / "results/rank-1.json", record)
+    result = _adjudicate(fixture_run, status="failed", returncode=2)
+    assert result["status"] == "candidate_failure" and result["correctness"] == "FAIL"
+    assert result["round_consumed"] is True and result["speedup"] is None
 
 
 def test_cleanup_failure_does_not_erase_consumed_candidate(fixture_run):
