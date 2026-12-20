@@ -6,13 +6,26 @@
 import ctypes
 import hashlib
 import math
+import pickle
 import statistics
+import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
 from ..artifacts import sha256
+
+_LOAD_ERRORS = (
+    OSError,
+    EOFError,
+    ValueError,
+    KeyError,
+    TypeError,
+    RuntimeError,
+    pickle.PickleError,
+    zipfile.BadZipFile,
+)
 
 METRICS = ("max_abs", "eta_fro", "p999_abs", "signed_bias", "norm_ratio")
 METRICS_VERSION = "inferrsi-numerical-ruler-v1"
@@ -65,7 +78,10 @@ DEFINITIONS = {
     "eta_fro": (
         "scale-normalized Frobenius error ||candidate - ruler||_2 / max(||scale||_2, 1e-300)"
     ),
-    "p999_abs": "99.9th percentile of |candidate - ruler| over active finite elements",
+    "p999_abs": (
+        "99.9th percentile of |candidate - ruler| over active finite elements (exact up to "
+        "2^22 elements; rank-uniform subsample of 2^22 sorted magnitudes above that)"
+    ),
     "signed_bias": "magnitude of the mean signed error |sum(candidate - ruler)| / N",
     "norm_ratio": "relative L2 norm collapse or inflation |1 - ||candidate||_2 / ||ruler||_2|",
     "aggregate": "median of each metric's budget_ratio over the complete measured sample set",
@@ -207,8 +223,8 @@ class NumericalRulerGate:
         if (
             not isinstance(fields, tuple)
             or not fields
-            or len(set(fields)) != len(fields)
             or any(not isinstance(f, str) or not f.strip() for f in fields)
+            or len(set(fields)) != len(fields)
         ):
             raise ValueError("matched_controls must be a nonempty tuple of distinct field names")
         object.__setattr__(self, "multipliers", _frozen_multipliers(self.multipliers))
@@ -266,6 +282,7 @@ class TensorArtifact:
             ):
                 raise ValueError("valid_tokens must be an integer within shape[padding_dim]")
         if self.sha256 is None:
+            # In-memory digest over raw buffer bytes; file-backed step evidence uses load_tensor().
             cpu_t = self.tensor.detach().cpu().contiguous()
             raw = ctypes.string_at(cpu_t.data_ptr(), int(cpu_t.numel()) * int(cpu_t.element_size()))
             header = f"{dtype_name}:{tuple(int(d) for d in shape)}:".encode("utf-8")
@@ -680,14 +697,6 @@ def measure_sample(
     c_fin = cand64[ruler_fin]
     s_fin = scale64 if scale64 is not None else r_fin.abs()
 
-    # Scale-normalized relative metrics are undefined when a reference norm is identically zero
-    # on a positive error; check reference norm validity for norm_ratio and eta_fro.
-    if float(torch.linalg.vector_norm(s_fin)) == 0.0 and float((c_fin - r_fin).abs().max()) > 0.0:
-        if float(torch.linalg.vector_norm(r_fin)) == 0.0:
-            # Exact-zero ruler: absolute errors still have a valid bar, while norm_ratio / eta_fro
-            # against 0 use _TINY denominator and strictly exceed a 0 bar.
-            pass
-
     ref_m = _error_metrics(torch, p_fin, r_fin, s_fin)
     floor_m = _floor_metrics(torch, r_fin, contract.dtype, s_fin, gate.bias_sigma)
     cand_m = _error_metrics(torch, c_fin, r_fin, s_fin)
@@ -759,6 +768,11 @@ def _aggregate_violations(median_metrics: Mapping, limit: float) -> list[str]:
 
 def _validate_sample_artifacts(sample: Mapping) -> set[str]:
     artifacts = sample.get("artifacts")
+    if sample.get("status") == "MEASURED":
+        if not isinstance(artifacts, Mapping) or not {"ruler", "precision_ref"} <= set(artifacts):
+            raise ValueError(
+                f"measured sample {sample['id']} requires ruler and precision_ref artifacts"
+            )
     if artifacts is None:
         return set()
     if not isinstance(artifacts, Mapping):
@@ -1007,7 +1021,7 @@ def compare_tensors(
                     valid_tokens=entry.get("valid_tokens"),
                     padding_dim=entry.get("padding_dim", 0),
                 )
-            except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+            except _LOAD_ERRORS as error:
                 reasons.append(f"{role}_undecodable: {type(error).__name__}")
                 continue
             if entry.get("sha256") not in (None, artifact.sha256):
@@ -1038,7 +1052,7 @@ def compare_tensors(
                     valid_tokens=entry.get("valid_tokens"),
                     padding_dim=entry.get("padding_dim", 0),
                 )
-            except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+            except _LOAD_ERRORS as error:
                 reasons.append(f"metamorphic[{rule.name}]_undecodable: {type(error).__name__}")
                 continue
             if entry.get("sha256") not in (None, artifact.sha256):

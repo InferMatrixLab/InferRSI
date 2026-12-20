@@ -56,7 +56,17 @@ HARNESS_SETTINGS = {
 def _measured_record(sample_id: str, ratio: float = 0.5, **overrides) -> dict:
     metrics = {name: ratio for name in METRICS}
     metrics.update(overrides)
-    return {"id": sample_id, "status": "MEASURED", "reasons": [], "metrics": metrics}
+    return {
+        "id": sample_id,
+        "status": "MEASURED",
+        "reasons": [],
+        "metrics": metrics,
+        "artifacts": {
+            "ruler": {"dtype": "float64", "shape": [4, 8], "sha256": "a" * 64},
+            "precision_ref": {"dtype": "bfloat16", "shape": [4, 8], "sha256": "b" * 64},
+            "candidate": {"dtype": "bfloat16", "shape": [4, 8], "sha256": "c" * 64},
+        },
+    }
 
 
 def _missing_record(sample_id: str) -> dict:
@@ -100,6 +110,7 @@ def test_module_imports_without_loading_torch():
     [
         {"matched_controls": ()},
         {"matched_controls": ["core_precision"]},
+        {"matched_controls": ({"bad": 1},)},
         {"matched_controls": ("core_precision", "core_precision")},
         {"multipliers": {"max_abs": 2.0}},
         {"multipliers": {**MULTIPLIERS, "max_abs": 0.0}},
@@ -484,6 +495,13 @@ def test_retained_evidence_validation_and_step_tamper_detection_without_torch(tm
             dataset=DATASET,
             retained_evidence={"tensors/cand.pt": "0" * 64},
         )
+    with pytest.raises(ValueError, match="ruler and precision_ref"):
+        summarize(
+            [{k: v for k, v in rec.items() if k != "artifacts"}],
+            CONTRACT,
+            GATE,
+            dataset=DATASET,
+        )
 
     settings = HARNESS_SETTINGS["frozen benchmark and bound"]
     ok = _inspect_harness(tmp_path, report, settings)
@@ -613,6 +631,14 @@ def test_compare_tensors_verifies_file_hashes_and_weights_only_loading(tmp_path)
     after_tamper = inspect_project_step(tmp_path, settings, step_def, {"status": "completed"})
     assert after_tamper["status"] == "infrastructure_failure"
     assert after_tamper["reason"] == "retained_quality_evidence_changed"
+
+    corrupt_pt = tmp_path / "corrupt.pt"
+    corrupt_pt.write_bytes(b"PK\x03\x04truncated-archive")
+    corrupt_report = compare_tensors(
+        [make_entry("corrupt_cand", corrupt_pt)], CONTRACT, GATE, dataset=DATASET
+    )
+    assert corrupt_report["verdict"] == "INCONCLUSIVE"
+    assert corrupt_report["samples"][0]["reasons"][0].startswith("candidate_undecodable:")
 
     with pytest.raises(ValueError, match="inside step_dir"):
         compare_tensors(
