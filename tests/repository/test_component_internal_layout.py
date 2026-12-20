@@ -1,4 +1,4 @@
-"""Guard component-internal layout after the accepted #1593 PR 1 and PR 2 extractions."""
+"""Guard component-internal layout after the accepted #1593 PR 1, PR 2 and PR 3 extractions."""
 
 from __future__ import annotations
 
@@ -15,6 +15,9 @@ APPS_ROOT = REPO / "src/inferrsi/apps"
 MANAGER_INIT = REPO / "src/inferrsi/harness/manager/__init__.py"
 STATIC_ROUND_MODULE = "inferrsi.harness.manager._static_round"
 MANAGER_PACKAGE = "inferrsi.harness.manager"
+PACKAGE_ROOT = REPO / "src/inferrsi"
+BOX_ROOT = REPO / "src/inferrsi/box"
+BOX_KERNEL = "inferrsi.box.kernel"
 
 
 def _cli_init_tree() -> ast.AST:
@@ -120,3 +123,14 @@ def test_manager_package_does_not_export_static_round_view():
     assert "static_round_view" not in exported
     assert "public_static_round_record" not in imported_names
     assert "public_static_round_record" not in exported
+
+
+def test_production_code_outside_box_does_not_import_box_kernel():
+    offenders = []
+    for path in sorted(PACKAGE_ROOT.rglob("*.py")):
+        if path.is_relative_to(BOX_ROOT):
+            continue
+        imported = _imported_modules(path)
+        if any(name == BOX_KERNEL or name.startswith(BOX_KERNEL + ".") for name in imported):
+            offenders.append(str(path.relative_to(REPO)))
+    assert offenders == []
