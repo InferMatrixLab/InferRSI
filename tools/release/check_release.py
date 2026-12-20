@@ -413,8 +413,8 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
             raise ValueError("Plugin ZIP must contain the inferrsi-feedback skill")
         for name in ("submit_optimization_record.py", "optimization_records.py",
                      "evidence_archives.py"):
-            path = f"{feedback}/scripts/{name}"
-            if (path not in names or hashlib.sha256(archive.read(path)).hexdigest()
+            helper_path = f"{feedback}/scripts/{name}"
+            if (helper_path not in names or hashlib.sha256(archive.read(helper_path)).hexdigest()
                     != manifest.get("feedback_files", {}).get(name)):
                 raise ValueError("Plugin feedback helper missing or checksum mismatch")
         archive.getinfo(f"{plugin}/README.md")

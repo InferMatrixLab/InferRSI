@@ -585,8 +585,7 @@ function createRemoteManager({
     }
     if (request.operation === 'cli') {
       const args = checkedArgs(request.args);
-      const taskIntake = args[0] === 'task' && args[1] === 'intake';
-      if (!taskIntake && !['doctor', 'knowledge', 'find', 'collect', 'read', 'resource', 'context', 'skills',
+      if (!args.length || !['doctor', 'knowledge', 'find', 'collect', 'read', 'resource', 'context', 'skills',
         'plan', 'run', 'status', 'report', 'session', 'evidence', 'campaign', 'export',
         '--help', '-h', '--version'].includes(args[0])) {
         fail('invalid_cli');

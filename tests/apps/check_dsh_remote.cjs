@@ -350,16 +350,13 @@ async function main() {
     const search = await manager.run(sessionId, id, { operation: 'cli', args: findArgs });
     assert.equal(search.exitCode, 0);
     assert.deepEqual(payloads.at(-1).args, findArgs);
-    for (const args of [
-      ['export', '--input', 'campaign', '--output', 'delivery'],
-      ['task', 'intake', 'evaluate', '--record', 'intake.json', '--json'],
-    ]) {
-      const response = await manager.run(sessionId, id, { operation: 'cli', args });
-      assert.equal(response.exitCode, 0);
-      assert.deepEqual(payloads.at(-1).args, args);
-    }
+    const exportArgs = ['export', '--input', 'campaign', '--output', 'delivery'];
+    const exported = await manager.run(sessionId, id, { operation: 'cli', args: exportArgs });
+    assert.equal(exported.exitCode, 0);
+    assert.deepEqual(payloads.at(-1).args, exportArgs);
     const beforeUnsupported = commands.length;
     for (const args of [['plugin', 'capabilities', '--json'], ['task', 'preview', '/remote/task.yaml', '--json'], ['evaluate'],
+      ['task', 'intake', 'evaluate', '--record', 'intake.json', '--json'],
       ['task', 'input'], ['feedback', 'publish']]) {
       await assert.rejects(manager.run(sessionId, id, { operation: 'cli', args }),
         error => error.code === 'invalid_cli');
