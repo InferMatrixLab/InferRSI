@@ -84,7 +84,7 @@ def prepared(tmp_path, concurrencies=(1,)):
     return root
 
 
-@pytest.mark.parametrize("terminal", [None, "length", "error"])
+@pytest.mark.parametrize("terminal", [None, "length", "abort", "error", "cancelled", "timeout"])
 def test_incomplete_or_truncated_audio_is_rejected(tmp_path, terminal):
     with service(events(terminal=terminal)) as url:
         result = tts._request(url, {"input": "fixture"}, tmp_path, "request", 2)
@@ -99,6 +99,36 @@ def test_pcm_sample_split_and_terminal_are_accepted(tmp_path, chunked):
     assert result["success"]
     assert result["ttfa_seconds"] == result["chunks"][1]["seconds"]
     assert result["pcm_bytes"] == 480
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{}, {"finish_reason": None}, {"finish_reason": "timeout"}, {"finish_reason": "other"}],
+)
+def test_done_requires_natural_completion(tmp_path, fields):
+    stream = events(terminal=None)
+    stream.append({"type": "speech.audio.done", **fields})
+    with service(stream) as url:
+        doc = tts.collect(
+            prepared(tmp_path), tmp_path / "trial", endpoint=url, model="synthetic-model", timeout=2
+        )
+    assert doc["status"] == "request_failure"
+    assert not doc["cohorts"][0]["warmups"][0]["success"]
+
+
+@pytest.mark.parametrize("side", ["baseline", "candidate"])
+@pytest.mark.parametrize("fields", [{}, {"finish_reason": None}, {"finish_reason": "timeout"}])
+def test_replay_requires_natural_completion(comparison, capsys, side, fields):
+    directory = comparison[1] if side == "baseline" else comparison[2]
+    doc = tts.read(directory / "result.json")
+    row = doc["cohorts"][0]["requests"][-1]
+    row["terminal"] = {"type": "speech.audio.done", **fields}
+    tts.write(directory / (row["id"] + ".json"), row)
+    tts.write(directory / "result.json", doc)
+
+    report = tts.assess(*comparison)
+    assert (report["verdict"], report["speedup"]) == ("INCONCLUSIVE", None)
+    assert_cli_assessment(comparison, capsys, report, 2)
 
 
 def test_silent_audio_is_rejected(tmp_path):
