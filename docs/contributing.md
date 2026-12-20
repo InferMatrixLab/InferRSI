@@ -339,6 +339,11 @@ The ready test and installed-package jobs cover the declared minimum Python
 3.10 alongside Python 3.11. This matrix does not certify later Python releases
 or accelerator runtime compatibility.
 
+Each Ready `installed-package` job also grades the pinned Φ-Bench CPU task
+while `full-check` runs on another runner. After the core wheel smoke step,
+the grader uses a separate development environment. Each Python version
+must execute and pass the task and retains its own grading artifacts.
+
 The ready `host-compatibility` jobs on Windows and macOS are **advisory and
 non-blocking**. They continue to run the selected host tests and installed-wheel
 checks and retain available logs and artifacts, with job-level
