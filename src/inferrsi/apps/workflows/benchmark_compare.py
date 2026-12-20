@@ -1366,6 +1366,10 @@ def _campaign_settings(plan, trial, job_id):
         plain = trial["condition"] == "plain"
         wanted.update(task_source="benchmark", python=plan["config"]["python"],
                       diagnosis_required=not plain)
+        # Grade and collect both arms against the same packaged-task objective.
+        objective = POLICY["objective"]
+        wanted["selection"] = {"metric": objective["key"], "direction": objective["direction"],
+                               "initial_score": 1.0}
         wanted["grading_job"] = job_id if plain else None
         wanted["runtime_identity"] = _campaign_runtime(plan, trial)
     return wanted
@@ -1377,7 +1381,7 @@ def _matches_campaign(plan, trial, campaign_plan, host):
 
 
 def _linked_read(snapshot, campaign_id, references):
-    """Require a verified Find hit and its nonempty Read in the first submission."""
+    """Require a verified Find before its nonempty Read in the round's ordered inputs."""
     hits = {}
     for ref in references:
         if ref["kind"] not in ("knowledge_search", "delivered_context"):

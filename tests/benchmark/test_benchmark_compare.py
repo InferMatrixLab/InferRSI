@@ -1925,14 +1925,36 @@ def _plain_record(pair, trial, *, optimizer="plain"):
     return operation(pair, "collect", trial)["trial"]
 
 
+def test_inferrsi_rejects_different_selection_in_either_arm(experiment):
+    root, _, _ = _optimizer_pair(experiment)
+    plan = json.loads((root / "experiment.json").read_bytes())
+    host = {"job_id": "synthetic"}
+    for trial in plan["trials"]:
+        campaign = compare._campaign_settings(plan, trial, host["job_id"])
+        selection = {"direction": "maximize", "initial_score": 1.0, "metric": "speedup"}
+        assert campaign["selection"] == selection
+        assert compare._matches_campaign(plan, trial, campaign, host)
+        for change in ({"direction": "minimize"}, {"initial_score": 0.0}, {"metric": "score"}):
+            campaign["selection"] = {**selection, **change}
+            assert not compare._matches_campaign(plan, trial, campaign, host)
+        del campaign["selection"]
+        assert not compare._matches_campaign(plan, trial, campaign, host)
+
+
 def test_inferrsi_pair_uses_plain_grader_and_independent_finals(experiment):
     pair = _optimizer_pair(experiment)
     managed, plain = [t["id"] for t in pair[1]["trials"]]
     assert pair[1]["config"]["rounds"] == 1
     assert pair[1]["parameter_sources"]["rounds"] == "config"
-    _, treatment = finish(pair, managed, knowledge=True, factor=4, final_score=3)
+    managed_root, treatment = finish(pair, managed, knowledge=True, factor=4, final_score=3)
     assert treatment["eligible"], treatment["gaps"]
-    assert treatment["knowledge_delivery"]["capture"]["kind"] == "delivered_context"
+    snapshot, delivery, _ = compare.project(managed_root, export_id="comparison-read")
+    inputs = manager.read_session_records(managed_root)[1]["rounds"][0]["contexts"]
+    campaign_id = delivery["campaign"]["id"]
+    read = treatment["knowledge_delivery"]["capture"]
+    assert read["kind"] == "delivered_context"
+    assert compare._linked_read(snapshot, campaign_id, inputs) == read
+    assert compare._linked_read(snapshot, campaign_id, inputs[::-1]) is None
     agent = _plain_job(pair, plain)
     assert "--action grade" in operation(pair, "status")["next_action"]["grading"]
     campaign = agent.parent / "campaign"

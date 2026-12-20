@@ -46,7 +46,6 @@ def start(root: Path, *, settings: dict, task_source: Path, arguments: list[str]
         "candidate_name": "candidate.py", "working_candidate": "work/candidate.py",
         "baseline_path": baseline, "baseline_sha256": fingerprint,
         "comparison": {"protocol": "task_protocol"}, "service_lifetime": {"scope": "task_protocol"},
-        "selection": {"direction": "maximize", "initial_score": 1.0, "metric": "speedup"},
     }
     (root / "work").mkdir()
     (root / plan["working_candidate"]).write_bytes((root / baseline).read_bytes())
@@ -61,7 +60,8 @@ def start(root: Path, *, settings: dict, task_source: Path, arguments: list[str]
         "schema_version": 1, "plan_digest": binding, "started_at": started,
         "deadline": started + budget, "state": "active", "rounds": [],
         "contexts": [], "pending": None, "final": None,
-        "best": {"path": baseline, "sha256": fingerprint, "score": 1.0, "kind": "baseline"},
+        "best": {"path": baseline, "sha256": fingerprint,
+                 "score": plan["selection"]["initial_score"], "kind": "baseline"},
     })
 
 
