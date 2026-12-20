@@ -5,7 +5,13 @@ import shutil
 import pytest
 
 from inferrsi.apps.workflows.campaign import capture_context, create_campaign, verify_capture
-from inferrsi.knowledge.knowledge_find import find, installed_skill_root, load_corpus
+from inferrsi.knowledge.knowledge_find import (
+    Corpus,
+    Document,
+    find,
+    installed_skill_root,
+    load_corpus,
+)
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from tests.apps.test_codex_knowledge_search import _cli
 
@@ -14,6 +20,9 @@ DIFFUSION_CUE = "reproducible diffusion baseline correctness fixed seed end to e
 BASELINE_CUE = DIFFUSION_CUE + " design"
 BENCHMARK = "package:inferrsi.common.skills.inference_benchmark_design"
 DIFFUSION = "package:inferrsi.common.skills.video_diffusion_optimization"
+PORTABLE_METHODS = {BENCHMARK, DIFFUSION}
+BENCHMARK_ID = "inference_benchmark_design"
+DIFFUSION_ID = "video_diffusion_optimization"
 
 
 def _scoped(root, query, *flags, cli=_cli):
@@ -40,23 +49,74 @@ def legacy_cli(legacy_records, capsys, tmp_path, monkeypatch):
     return invoke
 
 
-def _check_portable_methods(root, cli, expected):
+def _portable_skill(identity, title, summary, body):
+    fields = {
+        "title": title, "summary": summary, "tags": "", "findings": "",
+        "applicability": "", "body": body,
+    }
+    return Document(identity, "skill", "candidate", f"{identity}/SKILL.md", title, summary, fields)
+
+
+def _isolated_portable_corpus(*extra):
+    benchmark = _portable_skill(
+        BENCHMARK_ID, "Inference benchmark design", "benchmark design",
+        "benchmark design correctness",
+    )
+    diffusion = _portable_skill(
+        DIFFUSION_ID, "Video diffusion optimization", "diffusion baseline",
+        "reproducible diffusion baseline correctness fixed seed end to end",
+    )
+    return Corpus([benchmark, diffusion, *extra])
+
+
+def _check_portable_methods(root, cli):
     create_campaign(root, "diffusion", backend="cuda")
     found, doc = _scoped(root, DIFFUSION_CUE, "--limit", "2", cli=cli)
     assert found["matched"] > len(found["items"]) == len(doc["items"]) == 2
-    assert [h["material_ref"] for h in found["items"]] == expected
+    replay, _ = _scoped(root, DIFFUSION_CUE, "--limit", "2", cli=cli)
+    assert [hit["material_ref"] for hit in replay["items"]] == [
+        hit["material_ref"] for hit in found["items"]
+    ]
     for hit in found["items"]:
+        _, opened = cli(root, *hit["read_args"])
+        assert len(json.loads(opened)["content"].encode()) == hit["next_read_content_bytes"]
+    candidates, candidate_doc = _scoped(root, DIFFUSION_CUE, "--limit", "32", cli=cli)
+    assert candidate_doc["request"]["backend"] == "cuda"
+    portable = [hit for hit in candidates["items"] if hit["material_ref"] in PORTABLE_METHODS]
+    assert {hit["material_ref"] for hit in portable} == PORTABLE_METHODS
+    for hit in portable:
         _, opened = cli(root, *hit["read_args"])
         assert len(json.loads(opened)["content"].encode()) == hit["next_read_content_bytes"]
 
 
 def test_campaign_search_returns_portable_methods_and_records_counts(tmp_path):
-    # Unscoped Find excludes split Records, changing corpus weights for this query.
-    _check_portable_methods(tmp_path, _cli, [DIFFUSION, BENCHMARK])
+    # Unscoped Find excludes split Records; live IDF must not pin a Top-2 order.
+    _check_portable_methods(tmp_path, _cli)
 
 
-def test_released_campaign_search_preserves_portable_method_order(tmp_path, legacy_cli):
-    _check_portable_methods(tmp_path, legacy_cli, [BENCHMARK, DIFFUSION])
+def test_released_campaign_search_returns_portable_methods(tmp_path, legacy_cli):
+    _check_portable_methods(tmp_path, legacy_cli)
+
+
+def test_isolated_portable_method_order_follows_query_terms():
+    corpus = _isolated_portable_corpus()
+    diffusion = find(DIFFUSION_CUE, corpus, limit=2)
+    baseline = find(BASELINE_CUE, corpus, limit=2)
+    assert [item["id"] for item in diffusion["items"]] == [DIFFUSION_ID, BENCHMARK_ID]
+    assert [item["id"] for item in baseline["items"]] == [BENCHMARK_ID, DIFFUSION_ID]
+
+
+def test_isolated_portable_methods_survive_an_unrelated_skill():
+    noise = _portable_skill(
+        "rdma_fabric_tuning", "RDMA fabric tuning", "Tune RoCEv2 paths.",
+        "Unrelated RDMA RoCEv2 GPUDirect Storage notes.",
+    )
+    corpus = _isolated_portable_corpus(noise)
+    found = find(DIFFUSION_CUE, corpus, limit=8)
+    assert {DIFFUSION_ID, BENCHMARK_ID} <= {item["id"] for item in found["items"]}
+    assert [item["id"] for item in found["items"][:2]] == [DIFFUSION_ID, BENCHMARK_ID]
+    baseline = find(BASELINE_CUE, corpus, limit=2)
+    assert [item["id"] for item in baseline["items"]] == [BENCHMARK_ID, DIFFUSION_ID]
 
 
 def test_unscoped_campaign_routes_to_methods_without_exposing_whole_records(tmp_path):

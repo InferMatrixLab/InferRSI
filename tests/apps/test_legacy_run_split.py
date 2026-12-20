@@ -242,8 +242,8 @@ def test_run_rules_reject_invalid_min_improvement_pct(threshold):
 )
 def test_evaluate_and_summary_exclude_invalid_raw_metrics(bad_metric):
     rules = legacy_evaluation.run_rules(RunSpec(repo=".", repetitions=1))
-    assert legacy_run_v0._summary([{"status": "completed", "metric": bad_metric}]) is None
-    mixed = legacy_run_v0._summary([
+    assert legacy_run_v0.summary([{"status": "completed", "metric": bad_metric}]) is None
+    mixed = legacy_run_v0.summary([
         {"status": "completed", "metric": 100.0},
         {"status": "completed", "metric": bad_metric},
     ])
@@ -343,8 +343,13 @@ def test_retired_root_entries_no_longer_import(name):
     assert not hasattr(sys.modules["inferrsi"], name)
 
 
+def test_legacy_run_v0_summary_is_public_and_has_no_private_alias():
+    with pytest.raises(ImportError):
+        from inferrsi.benchmark.legacy_run_v0 import _summary  # noqa: F401
+
+
 def test_canonical_entries_hold_the_objects_the_root_entries_forwarded():
-    assert legacy_evaluation._summary is legacy_run_v0._summary
+    assert legacy_evaluation._summary is legacy_run_v0.summary
     assert legacy_evaluation.read_metric is metrics.read_metric
     assert legacy_evaluation.evaluate.__module__ == "inferrsi.apps.legacy.evaluation"
     assert legacy_reporting.write_report.__module__ == "inferrsi.apps.legacy.reporting"

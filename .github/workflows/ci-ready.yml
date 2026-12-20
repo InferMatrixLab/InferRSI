@@ -72,6 +72,10 @@ jobs:
       - name: Temp filesystem bytes before parallel pytest
         continue-on-error: true
         run: df -B1 --output=size,used,avail "${TMPDIR:-/tmp}"
+      - name: Sample runner counters before parallel pytest
+        id: runner-start
+        continue-on-error: true
+        run: python -I -B tests/repository/ready_runner_counters.py
       - name: Tests (smoke + unit)
         id: parallel-tests
         # Four workers match the standard runner's CPUs; durations keep slow tests visible.
@@ -91,6 +95,13 @@ jobs:
             ${{ runner.temp }}/pytest-parallel.xml
             ${{ runner.temp }}/pytest-parallel.log
           if-no-files-found: warn
+      # Include the upload so the existing test/report pair stays together even on failure.
+      - name: Report runner counters through parallel pytest upload
+        if: ${{ !cancelled() && (steps.parallel-tests.outcome == 'success' || steps.parallel-tests.outcome == 'failure') }}
+        continue-on-error: true
+        env:
+          READY_COUNTER_START: ${{ steps.runner-start.outputs.snapshot }}
+        run: python -I -B tests/repository/ready_runner_counters.py
       - name: Temp filesystem bytes after parallel pytest
         if: ${{ !cancelled() }}
         continue-on-error: true

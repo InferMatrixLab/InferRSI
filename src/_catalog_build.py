@@ -1,5 +1,3 @@
-"""Setuptools hooks for ordinary skill catalogs. No discovery in installed code."""
-
 from __future__ import annotations
 
 import hashlib
@@ -30,7 +28,6 @@ def _digest(library: Path, outputs: dict[str, bytes]) -> str:
 
 
 def _checkout_catalog(project: Path) -> dict[str, bytes]:
-    # Isolated build environments have no editable installation.
     sys.path.insert(0, str(project / "src"))
     try:
         from inferrsi.knowledge.atomic._skill_build import build_catalog
@@ -61,7 +58,6 @@ def stage_catalog(project: Path, destination: Path, *, sdist: bool) -> None:
             if path.resolve() != target.resolve() / name:
                 raise ValueError(f"Unexpected link in catalog output: {name}")
             path.parent.mkdir(exist_ok=True)
-            # sdist may hard-link source files. Never overwrite the source inode.
             path.unlink(missing_ok=True)
             with path.open("xb") as stream:
                 stream.write(data)

@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import statistics
 from pathlib import Path
 
@@ -26,6 +27,7 @@ RANK_PHASES = (
     *(f"baseline_{phase}" for phase in RUN_PHASES), *CANDIDATE_PHASES,
 )
 RANK_FAILURE_KINDS = ("", "candidate_invalid_output", "baseline_invalid_output")
+EMPTY_INPUT_SHA256 = hashlib.sha256(b"").hexdigest()
 
 LAUNCHER_SOURCE = (
     "from pathlib import Path\nimport runpy, sys\n"
@@ -157,23 +159,89 @@ def _hashes(root: Path, names) -> dict:
     return {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in names}
 
 
-def _expected_calls(task: dict, pairs: int) -> dict:
-    expected = {}
-    measure = task["measurement"]
+def _paired_inputs(index, case, measure, pairs):
+    """Yield one entry for each pair of forwards in grader execution order."""
+    base = 100000 + index * 10000
+    for i in range(2):
+        yield base + i, "correctness", None, None
+    if not case["measured"]:
+        return
+    for i in range(measure["warmups"]):
+        yield base + 10 + i, "warmup", None, None
+    for pair in range(pairs):
+        for sample in range(measure["samples_per_pair"]):
+            seed = base + 100 + pair * 100 + sample
+            yield seed, "shape_warmup", pair, sample
+            yield seed, "measurement", pair, sample
+
+
+def _matches(row, case_id, seed, label, pair, sample):
+    # JSON booleans and floats can compare equal to integer positions in Python.
+    return (isinstance(row, dict) and row["case_id"] == case_id and row["label"] == label
+            and type(row["seed"]) is int and row["seed"] == seed
+            and type(row["pair"]) is type(pair) and row["pair"] == pair
+            and type(row["sample"]) is type(sample) and row["sample"] == sample)
+
+
+def _check_forward(call, tolerance):
+    checks = call["checks"]
+    flags = ("shape_dtype_device", "input_parameters_preserved", "finite", "values", "nrmse_pass")
+    if (call["all_ranks_correct"] is not True or not all(checks.get(k) is True for k in flags)
+            or not _positive(call["local_elapsed_ms"])):
+        raise ValueError("Invalid forward verification")
+    for field in ("nrmse", "max_abs_error"):
+        value = checks.get(field)
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"Invalid forward {field}")
+    if checks["nrmse"] > tolerance["nrmse"]:
+        raise ValueError("Forward nrmse exceeds the frozen tolerance")
+
+
+def _check_inputs(first, second, empty, seen):
+    digest = first.get("input_sha256")
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+        raise ValueError("Invalid forward input digest")
+    if second.get("input_sha256") != digest:
+        raise ValueError("Paired inputs differ")
+    if (digest == EMPTY_INPUT_SHA256) != empty:
+        raise ValueError("Empty input digest disagrees with rank token count")
+    if not empty and digest in seen:
+        raise ValueError("Reused input across seeds or variants")
+    seen.add(digest)
+
+
+def _validate_rank(task, rank, pairs):
+    """Replay both arrays in lockstep. Their positions are the only order evidence."""
+    calls = iter(rank["calls"])
+    samples = iter(rank["samples"])
     for index, case in enumerate(task["cases"]):
-        base = 100000 + index * 10000
-        calls = [(base + i, "correctness", "standard", None, None, False) for i in range(2)]
-        if case["measured"]:
-            calls += [(base + 10 + i, "warmup", "standard", None, None, False)
-                      for i in range(measure["warmups"])]
-            calls += [(base + 100 + pair * 100 + sample, phase, variant, pair, sample, timed)
-                      for pair in range(pairs) for sample in range(measure["samples_per_pair"])
-                      for phase, variant, timed in (("shape_warmup", "shape_warmup", False),
-                                                    ("measurement", "standard", True))]
-        for seed, phase, variant, pair, sample, timed in calls:
-            for label in ("baseline", "candidate"):
-                expected[(case["id"], seed, label, phase, variant, pair, sample)] = timed
-    return expected
+        case_id = case["id"]
+        empty = case["rank_tokens"][rank["rank"]] == 0
+        seen = set()
+        for seed, phase, pair, sample in _paired_inputs(index, case, task["measurement"], pairs):
+            variant = "shape_warmup" if phase == "shape_warmup" else "standard"
+            timed = phase == "measurement"
+            odd = pair is not None and pair % 2 == 1
+            labels = ("candidate", "baseline") if odd else ("baseline", "candidate")
+            forwards = (next(calls, None), next(calls, None))
+            for label, call in zip(labels, forwards):
+                if (not _matches(call, case_id, seed, label, pair, sample)
+                        or call["phase"] != phase or call["variant"] != variant
+                        or call["included_in_score"] is not timed):
+                    raise ValueError(f"Expected {case_id} {phase} call for {label} at seed {seed}")
+                _check_forward(call, task["tolerance"])
+                if timed:
+                    row = next(samples, None)
+                    if (not _matches(row, case_id, seed, label, pair, sample)
+                            or row["input_sha256"] != call["input_sha256"]
+                            or not _positive(row["local_elapsed_ms"])
+                            or row["local_elapsed_ms"] != call["local_elapsed_ms"]
+                            or not _positive(row["slowest_rank_elapsed_ms"])):
+                        raise ValueError(f"Invalid timed sample in {case_id} at seed {seed}")
+            _check_inputs(*forwards, empty, seen)
+    end = object()
+    if next(calls, end) is not end or next(samples, end) is not end:
+        raise ValueError("Unexpected extra forward calls or timed samples")
 
 
 def _score(task: dict, ranks: list[dict], summary: dict, pairs: int) -> dict:
@@ -182,40 +250,9 @@ def _score(task: dict, ranks: list[dict], summary: dict, pairs: int) -> dict:
             or any(type(r.get("rank")) is not int or r.get("completed") is not True
                    or r.get("correctness") != "PASS" or r.get("error") for r in ranks)):
         raise ValueError("Both ranks must complete correctly without errors")
-    expected = _expected_calls(task, pairs)
-    checks = ("shape_dtype_device", "input_parameters_preserved", "finite", "values", "nrmse_pass")
-    by_rank = []
     for rank in ranks:
-        observed = {}
-        for call in rank["calls"]:
-            key = tuple(call[k] for k in ("case_id", "seed", "label", "phase", "variant",
-                                          "pair", "sample"))
-            if (key in observed or key not in expected
-                    or call["included_in_score"] is not expected[key]
-                    or call["all_ranks_correct"] is not True
-                    or not all(call["checks"].get(k) is True for k in checks)
-                    or not _positive(call["local_elapsed_ms"])):
-                raise ValueError("Missing, duplicated or invalid forward verification")
-            observed[key] = call
-        if set(observed) != set(expected):
-            raise ValueError("Incomplete correctness/warmup/measurement calls")
-        samples = {}
-        for sample in rank["samples"]:
-            key = tuple(sample[k] for k in ("case_id", "seed", "label", "pair", "sample"))
-            call_key = key[:3] + ("measurement", "standard") + key[3:]
-            if (key in samples or call_key not in observed
-                    or sample["local_elapsed_ms"] != observed[call_key]["local_elapsed_ms"]
-                    or sample["input_sha256"] != observed[call_key]["input_sha256"]
-                    or not _positive(sample["slowest_rank_elapsed_ms"])):
-                raise ValueError("Invalid timed sample")
-            samples[key] = sample
-        if len(samples) != sum(expected.values()):
-            raise ValueError("Incomplete timed samples")
-        by_rank.append(samples)
-    if by_rank[0].keys() != by_rank[1].keys():
-        raise ValueError("Ranks disagree on timed calls")
-    for key, first in by_rank[0].items():
-        second = by_rank[1][key]
+        _validate_rank(task, rank, pairs)
+    for first, second in zip(ranks[0]["samples"], ranks[1]["samples"], strict=True):
         maximum = max(first["local_elapsed_ms"], second["local_elapsed_ms"])
         if (first["slowest_rank_elapsed_ms"] != second["slowest_rank_elapsed_ms"]
                 or not math.isclose(first["slowest_rank_elapsed_ms"], maximum, rel_tol=1e-6)):
@@ -224,7 +261,7 @@ def _score(task: dict, ranks: list[dict], summary: dict, pairs: int) -> dict:
     for case in task["cases"]:
         if not case["measured"]:
             continue
-        grouped = {label: [s["slowest_rank_elapsed_ms"] for s in by_rank[0].values()
+        grouped = {label: [s["slowest_rank_elapsed_ms"] for s in ranks[0]["samples"]
                            if s["case_id"] == case["id"] and s["label"] == label]
                    for label in ("baseline", "candidate")}
         b, c = (statistics.median(grouped[label]) for label in ("baseline", "candidate"))

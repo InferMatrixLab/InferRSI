@@ -450,7 +450,7 @@ def _freeze_box_round(args, staged, plan):
     from ...harness.executor.serving.box_resident import ROUND_PROFILE_PATH
     from ...harness.executor.serving.box_search import qualified_runtime_box_adapter
     from ...harness.records.atomic_json import atomic_write_json
-    from . import _box_search_profile
+    from . import box_search_profile
 
     settings = plan["evaluation_settings"]
     anchor = {"protocol_path": "frozen/protocol", "conditions": settings["conditions"]}
@@ -469,7 +469,7 @@ def _freeze_box_round(args, staged, plan):
     else:
         if "box_adapter" in settings:
             return _blocked("conflicting_box_enrollment_policy")
-        profile = _box_search_profile(args.box_profile)
+        profile = box_search_profile._box_search_profile(args.box_profile)
 
     config = {"registration": (settings["box_adapter"].get("qualified_registration")
                                if dynamic else profile.registration)}
