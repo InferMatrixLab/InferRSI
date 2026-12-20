@@ -1592,6 +1592,10 @@ def test_directory_retains_omission_reasons_without_skipped_content(session, cap
     }
     assert next(item for item in skipped if item["ref"] == "first")["path"] == "docs/extra.txt"
     assert {"ref": "second", "reason": "over_budget"} in skipped
+    # Preserve the source path without case folding or a variant prefix.
+    assert {"ref": "alias", "path": "docs/A.md", "reason": "duplicate_resource"} in skipped
+    assert {"ref": "conflict", "path": "docs/A.md", "reason": "path_collision"} in skipped
+    assert {"ref": "unsafe", "reason": "unsupported_path"} in skipped
     for private in ("private.md", "internal detail", "too long", "YWJj"):
         assert private not in json.dumps(capture)
 
