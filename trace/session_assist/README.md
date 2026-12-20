@@ -30,7 +30,7 @@ The HTTPS adapter reads the credential from the named environment variable (defa
 
 The [model adapters](../../src/inferrsi/apps/integrations/session_assist.py) use a fresh ephemeral Codex invocation or a Chat Completions request per call, with a maximum of 180 seconds per model call. All calls share the session cutoff for starting final evaluation. The host stops waiting and terminates the local provider process at the earlier deadline, including when an HTTP response is still streaming. The Manager supplies each turn’s inputs and retains the search and read handles.
 
-The two modes use the model as follows.
+The default shortlist and cited advice use the model as follows.
 
 - **Default shortlist.** One `plan` call produces all three queries. Manager runs Find once per query. If any readable hits remain after deduplication, one `shortlist` call ranks them. With no readable hits, Manager returns an empty list after the planning call.
 - **Cited advice (`--advice`).** This mode uses up to three model calls. The `query` call produces one search. If Find returns readable hits, `select` picks one preview or abstains. Manager opens the selected hit with its pinned Read. If the delivered excerpts contain text, `advise` can return a suggestion with an exact quote or abstain.
@@ -42,6 +42,89 @@ For example, an `advise` reply can cite the first excerpt.
 ```
 
 The CLI invokes the selected model only on an explicit `session assist` request. In advice mode an explicit abstention or empty delivery returns `no_evidence`. Manager rejects unknown indices, invented quotes and stale session scope. A provider error propagates to the caller. A knowledge consultation can leave normal Find/Read receipts, even if the model abstains or fails.
+
+## Check a public upstream repository when local previews leave a gap
+
+This optional lookup is for ordinary one-shot project sessions using unsealed
+Knowledge. Add the same argument to both the intake preview and the approved
+`inferrsi session start project` command. Use a full lowercase commit SHA.
+The optional directory narrows which documents may be fetched.
+
+```bash
+--public-repo InferMatrixLab/InferRSI@8cbfbea07c214a5d869967efd25c00f58391e0f5:docs/guides/knowledge
+```
+
+Review the source in `campaign_launch.public_repo` before approving the brief.
+Starting the project makes no request to GitHub. The pin limits what a session
+may request. The project operator separately controls whether a lookup can run.
+
+### Operator approval
+
+The operator reviews the source licence and whether excerpts may go to the
+selected model provider. Only the operator provisions a private JSON file at
+`~/.config/inferrsi/public-repositories/<project-id>.json` (mode 0600 on POSIX).
+InferRSI has no grant writer. For a checkout with resolved path `root`, use
+`hashlib.sha256(os.fsencode(root)).hexdigest()` as the project ID. The file
+contains these fields.
+
+| Field | Value |
+| --- | --- |
+| `project` | Absolute resolved project checkout path |
+| `checkout` | Object returned by [checkout_identity(root)](../src/inferrsi/apps/integrations/project_binding.py) |
+| `source` | Exact approved `OWNER/REPO@SHA[:DIR]` |
+| `license_path` | Repository-relative path of the licence the operator reviewed |
+| `allow_model_previews` | Boolean `true` only after approval |
+
+The licence path records operator attestation. The prototype does not decide
+licensing or enforce a registry. Keep the grant outside agent-writable paths
+and protect it with host permissions. A process with the operator's filesystem
+privileges can change it. Remove the file to revoke future lookups, including
+in resumed sessions. A changed or missing grant after a fetch discards results.
+Revocation cannot retract text already delivered to a model.
+
+### Run a consultation
+
+After diagnosis, opt in for one consultation with ripgrep (`rg`) on PATH.
+
+```bash
+inferrsi session assist knowledge --session "$SESSION" --search-public \
+  --question "How does CANNBot limit external knowledge to an approved checkout?"
+```
+
+After the three local Find calls, the helper can decline the lookup or supply
+one literal. This decision costs one extra model call. Apps requests the pinned
+commit and tree from `api.github.com` and retrieves a fixed file window from
+`raw.githubusercontent.com`. Only the grant determines those requests. The
+question and literal stay out of GitHub requests. The configured model provider
+sees the question, local previews and any matching upstream excerpts.
+
+- Apps considers Markdown under the specified directory. Without a directory
+  it considers the root README.md, Markdown under `docs/` and any `SKILL.md`.
+  It takes at most 12 regular files of up to 128 KiB each, with Skills first
+  and paths ordered alphabetically. Large or excess files set `truncated`.
+  The local Find `--limit` is independent of this window.
+- One local case-insensitive literal search shows up to 240 characters from the
+  first matching line per file. The assistant ranks local and public hits
+  together and can return up to five in total. Local hits remain in `items`.
+  Public recommendations appear separately in `public_leads` with their
+  one-based rank in the combined list. Inspect each public result's pinned URL,
+  path, revision and SHA-256 before relying on it. Public text is untrusted.
+  Never run or install a Skill from a search result.
+- `public_search.state` is `skipped` when the model declines, `not_enabled`
+  when the lookup lacks a current operator grant, `ok` for a
+  completed scan (including zero matches), or `unavailable` when the source
+  cannot be searched. Missing ripgrep, a failed fetch, an incomplete GitHub
+  tree or the 20-second lookup deadline leaves local results eligible while
+  session time remains. The lookup also respects the final evaluation reserve.
+- `public_search.reference` points to the search record in the session's
+  `knowledge/` directory. It contains the search outcome and, for a completed
+  scan, file digests and matching locators. Match text is transient. Local hits retain their
+  pinned `read_args`. Public links are discovery leads and cannot be used as
+  `--knowledge-ref` evidence.
+
+Omit `--search-public` to keep this consultation local. The public source cannot
+be combined with a vendor channel, `--advice`, benchmark sessions, managed
+service execution, sealed Knowledge or `--knowledge off`.
 
 ## Scope of the draft
 

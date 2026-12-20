@@ -46,6 +46,7 @@ class StartBenchmarkSession(_StartSession):
 @dataclass(frozen=True, kw_only=True)
 class StartProjectSession(_StartSession):
     repo: Path
+    public_repo: str | None = None
     include: list[str]
     protocol: Path
     instructions: Path

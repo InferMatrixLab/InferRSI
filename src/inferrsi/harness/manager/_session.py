@@ -223,6 +223,10 @@ def run_session(
         if type(reserve) not in (int, float) or not 0 < reserve < max_seconds:
             raise ValueError("Reserve time for final within the total budget")
         evaluation_prefix = shlex.split(request.evaluation_prefix)
+        if project and request.public_repo is not None:
+            if request.knowledge != "on" or lifetime == "attempt" or external_knowledge:
+                raise ValueError("--public-repo requires a one-shot project with --knowledge on "
+                                 "and no other external channel")
         if external_knowledge and request.knowledge != "on":
             raise ValueError("External knowledge requires --knowledge on")
         if external_knowledge and lifetime == "attempt":
@@ -370,6 +374,8 @@ def run_session(
         plan["service_lifetime"] = {"scope": "task_protocol"}
         if project and request.allow_final_continuation:
             plan["allow_final_continuation"] = True
+        if project and request.public_repo is not None:
+            plan["public_repo"] = request.public_repo
         if direction is not None:
             plan[direction_policy.POLICY_KEY] = direction
         if external_knowledge:

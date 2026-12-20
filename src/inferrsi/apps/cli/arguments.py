@@ -227,7 +227,12 @@ def _optimization_start(start, *, project):
                            help="Request a Box choice card during managed intake preparation")
         start.add_argument("--box-profile", type=Path,
                            help="Qualified registered profile for approved Box round reuse")
+        from ..integrations.public_repository import repository_spec
+
         start.add_argument("--repo", type=Path, required=True)
+        start.add_argument("--public-repo", type=repository_spec, metavar="OWNER/REPO@SHA[:DIR]",
+                           help="Pin one individually approved GitHub source for explicit "
+                                "knowledge assistant lookups")
         start.add_argument("--include", action="append", required=True,
                            help="Project-relative input file/directory; repeat for dependencies")
         start.add_argument("--protocol", type=Path, required=True)
@@ -1739,6 +1744,9 @@ def _session_arguments(commands) -> None:
                          "(default: OPENAI_API_KEY)")
     consult.add_argument("--limit", type=int, default=20,
                          help="Maximum Find hits per query (1 to 20, default 20)")
+    consult.add_argument("--search-public", action="store_true",
+                         help="Let the assistant consult the project's pinned public docs "
+                              "if local previews are insufficient (shortlist only)")
     consult.add_argument("--advice", action="store_true",
                          help="Read one source and return a suggestion with a verified quote")
 

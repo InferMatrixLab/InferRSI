@@ -1,5 +1,7 @@
 """Opt-in knowledge retrieval for an ordinary session."""
 
+import hashlib
+import os
 import time
 from pathlib import Path
 
@@ -8,25 +10,34 @@ from . import _state
 from ._runtime import session_runtime_identity
 
 
-def _scope(root):
+def _scope(root, *, public=False):
     with _state._locked(root):
-        plan, state = _state._load(root, read_only=True)
-        if service_io.is_service_record(plan):
-            raise ValueError("Assistant prototype requires an ordinary session")
-        if plan["runtime_identity"] != session_runtime_identity():
-            raise ValueError("Session requires its frozen runtime")
-        _state._active(state, reserve=plan["final_reserve_seconds"])
-        if _state._knowledge_round(plan, state) is None:
-            raise ValueError("No remaining knowledge round")
-        _state._diagnosis_reference(plan, state)
-        diagnosis = _state._diagnosis(state)
-        scope = {
-            "plan_digest": state["plan_digest"], "reference_epoch": state.get("reference_epoch"),
-            "round": _state._next_knowledge_round(plan, state),
-            "attempts": len(state.get("attempts", ())),
-            "diagnosis_id": diagnosis["id"] if diagnosis else None,
-        }
-        return scope, state["deadline"] - plan["final_reserve_seconds"]
+        return _scope_locked(root, public=public)
+
+
+def _scope_locked(root, *, public):
+    plan, state = _state._load(root, read_only=True)
+    if service_io.is_service_record(plan):
+        raise ValueError("Assistant prototype requires an ordinary session")
+    if plan["runtime_identity"] != session_runtime_identity():
+        raise ValueError("Session requires its frozen runtime")
+    _state._active(state, reserve=plan["final_reserve_seconds"])
+    if _state._knowledge_round(plan, state) is None:
+        raise ValueError("No remaining knowledge round")
+    _state._diagnosis_reference(plan, state)
+    diagnosis = _state._diagnosis(state)
+    scope = {
+        "plan_digest": state["plan_digest"], "reference_epoch": state.get("reference_epoch"),
+        "round": _state._next_knowledge_round(plan, state),
+        "attempts": len(state.get("attempts", ())),
+        "diagnosis_id": diagnosis["id"] if diagnosis else None,
+    }
+    if public:
+        if plan.get("task_source") != "project" or not plan.get("public_repo"):
+            raise ValueError("Public search requires --public-repo at project start")
+        scope["public_repo"] = plan["public_repo"]
+        scope["project_id"] = hashlib.sha256(os.fsencode(plan["working_candidate"])).hexdigest()
+    return scope, state["deadline"] - plan["final_reserve_seconds"]
 
 
 def _text(value, byte_limit):
@@ -65,7 +76,34 @@ def _previews(hits):
             for hit in hits]
 
 
-def _shortlist(root, question, provider, find, check_scope):
+def _public_lookup(question, previews, provider, search, check_scope, scope, deadline):
+    spec = scope["public_repo"]
+    literal = provider("public_query", {"question": question, "hits": previews, "source": spec})
+    check_scope()
+    if literal is None:
+        return {"state": "skipped", "items": []}
+    literal = _text(literal, 256)
+    if any(c in literal for c in "\r\n\0"):
+        raise ValueError("Expected one single-line public search literal")
+    found = search(spec, literal.strip(), project_id=scope["project_id"], deadline=deadline)
+    check_scope()
+    return {"literal_sha256": hashlib.sha256(literal.strip().encode()).hexdigest(), **found}
+
+
+def _retain_public(root, scope, cutoff, report, references):
+    # Keep discovery separate from the session's citable Read deliveries.
+    with _state._locked(root):
+        if _scope_locked(root, public=True) != (scope, cutoff):
+            raise ValueError("Assistant session scope changed")
+        record = {**report, "scope": scope, "local_searches": references,
+                  "items": [{k: v for k, v in item.items() if k != "snippet"}
+                            for item in report["items"]]}
+        ref = _state._store_knowledge(root, "public_search", scope["round"], record)
+    return {"reference": ref, **{k: report[k] for k in ("state", "matched", "truncated")
+                                if k in report}}
+
+
+def _shortlist(root, question, provider, find, check_scope, *, public_lookup=None):
     queries = provider("plan", {"question": question})
     if not isinstance(queries, list) or len(queries) != 3:
         raise ValueError("Expected three search queries")
@@ -77,6 +115,8 @@ def _shortlist(root, question, provider, find, check_scope):
     for query in queries:
         check_scope()
         found = find(root, query)
+        if public_lookup and "knowledge_generation" in found:
+            raise ValueError("Public search is unavailable for sealed knowledge")
         references.append(found["reference"])
         for hit in found["items"]:
             if hit.get("read_args"):
@@ -84,16 +124,33 @@ def _shortlist(root, question, provider, find, check_scope):
                 by_source.setdefault(key, hit)
 
     hits = list(by_source.values())
-    count = min(5, len(hits))
     check_scope()
     previews = [dict(hit, index=i) for i, hit in enumerate(_previews(hits))]
+    public = public_lookup(previews) if public_lookup else None
+    local_count = len(hits)
+    include_public = bool(public and public["items"])
+    if include_public:
+        for item in public["items"]:
+            previews.append({"index": len(hits), "unverified_public_source": item["repository"],
+                             "title": item["title"], "snippet": item["snippet"]})
+            hits.append({k: v for k, v in item.items() if k != "snippet"})
+    count = min(5, len(hits))
     request = {"question": question, "hits": previews, "count": count}
-    indices = provider("shortlist", request) if hits else []
-    if (not isinstance(indices, list) or len(indices) != count
+    stage = "public_shortlist" if include_public else "shortlist"
+    indices = provider(stage, request) if hits else []
+    if (not isinstance(indices, list) or len(indices) > count
+            or (not include_public and len(indices) != count)
             or any(type(i) is not int or not 0 <= i < len(hits) for i in indices)
-            or len(set(indices)) != count):
-        raise ValueError(f"Expected {count} distinct search hit indices")
-    return {"status": "shortlist", "references": references, "items": [hits[i] for i in indices]}
+            or len(set(indices)) != len(indices)):
+        expected = f"up to {count}" if include_public else str(count)
+        raise ValueError(f"Expected {expected} distinct search hit indices")
+    result = {"status": "shortlist", "references": references,
+              "items": [hits[i] for i in indices if i < local_count]}
+    if public:
+        result["public_search"] = public
+        result["public_leads"] = [dict(hits[i], rank=rank)
+                                  for rank, i in enumerate(indices, 1) if i >= local_count]
+    return result
 
 
 def _research(root, question, provider, find, read, check_scope):
@@ -123,19 +180,22 @@ def _research(root, question, provider, find, read, check_scope):
     return sources[:3]
 
 
-def consult_session(root, question, *, provider=None, find=None, read=None, advice=False):
+def consult_session(root, question, *, provider=None, find=None, read=None, advice=False,
+                    public_search=None):
     """Return ranked, readable Find hits, or explicit advice from a pinned Read."""
     if provider is None:
         return {"status": "disabled"}
     if find is None or (advice and read is None):
         raise ValueError("Missing session knowledge adapter")
+    if public_search is not None and advice:
+        raise ValueError("--search-public cannot be combined with --advice")
     _text(question, 2048)
     root = Path(root).resolve()
-    scope, cutoff = _scope(root)
+    scope, cutoff = _scope(root, public=public_search is not None)
     deadline = time.monotonic() + (cutoff - time.time())
 
     def check_scope():
-        if _scope(root) != (scope, cutoff):
+        if _scope(root, public=public_search is not None) != (scope, cutoff):
             raise ValueError("Assistant session scope changed")
 
     def ask(stage, payload):
@@ -145,6 +205,15 @@ def consult_session(root, question, *, provider=None, find=None, read=None, advi
         sources = _research(root, question, ask, find, read, check_scope)
         check_scope()
         result = _consult(ask, question, sources)
+    elif public_search is not None:
+        def lookup(previews):
+            return _public_lookup(question, previews, ask, public_search, check_scope,
+                                  scope, deadline)
+
+        result = _shortlist(root, question, ask, find, check_scope, public_lookup=lookup)
+        result["public_search"] = _retain_public(
+            root, scope, cutoff, result["public_search"], result["references"],
+        )
     else:
         result = _shortlist(root, question, ask, find, check_scope)
     check_scope()
