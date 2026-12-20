@@ -736,6 +736,9 @@ def _request(
         if type(completion_tokens) is not int or completion_tokens <= 0:
             raise ValueError("Invalid usage.completion_tokens")
 
+        if completion_tokens > case_row["max_tokens"]:
+            raise ValueError(f"usage.completion_tokens exceeds max_tokens for {request_id}")
+
         cached_tokens = _extract_cached_tokens(usage)
         record["usage"] = {
             "prompt_tokens": prompt_tokens,
@@ -1281,6 +1284,8 @@ def _verify_trial(directory: Path, policy: dict, workload: list[dict], policy_ha
                     or usage["completion_tokens"] <= 0
                 ):
                     raise ValueError(f"Missing or invalid usage evidence: {row['id']}")
+                if usage["completion_tokens"] > spec["max_tokens"]:
+                    raise ValueError(f"completion_tokens exceeds max_tokens for {row['id']}")
                 prompt_tokens = usage["prompt_tokens"]
                 local_tokens = row["local_prompt_tokens"]
                 if (
