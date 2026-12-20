@@ -299,12 +299,15 @@ def _session_assist(args, argument_parser):
     provider = make_provider(model=args.model, effort=args.effort, base_url=args.provider_base_url,
                              api_key_env=args.api_key_env)
 
-    require_find_limit(args.limit)
-    if args.limit > 20:
+    limit = args.limit
+    if limit is None:
+        limit = 12 if args.search_mode == "ripgrep" else 20
+    require_find_limit(limit)
+    if limit > 20:
         raise ValueError("Knowledge consultation allows at most 20 hits per query")
 
     def find(session, query, **options):
-        argv = ["find", "--session", str(session), "--no-external", "--limit", str(args.limit),
+        argv = ["find", "--session", str(session), "--no-external", "--limit", str(limit),
                 "--", query]
         return _session_find(argument_parser.parse_args(argv), **options)
 

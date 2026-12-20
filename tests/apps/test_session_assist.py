@@ -172,12 +172,27 @@ def test_ripgrep_shortlist_records_unranked_searches_and_pinned_reads(session, m
 
     def provider(stage, payload, *, deadline):
         stages.append(stage)
-        if stage == "literals":
-            return queries
-        assert stage == "shortlist"
         hits = payload["hits"]
-        assert all(set(hit) == {"title", "summary", "index", "matched_literals"} for hit in hits)
-        assert hits[0]["matched_literals"] == queries[:2]
+        if stage == "literal":
+            prior = payload["searches"]
+            assert payload["remaining"] == 3 - len(prior)
+            assert [s["literal"] for s in prior] == queries[:len(prior)]
+            if not prior:
+                assert hits == []
+                return queries[0]
+            assert prior[0]["truncated"] and prior[0]["matched"] > 2
+            assert len(hits) == 2
+            assert all(set(hit) == {"title", "matches"} for hit in hits)
+            first_match = hits[0]["matches"][0]
+            assert first_match["literal"] == queries[0]
+            snippet = first_match["snippet"].lower()
+            # Derive the second literal from the actual first-round preview.
+            if len(prior) == 1:
+                return snippet[snippet.index("inference"):][:7]
+            return queries[2]
+        assert stage == "shortlist"
+        assert all(set(hit) == {"title", "index", "matches"} for hit in hits)
+        assert [m["literal"] for m in hits[0]["matches"]] == queries[:2]
         return list(range(payload["count"]))
 
     monkeypatch.setattr(session_assist, "make_provider", lambda **_: provider)
@@ -185,11 +200,15 @@ def test_ripgrep_shortlist_records_unranked_searches_and_pinned_reads(session, m
     assert main(["session", "assist", "knowledge", "--session", str(session), "--limit", "2",
                  "--search-mode", "ripgrep", "--question", "Which sources should I read?"]) == 0
     result = json.loads(capsys.readouterr().out)
-    assert stages == ["literals", "shortlist"]
+    assert stages == ["literal", "literal", "literal", "shortlist"]
     assert result["search_mode"] == "ripgrep" and len(result["references"]) == 3
     for ref, query in zip(result["references"], queries, strict=True):
         receipt = read_retained(session, ref)
         assert receipt["request"]["query"] == query
+        assert ref["kind"] == "knowledge_search"
+        assert receipt["contexts"] == [] and receipt["context_bytes_used"] == 0
+        for row in receipt["items"]:
+            assert query in row["match_snippet"].lower()
         assert receipt["request"]["external_source"] == "none"
         assert receipt["selection"]["method"] == "ripgrep-literal-v1"
         assert receipt["selection"]["ranking_applied"] is False
@@ -198,9 +217,92 @@ def test_ripgrep_shortlist_records_unranked_searches_and_pinned_reads(session, m
         assert len(receipt["items"]) == min(2, display["matched"])
     assert receipt["retrieval"]["display"]["no_match"]
     hit = result["items"][0]
-    assert "score" not in hit and hit["revision"] in hit["read_args"]
+    assert "match_snippet" not in hit and "score" not in hit
+    assert hit["revision"] in hit["read_args"]
     assert result["references"][0]["path"] in hit["read_args"]
     assert main(hit["read_args"]) == 0
+
+
+@pytest.mark.skipif(not shutil.which("rg"), reason="requires ripgrep")
+def test_ripgrep_recovers_from_miss_then_stops_and_ranks_five(session, monkeypatch, capsys):
+    state = json.loads((session / "state.json").read_bytes())
+    plan = json.loads((session / "plan.json").read_bytes())
+    cutoff = state["deadline"] - plan["final_reserve_seconds"]
+    monkeypatch.setattr(time, "time", lambda: cutoff - 60)
+    stages, deadlines = [], []
+
+    def capture(argv, *, stage, data, cwd, deadline):
+        stages.append(stage)
+        deadlines.append(deadline)
+        payload = json.loads(data.split("\n", 1)[1])
+        if stage == "shortlist":
+            assert len(payload["hits"]) == 12 and payload["count"] == 5
+            action = [4, 3, 2, 1, 0]
+        else:
+            assert stage == "literal"
+            previous = payload["searches"]
+            if not previous:
+                action = "no-such-identifier-9805ed"
+            elif len(previous) == 1:
+                assert previous[0]["matched"] == 0 and not payload["hits"]
+                action = "inference"
+            else:
+                assert len(payload["hits"]) == 12 and previous[1]["truncated"]
+                assert "inference" in payload["hits"][0]["matches"][0]["snippet"].lower()
+                action = None
+        (cwd / "reply.json").write_text(json.dumps({"action": action}))
+        return ""
+
+    monkeypatch.setattr(session_assist, "_run_until", capture)
+    assert main(["session", "assist", "knowledge", "--session", str(session),
+                 "--search-mode", "ripgrep", "--question", "Which documents?"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert stages == ["literal"] * 3 + ["shortlist"]
+    assert len(result["references"]) == 2
+    receipt = read_retained(session, result["references"][1])
+    assert receipt["request"]["limit"] == 12
+    assert [h["id"] for h in result["items"]] == [h["id"] for h in receipt["items"][4::-1]]
+    assert len(set(deadlines)) == 1
+
+
+def test_ripgrep_no_readable_hits_skips_ranking_and_withholds_text():
+    from inferrsi.harness.manager._session_assist import _ripgrep_shortlist
+
+    def provider(stage, payload):
+        assert stage == "literal" and not payload["hits"]
+        return str(payload["remaining"])
+
+    def find(root, query, *, search_mode):
+        assert search_mode == "ripgrep"
+        return {"reference": query, "matched": 1, "truncated": False,
+                "items": [{"id": "hidden", "match_snippet": "private"}]}
+
+    result = _ripgrep_shortlist(None, "Which?", provider, find, lambda: None)
+    assert result == {"status": "shortlist", "references": ["3", "2", "1"], "items": []}
+
+
+@pytest.mark.parametrize("invalid", [None, "", "中" * 171, "a\0b", "a\rb", ["A", "B"]])
+def test_ripgrep_rejects_invalid_first_action(invalid):
+    from inferrsi.harness.manager._session_assist import _ripgrep_shortlist
+
+    with pytest.raises(ValueError):
+        _ripgrep_shortlist(None, "Which?", lambda *_: invalid,
+                            lambda *a, **k: pytest.fail("unexpected search"), lambda: None)
+
+
+def test_ripgrep_rejects_a_repeated_literal_before_searching_again():
+    from inferrsi.harness.manager._session_assist import _ripgrep_shortlist
+
+    calls = []
+
+    def find(root, query, *, search_mode):
+        calls.append(query)
+        return {"reference": query, "matched": 0, "truncated": False, "items": []}
+
+    actions = iter(["attention", " ATTENTION "])
+    with pytest.raises(ValueError, match="new search literal"):
+        _ripgrep_shortlist(None, "Which?", lambda *_: next(actions), find, lambda: None)
+    assert calls == ["attention"]
 
 
 def test_missing_ripgrep_fails_before_starting_the_model(monkeypatch, capsys):
@@ -212,13 +314,13 @@ def test_missing_ripgrep_fails_before_starting_the_model(monkeypatch, capsys):
     assert "Install ripgrep" in capsys.readouterr().err
 
 
-def test_ripgrep_validates_plan_before_any_search(monkeypatch, session, capsys):
+def test_ripgrep_validates_literal_before_any_search(monkeypatch, session, capsys):
     from inferrsi.apps import cli
 
     monkeypatch.setattr(shutil, "which", lambda *_: "rg")
     monkeypatch.setattr(cli, "_session_find", lambda *a, **k: pytest.fail("unexpected search"))
     monkeypatch.setattr(session_assist, "make_provider",
-                        lambda **_: lambda *a, **k: ["one", "two", "three\nfour"])
+                        lambda **_: lambda *a, **k: "three\nfour")
     argv = ["session", "assist", "knowledge", "--session", str(session),
             "--search-mode", "ripgrep", "--question", "Why?"]
     with pytest.raises(SystemExit):

@@ -6,7 +6,7 @@ _MAX_INPUT_BYTES = 64 * 1024 * 1024
 
 
 def matching_positions(query, documents, remaining_time):
-    """Return corpus positions in discovery order, once per matching document."""
+    """Return the document index and first matching byte offset in corpus order."""
     if not query.strip() or any(char in query for char in "\r\n\0"):
         raise ValueError("ripgrep requires a nonempty single-line literal")
     data = bytearray()
@@ -22,12 +22,12 @@ def matching_positions(query, documents, remaining_time):
             raise ValueError("Knowledge bodies exceed the ripgrep input budget")
         data.extend(encoded)
         data.append(0)
-        positions.append(i)
+        positions.append((i, len(encoded)))
 
-    # NUL frames preserve multiline bodies. Only the 1-based record number matters.
+    # NUL frames preserve multiline bodies. rg reports 1-based record and byte column.
     # Limit each output record even for a common literal in a very large body.
     argv = ["rg", "--no-config", "--fixed-strings", "--ignore-case", "--null-data",
-            "--line-number", "--no-filename", "--color=never", "--max-columns", "1",
+            "--line-number", "--column", "--no-filename", "--color=never", "--max-columns", "1",
             "--encoding", "none", "-e", query, "-"]
     timeout = min(10, remaining_time())
     if timeout <= 0:
@@ -45,11 +45,25 @@ def matching_positions(query, documents, remaining_time):
         raise ValueError("ripgrep failed to search knowledge bodies")
     matches = []
     for record in process.stdout[:-1].split(b"\0"):
-        number, separator, _ = record.partition(b":")
-        if not separator or not number.isdigit() or not 1 <= int(number) <= len(positions):
+        number, sep, rest = record.partition(b":")
+        column, colon, _ = rest.partition(b":")
+        if not sep or not number.isdigit() or not 1 <= int(number) <= len(positions):
             raise ValueError("Invalid ripgrep record number")
-        position = positions[int(number) - 1]
-        if matches and position <= matches[-1]:
+        position, size = positions[int(number) - 1]
+        if not colon or not column.isdigit() or not 1 <= int(column) <= size:
+            raise ValueError("Invalid ripgrep match column")
+        if matches and position <= matches[-1][0]:
             raise ValueError("Unexpected ripgrep record order")
-        matches.append(position)
+        matches.append((position, int(column) - 1))
     return matches
+
+
+def match_snippet(body, offset):
+    """Show up to 240 characters of the matching line, including the match start."""
+    raw = body.encode("utf-8")
+    # Columns are byte offsets. Decode only a small window on either side.
+    before = raw[max(0, offset - 4 * 80):offset].decode("utf-8", errors="ignore")
+    after = raw[offset:offset + 4 * 240].decode("utf-8", errors="ignore")
+    left = before.rsplit("\n", 1)[-1].rsplit("\r", 1)[-1][-80:]
+    right = after.split("\n", 1)[0].split("\r", 1)[0]
+    return (left + right)[:240]

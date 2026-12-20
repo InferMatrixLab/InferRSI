@@ -1415,13 +1415,16 @@ def pinned_find_source(query, corpus, *, limit, explain, ranking_policy, render=
         return _complete_find(result, warnings)
 
     def ripgrep(remaining_time):
-        from ._ripgrep import matching_positions
+        from ._ripgrep import match_snippet, matching_positions
 
         positions = matching_positions(query, corpus.documents, remaining_time)
-        rows = [(0, 0, position, {}) for position in positions[:limit]]
+        rows = [(0, 0, index, {}) for index, _ in positions[:limit]]
         result = project([], {}, len(positions), rows, [])
-        for item in result["items"]:
+        for item, (index, offset) in zip(result["items"], positions[:limit], strict=True):
             item.pop("score", None)
+            if item.get("material_read_args"):
+                body = corpus.documents[index].fields["body"]
+                item["match_snippet"] = match_snippet(body, offset)
         result["truncated"] = len(positions) > limit
         result["limitations"][0] = (
             "Case-insensitive literal matches in searchable body fields, in corpus order."

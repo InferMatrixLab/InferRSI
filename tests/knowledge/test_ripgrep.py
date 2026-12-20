@@ -20,8 +20,8 @@ def test_matches_body_literally_once_per_document(monkeypatch):
     monkeypatch.setenv("RIPGREP_CONFIG_PATH", "missing-ripgrep-config")
     docs = [document("nothing"), document("prefix\n--A.[b]\n--a.[b]"),
             document("--axb"), document("--a.[b]", decision=True), document("汉字 --a.[b]")]
-    assert _ripgrep.matching_positions("--a.[b]", docs, lambda: 2) == [1, 4]
-    assert _ripgrep.matching_positions("汉字", docs, lambda: 2) == [4]
+    assert _ripgrep.matching_positions("--a.[b]", docs, lambda: 2) == [(1, 7), (4, 7)]
+    assert _ripgrep.matching_positions("汉字", docs, lambda: 2) == [(4, 0)]
     assert _ripgrep.matching_positions("needle", docs, lambda: 2) == []
 
 
@@ -50,13 +50,30 @@ def test_ripgrep_limit_applies_per_literal_in_corpus_order():
     assert [hit["id"] for hit in specific["items"]] == ["target"]
 
 
+@pytest.mark.skipif(not shutil.which("rg"), reason="requires ripgrep")
+def test_snippet_uses_first_match_byte_column_and_only_the_pinned_line():
+    prefix = "private line\r\n" + "测" * 400
+    body = prefix + "Kv.[key] 调用" + "🚀" * 300 + "\nother line KV.[key]"
+    corpus = Corpus([document(body), document(body, decision=True)])
+    source = pinned_find_source(
+        "kv.[key]", corpus, limit=2, ranking_policy=DEFAULT_RANKING_POLICY, explain=False,
+        render=lambda doc, *_: {"material_read_args": ["read", "pinned"]},
+    )
+    result = source.ripgrep(lambda: 2)
+    assert result["matched"] == 1
+    snippet = result["items"][0]["match_snippet"]
+    assert len(snippet) == 240 and snippet.startswith("测" * 80 + "Kv.[key] 调用")
+    assert snippet in body
+    assert _ripgrep.match_snippet("other\r\n短 match\r\nhidden", 11) == "短 match"
+
+
 def test_scoped_input_truncation_and_projection(monkeypatch):
     def run(argv, *, input, timeout, **kwargs):
         assert argv[-3:] == ["-e", "-g", "-"]
-        assert "--no-config" in argv and "--fixed-strings" in argv
+        assert "--no-config" in argv and "--fixed-strings" in argv and "--column" in argv
         assert input == b"line\n-g\0-g again\0"
         assert timeout == 0.25
-        return subprocess.CompletedProcess(argv, 0, stdout=b"1:omitted\x002:omitted\x00")
+        return subprocess.CompletedProcess(argv, 0, stdout=b"1:6:omitted\x002:1:omitted\x00")
 
     monkeypatch.setattr(subprocess, "run", run)
     corpus = Corpus([document("line\n-g"), document("private", decision=True),
@@ -88,7 +105,8 @@ def test_invalid_body_or_expired_deadline_skips_search(monkeypatch):
 
 
 @pytest.mark.parametrize("outcome", [FileNotFoundError(), subprocess.TimeoutExpired("rg", 1),
-                                     (2, b"1:partial\0"), (0, b"2:x\0"), (0, b"1:x\x001:x\0"),
+                                     (2, b"1:partial\0"), (0, b"2:x\0"), (0, b"1:1:x\x001:1:x\0"),
+                                     (0, b"1:2:x\0"), (0, b"1:0:x\0"), (0, b"1:x\0"),
                                      (0, b"1:truncated"), (1, b"1:x\0")])
 def test_errors_never_become_matches_or_misses(monkeypatch, outcome):
     def run(argv, **kwargs):

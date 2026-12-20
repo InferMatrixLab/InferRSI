@@ -65,38 +65,73 @@ def _previews(hits):
             for hit in hits]
 
 
-def _shortlist(root, question, provider, find, check_scope, *, search_mode="find"):
-    literal = search_mode == "ripgrep"
-    queries = provider("literals" if literal else "plan", {"question": question})
+def _source_key(hit):
+    return hit.get("authority"), hit["kind"], hit["id"], hit.get("revision")
+
+
+def _ripgrep_shortlist(root, question, provider, find, check_scope):
+    searches, references = [], []
+    by_source, matches = {}, {}
+
+    def previews():
+        return [{"title": hit["title"][:256], "matches": list(matches[key])}
+                for key, hit in by_source.items()]
+
+    for remaining in (3, 2, 1):
+        check_scope()
+        query = provider("literal", {"question": question, "searches": list(searches),
+                                     "hits": previews(), "remaining": remaining})
+        if query is None and searches:
+            break
+        query = _text(query, 512)
+        if any(c in query for c in "\r\n\0"):
+            raise ValueError("ripgrep requires single-line search literals")
+        query = query.strip()
+        if any(query.casefold() == row["literal"].casefold() for row in searches):
+            raise ValueError("Expected a new search literal")
+
+        check_scope()
+        found = find(root, query, search_mode="ripgrep")
+        references.append(found["reference"])
+        searches.append({"literal": query, "matched": found["matched"],
+                         "truncated": found["truncated"]})
+        for hit in found["items"]:
+            if not hit.get("read_args"):
+                continue
+            key = _source_key(hit)
+            # Keep the first pinned Read handle and each search's matching context.
+            by_source.setdefault(key, {k: v for k, v in hit.items() if k != "match_snippet"})
+            matches.setdefault(key, []).append({"literal": query, "snippet": hit["match_snippet"]})
+
+    check_scope()
+    return _select_shortlist(question, provider, references, list(by_source.values()), previews())
+
+
+def _shortlist(root, question, provider, find, check_scope):
+    queries = provider("plan", {"question": question})
     if not isinstance(queries, list) or len(queries) != 3:
         raise ValueError("Expected three search queries")
-    queries = [_text(query, 512) for query in queries]
-    if literal and any(c in query for query in queries for c in "\r\n\0"):
-        raise ValueError("ripgrep requires single-line search literals")
-    queries = [query.strip() for query in queries]
+    queries = [_text(query, 512).strip() for query in queries]
     if len({" ".join(query.casefold().split()) for query in queries}) != 3:
         raise ValueError("Expected three distinct search queries")
 
     references, by_source = [], {}
-    matches = {}
     for query in queries:
         check_scope()
-        found = find(root, query, search_mode=search_mode) if literal else find(root, query)
+        found = find(root, query)
         references.append(found["reference"])
         for hit in found["items"]:
             if hit.get("read_args"):
-                key = (hit.get("authority"), hit["kind"], hit["id"], hit.get("revision"))
-                by_source.setdefault(key, hit)
-                if literal:
-                    matches.setdefault(key, []).append(query)
+                by_source.setdefault(_source_key(hit), hit)
 
     hits = list(by_source.values())
-    count = min(5, len(hits))
     check_scope()
-    previews = [dict(hit, index=i) for i, hit in enumerate(_previews(hits))]
-    if literal:
-        for preview, key in zip(previews, by_source, strict=True):
-            preview["matched_literals"] = matches[key]
+    return _select_shortlist(question, provider, references, hits, _previews(hits))
+
+
+def _select_shortlist(question, provider, references, hits, previews):
+    count = min(5, len(hits))
+    previews = [dict(hit, index=i) for i, hit in enumerate(previews)]
     request = {"question": question, "hits": previews, "count": count}
     indices = provider("shortlist", request) if hits else []
     if (not isinstance(indices, list) or len(indices) != count
@@ -158,9 +193,10 @@ def consult_session(root, question, *, provider=None, find=None, read=None, advi
         sources = _research(root, question, ask, find, read, check_scope)
         check_scope()
         result = _consult(ask, question, sources)
+    elif search_mode == "ripgrep":
+        result = _ripgrep_shortlist(root, question, ask, find, check_scope)
+        result["search_mode"] = search_mode
     else:
-        result = _shortlist(root, question, ask, find, check_scope, search_mode=search_mode)
-        if search_mode != "find":
-            result["search_mode"] = search_mode
+        result = _shortlist(root, question, ask, find, check_scope)
     check_scope()
     return {**result, "scope": scope}
