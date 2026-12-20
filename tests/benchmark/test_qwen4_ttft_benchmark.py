@@ -209,6 +209,7 @@ def sse_service(
     omit_done=False,
     omit_usage=False,
     prompt_tokens_override=None,
+    completion_tokens_override=None,
     cached_tokens=0,
     ttft_delay_s=0.01,
     itl_delay_s=0.005,
@@ -324,10 +325,13 @@ def sse_service(
                 choice = {"index": index, "delta": {}, "finish_reason": reason}
                 emit(b"data: " + json.dumps({"choices": [choice]}).encode() + b"\n\n")
             if not omit_usage:
+                completion_tokens = max(1, len(chunks) * 3)
+                if completion_tokens_override is not None:
+                    completion_tokens = completion_tokens_override
                 usage = {
                     "prompt_tokens": prompt_tokens,
-                    "completion_tokens": max(1, len(chunks) * 3),
-                    "total_tokens": prompt_tokens + max(1, len(chunks) * 3),
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": prompt_tokens + completion_tokens,
                 }
                 if cached_tokens is not None:
                     usage["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
@@ -569,6 +573,7 @@ def test_malformed_finish_choice(tmp_path, peer, error):
         {"omit_done": True},
         {"omit_usage": True},
         {"prompt_tokens_override": 64},
+        {"completion_tokens_override": 129},
         {"cached_tokens": 128},
         {"cached_tokens": None},
         {"empty_output": True},
@@ -588,7 +593,11 @@ def test_collect_rejects_invalid_or_cheating_sse_responses(tmp_path, kwargs):
             service_identity=ident,
         )
     assert result["status"] == "request_failure"
-    assert not result["cohorts"][0]["warmups"][0]["success"]
+    row = result["cohorts"][0]["warmups"][0]
+    assert not row["success"]
+    if "completion_tokens_override" in kwargs:
+        assert row["error"] == "ValueError"
+        assert "completion_tokens=129 exceeds max_tokens=128" in row["error_detail"]
 
 
 @pytest.mark.parametrize("stream", ["heartbeats", "partial_line", "headers", "chunked", "stall"])
@@ -964,6 +973,53 @@ def test_faster_candidate_with_decode_tpot_regression_fails(comparison):
     assert report["verdict"] == "FAIL"
     assert report["speedup"] is None
     assert any("Decode TPOT" in r for r in report["reasons"])
+
+
+@pytest.mark.parametrize("arm", ["baseline", "candidate"])
+@pytest.mark.parametrize("phase", ["warmups", "requests"])
+def test_completion_cap_on_replay(comparison, capsys, arm, phase):
+    plan, base, cand, bi, ci = comparison
+    folder = base if arm == "baseline" else cand
+    doc = qwen4.read(folder / "result.json")
+    cohort, = doc["cohorts"]
+    row = cohort[phase][0]
+    usage = row["usage"]
+    usage.update(completion_tokens=129, total_tokens=usage["prompt_tokens"] + 129)
+    row["tpot_ms"] = (row["last_token_ns"] - row["first_token_ns"]) / 1e6 / 128
+    qwen4.write(folder / (row["id"] + ".json"), row)
+    cohort["metrics"] = qwen4.summarize(cohort["requests"], cohort["wall_seconds"])
+    qwen4.write(folder / "result.json", doc)
+
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert (report["verdict"], report["speedup"]) == ("INCONCLUSIVE", None)
+    assert report["cases"] == []
+    assert "completion_tokens=129 exceeds max_tokens=128" in report["reasons"][0]
+    assert not qwen4._iterative_quality_passed(report, qwen4.load_prepared(plan)[0])
+    if arm == "baseline":
+        assert main([
+            "verify-baseline", "--prepared", str(plan), "--trial", str(base), "--identity", str(bi)
+        ]) == 2
+        assert json.loads(capsys.readouterr().out)["status"] == "invalid"
+
+
+@pytest.mark.parametrize(("span_ms", "verdict"), [(279, "PASS"), (280, "FAIL")])
+def test_completion_cap_keeps_tpot_gate(tmp_path, span_ms, verdict):
+    plan = _prepare_synthetic(tmp_path)
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    with sse_service(completion_tokens_override=128) as (url, _):
+        port = _url_port(url)
+        bi, ci = _write_identity_pair(plan, tmp_path, base_port=port, cand_port=port)
+        for folder, identity in ((base, bi), (cand, ci)):
+            doc = _collect_live(
+                plan, folder, endpoint=url, model="qwen4-35B", timeout=5, service_identity=identity
+            )
+            assert doc["status"] == "collected"
+    # 128 tokens give 127 intervals. The TPOT limit is 2.2 ms/token.
+    _set_trial_timings(base, ttft_ms=20, tpot_ms=2)
+    _set_trial_timings(cand, ttft_ms=8, tpot_ms=span_ms / 127)
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == verdict
+    assert report["speedup"] == (2.5 if verdict == "PASS" else None)
 
 
 def test_zero_baseline_tpot_fails_closed_as_inconclusive(comparison):
