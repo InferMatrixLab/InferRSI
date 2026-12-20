@@ -6,11 +6,14 @@ import json
 import os
 from pathlib import Path
 
+from ...harness.records import service_io
 from ...harness.records.evidence import bounded_record_bytes
 from .plugin import SKILL_REFERENCE
 
+_BINDINGS_ENV = "INFERRSI_PROFILE_BINDINGS_SHA256"
 
-def _profiles(root: Path, latest: dict) -> tuple[str, str] | None:
+
+def _profiles(root: Path, latest: dict) -> tuple[str, tuple[str, ...]] | None:
     """Trust only existing capture receipts. Two files alone don't make a pair."""
     from ...harness.analyzer import replay_profile
     from ...harness.records import load_profile_receipt
@@ -18,7 +21,8 @@ def _profiles(root: Path, latest: dict) -> tuple[str, str] | None:
     capture = (latest.get("profiling") or {}).get("capture_id")
     if not isinstance(capture, str) or not capture:
         return None
-    manifest, _ = bounded_record_bytes(root, "profile-evidence/comparison.json", 65536)
+    comparison = "profile-evidence/comparison.json"
+    manifest, _ = bounded_record_bytes(root, comparison, 65536)
     if manifest:
         from ...harness.analyzer.profile_diagnostics import compare_manifest
 
@@ -29,18 +33,18 @@ def _profiles(root: Path, latest: dict) -> tuple[str, str] | None:
                 for item in doc.get("candidate", [])
             ):
                 raise ValueError("No comparison for this capture")
-            digest = os.getenv("INFERRSI_PROFILE_BINDINGS_SHA256")
+            digest = os.getenv(_BINDINGS_ENV)
             result = compare_manifest(root, doc, bindings_sha256=digest)
         except (OSError, KeyError, TypeError, ValueError, RecursionError):
             pass
         else:
             if result["evidence"].get("status") == "available":
-                return "compare_profiles", "profile-evidence/comparison.json"
+                return "compare_profiles", (comparison, f"env:{_BINDINGS_ENV}")
     try:
         replay_profile(root, load_profile_receipt(root, capture))
     except (OSError, TypeError, ValueError):
         return None
-    return "summarize_profile", "profile-evidence/receipt+raw"
+    return "summarize_profile", ("profile-evidence/receipt+raw",)
 
 
 def guidance(root: Path, receipt: dict, plan: dict) -> dict | None:
@@ -71,8 +75,9 @@ def guidance(root: Path, receipt: dict, plan: dict) -> dict | None:
     latest = receipt.get("latest_observation") or {}
     profile = _profiles(root, latest)
     if profile:
-        hints.append(profile[0])
-        view["sources"].append(profile[1])
+        suggestion, sources = profile
+        hints.append(suggestion)
+        view["sources"].extend(sources)
         view["capture_id"] = latest["profiling"]["capture_id"]
     elif not receipt.get("diagnosis"):
         hints.append("inspect_existing_measurements_before_editing")
@@ -88,8 +93,8 @@ def guidance(root: Path, receipt: dict, plan: dict) -> dict | None:
         hints.append("record_measured_bottleneck")
     elif (plan.get("knowledge_allowed") is True
           and (receipt.get("diagnosis") or not plan.get("diagnosis_required"))
-          and receipt.get("evaluation_mode") != "service_reuse"
-          and plan.get("evaluation_mode") != "service_reuse"):
+          and not service_io.is_service_record(plan)
+          and not service_io.is_service_record(receipt)):
         view["knowledge"] = {"scope": "session", "actions": ["knowledge.directory"]}
         hints.append("knowledge_available")
     return view if hints else None

@@ -28,8 +28,9 @@ pending field says nothing about device availability.
   with your usual tools. For each file that influenced a candidate, pass
   `--cite ID/FILE` to the same command with the directory ID and relative
   path. Pass the returned `reference.path` to `session round --knowledge-ref`.
-  Reopen the directory after a diagnosis change. Respect knowledge-off and
-  the separate service-reuse protocol.
+  Reopen the directory after a diagnosis change. Skip the directory when
+  knowledge is disabled or the session uses a service, including one scoped
+  to a single attempt.
 - If a kernel got faster but the full request did not, check for conversion
   costs or a different critical path. Use evidence to decide whether to
   revise the idea, change direction or stop. A quality failure needs

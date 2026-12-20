@@ -58,10 +58,20 @@ def test_discovered_profile_compare_replays_the_suggested_pair(tmp_path, monkeyp
 
     manifest.write_text(json.dumps(_paired_manifest(base, candidate)))
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
-    monkeypatch.delenv("INFERRSI_PROFILE_BINDINGS_SHA256", raising=False)
-    assert "compare_profiles" not in guidance(tmp_path, view, _PLAN)["suggestions"]
+    source = "env:INFERRSI_PROFILE_BINDINGS_SHA256"
+    for invalid_digest in (None, "0" * 64):
+        if invalid_digest is None:
+            monkeypatch.delenv("INFERRSI_PROFILE_BINDINGS_SHA256", raising=False)
+        else:
+            monkeypatch.setenv("INFERRSI_PROFILE_BINDINGS_SHA256", invalid_digest)
+        fallback = guidance(tmp_path, view, _PLAN)
+        assert "compare_profiles" not in fallback["suggestions"]
+        assert source not in fallback["sources"]
     monkeypatch.setenv("INFERRSI_PROFILE_BINDINGS_SHA256", digest)
-    assert "compare_profiles" in guidance(tmp_path, view, _PLAN)["suggestions"]
+    hint = guidance(tmp_path, view, _PLAN)
+    assert "compare_profiles" in hint["suggestions"]
+    assert source in hint["sources"]
+    assert digest not in json.dumps(hint)
     assert main(["plugin", "capabilities", "--json"]) == 0
     actions = json.loads(capsys.readouterr().out)["cli_actions"]
     action, = (row for row in actions if row["id"] == "profile.compare")
@@ -126,3 +136,19 @@ def test_missing_or_invalid_optional_input_preserves_receipt(tmp_path, monkeypat
     monkeypatch.setattr("inferrsi.apps.cli.guidance._profiles", unavailable)
     assert present(tmp_path, receipt) is receipt
     assert json.dumps(receipt) == before
+
+
+@pytest.mark.parametrize("marker", [
+    {"schema_version": 3}, {"schema_version": 5},
+    {"service_lifetime": {"scope": "attempt"}}, {"evaluation_mode": "service_reuse"},
+])
+def test_service_plan_never_advertises_directory_without_a_receipt_mode(tmp_path, marker):
+    plan = {**_PLAN, **marker}
+    (tmp_path / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    receipt = {key: value for key, value in _ACTIVE.items() if key != "evaluation_mode"}
+    assert present(tmp_path, receipt) is receipt
+
+    receipt["latest_observation"] = {"assessment": {"quality_passed": False}}
+    hint = present(tmp_path, receipt)["agent_guidance"]
+    assert hint["suggestions"] == ["investigate_quality_before_speed"]
+    assert "knowledge" not in hint

@@ -103,8 +103,11 @@ use the comparison manifest as `FILE`. Obtain the SHA-256 of
 `profile-evidence/diagnostic-bindings.json` from an independently frozen
 workload record. Do not derive the expected digest from the files under test.
 The host can supply this trusted value to status via
-`INFERRSI_PROFILE_BINDINGS_SHA256`. The comparison command still requires
-the explicit flag for available evidence. Check `evidence.status` even on exit 0.
+`INFERRSI_PROFILE_BINDINGS_SHA256`. A `compare_profiles` hint lists
+`env:INFERRSI_PROFILE_BINDINGS_SHA256` in `sources` without exposing its value.
+This identifies the input channel. Status cannot verify how the caller obtained
+the digest. The comparison command still requires the explicit flag for
+available evidence. Check `evidence.status` even on exit 0.
 
 In an eligible session, `knowledge directory --session DIR` materializes
 read-only local copies of authorized catalog text under the session. It
@@ -123,7 +126,8 @@ Use the returned `id` for `ID` and the file path relative to `path` for
 each file used, or omit it when no files were used. The inventory alone
 does not establish that a file was read.
 Search terms remain local. A new diagnosis requires a new directory.
-Knowledge-off, pending attempts and service reuse cannot use this entry.
+Knowledge-off sessions, pending attempts and all service sessions (including
+attempt-scoped services) cannot use this entry and receive no directory hint.
 The session lock protects registration of both references. Files
 become visible at the returned path after registration. If the process exits,
 the next directory command reconciles the pending capture with the registered
