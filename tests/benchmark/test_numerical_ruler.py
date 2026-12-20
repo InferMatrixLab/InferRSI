@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from inferrsi.benchmark.artifacts import atomic_write_json, sha256
 from inferrsi.benchmark.validators.numerical_ruler import (
     METRICS,
     MetamorphicRule,
@@ -79,8 +80,10 @@ def test_module_imports_without_loading_torch():
     env = {**os.environ, "PYTHONPATH": str(root / "src")}
     code = (
         "import sys; "
+        "import inferrsi.benchmark.validators; "
         "import inferrsi.benchmark.validators.numerical_ruler; "
-        "assert 'torch' not in sys.modules"
+        "assert 'torch' not in sys.modules; "
+        "assert 'numpy' not in sys.modules"
     )
     completed = subprocess.run(
         [sys.executable, "-c", code],
@@ -320,6 +323,43 @@ def test_dual_mode_nan_and_padded_tail_isolation():
     assert res_leak["reasons"][0].startswith("candidate_nan_contamination")
 
 
+def test_propagate_infinity_respects_format_infinity_capability():
+    torch = pytest.importorskip("torch")
+    if not hasattr(torch, "float8_e5m2fnuz") or not hasattr(torch, "float8_e5m2"):
+        pytest.skip("PyTorch build lacks float8_e5m2 / float8_e5m2fnuz")
+
+    ruler = torch.tensor([[1.0, float("inf"), -2.0, float("-inf")]], dtype=torch.float32)
+
+    fnuz_contract = TensorContract(dtype="float8_e5m2fnuz", ndim=2, nan_policy="propagate")
+    ref_fnuz = ruler.to(torch.float8_e5m2fnuz)
+    cand_fnuz = ref_fnuz.clone()
+    fnuz_res = measure_sample(
+        "fnuz_inf",
+        TensorArtifact(ruler, CONTROL),
+        TensorArtifact(ref_fnuz, CONTROL),
+        TensorArtifact(cand_fnuz, CONTROL),
+        fnuz_contract,
+        GATE,
+    )
+    assert summarize([fnuz_res], fnuz_contract, GATE, dataset=DATASET)["verdict"] == "PASS"
+
+    e5m2_contract = TensorContract(dtype="float8_e5m2", ndim=2, nan_policy="propagate")
+    ref_e5m2 = ruler.to(torch.float8_e5m2)
+    cand_flipped = torch.tensor(
+        [[1.0, float("-inf"), -2.0, float("-inf")]], dtype=torch.float32
+    ).to(torch.float8_e5m2)
+    e5m2_bad = measure_sample(
+        "e5m2_flipped_inf",
+        TensorArtifact(ruler, CONTROL),
+        TensorArtifact(ref_e5m2, CONTROL),
+        TensorArtifact(cand_flipped, CONTROL),
+        e5m2_contract,
+        GATE,
+    )
+    assert e5m2_bad["status"] == "FAIL"
+    assert e5m2_bad["reasons"][0].startswith("candidate_inf_mismatch")
+
+
 def test_zero_ulp_power_of_two_metamorphic_rule_catches_double_scaling():
     torch = pytest.importorskip("torch")
     rule = MetamorphicRule("qk_descale_reciprocal", output_factor=1.0, max_ulps=0)
@@ -400,6 +440,67 @@ def test_aggregate_limit_and_harness_quality_step_mapping(tmp_path):
         assert missing_ev["reason"] == "missing_boolean_quality_evidence"
 
 
+def test_retained_evidence_validation_and_step_tamper_detection_without_torch(tmp_path):
+    step_dir = tmp_path / "execution" / "quality-candidate"
+    tensors_dir = step_dir / "tensors"
+    tensors_dir.mkdir(parents=True)
+    ruler_pt = tensors_dir / "ruler.pt"
+    ref_pt = tensors_dir / "ref.pt"
+    cand_pt = tensors_dir / "cand.pt"
+    ruler_pt.write_bytes(b"frozen-ruler-bytes")
+    ref_pt.write_bytes(b"frozen-ref-bytes")
+    cand_pt.write_bytes(b"candidate-bytes")
+
+    r_sha, p_sha, c_sha = sha256(ruler_pt), sha256(ref_pt), sha256(cand_pt)
+    rec = {
+        **_measured_record("s0", ratio=0.4),
+        "artifacts": {
+            "ruler": {"dtype": "float64", "shape": [4, 8], "sha256": r_sha},
+            "precision_ref": {"dtype": "bfloat16", "shape": [4, 8], "sha256": p_sha},
+            "candidate": {"dtype": "bfloat16", "shape": [4, 8], "sha256": c_sha},
+        },
+    }
+    retained = {
+        "tensors/ruler.pt": r_sha,
+        "tensors/ref.pt": p_sha,
+        "tensors/cand.pt": c_sha,
+    }
+    report = summarize([rec], CONTRACT, GATE, dataset=DATASET, retained_evidence=retained)
+    assert report["retained_evidence"] == retained
+
+    with pytest.raises(ValueError, match="step-relative"):
+        summarize(
+            [rec],
+            CONTRACT,
+            GATE,
+            dataset=DATASET,
+            retained_evidence={"../escape.pt": c_sha},
+        )
+    with pytest.raises(ValueError, match="does not match"):
+        summarize(
+            [rec],
+            CONTRACT,
+            GATE,
+            dataset=DATASET,
+            retained_evidence={"tensors/cand.pt": "0" * 64},
+        )
+
+    settings = HARNESS_SETTINGS["frozen benchmark and bound"]
+    ok = _inspect_harness(tmp_path, report, settings)
+    assert ok["status"] == "completed"
+    assert ok["evidence_files"]["execution/quality-candidate/tensors/cand.pt"] == c_sha
+
+    cand_pt.write_bytes(b"tampered-candidate-bytes")
+    tampered = inspect_project_step(
+        tmp_path,
+        settings,
+        {"id": "quality-candidate", "phase": "quality", "side": "candidate"},
+        {"status": "completed"},
+    )
+    assert tampered["status"] == "infrastructure_failure"
+    assert tampered["reason"] == "retained_quality_evidence_changed"
+
+
 def test_compare_tensors_verifies_file_hashes_and_weights_only_loading(tmp_path):
     torch = pytest.importorskip("torch")
     ruler_t = torch.linspace(0.25, 2.0, 32, dtype=torch.float64).reshape(4, 8)
@@ -462,3 +563,62 @@ def test_compare_tensors_verifies_file_hashes_and_weights_only_loading(tmp_path)
     assert statuses["bad_contract"][0] == "FAIL"
     assert statuses["bad_contract"][1][0].startswith("candidate_tensor_contract: dtype")
     assert mixed_report["verdict"] == "FAIL"
+
+    step_dir = tmp_path / "execution" / "quality-candidate"
+    step_tensors = step_dir / "tensors"
+    step_tensors.mkdir(parents=True)
+    step_paths = {
+        "ruler": step_tensors / "ruler.pt",
+        "ref": step_tensors / "ref.pt",
+        "cand": step_tensors / "cand.pt",
+    }
+    torch.save({"out": ruler_t}, step_paths["ruler"])
+    torch.save(ref_t, step_paths["ref"])
+    torch.save(cand_t, step_paths["cand"])
+    step_entry = {
+        "id": "step_s0",
+        "ruler": {
+            "path": step_paths["ruler"],
+            "key": "out",
+            "control": CONTROL,
+            "sha256": sha256(step_paths["ruler"]),
+        },
+        "precision_ref": {
+            "path": step_paths["ref"],
+            "control": CONTROL,
+            "sha256": sha256(step_paths["ref"]),
+        },
+        "candidate": {"path": step_paths["cand"], "control": CONTROL},
+    }
+    step_report = compare_tensors(
+        [step_entry], CONTRACT, GATE, dataset=DATASET, step_dir=step_dir
+    )
+    assert set(step_report["retained_evidence"]) == {
+        "tensors/ruler.pt",
+        "tensors/ref.pt",
+        "tensors/cand.pt",
+    }
+    sample_arts = step_report["samples"][0]["artifacts"]
+    assert step_report["retained_evidence"]["tensors/ruler.pt"] == sample_arts["ruler"]["sha256"]
+    assert step_report["retained_evidence"]["tensors/cand.pt"] == sample_arts["candidate"]["sha256"]
+
+    atomic_write_json(step_dir / "result.json", step_report)
+    settings = HARNESS_SETTINGS["frozen benchmark and bound"]
+    step_def = {"id": "quality-candidate", "phase": "quality", "side": "candidate"}
+    assert inspect_project_step(tmp_path, settings, step_def, {"status": "completed"})[
+        "status"
+    ] == "completed"
+
+    torch.save(cand_t + 1.0, step_paths["cand"])
+    after_tamper = inspect_project_step(tmp_path, settings, step_def, {"status": "completed"})
+    assert after_tamper["status"] == "infrastructure_failure"
+    assert after_tamper["reason"] == "retained_quality_evidence_changed"
+
+    with pytest.raises(ValueError, match="inside step_dir"):
+        compare_tensors(
+            [make_entry("outside", paths["cand"])],
+            CONTRACT,
+            GATE,
+            dataset=DATASET,
+            step_dir=step_dir,
+        )

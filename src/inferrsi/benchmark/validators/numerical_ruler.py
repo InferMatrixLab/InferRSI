@@ -3,11 +3,13 @@
 # Every multiplier and aggregate budget bound comes from the campaign's frozen plan;
 # PyTorch is imported lazily only when tensors are loaded or measured.
 
+import ctypes
+import hashlib
 import math
 import statistics
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
 from ..artifacts import sha256
@@ -25,6 +27,13 @@ SUPPORTED_DTYPES = (
     "float8_e4m3fnuz",
     "float8_e5m2fnuz",
 )
+_INF_CAPABLE_DTYPES = frozenset({
+    "float64",
+    "float32",
+    "bfloat16",
+    "float16",
+    "float8_e5m2",
+})
 # Effective explicit mantissa bits per supported format, used for ULP distance and
 # to verify that a ruler format is never narrower than the output contract.
 _MANTISSA_BITS = {
@@ -256,6 +265,13 @@ class TensorArtifact:
                 or not 0 <= self.valid_tokens <= int(shape[self.padding_dim])
             ):
                 raise ValueError("valid_tokens must be an integer within shape[padding_dim]")
+        if self.sha256 is None:
+            cpu_t = self.tensor.detach().cpu().contiguous()
+            raw = ctypes.string_at(cpu_t.data_ptr(), int(cpu_t.numel()) * int(cpu_t.element_size()))
+            header = f"{dtype_name}:{tuple(int(d) for d in shape)}:".encode("utf-8")
+            object.__setattr__(self, "sha256", hashlib.sha256(header + raw).hexdigest())
+        else:
+            _check_digest(self.sha256, "TensorArtifact", required=True)
         _check_control(self.control, "TensorArtifact")
         object.__setattr__(self, "control", MappingProxyType(dict(self.control)))
 
@@ -281,6 +297,8 @@ def load_tensor(
     import torch
 
     path = Path(path)
+    if path.is_symlink():
+        raise ValueError("Tensor path must not be a symbolic link")
     digest = sha256(path)
     payload = torch.load(path, map_location="cpu", weights_only=True)
     if key is not None:
@@ -528,6 +546,12 @@ def measure_sample(
     }
     if scale is not None:
         artifacts_meta["scale"] = _artifact_meta(scale)
+    if metamorphic:
+        artifacts_meta["metamorphic"] = {
+            name: _artifact_meta(art)
+            for name, art in metamorphic.items()
+            if isinstance(art, TensorArtifact)
+        }
     record = {"id": sample_id, "artifacts": artifacts_meta}
 
     # Observed candidate contract violations fail before reference qualification.
@@ -621,8 +645,7 @@ def measure_sample(
             )
         ruler_pos_inf = ruler64 == float("inf")
         ruler_neg_inf = ruler64 == float("-inf")
-        dt = _torch_dtype(torch, contract.dtype)
-        if getattr(torch.finfo(dt), "bits", 0) and not contract.dtype.startswith("float8_e4m3"):
+        if contract.dtype in _INF_CAPABLE_DTYPES:
             inf_mismatch = int(
                 ((ruler_pos_inf & (cand64 != float("inf")))
                  | (ruler_neg_inf & (cand64 != float("-inf")))).sum().item()
@@ -734,12 +757,65 @@ def _aggregate_violations(median_metrics: Mapping, limit: float) -> list[str]:
     ]
 
 
+def _validate_sample_artifacts(sample: Mapping) -> set[str]:
+    artifacts = sample.get("artifacts")
+    if artifacts is None:
+        return set()
+    if not isinstance(artifacts, Mapping):
+        raise ValueError("sample artifacts must be a mapping")
+    digests: set[str] = set()
+    for role, meta in artifacts.items():
+        if role == "metamorphic":
+            if not isinstance(meta, Mapping):
+                raise ValueError("sample metamorphic artifacts must be a mapping")
+            entries = meta.values()
+        else:
+            entries = (meta,)
+        for item in entries:
+            if not isinstance(item, Mapping) or item.get("dtype") not in SUPPORTED_DTYPES:
+                raise ValueError(f"sample {sample['id']} artifact {role} requires a valid dtype")
+            _check_digest(item.get("sha256"), f"sample[{sample['id']}].{role}", required=True)
+            digests.add(item["sha256"])
+    return digests
+
+
+def _validate_retained_evidence(
+    retained_evidence: Mapping | None,
+    recorded_digests: set[str],
+) -> dict[str, str]:
+    if retained_evidence is None:
+        return {}
+    if not isinstance(retained_evidence, Mapping):
+        raise ValueError("retained_evidence must be a mapping of step-relative paths to sha256")
+    checked: dict[str, str] = {}
+    for rel_name, digest in retained_evidence.items():
+        if (
+            not isinstance(rel_name, str)
+            or not rel_name
+            or "\x00" in rel_name
+            or "\\" in rel_name
+            or rel_name.startswith("/")
+        ):
+            raise ValueError(f"Invalid step-relative evidence path: {rel_name!r}")
+        parts = PurePosixPath(rel_name).parts
+        if not parts or any(part in ("", ".", "..") for part in parts):
+            raise ValueError(f"Invalid step-relative evidence path: {rel_name!r}")
+        _check_digest(digest, f"retained_evidence[{rel_name}]", required=True)
+        if digest not in recorded_digests:
+            raise ValueError(
+                f"retained_evidence[{rel_name}] digest does not match any sample artifact"
+            )
+        checked[rel_name] = digest
+    return checked
+
+
 def summarize(
     records: list,
     contract: TensorContract,
     gate: NumericalRulerGate,
     *,
     dataset: str,
+    retained_evidence: Mapping | None = None,
 ) -> dict:
     if not isinstance(dataset, str) or not dataset.strip():
         raise ValueError("A frozen dataset identity is required")
@@ -754,7 +830,9 @@ def summarize(
         raise ValueError("Sample ids must be distinct")
 
     samples = []
+    recorded_digests: set[str] = set()
     for record in records:
+        recorded_digests.update(_validate_sample_artifacts(record))
         status = record.get("status")
         if status == "MEASURED":
             metrics = record.get("metrics")
@@ -775,6 +853,8 @@ def summarize(
         elif status not in ("FAIL", "INCONCLUSIVE") or not record.get("reasons"):
             raise ValueError("An unmeasured sample needs FAIL or INCONCLUSIVE with reasons")
         samples.append(dict(record))
+
+    checked_retained = _validate_retained_evidence(retained_evidence, recorded_digests)
 
     aggregate = None
     if all("metrics" in sample for sample in samples):
@@ -809,6 +889,7 @@ def summarize(
         "verdict": verdict,
         "passed": {"PASS": True, "FAIL": False}.get(verdict),
         "dataset": dataset,
+        "retained_evidence": checked_retained,
         "reasons": reasons,
         "metrics_version": METRICS_VERSION,
         "definitions": DEFINITIONS,
@@ -851,15 +932,31 @@ def _check_tensor_entry(entry, role: str, *, require_sha256: bool) -> None:
         raise ValueError(f"{role} padding_dim must be a nonnegative integer")
 
 
+def _step_relative_key(file_path: Path, step_resolved: Path) -> str:
+    if file_path.is_symlink():
+        raise ValueError("Retained step evidence must not be a symbolic link")
+    resolved = file_path.resolve()
+    if not resolved.is_relative_to(step_resolved) or resolved == step_resolved:
+        raise ValueError("Retained step evidence must resolve inside step_dir")
+    return resolved.relative_to(step_resolved).as_posix()
+
+
 def compare_tensors(
     samples: list,
     contract: TensorContract,
     gate: NumericalRulerGate,
     *,
     dataset: str,
+    step_dir: Path | None = None,
 ) -> dict:
     if not isinstance(samples, list) or not samples:
         raise ValueError("At least one sample is required")
+    step_resolved = None
+    if step_dir is not None:
+        step_root = Path(step_dir)
+        if step_root.is_symlink() or not step_root.is_dir():
+            raise ValueError("step_dir must be an existing non-symlink directory")
+        step_resolved = step_root.resolve()
     for sample in samples:
         if (
             not isinstance(sample, Mapping)
@@ -887,6 +984,7 @@ def compare_tensors(
         raise ValueError("A frozen dataset identity is required")
 
     records = []
+    retained: dict[str, str] = {}
     for sample in samples:
         loaded = {}
         reasons = []
@@ -897,6 +995,7 @@ def compare_tensors(
 
         for role, entry in roles:
             file_path = Path(entry["path"])
+            rel_key = _step_relative_key(file_path, step_resolved) if step_resolved else None
             if not file_path.is_file():
                 reasons.append(f"{role}_missing")
                 continue
@@ -915,6 +1014,9 @@ def compare_tensors(
                 reasons.append(f"{role}_hash_mismatch")
                 continue
             loaded[role] = artifact
+            if rel_key is not None:
+                assert artifact.sha256 is not None
+                retained[rel_key] = artifact.sha256
 
         loaded_meta = {}
         meta_entries = sample.get("metamorphic") or {}
@@ -924,6 +1026,7 @@ def compare_tensors(
                 continue
             entry = meta_entries[rule.name]
             file_path = Path(entry["path"])
+            rel_key = _step_relative_key(file_path, step_resolved) if step_resolved else None
             if not file_path.is_file():
                 reasons.append(f"metamorphic[{rule.name}]_missing")
                 continue
@@ -942,6 +1045,9 @@ def compare_tensors(
                 reasons.append(f"metamorphic[{rule.name}]_hash_mismatch")
                 continue
             loaded_meta[rule.name] = artifact
+            if rel_key is not None:
+                assert artifact.sha256 is not None
+                retained[rel_key] = artifact.sha256
 
         if not reasons:
             records.append(
@@ -958,9 +1064,14 @@ def compare_tensors(
             )
             continue
 
+        artifacts_record = {role: _artifact_meta(art) for role, art in loaded.items()}
+        if loaded_meta:
+            artifacts_record["metamorphic"] = {
+                name: _artifact_meta(art) for name, art in loaded_meta.items()
+            }
         record = {
             "id": sample["id"],
-            "artifacts": {role: _artifact_meta(art) for role, art in loaded.items()},
+            "artifacts": artifacts_record,
         }
         defects = (
             _candidate_contract_errors(loaded["candidate"], contract)
@@ -976,4 +1087,10 @@ def compare_tensors(
         else:
             records.append({"status": "INCONCLUSIVE", **record, "reasons": reasons})
 
-    return summarize(records, contract, gate, dataset=dataset)
+    return summarize(
+        records,
+        contract,
+        gate,
+        dataset=dataset,
+        retained_evidence=retained if step_resolved is not None else None,
+    )
