@@ -18,6 +18,9 @@ delivers Knowledge context where the workflow calls for it.
   See [public benchmarks](../../../docs/benchmarks/public-benchmarks.md).
 - [`metrics.py`](metrics.py) reads and validates trial metrics. Task packages
   supply their own workload semantics and correctness rules.
+- [`validators/numerical_ruler.py`](validators/numerical_ruler.py) checks candidate
+  operator or layer tensors against a high-precision ruler, a same-class reference,
+  and the output-dtype rounding floor under frozen multipliers.
 - [`video_quality.py`](video_quality.py) and
   [`video_quality_sequential.py`](video_quality_sequential.py) execute fixed-target
   VBench recipes through an injected Harness launcher. The
