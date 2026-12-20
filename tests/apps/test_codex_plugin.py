@@ -20,13 +20,14 @@ import yaml
 from inferrsi.knowledge.catalog import _split_skill_metadata
 from plugins._shared.compact_runtime import cache_runtime
 from tests.apps import test_project_optimization
+from tests.apps.test_result_delivery import make_campaign
 from tests.fixtures.campaign_intake import write_start_record
 from tests.fixtures.diagnosis import diagnosis_args
 from tests.fixtures.plugin_preview import assert_preview_contract
 from tests.fixtures.plugin_references import assert_packaged_skill_references
 from tools.plugins.build_codex_plugin import build_plugin
 from tools.plugins.build_workswarm_plugin import build_plugin as build_workswarm_plugin
-from tools.plugins.plugin_bundle import PROJECT, _io_path, _version
+from tools.plugins.plugin_bundle import FEEDBACK_SCRIPTS, PROJECT, _io_path, _version
 from tools.release.check_release import CODEX_MAX_ZIP_ENTRIES, check_plugin
 
 try:
@@ -49,13 +50,13 @@ def distribution(tmp_path_factory, request):
     return extracted / "inferrsi"
 
 
-def invoke(distribution, cwd, *args):
+def invoke(distribution, cwd, *args, timeout=45):
     launcher = distribution / "skills/inferrsi/scripts/inferrsi.py"
     cache_base = distribution.parent / "runtime-cache"
     cache_base.mkdir(exist_ok=True)
     return subprocess.run(
         [sys.executable, "-I", "-S", "-X", "utf8", str(launcher), *args],
-        cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=45,
+        cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=timeout,
         env=dict(os.environ, LOCALAPPDATA=str(cache_base), TMPDIR=str(cache_base),
                  TEMP=str(cache_base), TMP=str(cache_base)),
     )
@@ -183,6 +184,78 @@ def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_
         "path": latest["path"], "observation_sha256": latest["observation_sha256"],
     }
     assert state.read_bytes() == previous
+
+
+def test_installed_feedback_previews_then_reviews_one_record(distribution, tmp_path, monkeypatch):
+    def run(cwd, *args):
+        # As in release validation, allow for the Windows runtime cache check.
+        return invoke(distribution, cwd, *args, timeout=120 if os.name == "nt" else 45)
+
+    entry = (distribution / "skills/inferrsi/SKILL.md").read_text(encoding="utf-8")
+    feedback = distribution / "skills/inferrsi-feedback"
+    guide = (feedback / "SKILL.md").read_text(encoding="utf-8")
+    assert yaml.safe_load(guide.split("---", 2)[1])["name"] == "inferrsi-feedback"
+    assert "../inferrsi/scripts/inferrsi.py" in guide
+    assert (feedback.parent / "inferrsi/scripts/inferrsi.py").is_file()
+    assert "feedback prepare" in guide and "--approved-review" in guide
+    offer = " ".join(entry.split("## Offer trace feedback\n")[1].split("## ")[0].split())
+    for phrase in ("once per run", "Keep private", "Preview trace", "inferrsi-feedback",
+                   "refusal or silence", "separate approval of the exact preview"):
+        assert phrase in offer
+    for name in FEEDBACK_SCRIPTS:
+        assert (feedback / "scripts" / name).read_bytes() == (
+            PROJECT / "tools/evidence" / name
+        ).read_bytes()
+
+    workspace = tmp_path / "external project"
+    session = make_campaign(workspace, scores=(12, 5), final_verdict="FAIL")
+    (workspace / "submit_optimization_record.py").write_text("raise AssertionError")
+    scratch = tmp_path / "private scratch"
+    scratch.mkdir()
+    delivery = scratch / "delivery"
+    exported = run(workspace, "export", "--input", session, "--output", delivery)
+    assert exported.returncode == 0, exported.stderr
+    wrong = run(workspace, "feedback", "prepare", session, scratch)
+    assert wrong.returncode == 2 and "Use export" in wrong.stderr
+    prepared = run(workspace, "feedback", "prepare", delivery, scratch, "--withhold-prompt")
+    assert prepared.returncode == 0, prepared.stderr
+    record_id = json.loads(prepared.stdout)["record_id"]
+    record = scratch / record_id
+    assert not (record / "prompt.md").exists()
+    result = json.loads((record / "trace/02-result.json").read_bytes())
+    assert result["verdict"] == "FAIL" and result["metrics"] is None
+    attempts = json.loads((record / "trace/01-execution.json").read_bytes())["attempts"]
+    assert attempts[0]["verdict"] == "FAIL" and len(attempts) == 2
+    assert not (workspace / ".git").exists()
+
+    # Only the isolated submission directory has Git. No network or host login.
+    repo = scratch / "submission"
+    (repo / "evidence/records").mkdir(parents=True)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Example Contributor")
+    git("config", "user.email", "contributor@example.invalid")
+    git("commit", "--allow-empty", "-qm", "Synthetic base")
+    git("update-ref", "refs/remotes/inferrsi-record-upstream/main", "HEAD")
+    git("switch", "-qc", f"codex/optimization-record/{record_id}")
+    git("remote", "add", "origin", "https://github.com/example-user/InferRSI.git")
+    blocked = run(repo, "feedback", "prepare", delivery, repo)
+    assert blocked.returncode == 2 and "outside the worktree" in blocked.stderr
+    staged = run(repo, "feedback", "stage", record)
+    assert staged.returncode == 0, staged.stderr
+    reviewed = run(repo, "feedback", "review", record_id)
+    assert reviewed.returncode == 0, reviewed.stderr
+    preview = json.loads(reviewed.stdout)
+    assert preview["repository"] == "InferMatrixLab/InferRSI"
+    assert len(preview["files"]) == 4 and preview["review_digest"]
+    denied = run(repo, "feedback", "publish", record_id, "--approved-review", "not-approved")
+    assert denied.returncode == 2 and "requires authorization" in denied.stderr
+    assert git("rev-parse", "HEAD") == git("rev-parse", "main")
 
 
 def test_bundled_day0_skill_links_intake(distribution, tmp_path):
@@ -688,6 +761,9 @@ def release_distribution(tmp_path_factory, request):
     for directory in directories:
         shutil.copytree(_io_path(PROJECT / directory), _io_path(project / directory),
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    (project / "tools/evidence").mkdir(parents=True)
+    for name in FEEDBACK_SCRIPTS:
+        shutil.copyfile(PROJECT / "tools/evidence" / name, project / "tools/evidence" / name)
     readme = Path("docs/guides/plugins") / f"{host}-plugin.md"
     (project / readme).parent.mkdir(parents=True)
     shutil.copyfile(PROJECT / readme, project / readme)
@@ -771,6 +847,23 @@ def test_release_archive_rejects_missing_icon(release_distribution, tmp_path, mi
                 destination.writestr(entry, source.read(entry))
     with pytest.raises(ValueError, match=missing):
         check_plugin(changed, "v0.2.0", "codex")
+
+
+@pytest.mark.parametrize("broken", ["skill", "helper"])
+def test_release_requires_feedback_workflow(release_distribution, tmp_path, broken):
+    _, _, result = release_distribution
+    changed = tmp_path / "incomplete-feedback.zip"
+    root = "inferrsi/skills/inferrsi-feedback"
+    with zipfile.ZipFile(result["archive"]) as source, zipfile.ZipFile(changed, "w") as output:
+        for item in source.infolist():
+            if broken == "skill" and item.filename == f"{root}/SKILL.md":
+                continue
+            data = source.read(item)
+            if broken == "helper" and item.filename == f"{root}/scripts/optimization_records.py":
+                data += b"\n"
+            output.writestr(item, data)
+    with pytest.raises(ValueError, match="feedback"):
+        check_plugin(changed, "v0.2.0", result["host"])
 
 
 def test_release_archive_rejects_changed_runtime_bytes(release_distribution, tmp_path):

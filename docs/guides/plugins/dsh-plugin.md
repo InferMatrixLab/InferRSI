@@ -270,6 +270,13 @@ The skill tells the agent how to use its installed launcher while keeping the
 target repository as the working directory. From the installed skill directory,
 the launcher is `scripts/inferrsi.py`.
 
+After an interactive optimization the agent offers an optional local trace
+preview. Invoke `inferrsi-feedback` to preview a retained native run later.
+For a remote run, use an authorized local copy of the exported delivery.
+The SSH bridge does not publish feedback. Prompts and measurements stay private
+by default. A public PR requires Git, authenticated GitHub CLI and separate
+approval of the staged files and PR text on the publishing host.
+
 - Use `--plugin-info` to check the selected interpreter, bundled runtime version,
   and content SHA-256. An unbuilt source checkout can report `0+unknown` as the
   runtime version. The bundle is always a source build with no release mode, so

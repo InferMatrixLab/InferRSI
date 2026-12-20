@@ -1,0 +1,3 @@
+interface:
+  display_name: "InferRSI Feedback"
+  short_description: "Preview and share one redacted optimization trace"

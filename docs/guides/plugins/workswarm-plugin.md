@@ -30,6 +30,8 @@ inferrsi/
   tools/knowledge_tool.py
   skills/inferrsi/SKILL.md
   skills/inferrsi/scripts/inferrsi.py
+  skills/inferrsi-feedback/SKILL.md
+  skills/inferrsi-feedback/scripts/
   runtime/manifest.json
   runtime/payload.zip
   runtime/launcher.py
@@ -37,8 +39,8 @@ inferrsi/
   README.md
 ```
 
-The native manifest declares `package_type: plugin`, `id: inferrsi`, one
-skill with `mode: all`, the `inferrsi_find` and `inferrsi_read` tools for
+The native manifest declares `package_type: plugin`, `id: inferrsi`, two
+skills with `mode: all`, the `inferrsi_find` and `inferrsi_read` tools for
 standalone knowledge, and the read-only `inferrsi_runtime_info` locator. Use
 the archive built for your host. Both builders copy the same canonical runtime,
 knowledge, resource notices and shared launcher. WorkSwarm keeps that runtime
@@ -48,6 +50,12 @@ and the shared launcher before using a private per-user runtime cache. The
 source template alone is incomplete.
 Choose a fresh `--output <directory>` for another build; existing outputs and
 archives are never overwritten. Building does not register the plugin in a host.
+
+After an interactive optimization the agent offers to keep the run private
+or preview a redacted trace. You can also ask `inferrsi-feedback` to preview
+one native run later. Local preview uses the installed launcher and omits
+prompts and measurements by default. Publishing requires Git, authenticated
+GitHub CLI and separate approval of the exact files and public PR.
 
 In the WorkSwarm v0.2.7 web/desktop UI:
 

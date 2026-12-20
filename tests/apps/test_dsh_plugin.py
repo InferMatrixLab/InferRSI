@@ -22,7 +22,7 @@ from tests.knowledge.test_atomic_generation import build_release, make_author_ro
 from tests.knowledge.test_atomic_reader import allow
 from tools.plugins import build_dsh_plugin
 from tools.plugins.build_dsh_plugin import build_bundle
-from tools.plugins.plugin_bundle import PROJECT, _io_path
+from tools.plugins.plugin_bundle import FEEDBACK_SCRIPTS, PROJECT, _io_path
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -71,7 +71,7 @@ def test_manual_bundle_runs_from_an_external_workspace(tmp_path, project):  # no
         ], check=True, capture_output=True, text=True, timeout=30)
         subprocess.run([
             "node", str(PROJECT / "tests/apps/check_dsh_bridge.cjs"),
-            str(package / "remote-host.cjs"),
+            str(package / "remote-host.cjs"), str(package / "index.js"),
         ], check=True, capture_output=True, text=True, timeout=30)
     assert (package / "LICENSE").read_bytes() == (PROJECT / "LICENSE").read_bytes()
     skill = package / "assets/inferrsi"
@@ -164,9 +164,10 @@ def test_strict_bundle_pins_the_same_generation_in_local_and_remote_runtimes(tmp
     source = _io_path(stage / "src/inferrsi")
     shutil.copytree(_io_path(PROJECT / "src/inferrsi"), source,
                     ignore=shutil.ignore_patterns("skill_library", "__pycache__"))
-    for relative in ("plugins/inferrsi-dsh", "plugins/inferrsi/skills/inferrsi"):
+    for relative in ("plugins/inferrsi-dsh", "plugins/inferrsi/skills"):
         shutil.copytree(PROJECT / relative, stage / relative)
-    for relative in ("LICENSE", "docs/dashboard.md", "docs/guides/plugins/dsh-plugin.md"):
+    for relative in ("LICENSE", "docs/dashboard.md", "docs/guides/plugins/dsh-plugin.md",
+                     *(f"tools/evidence/{name}" for name in FEEDBACK_SCRIPTS)):
         destination = stage / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(PROJECT / relative, destination)

@@ -387,12 +387,15 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
             expected_tools = {(file, name) for file, names in expected.items() for name in names}
             tools = metadata.get("tools")
             if (metadata.get("package_type") != "plugin"
-                    or metadata.get("skills") != [{"dir": "./skills/inferrsi", "mode": "all"}]
+                    or metadata.get("skills") != [
+                        {"dir": "./skills/inferrsi", "mode": "all"},
+                        {"dir": "./skills/inferrsi-feedback", "mode": "all"},
+                    ]
                     or not isinstance(tools, list) or len(tools) != len(expected_tools)
                     or not all(isinstance(tool, dict) and isinstance(tool.get("file"), str)
                                and isinstance(tool.get("class"), str) for tool in tools)
                     or {(tool["file"], tool["class"]) for tool in tools} != expected_tools):
-                raise ValueError("WorkSwarm manifest must declare the native skill and three tools")
+                raise ValueError("WorkSwarm manifest must declare both skills and three tools")
             for file, expected_classes in expected.items():
                 try:
                     module = ast.parse(archive.read(f"{plugin}/{file}"))
@@ -405,6 +408,15 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
                     raise ValueError(f"WorkSwarm tool module {file} lacks a declared tool class")
             identity = metadata["id"]
         archive.getinfo(f"{plugin}/skills/inferrsi/SKILL.md")
+        feedback = f"{plugin}/skills/inferrsi-feedback"
+        if f"{feedback}/SKILL.md" not in names:
+            raise ValueError("Plugin ZIP must contain the inferrsi-feedback skill")
+        for name in ("submit_optimization_record.py", "optimization_records.py",
+                     "evidence_archives.py"):
+            path = f"{feedback}/scripts/{name}"
+            if (path not in names or hashlib.sha256(archive.read(path)).hexdigest()
+                    != manifest.get("feedback_files", {}).get(name)):
+                raise ValueError("Plugin feedback helper missing or checksum mismatch")
         archive.getinfo(f"{plugin}/README.md")
         archive.getinfo(f"{plugin}/LICENSE")
         check_versions(tag, metadata["version"], manifest["runtime_version"])

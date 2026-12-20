@@ -1,5 +1,10 @@
 # Optimization run records
 
+From an installed InferRSI plugin, choose **Preview trace** after the result
+or invoke [inferrsi-feedback](../../plugins/inferrsi/skills/inferrsi-feedback/SKILL.md)
+in the optimization workspace. Preview runs locally. Publication requires
+separate approval of the reviewed files and public PR.
+
 From the InferRSI checkout, use the
 [submit-optimization-record skill](../../.agents/skills/submit-optimization-record/SKILL.md)
 to prepare optional public feedback after a run. Select one native campaign's

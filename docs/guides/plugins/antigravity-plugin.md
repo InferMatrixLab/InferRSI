@@ -23,6 +23,8 @@ inferrsi/
   assets/infermatrix-icon.png
   skills/inferrsi/SKILL.md
   skills/inferrsi/scripts/inferrsi.py
+  skills/inferrsi-feedback/SKILL.md
+  skills/inferrsi-feedback/scripts/
   skills/inferrsi-grilling/SKILL.md
   skills/inferrsi-grilling/references/grilling.md
   skills/inferrsi-grilling/references/brief-template.md
@@ -36,6 +38,12 @@ inferrsi/
 The bundle includes the canonical InferRSI runtime and knowledge corpus, so no
 separate `pip install` is required for core knowledge and harness operations.
 Requires Python 3.10 or newer on the execution host.
+
+After reporting an interactive optimization result, the agent offers to
+preview a redacted trace locally. You can also invoke `inferrsi-feedback`
+later for one native run. Prompts and measurements stay private by default.
+A public PR requires Git, authenticated GitHub CLI and separate approval
+of the exact files and PR text.
 
 ### Install into Antigravity
 

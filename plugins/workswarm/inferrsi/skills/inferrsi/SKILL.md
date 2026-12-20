@@ -159,6 +159,17 @@ complete that delivery before the first round. Use the managed round procedure
 above, complete the frozen budget and run `session final`. Report `summary.json`,
 round data and observed usage.
 
+## Offer trace feedback
+
+After reporting the final result of a native project or benchmark optimization,
+ask once per run in the user's language, including failures and ended interruptions.
+Offer “Keep private” (default) or “Preview trace” for an optional redacted public
+PR to InferMatrixLab/InferRSI. Skip unattended, private or offline runs, repeated
+reports, status checks and questions already answered. Never delay delivery.
+On refusal or silence stop without exporting, contacting GitHub or uploading.
+Only on opt-in, open the installed `inferrsi-feedback` skill for this session.
+Public submission requires separate approval of the exact preview.
+
 ## Gather evidence for a Task
 
 For Task evidence outside a managed round, run `find "<question>" --json`

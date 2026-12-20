@@ -59,14 +59,21 @@ def clean_changes():
     return git("status", "--porcelain=v1", "-z", "--untracked-files=all")
 
 
+def native_record(directory):
+    manifest, files = records.load_record(directory)
+    if manifest["source_format"] != records.SOURCE_SCHEMA:
+        raise SubmissionError("Only native v1 records can be submitted through this workflow")
+    return manifest, files
+
+
 def stage(prepared):
-    _, files = records.load_record(prepared)
+    _, files = native_record(prepared)
     require_branch(prepared.name)
     records.regular(RECORD_ROOT.parent, directory=True)
     records.regular(RECORD_ROOT, directory=True)
     destination = RECORD_ROOT / prepared.name
     if destination.exists():
-        if records.load_record(destination)[1] != files:
+        if native_record(destination)[1] != files:
             raise SubmissionError("A different record already exists on this branch")
     else:
         if clean_changes():
@@ -155,7 +162,7 @@ def review(record_id, attribution, push_remote="origin"):
     directory = RECORD_ROOT / record_id
     records.regular(RECORD_ROOT.parent, directory=True)
     records.regular(RECORD_ROOT, directory=True)
-    manifest, files = records.load_record(directory)
+    manifest, files = native_record(directory)
     head = git("rev-parse", "HEAD").decode().strip()
     base = git("merge-base", BASE_REF, head).decode().strip()
     count = int(git("rev-list", "--count", f"{base}..{head}"))
@@ -268,7 +275,7 @@ def publish(record_id, approval, attribution, push_remote="origin"):
     raise SubmissionError("PR creation unconfirmed. Retry with the same record and digest")
 
 
-def main(argv=None):
+def main(argv=None, *, standalone=False):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     prepare = actions.add_parser("prepare")
@@ -292,11 +299,19 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.action == "prepare":
-            checkout = Path(git("rev-parse", "--show-toplevel").decode().strip()).resolve()
-            if args.scratch.resolve().is_relative_to(checkout):
+            scratch = args.scratch.resolve()
+            # An installed skill can prepare a private preview before Git is available.
+            if standalone:
+                in_worktree = any((p / ".git").exists() for p in (scratch, *scratch.parents))
+            else:
+                checkout = Path(git("rev-parse", "--show-toplevel").decode().strip()).resolve()
+                in_worktree = scratch.is_relative_to(checkout)
+            if in_worktree:
                 raise SubmissionError(
                     "Prepare records in private scratch space outside the worktree"
                 )
+            if standalone and not (args.delivery / "campaign-result.json").is_file():
+                raise SubmissionError("Use export on the selected native campaign first")
             path = records.prepare_record(
                 args.delivery, args.scratch,
                 facts=records.read_object(args.facts) if args.facts else {},

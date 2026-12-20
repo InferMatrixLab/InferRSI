@@ -121,7 +121,7 @@ async def rendered_launcher(
         await agent.ensure_initialized()
         record = await agent.load_plugin(str(plugin))
         tools = ("inferrsi_find", "inferrsi_read", "inferrsi_runtime_info")
-        assert sorted(ref.kind.value for ref in record.refs) == ["skill", "tool", "tool", "tool"]
+        assert sorted(ref.kind.value for ref in record.refs) == ["skill"] * 2 + ["tool"] * 3
         assert all(agent.ability_manager.get(name) is not None for name in tools)
         session = create_agent_session(
             session_id=identity, card=agent.card, close_stream_on_post_run=False,
@@ -141,6 +141,8 @@ async def rendered_launcher(
         skill = await model_text("skill_tool", {"skill_name": "inferrsi"})
         assert all(name in skill for name in tools)
         assert str(plugin) not in skill
+        feedback = await model_text("skill_tool", {"skill_name": "inferrsi-feedback"})
+        assert "feedback prepare" in feedback and "inferrsi_runtime_info" in feedback
         visible_location = await model_text("inferrsi_runtime_info", {})
         location = json.loads(visible_location)
         assert location["success"] is True

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from tools.plugins.build_workswarm_plugin import PROJECT, build_plugin
-from tools.plugins.plugin_bundle import _io_path
+from tools.plugins.plugin_bundle import FEEDBACK_SCRIPTS, _io_path
 from tools.release.check_release import check_plugin
 
 NATIVE_TOOLS = {
@@ -188,7 +188,7 @@ def test_release_validator_requires_native_entrypoints(tmp_path, invalid):
         with pytest.raises(ValueError, match="WorkSwarm tool module"):
             check_plugin(path, "v0.2.0", "workswarm")
     else:
-        with pytest.raises(ValueError, match="native skill and three tools"):
+        with pytest.raises(ValueError, match="both skills and three tools"):
             check_plugin(path, "v0.2.0", "workswarm")
 
 
@@ -199,7 +199,10 @@ def test_native_manifest_and_shared_launcher(tmp_path):
     assert metadata["id"] == plugin.name == "inferrsi"
     assert metadata["package_type"] == "plugin"
     assert metadata["source"] == "local"
-    assert metadata["skills"] == [{"dir": "./skills/inferrsi", "mode": "all"}]
+    assert metadata["skills"] == [
+        {"dir": "./skills/inferrsi", "mode": "all"},
+        {"dir": "./skills/inferrsi-feedback", "mode": "all"},
+    ]
     assert metadata["default_init_input"] == metadata["quick_inputs"][0]
     assert len(metadata["tags"]) == len(metadata["quick_inputs"]) == 3
     assert "rails" not in metadata
@@ -261,6 +264,8 @@ def test_version_stamp_keeps_canonical_inputs_unchanged(tmp_path):
                  "plugins/_shared/compact_runtime.py",
                  "plugins/workswarm/inferrsi/tools/runtime_info_tool.py",
                  "plugins/workswarm/inferrsi/tools/knowledge_tool.py",
+                 "plugins/inferrsi/skills/inferrsi-feedback/SKILL.md",
+                 *(f"tools/evidence/{file}" for file in FEEDBACK_SCRIPTS),
                  "plugins/inferrsi/skills/inferrsi/scripts/inferrsi.py", "LICENSE"):
         target = project / name
         target.parent.mkdir(parents=True, exist_ok=True)
