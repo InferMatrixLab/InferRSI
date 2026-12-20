@@ -966,6 +966,64 @@ def test_removal_checks_a_new_class_and_its_declared_receiver(setup, receiver, i
     assert "Leaf" not in vars(module) and module.Provider.score is old
 
 
+@pytest.mark.parametrize(
+    ("body", "before", "after"),
+    [
+        ("return other, self.score()", (7, 17), (7, 29)),
+        ("tmp = other; return self.score()", 17, 29),
+        ("left, right = self, other\n        return self.score()", 17, 29),
+    ],
+)
+def test_method_removal_checks_paired_local_loads(setup, monkeypatch, body, before, after):
+    module, _, _, box = setup
+    monkeypatch.setattr(module.Parent, "score", lambda self, item: item, raising=False)
+    score = "\n    def score(self):\n        return 17\n"
+    source = BASE + score + f"\n    def report(self, other):\n        {body}\n"
+    assert box.install(patch(box, module.__name__, source))["code"] == "ok"
+    instance = module.Model()
+    old = module.Model.score
+    assert instance.report(7) == before
+
+    removed = source.replace(score, "")
+    result = box.install(patch(box, module.__name__, removed, name="invalid"))
+    assert result["code"] == "restart_required"
+    assert module.Model.score is old and instance.report(7) == before
+
+    monkeypatch.setattr(module.Parent, "score", lambda self, item=29: item)
+    assert box.install(patch(box, module.__name__, removed, name="fallback"))["code"] == "ok"
+    assert instance.report(7) == after
+    assert box.uninstall("fallback")["code"] == "ok"
+    assert module.Model.score is old and instance.report(7) == before
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("return (self, other.score(2, 3))[1]", 5),
+        ("self = other; return self.score(2, 3)", 5),
+        ("self = other; return other.score(2, 3), self.score(2, 3)", (5, 5)),
+        ("self, tmp = other, other\n        return self.score(2, 3)", 5),
+        ("tmp, self = other, other\n        return self.score(2, 3)", 5),
+    ],
+)
+def test_method_removal_respects_paired_local_rebinding(setup, monkeypatch, body, expected):
+    module, _, _, box = setup
+    monkeypatch.setattr(module.Parent, "score", lambda self, item: item, raising=False)
+    score = "\n    def score(self):\n        return 17\n"
+    source = BASE + score + f"\n    def report(self, other):\n        {body}\n"
+    assert box.install(patch(box, module.__name__, source))["code"] == "ok"
+    instance = module.Model()
+    other = type("Other", (), {"score": lambda self, left, right: left + right})()
+    old = module.Model.score
+    assert instance.report(other) == expected
+
+    removed = source.replace(score, "")
+    assert box.install(patch(box, module.__name__, removed, name="remove"))["code"] == "ok"
+    assert "score" not in vars(module.Model) and instance.report(other) == expected
+    assert box.uninstall("remove")["code"] == "ok"
+    assert module.Model.score is old and instance.report(other) == expected
+
+
 def test_nested_receiver_rebinding_does_not_resolve_a_managed_method(setup):
     module, _, _, box = setup
     source = BASE + (

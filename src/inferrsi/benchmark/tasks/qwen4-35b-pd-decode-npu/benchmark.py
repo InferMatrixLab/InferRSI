@@ -135,6 +135,15 @@ def nonnegative(value: object) -> bool:
     )
 
 
+def _exceeds_regression_limit(value_ms: float, limit_ms: float) -> bool:
+    # A percentage-derived limit can round just below equality. Cap the relative
+    # tolerance at half a clock tick so even a long TTFT cannot hide a 1 ns overrun.
+    return value_ms > limit_ms and (
+        value_ms - limit_ms >= 0.5e-6
+        or not math.isclose(value_ms, limit_ms, rel_tol=1e-12, abs_tol=0.0)
+    )
+
+
 def percentile(values: list[float], pct: float) -> float:
     ordered = sorted(values)
     if len(ordered) == 1:
@@ -798,8 +807,14 @@ def _request(
                 if isinstance(event.get("usage"), dict):
                     usage = event["usage"]
                 choices = event.get("choices") or []
-                if choices:
-                    choice = choices[0]
+                for choice in choices:
+                    if not isinstance(choice, dict):
+                        raise ValueError("SSE choice must be a JSON object")
+                    index = choice.get("index", 0)
+                    if type(index) is not int:
+                        raise ValueError("SSE choice index must be an integer")
+                    if index != 0:
+                        continue
                     delta = choice.get("delta") or {}
                     text_piece = delta.get("content") or ""
                     reasoning_piece = delta.get("reasoning_content") or delta.get("reasoning") or ""
@@ -813,8 +828,14 @@ def _request(
                             output_parts.append(text_piece)
                         if reasoning_piece:
                             reasoning_parts.append(reasoning_piece)
-                    if choice.get("finish_reason") is not None:
-                        record["finish_reason"] = choice["finish_reason"]
+                    reason = choice.get("finish_reason")
+                    if reason is not None:
+                        previous = record["finish_reason"]
+                        if previous is not None and previous != reason:
+                            raise ValueError(
+                                f"Conflicting finish_reason: {previous!r} then {reason!r}"
+                            )
+                        record["finish_reason"] = reason
             _remaining(deadline)
 
         end_ns = time.perf_counter_ns()
@@ -3765,18 +3786,31 @@ def assess(
                     f"Candidate output repetition gate failed at C={conc}: "
                     f"{cm['max_repetition_ratio']:.3f} > {gates['max_repetition_ratio']:.3f}"
                 )
-            if gain_pct <= 0 or gain_pct < gates["min_improvement_pct"]:
+            # Subtracting 1 from the throughput ratio loses precision near equality.
+            # Allow rounding in percentage points only at the target, never at zero.
+            minimum = gates["min_improvement_pct"]
+            if gain_pct <= 0:
                 failed.append(
                     f"Decode throughput gain gate failed at C={conc}: "
-                    f"{gain_pct:.2f}% < {gates['min_improvement_pct']:.2f}%"
+                    f"throughput did not improve (gain {gain_pct:.12g}%, minimum {minimum:.15g}%)"
+                )
+            elif gain_pct < minimum and not math.isclose(
+                gain_pct, minimum, rel_tol=0.0, abs_tol=1e-12
+            ):
+                failed.append(
+                    f"Decode throughput gain gate failed at C={conc}: "
+                    f"{gain_pct:.15g}% gain, {minimum:.15g}% required "
+                    f"(short by {minimum - gain_pct:.3g} percentage points)"
                 )
             tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
             if not positive(cm["tpot_median_ms"]):
                 failed.append(f"Candidate Decode TPOT must be positive at C={conc}")
-            elif cm["tpot_median_ms"] > tpot_limit:
+            elif _exceeds_regression_limit(cm["tpot_median_ms"], tpot_limit):
                 failed.append(
                     f"Decode TPOT regression gate failed at C={conc}: "
-                    f"{cm['tpot_median_ms']:.2f} ms > {tpot_limit:.2f} ms"
+                    f"observed {cm['tpot_median_ms']:.15g} ms, "
+                    f"limit {tpot_limit:.15g} ms exceeded by "
+                    f"{cm['tpot_median_ms'] - tpot_limit:.6g} ms"
                 )
             max_tpot_p95 = gates["max_tpot_p95_ms"]
             if max_tpot_p95 is not None and cm["tpot_p95_ms"] > max_tpot_p95:
@@ -3785,10 +3819,12 @@ def assess(
                     f"{cm['tpot_p95_ms']:.2f} ms > {gates['max_tpot_p95_ms']:.2f} ms"
                 )
             ttft_limit = bm["ttft_p95_ms"] * (1.0 + gates["max_ttft_regression_pct"] / 100.0)
-            if cm["ttft_p95_ms"] > ttft_limit:
+            if _exceeds_regression_limit(cm["ttft_p95_ms"], ttft_limit):
                 failed.append(
                     f"TTFT P95 regression gate failed at C={conc}: "
-                    f"{cm['ttft_p95_ms']:.2f} ms > {ttft_limit:.2f} ms"
+                    f"observed {cm['ttft_p95_ms']:.15g} ms, "
+                    f"limit {ttft_limit:.15g} ms exceeded by "
+                    f"{cm['ttft_p95_ms'] - ttft_limit:.6g} ms"
                 )
 
         result.update(verdict="FAIL" if failed else "PASS", reasons=failed)
@@ -4373,13 +4409,15 @@ def _iterative_quality_passed(assess_report: dict, policy: dict) -> bool:
         if cm["max_repetition_ratio"] > gates["max_repetition_ratio"]:
             return False
         tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
-        if not positive(cm["tpot_median_ms"]) or cm["tpot_median_ms"] > tpot_limit:
+        if not positive(cm["tpot_median_ms"]) or _exceeds_regression_limit(
+            cm["tpot_median_ms"], tpot_limit
+        ):
             return False
         max_tpot_p95 = gates.get("max_tpot_p95_ms")
         if max_tpot_p95 is not None and cm["tpot_p95_ms"] > max_tpot_p95:
             return False
         ttft_limit = bm["ttft_p95_ms"] * (1.0 + gates["max_ttft_regression_pct"] / 100.0)
-        if cm["ttft_p95_ms"] > ttft_limit:
+        if _exceeds_regression_limit(cm["ttft_p95_ms"], ttft_limit):
             return False
     return True
 

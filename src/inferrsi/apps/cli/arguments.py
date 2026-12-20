@@ -1235,26 +1235,31 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     external = actions.add_parser(
         "external", help="Run a public suite's task and score it with that suite's grader",
         description=("Phi-Bench (default) uses Docker or proot. OpenRSI-AI-Infra-Bench "
-                     "uses the official rsi-harness for oracle and agent runs."),
+                     "uses the official rsi-harness for oracle and agent runs. "
+                     "RSIBench-Infra Lite supports list and run --print-config only."),
     )
     external_actions = external.add_subparsers(dest="external_action", required=True)
     for name in ("list", "run", "selfcheck"):
         action = external_actions.add_parser(name)
-        action.add_argument("--suite", choices=("phibench", "openrsi"), default="phibench")
+        action.add_argument("--suite", choices=("phibench", "openrsi", "rsibench-infra"),
+                            default="phibench")
         action.add_argument("--root", type=Path, required=True, help="Local clone of the suite")
         if name == "list":
             continue
         action.add_argument("--task", required=True, help="Suite task ID from external list")
         action.add_argument("--output", type=Path, required=True,
-                            help="New directory; each mode writes <output>/<mode>/result.json")
+                            help="New directory for per-mode results or preview.json")
         rsi = action.add_argument_group("OpenRSI (selfcheck runs the oracle)")
         rsi.add_argument("--gpus", help="One GPU selector for rsi-harness, e.g. 0")
         if name == "run":
-            rsi.add_argument("--agent", help="RSI-Harness agent name for --mode agent")
-            rsi.add_argument("--model", help="Agent model ID")
+            action.add_argument("--print-config", action="store_true",
+                                help="Required for RSIBench-Infra: offline preview only")
+            action.add_argument("--agent", help="OpenRSI or RSIBench-Infra agent name")
+            action.add_argument("--model", help="OpenRSI or RSIBench-Infra model ID")
             rsi.add_argument("--reasoning-effort", help="Effort accepted by the selected agent")
             rsi.add_argument("--agent-auth", choices=("local",), help="Use the host CLI login")
-        action.add_argument("--executor", choices=("rootless", "docker"), default="docker")
+        action.add_argument("--executor", choices=("rootless", "docker"),
+                            help="Defaults to docker for Phi-Bench and OpenRSI")
         action.add_argument("--proot", help="proot binary for the rootless executor")
         action.add_argument("--python", help="Interpreter for the runner or the task venv")
         action.add_argument("--python-env", type=Path,

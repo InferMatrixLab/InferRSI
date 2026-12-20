@@ -84,7 +84,7 @@ def prepared(tmp_path, concurrencies=(1,)):
     return root
 
 
-@pytest.mark.parametrize("terminal", [None, "length", "error"])
+@pytest.mark.parametrize("terminal", [None, "length", "abort", "error", "cancelled", "timeout"])
 def test_incomplete_or_truncated_audio_is_rejected(tmp_path, terminal):
     with service(events(terminal=terminal)) as url:
         result = tts._request(url, {"input": "fixture"}, tmp_path, "request", 2)
@@ -99,6 +99,43 @@ def test_pcm_sample_split_and_terminal_are_accepted(tmp_path, chunked):
     assert result["success"]
     assert result["ttfa_seconds"] == result["chunks"][1]["seconds"]
     assert result["pcm_bytes"] == 480
+
+
+@pytest.fixture(
+    params=[{}, {"finish_reason": None}, {"finish_reason": "timeout"}, {"finish_reason": "other"}],
+    ids=["missing", "null", "timeout", "unknown"],
+)
+def invalid_done(request):
+    return {"type": "speech.audio.done", **request.param}
+
+
+def test_done_requires_natural_completion(tmp_path, invalid_done):
+    stream = events(terminal=None)
+    stream.append(invalid_done)
+    with service(stream) as url:
+        doc = tts.collect(
+            prepared(tmp_path), tmp_path / "trial", endpoint=url, model="synthetic-model", timeout=2
+        )
+    assert doc["status"] == "request_failure"
+    row = doc["cohorts"][0]["warmups"][0]
+    assert not row["success"] and row["error"] == "ValueError"
+    assert row["pcm_bytes"] > 0
+
+
+@pytest.mark.parametrize("side", ["baseline", "candidate"])
+@pytest.mark.parametrize("phase", ["warmups", "requests"])
+def test_replay_requires_natural_completion(comparison, capsys, side, phase, invalid_done):
+    directory = comparison[1] if side == "baseline" else comparison[2]
+    doc = tts.read(directory / "result.json")
+    row = doc["cohorts"][0][phase][-1]
+    # Keep both copies consistent so replay checks the terminal event itself.
+    row["terminal"] = invalid_done
+    tts.write(directory / (row["id"] + ".json"), row)
+    tts.write(directory / "result.json", doc)
+
+    report = tts.assess(*comparison)
+    assert (report["verdict"], report["speedup"]) == ("INCONCLUSIVE", None)
+    assert_cli_assessment(comparison, capsys, report, 2)
 
 
 def test_silent_audio_is_rejected(tmp_path):
