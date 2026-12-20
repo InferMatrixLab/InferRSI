@@ -753,11 +753,16 @@ def test_assess_rejects_mixed_launch_identity_across_abba_trials(tmp_path):
 @pytest.mark.parametrize(
     ("template", "hit"),
     [
-        ("{}", True), ("X{}", False), ("{}X", False),
-        ("_{}", False), ("{}_", False), ("-{}", False), ("{}-", False),
-        ("2{}", False), ("{}2", False), ("确认码为{}。", True),
-        ("The confirmation code is {}.", True), ("{},", True), ("{}:", True),
-        ('"{}"', True), ("{}中", True), ("{}２", True), ("{0}X，正确的是{0}。", True),
+        ("{}", True),
+        ("X{}", False), ("{}X", False),
+        ("_{}", False), ("{}_", False),
+        ("-{}", False), ("{}-", False),
+        ("2{}", False), ("{}2", False),
+        ("确认码为{}。", True),
+        ("The confirmation code is {}.", True),
+        ("{},", True), ("{}:", True), ('"{}"', True),
+        ("{}中", True), ("{}２", True),
+        ("{0}X，正确的是{0}。", True),
     ],
 )
 def test_needle_boundaries(tmp_path, template, hit):
@@ -791,7 +796,7 @@ def test_needle_replay_detects_stale_substring_hit(comparison, phase):
     qwen4.write(cand / (row["id"] + ".json"), row)
     qwen4.write(cand / "result.json", doc)
     report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
-    assert report["verdict"] == "INCONCLUSIVE"
+    assert (report["verdict"], report["speedup"]) == ("INCONCLUSIVE", None)
     assert "Inconsistent needle_matched flag" in report["reasons"][0]
 
 
@@ -811,44 +816,18 @@ def test_faster_candidate_with_needle_loss_fails(tmp_path, change):
         return code[:-1] + "X"
 
     base, cand = tmp_path / "base", tmp_path / "cand"
-    with sse_service(corrupt_needle=False) as (url, _):
-        bi = _write_identity(
-            plan,
-            tmp_path,
-            "base-ident.json",
-            port=_url_port(url),
-            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-base", "# base\n"),
-            git_head=_TEST_BASE_COMMIT,
-            git_dirty=False,
+    with (
+        sse_service() as (base_url, _),
+        sse_service(format_needle=change_one) as (cand_url, _),
+    ):
+        bi, ci = _write_identity_pair(
+            plan, tmp_path, base_port=_url_port(base_url), cand_port=_url_port(cand_url)
         )
-        _collect_live(
-            plan,
-            base,
-            endpoint=url,
-            model="qwen4-35B",
-            timeout=5,
-            service_identity=bi,
-            trial_nonce="b",
-        )
-    with sse_service(format_needle=change_one) as (url, _):
-        ci = _write_identity(
-            plan,
-            tmp_path,
-            "cand-ident.json",
-            port=_url_port(url),
-            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-cand", "# optimized\n"),
-            git_head=_TEST_BASE_COMMIT,
-            git_dirty=True,
-        )
-        _collect_live(
-            plan,
-            cand,
-            endpoint=url,
-            model="qwen4-35B",
-            timeout=5,
-            service_identity=ci,
-            trial_nonce="c",
-        )
+        for folder, url, ident in ((base, base_url, bi), (cand, cand_url, ci)):
+            doc = _collect_live(
+                plan, folder, endpoint=url, model="qwen4-35B", timeout=5, service_identity=ident
+            )
+            assert doc["status"] == "collected"
     _set_trial_timings(base, ttft_ms=20.0, tpot_ms=2.0)
     _set_trial_timings(cand, ttft_ms=8.0, tpot_ms=2.0)
     report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
