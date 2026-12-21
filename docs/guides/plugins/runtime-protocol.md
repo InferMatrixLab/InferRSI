@@ -74,6 +74,30 @@ original result is returned directly. The opt-in host can consume hints on
 start, status, diagnosis, baseline, round and wait. Only eligible resident Box
 sessions advertise async submission. Recheck admission on each call.
 
+For eligible rounds, `agent_guidance.before_wait.after_work` asks the host
+to reconsider useful, independent work when execution starts or a work item
+finishes. Keep a single observer of the original completion handle. The
+optional `before_wait.evaluation_window` has the following fields.
+
+| Field | Meaning |
+|---|---|
+| `sample_count` | Up to five recent completed comparable rounds in this session. |
+| `typical_seconds` | Median evaluator runtime. Null without usable history. |
+| `elapsed_seconds` | Age since the attempt's local execution marker. Null before a matched start. |
+| `remaining_seconds` | Positive difference between typical and elapsed time, otherwise null. |
+| `past_estimate` | Present and true when execution has reached or exceeded the estimate. |
+| `caution` | A reminder to prefer interruptible work when there is only one sample. |
+
+Only complete evaluations count. A speed target miss can count if the
+quality check passed. Ignore different stages, reference epochs and
+conditions. Queue time, model latency, budgets and final tests stay separate.
+An opt-in `trace span-end` can wrap its original event receipt with fresh
+guidance during a matched pending round. Pair the original IDs, including
+`--attempt ID` for async Box. There is no extra submission, polling timer
+or scheduling permission. For split hosts use the
+[remote timing guidance](../../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md#decide-before-waiting).
+Trace reports measure observed intervals only.
+
 During eligible search, `agent_guidance.knowledge` offers one operation,
 `knowledge directory --session DIR`. It exports authorized local catalog text
 into a fresh directory under that session. The response includes its ID, path,

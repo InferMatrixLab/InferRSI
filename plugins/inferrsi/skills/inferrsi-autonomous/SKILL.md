@@ -22,3 +22,9 @@ starting the experiment. Read the [orchestration guide](../inferrsi/references/a
 as the optimization procedure. It replaces the default sequencing of optional
 research and blocking waits. Preserve the assigned knowledge condition,
 required cards, approvals, measurement rules and independent final test.
+
+Keep the original completion handle. When a queued evaluation actually
+starts, a check or draft finishes, or a helper returns, apply
+`before_wait.after_work` again. Read a ready result first. Otherwise decide
+whether another independent task is useful and safe in the estimated time.
+Wait on the original handle when the next decision needs the result.

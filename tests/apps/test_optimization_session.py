@@ -88,6 +88,7 @@ def test_opted_in_cli_and_dashboard_share_report(session, capsys, monkeypatch):
     assert view["receipt"]["state"] == "active"
     assert "agent_guidance" not in view["receipt"]
     assert "before_wait" in view["agent_guidance"]
+    assert view["agent_guidance"]["before_wait"]["evaluation_window"]["sample_count"] == 0
     assert view["agent_guidance"]["skill_reference"] == "references/agent-trace.md"
     assert (session / "state.json").read_bytes() == before
     decision = ["--session", str(session), "--work-id", "audit"]
@@ -96,6 +97,10 @@ def test_opted_in_cli_and_dashboard_share_report(session, capsys, monkeypatch):
     capsys.readouterr()
     receipt = submit(session, 2, capsys)
     assert receipt["receipt"]["completed_rounds"] == 1
+    forecast = receipt["agent_guidance"]["before_wait"]["evaluation_window"]
+    assert forecast["sample_count"] == 1 and forecast["remaining_seconds"] is None
+    observed = receipt["receipt"]["latest_observation"]
+    assert forecast["typical_seconds"] == observed["elapsed_seconds"]
     assert b"agent_guidance" not in (session / "state.json").read_bytes()
     report = agent_trace_report(session)
     assert report["guidance"] and report["decisions"][0]["reason"] == "layout_check"
@@ -115,6 +120,40 @@ def test_opted_in_cli_and_dashboard_share_report(session, capsys, monkeypatch):
     before_trace = (session / "agent_trace.jsonl").read_bytes()
     assert submit(session, 3, capsys)["completed_rounds"] == 2
     assert (session / "agent_trace.jsonl").read_bytes() == before_trace
+
+
+def test_reassess_inside_original_benchmark_call(session, capsys, monkeypatch):
+    from inferrsi.harness.records import agent_trace
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    first = submit(session, 2, capsys)
+    expected = first["receipt"]["latest_observation"]["elapsed_seconds"]
+    execute = executor.execute_ordinary
+    checkpoints = []
+
+    def while_pending(root, directory, plan, deadline):
+        # Same command, same session lock. Two independent units can finish
+        # before the original synchronous evaluator returns.
+        for work in ("review", "draft"):
+            args = ["--session", str(root), "--work-id", work, "--span-id", work]
+            assert main(["trace", "span-start", *args, "--actor", "main"]) == 0
+            capsys.readouterr()
+            assert main(["trace", "span-end", *args, "--status", "ok"]) == 0
+            checkpoints.append(json.loads(capsys.readouterr().out))
+        return execute(root, directory, plan, deadline)
+
+    monkeypatch.setattr(executor, "execute_ordinary", while_pending)
+    second = submit(session, 3, capsys)
+    assert second["receipt"]["completed_rounds"] == len(checkpoints) == 2
+    for result in checkpoints:
+        assert result["receipt"].keys() == {"event_id", "time"}
+        hint = result["agent_guidance"]
+        assert hint["attempt_id"] == second["agent_guidance"]["attempt_id"]
+        assert hint["before_wait"]["evaluation_window"]["typical_seconds"] == expected
+        assert "consider_independent_subtask" not in hint["before_wait"]["suggestions"]
+    events, invalid = agent_trace.read_events(session)
+    assert not invalid and sum(e.get("action") == "span_end" for e in events) == 2
+    assert (session / "calls.log").read_text().splitlines() == ["2", "3"]
 
 
 def test_trace_links_real_benchmark_process_without_claiming_unobserved_work(

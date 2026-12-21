@@ -484,7 +484,12 @@ def _trace_command(args) -> int:
         if args.attempt:
             fields["attempt_id"] = args.attempt
         event = agent_trace.record_event(args.session, kind, **fields)
-        _print({"event_id": event["event_id"], "time": event["time"]}, compact=True)
+        receipt = {"event_id": event["event_id"], "time": event["time"]}
+        if kind == "span_end":
+            from .guidance import present_work_end
+
+            receipt = present_work_end(args.session, event, receipt)
+        _print(receipt, compact=True)
     return 0
 
 

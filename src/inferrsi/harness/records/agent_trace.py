@@ -91,6 +91,8 @@ def _valid(event: object) -> bool:
         fields.remove("attempt_id")
     if kind == "box_stage":
         return ("attempt_id" in event and fields == {"stage"} and event["stage"] in BOX_STAGES)
+    if kind == "evaluation_start":
+        return "attempt_id" in event and not fields
     if kind == "guidance":
         limits = event.get("constraints")
         return (fields == {"action", "suggestions", "sources", "version", "constraints"}
@@ -103,7 +105,8 @@ def _valid(event: object) -> bool:
                 and isinstance(event["suggestions"], list)
                 and all(valid_code(v) for v in event["suggestions"])
                 and isinstance(event["sources"], list)
-                and all(v in ("plan", "receipt", "profile-evidence/comparison.json",
+                and all(v in ("plan", "receipt", "state.json", "agent_trace.jsonl",
+                              "profile-evidence/comparison.json",
                               "profile-evidence/receipt", "receipt.retrieval_guidance")
                         for v in event["sources"]))
     if not all(isinstance(event[key], str) for key in fields if key != "exit_code"):
@@ -142,7 +145,7 @@ def enabled() -> bool:
     return os.getenv("INFERRSI_AGENT_GUIDANCE") == "1"
 
 
-def _domain() -> str:
+def clock_id() -> str:
     # Never disclose the hostname. A different clock domain cannot be joined.
     return hashlib.sha256(socket.gethostname().encode()).hexdigest()[:32]
 
@@ -171,7 +174,7 @@ def record_event(session_dir: Path, event_type: str, **fields) -> dict:
     event = {
         **fields, "schema_version": 1, "type": event_type, "event_id": uuid.uuid4().hex,
         "time": datetime.fromtimestamp(time.time(), timezone.utc).isoformat(),
-        "clock_id": _domain(),
+        "clock_id": clock_id(),
     }
     if not _valid(event):
         raise ValueError("Invalid trace fields. Use short, non-sensitive codes for IDs and reasons")
@@ -186,6 +189,15 @@ def record_event(session_dir: Path, event_type: str, **fields) -> dict:
     except (OSError, RuntimeError) as exc:
         raise ValueError("Cannot record trace in this managed session") from exc
     return event
+
+
+def observe_evaluation_start(root: Path, attempt_id: str) -> None:
+    """Local execution marker for guidance only. A submission can sit in a queue."""
+    try:
+        if enabled():
+            record_event(root, "evaluation_start", attempt_id=attempt_id)
+    except Exception:
+        pass  # A missing marker leaves elapsed time unknown.
 
 
 def observe_stage(root: Path, attempt_id: str, stage: str) -> None:

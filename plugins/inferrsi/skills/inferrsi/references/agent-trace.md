@@ -69,6 +69,40 @@ it frees you for useful work, such as analyzing a prior capture while another
 agent prepares a separate candidate. Wait when the next choice depends on
 the result or concurrent work would disturb measurement.
 
+Keep the original completion notification active. If the host can notify
+you when the **same** queued job starts, subscribe before blocking. A
+blocking wait for settlement alone can hide the whole execution window.
+If the host only signals completion, do not start a polling loop.
+Revisit this choice on
+events, including a queued evaluation starting, finishing **each** check or
+draft, or getting a helper's result. Use `before_wait.after_work` even if your
+host can only return guidance before a long synchronous command.
+
+1. Check the original handle first. When a result is ready, pause optional
+   work, collect the receipt and reconcile any draft with the actual parent.
+2. If still running, consider what the last check ruled out. Would another
+   independent check or draft change the next decision? Include setup and
+   handoff cost. Prefer work that fits or can stop immediately. Only use
+   permitted low-CPU resources and material already delivered.
+3. If only dependent, disruptive or speculative work remains, record the
+   reason (for example `needs_verdict`) and wait for completion. No work
+   count or overlap target applies. Avoid timer loops and repeated polling.
+
+`before_wait.evaluation_window` estimates evaluator execution only. For
+example, a typical run took 540 seconds. A draft finished while waiting
+for a device. Reconsider useful work when execution starts, even if the
+queue took 20 minutes. If reviewing a saved log then takes 150 seconds,
+about 390 seconds may remain. You might compare an earlier capture with
+that log. If choosing another change requires the new quality result, wait.
+
+Use the returned `remaining_seconds` when available. On a remote host without
+shared live records, keep the previous receipt's `typical_seconds`. Subtract
+only time observed since this handle's execution start on one clock. Never
+subtract time since submission or combine host timestamps. With no history,
+an uncertain start or an overrun, treat time left as unknown. A single
+sample can be misleading. Keep any work easy to pause. An estimate cannot
+establish device availability, a deadline or a completed round.
+
 The session owner records compact facts. Keep codes short and non-sensitive.
 Do not copy prompts, private reasoning, commands, user data, paths or secrets
 into identifiers.
@@ -118,6 +152,10 @@ to associate that call with a decision. Keep the evaluation call separate
 from concurrent work. The v1 host also records delivered guidance codes in `agent_trace.jsonl`
 when present, including on status and wait. Trace reports are read-only.
 Supply the same optional `--attempt ID` on paired span endpoints if known.
+For async Box, pass that exact ID on both endpoints to receive a fresh
+estimate on `trace span-end`. A local synchronous work span can be matched
+when it began inside the running attempt. A wait or control span never
+requests more work. A missing estimate does not require another trace call.
 On status, use `--attempt ID` to bind progress hints to the original submission.
 Unknown progress never authorizes another submission.
 Use `inferrsi trace report --session "$S"` at the end. Report the sources and

@@ -736,7 +736,7 @@ def _trace_arguments(commands) -> None:
     descriptions = {
         "decision": "Record how to handle a work item and why",
         "span_start": "Start a work, wait or control span with a unique span ID",
-        "span_end": "Close a span using its original work and span IDs",
+        "span_end": "Close a span using its original IDs and recheck an opted-in evaluation",
         "artifact": "Record whether the work item's output was used",
     }
     for event_type, fields in agent_trace.MANUAL_FIELDS.items():

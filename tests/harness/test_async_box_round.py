@@ -518,6 +518,7 @@ def test_progress_json_schema_measured_wait_and_perf_fail_skipped_quality(tmp_pa
     )
     (cand_pass, _), (cand_fail, _) = candidates
 
+    from inferrsi.apps.cli.guidance import guidance
     from inferrsi.apps.views.agent_trace import agent_trace_report
 
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
@@ -553,8 +554,11 @@ def test_progress_json_schema_measured_wait_and_perf_fail_skipped_quality(tmp_pa
     assert measured_hint["cpu_observation"]["authoritative"] is False
 
     # While still in quality, state["best"] and state["attempts"] MUST NOT be mutated yet!
-    _, mid_state = _control(root)
+    plan, mid_state = _control(root)
     assert mid_state["pending"]["attempt_id"] == aid_pass
+    hint = guidance(root, "wait", measured_hint, plan, aid_pass)
+    window = hint["before_wait"]["evaluation_window"]
+    assert window["elapsed_seconds"] >= 0 and window["remaining_seconds"] is None
     assert mid_state["best"]["candidate_id"] == "baseline"
     assert all(a["attempt_id"] != aid_pass for a in mid_state["attempts"])
 
@@ -568,6 +572,10 @@ def test_progress_json_schema_measured_wait_and_perf_fail_skipped_quality(tmp_pa
     settled_pass = _op(WaitSession(session=root, until="settled", attempt=aid_pass, timeout=20.0))
     assert settled_pass["verdict"] == "PASS"
     assert settled_pass["best"]["attempt_id"] == aid_pass
+    hint = guidance(root, "wait", settled_pass, plan, aid_pass)
+    forecast = hint["before_wait"]["evaluation_window"]
+    assert forecast["sample_count"] == 1 and forecast["typical_seconds"] > 0
+    assert forecast["elapsed_seconds"] is None
     deadline = time.monotonic() + 2.0
     p_done = None
     while time.monotonic() < deadline:

@@ -20,7 +20,7 @@ from ..executor._ordinary import (
     inspect_short_reference_check,
     receipt_mismatches,
 )
-from ..records import knowledge_capture
+from ..records import agent_trace, knowledge_capture
 from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
 from ..records.service_io import execution_plan_view, positive_number, safe_path
@@ -922,6 +922,8 @@ def _attempt(root, plan, state, request, kind, *, deadline, previous):
     if static_round.has_check(pending):
         static_round.retain_record(root, pending)
         return _status(root, plan, state)
+    if kind == "round" and not pending.get("reference_block_reason"):
+        agent_trace.observe_evaluation_start(root, ident)
     try:
         execution = execute_project_single_side(root, directory, plan, deadline, pending)
     except (Exception, SystemExit) as error:

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from ...harness.records import agent_trace
 from ...harness.records.evidence import bounded_record_bytes
+from . import evaluation_window
 
 SKILL_REFERENCE = "references/agent-trace.md"
 
@@ -54,9 +55,11 @@ def _can_delegate(plan: dict) -> bool:
 
 
 def _before_wait(plan: dict) -> dict:
-    options = ["review_delivered_evidence", "prepare_isolated_draft"]
+    options = ["review_delivered_evidence", "prepare_isolated_draft", "reassess_after_work"]
+    triggers = ["evaluation_started", "work_finished"]
     if _can_delegate(plan):
         options.append("consider_independent_subtask")
+        triggers.append("helper_returned")
     return {
         "suggestions": options,
         "while_evaluating": {
@@ -67,6 +70,16 @@ def _before_wait(plan: dict) -> dict:
         },
         "question": "Which check or draft would still be useful if this candidate failed? "
                     "Do independent low-CPU work away from the measurement. Otherwise wait.",
+        "after_work": {
+            "on": triggers,
+            "check": "Check the original handle first. Use the settled receipt if ready.",
+            "if_queued": "Revisit on execution start. Never subtract queue time.",
+            "remote": "Without shared records, subtract observed execution time on one "
+                      "clock from the previous typical_seconds, if known.",
+            "if_running": "Reconsider another useful independent task that fits the rough "
+                          "remaining time or can pause immediately. No quota or polling.",
+            "if_waiting": "Record why and wait on the original handle for completion.",
+        },
     }
 
 
@@ -101,8 +114,8 @@ def _bound_wait(receipt: dict, expected: str | None) -> dict:
             "wait": f"session wait --attempt {attempt} --until settled"}
 
 
-def guidance(root: Path, action: str, receipt: dict, plan: dict,
-             expected: str | None = None) -> dict | None:
+def _guidance(root: Path, action: str, receipt: dict, plan: dict,
+              expected: str | None = None) -> dict | None:
     """Project only established facts. The manager remains the sole authority."""
     if action not in {"start", "status", "baseline", "diagnose", "round", "wait", "profile",
                       "recover", "resume", "refresh-references", "screen-candidates"}:
@@ -129,7 +142,7 @@ def guidance(root: Path, action: str, receipt: dict, plan: dict,
         if action == "status" and not expected:
             return {**common, "progress": "unknown", "suggestions": ["check_original_attempt"]}
         wait = _bound_wait(receipt, expected)
-        if wait.get("attempt_id"):
+        if wait.get("attempt_id") and wait.get("stage") not in evaluation_window.ENDING:
             wait["before_wait"] = _before_wait(plan)
         return {**common, **wait}
     if (action == "status" and expected and not pending
@@ -153,10 +166,8 @@ def guidance(root: Path, action: str, receipt: dict, plan: dict,
     # Only bind a receipt to an actual retained ID. Ordinary sessions encode
     # their ID in the manager's attempt directory rather than an extra field.
     attempt = receipt.get("attempt_id") or latest.get("attempt_id")
-    if not attempt and isinstance(latest.get("path"), str):
-        match = re.fullmatch(r"rounds/round-[0-9]+/attempt-([0-9a-f]{32})", latest["path"])
-        if match:
-            attempt = match[1]
+    if not attempt:
+        attempt = evaluation_window.round_id(latest)
     if isinstance(attempt, str) and re.fullmatch("[0-9a-f]{32}", attempt):
         view["attempt_id"] = attempt
     if receipt.get("can_finalize"):
@@ -211,6 +222,41 @@ def guidance(root: Path, action: str, receipt: dict, plan: dict,
         view["round"] = ("session round --async" if async_ok else
                          "session round (retain original handle if run in background)")
     return view if suggestions or "before_wait" in view else None
+
+
+def guidance(root: Path, action: str, receipt: dict, plan: dict,
+             expected: str | None = None) -> dict | None:
+    hint = _guidance(root, action, receipt, plan, expected)
+    if hint and "before_wait" in hint:
+        try:
+            evaluation_window.add_estimate(root, plan, receipt, hint)
+        except Exception:
+            pass  # Timing is optional even when the rest of the guidance is available.
+    return hint
+
+
+def present_work_end(root: Path, event: dict, receipt: dict) -> dict:
+    """Offer one checkpoint on a completed work span. Never wake a waiting span."""
+    if not agent_trace.enabled():
+        return receipt
+    try:
+        root = root.resolve()
+        data, _ = bounded_record_bytes(root, "plan.json", 8 << 20)
+        plan = json.loads(data) if data else {}
+        if plan.get("task_source") not in {"project", "benchmark"}:
+            return receipt
+        checkpoint = evaluation_window.work_end(root, plan, event)
+        if not checkpoint:
+            return receipt
+        attempt, window = checkpoint
+        hint = {"schema_version": 1, "device_availability": "unknown", "attempt_id": attempt,
+                "sources": ["plan", "state.json", agent_trace.FILENAME],
+                "suggestions": ["check_original_attempt"],
+                "before_wait": {**_before_wait(plan), "evaluation_window": window}}
+        agent_trace.observe_guidance(root, "span_end", hint)
+        return {"receipt": receipt, "agent_guidance": hint}
+    except Exception:
+        return receipt  # The manual event was already appended.
 
 
 def present(args, receipt: dict) -> dict:

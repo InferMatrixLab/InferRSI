@@ -28,6 +28,7 @@ def test_only_authorized_projects_can_offer_subtasks(
     hint = guidance(tmp_path, "status", _ACTIVE, plan)
     before = hint["before_wait"]
     assert ("consider_independent_subtask" in before["suggestions"]) is offer
+    assert ("helper_returned" in before["after_work"]["on"]) is offer
     assert before["while_evaluating"]["materials"] == "target_and_run_only"
     assert before["while_evaluating"]["managed_find_read"] == "blocked"
     assert before["while_evaluating"]["new_indexer_ticket"] == "blocked"
