@@ -88,6 +88,7 @@ contains these fields.
 | `source` | Exact approved `OWNER/REPO@SHA[:DIR]` |
 | `license_path` | Repository-relative path of the licence the administrator reviewed |
 | `allow_model_previews` | Boolean `true` only after approval |
+| `allow_path_ranking` | Optional boolean, defaults to `false`. Set to `true` only if the administrator accepts that the requested paths can reveal the topic. |
 
 The licence path records an attestation. Registry enforcement remains open.
 If the helper reports `not_enabled`, check the file location and permissions,
@@ -112,16 +113,27 @@ inferrsi session assist knowledge --session "$SESSION" --search-public \
 After the three local Find calls, the helper checks the live grant. With a
 valid grant, it can decline the lookup or supply one literal. This decision
 costs one extra model call. Apps requests the pinned
-commit and tree from `api.github.com` and retrieves a fixed file window from
-`raw.githubusercontent.com`. Only the grant determines those requests. The
-question and literal stay out of GitHub requests. The configured model provider
-sees the question, local previews and any matching upstream excerpts.
+commit and tree from `api.github.com` and downloads approved tree entries from
+`raw.githubusercontent.com`. Apps never sends the question or literal as a
+search request to GitHub. The configured model provider sees the question,
+local previews and any matching upstream excerpts.
 
 - Apps considers Markdown under the specified directory. Without a directory
   it considers the root README.md, Markdown under `docs/` and any `SKILL.md`.
-  It takes at most 12 regular files of up to 128 KiB each, with Skills first
-  and paths ordered alphabetically. Large or excess files set `truncated`.
+  It downloads at most 12 regular files of up to 128 KiB each. By default it
+  takes Skills first, then other files, in alphabetical order within each group.
   The local Find `--limit` is independent of this window.
+- If more than 12 files qualify and the administrator permits path ranking,
+  Apps compares the literal with eligible paths locally. It normalizes Unicode
+  and case, splits on punctuation and underscores, then prefers the full word
+  sequence followed by the number of distinct matching words. Ties keep the
+  default order. For example, `KV cache` can bring `docs/zz-kv_cache.md` into
+  the window. The download order stays fixed within the chosen set, but
+  **GitHub may infer the topic from which files were requested**.
+- `public_search.selection` reports `method` (`all`, `fixed` or `path_terms`),
+  `eligible` and `fetched` on a completed scan. Large or excess files set
+  `truncated`. A miss covers only the downloaded files. Relevant text may
+  still be in a file with an unrelated name.
 - One local case-insensitive literal search shows up to 240 characters from the
   first matching line per file. The assistant ranks local and public hits
   together and can return up to five in total. Local hits remain in `items`.

@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import quote
@@ -75,7 +76,7 @@ def _runtime_uid():
     return os.geteuid()
 
 
-def approval(project_id, spec):
+def _approved_grant(project_id, spec):
     """A public lookup requires a live administrator grant for this non-root UID."""
     uid = _runtime_uid()
     if uid is None or not re.fullmatch("[a-f0-9]{64}", project_id):
@@ -87,12 +88,18 @@ def approval(project_id, spec):
                 or not root.is_absolute()
                 or hashlib.sha256(os.fsencode(root)).hexdigest() != project_id
                 or grant["source"] != spec or grant["allow_model_previews"] is not True
+                or type(grant.get("allow_path_ranking", False)) is not bool
                 or not _safe_path(grant["license_path"])
                 or not matches_checkout(root, grant["checkout"])):
             return None
-        return grant_digest(grant)
+        return grant
     except (KeyError, TypeError, OSError, ValueError, RecursionError):
         return None
+
+
+def approval(project_id, spec):
+    grant = _approved_grant(project_id, spec)
+    return grant_digest(grant) if grant is not None else None
 
 
 class _Revoked(Exception):
@@ -109,13 +116,44 @@ def _get(url, limit):
         return raw
 
 
-def _snapshot(spec, project_id, expected):
+def _terms(text):
+    return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold())
+
+
+def _window(candidates, terms):
+    # Stable ties preserve the old Skill-first order. Never build a URL from a term.
+    paths = sorted(candidates, key=lambda p: (p.rsplit("/", 1)[-1] != "SKILL.md", p))
+    if len(paths) <= _MAX_FILES:
+        return paths, "all"
+    if not terms:
+        return paths[:_MAX_FILES], "fixed"
+
+    phrase = " " + " ".join(terms) + " "
+    words = set(terms)
+
+    def score(path):
+        tokens = _terms(path[:-3])  # Drop .md, keep parent names for SKILL.md.
+        return phrase in (" " + " ".join(tokens) + " "), len(words.intersection(tokens))
+
+    ranked = sorted(paths, key=score, reverse=True)
+    if not score(ranked[0])[1]:
+        return paths[:_MAX_FILES], "fixed"
+    selected = set(ranked[:_MAX_FILES])
+    # GitHub can observe the subset, but should not learn the relevance order.
+    return [path for path in paths if path in selected], "path_terms"
+
+
+def _snapshot(spec, project_id, expected, path_terms=()):
     """Check the same grant before each request, including individual file downloads."""
     def fetch(url, limit):
         if not expected or approval(project_id, spec) != expected:
             raise _Revoked
         return _get(url, limit)
 
+    if path_terms:
+        grant = _approved_grant(project_id, spec)
+        if not grant or grant_digest(grant) != expected or not grant.get("allow_path_ranking"):
+            raise _Revoked
     repo, revision, directory = _SPEC.fullmatch(repository_spec(spec)).groups()
     api = f"https://api.github.com/repos/{repo}/git"
     commit = json.loads(fetch(f"{api}/commits/{revision}", 256 * 1024))
@@ -142,9 +180,9 @@ def _snapshot(spec, project_id, expected):
             truncated = True
             continue
         candidates[path] = row
-    paths = sorted(candidates, key=lambda p: (p.rsplit("/", 1)[-1] != "SKILL.md", p))
+    paths, method = _window(candidates, path_terms)
     documents = []
-    for path in paths[:_MAX_FILES]:
+    for path in paths:
         row = candidates[path]
         raw = fetch(f"https://raw.githubusercontent.com/{repo}/{revision}/{quote(path)}",
                    _MAX_FILE_BYTES)
@@ -154,7 +192,8 @@ def _snapshot(spec, project_id, expected):
             raise ValueError("Unexpected public document content")
         documents.append({"path": path, "sha256": hashlib.sha256(raw).hexdigest(),
                           "body": raw.decode("utf-8")})
-    return {"documents": documents, "truncated": truncated or len(paths) > _MAX_FILES}
+    return {"documents": documents, "truncated": truncated or len(candidates) > _MAX_FILES,
+            "selection": {"method": method, "eligible": len(candidates), "fetched": len(paths)}}
 
 
 def _snippet(body, literal, deadline):
@@ -179,16 +218,20 @@ def _snippet(body, literal, deadline):
 def search_public(spec, literal, *, project_id, deadline):
     """Keep the deadline even if DNS, response headers or a response body stalls."""
     repo, revision, _ = _SPEC.fullmatch(repository_spec(spec)).groups()
-    expected = approval(project_id, spec)
-    if expected is None:
+    grant = _approved_grant(project_id, spec)
+    if grant is None:
         return {"state": "not_enabled", "items": []}
     deadline = min(time.monotonic() + 20, deadline - 1)
     if not shutil.which("rg") or deadline <= time.monotonic():
         return {"state": "unavailable", "items": []}
+    expected = grant_digest(grant)
+    request = {"spec": spec, "project_id": project_id, "expected": expected}
+    if grant.get("allow_path_ranking"):
+        request["path_terms"] = _terms(literal)
     try:
         output = _run_until(
             [sys.executable, "-m", __name__], stage="public snapshot",
-            data=json.dumps({"spec": spec, "project_id": project_id, "expected": expected}),
+            data=json.dumps(request),
             cwd=Path(__file__).resolve().parents[3], deadline=deadline,
         )
         snapshot = json.loads(output)
@@ -209,6 +252,7 @@ def search_public(spec, literal, *, project_id, deadline):
             return {"state": "not_enabled", "items": []}
         return {"state": "ok", "grant_sha256": expected,
                 "files": files, "truncated": snapshot["truncated"],
+                "selection": snapshot["selection"],
                 "matched": len(items), "items": items}
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return {"state": "unavailable", "items": []}

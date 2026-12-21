@@ -99,8 +99,8 @@ def _retain_public(root, scope, cutoff, report, references):
                   "items": [{k: v for k, v in item.items() if k != "snippet"}
                             for item in report["items"]]}
         ref = _state._store_knowledge(root, "public_search", scope["round"], record)
-    return {"reference": ref, **{k: report[k] for k in ("state", "matched", "truncated")
-                                if k in report}}
+    fields = ("state", "matched", "truncated", "selection")
+    return {"reference": ref, **{k: report[k] for k in fields if k in report}}
 
 
 def _shortlist(root, question, provider, find, check_scope, *, public_lookup=None):

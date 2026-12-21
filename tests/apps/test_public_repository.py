@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import time
 
 import pytest
@@ -103,6 +104,83 @@ def test_file_window_is_pinned_capped_and_skips_symlinks(monkeypatch, tmp_path):
                and d["path"] not in ("docs/a.md", "docs/b.md") for d in snapshot["documents"])
 
 
+@pytest.mark.parametrize("permission", [None, False, True])
+def test_only_explicit_grant_can_promote_a_late_path(monkeypatch, tmp_path, permission):
+    grant = _grant(monkeypatch, tmp_path)
+    if permission is not None:
+        grant.write_text(json.dumps({**json.loads(grant.read_text()),
+                                     "allow_path_ranking": permission}))
+    literal = "private KV cache"
+    target = "docs/zz-kv_cache.md"
+    first = [f"docs/{i:02}/SKILL.md" for i in range(12)]
+    files = {path: b"other" for path in first}
+    files[target] = literal.encode()
+    rows = [_blob(path, raw) for path, raw in files.items()]
+    rows.extend([_blob("outside/private-kv-cache.md", b"other"),
+                 {**_blob("docs/private-kv-cache.md", b"other"), "mode": "120000"}])
+    requests = _source(monkeypatch, rows[::-1], files)
+
+    def worker(*args, data, **kwargs):
+        request = json.loads(data)
+        assert ("path_terms" in request) == bool(permission)
+        return json.dumps(public._snapshot(**request))
+
+    def run(argv, *, input, **kwargs):
+        assert argv[-3:] == ["-e", literal, "-"]
+        if input == literal.encode():
+            return subprocess.CompletedProcess(argv, 0, b"1:" + input)
+        return subprocess.CompletedProcess(argv, 1, b"")
+
+    monkeypatch.setattr(public, "_run_until", worker)
+    monkeypatch.setattr(shutil, "which", lambda _: "rg")
+    monkeypatch.setattr(subprocess, "run", run)
+    result = public.search_public(_SPEC, literal, project_id=grant.stem,
+                                  deadline=time.monotonic() + 20)
+    assert result["state"] == "ok" and result["truncated"]
+    assert result["matched"] == int(bool(permission))
+    assert result["selection"] == {"method": "path_terms" if permission else "fixed",
+                                   "eligible": 13, "fetched": 12}
+    expected = first[:-1] + [target] if permission else first
+    assert [doc["path"] for doc in result["files"]] == expected
+    assert len(requests) == 14 and all("private" not in url for url in requests)
+    assert [url.split(_SHA + "/")[1] for url in requests[2:]] == expected
+
+
+def test_ranking_prefers_phrases_and_uses_parent_names():
+    paths = [f"docs/{i:02}-kv-other-cache.md" for i in range(12)]
+    skill = "docs/zz-KV_cache/SKILL.md"
+    phrase = "docs/zz-kv-cache.md"
+    window, method = public._window(paths + [skill, phrase], public._terms("ＫＶ Cache"))
+    assert method == "path_terms" and window == [skill, *paths[:10], phrase]
+    assert public._window(paths + [phrase], public._terms("--")) == (paths, "fixed")
+    assert public._window(paths + [phrase], ["unrelated"]) == (paths, "fixed")
+    assert public._window(paths[:2], ["kv"]) == (paths[:2], "all")
+
+
+def test_worker_rejects_terms_without_ranking_permission(monkeypatch, tmp_path):
+    grant = _grant(monkeypatch, tmp_path)
+    requests = _source(monkeypatch, [], {})
+    with pytest.raises(public._Revoked):
+        public._snapshot(_SPEC, grant.stem, public.approval(grant.stem, _SPEC), ["cache"])
+    assert not requests
+
+
+@pytest.mark.parametrize(("code", "output", "expected"), [
+    (0, "4:中KV:cache\r\n".encode(), "中KV:cache"), (1, b"", None),
+    (2, b"", ValueError), (1, b"1:KV", ValueError), (0, b"bad", ValueError),
+    (0, b"0:KV", ValueError), (0, b"10:KV", ValueError),
+])
+def test_snippet_parses_byte_columns_and_distinguishes_errors(monkeypatch, code, output, expected):
+    monkeypatch.setattr(subprocess, "run",
+                        lambda argv, **kw: subprocess.CompletedProcess(argv, code, output))
+    deadline = time.monotonic() + 10
+    if expected is ValueError:
+        with pytest.raises(ValueError, match="search failed"):
+            public._snippet("中KV:cache", "KV", deadline)
+    else:
+        assert public._snippet("中KV:cache", "KV", deadline) == expected
+
+
 def test_incomplete_tree_or_wrong_blob_fails_closed(monkeypatch, tmp_path):
     grant = _grant(monkeypatch, tmp_path)
     rows = [_blob("docs/test.md", b"correct")]
@@ -158,6 +236,9 @@ def test_assistant_uses_public_source_only_after_local_previews(project, capsys,
     ref = result["public_search"]["reference"]
     receipt = read_retained(project[3], ref)
     assert receipt["scope"]["public_repo"] == _SPEC and receipt["matched"] == 1
+    assert receipt["selection"] == result["public_search"]["selection"] == {
+        "method": "all", "eligible": 1, "fetched": 1,
+    }
     assert receipt["local_searches"] == result["references"]
     assert "snippet" not in json.dumps(receipt) and "--kv.[wait]" not in json.dumps(receipt)
     assert ref not in json.loads((project[3] / "state.json").read_text())["contexts"]
@@ -286,6 +367,7 @@ def test_a_real_miss_is_distinct_from_an_unavailable_source(monkeypatch, tmp_pat
     project_id = _grant(monkeypatch, tmp_path).stem
     snapshot = {"documents": [{"path": "docs/test.md", "sha256": "a" * 64,
                                "body": "not a literal match"}], "truncated": True}
+    snapshot["selection"] = {"method": "fixed", "eligible": 1, "fetched": 1}
     monkeypatch.setattr(public, "_run_until", lambda *a, **k: json.dumps(snapshot))
     result = public.search_public(_SPEC, "transfer", project_id=project_id,
                                   deadline=time.monotonic() + 10)
@@ -294,6 +376,7 @@ def test_a_real_miss_is_distinct_from_an_unavailable_source(monkeypatch, tmp_pat
 
 @pytest.mark.parametrize("reason", [
     "missing", "wrong_pin", "bad_json", "permission", "checkout", "uid", "license_type",
+    "ranking_type",
 ])
 def test_missing_or_revoked_operator_approval_prevents_fetch(monkeypatch, tmp_path, reason):
     path = _grant(monkeypatch, tmp_path)
@@ -309,6 +392,8 @@ def test_missing_or_revoked_operator_approval_prevents_fetch(monkeypatch, tmp_pa
         grant = json.loads(path.read_text())
         if reason == "uid":
             grant["uid"] = 1052
+        elif reason == "ranking_type":
+            grant["allow_path_ranking"] = 1
         elif reason == "license_type":
             grant["license_path"] = ["LICENSE"]
         elif reason == "wrong_pin":
@@ -421,7 +506,7 @@ def test_revoke_before_next_http_request(monkeypatch, tmp_path, withdraw_after):
 
 def test_worker_rechecks_policy_in_real_subprocess(monkeypatch):
     # The child gets no grant from its parent. An invalid project key cannot access a file.
-    monkeypatch.setattr(public, "approval", lambda *_: "test-only")
+    monkeypatch.setattr(public, "_approved_grant", lambda *_: {"parent": "test-only"})
     monkeypatch.setattr(shutil, "which", lambda _: "rg")
     result = public.search_public(_SPEC, "cache", project_id="invalid",
                                   deadline=time.monotonic() + 10)
