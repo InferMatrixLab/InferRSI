@@ -306,6 +306,33 @@ def test_missing_prescale_underflow_is_caught_by_norm_ratio():
     assert any("norm_ratio" in r for r in report["reasons"])
 
 
+def test_overflowing_bar_is_inconclusive_and_strict_json_safe():
+    torch = pytest.importorskip("torch")
+    fp64_contract = TensorContract(dtype="float64", ndim=2, nan_policy="forbid")
+    wide_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={name: 1e200 for name in METRICS},
+        bias_sigma=4.0,
+        aggregate_budget_limit=1.0,
+    )
+    ruler = TensorArtifact(torch.tensor([[0.0, 1.0]], dtype=torch.float64), CONTROL)
+    ref = TensorArtifact(torch.tensor([[1e200, 1.0]], dtype=torch.float64), CONTROL)
+    cand = TensorArtifact(torch.tensor([[5e199, 1.0]], dtype=torch.float64), CONTROL)
+
+    res = measure_sample("bar_overflow", ruler, ref, cand, fp64_contract, wide_gate)
+    assert res["status"] == "INCONCLUSIVE"
+    assert all(r.startswith("nonfinite_tolerance_bar:") for r in res["reasons"])
+    rep = summarize([res], fp64_contract, wide_gate, dataset=DATASET)
+    assert rep["verdict"] == "INCONCLUSIVE" and rep["passed"] is None
+    assert json.loads(json.dumps(rep, allow_nan=False))["verdict"] == "INCONCLUSIVE"
+
+    cand_blowup = TensorArtifact(torch.tensor([[1e200, -1e200]], dtype=torch.float64), CONTROL)
+    res_fail = measure_sample("cand_overflow", ruler, ruler, cand_blowup, fp64_contract, GATE)
+    assert res_fail["status"] == "FAIL"
+    rep_fail = summarize([res_fail], fp64_contract, GATE, dataset=DATASET)
+    assert json.loads(json.dumps(rep_fail, allow_nan=False))["verdict"] == "FAIL"
+
+
 def test_dual_mode_nan_and_padded_tail_isolation():
     torch = pytest.importorskip("torch")
     prop_contract = TensorContract(dtype="float32", ndim=2, nan_policy="propagate")
@@ -860,7 +887,11 @@ def test_compare_tensors_verifies_file_hashes_and_weights_only_loading(tmp_path)
         [step_entry], CONTRACT, GATE, dataset=DATASET, step_dir=step_dir, max_bytes=16
     )
     assert oversized_report["verdict"] == "INCONCLUSIVE"
-    assert oversized_report["samples"][0]["reasons"][0].startswith("ruler_undecodable:")
+    assert oversized_report["samples"][0]["reasons"] == [
+        "ruler_too_large",
+        "precision_ref_too_large",
+        "candidate_too_large",
+    ]
 
     aliased_step_entry = {
         **step_entry,

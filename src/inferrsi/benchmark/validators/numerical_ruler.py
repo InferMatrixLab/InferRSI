@@ -16,6 +16,11 @@ from types import MappingProxyType
 
 from ..artifacts import sha256
 
+
+class _TensorTooLargeError(ValueError):
+    pass
+
+
 _LOAD_ERRORS = (
     OSError,
     EOFError,
@@ -343,8 +348,12 @@ def load_tensor(
     if path.is_symlink():
         raise ValueError("Tensor path must not be a symbolic link")
     size = path.stat().st_size
-    if size <= 0 or size > max_bytes:
-        raise ValueError(f"Tensor artifact size {size} is empty or exceeds max_bytes ({max_bytes})")
+    if size <= 0:
+        raise ValueError("Tensor artifact is empty")
+    if size > max_bytes:
+        raise _TensorTooLargeError(
+            f"Tensor artifact size {size} exceeds max_bytes ({max_bytes})"
+        )
     digest = sha256(path)
     payload = torch.load(path, map_location="cpu", weights_only=True)
     if key is not None:
@@ -732,14 +741,27 @@ def measure_sample(
 
     ref_m = _error_metrics(torch, p_fin, r_fin, s_fin)
     floor_m = _floor_metrics(torch, r_fin, contract.dtype, s_fin, gate.bias_sigma)
-    cand_m = _error_metrics(torch, c_fin, r_fin, s_fin)
     bar_m = {name: gate.multipliers[name] * ref_m[name] + floor_m[name] for name in METRICS}
+    overflow_bars = [
+        f"nonfinite_tolerance_bar: {name}"
+        for name in METRICS
+        if not (
+            math.isfinite(ref_m[name])
+            and math.isfinite(floor_m[name])
+            and math.isfinite(bar_m[name])
+        )
+    ]
+    if overflow_bars:
+        return {**record, "status": "INCONCLUSIVE", "reasons": overflow_bars}
 
+    cand_m = _error_metrics(torch, c_fin, r_fin, s_fin)
     zero_bar_violations = []
     ratios = {}
     for name in METRICS:
         b_val, c_val = bar_m[name], cand_m[name]
-        if b_val <= 0.0:
+        if not math.isfinite(c_val):
+            zero_bar_violations.append(f"{name} candidate error overflow against bar {b_val:.6g}")
+        elif b_val <= 0.0:
             if c_val <= 0.0:
                 ratios[name] = 0.0
             else:
@@ -756,7 +778,9 @@ def measure_sample(
     diagnostics = {
         "active_elements": int(ruler64.numel()),
         "finite_elements": finite_count,
-        "candidate_error": cand_m,
+        "candidate_error": {
+            name: (val if math.isfinite(val) else None) for name, val in cand_m.items()
+        },
         "precision_ref_error": ref_m,
         "writeback_floor": floor_m,
         "bar": bar_m,
@@ -1093,6 +1117,9 @@ def compare_tensors(
                     retained_path=rel_key,
                     max_bytes=max_bytes,
                 )
+            except _TensorTooLargeError:
+                reasons.append(f"{role}_too_large")
+                continue
             except _LOAD_ERRORS as error:
                 reasons.append(f"{role}_undecodable: {type(error).__name__}")
                 continue
@@ -1132,6 +1159,9 @@ def compare_tensors(
                     retained_path=rel_key,
                     max_bytes=max_bytes,
                 )
+            except _TensorTooLargeError:
+                reasons.append(f"metamorphic[{rule.name}]_too_large")
+                continue
             except _LOAD_ERRORS as error:
                 reasons.append(f"metamorphic[{rule.name}]_undecodable: {type(error).__name__}")
                 continue
