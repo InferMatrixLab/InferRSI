@@ -99,8 +99,11 @@ inferrsi session assist knowledge --session "$SESSION" --search-public \
 
 Repeat `--allow-query-export` for up to three phrases. The assistant sees
 them when planning. Only an exact match to one of the three local queries
-can leave the machine as a search term. Without this flag, repository and
-documentation lookup remain available. The model still sees the question,
+can leave the machine as a search term. arXiv uses double quotes to delimit
+phrases, so a phrase containing a literal `"` is ineligible for arXiv.
+An approved web service can still receive it unchanged if selected.
+Without this flag, repository and documentation lookup remain available.
+The model still sees the question,
 local previews, source names and any matching excerpts. Treat search terms
 as public, including when an engine forwards them to other search providers.
 
@@ -114,8 +117,10 @@ set `recipient` to the exact model and final endpoint including
 only on a host where the administrator controls the CLI installation and its
 routing. The grant verifies the local Codex adapter and model. The CLI's
 downstream routing is outside that check.
-A missing or different recipient leaves local Find available and blocks
-public lookup. Changing a list grant requires renewed intake approval.
+`--public-sources` rejects a missing or malformed recipient at intake.
+At consultation time, a different model or endpoint blocks public lookup
+and leaves local Find available. Changing a list grant requires renewed
+intake approval.
 
 On POSIX, provision a root-owned JSON file of at most 8 KiB under
 `/etc/inferrsi/public-repositories/<project-id>.json`. Use a mode such as

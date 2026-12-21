@@ -318,6 +318,77 @@ def test_export_consent_is_bound_to_exact_text(monkeypatch, tmp_path, chosen):
     assert result.record == {"state": "not_enabled", "items": []}
 
 
+def test_arxiv_preserves_approved_query_after_url_decoding():
+    phrase = "KV  缓存 + C++ & 50%"
+    terms = []
+
+    def fetch(url, limit):
+        terms.extend(parse_qs(urlsplit(url).query)["search_query"])
+        return b'<feed xmlns="http://www.w3.org/2005/Atom"/>'
+
+    sources.query_service(_entries()[4], phrase, fetch)
+    assert terms == [f'cat:cs.LG AND all:"{phrase}"']
+
+
+def test_arxiv_never_rewrites_quoted_text(project, capsys, monkeypatch):
+    phrase = 'transfer "buffer"'
+    grant = _policy(monkeypatch, project[0])
+    policy = public.approved_sources(project[0])
+    start(project, capsys, extra=["--public-sources"])
+    monkeypatch.setattr(public, "_run_until", _no_network)
+
+    def provider(stage, payload, *, deadline):
+        if stage == "plan":
+            return ["inference", "cache", phrase]
+        if stage == "public_source":
+            assert 4 not in payload["eligible_source_indices"]
+            assert payload["queries_by_source"][5] == [2]
+            return {"source_index": 4, "query_index": 2}
+        assert stage == "shortlist"
+        return list(range(payload["count"]))
+
+    monkeypatch.setattr(session_assist, "make_provider", lambda **_: provider)
+    assert cli.main(_assist(project, "--search-public", "--allow-query-export", phrase)) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["items"] and result["public_search"]["reason"] == "invalid_selection"
+    lookup = public.search_public(_SOURCES[4], phrase, project_id=grant.stem, catalog=policy,
+                                  deadline=time.monotonic() + 10, export_queries=(phrase,))
+    assert lookup["state"] == "not_enabled"
+    with pytest.raises(ValueError, match="verbatim"):
+        sources.query_service(_entries()[4], phrase, _no_network)
+    urls = []
+
+    def fetch(url, limit):
+        urls.append(url)
+        return b'{"results":[]}'
+
+    sources.query_service(_entries()[5], phrase, fetch)
+    assert parse_qs(urlsplit(urls[0]).query)["q"] == [phrase]
+
+
+def test_arxiv_only_skips_selection_when_no_phrase_is_eligible(project, capsys, monkeypatch):
+    phrase = '"buffer"'
+    grant = _policy(monkeypatch, project[0], [_entries()[4]])
+    policy = public.approved_sources(project[0])
+    start(project, capsys, extra=["--public-sources"])
+    monkeypatch.setattr(public, "_run_until", _no_network)
+    for terms, expected in [((phrase,), None), ((phrase, _TERM), policy["grant_sha256"])]:
+        registry = assistant_channels(grant.stem, policy, recipient=_RECIPIENT,
+                                      export_queries=terms)
+        assert registry.discovery_named(_SOURCES[4]).approval() == expected
+
+    def provider(stage, payload, *, deadline):
+        if stage == "plan":
+            return ["inference", "cache", phrase]
+        assert stage == "shortlist"
+        return list(range(payload["count"]))
+
+    monkeypatch.setattr(session_assist, "make_provider", lambda **_: provider)
+    assert cli.main(_assist(project, "--search-public", "--allow-query-export", phrase)) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["items"] and result["public_search"]["reason"] == "query_export_disabled"
+
+
 def test_remote_query_denied_by_manager_before_dispatch(project, capsys, monkeypatch):
     _policy(monkeypatch, project[0])
     start(project, capsys, extra=["--public-sources"])

@@ -624,6 +624,43 @@ def test_reject_bad_catalog_before_fetch(monkeypatch, tmp_path, problem):
         public.approved_sources(tmp_path)
 
 
+def test_codex_recipient_check_does_not_start_a_provider(monkeypatch, tmp_path):
+    _catalog_grant(monkeypatch, tmp_path)
+    monkeypatch.setattr(subprocess, "Popen", _no_network)
+    monkeypatch.setattr(public, "_get", _no_network)
+    assert public.approved_sources(tmp_path)["sources"]
+
+
+def test_source_list_requires_recipient_at_intake(project, monkeypatch, capsys):
+    path = _catalog_grant(monkeypatch, project[0])
+    grant = json.loads(path.read_text())
+    del grant["recipient"]
+    path.write_text(json.dumps(grant))
+    monkeypatch.setattr(public, "_get", _no_network)
+    args = start_arguments(project, extra=["--public-sources"])
+    with pytest.raises(SystemExit):
+        cli.main(preparation_arguments(args))
+    assert "administrator-approved recipient" in capsys.readouterr().err
+    assert not project[3].exists()
+    start(project, capsys)
+
+
+@pytest.mark.parametrize("recipient", [
+    None, [], {"adapter": "codex"}, {**_RECIPIENT, "model": " "},
+    {**_RECIPIENT, "model": 123}, {**_RECIPIENT, "adapter": "unknown"},
+    {**_RECIPIENT, "endpoint": "https://example.org"},
+    {"adapter": "chat", "model": "test", "endpoint": "https://models.example.org/v1"},
+    {"adapter": "chat", "model": "test", "endpoint": "http://models.example.org/chat/completions"},
+    {"adapter": "chat", "model": "test", "endpoint": "https://u:p@a.org/chat/completions"},
+])
+def test_malformed_preview_recipient_rejected_offline(monkeypatch, tmp_path, recipient):
+    path = _catalog_grant(monkeypatch, tmp_path)
+    path.write_text(json.dumps({**json.loads(path.read_text()), "recipient": recipient}))
+    monkeypatch.setattr(public, "_get", _no_network)
+    with pytest.raises(ValueError, match="administrator-approved recipient"):
+        public.approved_sources(tmp_path)
+
+
 def test_intake_freezes_sources_and_limits(project, monkeypatch, capsys):
     path = _catalog_grant(monkeypatch, project[0])
     monkeypatch.setattr(public, "_get", _no_network)

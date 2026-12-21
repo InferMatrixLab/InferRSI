@@ -211,8 +211,16 @@ def _feed(raw):
         raise ValueError("Invalid search feed") from exc
 
 
+def can_export(channel, query, approved):
+    """arXiv's phrase delimiter cannot occur inside a verbatim search term."""
+    return (isinstance(approved, tuple) and isinstance(query, str) and query in approved
+            and (channel == "web" or (channel == "arxiv" and '"' not in query)))
+
+
 def _arxiv(target, query, limit, fetch, max_bytes):
-    phrase = 'all:"' + query.replace('"', " ") + '"'
+    if '"' in query:
+        raise ValueError("arXiv cannot search this phrase verbatim")
+    phrase = f'all:"{query}"'
     if target != "all":
         phrase = f"cat:{target} AND {phrase}"
     params = urlencode({"search_query": phrase, "start": 0, "max_results": limit})

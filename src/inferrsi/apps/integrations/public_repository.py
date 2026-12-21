@@ -20,7 +20,7 @@ from ...knowledge.atomic.channels import DiscoveryResult
 from . import discovery_sources as sources
 from .project_binding import grant_digest, matches_checkout
 from .provider_http import open_provider_request
-from .session_assist import _run_until
+from .session_assist import _run_until, valid_preview_recipient
 
 _MAX_FILES = 12
 _MAX_FILE_BYTES = 128 * 1024
@@ -143,13 +143,16 @@ def approved_sources(root):
     grant = _approved_grant(key, None)
     if grant is None:
         raise ValueError("--public-sources requires a valid administrator source list")
+    if not valid_preview_recipient(grant.get("recipient")):
+        raise ValueError("--public-sources requires a valid administrator-approved recipient "
+                         "with a model and, for chat, the final /chat/completions endpoint")
     return _catalog(grant)
 
 
 def recipient_approval(project_id, policy, recipient):
     """Bind the approval to the same file read that authorized this recipient."""
     grant = _approved_grant(project_id, policy)
-    if (not grant or not isinstance(recipient, dict) or not recipient.get("model")
+    if (not grant or not valid_preview_recipient(recipient)
             or grant.get("recipient") != recipient):
         return None
     return grant_digest(grant)
@@ -352,10 +355,13 @@ class PublicSource:
     export_queries: tuple[str, ...] = ()
 
     def allows_query(self, literal):
-        return sources.kind(self.name) not in sources.QUERY_APIS or literal in self.export_queries
+        channel = sources.kind(self.name)
+        return (channel not in sources.QUERY_APIS
+                or sources.can_export(channel, literal, self.export_queries))
 
     def approval(self) -> str | None:
-        if sources.kind(self.name) in sources.QUERY_APIS and not self.export_queries:
+        if (sources.kind(self.name) in sources.QUERY_APIS
+                and not any(self.allows_query(q) for q in self.export_queries)):
             return None
         current = approval(self.project_id, self.policy)
         return current if current == self.expected_grant else None
@@ -375,8 +381,8 @@ def search_public(spec, literal, *, project_id, deadline, catalog=None, expected
     """Keep the deadline even if DNS, response headers or a response body stalls."""
     channel = sources.kind(spec)
     remote = channel in sources.QUERY_APIS
-    if remote and (not isinstance(export_queries, tuple) or literal not in export_queries
-                   or not isinstance(catalog, dict)):
+    if remote and (not isinstance(catalog, dict)
+                   or not sources.can_export(channel, literal, export_queries)):
         return {"state": "not_enabled", "items": []}
     if channel == "github":
         repo, revision, _ = _SPEC.fullmatch(repository_spec(spec)).groups()
