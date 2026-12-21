@@ -14,15 +14,20 @@ def _identity(path: Path) -> tuple[int, int]:
     return stat.st_dev, stat.st_ino
 
 
-def _roots(pool: Path, excluded: tuple[Path, ...]) -> list:
+def root_chains(pool: Path, excluded: tuple[Path, ...], *, planned=False) -> list:
     """Compare physical ancestry, including mount aliases, before any persistent write."""
     owners, ancestors = set(), set()
     chains = []
-    for root in (pool, *excluded):
-        if root.is_symlink() or not root.is_dir():
+    for index, root in enumerate((pool, *excluded)):
+        creating = planned and index == 0
+        if creating:
+            if ".." in root.parts or root.is_symlink() or root.exists():
+                raise ValueError("Expected a new private directory")
+            root = next(parent for parent in root.absolute().parents if parent.exists())
+        elif root.is_symlink() or not root.is_dir():
             raise ValueError("Expected an existing private directory")
         path = root.resolve(strict=True)
-        if root == pool and any(
+        if index == 0 and any(
             (parent / "control" / name).exists()
             for parent in (path, *path.parents) for name in ("replay.json", "replay.lock")
         ):
@@ -30,7 +35,12 @@ def _roots(pool: Path, excluded: tuple[Path, ...]) -> list:
         current, *parents = [_identity(p) for p in (path, *path.parents)]
         if current in owners or current in ancestors or owners.intersection(parents):
             raise ValueError("Overlapping pool, work or session roots")
-        owners.add(current)
+        # A future root may share an existing parent with a sibling exclusion.
+        # Every existing ancestor, including the nearest, must remain unowned.
+        if creating:
+            ancestors.add(current)
+        else:
+            owners.add(current)
         ancestors.update(parents)
         chains.append([list(pair) for pair in (current, *parents)])
     return chains
@@ -52,7 +62,7 @@ def register(pool: Path, excluded: tuple[Path, ...], candidate: dict) -> dict:
     for key in candidate:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}", identifier(candidate, key)):
             raise ValueError("Invalid candidate identity")
-    chains = _roots(pool, excluded)
+    chains = root_chains(pool, excluded)
     supplied_pool = pool
     pool = pool.resolve(strict=True)
     _private(pool, {"control"})
@@ -64,7 +74,7 @@ def register(pool: Path, excluded: tuple[Path, ...], candidate: dict) -> dict:
         raise ValueError("Unsafe candidate lock")
     owner = _identity(control)
     with file_lock(lock):
-        if chains != _roots(supplied_pool, excluded) or owner != _identity(control):
+        if chains != root_chains(supplied_pool, excluded) or owner != _identity(control):
             raise ValueError("Root identity changed during registration")
         _private(control, {"candidates", "candidates.lock"})
         folder = safe_path(control, "candidates/" + candidate["candidate_id"])

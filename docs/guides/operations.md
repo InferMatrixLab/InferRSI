@@ -636,6 +636,25 @@ Identifiers, including revisions and protocol references, are limited to
 references the original reservation by operation and attempt ID. The entire
 replay file, including native line endings, must fit within 4 MiB.
 
+### Settle one synchronous CPU round
+
+The opt-in [CPU example](../../examples/stream_pool_cpu/settlement.md) creates an
+isolated project, baseline, diagnosis and one synchronous candidate submission.
+It requires Git, Python with InferRSI installed and local loopback access. Use
+a fresh directory outside all existing pool, session and project roots.
+
+```bash
+python examples/stream_pool_cpu/settle.py "$case_root"
+```
+
+The example writes the reservation and settlement under
+`pool/control/operation.json`, public Manager responses and CLI outputs under
+`evidence/`, and the accounting summary in `report.json`. The independent
+negative control changes only the attempt ID. The bound request returns
+`0 / observed`, the uncommitted attempt returns `2 / pending`, and the
+corresponding native wait rejects the unknown attempt. Synthetic contract data,
+not a hardware result. No pool promotion, Final or publication occurs.
+
 ### Collect settled service records
 
 Stop all writers or use an offline copy of each single-stage service
