@@ -1,5 +1,6 @@
 """One CPU service round driven exclusively through public Manager requests."""
 
+import json
 import math
 import uuid
 from copy import deepcopy
@@ -80,16 +81,25 @@ def _begin(before, job):
     }
 
 
-def _attempt(row, record):
+def _attempt(row, record, *, pending):
     job = record["job"]
     attempt = identifier(row, "attempt_id")
     _require(attempt != record["baseline_attempt"] and row["kind"] == "round"
              and row["role"] == "candidate" and row["hypothesis"] == record["hypothesis"]
              and row["diagnosis_id"] == record["diagnosis_id"]
              and sequence(row, "round_number") == job["round_number"]
-             and epoch(row) == job["reference_epoch"] and row["revision"] == job["revision"]
-             and row["source_repo"] == job["candidate"] and row.get("retry_of") is None,
+             and epoch(row) == job["reference_epoch"] and row.get("retry_of") is None,
              "attempt_mismatch")
+    if pending:
+        _require(row.get("async_round", False) is False, "unexpected_async_round")
+    if pending and row["revision"] is None:
+        # Static checks may precede both source fields. Pin the attempt for later
+        # comparison without treating a provisional identity as a runtime binding.
+        _require(row["source_repo"] in (None, job["candidate"])
+                 and (row.get("execution") or {}).get("binding") is None, "attempt_mismatch")
+    else:
+        _require(row["revision"] == job["revision"] and row["source_repo"] == job["candidate"],
+                 "attempt_mismatch")
     return attempt
 
 
@@ -105,7 +115,7 @@ def _budget(view, result):
 
 def _observe(row, record, result, *, pending=False):
     """Bind public facts monotonically, allowing a partial duration only while in flight."""
-    attempt = _attempt(row, record)
+    attempt = _attempt(row, record, pending=pending)
     _require(result.setdefault("attempt_id", attempt) == attempt, "changed_attempt")
     if not pending or "candidate_id" in row:
         candidate = identifier(row, "candidate_id")
@@ -144,7 +154,8 @@ def _status(run, session, record, cleanup_receipt, result, checkpoint):
     pending = status["pending"]
     if pending is not None:
         _observe(pending, record, result, pending=True)
-        _require(pending.get("async_round", False) is False, "unexpected_async_round")
+        if pending["revision"] is None:
+            raise _Pending("awaiting_revision")
         if status["next_action"] != "recover_existing_attempt_without_relaunch":
             raise _Pending("unresolved_attempt")
         result["recovery_required"] = True
@@ -327,6 +338,8 @@ def _reconcile(session, record, run, collect, cleanup_receipt, result, checkpoin
     job = record["job"]
     status = _status(run, session, record, cleanup_receipt, result, checkpoint)
     if status["rounds"] == [] and status["allocated_rounds"] == 0:
+        # Absence of a public round cannot distinguish rejection from delayed delivery.
+        result["operator_action"] = "inspect_submission"
         raise _Pending("round_not_visible")
     target = _bound(status, record, result)
     result["recovery_required"] = False
@@ -354,7 +367,12 @@ def _reconcile(session, record, run, collect, cleanup_receipt, result, checkpoin
     result.update(verdict=wait["verdict"], charge_attempt=target, charge_pending=False)
     request = _request(job, execution["binding"])
     checkpoint()
-    code, index = collect(deepcopy(request))
+    try:
+        code, index = collect(deepcopy(request))
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        # A lost CLI response permits another read. A decoded but inconsistent
+        # snapshot below remains a permanent evidence conflict.
+        raise _Pending("unreadable_collection") from error
     _require(type(code) is int, "invalid_exit_code")
     result["collect_exit"] = code
     _check_index(index, request, observation, final, result)
@@ -386,8 +404,9 @@ def run_one(pool: Path, session: Path, candidate: Path, identity: dict, *,
                     session=session, candidate=candidate, hypothesis=record["hypothesis"],
                     async_round=False,
                 ))
-            except (Exception, KeyboardInterrupt):
+            except (Exception, KeyboardInterrupt) as error:
                 # Delivery failure is ambiguous even if it precedes the first visible receipt.
+                record["submission_error"] = type(error).__name__
                 lost = True
         elif content(record["job"]) != content(job):
             if not any(content(job) == content(other) for other in record["conflicts"]):
@@ -409,6 +428,7 @@ def run_one(pool: Path, session: Path, candidate: Path, identity: dict, *,
             "native_selected": False, "promotion_allowed": False,
         }
         result.pop("reason", None)
+        result.pop("operator_action", None)
         result["reconcilable"] = False
 
         def checkpoint():
