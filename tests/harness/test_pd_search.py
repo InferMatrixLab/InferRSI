@@ -740,3 +740,112 @@ def test_runtime_box_round_adapter_pd_admission_and_module_boundaries():
         },
     )
     assert static_pd.registration.startswith("sha256:")
+
+
+def test_frozen_round_profile_registration_round_trips_compound_pd_options(tmp_path):
+    import json
+    from dataclasses import asdict
+
+    from inferrsi.harness.executor.serving.box_resident import (
+        ROUND_PROFILE_PATH,
+        read_round_profile,
+    )
+    from inferrsi.harness.executor.serving.box_search import (
+        BoxSearchProfile,
+        CompoundBoxSearchProfile,
+        EnrolledModule,
+    )
+    from inferrsi.harness.records import service_io
+
+    frozen = tmp_path / ROUND_PROFILE_PATH
+    frozen.parent.mkdir(parents=True, exist_ok=True)
+
+    # 1. Default CompoundBoxSearchProfile (omitted rebuild/sizes/release_old/drain_seconds).
+    plain_compound = CompoundBoxSearchProfile(
+        id="compound-default",
+        qualification="cpu",
+        device="cpu",
+        conditions_digest="sha256:cond",
+        protocol_digest="sha256:proto",
+        modules=(EnrolledModule("m", "m.py", ("fn",)),),
+        workload="work",
+        workload_input={},
+        reset_items=(),
+        warmup_requests=0,
+        participant="worker",
+        round_qualification="rq-1",
+    )
+    frozen.write_text(json.dumps(asdict(plain_compound)), encoding="utf-8")
+    loaded_plain = read_round_profile(tmp_path, plain_compound.registration)
+    assert loaded_plain == plain_compound
+
+    # 2. CompoundBoxSearchProfile with non-default PD rebuild/sizes/release_old/drain_seconds.
+    pd_compound = CompoundBoxSearchProfile(
+        id="compound-pd-graph",
+        qualification="cpu",
+        device="npu-0",
+        conditions_digest="sha256:cond",
+        protocol_digest="sha256:proto",
+        modules=(
+            EnrolledModule("vllm_ascend.shared", "vllm_ascend/shared.py", ("render",)),
+        ),
+        workload="generate",
+        workload_input={"prompt": "hello", "witness_policy": "all_ranks"},
+        reset_items=("requests", "prefix_cache", "connector"),
+        warmup_requests=1,
+        participant="pd",
+        round_qualification="rq-pd",
+        native_serve={
+            "backend": "vllm_ascend",
+            "model": "m",
+            "executable": "vllm",
+            "engine_args": {"enforce_eager": True},
+            "default_sampling_params": {"temperature": 0},
+            "pd": {
+                "prefill": {"devices": [0], "kv_port": 4301},
+                "decode": {
+                    "devices": [1],
+                    "kv_port": 4302,
+                    "enforce_eager": False,
+                    "compilation_config": {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
+                },
+                "kv_lease_duration": 30,
+            },
+        },
+        rebuild=("recapture",),
+        sizes=(1, 2),
+        release_old=True,
+        drain_seconds=5.0,
+    )
+    frozen.write_text(json.dumps(asdict(pd_compound)), encoding="utf-8")
+    loaded_pd = read_round_profile(tmp_path, pd_compound.registration)
+    assert loaded_pd == pd_compound
+
+    # 3. Tampering with release_old on a frozen compound profile fails closed.
+    tampered_pd = asdict(pd_compound)
+    tampered_pd["release_old"] = False
+    frozen.write_text(json.dumps(tampered_pd), encoding="utf-8")
+    with pytest.raises(ValueError, match="differs from the approved registration"):
+        service_io.read_verified_round_profile_data(tmp_path, pd_compound.registration)
+
+    # 4. Non-compound BoxSearchProfile rejects injected compound-only default keys.
+    single = BoxSearchProfile(
+        id="single-default",
+        qualification="cpu",
+        device="cpu",
+        conditions_digest="sha256:cond",
+        protocol_digest="sha256:proto",
+        module="m",
+        module_path="m.py",
+        targets=("fn",),
+        workload="work",
+        workload_input={},
+        reset_items=(),
+        warmup_requests=0,
+        participant="worker",
+        round_qualification="rq-single",
+    )
+    injected = {**asdict(single), "rebuild": [], "release_old": False}
+    frozen.write_text(json.dumps(injected), encoding="utf-8")
+    with pytest.raises(ValueError, match="differs from the approved registration"):
+        service_io.read_verified_round_profile_data(tmp_path, single.registration)
