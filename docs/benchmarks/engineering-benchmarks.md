@@ -7,7 +7,8 @@ All packages live directly under
 
 For a complete optimization benchmark driven by the current Agent, use the
 [iterative session workflow](optimization-benchmarks.md) with
-`qwen21-denoise-npu`, `vllm-omni-qwen-image-npu`, `moe-forward-npu`,
+`qwen21-denoise-npu`, `vllm-omni-qwen-image-npu`, `vllm-omni-minicpmo-duplex-npu`,
+`moe-forward-npu`,
 `qwen4-35b-ttft-npu`, or `qwen4-35b-pd-decode-npu`. It binds knowledge delivery, candidate
 snapshots, round feedback, selection, independent final evaluation and cumulative
 usage exports.
@@ -23,6 +24,7 @@ the [public benchmark adapter](public-benchmarks.md).
 | `qwen3-tts-npu` | Real 1.7B CustomVoice text-to-audio generation and service scheduling on one NPU | `inferrsi benchmarks run qwen3-tts-npu` |
 | `qwen4-35b-pd-decode-npu` | Real Qwen4-35B-A3B W4A8 1P1D disaggregated Decode output throughput optimization on vLLM-Ascend (4 NPUs on A2) | `inferrsi benchmarks run qwen4-35b-pd-decode-npu` |
 | `qwen4-35b-ttft-npu` | Real Qwen4-35B-A3B W4A8 128K cold-prefill TTFT serving optimization on vLLM-Ascend (TP2 on A2) | `inferrsi benchmarks run qwen4-35b-ttft-npu` |
+| `vllm-omni-minicpmo-duplex-npu` | MiniCPM-o 4.5 full-duplex speech over a realtime WebSocket on one A2 | `inferrsi benchmarks run vllm-omni-minicpmo-duplex-npu` |
 | `vllm-omni-qwen-image-npu` | Full Qwen-Image 2.1 Turbo HTTP generation and independent image accuracy on one A2 | `inferrsi benchmarks run vllm-omni-qwen-image-npu` |
 
 ## Discover the tasks
@@ -38,6 +40,7 @@ inferrsi benchmarks show qwen21-denoise-npu
 inferrsi benchmarks show qwen3-tts-npu
 inferrsi benchmarks show qwen4-35b-pd-decode-npu
 inferrsi benchmarks show qwen4-35b-ttft-npu
+inferrsi benchmarks show vllm-omni-minicpmo-duplex-npu
 inferrsi benchmarks show vllm-omni-qwen-image-npu
 ```
 
@@ -65,6 +68,7 @@ inferrsi benchmarks run qwen21-denoise-npu --help
 inferrsi benchmarks run qwen3-tts-npu --help
 inferrsi benchmarks run qwen4-35b-pd-decode-npu --help
 inferrsi benchmarks run qwen4-35b-ttft-npu --help
+inferrsi benchmarks run vllm-omni-minicpmo-duplex-npu --help
 inferrsi benchmarks run vllm-omni-qwen-image-npu --help
 ```
 
@@ -133,6 +137,64 @@ The task packages ship as resources under `benchmark/tasks`, and
 `apps/cli/` to `apps/workflows/benchmark_operations.py`, which launches it through
 Harness. Each task documents the device and quality qualification for its entry
 point.
+
+## MiniCPM-o 4.5 full-duplex speech
+
+Run from the InferRSI checkout on Linux with one allocated 64 GiB Ascend A2.
+The [task manifest](../../src/inferrsi/benchmark/tasks/vllm-omni-minicpmo-duplex-npu/task.json)
+pins the [vLLM-Omni source](https://github.com/vllm-project/vllm-omni/tree/b164fea797531c1fa10f8b87829632cad006b9fc),
+the upstream `response_required_16k.wav` fixture and the
+[model assets](https://modelscope.cn/models/OpenBMB/MiniCPM-o-4_5).
+Use a trusted, read-only local checkpoint including `assets/HT_ref_audio.wav`
+and `assets/token2wav/`. The server enables remote model code. Review patches
+before execution and isolate the machine from credentials and unrelated data.
+
+Load CANN and the matching NNAL ATB environment (`libatb.so`) before starting.
+Prepare a vLLM 0.31 environment with torch and torch-npu 2.10, a matching
+vllm-ascend worker, Transformers 5.14.1, tokenizers 0.22.2, websockets,
+soundfile, torchaudio, step-audio2 1.0.0, s3tokenizer 0.3.0, ONNX, ONNX Runtime
+and HyperPyYAML. The pinned engine imports `vllm_ascend.worker.model_runner_v1`.
+For a 0.31.0rc1 installation that ships `worker.v1.model_runner`, use a private
+environment with a compatibility module at `vllm_ascend/worker/model_runner_v1.py`
+that re-exports `NPUModelRunner`, `SEQ_LEN_WITH_MAX_PA_WORKSPACE` and
+`graph_capture` from `vllm_ascend.worker.v1.model_runner`.
+
+```bash
+work=$(mktemp -d)
+task=vllm-omni-minicpmo-duplex-npu
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+git clone --filter=blob:none --no-checkout https://github.com/vllm-project/vllm-omni "$work/engine"
+git -C "$work/engine" switch --detach b164fea797531c1fa10f8b87829632cad006b9fc
+model=/path/to/MiniCPM-o-4_5
+args=(--repo "$work/engine" --model "$model")
+python -m inferrsi benchmarks run "$task" "${args[@]}" --output-dir "$work/base"
+python -m inferrsi benchmarks run "$task" "${args[@]}" --reference "$work/base" \
+    --candidate "src/inferrsi/benchmark/tasks/$task/baseline.py" --output-dir "$work/control"
+```
+
+Allow up to 15 minutes for server startup on a cold host. Use a fresh output
+directory for every invocation. An offline source export
+with the same `vllm_omni/` tree and fixture also works. Each run starts a fresh
+three-stage server. The client streams 16 kHz mono PCM16 every 200 ms to
+`/v1/realtime?duplex=1` and pads with silence to 14 seconds. It receives
+concurrently and requires audio before the last append in each timed session.
+The excluded warmup allows up to six minutes for lazy Code2Wav graph capture,
+which can delay the first reply beyond the input window. The client validates
+response IDs, PCM, transcript deltas, final transcript and session closure.
+Keep `run.json` (client events and audio), `result.json` and `server.log` private.
+
+The score uses the median client time from first append to first audio packet
+over three sessions after one warmup. It includes input pacing and model
+listening time. The second command retests the empty patch as a control.
+A control scores 1 even when its raw timing varies. These functional checks
+provide no speech quality or recognition accuracy guarantee.
+
+For an [iterative session](optimization-benchmarks.md), pass
+`--evaluation-args "--repo $work/engine --model $model --reference $work/base"`
+and the same task name. Keep the reference and engine clean. Edit a separate
+checkout and encode the cumulative staged Git diff as a single Python string
+literal in `candidate.py`, as in the Qwen example below. Only Python source
+under `vllm_omni/` may change.
 
 ## Qwen-Image 2.1 Turbo HTTP
 
