@@ -164,14 +164,16 @@ round data and observed usage. Then follow [Offer trace feedback](#offer-trace-f
 
 After reporting the final result of a native project or benchmark optimization,
 ask once per run in the user's language, including failures and ended interruptions.
+Use a native question card when available.
 Skip the question if sharing is disabled, the user requested offline or private
 work, the run is unattended or the user already answered. Never ask during setup,
-search rounds, status checks or repeated reports. Never delay delivery.
+search rounds, status checks or repeated reports. Do not block delivery on an answer.
 Offer “Keep private” (default) or “Preview trace” locally before deciding on a
 public PR to InferMatrixLab/InferRSI. Do not include trace data in the question.
 On refusal or silence stop without exporting, contacting GitHub or uploading.
 Only on opt-in, open the installed `inferrsi-feedback` skill for this session.
-Public submission requires separate approval of the exact preview.
+Public submission requires separate approval of the exact preview, independent
+of any upstream code PR.
 
 ## Gather evidence for a Task
 

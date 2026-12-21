@@ -145,6 +145,9 @@ async def rendered_launcher(
         assert offer.index("final result") < offer.index("ask once per run")
         assert "“Keep private” (default)" in offer and "“Preview trace”" in offer
         assert "sharing is disabled" in offer and "offline or private work" in offer
+        assert "Use a native question card when available." in offer
+        assert "Do not block delivery on an answer." in offer
+        assert "independent of any upstream code PR." in offer
         assert "refusal or silence stop without exporting" in offer
         feedback = await model_text("skill_tool", {"skill_name": "inferrsi-feedback"})
         assert "feedback prepare" in feedback and "inferrsi_runtime_info" in feedback

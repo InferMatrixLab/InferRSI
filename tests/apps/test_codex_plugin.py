@@ -208,8 +208,11 @@ def test_installed_feedback_previews_then_reviews_one_record(distribution, tmp_p
     for phrase in ("“Keep private” (default)", "“Preview trace”", "inferrsi-feedback",
                    "sharing is disabled", "offline or private work", "unattended",
                    "already answered", "status checks",
+                   "Use a native question card when available.",
+                   "Do not block delivery on an answer.",
                    "refusal or silence stop without exporting, contacting GitHub or uploading",
-                   "separate approval of the exact preview"):
+                   "separate approval of the exact preview",
+                   "independent of any upstream code PR."):
         assert phrase in offer, phrase
     assert "report replay" in offer or "repeated reports" in offer
     for name in FEEDBACK_SCRIPTS:
