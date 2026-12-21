@@ -59,15 +59,26 @@ def test_bundle_file_and_stdin_preview_match_the_public_cli(tmp_path, dsh_archiv
     )
 
 
-def test_dsh_rejects_missing_feedback_skill(tmp_path, dsh_archive):
-    broken = tmp_path / "missing-feedback.tgz"
+@pytest.mark.parametrize("name", [
+    "assets/inferrsi-feedback/SKILL.md", "index.js", "remote-host.cjs", "remote.cjs",
+])
+@pytest.mark.parametrize("damage", ["missing", "stale"])
+def test_dsh_rejects_incomplete_feedback_package(tmp_path, dsh_archive, name, damage):
+    broken = tmp_path / "broken.tgz"
     with tarfile.open(dsh_archive) as source, tarfile.open(broken, "w:gz") as dest:
         for member in source:
-            if member.name != "package/assets/inferrsi-feedback/SKILL.md":
+            if member.name == f"package/{name}":
+                if damage == "missing":
+                    continue
+                stale = b"previous release"
+                member.size = len(stale)
+                dest.addfile(member, io.BytesIO(stale))
+            else:
                 with source.extractfile(member) as data:
                     dest.addfile(member, data)
-    with pytest.raises(ValueError, match="Missing feedback.*inferrsi-feedback/SKILL.md"):
+    with pytest.raises(ValueError) as error:
         check_manual_feedback(broken, "dsh")
+    assert name.removeprefix("assets/") in str(error.value)
 
 
 def test_manual_bundle_runs_from_an_external_workspace(tmp_path, project, dsh_archive):  # noqa: F811

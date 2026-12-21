@@ -353,7 +353,7 @@ def _check_comparison_reads(invoke, generation: str | None) -> None:
 
 
 def _check_feedback(read, host: str) -> None:
-    """Check both instruction files against this release checkout, not the archive itself."""
+    """Verify the installed instructions, feedback helpers and DSH entry points."""
     project = Path(__file__).resolve().parents[2]
     shared = project / "plugins/inferrsi/skills"
     primary = project / "plugins/workswarm/inferrsi/skills" if host == "workswarm" else shared
@@ -369,10 +369,11 @@ def _check_feedback(read, host: str) -> None:
             data = read(f"{root}/inferrsi-feedback/scripts/{name}")
             if hashlib.sha256(data).hexdigest() != manifest.get("feedback_files", {}).get(name):
                 raise ValueError("Plugin feedback helper checksum mismatch")
-        if host == "dsh" and read("package/index.js") != (
-            project / "plugins/inferrsi-dsh/index.js"
-        ).read_bytes():
-            raise ValueError("DSH feedback registration differs from the release source")
+        if host == "dsh":
+            for name in ("index.js", "remote-host.cjs", "remote.cjs"):
+                source = project / "plugins/inferrsi-dsh" / name
+                if read(f"package/{name}") != source.read_bytes():
+                    raise ValueError(f"DSH {name} differs from the release source")
     except KeyError as error:
         raise ValueError(f"Missing feedback package member: {error}") from error
 

@@ -16,9 +16,10 @@ python tools/release/check_release.py feedback dist/inferrsi-dsh.tgz --host dsh
 ```
 
 The first command creates `dist/inferrsi-dsh.tgz` and prints its SHA-256.
-Use `--output <new-path>.tgz` to build again. The second checks both skills
-and their registration against the same checkout and verifies the feedback
-helpers against the bundled manifest. Keep the printed checksum with the
+Use `--output <new-path>.tgz` to build again. The second compares both skills,
+their registration (`index.js`) and the remote bridge (`remote-host.cjs` and
+`remote.cjs`) with the same checkout. It also verifies the feedback helpers
+against the bundled manifest. Keep the printed checksum with the
 archive when moving it to another machine. The archive includes `inferrsi`,
 `inferrsi-feedback`, the launcher, Python runtime, knowledge resources,
 license and pure JavaScript SSH transport with its license notices.
