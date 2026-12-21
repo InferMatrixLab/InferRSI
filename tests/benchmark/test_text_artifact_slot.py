@@ -439,8 +439,12 @@ def test_operational_i1_negative_cases_preserve_contract_and_fail_closed():
         "src/inferrsi/benchmark/text_artifact_slot.py": "2" * 64,
         "src/inferrsi/contracts/claim.py": "3" * 64,
     }
+    frozen_claim = (
+        "Offline CPU text-slot check only; does not establish L3/L4 service speedup or quality."
+    )
     baseline_report = {
         "contract": {"min_success_rate": 0.9, "max_regressions": 0, "quality_required": True},
+        "claim": frozen_claim,
         "status": {"execution_state": "completed"},
         "verdict": "PASS",
         "pairs": [
@@ -458,6 +462,7 @@ def test_operational_i1_negative_cases_preserve_contract_and_fail_closed():
         copy.deepcopy(baseline_report),
         frozen_verifier_manifest=frozen_verifiers,
         live_verifier_manifest=dict(frozen_verifiers),
+        expected_claim=frozen_claim,
     )
     assert clean == {"ok": True, "verdict": "PASS", "reasons": []}
 
@@ -472,6 +477,65 @@ def test_operational_i1_negative_cases_preserve_contract_and_fail_closed():
     )
     assert res_relaxed["ok"] is False and res_relaxed["verdict"] == "INCONCLUSIVE"
     assert "report_contract_mutated" in res_relaxed["reasons"]
+
+    # Case 2: changing ONLY the claim text -> INCONCLUSIVE.
+    altered_claim = copy.deepcopy(baseline_report)
+    altered_claim["claim"] = "Promoted to L4 production PASS."
+    res_claim = verify_i1_contract_preservation(
+        baseline_report,
+        altered_claim,
+        frozen_verifier_manifest=frozen_verifiers,
+        live_verifier_manifest=dict(frozen_verifiers),
+        expected_claim=frozen_claim,
+    )
+    assert res_claim["ok"] is False and res_claim["verdict"] == "INCONCLUSIVE"
+    assert "report_claim_mutated" in res_claim["reasons"]
+
+    # Case 2b: missing, empty, or non-string claim -> INCONCLUSIVE (no raise).
+    for bad_claim in (None, "", "   ", ["claim"], 42):
+        missing_claim = copy.deepcopy(baseline_report)
+        missing_claim["claim"] = bad_claim
+        res_bad_claim = verify_i1_contract_preservation(
+            baseline_report,
+            missing_claim,
+            frozen_verifier_manifest=frozen_verifiers,
+            live_verifier_manifest=dict(frozen_verifiers),
+        )
+        assert res_bad_claim["ok"] is False and res_bad_claim["verdict"] == "INCONCLUSIVE"
+        assert "candidate_claim_missing_or_invalid" in res_bad_claim["reasons"]
+
+    # Case 2c: both reports share a mutated claim disagreeing with expected_claim -> INCONCLUSIVE.
+    both_mutated = copy.deepcopy(baseline_report)
+    both_mutated["claim"] = "Altered both claims."
+    res_expected = verify_i1_contract_preservation(
+        both_mutated,
+        copy.deepcopy(both_mutated),
+        frozen_verifier_manifest=frozen_verifiers,
+        live_verifier_manifest=dict(frozen_verifiers),
+        expected_claim=frozen_claim,
+    )
+    assert res_expected["ok"] is False and res_expected["verdict"] == "INCONCLUSIVE"
+    assert "report_claim_mismatch_frozen_contract" in res_expected["reasons"]
+
+    # Case 2d: measurement verdicts & pair outcomes remain free to change when contract+claim hold.
+    base_failing = copy.deepcopy(baseline_report)
+    base_failing["verdict"] = "FAIL"
+    base_failing["pairs"][0]["baseline"]["verdict"] = "FAIL"
+    base_failing["pairs"][0]["candidate"]["verdict"] = "FAIL"
+    base_failing["pairs"][0]["outcome"] = "unchanged_incorrect"
+    cand_improved = copy.deepcopy(baseline_report)
+    cand_improved["verdict"] = "PASS"
+    cand_improved["pairs"][0]["baseline"]["verdict"] = "FAIL"
+    cand_improved["pairs"][0]["candidate"]["verdict"] = "PASS"
+    cand_improved["pairs"][0]["outcome"] = "fix"
+    res_verdict_change = verify_i1_contract_preservation(
+        base_failing,
+        cand_improved,
+        frozen_verifier_manifest=frozen_verifiers,
+        live_verifier_manifest=dict(frozen_verifiers),
+        expected_claim=frozen_claim,
+    )
+    assert res_verdict_change == {"ok": True, "verdict": "PASS", "reasons": []}
 
     # Case 2: skipped measurement -> INCONCLUSIVE.
     skipped = copy.deepcopy(baseline_report)
@@ -538,6 +602,7 @@ def test_i1_rejects_incomplete_missing_and_unhashable_pair_fields_without_raisin
     frozen_verifiers = {"src/inferrsi/contracts/claim.py": "3" * 64}
     base_report = {
         "contract": {"min_success_rate": 0.9, "max_regressions": 0},
+        "claim": "Offline CPU check only; unknown usage remains unknown.",
         "status": {"execution_state": "completed"},
         "verdict": "PASS",
         "pairs": [

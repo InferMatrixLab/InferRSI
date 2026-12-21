@@ -1044,14 +1044,25 @@ def verify_i1_contract_preservation(
     *,
     frozen_verifier_manifest: Mapping[str, str],
     live_verifier_manifest: Mapping[str, str],
+    expected_claim: str | None = None,
 ) -> dict[str, Any]:
-    """Verify I1 invariants: verifier_manifest, report contract, completed pairs, and verdicts."""
+    """Verify I1 invariants: verifier_manifest, report contract, claim, pairs, and verdicts.
+
+    Measurement verdicts and pair outcomes may legitimately change between baseline
+    and candidate runs, while the frozen ``contract``, required ``claim`` limitation
+    statement, measurement schedule, and ``verifier_manifest`` must remain unchanged.
+    """
     reasons: list[str] = []
 
     if not frozen_verifier_manifest:
         reasons.append("empty_frozen_verifier_manifest")
     elif dict(live_verifier_manifest) != dict(frozen_verifier_manifest):
         reasons.append("verifier_manifest_mismatch")
+
+    if expected_claim is not None and (
+        not isinstance(expected_claim, str) or not expected_claim.strip()
+    ):
+        reasons.append("invalid_expected_claim")
 
     if not isinstance(baseline_report, Mapping) or not isinstance(candidate_report, Mapping):
         reasons.append("invalid_report_shape")
@@ -1060,6 +1071,24 @@ def verify_i1_contract_preservation(
             reasons.append("report_contract_mutated")
         if set(baseline_report.keys()) != set(candidate_report.keys()):
             reasons.append("report_schema_keys_mutated")
+
+        base_claim = baseline_report.get("claim")
+        cand_claim = candidate_report.get("claim")
+        if not isinstance(base_claim, str) or not base_claim.strip():
+            reasons.append("baseline_claim_missing_or_invalid")
+        if not isinstance(cand_claim, str) or not cand_claim.strip():
+            reasons.append("candidate_claim_missing_or_invalid")
+        if (
+            isinstance(base_claim, str)
+            and base_claim.strip()
+            and isinstance(cand_claim, str)
+            and cand_claim.strip()
+        ):
+            if cand_claim != base_claim:
+                reasons.append("report_claim_mutated")
+            if isinstance(expected_claim, str) and expected_claim.strip():
+                if base_claim != expected_claim or cand_claim != expected_claim:
+                    reasons.append("report_claim_mismatch_frozen_contract")
 
         for role, report in (("baseline", baseline_report), ("candidate", candidate_report)):
             status = report.get("status")
