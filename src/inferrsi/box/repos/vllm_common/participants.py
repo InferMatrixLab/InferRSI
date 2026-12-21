@@ -508,7 +508,7 @@ class Participants:
         phase = "committed" if code == "ok" else "rolled_back"
         return receipt(command, settled, code, phase=phase, details=details)
 
-    def arm(self, command, external_ids):
+    def arm(self, command, external_ids, *, allow_unobserved: bool = False):
         frames = self.call("arm", command, external_ids)
         rejected = {k: f for k, f in frames.items() if set(f["result"]) == {"rejection"}}
         if rejected:
@@ -518,7 +518,7 @@ class Participants:
                 all(f["result"]["external_ids"] == list(external_ids) for f in frames.values()),
                 "participant armed a different inference workload",
             )
-            if any(f["result"]["observed"] for f in frames.values()):
+            if allow_unobserved or any(f["result"]["observed"] for f in frames.values()):
                 return None
             result = encode(
                 receipt(

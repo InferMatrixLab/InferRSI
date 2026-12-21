@@ -1214,3 +1214,318 @@ def test_disaggregated_pd_lab_xpyd_recapture_and_failure_isolation():
     finally:
         assert fault_lab.cleanup(deadline)
         assert fault_lab.cleanup_proof["domain_empty"]
+
+
+def test_disaggregated_pd_lab_auto_bind_stacked_patches_and_instrumentation():
+    from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
+    from inferrsi.box.protocol import Command, decode, encode, receipt, source_hash
+    from inferrsi.box.repos.vllm_common.participants import _identity_next
+
+    resources = dict(hbm_released=True, transport_closed=True)
+    decode_args = {
+        "enforce_eager": False,
+        "compilation_config": {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
+    }
+    deadline = monotonic() + 10
+
+    def make_auto_side(role_name, engine_id, available_hashes, *, engine_args=None, graphs=False):
+        from inferrsi.box.protocol import Identity
+
+        identity = Identity(f"inst-{role_name}", "lease", "worker-0", 0, f"act-{role_name}")
+        state = {
+            "available": dict(available_hashes),
+            "bound": set(),
+            "hashes": {},
+            "stack": [],
+            "first_bindings_history": {},
+            "committed": [],
+            "instrumentation": [],
+        }
+        side_box = {}
+
+        class FakeAutoParticipants:
+            def source(self, cmd):
+                mod = cmd.payload["module"]
+                if mod not in state["available"]:
+                    doc = receipt(
+                        cmd,
+                        side_box["side"]._identity,
+                        "restart_required",
+                        phase="rejected",
+                        details={"reason": f"module {mod!r} is not loaded in the worker"},
+                    )
+                    return encode(doc), side_box["side"]._identity
+                digest = state["hashes"].get(mod, state["available"][mod])
+                doc = receipt(
+                    cmd,
+                    side_box["side"]._identity,
+                    "ok",
+                    phase="observed",
+                    details={
+                        "registered": mod in state["bound"],
+                        "source_hash": digest,
+                        "bindings": {f"{mod}:f": {"code_hash": digest}},
+                        "patch_stack": list(state["stack"]),
+                        "participants": {
+                            "workers/rank0": {
+                                "rank": 0,
+                                "pid": 200 if role_name == P else 201,
+                                "activation_id": side_box["side"]._identity.activation_id,
+                            }
+                        },
+                    },
+                )
+                return encode(doc), side_box["side"]._identity
+
+            def prepare(self, cmd):
+                return None, frozenset()
+
+            def abort_prepare(self, cmd, rejected):
+                pass
+
+            def commit(self, cmd, _cache_enabled):
+                state["committed"].append(cmd)
+                next_id = _identity_next(cmd)
+                pid_val = 200 if role_name == P else 201
+                details = {
+                    "reset_items": ["requests"],
+                    "participants": {
+                        "workers/rank0": {
+                            "rank": 0,
+                            "pid": pid_val,
+                            "activation_id": next_id.activation_id,
+                        }
+                    },
+                }
+                if cmd.operation == "install":
+                    patch_id = cmd.payload["patch_id"]
+                    fb = []
+                    rt = {}
+                    for edit in cmd.payload["edits"]:
+                        mod = edit["module"]
+                        if mod not in state["bound"]:
+                            state["bound"].add(mod)
+                            fb.append(mod)
+                        state["hashes"][mod] = source_hash(edit["source"])
+                        rt[mod] = ["f"]
+                    state["first_bindings_history"][patch_id] = list(fb)
+                    state["stack"].append(patch_id)
+                    details["first_bindings"] = sorted(fb)
+                    details["runtime_targets"] = rt
+                    if graphs:
+                        sizes = cmd.payload.get("sizes") or [1, 2]
+                        g = {
+                            "captured_sizes": sorted(sizes),
+                            "eager_sizes": [s for s in (1, 2) if s not in sizes],
+                            **({"release_old": True} if cmd.payload.get("release_old") else {}),
+                        }
+                        details["graphs"] = g
+                        details["participants"]["workers/rank0"]["graphs"] = g
+                elif cmd.operation == "uninstall":
+                    target_pid = cmd.payload["patch_id"]
+                    keep = (
+                        len(state["stack"]) - 1
+                        if target_pid is None
+                        else state["stack"].index(target_pid)
+                    )
+                    removed = list(reversed(state["stack"][keep:]))
+                    state["stack"] = state["stack"][:keep]
+                    for rpid in removed:
+                        for mod in state["first_bindings_history"].pop(rpid, ()):
+                            state["bound"].discard(mod)
+                            state["hashes"].pop(mod, None)
+                    for mod in state["bound"]:
+                        state["hashes"][mod] = state["available"][mod]
+                    details["removed_patch_ids"] = removed
+                    if graphs:
+                        sizes = cmd.payload.get("sizes") or [1, 2]
+                        g = {
+                            "captured_sizes": sorted(sizes),
+                            "eager_sizes": [s for s in (1, 2) if s not in sizes],
+                            **({"release_old": True} if cmd.payload.get("rebuild") else {}),
+                        }
+                        details["graphs"] = g
+                        details["participants"]["workers/rank0"]["graphs"] = g
+                details["patch_stack"] = list(state["stack"])
+                details["source_hashes"] = {m: state["hashes"][m] for m in state["bound"]}
+                details["bindings"] = {
+                    m: {f"{m}:f": {"code_hash": state["hashes"][m]}} for m in state["bound"]
+                }
+                doc = receipt(cmd, next_id, "ok", phase="committed", details=details)
+                return encode(doc), next_id
+
+            def finalize(self, cmd):
+                pass
+
+        def collective_rpc(method, args, *, deadline, cancellation=None):
+            assert method == "box_set_instrumentation_json"
+            payload = json.loads(args[0])
+            state["instrumentation"].append(payload["enabled"])
+            return [
+                {
+                    "identity": payload["identity"],
+                    "rank": 0,
+                    "pid": 200 if role_name == P else 201,
+                    "enabled": payload["enabled"],
+                    "reset_items": ["requests"],
+                }
+            ]
+
+        side = SimpleNamespace(
+            config=SimpleNamespace(
+                model="m",
+                allowed_modules=None,
+                allowed_targets=None,
+                auto_bind_modules=True,
+                engine_args=dict(engine_args or {"enforce_eager": True}),
+                prefix_caching_enabled=False,
+                reset_items=("requests",),
+            ),
+            _identity=identity,
+            _process=SimpleNamespace(pid=200 if role_name == P else 201),
+            _owner={"pid": 200 if role_name == P else 201},
+            _uds_path=None,
+            _participants=FakeAutoParticipants(),
+            _collective_rpc=collective_rpc,
+            managed_modules=None,
+            engine_id=engine_id,
+            startup={
+                "workers": [
+                    {
+                        "rank": 0,
+                        "pid": 200 if role_name == P else 201,
+                        "device": "npu:0" if role_name == P else "npu:1",
+                        "managed_modules": [],
+                        "graphs_enabled": graphs,
+                    }
+                ]
+            },
+            start=lambda _deadline: identity,
+            pause=lambda _deadline: {"engine_id": engine_id, "requests": {}, "clean": True},
+            workers=lambda _deadline, *args: {},
+            resume=lambda _deadline: None,
+            healthy=lambda: True,
+            cleanup=lambda _deadline: None,
+            cleanup_proof={"domain_empty": True},
+            state=state,
+        )
+        side_box["side"] = side
+        return side
+
+    p = make_auto_side(P, "eng-p", {"vllm_ascend.p": "hp", "vllm_ascend.s": "hs"})
+    d = make_auto_side(
+        D, "eng-d", {"vllm_ascend.d": "hd", "vllm_ascend.s": "hs"},
+        engine_args=decode_args, graphs=True,
+    )
+    lab = DisaggregatedPDLab(
+        p, d, "lease", timeout=5, cleanup_resources=lambda _: {P: resources, D: resources}
+    )
+    try:
+        lab.start(deadline)
+        assert lab._auto_bind_modules is True
+        assert lab.loaded == {P: set(), D: set()}
+        assert p.managed_modules == set() and d.managed_modules == set()
+        lab._parent_output = ("ok", [1])
+
+        def send(op, payload):
+            op_id = f"op-{op}-{len(p.state['committed'])}-{len(d.state['committed'])}"
+            cmd = Command(op, op_id, f"tx-{op_id}", deadline, lab._identity, payload)
+            return decode(lab.exchange(cmd.wire(), deadline, None))
+
+        def auto_patch(patch_id, module, src, base_hash):
+            return CompoundPatchSpec(
+                patch_id,
+                (
+                    PatchSpec(
+                        patch_id,
+                        module,
+                        lab._identity.instance_id,
+                        lab._identity.generation,
+                        base_hash,
+                        (),
+                        src,
+                    ),
+                ),
+            ).payload()
+
+        # Forbidden kv_transfer module or unloaded module fails closed without isolating.
+        for bad_mod in ("vllm_ascend.distributed.kv_transfer.mooncake", "vllm_ascend.missing"):
+            bad_res = send(
+                "install",
+                {
+                    **auto_patch("p-bad", bad_mod, "def f(): return 9\n", "hx"),
+                    "rebuild": ["recapture"],
+                },
+            )
+            assert bad_res["code"] == "restart_required" and bad_res["phase"] == "rejected"
+            assert not lab.isolated
+
+        # 1. Install p1 on shared module (first-bound on both P and D).
+        p1_src = "def f(): return 2\n"
+        r1 = send(
+            "install",
+            {
+                **auto_patch("p1", "vllm_ascend.s", p1_src, "hs"),
+                "rebuild": ["recapture"],
+                "sizes": [1],
+                "release_old": True,
+            },
+        )
+        assert r1["code"] == "ok"
+        assert r1["details"]["first_bindings"] == ["vllm_ascend.s"]
+        assert r1["details"]["runtime_targets"] == {"vllm_ascend.s": ["f"]}
+        assert lab.loaded == {P: {"vllm_ascend.s"}, D: {"vllm_ascend.s"}}
+        assert p.managed_modules == {"vllm_ascend.s"} and d.managed_modules == {"vllm_ascend.s"}
+
+        # 2. Stack p2 on decode-only module: P cleanly abstains keeping patch_stack=['p1']!
+        p2_src = "def f(): return 3\n"
+        p_commits_before = len(p.state["committed"])
+        r2 = send(
+            "install",
+            {
+                **auto_patch("p2", "vllm_ascend.d", p2_src, "hd"),
+                "rebuild": ["recapture"],
+                "sizes": [1],
+                "release_old": True,
+            },
+        )
+        assert r2["code"] == "ok"
+        assert r2["details"]["patch_stack"] == ["p1", "p2"]
+        assert r2["details"]["first_bindings"] == ["vllm_ascend.d"]
+        assert r2["details"]["runtime_targets"] == {"vllm_ascend.d": ["f"]}
+        assert len(p.state["committed"]) == p_commits_before
+        assert lab.loaded == {P: {"vllm_ascend.s"}, D: {"vllm_ascend.s", "vllm_ascend.d"}}
+
+        # 3. set_witness_instrumentation preserves proxy SERVING state across all ranks.
+        lab.proxy.drain(deadline)
+        lab.proxy.resume(lab._identity.generation, serving=True)
+        switches = lab.set_witness_instrumentation(False, lab._identity, deadline=deadline)
+        assert [(s["side"], s["rank"], s["enabled"]) for s in switches] == [
+            (P, 0, False),
+            (D, 0, False),
+        ]
+        assert lab.proxy.state == "SERVING"
+        switches_on = lab.set_witness_instrumentation(True, lab._identity, deadline=deadline)
+        assert all(s["enabled"] is True for s in switches_on)
+        assert lab.proxy.state == "SERVING"
+
+        # 4. Partial uninstall("p2") mutates ONLY decode and reverts vllm_ascend.d first-binding.
+        p.state["available"]["vllm_ascend.s"] = source_hash(p1_src)
+        d.state["available"]["vllm_ascend.s"] = source_hash(p1_src)
+        u2 = send("uninstall", {"patch_id": "p2", "rebuild": ["recapture"], "sizes": [1]})
+        assert u2["code"] == "ok"
+        assert u2["details"]["removed_patch_ids"] == ["p2"]
+        assert u2["details"]["patch_stack"] == ["p1"]
+        assert len(p.state["committed"]) == p_commits_before
+        assert lab.loaded == {P: {"vllm_ascend.s"}, D: {"vllm_ascend.s"}}
+        assert d.managed_modules == {"vllm_ascend.s"}
+
+        # 5. Uninstall("p1") clears both sides back to empty auto-bound state.
+        u1 = send("uninstall", {"patch_id": "p1", "rebuild": ["recapture"], "sizes": [1]})
+        assert u1["code"] == "ok"
+        assert u1["details"]["removed_patch_ids"] == ["p1"]
+        assert u1["details"]["patch_stack"] == []
+        assert lab.loaded == {P: set(), D: set()}
+        assert p.managed_modules == set() and d.managed_modules == set()
+    finally:
+        assert lab.cleanup(deadline)

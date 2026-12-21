@@ -6,6 +6,7 @@ import os
 import socket
 from contextlib import contextmanager
 from copy import deepcopy
+from pathlib import Path
 from subprocess import TimeoutExpired
 from time import monotonic, sleep
 
@@ -26,7 +27,12 @@ from inferrsi.box.repos.vllm_common.pd_lab import (
 )
 
 from ..local_process import supervised_service
-from .box_search import BoxSearchError, NativeVllmBoxSearch
+from .box_search import (
+    BoxSearchError,
+    ManagedBoxSearch,
+    NativeVllmBoxSearch,
+    RuntimeBoxRoundAdapter,
+)
 
 _VISIBLE = {"ASCEND_RT_VISIBLE_DEVICES", "ASCEND_VISIBLE_DEVICES", "NPU_VISIBLE_DEVICES"}
 _PREFILL_KEYS = {
@@ -38,6 +44,21 @@ _PREFILL_KEYS = {
     "speculative_config",
 }
 _DECODE_KEYS = _PREFILL_KEYS | {"compilation_config"}
+
+
+def is_pd_spec(spec) -> bool:
+    native = getattr(spec, "native_serve", None)
+    return isinstance(native, dict) and "pd" in native
+
+
+def is_valid_pd_module(module: str, module_path: str, role: str = "worker") -> bool:
+    return (
+        role == "worker"
+        and module.startswith("vllm_ascend.")
+        and module != "vllm_ascend.distributed.kv_transfer"
+        and not module.startswith("vllm_ascend.distributed.kv_transfer.")
+        and module_path == module.replace(".", "/") + ".py"
+    )
 
 
 def normalize_pd_plan(plan, *, error_cls=ValueError) -> tuple[tuple[str, str, dict], ...]:
@@ -195,6 +216,25 @@ def validate_pd(spec):
     native = spec.native_serve
     plan = native["pd"]
     args = native["engine_args"]
+    dynamic = isinstance(spec, RuntimeBoxRoundAdapter)
+    source_roots_ok = (
+        native.get("source_roots") == {"vllm_ascend": "{candidate}/vllm_ascend"}
+        if dynamic
+        else not native.get("source_roots")
+    )
+    modules_ok = (
+        not spec.modules
+        if dynamic
+        else (
+            bool(spec.modules)
+            and not any(
+                not mod.targets
+                or "*" in mod.targets
+                or not is_valid_pd_module(mod.module, mod.module_path, mod.role)
+                for mod in spec.modules
+            )
+        )
+    )
     if (
         not isinstance(plan, dict)
         or set(plan) - {"idle_hbm_mb"} != {P, D, "kv_lease_duration"}
@@ -204,7 +244,7 @@ def validate_pd(spec):
         or native["serve_args"]
         or any(not isinstance(key, str) or not key.isidentifier() for key in args)
         or native.get("workspace_on_pythonpath", True) is not True
-        or native.get("source_roots")
+        or not source_roots_ok
         or _VISIBLE.intersection(native["env"])
         or any(
             type(args.get(field, 1)) is not int or args.get(field, 1) != 1
@@ -232,15 +272,7 @@ def validate_pd(spec):
         or spec.companion_test_paths
         or spec.participant != "pd"
         or spec.reset_items != DisaggregatedPDLab.reset_items
-        or any(
-            not mod.targets
-            or "*" in mod.targets
-            or mod.role != "worker"
-            or not mod.module.startswith("vllm_ascend.")
-            or mod.module.startswith(("vllm_ascend.distributed.kv_transfer.",))
-            or mod.module_path != mod.module.replace(".", "/") + ".py"
-            for mod in spec.modules
-        )
+        or not modules_ok
     ):
         raise ValueError("PD requires a fixed Ascend worker profile with explicit targets")
     try:
@@ -363,6 +395,27 @@ class ManagedPDSearch(NativeVllmBoxSearch):
             for role in (P, D)
         }
         primary_prefill = next(name for name, role, _ in instances if role == P)
+        dynamic = isinstance(self.profile, RuntimeBoxRoundAdapter)
+        paths = dict(launch["paths"]) if launch else {}
+        paths.setdefault("candidate", str(workspace))
+
+        def resolve(value):
+            for key, path in paths.items():
+                value = value.replace("{" + key + "}", path)
+            return value
+
+        resolved_executable = resolve(native["executable"])
+        if dynamic:
+            source_roots = {
+                key: resolve(path) for key, path in native.get("source_roots", {}).items()
+            }
+            if any(
+                not Path(path).resolve().is_relative_to(Path(workspace).resolve())
+                for path in source_roots.values()
+            ):
+                raise BoxError("restart_required", "qualified PD source escapes loaded checkout")
+        else:
+            source_roots = {"vllm_ascend": str(workspace / "vllm_ascend")}
 
         def build(name, role_name, kv_role, row):
             extra = {
@@ -376,15 +429,17 @@ class ManagedPDSearch(NativeVllmBoxSearch):
                 kv_load_failure_policy="fail",
                 kv_connector_extra_config=extra,
             )
+            native_env = {key: resolve(value) for key, value in native["env"].items()}
+            side_env = {key: resolve(value) for key, value in row.get("env", {}).items()}
             env = {
-                **native["env"],
-                **row.get("env", {}),
+                **native_env,
+                **side_env,
                 "PYTHONPATH": os.pathsep.join(
                     filter(
                         None,
                         (
                             str(workspace),
-                            native["env"].get("PYTHONPATH"),
+                            native_env.get("PYTHONPATH"),
                             environment.get("PYTHONPATH"),
                         ),
                     )
@@ -407,29 +462,42 @@ class ManagedPDSearch(NativeVllmBoxSearch):
                 model=native["model"],
                 env=env,
                 engine_args=engine_args,
-                allowed_modules=tuple(m.module for m in self.profile.modules),
-                allowed_targets=tuple(
-                    f"{m.module}:{t}" for m in self.profile.modules for t in m.targets
+                allowed_modules=(
+                    None if dynamic else tuple(m.module for m in self.profile.modules)
                 ),
-                source_roots={"vllm_ascend": str(workspace / "vllm_ascend")},
+                allowed_targets=(
+                    None
+                    if dynamic
+                    else tuple(f"{m.module}:{t}" for m in self.profile.modules for t in m.targets)
+                ),
+                **(
+                    {"module_prefixes": ("vllm_ascend.",), "auto_bind_modules": True}
+                    if dynamic
+                    else {}
+                ),
+                source_roots=source_roots,
                 expected_versions=native.get("expected_versions"),
                 default_sampling_params=native["default_sampling_params"],
             )
 
             @contextmanager
             def domain(argv, number):
+                def launch_rejected():
+                    self._launch_unconfirmed = False
+                    on_launch_rejected()
+
                 self._launch_unconfirmed = True
                 directory = self.directory / (
                     "service" if name == primary_prefill else f"service-{name}"
                 )
                 with supervised_service(
-                    argv,
+                    [*(launch["prefix"] if launch else ()), *argv],
                     workspace,
                     environment,
                     directory,
                     expected,
-                    on_launch_rejected=on_launch_rejected,
-                    drain_seconds=self.profile.drain_seconds,
+                    on_launch_rejected=launch_rejected,
+                    drain_seconds=getattr(self.profile, "drain_seconds", None),
                 ) as owned:
                     try:
                         yield owned
@@ -446,7 +514,7 @@ class ManagedPDSearch(NativeVllmBoxSearch):
                 cfg,
                 f"{self.start_identity.lease_id}-{name}",
                 domain,
-                executable=native["executable"],
+                executable=resolved_executable,
                 wait_timeout=self._timeout,
             )
 
@@ -468,11 +536,86 @@ class ManagedPDSearch(NativeVllmBoxSearch):
             cleanup_resources=lambda end: verify_resources(plan, baseline, end),
         )
 
+    def _workers(self):
+        return [
+            {"side": name, **{k: w[k] for k in ("rank", "pid", "device")}}
+            for name, side in self._lab.sides.items()
+            for w in side.startup["workers"]
+        ]
+
+    def _verify_formal_check_workers(self, evidence):
+        workers = self._workers()
+        details = evidence["check"]["details"]
+        participants = details.get("participants") or {}
+        if (
+            details.get("witness_policy") != "all_ranks"
+            or not details.get("kv_handoff_witness")
+            or any(
+                participants.get(f"{worker['side']}/workers/rank0:{worker['rank']}", {}).get("pid")
+                != worker["pid"]
+                for worker in workers
+            )
+        ):
+            raise BoxSearchError("Native PD Box check did not prove the launched worker ranks")
+        evidence["workers"] = workers
+
     def require_owner(self):
-        super().require_owner()
+        ManagedBoxSearch.require_owner(self)
         if not self._lab.healthy():
             self._lab.isolate()
             raise BoxSearchError("PD owner or worker lost")
+
+    def _snapshot_parent(self, evidence):
+        super()._snapshot_parent(evidence)
+        if (
+            self.formal
+            and not isinstance(self.profile, RuntimeBoxRoundAdapter)
+            and self._lab._parent_output is None
+        ):
+            self._check(evidence, "parent_boot_check", self._parent_witnesses)
+
+    def open(
+        self, workspace, argv, environment, expected, pending, end, close_external, evidence,
+        *, on_launch_rejected, launch=None, attempt=None,
+    ):
+        result = super().open(
+            workspace,
+            argv,
+            environment,
+            expected,
+            pending,
+            end,
+            close_external,
+            evidence,
+            on_launch_rejected=on_launch_rejected,
+            launch=launch,
+            attempt=attempt,
+        )
+        if launch and launch.get("cold"):
+            evidence["pd_processes"] = {
+                name: {
+                    "pid": side._process.pid,
+                    "process_group_id": side.startup["process_group_id"],
+                    "workers": [
+                        {k: w[k] for k in ("pid", "rank", "device")}
+                        for w in side.startup["workers"]
+                    ],
+                }
+                for name, side in self._lab.sides.items()
+            }
+            self._lab.open_cold_serving(min(self.end, monotonic() + self._timeout))
+        return result
+
+    def settle_round(self, evidence, *, keep):
+        if (
+            self._current_evidence
+            and self._current_evidence.get("cold_loaded")
+            and self._lab is not None
+            and self._lab.proxy is not None
+            and self._lab.proxy.stage == "cold"
+        ):
+            self._lab.finish_inference_stage("cold", monotonic() + self._timeout)
+        super().settle_round(evidence, keep=keep)
 
     def _activate(self, workspace, expected, pending, evidence, started, **kwargs):
         evidence["pd_processes"] = {
@@ -489,7 +632,8 @@ class ManagedPDSearch(NativeVllmBoxSearch):
             super()._activate(workspace, expected, pending, evidence, started, **kwargs)
         except BoxSearchError:
             if (
-                pending["role"] == "candidate"
+                not self.formal
+                and pending["role"] == "candidate"
                 and not self.box.isolated
                 and evidence.get("install", {}).get("code") == "ok"
                 and evidence.get("check", {}).get("code") == "workload_error"

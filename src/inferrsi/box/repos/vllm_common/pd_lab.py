@@ -231,6 +231,7 @@ class DisaggregatedPDLab:
         self._isolated = False
         self._process = self._owner = None
         first_prefill = self.prefill_sides[self.prefill_names[0]]
+        self._auto_bind_modules = bool(getattr(first_prefill.config, "auto_bind_modules", False))
         self._base_targets = set(first_prefill.config.allowed_targets or ())
         self.targets = set(self._base_targets)
         self.graph_sides = frozenset(
@@ -241,7 +242,9 @@ class DisaggregatedPDLab:
         self.attempted = set()
         self.loaded = {}
         self.active = {}
+        self._active_meta = {}
         self._sources = {}
+        self._structure_hashes = {}
         self._parent_output = None
 
     @property
@@ -274,6 +277,14 @@ class DisaggregatedPDLab:
                 not self.graph_sides or self.graph_sides == frozenset(self.decode_names),
                 "PD decode instances disagree on graph mode",
             )
+            require(
+                all(
+                    bool(getattr(side.config, "auto_bind_modules", False))
+                    == self._auto_bind_modules
+                    for side in self.sides.values()
+                ),
+                "PD instances disagree on auto_bind_modules mode",
+            )
             for name, side in self.sides.items():
                 self.attempted.add(name)
                 side.start(deadline)
@@ -283,11 +294,19 @@ class DisaggregatedPDLab:
                     "PD side graph mode changed during start",
                 )
                 ranks = side.startup["workers"]
-                modules = frozenset(ranks[0]["managed_modules"])
-                require(
-                    modules and all(set(w["managed_modules"]) == modules for w in ranks),
-                    "PD ranks disagree on loaded bindings",
-                )
+                if self._auto_bind_modules:
+                    require(
+                        side.config.allowed_modules is None
+                        and all(w["managed_modules"] == [] for w in ranks),
+                        "PD auto-bind boot must start without managed modules",
+                    )
+                    modules = set()
+                else:
+                    modules = set(ranks[0]["managed_modules"])
+                    require(
+                        bool(modules) and all(set(w["managed_modules"]) == modules for w in ranks),
+                        "PD ranks disagree on loaded bindings",
+                    )
                 if name in self.graph_sides or any("graphs_enabled" in w for w in ranks):
                     require(
                         all(
@@ -297,26 +316,43 @@ class DisaggregatedPDLab:
                         "PD workers disagree with configured graph mode",
                     )
                 self.loaded[name] = modules
+                if hasattr(side, "managed_modules"):
+                    side.managed_modules = set(modules)
             first_prefill = self.prefill_sides[self.prefill_names[0]]
-            all_loaded = set().union(*self.loaded.values())
             instance_ids = {side._identity.instance_id for side in self.sides.values()}
-            require(
-                all(side.config.model == first_prefill.config.model for side in self.sides.values())
-                and all(
-                    set(side.config.allowed_modules) == set(first_prefill.config.allowed_modules)
-                    for side in self.sides.values()
+            if self._auto_bind_modules:
+                require(
+                    all(
+                        side.config.model == first_prefill.config.model
+                        for side in self.sides.values()
+                    )
+                    and len(instance_ids) == len(self.sides),
+                    "unresolved PD group binding",
                 )
-                and all(
-                    self.loaded[n] == self.loaded[self.prefill_names[0]]
-                    for n in self.prefill_names
+            else:
+                all_loaded = set().union(*self.loaded.values())
+                require(
+                    all(
+                        side.config.model == first_prefill.config.model
+                        for side in self.sides.values()
+                    )
+                    and all(
+                        set(side.config.allowed_modules)
+                        == set(first_prefill.config.allowed_modules)
+                        for side in self.sides.values()
+                    )
+                    and all(
+                        self.loaded[n] == self.loaded[self.prefill_names[0]]
+                        for n in self.prefill_names
+                    )
+                    and all(
+                        self.loaded[n] == self.loaded[self.decode_names[0]]
+                        for n in self.decode_names
+                    )
+                    and all_loaded == set(first_prefill.config.allowed_modules)
+                    and len(instance_ids) == len(self.sides),
+                    "unresolved PD group binding",
                 )
-                and all(
-                    self.loaded[n] == self.loaded[self.decode_names[0]] for n in self.decode_names
-                )
-                and all_loaded == set(first_prefill.config.allowed_modules)
-                and len(instance_ids) == len(self.sides),
-                "unresolved PD group binding",
-            )
             self._process, self._owner = first_prefill._process, first_prefill._owner
             self._identity = Identity(uuid4().hex, self.lease_id, "pd", 0, uuid4().hex)
             self._drain(deadline)
@@ -401,6 +437,76 @@ class DisaggregatedPDLab:
     def is_paused(self, deadline):
         return any(side.is_paused(deadline) for side in self.sides.values())
 
+    def open_cold_serving(self, deadline):
+        """Transition a freshly booted cold PD lab from PROBING to SERVING with a cold stage."""
+        if self.isolated or self.proxy is None or self.active:
+            raise BoxError("in_doubt", "PD cold serving requires a clean booted lab")
+        self._drain(deadline)
+        self._resume(deadline, serving=True)
+        require(self.proxy.begin("cold"), "PD cold serving could not open admission stage")
+
+    def set_witness_instrumentation(self, enabled, identity, *, deadline, cancellation=None):
+        if (
+            type(enabled) is not bool
+            or not self._auto_bind_modules
+            or self.isolated
+            or self._identity != identity
+        ):
+            raise BoxError("in_doubt", "PD instrumentation switch does not match active service")
+        serving = self.proxy is not None and self.proxy.state == "SERVING"
+        group_activation = asdict(self._identity)
+        results = []
+        try:
+            self._budget(deadline, cancellation)
+            for side in self.sides.values():
+                side._active_cancellation = cancellation
+            self._drain(deadline)
+            for name, side in self.sides.items():
+                workers = side.startup["workers"]
+                expected = {worker["rank"]: worker["pid"] for worker in workers}
+                side_activation = asdict(side._identity)
+                replies = side._collective_rpc(
+                    "box_set_instrumentation_json",
+                    [json.dumps({"identity": side_activation, "enabled": enabled})],
+                    deadline=deadline,
+                    cancellation=cancellation,
+                )
+                require(
+                    len(replies) == len(expected)
+                    and all(
+                        isinstance(reply, dict)
+                        and type(reply.get("rank")) is int
+                        and type(reply.get("pid")) is int
+                        and reply.get("identity") == side_activation
+                        and type(reply["identity"]["generation"]) is int
+                        and reply.get("enabled") is enabled
+                        and reply.get("reset_items") == list(side.config.reset_items)
+                        for reply in replies
+                    )
+                    and {reply.get("rank"): reply.get("pid") for reply in replies} == expected,
+                    "PD instrumentation switch did not verify every worker",
+                )
+                for reply in sorted(replies, key=lambda item: item["rank"]):
+                    results.append(
+                        {
+                            "side": name,
+                            "rank": reply["rank"],
+                            "pid": reply["pid"],
+                            "enabled": reply["enabled"],
+                            "identity": group_activation,
+                            "side_identity": reply["identity"],
+                            "reset_items": list(self.reset_items),
+                        }
+                    )
+            self._resume(deadline, serving=serving)
+        except BaseException:
+            self.isolate()
+            raise
+        finally:
+            for side in self.sides.values():
+                side._active_cancellation = None
+        return results
+
     def begin_inference_stage(self, stage):
         return self.proxy.begin(stage)
 
@@ -472,23 +578,152 @@ class DisaggregatedPDLab:
             },
         )
 
+    def _uninstall_removed(self, patch_id) -> list[str]:
+        keys = list(self.active)
+        if not keys or patch_id not in (None, *keys):
+            return []
+        if patch_id is None:
+            return [keys[-1]]
+        return keys[keys.index(patch_id) :]
+
+    @staticmethod
+    def _is_valid_pd_auto_module(module: str) -> bool:
+        return (
+            module.startswith("vllm_ascend.")
+            and module != "vllm_ascend.distributed.kv_transfer"
+            and not module.startswith("vllm_ascend.distributed.kv_transfer.")
+        )
+
+    def _build_install_commands(
+        self, command, patch_id, edits, side_modules, rebuild, sizes, release_old
+    ):
+        result = {}
+        for name, side in self.sides.items():
+            identity = side._identity
+            allowed = side_modules[name]
+            local = tuple(
+                replace(edit, instance_id=identity.instance_id, generation=identity.generation)
+                for edit in edits
+                if edit.module in allowed
+            )
+            if local:
+                if name in self.graph_sides and not rebuild:
+                    raise BoxError(
+                        "restart_required",
+                        "PD decode graph edits require rebuild=['recapture']",
+                    )
+                payload = CompoundPatchSpec(patch_id, local).payload()
+                if name in self.graph_sides:
+                    payload["rebuild"] = ["recapture"]
+                    if sizes is not None:
+                        payload["sizes"] = list(sizes)
+                    if release_old:
+                        payload["release_old"] = True
+                result[name] = replace(
+                    command,
+                    expected=identity,
+                    payload=payload,
+                )
+        return result
+
+    def _discover_auto_install_commands(self, command, deadline):
+        rebuild, sizes, release_old = install_rebuild(command.payload)
+        patch_id, edits = install_specs(command.payload)
+        side_modules: dict[str, set[str]] = {name: set() for name in self.sides}
+        for edit in edits:
+            loaded_on: set[str] = set()
+            ref_hash = ref_bindings = None
+            for name, side in self.sides.items():
+                if edit.module in self.loaded[name]:
+                    src_hash, src_bindings = self._sources[name, edit.module]
+                    if ref_hash is None:
+                        ref_hash, ref_bindings = src_hash, src_bindings
+                    else:
+                        require(
+                            src_hash == ref_hash
+                            and _fingerprints(src_bindings) == _fingerprints(ref_bindings),
+                            "PD source differs across roles",
+                        )
+                    loaded_on.add(name)
+                    continue
+                probe = Command(
+                    "source",
+                    uuid4().hex,
+                    uuid4().hex,
+                    deadline,
+                    side._identity,
+                    {"module": edit.module},
+                )
+                raw, _ = side._participants.source(probe)
+                reply = decode(raw)
+                if reply["code"] == "ok":
+                    item = reply["details"]
+                    require(item.get("registered") is False, "PD unregistered module state drift")
+                    if ref_hash is None:
+                        ref_hash, ref_bindings = item["source_hash"], item["bindings"]
+                    else:
+                        require(
+                            item["source_hash"] == ref_hash
+                            and _fingerprints(item["bindings"]) == _fingerprints(ref_bindings),
+                            "PD source differs across roles",
+                        )
+                    loaded_on.add(name)
+                else:
+                    reason = (reply.get("details") or {}).get("reason", "")
+                    if (
+                        reply["code"] == "restart_required"
+                        and reply["phase"] == "rejected"
+                        and reason == f"module {edit.module!r} is not loaded in the worker"
+                    ):
+                        continue
+                    code = (
+                        reply["code"]
+                        if reply["phase"] == "rejected"
+                        and reply["code"]
+                        in ("invalid_request", "restart_required", "binding_mismatch")
+                        else "restart_required"
+                    )
+                    raise BoxError(code, reason or "PD module source rejected")
+            p_hits = loaded_on & set(self.prefill_names)
+            d_hits = loaded_on & set(self.decode_names)
+            if (p_hits and p_hits != set(self.prefill_names)) or (
+                d_hits and d_hits != set(self.decode_names)
+            ):
+                raise BoxError(
+                    "restart_required",
+                    "PD instances of the same role disagree on loaded module",
+                )
+            if not loaded_on:
+                raise BoxError(
+                    "restart_required",
+                    f"edited PD module {edit.module!r} is not loaded on any side",
+                )
+            for name in loaded_on:
+                side_modules[name].add(edit.module)
+        return self._build_install_commands(
+            command, patch_id, edits, side_modules, rebuild, sizes, release_old
+        )
+
     def _commands(self, command):
         if command.operation == "install":
             rebuild, sizes, release_old = install_rebuild(command.payload)
             patch_id, edits = install_specs(command.payload)
             has_rebuild_opts = bool(set(command.payload) & {"rebuild", "sizes", "release_old"})
-            all_loaded = set().union(*self.loaded.values())
+            all_loaded = set().union(*self.loaded.values()) if self.loaded else set()
             if (
-                self.active
-                or self._parent_output is None
+                patch_id in self.active
+                or (not self._auto_bind_modules and self._parent_output is None)
                 or any(
-                    not edit.targets
-                    or edit.action != "edit"
+                    edit.action != "edit"
                     or edit.role != "worker"
                     or edit.stage_id is not None
                     or edit.instance_id != self._identity.instance_id
                     or edit.generation != self._identity.generation
-                    or edit.module not in all_loaded
+                    or (
+                        not self._is_valid_pd_auto_module(edit.module)
+                        if self._auto_bind_modules
+                        else (not edit.targets or edit.module not in all_loaded)
+                    )
                     for edit in edits
                 )
                 or any(
@@ -499,52 +734,31 @@ class DisaggregatedPDLab:
                 or (not self.graph_sides and has_rebuild_opts)
             ):
                 return {}
-            result = {}
-            for name, side in self.sides.items():
-                identity = side._identity
-                local = tuple(
-                    replace(edit, instance_id=identity.instance_id, generation=identity.generation)
-                    for edit in edits
-                    if edit.module in self.loaded[name]
-                )
-                if local:
-                    if name in self.graph_sides and not rebuild:
-                        raise BoxError(
-                            "restart_required",
-                            "PD decode graph edits require rebuild=['recapture']",
-                        )
-                    payload = CompoundPatchSpec(patch_id, local).payload()
-                    if name in self.graph_sides:
-                        payload["rebuild"] = ["recapture"]
-                        if sizes is not None:
-                            payload["sizes"] = list(sizes)
-                        if release_old:
-                            payload["release_old"] = True
-                    result[name] = replace(
-                        command,
-                        expected=identity,
-                        payload=payload,
-                    )
-            return result
+            if self._auto_bind_modules:
+                return None
+            return self._build_install_commands(
+                command, patch_id, edits, self.loaded, rebuild, sizes, release_old
+            )
         if command.operation == "uninstall":
             rebuild, sizes = uninstall_rebuild(command.payload)
             has_rebuild_opts = bool(set(command.payload) & {"rebuild", "sizes"})
-            if (
-                not self.active
-                or command.payload["patch_id"] not in (None, *self.active)
-                or (not self.graph_sides and has_rebuild_opts)
-            ):
+            removed = self._uninstall_removed(command.payload["patch_id"])
+            if not removed or (not self.graph_sides and has_rebuild_opts):
                 return {}
-            names = next(iter(self.active.values()))
+            names = [
+                name
+                for name in self.sides
+                if any(name in self.active[pid] for pid in removed)
+            ]
             if rebuild and not (set(names) & self.graph_sides):
                 raise BoxError(
                     "invalid_request",
                     "uninstall rebuild requires a graph-bearing patch",
                 )
-            patch_id = command.payload["patch_id"]
             result = {}
             for name in names:
-                payload = {"patch_id": patch_id}
+                side_first = next(pid for pid in removed if name in self.active[pid])
+                payload = {"patch_id": side_first}
                 if name in self.graph_sides and rebuild:
                     payload["rebuild"] = ["recapture"]
                     if sizes is not None:
@@ -574,7 +788,7 @@ class DisaggregatedPDLab:
                     command, self._identity, error.code, details={"reason": str(error)}
                 )
             raise
-        if not commands:
+        if commands == {}:
             return receipt(command, self._identity, "restart_required")
         start = monotonic()
         budget = _remaining(command.deadline, cancellation)
@@ -582,6 +796,22 @@ class DisaggregatedPDLab:
         serving = self.proxy.state == "SERVING"
         self._drain(drain)
         self._budget(prepare, cancellation)
+        if commands is None:
+            try:
+                commands = self._discover_auto_install_commands(command, prepare)
+            except BoxError as error:
+                if error.code in ("invalid_request", "restart_required", "binding_mismatch"):
+                    self._resume(command.deadline, serving=serving)
+                    return receipt(
+                        command,
+                        self._identity,
+                        error.code,
+                        details={"reason": str(error), "pd_group": self._group()},
+                    )
+                raise
+            if not commands:
+                self._resume(command.deadline, serving=serving)
+                return receipt(command, self._identity, "restart_required")
         votes = {
             name: self.sides[name]._participants.prepare(cmd) for name, cmd in commands.items()
         }
@@ -631,32 +861,113 @@ class DisaggregatedPDLab:
         return receipt(command, self._identity, "ok", phase="committed", details=details)
 
     def _merge(self, command, commands, results):
-        bindings, hashes, ranks, details = {}, {}, {}, {}
+        bindings, hashes, structures, ranks, details = {}, {}, {}, {}, {}
         graph_sig = None
+        removed = (
+            self._uninstall_removed(command.payload["patch_id"])
+            if command.operation == "uninstall"
+            else []
+        )
+        removed_set = set(removed)
+        runtime_targets: dict[str, list[str]] = {}
+        annotation_writes: dict[str, dict] = {}
+        first_bindings_by_side: dict[str, tuple[str, ...]] = {}
+        want_structures = self._auto_bind_modules or any(
+            isinstance(item.get("structure_hashes"), dict) for item in results.values()
+        )
         for name, side in self.sides.items():
             if name in results:
                 item = results[name]
-                expected = [k for k, roles in self.active.items() if name in roles]
+                current_stack = [k for k, roles in self.active.items() if name in roles]
+                expected_loaded = set(self.loaded[name])
+                removed_fb: set[str] = set()
                 if command.operation == "install":
-                    expected = [install_specs(command.payload)[0]]
+                    patch_id = install_specs(command.payload)[0]
+                    expected = [*current_stack, patch_id]
+                    if self._auto_bind_modules:
+                        side_fb = item.get("first_bindings") or []
+                        side_rt = item.get("runtime_targets") or {}
+                        side_aw = item.get("annotation_writes") or {}
+                        local_mods = {
+                            edit.module for edit in install_specs(commands[name].payload)[1]
+                        }
+                        require(
+                            isinstance(side_fb, list)
+                            and all(isinstance(m, str) for m in side_fb)
+                            and set(side_fb).isdisjoint(self.loaded[name])
+                            and set(side_fb) <= local_mods
+                            and isinstance(side_rt, dict)
+                            and set(side_rt) == local_mods
+                            and isinstance(side_aw, dict),
+                            "PD auto-bind install did not prove runtime targets",
+                        )
+                        for mod, targets in side_rt.items():
+                            if mod in runtime_targets:
+                                require(
+                                    runtime_targets[mod] == targets,
+                                    "PD runtime_targets disagree across sides",
+                                )
+                            else:
+                                runtime_targets[mod] = list(targets)
+                        for mod, writes in side_aw.items():
+                            if mod in annotation_writes:
+                                require(
+                                    annotation_writes[mod] == writes,
+                                    "PD annotation_writes disagree across sides",
+                                )
+                            else:
+                                annotation_writes[mod] = writes
+                        first_bindings_by_side[name] = tuple(sorted(side_fb))
+                        expected_loaded |= set(side_fb)
                 elif command.operation == "uninstall":
-                    require(item.get("removed_patch_ids") == expected, "unexpected PD uninstall")
-                    expected = []
+                    expected_removed = [
+                        pid for pid in reversed(removed) if name in self.active[pid]
+                    ]
+                    require(
+                        item.get("removed_patch_ids") == expected_removed,
+                        "unexpected PD uninstall",
+                    )
+                    expected = [pid for pid in current_stack if pid not in removed_set]
+                    removed_fb = {
+                        mod
+                        for pid in removed
+                        for mod in self._active_meta.get(pid, {})
+                        .get("first_bindings", {})
+                        .get(name, ())
+                    }
+                    expected_loaded -= removed_fb
+                else:
+                    expected = current_stack
                 require(
                     item.get("patch_stack") == expected
                     and item.get("reset_items") == list(side.config.reset_items),
                     "PD side did not prove its stack and reset",
                 )
                 require(
-                    set(item["source_hashes"]) == self.loaded[name]
-                    and set(item["bindings"]) == self.loaded[name],
+                    set(item["source_hashes"]) == expected_loaded
+                    and set(item["bindings"]) == expected_loaded,
                     "PD module set changed",
                 )
+                self.loaded[name] = set(expected_loaded)
+                if hasattr(side, "managed_modules"):
+                    side.managed_modules = set(expected_loaded)
+                for mod in removed_fb:
+                    self._sources.pop((name, mod), None)
+                    self._structure_hashes.pop((name, mod), None)
+                side_structures = item.get("structure_hashes")
+                if side_structures is not None:
+                    require(
+                        isinstance(side_structures, dict)
+                        and set(side_structures) == expected_loaded,
+                        "PD structure_hashes mismatch",
+                    )
                 for module in self.loaded[name]:
                     self._sources[name, module] = (
                         item["source_hashes"][module],
                         item["bindings"][module],
                     )
+                    if side_structures is not None:
+                        self._structure_hashes[name, module] = side_structures[module]
                 ranks.update(
                     _ranks(
                         name, item, role=None if self._is_legacy_1p1d else self.side_roles[name]
@@ -711,42 +1022,75 @@ class DisaggregatedPDLab:
                         "unexpected eager PD graph receipt",
                     )
             else:
+                expected_abstain_stack = [
+                    k for k, roles in self.active.items() if name in roles and k not in removed_set
+                ]
                 # Re-observe the actual unchanged worker group while admission is closed.
-                for module in self.loaded[name]:
-                    source = replace(
-                        command,
-                        operation="source",
-                        operation_id=uuid4().hex,
-                        transaction_id=uuid4().hex,
-                        expected=side._identity,
-                        payload={"module": module},
-                    )
-                    raw, _ = side._participants.source(source)
-                    reply = decode(raw)
-                    observed = reply["details"]
+                if self.loaded[name]:
+                    for module in self.loaded[name]:
+                        source = replace(
+                            command,
+                            operation="source",
+                            operation_id=uuid4().hex,
+                            transaction_id=uuid4().hex,
+                            expected=side._identity,
+                            payload={"module": module},
+                        )
+                        raw, _ = side._participants.source(source)
+                        reply = decode(raw)
+                        observed = reply["details"]
+                        require(
+                            reply["code"] == "ok"
+                            and observed.get("registered") is True
+                            and observed.get("patch_stack") == expected_abstain_stack,
+                            "unsettled abstention",
+                        )
+                        require(
+                            (observed["source_hash"], observed["bindings"])
+                            == self._sources[name, module],
+                            "PD abstaining binding drifted",
+                        )
+                        if "structure_hash" in observed:
+                            prev_sh = self._structure_hashes.get((name, module))
+                            if prev_sh is not None:
+                                require(
+                                    observed["structure_hash"] == prev_sh,
+                                    "PD abstaining structure hash drifted",
+                                )
+                            self._structure_hashes[name, module] = observed["structure_hash"]
+                        for key, value in _ranks(
+                            name,
+                            observed,
+                            abstain=True,
+                            role=None if self._is_legacy_1p1d else self.side_roles[name],
+                        ).items():
+                            row = ranks.setdefault(key, value)
+                            row.setdefault("source_hashes", {})[module] = observed["source_hash"]
+                            row.setdefault("bindings", {})[module] = observed["bindings"]
+                            row.setdefault("code_hashes", {})[module] = _fingerprints(
+                                observed["bindings"]
+                            )
+                else:
                     require(
-                        reply["code"] == "ok"
-                        and observed.get("registered") is True
-                        and observed.get("patch_stack") == [],
+                        self._auto_bind_modules and not expected_abstain_stack,
                         "unsettled abstention",
                     )
-                    require(
-                        (observed["source_hash"], observed["bindings"])
-                        == self._sources[name, module],
-                        "PD abstaining binding drifted",
-                    )
-                    for key, value in _ranks(
-                        name,
-                        observed,
-                        abstain=True,
-                        role=None if self._is_legacy_1p1d else self.side_roles[name],
-                    ).items():
-                        row = ranks.setdefault(key, value)
-                        row.setdefault("source_hashes", {})[module] = observed["source_hash"]
-                        row.setdefault("bindings", {})[module] = observed["bindings"]
-                        row.setdefault("code_hashes", {})[module] = _fingerprints(
-                            observed["bindings"]
-                        )
+                    for worker in side.startup["workers"]:
+                        ranks[f"{name}/workers/rank0:{worker['rank']}"] = {
+                            "rank": worker["rank"],
+                            "pid": worker["pid"],
+                            **({"device": worker["device"]} if "device" in worker else {}),
+                            "side": name,
+                            **(
+                                {"pd_role": self.side_roles[name]}
+                                if not self._is_legacy_1p1d
+                                else {}
+                            ),
+                            "dp_rank": 0,
+                            "tp_rank": worker["rank"],
+                            "abstain": True,
+                            "activation_id": side._identity.activation_id,
+                        }
             for module in self.loaded[name]:
                 digest, proof = self._sources[name, module]
                 require(
@@ -754,23 +1098,54 @@ class DisaggregatedPDLab:
                     and _fingerprints(bindings.setdefault(module, proof)) == _fingerprints(proof),
                     "PD commit disagrees across roles",
                 )
+                if want_structures and (name, module) in self._structure_hashes:
+                    sh = self._structure_hashes[name, module]
+                    require(
+                        structures.setdefault(module, sh) == sh,
+                        "PD structure hash disagrees across roles",
+                    )
         if command.operation == "install":
             patch_id, edits = install_specs(command.payload)
             require(
                 all(hashes[edit.module] == source_hash(edit.source) for edit in edits),
                 "PD candidate hash mismatch",
             )
+            if self._auto_bind_modules:
+                new_targets = {
+                    f"{mod}:{target}" for mod, ts in runtime_targets.items() for target in ts
+                }
+                details["runtime_targets"] = runtime_targets
+                details["first_bindings"] = sorted(
+                    {mod for mods in first_bindings_by_side.values() for mod in mods}
+                )
+                if annotation_writes:
+                    details["annotation_writes"] = annotation_writes
+            else:
+                new_targets = {
+                    f"{edit.module}:{target}" for edit in edits for target in edit.targets
+                }
             self.active[patch_id] = tuple(commands)
-            self.targets = {f"{edit.module}:{target}" for edit in edits for target in edit.targets}
+            self._active_meta[patch_id] = {
+                "targets": new_targets,
+                "first_bindings": first_bindings_by_side,
+            }
+            self.targets = set(new_targets)
             details.update(install_summary(command.payload))
         elif command.operation == "uninstall":
-            details["removed_patch_ids"] = list(self.active)
-            self.active.clear()
-            self.targets = set(self._base_targets)
+            details["removed_patch_ids"] = list(reversed(removed))
+            for pid in removed:
+                self.active.pop(pid, None)
+                self._active_meta.pop(pid, None)
+            if self.active:
+                top_pid = next(reversed(self.active))
+                self.targets = set(self._active_meta[top_pid]["targets"])
+            else:
+                self.targets = set(self._base_targets)
         return dict(
             details,
             bindings=bindings,
             source_hashes=hashes,
+            **({"structure_hashes": structures} if want_structures and structures else {}),
             participants=ranks,
             patch_stack=list(self.active),
             reset_items=list(self.reset_items),
@@ -824,7 +1199,12 @@ class DisaggregatedPDLab:
             }
             for s_name, side in ((p_name, p_side), (d_name, d_side)):
                 require(
-                    side._participants.arm(pair_commands[s_name], (key,)) is None,
+                    side._participants.arm(
+                        pair_commands[s_name],
+                        (key,),
+                        allow_unobserved=self._auto_bind_modules and not self.loaded[s_name],
+                    )
+                    is None,
                     "PD arm refused",
                 )
             d_side.workers(deadline, "arm", prefix)

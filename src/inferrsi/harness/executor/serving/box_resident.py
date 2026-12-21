@@ -182,6 +182,30 @@ def _read_bounded_json_object(path: Path, label: str) -> dict | None:
     return data
 
 
+def _spec_lease_devices(spec) -> tuple[str, ...]:
+    native = getattr(spec, "native_serve", None)
+    if isinstance(native, dict) and "pd" in native:
+        from .pd_search import pd_lease_devices
+
+        return pd_lease_devices(native["pd"])
+    return (spec.device,)
+
+
+def _record_lease_devices(record: dict) -> tuple[str, ...] | None:
+    raw = record.get("lease_devices")
+    if raw is not None:
+        if (
+            not isinstance(raw, list)
+            or not raw
+            or any(not _nonempty_str(item) for item in raw)
+            or len(raw) != len(set(raw))
+        ):
+            return None
+        return tuple(raw)
+    device = _nonempty_str(record.get("device"))
+    return (device,) if device is not None else None
+
+
 def _read_service_owner_receipt(root: Path, record: dict) -> dict | None:
     try:
         resident_dir = service_io.safe_path(root, record.get("path"))
@@ -189,6 +213,37 @@ def _read_service_owner_receipt(root: Path, record: dict) -> dict | None:
     except OSError as error:
         raise ValueError("Recorded resident service owner receipt is unreadable") from error
     return _read_bounded_json_object(owner_path, "Recorded resident service owner receipt")
+
+
+def _read_all_service_owner_receipts(root: Path, record: dict) -> list[dict]:
+    try:
+        resident_dir = service_io.safe_path(root, record.get("path"))
+    except OSError as error:
+        raise ValueError("Recorded resident service owner receipt is unreadable") from error
+    receipts: list[dict] = []
+    primary = _read_bounded_json_object(
+        service_io.safe_path(resident_dir, "service/owner.json"),
+        "Recorded resident service owner receipt",
+    )
+    if primary is not None:
+        receipts.append(primary)
+    if resident_dir.is_dir():
+        for entry in sorted(resident_dir.iterdir()):
+            if not entry.name.startswith("service-"):
+                continue
+            if entry.is_symlink():
+                raise ValueError(
+                    f"Recorded resident service owner directory is symbolic ({entry.name})"
+                )
+            if not entry.is_dir():
+                continue
+            extra = _read_bounded_json_object(
+                service_io.safe_path(entry, "owner.json"),
+                f"Recorded resident service owner receipt ({entry.name})",
+            )
+            if extra is not None:
+                receipts.append(extra)
+    return receipts
 
 
 def _zygote_receipt_ok(
@@ -515,6 +570,9 @@ def _reconstruct_spec(kind: str, data: dict):
     if data.get("modules"):
         fields.update(compound_module_fields(data))
     if kind == "compound_profile":
+        fields["rebuild"] = tuple(data.get("rebuild", ()))
+        if data.get("sizes") is not None:
+            fields["sizes"] = tuple(data["sizes"])
         return CompoundBoxSearchProfile(**fields)
     fields["targets"] = tuple(data["targets"])
     if kind == "profile":
@@ -564,12 +622,15 @@ class _ResidentSupervisor:
         self.nonce = bootstrap["nonce"]
         self.lease = DeviceLease(Path(bootstrap["lease_dir"]))
         self.device = bootstrap["device"]
+        self.lease_devices = tuple(bootstrap.get("lease_devices") or (self.device,))
         self.spec = _reconstruct_spec(bootstrap["spec_kind"], bootstrap["spec_dict"])
         self.settings = bootstrap["settings"]
         self.idle_timeout = float(bootstrap["idle_timeout_seconds"])
         self.binding = dict(bootstrap["binding"])
-        self.managed = (
-            NativeVllmBoxSearch(
+        if self.spec.native_serve is not None and "pd" in self.spec.native_serve:
+            from .pd_search import ManagedPDSearch
+
+            self.managed = ManagedPDSearch(
                 self.resident_dir,
                 self.spec,
                 self.settings,
@@ -577,9 +638,17 @@ class _ResidentSupervisor:
                 session_root=self.root,
                 lease_dir=self.lease.directory,
             )
-            if self.spec.native_serve is not None
-            else ManagedBoxSearch(self.resident_dir, self.spec, self.settings, None)
-        )
+        elif self.spec.native_serve is not None:
+            self.managed = NativeVllmBoxSearch(
+                self.resident_dir,
+                self.spec,
+                self.settings,
+                None,
+                session_root=self.root,
+                lease_dir=self.lease.directory,
+            )
+        else:
+            self.managed = ManagedBoxSearch(self.resident_dir, self.spec, self.settings, None)
         self.managed.service_id = bootstrap["service_id"]
         self.managed.formal = self.binding.get("purpose") == "round"
         if bootstrap.get("lease_id"):
@@ -1303,7 +1372,11 @@ class _ResidentSupervisor:
         startup_error_path = self.resident_dir / "supervisor-startup-error.json"
         try:
             with self._lease_scope:
-                self._reservation = self._lease_scope.enter_context(self.lease.guard(self.device))
+                self._reservation = self._lease_scope.enter_context(
+                    self.lease.guard(self.lease_devices[0])
+                    if len(self.lease_devices) == 1
+                    else self.lease.guard_many(self.lease_devices)
+                )
                 self.socket_path.unlink(missing_ok=True)
                 try:
                     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
@@ -1350,6 +1423,7 @@ class _ResidentSupervisor:
                         self.managed.process is not None
                         or getattr(getattr(self.managed, "_lab", None), "_process", None)
                         is not None
+                        or bool(getattr(getattr(self.managed, "_lab", None), "attempted", None))
                         or getattr(self.managed, "_zygote_campaign", None) is not None
                     )
                     if has_spawned and self._teardown_result is None:
@@ -1377,6 +1451,7 @@ class _ResidentSupervisor:
             if (
                 self.managed.process is None
                 and getattr(getattr(self.managed, "_lab", None), "_process", None) is None
+                and not getattr(getattr(self.managed, "_lab", None), "attempted", None)
                 and getattr(self.managed, "_zygote_campaign", None) is None
             ):
                 atomic_write_json(
@@ -1836,8 +1911,8 @@ def _reap_child_nonblocking(pid: int) -> None:
 def _wait_supervisor_release(record: dict, deadline: float) -> bool:
     sup_pid = _positive_int(record.get("supervisor_pid"))
     lease_dir_raw = _nonempty_str(record.get("lease_dir"))
-    device = _nonempty_str(record.get("device"))
-    if lease_dir_raw is None or device is None:
+    devices = _record_lease_devices(record)
+    if lease_dir_raw is None or not devices:
         return False
     lease_dir = Path(lease_dir_raw)
     try:
@@ -1850,7 +1925,9 @@ def _wait_supervisor_release(record: dict, deadline: float) -> bool:
         if sup_pid is not None:
             _reap_child_nonblocking(sup_pid)
         try:
-            with lease.acquire(device):
+            with ExitStack() as acquired:
+                for dev in sorted(devices):
+                    acquired.enter_context(lease.acquire(dev))
                 if sup_pid is not None:
                     _reap_child_nonblocking(sup_pid)
                 return True
@@ -2053,12 +2130,17 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
             or proof.get("startup_incomplete") is not True
         ):
             raise ValueError("Resident cleanup receipt mismatch for startup_id")
-    service_owner = _read_service_owner_receipt(root, record)
+    lease_devices = _record_lease_devices(record)
+    if lease_devices is None:
+        raise ValueError("Recorded resident lease_devices is invalid")
+    if "lease_devices" in record and proof.get("lease_devices") != list(lease_devices):
+        raise ValueError("Resident cleanup receipt mismatch for lease_devices")
+    service_owners = _read_all_service_owner_receipts(root, record)
     pids: list[int] = []
     pgids: list[int] = []
     for source, pid_keys, pgid_keys in (
         (record, ("service_pid", "supervisor_pid"), ("service_pgid", "supervisor_pgid")),
-        (service_owner, ("pid",), ("process_group_id",)),
+        *((owner, ("pid",), ("process_group_id",)) for owner in service_owners),
     ):
         if source is None:
             continue
@@ -2095,8 +2177,11 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
     device = record["device"]
     lease = DeviceLease(lease_dir)
     try:
-        with file_lock(lease_dir / device):
-            lease._marker(device).unlink(missing_ok=True)
+        with ExitStack() as locks:
+            for dev in sorted(lease_devices):
+                locks.enter_context(file_lock(lease_dir / dev))
+            for dev in sorted(lease_devices):
+                lease._marker(dev).unlink(missing_ok=True)
             (root / OWNER_RECORD_NAME).unlink(missing_ok=True)
     except BlockingIOError as error:
         raise ValueError("Recorded resident device lease is still held") from error
@@ -2106,6 +2191,7 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
         "lease_id": record["lease_id"],
         "service_id": record["service_id"],
         "device": device,
+        **({"lease_devices": list(lease_devices)} if "lease_devices" in record else {}),
         "domain_empty": True,
         "quarantine_cleared": True,
         **(
@@ -2141,6 +2227,16 @@ def verify_and_acquire_resident(
     expected_binding = resident_binding(root, plan, parent, selected_spec)
     if formal:
         expected_binding["purpose"] = "round"
+    is_pd = (
+        isinstance(getattr(selected_spec, "native_serve", None), dict)
+        and "pd" in selected_spec.native_serve
+    )
+    expected_lease_devices = _spec_lease_devices(selected_spec)
+    expected_pd_devices = None
+    if is_pd:
+        from .pd_search import pd_devices_map
+
+        expected_pd_devices = pd_devices_map(selected_spec.native_serve["pd"])
     record = read_owner_record(root)
     if record is not None:
         if not is_resident_record(record):
@@ -2155,6 +2251,8 @@ def verify_and_acquire_resident(
         if (
             record.get("lease_dir") != str(lease.directory.resolve())
             or record.get("device") != selected_spec.device
+            or _record_lease_devices(record) != expected_lease_devices
+            or (is_pd and record.get("pd_devices") != expected_pd_devices)
         ):
             _mark_unverified_terminal(
                 root, record, "resident supervisor lease namespace or device mismatch"
@@ -2200,6 +2298,7 @@ def verify_and_acquire_resident(
             and verified.get("isolated") is False
             and record.get("lease_dir") == str(lease.directory.resolve())
             and record.get("device") == selected_spec.device
+            and _record_lease_devices(record) == expected_lease_devices
         )
         if not identity_ok:
             _mark_unverified_terminal(
@@ -2229,7 +2328,7 @@ def verify_and_acquire_resident(
                 service_pgid=record.get("service_pgid"),
                 plan_python=plan["python"],
                 evaluation_prefix=plan["evaluation_prefix"],
-                supports_uds_profile=selected_spec.native_serve is not None,
+                supports_uds_profile=selected_spec.native_serve is not None and not is_pd,
             )
             return proxy, busy_record
 
@@ -2259,6 +2358,12 @@ def verify_and_acquire_resident(
         spec_kind = "local"
     else:
         spec_kind = "compound_profile" if selected_spec.is_compound else "profile"
+    pd_meta = {}
+    if is_pd:
+        pd_meta = {
+            "lease_devices": list(expected_lease_devices),
+            "pd_devices": expected_pd_devices,
+        }
     atomic_write_json(
         bootstrap_path,
         {
@@ -2268,6 +2373,7 @@ def verify_and_acquire_resident(
             "nonce": nonce,
             "lease_dir": str(lease.directory.resolve()),
             "device": selected_spec.device,
+            **pd_meta,
             "spec_kind": spec_kind,
             "spec_dict": asdict(selected_spec),
             "settings": plan["evaluation_settings"],
@@ -2292,6 +2398,7 @@ def verify_and_acquire_resident(
         "startup_id": startup_id,
         "lease_dir": str(lease.directory.resolve()),
         "device": selected_spec.device,
+        **pd_meta,
         "enrollment_mode": selected_spec.enrollment_mode,
         "profile_registration": selected_spec.registration,
         "binding": expected_binding,
@@ -2384,7 +2491,7 @@ def verify_and_acquire_resident(
         reused=False,
         plan_python=plan["python"],
         evaluation_prefix=plan["evaluation_prefix"],
-        supports_uds_profile=selected_spec.native_serve is not None,
+        supports_uds_profile=selected_spec.native_serve is not None and not is_pd,
     )
     return proxy, busy_record
 
