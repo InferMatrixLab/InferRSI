@@ -1338,10 +1338,14 @@ def _project_hits(
                     if match_offsets is not None:
                         from ._ripgrep import match_read_start
 
-                        path = preview.body_resource
-                        material, _ = skill_procedure(path, preview.bundle.content[path])
-                        start = match_read_start(document.fields["body"], material,
-                                                 match_offsets[position])
+                        # An unmappable offset only drops the read hint; the hit stays.
+                        try:
+                            path = preview.body_resource
+                            material, _ = skill_procedure(path, preview.bundle.content[path])
+                            start = match_read_start(document.fields["body"], material,
+                                                     match_offsets[position])
+                        except (ValueError, KeyError, OSError, TypeError):
+                            start = None
                         if start is not None:
                             view["match_read_start"] = start
             if decision_cards:

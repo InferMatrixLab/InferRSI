@@ -134,3 +134,38 @@ def test_unranked_search_cannot_be_replayed_as_lexical(marker):
         replay_find(marker, Corpus([]))
     with pytest.raises(ValueError, match="unranked ripgrep"):
         verify_replay({}, {"request": marker}, Corpus([]))
+
+
+@pytest.mark.skipif(not shutil.which("rg"), reason="requires ripgrep")
+@pytest.mark.parametrize("failure", ["offset", "material"])
+def test_unmappable_match_offset_keeps_the_hit(tmp_path, monkeypatch, failure):
+    from inferrsi.knowledge.atomic import knowledge_find
+    from inferrsi.knowledge.knowledge_find import load_corpus
+
+    owner = tmp_path / "pilot"
+    owner.mkdir()
+    (owner / "SKILL.md").write_text(
+        "---\nname: pilot\ndescription: Pilot.\n---\n" + "filler line\n" * 40 + "needle here\n"
+    )
+    corpus = load_corpus(tmp_path, kinds=("skill",))
+
+    def search():
+        source = pinned_find_source(
+            "needle", corpus, limit=1, ranking_policy=DEFAULT_RANKING_POLICY, explain=False,
+        )
+        return source.ripgrep(lambda: 2)
+
+    baseline, = search()["items"]
+    assert "match_read_start" in baseline
+
+    def broken(*args):
+        raise (ValueError("Invalid ripgrep match offset") if failure == "offset"
+               else KeyError("body"))
+
+    monkeypatch.setattr(_ripgrep if failure == "offset" else knowledge_find,
+                        "match_read_start" if failure == "offset" else "skill_procedure", broken)
+    result = search()
+    assert result["matched"] == 1
+    hit, = result["items"]
+    assert "match_read_start" not in hit
+    assert hit == {key: value for key, value in baseline.items() if key != "match_read_start"}
