@@ -40,6 +40,7 @@ _PROM_LINE_RE = re.compile(
     r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+([0-9eE.+\-]+)$"
 )
 _REPETITION_UNIT_RE = re.compile(r"[\u4e00-\u9fff]|[a-z0-9]+")
+_MIN_PERIODIC_CHARS = 96
 
 TASK_FILES = (
     "task.json",
@@ -156,11 +157,32 @@ def percentile(values: list[float], pct: float) -> float:
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (rank - lo)
 
 
+def _periodic_repetition_ratio(text: str) -> float:
+    """Score the fraction after the first period, allowing a partial final copy."""
+    size = len(text)
+    if size < _MIN_PERIODIC_CHARS:
+        return 0.0
+
+    # The longest proper prefix that is also a suffix gives the shortest
+    # period. Compute the prefix function in linear time, even for long runs.
+    prefix = [0] * size
+    for i in range(1, size):
+        matched = prefix[i - 1]
+        while matched and text[i] != text[matched]:
+            matched = prefix[matched - 1]
+        if text[i] == text[matched]:
+            matched += 1
+        prefix[i] = matched
+
+    period = size - prefix[-1]
+    return prefix[-1] / size if 2 * period < size else 0.0
+
+
 def compute_repetition_ratio(text: str, ngram: int = 5) -> float:
-    """Return repeated n-gram fraction in [0.0, 1.0]; short outputs return 0.0."""
+    """Use character periodicity only when there are too few units for n-grams."""
     units = _REPETITION_UNIT_RE.findall(text.lower())
     if len(units) < ngram * 2:
-        return 0.0
+        return _periodic_repetition_ratio(text)
     total = len(units) - ngram + 1
     unique = len({tuple(units[i : i + ngram]) for i in range(total)})
     return max(0.0, min(1.0, 1.0 - (unique / total)))
@@ -726,7 +748,7 @@ def _request(
     endpoint: str,
     payload: dict,
     *,
-    output: Path,
+    output: Path | None,
     request_id: str,
     case_row: dict,
     phase: str,
@@ -935,7 +957,8 @@ def _request(
         record["error"] = type(error).__name__
         record["error_detail"] = str(error)[:240]
 
-    write(output / (request_id + ".json"), record)
+    if output is not None:
+        write(output / (request_id + ".json"), record)
     return record
 
 
@@ -2554,6 +2577,8 @@ def collect(
     document: dict = {
         "schema_version": 1,
         "policy_sha256": policy_hash,
+        # A packaged collector can run against an older, self-consistent plan.
+        "collector_sha256": sha(Path(__file__).read_bytes()),
         "service_identity_sha256": verified_ident["identity_sha256"],
         "endpoint_readiness": endpoint_readiness,
         "session_continuity": {"before": session_before, "after": None},
@@ -2785,7 +2810,7 @@ def collect(
                         _request,
                         endpoint,
                         payload,
-                        output=output,
+                        output=None,  # Persist the cohort after the measurement window.
                         request_id=request_id,
                         case_row=row,
                         phase="throughput",
@@ -2803,8 +2828,14 @@ def collect(
             wall_seconds = time.perf_counter() - started
             if power_sampler is not None:
                 power_sampler.stop()
-        c_p_after = _scrape_role_metrics(prefill_metrics_url, timeout)
-        c_d_after = _scrape_role_metrics(decode_metrics_url, timeout)
+        try:
+            c_p_after = _scrape_role_metrics(prefill_metrics_url, timeout)
+            c_d_after = _scrape_role_metrics(decode_metrics_url, timeout)
+        finally:
+            # Keep completed requests even if the final scrape fails. Synchronous
+            # writes here propagate I/O errors before we report a successful trial.
+            for record in c_records:
+                write(output / (record["id"] + ".json"), record)
         c_pd_raw = {
             "prefill": {"before": c_p_before, "after": c_p_after},
             "decode": {"before": c_d_before, "after": c_d_after},

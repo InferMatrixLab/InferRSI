@@ -97,6 +97,11 @@ and `assess`. The package `LICENSE` covers InferRSI task code only.
   is a hit, while `PDORBIT-4821-ALPHAX` is a miss. Fixed-length throughput and
   warmup requests (`ignore_eos=true`) require `finish_reason == "length"` and
   `abs(completion_tokens - target_output_tokens) <= output_token_tolerance`.
+- **Output repetition** uses the repeated 5-gram fraction for quality and throughput
+  responses with at least ten units. With fewer units, collection and replay score
+  zero unless the raw text spans at least 96 characters and more than two copies
+  of its shortest period. A partial final copy counts. For example, `"123" * 32`
+  scores `93 / 96`. Both paths use the same frozen `--max-repetition-ratio`.
 
 ## Execute and measure (`prepare / serve / collect / assess`)
 

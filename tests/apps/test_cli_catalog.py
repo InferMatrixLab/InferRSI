@@ -19,6 +19,7 @@ from inferrsi.knowledge import catalog as knowledge_catalog
 from inferrsi.knowledge.atomic import _skill_build
 from inferrsi.knowledge.catalog import get_knowledge, knowledge_records, search_knowledge
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
+from tests.fixtures.skill_catalog import reuse_checkout_catalog
 from tests.fixtures.skill_yaml import reuse_navigation_yaml as reuse_navigation_yaml
 from tests.knowledge.skill_inventory import skill_owners
 
@@ -220,28 +221,6 @@ def test_records_still_reject_unrecognized_or_invalid_data(tmp_path, monkeypatch
         knowledge_records(include_skill_views=False)
 
 
-@contextlib.contextmanager
-def _navigation_catalog():
-    """Reuse only the static checkout overlay while walking the CLI's show results."""
-    checkout = _skill_build.checkout_catalog
-    snapshot = None
-
-    def read(root):
-        nonlocal snapshot
-        if root != LIBRARY:
-            return checkout(root)
-        if snapshot is None:
-            snapshot = checkout(root)
-        # Values are immutable JSON strings. Never share the mapping with a caller.
-        return None if snapshot is None else snapshot.copy()
-
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(_skill_build, "checkout_catalog", read)
-        yield
-    if snapshot is not None and checkout(LIBRARY) != snapshot:
-        raise AssertionError("Checkout catalog changed during CLI navigation")
-
-
 def test_navigation_catalog_is_scoped_and_rechecks_inputs(monkeypatch, tmp_path):
     calls = []
 
@@ -252,8 +231,8 @@ def test_navigation_catalog_is_scoped_and_rechecks_inputs(monkeypatch, tmp_path)
         return {"entry": str(len(calls))}
 
     monkeypatch.setattr(_skill_build, "checkout_catalog", build)
-    with pytest.raises(AssertionError, match="catalog changed during CLI navigation"):
-        with _navigation_catalog():
+    with pytest.raises(AssertionError, match="catalog changed during a read-only CLI operation"):
+        with reuse_checkout_catalog():
             read = _skill_build.checkout_catalog
             assert read(LIBRARY) is None
             read(LIBRARY).clear()
@@ -283,7 +262,7 @@ def test_knowledge_has_one_canonical_record_and_complete_navigation():
         assert record["verification"]["evidence_level"] in ("guidance", "upstream_reported")
     packaged = [r["title"] for r in records if r.get("index_type") == "packaged-skill"]
     assert sorted(packaged) == sorted(owners)
-    with _navigation_catalog():
+    with reuse_checkout_catalog():
         for record in records:
             assert "/pull/" not in json.dumps(record)
             assert record["verification"]["evidence_level"] in ("guidance", "upstream_reported")
