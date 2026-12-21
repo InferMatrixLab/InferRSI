@@ -1,10 +1,11 @@
-"""Admission, leases and process ownership for a single eager Mooncake pair."""
+"""Admission, leases and process ownership for a single Mooncake PD pair."""
 
 from __future__ import annotations
 
 import os
 import socket
 from contextlib import contextmanager
+from copy import deepcopy
 from subprocess import TimeoutExpired
 from time import monotonic, sleep
 
@@ -16,12 +17,121 @@ from inferrsi.box.repos.vllm_ascend.zygote_campaign import (
     probe_ascend_hbm_mb,
 )
 from inferrsi.box.repos.vllm_common.config import parse_workload_payload
-from inferrsi.box.repos.vllm_common.pd_lab import D, DisaggregatedPDLab, P
+from inferrsi.box.repos.vllm_common.pd_lab import (
+    D,
+    DisaggregatedPDLab,
+    P,
+    _has_positive_replays,
+    valid_decode_compilation_config,
+)
 
 from ..local_process import supervised_service
 from .box_search import BoxSearchError, NativeVllmBoxSearch
 
 _VISIBLE = {"ASCEND_RT_VISIBLE_DEVICES", "ASCEND_VISIBLE_DEVICES", "NPU_VISIBLE_DEVICES"}
+_PREFILL_KEYS = {
+    "devices",
+    "kv_port",
+    "env",
+    "prefix_caching",
+    "enforce_eager",
+    "speculative_config",
+}
+_DECODE_KEYS = _PREFILL_KEYS | {"compilation_config"}
+
+
+def _valid_speculative_config(cfg, *, eager):
+    if (
+        not isinstance(cfg, dict)
+        or not cfg
+        or any(not isinstance(key, str) or not key for key in cfg)
+    ):
+        return False
+    method = cfg.get("method")
+    if not isinstance(method, str) or not method.strip():
+        return False
+    tokens = cfg.get("num_speculative_tokens")
+    if tokens is not None and (type(tokens) is not int or tokens <= 0):
+        return False
+    spec_eager = cfg.get("enforce_eager")
+    if spec_eager is not None and type(spec_eager) is not bool:
+        return False
+    if eager and spec_eager is False:
+        return False
+    return True
+
+
+def _validate_pd_sides(plan, args, *, error_cls):
+    for side in (P, D):
+        row = plan[side]
+        allowed_keys = _PREFILL_KEYS if side == P else _DECODE_KEYS
+        if (
+            not isinstance(row, dict)
+            or set(row) - allowed_keys
+            or not isinstance(row.get("devices"), list)
+            or not row["devices"]
+            or any(type(device) is not int or device < 0 for device in row["devices"])
+            or type(row.get("kv_port")) is not int
+            or not 0 < row["kv_port"] < 65536
+            or type(row.get("prefix_caching", True)) is not bool
+            or not isinstance(row.get("env", {}), dict)
+            or any(
+                not isinstance(key, str)
+                or not key.startswith("HCCL_")
+                or not isinstance(value, str)
+                for key, value in row.get("env", {}).items()
+            )
+        ):
+            raise error_cls("invalid PD device or transport declaration")
+        side_eager = row.get("enforce_eager", True)
+        if type(side_eager) is not bool or (side == P and side_eager is not True):
+            raise error_cls("PD prefill must remain eager and enforce_eager must be a boolean")
+        if side == D:
+            if side_eager and "compilation_config" in row:
+                raise error_cls("eager PD decode cannot declare compilation_config")
+            if not side_eager and (
+                not isinstance(row.get("compilation_config"), dict)
+                or not valid_decode_compilation_config(row.get("compilation_config"))
+            ):
+                raise error_cls(
+                    "non-eager PD decode requires compilation_config "
+                    "with mode=NONE and FULL_DECODE_ONLY"
+                )
+        if "speculative_config" in args and "speculative_config" in row:
+            raise error_cls(
+                "speculative_config cannot be set in both engine_args and side pd plan"
+            )
+        if "speculative_config" in row:
+            if not _valid_speculative_config(row["speculative_config"], eager=side_eager):
+                raise error_cls("invalid PD speculative_config")
+        elif "speculative_config" in args:
+            if not _valid_speculative_config(args["speculative_config"], eager=side_eager):
+                raise error_cls("invalid PD speculative_config")
+
+
+def _validate_pd_rebuild(spec, *, decode_graph, error_cls):
+    rebuild = getattr(spec, "rebuild", ())
+    sizes = getattr(spec, "sizes", None)
+    release_old = getattr(spec, "release_old", False)
+    if type(release_old) is not bool:
+        raise error_cls("invalid PD release_old setting")
+    if decode_graph:
+        if (
+            not isinstance(rebuild, (list, tuple))
+            or tuple(rebuild) != ("recapture",)
+            or (
+                sizes is not None
+                and (
+                    not isinstance(sizes, (list, tuple))
+                    or not sizes
+                    or any(type(size) is not int or size <= 0 for size in sizes)
+                    or len(sizes) != len(set(sizes))
+                )
+            )
+        ):
+            raise error_cls("non-eager PD decode requires rebuild=['recapture']")
+    elif rebuild or sizes or release_old:
+        raise error_cls("eager PD profile cannot enable graph recapture options")
 
 
 def validate_pd(spec):
@@ -57,13 +167,10 @@ def validate_pd(spec):
             "kv_transfer_config",
             "worker_extension_cls",
             "tensor_parallel_size",
-            "speculative_config",
             "compilation_config",
             "model",
         }
         or not spec.is_compound
-        or spec.rebuild
-        or spec.sizes
         or spec.create_module_roots
         or spec.companion_test_paths
         or spec.participant != "pd"
@@ -78,7 +185,7 @@ def validate_pd(spec):
             for mod in spec.modules
         )
     ):
-        raise ValueError("PD requires a fixed eager Ascend worker profile with explicit targets")
+        raise ValueError("PD requires a fixed Ascend worker profile with explicit targets")
     try:
         name, opts = parse_workload_payload(
             {"workload": spec.workload, "input": spec.workload_input}, native_http=True
@@ -94,26 +201,10 @@ def validate_pd(spec):
         or {**native["default_sampling_params"], **opts["sampling_params"]}.get("temperature") != 0
     ):
         raise ValueError("PD requires one deterministic all-rank generation probe")
-    for side in (P, D):
-        row = plan[side]
-        if (
-            not isinstance(row, dict)
-            or set(row) - {"devices", "kv_port", "env", "prefix_caching"}
-            or not isinstance(row.get("devices"), list)
-            or not row["devices"]
-            or any(type(device) is not int or device < 0 for device in row["devices"])
-            or type(row.get("kv_port")) is not int
-            or not 0 < row["kv_port"] < 65536
-            or type(row.get("prefix_caching", True)) is not bool
-            or not isinstance(row.get("env", {}), dict)
-            or any(
-                not isinstance(key, str)
-                or not key.startswith("HCCL_")
-                or not isinstance(value, str)
-                for key, value in row.get("env", {}).items()
-            )
-        ):
-            raise ValueError("invalid PD device or transport declaration")
+    _validate_pd_sides(plan, args, error_cls=ValueError)
+    _validate_pd_rebuild(
+        spec, decode_graph=plan[D].get("enforce_eager", True) is False, error_cls=ValueError
+    )
     devices = plan[P]["devices"] + plan[D]["devices"]
     if len(devices) != len(set(devices)) or plan[P]["kv_port"] == plan[D]["kv_port"]:
         raise ValueError("PD requires disjoint devices and KV ports")
@@ -185,6 +276,19 @@ class ManagedPDSearch(NativeVllmBoxSearch):
     def _build_lab(self, workspace, environment, expected, on_launch_rejected, *, launch=None):
         native = self.profile.native_serve
         plan = native["pd"]
+        args = native["engine_args"]
+        if args.get("enforce_eager", True) is not True or "compilation_config" in args:
+            raise BoxError("restart_required", "PD shared engine_args must remain eager")
+        _validate_pd_sides(
+            plan,
+            args,
+            error_cls=lambda msg: BoxError("restart_required", msg),
+        )
+        _validate_pd_rebuild(
+            self.profile,
+            decode_graph=plan[D].get("enforce_eager", True) is False,
+            error_cls=lambda msg: BoxError("restart_required", msg),
+        )
         mapped = discover_ascend_container_devices()
         visible, error = parse_visible_device_env(os.environ, container_devices=mapped)
         devices = tuple(plan[P]["devices"] + plan[D]["devices"])
@@ -230,16 +334,22 @@ class ManagedPDSearch(NativeVllmBoxSearch):
                 ),
                 "ASCEND_RT_VISIBLE_DEVICES": ",".join(logical[i] for i in row["devices"]),
             }
+            side_eager = True if name == P else row.get("enforce_eager", True)
+            engine_args = {
+                **deepcopy(args),
+                "enforce_eager": side_eager,
+                "tensor_parallel_size": len(row["devices"]),
+                "enable_prefix_caching": row.get("prefix_caching", True),
+                "kv_transfer_config": transfer,
+            }
+            if name == D and not side_eager:
+                engine_args["compilation_config"] = deepcopy(row["compilation_config"])
+            if "speculative_config" in row:
+                engine_args["speculative_config"] = deepcopy(row["speculative_config"])
             cfg = PDConfig(
                 model=native["model"],
                 env=env,
-                engine_args={
-                    **native["engine_args"],
-                    "enforce_eager": True,
-                    "tensor_parallel_size": len(row["devices"]),
-                    "enable_prefix_caching": row.get("prefix_caching", True),
-                    "kv_transfer_config": transfer,
-                },
+                engine_args=engine_args,
                 allowed_modules=tuple(m.module for m in self.profile.modules),
                 allowed_targets=tuple(
                     f"{m.module}:{t}" for m in self.profile.modules for t in m.targets
@@ -327,6 +437,42 @@ class ManagedPDSearch(NativeVllmBoxSearch):
         evidence["parent_restored"] = True
 
     def _check(self, evidence, key, groups):
+        if not self._lab.active and D in self._lab.graph_sides:
+            check = self.box.check(
+                self.profile.workload, self.profile.workload_input, cancellation=self.cancellation
+            )
+            details = self._receipt(evidence, key, check)
+            if not self.box.accept_evidence(check):
+                raise BoxSearchError("Box check did not prove the current workload and target")
+            participants = details.get("participants") or {}
+            p_ranks = [row for row in participants.values() if row.get("side") == P]
+            d_ranks = [row for row in participants.values() if row.get("side") == D]
+            if not p_ranks or not d_ranks:
+                raise BoxSearchError("PD probe missed an enrolled rank")
+            d_replayed = all(_has_positive_replays(row) for row in d_ranks)
+            for group in groups:
+                p_targets = [
+                    t for t in group if t.partition(":")[0] in self._lab.loaded.get(P, ())
+                ]
+                d_targets = [
+                    t for t in group if t.partition(":")[0] in self._lab.loaded.get(D, ())
+                ]
+                if not p_targets and not d_targets:
+                    raise BoxSearchError("PD probe missed an enrolled rank")
+                if p_targets and not all(
+                    any(row.get("witnesses", {}).get(t, 0) > 0 for t in p_targets)
+                    for row in p_ranks
+                ):
+                    raise BoxSearchError("PD probe missed an enrolled rank")
+                if d_targets and not (
+                    d_replayed
+                    or all(
+                        any(row.get("witnesses", {}).get(t, 0) > 0 for t in d_targets)
+                        for row in d_ranks
+                    )
+                ):
+                    raise BoxSearchError("PD probe missed an enrolled rank")
+            return details
         details = super()._check(evidence, key, groups)
         if not self._hits(details["witnesses"], groups, all_ranks=True):
             raise BoxSearchError("PD probe missed an enrolled rank")

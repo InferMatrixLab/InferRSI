@@ -470,6 +470,7 @@ def _native_campaign(
     *,
     compound=False,
     pd=False,
+    pd_decode_graph=False,
     release_old=False,
     resident=False,
     control_plane=None,
@@ -720,8 +721,11 @@ class RuntimeExtension(CudaExtension):
         local["native_serve"]["engine_args"].update(tensor_parallel_size=1, enforce_eager=True)
     if pd:
         local = configuration["box_local_spec"]
-        for key in ("module", "module_path", "targets", "rebuild", "sizes"):
+        for key in ("module", "module_path", "targets"):
             local.pop(key)
+        if not pd_decode_graph:
+            for key in ("rebuild", "sizes"):
+                local.pop(key)
         local.update(
             participant="pd", reset_items=["requests", "prefix_cache", "connector"],
             modules=[{"module": "vllm_ascend." + name,
@@ -731,10 +735,21 @@ class RuntimeExtension(CudaExtension):
         local["workload_input"].update(
             sampling_params={"max_tokens": 2, "temperature": 0}, witness_policy="all_ranks",
         )
+        decode_plan = {"devices": [2, 3], "kv_port": 9302, "prefix_caching": False}
+        shared_engine_args = {"enforce_eager": True}
+        if pd_decode_graph:
+            decode_plan.update(
+                enforce_eager=False,
+                compilation_config={"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
+            )
+            shared_engine_args["speculative_config"] = {
+                "method": "mtp",
+                "num_speculative_tokens": 3,
+            }
         local["native_serve"].update(
-            backend="vllm_ascend", engine_args={"enforce_eager": True},
+            backend="vllm_ascend", engine_args=shared_engine_args,
             pd={"prefill": {"devices": [0, 1], "kv_port": 9301},
-                "decode": {"devices": [2, 3], "kv_port": 9302, "prefix_caching": False},
+                "decode": decode_plan,
                 "kv_lease_duration": 20},
         )
         include.append("vllm_ascend")
@@ -2175,7 +2190,7 @@ def test_formal_round_binds_previously_unregistered_modules(
         retire_resident_box(root)
 
 
-def _pd_campaign(tmp_path, monkeypatch):
+def _pd_campaign(tmp_path, monkeypatch, *, decode_graph=False, release_old=False):
     from inferrsi.harness.executor.serving import pd_search
 
     monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1,2,3")
@@ -2183,7 +2198,9 @@ def _pd_campaign(tmp_path, monkeypatch):
     monkeypatch.setattr(pd_search, "probe_ascend_hbm_mb",
                         lambda devices, **kw: {str(i): 0 for i in devices})
     monkeypatch.setattr(pd_search, "_port_free", lambda port: True)
-    return _native_campaign(tmp_path, pd=True)
+    return _native_campaign(
+        tmp_path, pd=True, pd_decode_graph=decode_graph, release_old=release_old
+    )
 
 
 def test_pd_cli_screen(tmp_path, monkeypatch, capsys):
@@ -2314,3 +2331,111 @@ def test_pd_managed_failure_has_no_score(tmp_path, monkeypatch, fault):
         assert box["check"]["details"]["kv_handoff_witness"] is None
         assert box["parent_restored"] and box["candidate_rejected"]
     assert result["pd_cleanup"]["domain_empty"]
+
+
+@pytest.mark.parametrize("release_old", [False, True])
+def test_pd_cli_screen_decode_aclgraph_and_mtp(tmp_path, monkeypatch, capsys, release_old):
+    root, baseline, (candidate, _), lease = _pd_campaign(
+        tmp_path, monkeypatch, decode_graph=True, release_old=release_old
+    )
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease.directory))
+    others = []
+    for name in ("prefill", "decode"):
+        checkout = tmp_path / name
+        _git(candidate, "worktree", "add", "--quiet", "--detach", str(checkout), baseline)
+        _commit(checkout, f"vllm_ascend/{name}.py", "def render(value):\n    return value + 7\n")
+        others.append(checkout)
+    capsys.readouterr()
+    code = cli_main([
+        "session", "screen-candidates", "--session", str(root),
+        *[arg for path in (candidate, *others) for arg in ("--candidate", str(path))],
+        "--box-lease-dir", str(lease.directory),
+    ])
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    result = json.loads(captured.out)
+    assert result["status"] == "completed", json.dumps(result)[:1500]
+    assert result["source"] == "box_hot_search"
+    assert result["cleanup_verified"] and result["pd_cleanup"]["domain_empty"]
+    parent, *trials = [row["execution"]["box"] for row in result["attempts"]]
+    assert len(trials) == 3
+    for trial, changed in zip(trials, ({"prefill", "decode"}, {"prefill"}, {"decode"})):
+        assert parent["pd_processes"] == trial["pd_processes"]
+        assert trial["parent_restored"]
+        install = trial["install"]["details"]
+        uninstall = trial["uninstall"]["details"]
+        ranks = list(install["participants"].values())
+        assert {r["side"] for r in ranks if not r["abstain"]} == changed
+        if "decode" in changed:
+            assert install["graphs"]["captured_sizes"] == [1]
+            assert install["graphs"]["eager_sizes"] == [2]
+            if release_old:
+                assert install["graphs"]["release_old"] is True
+                assert uninstall["graphs"]["captured_sizes"] == [1]
+                assert uninstall["graphs"]["release_old"] is True
+            else:
+                assert uninstall["graphs"]["captured_sizes"] == [1, 2]
+            for r in ranks:
+                if r["side"] == "prefill":
+                    assert "graphs" not in r
+                else:
+                    assert r["graphs"]["captured_sizes"] == [1]
+        else:
+            assert "graphs" not in install
+            assert "graphs" not in uninstall
+        check = trial["check"]["details"]
+        assert len(check["kv_handoff_witness"]) == 2
+        d_participants = [
+            row for row in check["participants"].values() if row["side"] == "decode"
+        ]
+        assert all(row.get("replay_buckets") for row in d_participants)
+        if changed == {"prefill", "decode"}:
+            shared_witness = check["witnesses"]["vllm_ascend.shared:render"]
+            assert shared_witness["policy_satisfied"] is True
+            assert shared_witness["replay_calls"] > 0
+            assert shared_witness["eager_calls"] > 0
+            assert (
+                shared_witness["eager_calls"] + shared_witness["replay_calls"]
+                == shared_witness["calls"]
+            )
+        elif changed == {"decode"}:
+            decode_witness = check["witnesses"]["vllm_ascend.decode:render"]
+            assert decode_witness["policy_satisfied"] is True
+            assert decode_witness["replay_calls"] > 0
+            assert decode_witness["calls"] == decode_witness["replay_calls"]
+
+
+def test_pd_decode_aclgraph_capture_fault_and_silent_eager_fail_closed(tmp_path, monkeypatch):
+    # 1. Decode capture failure during commit isolates the group with verified cleanup.
+    cap_dir = tmp_path / "capture_fault"
+    cap_dir.mkdir()
+    root, _, (candidate, _), lease = _pd_campaign(
+        cap_dir, monkeypatch, decode_graph=True, release_old=True
+    )
+    monkeypatch.setenv("BOX_PD_GRAPH_FAULT", "capture")
+    result = _op(
+        ScreenServiceCandidates(session=root, candidates=(candidate,)),
+        box_search_profiles=None,
+        box_search_lease=lease,
+    )
+    assert result["status"] == "inconclusive"
+    assert result["pd_cleanup"]["domain_empty"]
+    execution = result["attempts"][-1]["execution"]
+    assert execution["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert execution["box"]["install"]["code"] == "in_doubt"
+
+    # 2. Decode worker silently falling back to eager fails closed at startup.
+    eager_dir = tmp_path / "silent_eager"
+    eager_dir.mkdir()
+    root2, _, (cand2, _), lease2 = _pd_campaign(
+        eager_dir, monkeypatch, decode_graph=True, release_old=False
+    )
+    monkeypatch.setenv("BOX_PD_GRAPH_FAULT", "silent_eager")
+    result2 = _op(
+        ScreenServiceCandidates(session=root2, candidates=(cand2,)),
+        box_search_profiles=None,
+        box_search_lease=lease2,
+    )
+    assert result2["status"] == "inconclusive"
+    assert result2["pd_cleanup"]["domain_empty"]
+    assert len(result2["attempts"]) <= 1
