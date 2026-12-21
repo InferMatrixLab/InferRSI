@@ -469,13 +469,6 @@ def run_indexer_evolution(
             heldout_split=config["heldout_split"],
         )
 
-    session_summaries = [
-        item for item in session_evidence if item.get("kind") == "development_summary"
-    ]
-    session_captures = [
-        item for item in session_evidence if item.get("kind") != "development_summary"
-    ]
-
     if evidence_inputs is None:
         baseline_report = compare_indexer_policies(
             query_suite=pinned_dev_suite,
@@ -493,27 +486,21 @@ def run_indexer_evolution(
         diag_path = controller.root / "diagnostics" / "h0_dev_baseline.json"
         diag_path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(diag_path, _summarize_dev_baseline(baseline_report))
-        h0_baseline_entry = {
+        evidence_inputs = [{
             "evidence_id": "h0_dev_baseline",
             "split": config["development_split"],
             "kind": "development_summary",
             "path": diag_path,
             "expected_sha256": _sha256_file(diag_path),
-        }
-        # Always prioritize compact summaries (h0_dev_baseline + session traces) ahead of
-        # raw session captures so long sessions cannot crowd out baseline diagnostics.
-        leading_evidence: list[dict] = [h0_baseline_entry, *session_summaries]
-        trailing_evidence: list[dict] = [*session_captures]
-    else:
-        caller_items = [dict(item) for item in evidence_inputs]
-        caller_summaries = [
-            item for item in caller_items if item.get("kind") == "development_summary"
-        ]
-        caller_others = [
-            item for item in caller_items if item.get("kind") != "development_summary"
-        ]
-        leading_evidence = [*caller_summaries, *session_summaries]
-        trailing_evidence = [*session_captures, *caller_others]
+        }]
+
+    # Summaries come first, then history, session captures and caller captures.
+    # Caller-supplied inputs retain their existing opt-out of the H0 diagnostic.
+    caller = [dict(item) for item in evidence_inputs]
+    leading_evidence = [item for item in (*caller, *session_evidence)
+                        if item.get("kind") == "development_summary"]
+    trailing_evidence = [item for item in (*session_evidence, *caller)
+                         if item.get("kind") != "development_summary"]
 
     tried_vectors: set[tuple[tuple[str, float], ...]] = {canonical_weight_key(h0_policy.weights)}
 

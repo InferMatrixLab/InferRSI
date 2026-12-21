@@ -2157,13 +2157,20 @@ def read_session_records(root: Path) -> tuple[dict, dict, dict]:
     return plan, state, summary
 
 
-def observe_service_records(root: Path) -> tuple[dict, dict, dict, dict[str, dict | None]]:
-    """Read service records with unavailable knowledge marked for observation."""
+def observe_service_records(
+    root: Path, *, search_only: bool = False,
+) -> tuple[dict, dict, dict, dict[str, dict | None]]:
+    """Read validated service records. Search-only summaries omit profiling and admission."""
     plan, state = _control(root)
     if not service_io.is_service_record(plan):
         raise ValueError("Expected service instance campaign records")
     captures: dict[str, dict | None] = {}
     active, state = _service_load(root, plan, state, read_only=True, observed_contexts=captures)
+    if search_only:
+        # Capturing search history must not revalidate backfills or run a final-admission check.
+        stage = stages.report(active, state, _service_deadline(state) - time.time())
+        summary = {"planned_rounds": active["round_limit"], **_service_final_view(state, stage)}
+        return plan, state, summary, captures
     summary = _service_summary(root, active, state)
     if state["state"] == "blocked":
         summary["blocked_action"] = _blocked_service_action(state)
@@ -2927,6 +2934,20 @@ def _service_status(root, plan, state):
     }
 
 
+def _service_final_view(state, stage):
+    last_final = state["final"]
+    current_final = (last_final if last_final and not state.get("terminal_inconclusive")
+                     and last_final["reference_epoch"] == state["reference_epoch"] else None)
+    return {
+        "final_assessment": stage.get(
+            "stage_final", current_final["assessment"] if current_final else None),
+        **({"retained_final_attempt_id": last_final["attempt_id"] if last_final else None}
+           if stage else {}),
+        "current_final_attempt_id": stage.get(
+            "stage_final_attempt_id", current_final["attempt_id"] if current_final else None),
+    }
+
+
 def _service_summary(root, plan, state, *, attempts=None, budget_time=None):
     from ..records import service_observations
 
@@ -2942,9 +2963,6 @@ def _service_summary(root, plan, state, *, attempts=None, budget_time=None):
     state = service_observations.selection_view(state, attempts)
     stage = stages.report(plan, state, _service_deadline(state) - (
         time.time() if budget_time is None else budget_time))
-    last_final = state["final"]
-    current_final = (last_final if last_final and not state.get("terminal_inconclusive")
-                     and last_final["reference_epoch"] == state["reference_epoch"] else None)
     return {
         "schema_version": 2,
         "evaluation_mode": "service_reuse",
@@ -2958,12 +2976,7 @@ def _service_summary(root, plan, state, *, attempts=None, budget_time=None):
         "completed_rounds": sum(item["terminal"] for item in state["rounds"]),
         "selected_candidate": state["best"],
         "selection": plan["selection"],
-        "final_assessment": stage.get(
-            "stage_final", current_final["assessment"] if current_final else None),
-        **({"retained_final_attempt_id": last_final["attempt_id"] if last_final else None}
-           if stage else {}),
-        "current_final_attempt_id": stage.get(
-            "stage_final_attempt_id", current_final["attempt_id"] if current_final else None),
+        **_service_final_view(state, stage),
         "final_attempts": _service_final_attempts(state),
         "final_block_reason": reason,
         "optimization_speedup": None,

@@ -14,6 +14,7 @@ __DASHBOARD_REFRESH__
   --violet:#aaaafa; --gutter:clamp(12px,3vw,48px); }
 * { box-sizing:border-box; }
 body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; }
+#native-evidence { max-width:1550px; margin:auto; padding:24px var(--gutter) 0; font-size:20px; }
 button, select, textarea, input { font:inherit; color:inherit; }
 button, select { cursor:pointer; }
 :focus-visible { outline:2px solid var(--green); outline-offset:3px; }
@@ -210,6 +211,8 @@ textarea { display:block; width:100%; min-height:85px; resize:vertical; backgrou
 </style>
 </head>
 <body>
+<div data-no-translate>__DASHBOARD_PRIMARY__</div>
+<h2 id="native-evidence" lang="zh-CN" tabindex="-1" data-no-translate>实验与原始证据</h2>
 <header class="top">
   <span class="brand"><span class="logo" aria-hidden="true"></span>InferRSI</span>
   <nav aria-label="Dashboard sections">
@@ -1726,7 +1729,11 @@ __DASHBOARD_ROUND_DECISIONS__
         if(!response.ok)throw new Error('snapshot unavailable');
         const snapshot=await response.json();
         if(snapshot.data.review_layout==='profile_first'){location.reload();return;}
-        applySnapshot(snapshot);liveEtag=response.headers.get('ETag');
+        applySnapshot(snapshot);
+        if(snapshot.case_review){
+          window.dispatchEvent(new CustomEvent('inferrsi:case-review',{detail:snapshot.case_review}));
+        }
+        liveEtag=response.headers.get('ETag');
       }
       liveConnected=true;lastChecked=Date.now();
       const checked=Date.parse(response.headers.get('Date'));

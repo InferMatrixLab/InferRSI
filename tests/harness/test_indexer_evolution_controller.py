@@ -622,6 +622,71 @@ def test_budget_exhaustion_and_unreconcilable_loss_retain_h0(tmp_path):
     assert len(submits) == 1
 
 
+@pytest.mark.parametrize(("changes", "reason"), [
+    ({"run_id": "run-a"}, None),
+    ({"path": "rounds/round-01/run-a"}, None),
+    ({}, "identity_mismatch"),
+    ({"run_id": "other"}, "identity_mismatch"),
+    ({"path": "rounds/round-01/other"}, "identity_mismatch"),
+    ({"path": "rounds/round-01/other", "run_id": "run-a"}, "identity_mismatch"),
+    ({"run_id": "run-a", "candidate_id": "other"}, "identity_mismatch"),
+    ({"run_id": "run-a", "round": 2}, "identity_ambiguous"),
+    ({"run_id": "run-a", "round_number": True}, "identity_ambiguous"),
+])
+def test_session_trace_binds_reviewed_steps_to_one_round(tmp_path, changes, reason):
+    plan = {"split": "development", "evaluation_mode": "abba"}
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    (tmp_path / "campaign.json").write_text(json.dumps({"campaign_id": "dev"}))
+    step = {
+        "sequence": 1, "kind": "attempt", "outcome": "failed", "search_id": "option",
+        "action": "Measure /private/log", "motivation": "Check quality", "result": "Mismatch",
+    }
+    complete = {"state": "complete", "missing_reason": ""}
+    trace = {
+        "schema_version": 1, "reviewed_by_caller": True, "campaign_id": "dev",
+        "candidate_id": "a", "round": 1, "run_id": "run-a",
+        "context": {**complete, "text": "Reviewed", "queries": [], "sources": []},
+        "search_space": {**complete, "items": [{"id": "option", "description": "Try A"}]},
+        "steps": {**complete, "items": [step]},
+        "summary": {**complete, "successes": [], "failures": ["Mismatch"], "limitations": []},
+    }
+    raw = json.dumps(trace).encode()
+    (tmp_path / "trace.json").write_bytes(raw)
+    ref = {"path": "trace.json", "sha256": hashlib.sha256(raw).hexdigest()}
+    record = {"candidate_id": "a", "optimization_trace_ref": ref, **changes}
+
+    def collect(rounds):
+        state = {"plan_digest": _record_digest(plan), "state": "completed", "rounds": rounds}
+        (tmp_path / "state.json").write_text(json.dumps(state))
+        entry, = collect_session_trace_evidence([tmp_path], output_dir=tmp_path / "out")
+        return json.loads(entry["path"].read_text())["rounds"][0]
+
+    row = collect([record])
+    if reason:
+        assert row["optimization_trace_missing_reason"] == reason
+        assert "optimization_trace_steps" not in row
+        return
+    assert row["optimization_trace_steps"] == [{**step, "action": "Measure [redacted-path]"}]
+    assert row["optimization_trace_sha256"] == ref["sha256"]
+    assert row["optimization_trace_attribution"] == "caller_declared_not_proof_of_model_consumption"
+
+    duplicate = collect([record, {"candidate_id": "a"}])
+    assert duplicate["optimization_trace_missing_reason"] == "identity_ambiguous"
+    assert "optimization_trace_steps" not in duplicate
+    (tmp_path / "trace.json").write_bytes(raw + b" ")
+    tampered = collect([record])
+    assert tampered["optimization_trace_missing_reason"] == "hash_mismatch"
+    assert "optimization_trace_steps" not in tampered
+
+    trace["steps"].update(state="redacted", missing_reason="Private")
+    raw = json.dumps(trace).encode()
+    (tmp_path / "trace.json").write_bytes(raw)
+    ref["sha256"] = hashlib.sha256(raw).hexdigest()
+    redacted = collect([record])
+    assert redacted["optimization_trace_missing_reason"] == "redacted"
+    assert "optimization_trace_steps" not in redacted
+
+
 def test_session_trace_collector_ingests_verified_trace_and_blocks_tamper_or_holdout(tmp_path):
     """#460 §4.3 step 2: ingest real session trace + captures; refuse tampered or held-out."""
     session_dir = tmp_path / "dev_session"
@@ -2180,3 +2245,40 @@ def test_service_reuse_mismatched_context_id_and_wrong_kind_are_omitted_not_deli
     std_omitted = {item["evidence_id"]: item for item in std_receipt["omitted_evidence"]}
     assert std_omitted["session_01:capture:cap-expected"]["reason"] == "context_id_mismatch"
     assert std_omitted["session_01:capture:svc-in-std"]["reason"] == "capture_kind_mismatch"
+
+
+@pytest.mark.parametrize("restriction", [
+    {"kind": "trace_review"}, {"allowed_use": "review_only"}, {"eligible_for_evolver": False},
+    {"task_id": "cpu", "label": "CPU", "source": "measured", "duration_ms": 2, "spans": []},
+    {"task_id": "sim", "label": "Simulation", "source": "simulated", "duration_ms": 1,
+     "spans": [{"id": "s1", "parent": None, "round": "1", "label": "Synthetic",
+                "component": "Benchmark", "group": "Experiment", "kind": "quality",
+                "start_ms": 0, "end_ms": 1}]},
+])
+def test_review_export_cannot_be_relabelled_as_a_development_summary(tmp_path, restriction):
+    path = tmp_path / "summary.json"
+    path.write_text(json.dumps({**restriction, "private": "withheld-text"}))
+    context, receipt = pack_evolver_context(
+        [{"evidence_id": "review", "split": "development",
+          "kind": "development_summary", "path": path}],
+        parent_receipt=H0_RECEIPT, space_document=SPACE.document(), context_bytes=16384,
+    )
+    assert "withheld-text" not in context
+    assert not receipt["delivered_evidence"]
+    assert receipt["omitted_evidence"][0]["reason"] == "review_only"
+
+
+@pytest.mark.parametrize("fields", [
+    {"source": "measured"}, {"source": "development_session", "spans": []},
+])
+def test_development_timing_summary_is_not_a_task_profile(tmp_path, fields):
+    path = tmp_path / "summary.json"
+    doc = {"task_id": "dev", "label": "Development", "duration_ms": 2, **fields}
+    path.write_text(json.dumps(doc))
+    context, receipt = pack_evolver_context(
+        [{"evidence_id": "dev", "split": "development",
+          "kind": "development_summary", "path": path}],
+        parent_receipt=H0_RECEIPT, space_document=SPACE.document(), context_bytes=16384,
+    )
+    assert json.loads(context)["evidence"][0]["content"] == doc
+    assert not receipt["omitted_evidence"]

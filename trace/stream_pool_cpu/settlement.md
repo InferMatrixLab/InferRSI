@@ -21,9 +21,9 @@ engine, weight files or scheduler replay inputs are needed.
 export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
 export NO_PROXY="localhost,127.0.0.1,::1" no_proxy="localhost,127.0.0.1,::1"
 runs=$(mktemp -d)
-python examples/stream_pool_cpu/settle.py "$runs/normal"
-python examples/stream_pool_cpu/settle.py "$runs/lost" --case lost-reply
-python examples/stream_pool_cpu/settle.py "$runs/rejected" --case rejected
+python trace/stream_pool_cpu/settle.py "$runs/normal"
+python trace/stream_pool_cpu/settle.py "$runs/lost" --case lost-reply
+python trace/stream_pool_cpu/settle.py "$runs/rejected" --case rejected
 ```
 
 Each invocation requires a new directory. Where other pools or workspaces

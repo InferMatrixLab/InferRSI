@@ -33,7 +33,7 @@ body. Open any supporting file you need by its resource path and revision.
 
 In a managed project or benchmark, run `find "<question>" --session <dir>`
 when the frozen plan permits knowledge. A manual campaign uses the same command.
-For a fixed local query, hosts can also [delegate Indexer preparation](../../examples/delegated_indexer/README.md).
+For a fixed local query, hosts can also [delegate Indexer preparation](../../trace/delegated_indexer/README.md).
 The result includes the campaign-relative path of its search receipt. Follow the emitted scoped `read` command to
 receive the selected body and retain its delivery. Append `--resource PATH`
 to those same read arguments to open one supporting file. Each requested file
@@ -72,7 +72,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Replay a two-slot CPU fixture | CLI [`stream-pool`](#replay-a-two-slot-cpu-fixture) | Local control records | Explicit synthetic replay only. No candidate execution, device access or native session writes |
 | Inspect settled service attempts | CLI [`stream-pool collect`](#collect-settled-service-records) | JSON on stdout | Quiescent single-stage service roots only. No locks, recovery, execution or promotion |
 | Inspect an offline archive | CLI [`stream-pool archive`](#replay-an-offline-archive) | JSON on stdout | Historical index or synthetic MAP-Elites replay. No session access or dispatch |
-| Check a scheduler change on CPU | [Host replay example](../../examples/stream_pool_cpu/README.md) | Temporary isolated package trees and JSON on stdout | Explicit Linux CPU task with synthetic feedback. No device, service submission or promotion |
+| Check a scheduler change on CPU | [Host replay example](../../trace/stream_pool_cpu/README.md) | Temporary isolated package trees and JSON on stdout | Explicit Linux CPU task with synthetic feedback. No device, service submission or promotion |
 | Prepare and record a fresh native Agent | CLI `agents prepare/dispatch/bind/record/status` | Local records / explicit host handoff | The initiating Agent calls native host tools. Records prevent repeated dispatch; exported host observations do not establish task acceptance. See [native sessions](native-agent-sessions.md) |
 | Discover packaged tasks | CLI `benchmarks list [--iterative]` / `benchmarks show`; Python `benchmark.registry.builtin_tasks` / `describe_task` | Read-only | Reads the installed registry and [task manifests](../benchmarks/engineering-benchmarks.md). The optional filter selects task packages with an `optimization.py` file at their root |
 | Execute one packaged task | CLI `benchmarks run`; Python `apps.workflows.benchmark_operations.run_task` | Experiment-executing | Application launches the task entry, supplies the execution callback and preserves arguments and exit status. The task owns its device, measurement and assessment protocol |
@@ -82,7 +82,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Browse the L0 Knowledge directory | CLI `knowledge navigation` | Read-only | Lists the seven Task entries and supporting material grouped on the installed generation |
 | Inspect catalog records | CLI `knowledge list` / `knowledge show`; catalog API | Read-only | Filtered inventory and ID lookup in the current checkout or installed snapshot |
 | Enter an inference task or discover/read skills | CLI `read --task` / `list` / `show` / `resource` / `reference` | Read-only | `read --task` loads one primary owner's complete procedure before evidence search. `list`/ `show` inspect skill metadata and instructions. `resource`/`reference` resolve paths for your file reader. |
-| Consult a knowledge subagent | CLI `session assist knowledge` | Three scoped searches return up to five ranked readable hits; `--advice` requests a pinned quotation | Select a Codex model with `--model` or supply an OpenAI-compatible `--provider-base-url` and model ID. The default is Codex with Sol high. See [commands and examples](../../examples/session_assist.md). |
+| Consult a knowledge subagent | CLI `session assist knowledge` | Three scoped searches return up to five ranked readable hits; `--advice` requests a pinned quotation | Select a Codex model with `--model` or supply an OpenAI-compatible `--provider-base-url` and model ID. The default is Codex with Sol high. See [commands and examples](../../trace/session_assist/README.md). |
 | Retrieve and cite external session knowledge | CLI `find --session`, then execute the hit's `read_args` with `inferrsi` | Local evidence-writing | Select an external source at session start from an approved Git project. Cite a delivered receipt with `round --knowledge-ref`. [External knowledge in a session](../benchmarks/optimization-benchmarks.md#include-external-knowledge-in-a-session) |
 | Collect selected knowledge | CLI `collect`; Python `KnowledgeReader.collect` | Read-only | Inventory or batch assembly of known IDs, with revision pins, resources and omissions |
 | Select from a frozen catalog | CLI `catalog-select`; Python `select_catalog_evidence` | Read-only | Presents scoped entries for agent selection, then delivers pinned evidence and optional decision cards within the requested budgets. See [catalog selection](../catalog-selection.md) |
@@ -644,13 +644,13 @@ replay file, including native line endings, must fit within 4 MiB.
 
 ### Settle one synchronous CPU round
 
-The opt-in [CPU example](../../examples/stream_pool_cpu/settlement.md) creates an
+The opt-in [CPU example](../../trace/stream_pool_cpu/settlement.md) creates an
 isolated project, baseline, diagnosis and one synchronous candidate submission.
 It requires Git, Python with InferRSI installed and local loopback access. Use
 a fresh directory outside all existing pool, session and project roots.
 
 ```bash
-python examples/stream_pool_cpu/settle.py "$case_root"
+python trace/stream_pool_cpu/settle.py "$case_root"
 ```
 
 The example writes the reservation and settlement under

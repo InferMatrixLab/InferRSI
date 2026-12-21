@@ -12,8 +12,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from stream_pool_cpu import replay, task
 
-from examples.stream_pool_cpu import replay, task
 from inferrsi.apps.integrations.stream_pool import host
 from inferrsi.harness.executor.stream_pool import observer
 from inferrsi.harness.manager.stream_pool.admission import MissingEvidence

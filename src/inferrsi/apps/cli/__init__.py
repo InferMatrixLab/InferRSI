@@ -8,10 +8,12 @@ import os
 import sqlite3
 import sys
 import warnings
+from contextlib import suppress
 from dataclasses import fields, replace
 from functools import partial
 from importlib.resources import files
 from pathlib import Path
+from time import perf_counter_ns
 
 from ...contracts.runspec import revision_matches as _revision_matches
 from ...harness.records.knowledge_capture import empty_collect_summary
@@ -440,8 +442,44 @@ def _optimization_session(
     return result
 
 
+def _registered_delivery(root, reference):
+    """Check registration against the control record without opening the receipt path."""
+    from ...harness.records.evidence import bounded_record_bytes
+    from ...harness.records.service_io import JSON_SIZE_LIMIT
+
+    if not isinstance(reference, dict) or not {"kind", "path"} <= reference.keys():
+        return False
+    raw, _ = bounded_record_bytes(root, "state.json", JSON_SIZE_LIMIT)
+    if raw is None:
+        return False
+    # Registration adds round and diagnosis bindings to the original receipt.
+    matches = [r for r in json.loads(raw)["contexts"] if r["path"] == reference["path"]]
+    return (len(matches) == 1 and reference.get("sha256") == matches[0].get("sha256")
+            and reference.items() <= matches[0].items())
+
+
+def _refresh_trace(args, action, start, *, reference=None):
+    # The CLI reply stays on stdout. Only committed session operations publish.
+    if os.environ.get("INFERRSI_AUTO_TRACE") == "0":
+        return
+    try:
+        end = perf_counter_ns()
+        if action in {"find", "read", "indexer-ticket"} and not _registered_delivery(
+            args.session, reference
+        ):
+            return
+        from ..views.trace_review import refresh
+
+        refresh(args.session, action, start, end)
+    except Exception:
+        with suppress(OSError, ValueError):
+            print("InferRSI: local trace unavailable. Session outcome preserved.", file=sys.stderr)
+
+
 def _session_command(args) -> int:
     from ..delivery import after_final
+
+    started = perf_counter_ns()
 
     if args.session_action == "start" and args.project_task:
         from .campaign_intake import start
@@ -452,6 +490,8 @@ def _session_command(args) -> int:
             return 2 if result.get("status") == "blocked" else 0
     else:
         result = _optimization_session(args)
+    if args.session_action not in {"status", "wait"}:
+        _refresh_trace(args, args.session_action, started)
     view = after_final(args, result)
     if args.command == "session" and args.session_action == "status" and args.round_receipt is None:
         from .plugin import components_enabled
@@ -1227,7 +1267,10 @@ def main(
             if args.limit is None:
                 args.limit = DEFAULT_FIND_LIMIT
             if args.session is not None:
+                started = perf_counter_ns()
                 result = _session_find(args)
+                if not args.delegate_indexer:
+                    _refresh_trace(args, "find", started, reference=result.get("reference"))
             else:
                 result = run_find(args, bundled_seal=bundled_seal)
             result = with_retrieval_hints(
@@ -1435,7 +1478,9 @@ def main(
             )):
                 raise ValueError("--native and --target-* require --task")
             if args.session is not None:
+                started = perf_counter_ns()
                 result = _session_read(args)
+                _refresh_trace(args, "read", started, reference=result.get("reference"))
                 _print(result, canonical="decision_receipt" in result)
                 return 0
             if args.search_ref is not None:
@@ -1595,10 +1640,17 @@ def main(
             if args.session_action == "indexer-ticket":
                 from ..workflows.delegated_find import ticket_command
 
-                _print(ticket_command(args))
+                started = perf_counter_ns()
+                result = ticket_command(args)
+                _print(result)
+                if args.operation == "commit":
+                    _refresh_trace(args, "indexer-ticket", started,
+                                   reference=result.get("reference"))
                 return 0
             if args.session_action == "assist":
+                started = perf_counter_ns()
                 _print(_session_assist(args, parser(entry_protocol=entry_protocol)))
+                _refresh_trace(args, "assist", started)
                 return 0
             return _session_command(args)
 

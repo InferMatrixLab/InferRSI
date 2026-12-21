@@ -105,6 +105,8 @@ def test_cuda_qualification_accepts_campaign_supplied_count_and_sku(monkeypatch)
 
 def test_shared_layers_do_not_import_campaigns_or_reverse_dependencies():
     root = Path(__file__).resolve().parents[2] / "src/inferrsi"
+    forbidden = {"examples", "workloads"}
+    forbidden.update(p.parent.name for p in (root.parents[1] / "trace").glob("*/case.json"))
     # The Anthropic providers came from the retired model/ package and keep its rule: no
     # Harness import. Other integrations, such as Cannbot, are Apps code and may use Harness.
     for plane in ("apps/host", "apps/integrations/anthropic", "harness"):
@@ -123,7 +125,8 @@ def test_shared_layers_do_not_import_campaigns_or_reverse_dependencies():
                 else:
                     continue
                 for name in names:
-                    assert "examples" not in name.split("."), (path, name)
+                    assert not name.startswith("trace."), (path, name)
+                    assert forbidden.isdisjoint(name.split(".")), (path, name)
                     assert "ltx25" not in name and "qwen21" not in name, (path, name)
                     if plane == "apps/host":
                         assert not name.startswith(
