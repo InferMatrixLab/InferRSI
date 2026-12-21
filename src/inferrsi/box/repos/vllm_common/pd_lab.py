@@ -79,6 +79,15 @@ def _validate_side_graph_mode(name: str, side) -> bool:
     return True
 
 
+def _has_positive_replays(row) -> bool:
+    buckets = row.get("replay_buckets")
+    return (
+        isinstance(buckets, dict)
+        and bool(buckets)
+        and all(type(count) is int and count > 0 for count in buckets.values())
+    )
+
+
 def _ranks(side, details, *, abstain=False):
     return {
         f"{side}/workers/rank0:{row['rank']}": {
@@ -207,7 +216,7 @@ class DisaggregatedPDLab:
                     modules and all(set(w["managed_modules"]) == modules for w in ranks),
                     "PD ranks disagree on loaded bindings",
                 )
-                if any("graphs_enabled" in w for w in ranks):
+                if name in self.graph_sides or any("graphs_enabled" in w for w in ranks):
                     require(
                         all(
                             w.get("graphs_enabled") is (name in self.graph_sides)
@@ -558,7 +567,13 @@ class DisaggregatedPDLab:
                     require(
                         isinstance(graphs, dict)
                         and isinstance(graphs.get("captured_sizes"), list)
-                        and isinstance(graphs.get("eager_sizes"), list),
+                        and isinstance(graphs.get("eager_sizes"), list)
+                        and all(
+                            type(size) is int and size > 0 for size in graphs["captured_sizes"]
+                        )
+                        and all(
+                            type(size) is int and size > 0 for size in graphs["eager_sizes"]
+                        ),
                         "PD graph side did not prove graph state",
                     )
                     side_payload = commands[name].payload
@@ -717,7 +732,7 @@ class DisaggregatedPDLab:
                 name in self.graph_sides
                 and not self.active
                 and bool(item["participants"])
-                and all(bool(row.get("replay_buckets")) for row in item["participants"].values())
+                and all(_has_positive_replays(row) for row in item["participants"].values())
             )
             for target, sample in item["witnesses"].items():
                 if target in self.targets and not graph_replayed:

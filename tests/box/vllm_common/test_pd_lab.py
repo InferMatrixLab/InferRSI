@@ -559,19 +559,53 @@ def test_disaggregated_pd_lab_forwards_recapture_only_to_decode_and_fails_closed
     p_ok = _make_fake_pd_side(
         P, "eng-p", p_mods, p_hashes, engine_args={"enforce_eager": True}, graphs_enabled=False
     )
-    d_mismatch = _make_fake_pd_side(
-        D, "eng-d", d_mods, d_hashes, engine_args=decode_args, graphs_enabled=False
+    for bad_flag in (False, None):
+        d_mismatch = _make_fake_pd_side(
+            D, "eng-d", d_mods, d_hashes, engine_args=decode_args, graphs_enabled=bad_flag
+        )
+        mismatch_lab = DisaggregatedPDLab(
+            p_ok,
+            d_mismatch,
+            "lease",
+            timeout=5,
+            cleanup_resources=lambda _: {P: resources, D: resources},
+        )
+        with pytest.raises(BoxError, match="PD preflight rejected"):
+            mismatch_lab.start(deadline)
+        assert mismatch_lab.isolated and mismatch_lab.cleanup(deadline)
+
+    # Also reject eager prefill reporting graphs_enabled=True or mixed-rank decode omission.
+    p_claiming_graph = _make_fake_pd_side(
+        P, "eng-p", p_mods, p_hashes, engine_args={"enforce_eager": True}, graphs_enabled=True
     )
-    mismatch_lab = DisaggregatedPDLab(
-        p_ok,
-        d_mismatch,
+    d_ok_graph = _make_fake_pd_side(
+        D, "eng-d", d_mods, d_hashes, engine_args=decode_args, graphs_enabled=True
+    )
+    bad_p_flag_lab = DisaggregatedPDLab(
+        p_claiming_graph,
+        d_ok_graph,
         "lease",
         timeout=5,
         cleanup_resources=lambda _: {P: resources, D: resources},
     )
     with pytest.raises(BoxError, match="PD preflight rejected"):
-        mismatch_lab.start(deadline)
-    assert mismatch_lab.isolated and mismatch_lab.cleanup(deadline)
+        bad_p_flag_lab.start(deadline)
+    assert bad_p_flag_lab.isolated and bad_p_flag_lab.cleanup(deadline)
+
+    d_mixed = _make_fake_pd_side(
+        D, "eng-d", d_mods, d_hashes, engine_args=decode_args, graphs_enabled=True
+    )
+    d_mixed.startup["workers"].append({"rank": 1, "pid": 101, "managed_modules": list(d_mods)})
+    mixed_rank_lab = DisaggregatedPDLab(
+        p_ok,
+        d_mixed,
+        "lease",
+        timeout=5,
+        cleanup_resources=lambda _: {P: resources, D: resources},
+    )
+    with pytest.raises(BoxError, match="PD preflight rejected"):
+        mixed_rank_lab.start(deadline)
+    assert mixed_rank_lab.isolated and mixed_rank_lab.cleanup(deadline)
 
     # 2. Mixed eager-Prefill + ACLGraph-Decode lifecycle.
     p_side = _make_fake_pd_side(

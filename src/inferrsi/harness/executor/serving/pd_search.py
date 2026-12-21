@@ -21,6 +21,7 @@ from inferrsi.box.repos.vllm_common.pd_lab import (
     D,
     DisaggregatedPDLab,
     P,
+    _has_positive_replays,
     valid_decode_compilation_config,
 )
 
@@ -448,7 +449,7 @@ class ManagedPDSearch(NativeVllmBoxSearch):
             d_ranks = [row for row in participants.values() if row.get("side") == D]
             if not p_ranks or not d_ranks:
                 raise BoxSearchError("PD probe missed an enrolled rank")
-            d_replayed = all(bool(row.get("replay_buckets")) for row in d_ranks)
+            d_replayed = all(_has_positive_replays(row) for row in d_ranks)
             for group in groups:
                 p_targets = [
                     t for t in group if t.partition(":")[0] in self._lab.loaded.get(P, ())
