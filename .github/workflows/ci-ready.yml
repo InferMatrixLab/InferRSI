@@ -74,14 +74,14 @@ jobs:
         run: python -I -B tests/repository/ready_runner_counters.py
       - name: Tests (smoke + unit)
         id: parallel-tests
-        # Four workers match the standard runner's CPUs; durations keep slow tests visible.
+        # Small batches keep consecutive slow Indexer tests from queuing on one worker.
         # Explicit Bash enables pipefail, so tee cannot hide pytest failures.
         shell: bash
         env:
           READY_SHARD: ${{ matrix.shard }}
         run: >-
           python -m pytest -p tests.repository.ready_shards --ready-shard "$READY_SHARD"
-          -rs -n 4 --durations=30 -m "not serial" --deselect
+          -rs -n 4 --maxschedchunk=8 --durations=30 -m "not serial" --deselect
           tests/repository/test_architecture_anchors.py::test_architecture_anchors_resolve_to_existing_sources_and_checks
           --junitxml="$RUNNER_TEMP/pytest-parallel.xml"
           2>&1 | tee "$RUNNER_TEMP/pytest-parallel.log"
@@ -132,6 +132,17 @@ jobs:
       - name: Install dev deps
         id: install
         run: python -m pip install -e ".[dev]"
+      - name: Download this Python version's parallel reports
+        id: reports
+        if: ${{ !cancelled() && needs.pytest-shards.result == 'success' && steps.install.outcome == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ready-pytest-${{ matrix.python }}-parallel-*
+          path: ${{ runner.temp }}/parallel-reports
+      - name: Verify parallel execution against unsharded collection
+        id: coverage
+        if: ${{ !cancelled() && steps.reports.outcome == 'success' }}
+        run: python -m tests.repository.ready_shards "$RUNNER_TEMP/parallel-reports"
       - name: Ruff
         run: ruff check src tests tools
       - name: Architecture anchor drift (advisory)
@@ -158,15 +169,6 @@ jobs:
         if: ${{ !cancelled() }}
         continue-on-error: true
         run: df -B1 --output=size,used,avail "${TMPDIR:-/tmp}"
-      - name: Download this Python version's parallel reports
-        if: ${{ !cancelled() && needs.pytest-shards.result == 'success' }}
-        uses: actions/download-artifact@v4
-        with:
-          pattern: ready-pytest-${{ matrix.python }}-parallel-*
-          path: ${{ runner.temp }}/parallel-reports
-      - name: Verify parallel execution against unsharded collection
-        id: coverage
-        run: python -m tests.repository.ready_shards "$RUNNER_TEMP/parallel-reports"
       - name: Require all shards, complete coverage and serial tests
         if: always()
         shell: bash

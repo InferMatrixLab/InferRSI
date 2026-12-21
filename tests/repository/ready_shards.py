@@ -36,6 +36,8 @@ def pytest_addoption(parser):
 
 
 def pytest_configure(config):
+    if not os.environ.get("RUNNER_TEMP"):
+        raise pytest.UsageError("--ready-shard requires RUNNER_TEMP for the execution report")
     config.pluginmanager.register(Partition(config.getoption("ready_shard")))
 
 

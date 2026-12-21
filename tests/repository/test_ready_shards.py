@@ -64,7 +64,12 @@ def test_required_checks_cannot_skip_shard_failures_or_missing_reports():
     coverage = next(s for s in steps if s.get("id") == "coverage")
     assert "python -m tests.repository.ready_shards" in coverage["run"]
     assert not coverage.get("continue-on-error")
-    check = steps[steps.index(coverage) + 1]
+    assert "steps.reports.outcome == 'success'" in coverage["if"]
+    reports = next(s for s in steps if s.get("id") == "reports")
+    assert "needs.pytest-shards.result == 'success'" in reports["if"]
+    serial = next(s for s in steps if s.get("id") == "serial-tests")
+    check = next(s for s in steps if "SHARDS" in s.get("env", {}))
+    assert steps.index(reports) < steps.index(coverage) < steps.index(serial) < steps.index(check)
     assert check["if"] == "always()" and check["shell"] == "bash"
     assert not check.get("continue-on-error")
     assert check["env"] == {
