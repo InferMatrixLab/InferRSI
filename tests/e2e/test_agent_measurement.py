@@ -58,6 +58,73 @@ def test_accuracy_after_verified_retest(tmp_path, monkeypatch, verdict, kind, ve
     assert report["acceptance"]["delivery_accepted"] == (verdict == "PASS")
 
 
+@pytest.mark.parametrize(("outcome", "verdict"), [
+    ("pass", "PASS"), ("below_threshold", "FAIL"), ("skipped", "INCONCLUSIVE"),
+    ("wrong_source", "INCONCLUSIVE"), ("missing_score", "INCONCLUSIVE"),
+    ("wrong_reference", "INCONCLUSIVE"), ("timeout", "INCONCLUSIVE"),
+])
+def test_hunyuan_final_accuracy(tmp_path, monkeypatch, outcome, verdict):
+    config = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
+    campaign = tmp_path / "campaign"
+    frozen = campaign / "frozen/protocol/upstream-omni"
+    (frozen / "tests").mkdir(parents=True)
+    (frozen / "benchmarks/accuracy").mkdir(parents=True)
+    (frozen / "benchmarks/accuracy/common.py").touch()
+    (frozen / "pyproject.toml").touch()
+    snapshot = campaign / "selected"
+    (snapshot / "vllm_omni").mkdir(parents=True)
+    if sys.platform == "win32":
+        monkeypatch.setattr(Path, "symlink_to", lambda self, *a, **kw: self.mkdir())
+    monkeypatch.setenv("YIBU_API_KEY", "private-test-value")
+
+    def run(argv, *, cwd, env, stdout, **kwargs):
+        test = "test_hunyuan_image3_dit_tp4_it2i_online"
+        assert "tests/e2e/accuracy/test_hunyuan_image3.py::" + test in argv
+        assert "YIBU_API_KEY" not in env and env["HUNYUAN_IMAGE3_MODEL"] == "weights"
+        assert (cwd / "benchmarks/accuracy/common.py").is_file()
+        assert env["INFERRSI_OMNI_SOURCE"] == str(snapshot.resolve())
+        stdout.write(b"private-test-value: accuracy\n")
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(argv, 1)
+        junit = Path(argv[argv.index("--junitxml") + 1])
+        tag = {"skipped": "<skipped/>", "below_threshold": "<failure/>"}.get(outcome, "")
+        junit.write_text(f'<testsuite><testcase name="{test}[server]">{tag}</testcase></testsuite>')
+        results = Path(env["ACC_BENCH_RESULT_DIR"])
+        source = "baseline" if outcome == "wrong_source" else str(snapshot.resolve())
+        (results / "service-source-1.json").write_text(json.dumps({"snapshot": source}))
+        receipt = {
+            "model_id": config["model"]["repo_id"], "dataset": "image_similarity",
+            "label": "dit_tp4_it2i_online", "device_profile": "default",
+            "quantization": "disabled", "reference": "hunyuan_image3_dit_distill_it2i_ref_npu.png",
+            "ssim": 0.1 if outcome == "below_threshold" else 1.0, "psnr": "inf",
+            "baseline": {"default": {"ssim": 0.95, "psnr": 29.0}},
+        }
+        if outcome == "wrong_reference":
+            receipt["reference"] = "other.png"
+        if outcome == "missing_score":
+            del receipt["ssim"]
+        (results / "result_acc_fixture.json").write_text(json.dumps(receipt))
+        return CompletedProcess(argv, int(outcome == "below_threshold"))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    artifact = tmp_path / "accuracy.json"
+    report = {
+        "selected_candidate": {"kind": "candidate", "verified": True, "path": snapshot.name},
+        "final": {"binding": {"verified": True}},
+        "acceptance": {"verdict": "FAIL"},
+    }
+    actual = omni._final_accuracy(
+        config, report, campaign, {"INFERRSI_E2E_MODEL_SNAPSHOT": "weights"},
+        tmp_path / "work", artifact, time.monotonic() + 60, nullcontext,
+    )
+    saved = json.loads(artifact.read_bytes())
+    assert actual == saved["verdict"] == verdict
+    if verdict == "PASS":
+        assert saved["metrics"] == {"ssim": 1.0, "psnr": "inf"}
+    else:
+        assert "private-test-value" not in (tmp_path / saved["server_log"]).read_text()
+
+
 @pytest.mark.parametrize("stale", [False, True])
 def test_turbo_accuracy_leaves_output_creation_to_upstream(tmp_path, monkeypatch, stale):
     suite = tmp_path / "suite"
@@ -271,6 +338,100 @@ def test_proposal_rejects_unrelated_changes_and_baseline_reversion(patch_repo):
             propose(retained, "engine/file", data)
 
 
+@pytest.mark.parametrize("mode,edits", [("direct", True), ("rsi", True), ("direct", False)])
+def test_empty_proposals_replan_before_submitting_a_round(tmp_path, monkeypatch, patch_repo,
+                                                        mode, edits):
+    monkeypatch.setenv("YIBU_API_KEY", "test")
+    monkeypatch.setenv("INFERRSI_CODEX_BASE_URL", "http://localhost")
+    monkeypatch.setenv("INFERRSI_CODEX_MODEL", "test")
+    monkeypatch.setenv("QWEN4_TTFT_REPO", str(patch_repo))
+    monkeypatch.setattr(packaged, "_check_sandbox", lambda *args: None)
+    monkeypatch.setattr(packaged, "prepare", lambda *args: ("--repo /src", "timing", patch_repo))
+    monkeypatch.setattr(packaged, "profile_retained", lambda *args: {
+        "evidence_id": "r1", "kernels": [{"name": "MatMul", "total_us": 123}],
+    })
+    baseline = tmp_path / "base.py"
+    baseline.write_text("''")
+    candidate = tmp_path / "candidate.py"
+    report, actions, proposals, diagnoses, timeouts = {}, [], [], [], []
+    real_run = subprocess.run
+
+    def run(argv, **kwargs):
+        if argv[3:5] == ["session", "final"]:
+            actions.append("final")
+            return CompletedProcess(argv, 0, b'{"state":"completed"}')
+        if argv[0] != "codex":
+            return real_run(argv, **kwargs)
+        prompt = kwargs["input"].decode()
+        assert "MatMul" in prompt and "r1" in prompt
+        if proposals or "workspace-write" in argv:
+            timeouts.append(kwargs["timeout"])
+        if "read-only" in argv:
+            diagnoses.append(prompt)
+            reply = {"bottleneck": f"r1 MatMul 123 us, direction {len(diagnoses)}"}
+            if mode == "rsi":
+                reply["query"] = f"idea-{len(diagnoses)}"
+        else:
+            proposals.append(prompt)
+            reply = {"hypothesis": "fewer launches", "strategy": "unused idea"}
+            if edits and len(proposals) == 4:
+                source = kwargs["cwd"] / "vllm_ascend"
+                source.mkdir()
+                (source / "model.py").write_text("fused = True\n")
+                reply["strategy"] = "fuse"
+        Path(argv[-2]).write_text(json.dumps(reply))
+
+    def execute(argv, **kwargs):
+        command = argv[3:]
+        action = command[1] if command[0] == "session" else command[0]
+        actions.append(action)
+        if action == "start":
+            return json.dumps({"task_instructions": str(baseline), "round_limit": 1,
+                               "completed_rounds": 0,
+                               "working_candidate": str(candidate),
+                               "best": {"kind": "baseline", "path": str(baseline)}})
+        if action == "find":
+            assert command[1] == f"idea-{len(diagnoses)}"
+            return json.dumps({"items": [{"read_args": ["read", command[1]]}]})
+        if action == "read":
+            return json.dumps({"reference": {"path": command[1]}, "content": command[1]})
+        if action == "round":
+            assert "fused = True" in ast.literal_eval(candidate.read_text())
+            assert command[command.index("--strategy") + 1] == "fuse"
+            if mode == "rsi":
+                assert command[command.index("--knowledge-ref") + 1] == "idea-2"
+        return b"{}"
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "check_output", execute)
+    monkeypatch.setattr(packaged, "_settle", lambda *args: {
+        "can_finalize": False, "completed_rounds": 1 if edits else 0,
+        "latest_observation": {"assessment": {}},
+    })
+    monkeypatch.setattr(packaged, "read_session_records",
+                        lambda _: ({}, {"final": {"assessment": {"verdict": "PASS"}}}, {}))
+    monkeypatch.setattr(packaged, "_export_metrics",
+                        lambda *args: report.update(outcome={"kind": "improved"}))
+    expected = nullcontext() if edits else pytest.raises(packaged.NoEngineChanges)
+    output = tmp_path / "metrics.json"
+    with expected, optimization_artifacts.record_metrics(output, report) as stage:
+        packaged.search("qwen4-35b-ttft-npu", mode, tmp_path, report, stage,
+                        str(tmp_path), tmp_path, "test_")
+    assert len(proposals) == (4 if edits else 9)
+    assert actions.count("diagnose") == (2 if edits else 3)
+    assert actions.count("find") == actions.count("read") == (2 if mode == "rsi" else 0)
+    assert actions.count("round") == actions.count("final") == int(edits)
+    assert report["profiles"] == ["r1"]
+    assert "unused idea" in diagnoses[1] and "different optimization direction" in diagnoses[1]
+    assert "unused idea" not in json.dumps(report)
+    assert report["empty_proposals"][0] == {
+        "round": 1, "direction": 1, "attempts": 3, "profile_id": "r1",
+    }
+    assert timeouts == sorted(timeouts, reverse=True) and timeouts[0] <= 3600
+    if not edits:
+        assert report["stop_reason"] == "no_engine_changes" and not candidate.exists()
+
+
 def test_static_errors_retry_before_measurement(tmp_path, monkeypatch, patch_repo):
     real_run = subprocess.run
     prompts = []
@@ -445,6 +606,7 @@ def test_packaged_round_measurements_survive_failure_without_duplicates(tmp_path
 
 @pytest.mark.parametrize(("interrupted", "rejected", "final_failure"), [
     (True, False, None), (False, False, None), (False, True, None),
+    ("no_engine_changes", False, None),
     (False, False, "quality_or_guardrail_rejected"),
     (False, False, "target_not_reached"),
     (False, False, "invalid_response"),
@@ -517,6 +679,10 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
             assert "workspace-write" in command and "Edit the writable workspace" in prompt
             assert kwargs["retained"] == (b"" if len(profiles) <= 1 + rejected else b"updated")
         if interrupted and len(profiles) == 2:
+            if interrupted == "no_engine_changes":
+                if "bottleneck" not in fields:
+                    raise packaged.NoEngineChanges([{}] * 3)
+                return {"bottleneck": "r2"}
             raise CalledProcessError(1, ["codex"])
         return {"bottleneck": "r1", "source": repr("updated"), "hypothesis": "h", "strategy": "s"}
 
@@ -595,6 +761,9 @@ def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, 
         assert attempts[0]["measurements"] == []
     if not interrupted:
         assert report["stop_reason"] == "round_budget_exhausted"
+    elif interrupted == "no_engine_changes":
+        assert report["stop_reason"] == "no_engine_changes"
+        assert [item["round"] for item in report["empty_proposals"]] == [2, 2, 2]
     assert report["status"] == ("FAIL" if final_failure else "improved")
 
 

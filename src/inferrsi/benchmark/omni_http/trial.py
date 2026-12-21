@@ -13,7 +13,7 @@ from pathlib import Path
 from statistics import median
 from xml.etree.ElementTree import ParseError
 
-from .upstream_omni import UpstreamReportError, run_upstream
+from .upstream_omni import UpstreamReportError, run_upstream, validate_case_reports
 
 
 def read_json(path):
@@ -131,40 +131,109 @@ def measured_reference(campaign, metrics):
     }
 
 
-def run_trial(snapshot, result, protocol, *, score, reference=None, campaign=None, deadline=None):
+_AUDIO_METRICS = {"seed_tts_content_error_mean": "minimize", "seed_tts_sim_mean": "maximize"}
+
+
+def _scores_audio(params):
+    return (params.get("seed_tts_wer_eval") is True
+            and params.get("require_seed_tts_sim_coverage") is True)
+
+
+def quality_metric(config):
+    expected = config.get("expected_params", {})
+    if expected.get("dataset_name") == "seed-tts" or config["dataset_id"] == "seed-tts":
+        if not _scores_audio(expected):
+            raise ValueError("Seed-TTS requires WER and speaker similarity coverage")
+        return "seed_tts_passed"
+    return "requests_complete"
+
+
+def _audio_regressions(sample, baseline):
+    for load, current in sample["benchmark_metrics"].items():
+        before = current if baseline is None else baseline[load]
+        for field, row in compare_metrics(current, before, _AUDIO_METRICS).items():
+            if row["candidate"] != sample["metrics"][load][field]:
+                raise ValueError("Inconsistent Seed-TTS quality evidence")
+            change = row["candidate"] - row["baseline"]
+            if (change if row["direction"] == "minimize" else -change) > 0:
+                yield f"{load}.{field}"
+
+
+def validate_snapshot(snapshot, result, protocol, reference, campaign):
+    """Read the current attempt's scored samples without starting another service."""
     config = read_json(protocol / "omni-bench.json")
-    reports = run_upstream(snapshot, result.parent, protocol / "upstream-omni",
-                           collect_only=score, deadline=deadline)
+    cases = read_json(protocol / "upstream-omni/cases.json")
+    if not cases or [case["test_name"] for case in cases] != config["upstream_cases"]:
+        raise ValueError("Missing or mismatched frozen Omni cases")
+    side = "baseline" if snapshot.resolve() == reference.resolve() else "candidate"
+    step = result.parent.name
+    if step not in (f"quality-{side}", f"parent-quality-{side}"):
+        raise ValueError("Expected the current side's Harness quality step")
+    prefix = step.removesuffix(f"quality-{side}")
+    repetitions = config["repetitions"]
+    if type(repetitions) is not int or repetitions < 1:
+        raise ValueError("Positive measurement repetitions required")
+
+    metric = quality_metric(config)
+    audio = metric == "seed_tts_passed"
+    if audio and not all(_scores_audio(p) for case in cases for p in case["benchmark_params"]):
+        raise ValueError("Frozen Seed-TTS case is missing audio evaluation")
+    baseline = None
+    if audio and side == "candidate":
+        baseline = measured_reference(campaign, _AUDIO_METRICS)
+    failures = []
+    receipts = {}
+    for index in range(1, repetitions + 1):
+        name = f"{prefix}measurement-{index:03d}-{side}"
+        path = result.parent.parent.resolve() / name / "result.json"
+        if path.resolve(strict=True) != path:
+            raise ValueError("Unexpected measurement receipt path")
+        raw = path.read_bytes()
+        sample = json.loads(raw)
+        if sample["dataset"] != config["dataset_id"]:
+            raise ValueError("Measurement dataset differs from the frozen task")
+        receipts[name] = hashlib.sha256(raw).hexdigest()
+        reports = sample["benchmark_metrics"]
+        for case in cases:
+            validate_case_reports(case["test_name"], case, reports)
+        if audio:
+            failures.extend(f"{name}.{key}" for key in _audio_regressions(sample, baseline))
+    document = {"dataset": config["dataset_id"], "quality": {
+        metric: not failures, "regressions": failures, "measurements": receipts,
+    }}
+    result.write_text(json.dumps(document), encoding="utf-8")
+
+
+def run_trial(snapshot, result, protocol, *, reference=None, campaign=None, deadline=None):
+    config = read_json(protocol / "omni-bench.json")
+    reports = run_upstream(snapshot, result.parent, protocol / "upstream-omni", deadline=deadline)
     document = {"dataset": config["dataset_id"]}
     metrics = config["metrics"]
-    if score:
-        document["quality"] = {"passed": True, "basis": "upstream_pytest_collection"}
+    # Retain scalar upstream measurements without embedding prompts or per-request payloads.
+    document["benchmark_metrics"] = {
+        load: numeric_report_metrics(report) for load, report in reports.items()
+    }
+    document["metrics"] = {
+        load: {key: report[key] for key in metrics} for load, report in reports.items()
+    }
+    if reference is None or snapshot.resolve() == reference.resolve():
+        for report in reports.values():
+            compare_metrics(report, report, metrics)
+        if reference is not None:
+            document["performance_gate"] = {"score": 1.0}
     else:
-        # Retain scalar upstream measurements without embedding prompts or per-request payloads.
-        document["benchmark_metrics"] = {
-            load: numeric_report_metrics(report) for load, report in reports.items()
+        baseline = measured_reference(campaign, metrics)
+        document["comparison"] = {
+            load: compare_metrics(report, baseline[load], metrics)
+            for load, report in reports.items()
         }
-        document["metrics"] = {
-            load: {key: report[key] for key in metrics} for load, report in reports.items()
-        }
-        if reference is None or snapshot.resolve() == reference.resolve():
-            for report in reports.values():
-                compare_metrics(report, report, metrics)
-            if reference is not None:
-                document["performance_gate"] = {"score": 1.0}
-        else:
-            baseline = measured_reference(campaign, metrics)
-            document["comparison"] = {
-                load: compare_metrics(report, baseline[load], metrics)
-                for load, report in reports.items()
-            }
-            gate = config["performance_gate"]
-            document["performance_gate"] = performance_gate(
-                document["comparison"], gate["max_regression_pct"],
-                primary_metric=gate["primary_metric"],
-                min_improvement_pct=gate.get("min_improvement_pct", 0),
-                no_regression_metrics=gate.get("no_regression_metrics", ()),
-            )
+        gate = config["performance_gate"]
+        document["performance_gate"] = performance_gate(
+            document["comparison"], gate["max_regression_pct"],
+            primary_metric=gate["primary_metric"],
+            min_improvement_pct=gate.get("min_improvement_pct", 0),
+            no_regression_metrics=gate.get("no_regression_metrics", ()),
+        )
     result.write_text(json.dumps(document), encoding="utf-8")
 
 
@@ -184,7 +253,7 @@ def profile_snapshot(snapshot, directory, protocol, deadline):
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError("Profiling deadline expired before the next scenario")
             try:
-                run_upstream(snapshot, output, frozen, collect_only=False, profile=profile,
+                run_upstream(snapshot, output, frozen, profile=profile,
                              deadline=deadline, profile_case=name)
                 scenarios[name] = read_kernels(output / name, profile.get("stages", ()))
             except (
@@ -236,8 +305,11 @@ def main():
             parser.error("observe-snapshot does not accept --reference or --campaign")
     elif args.reference is None or args.campaign is None:
         parser.error("--reference and --campaign are required for snapshot evaluation")
+    if args.phase == "validate-snapshot":
+        validate_snapshot(args.snapshot, result, args.protocol, args.reference, args.campaign)
+        return
     run_trial(
         args.snapshot, result, args.protocol,
-        score=args.phase == "validate-snapshot", reference=args.reference, campaign=args.campaign,
+        reference=args.reference, campaign=args.campaign,
         deadline=deadline,
     )

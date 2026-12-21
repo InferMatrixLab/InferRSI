@@ -169,8 +169,11 @@ After necessary existing prechecks, AB/BA performance measurements run first.
 FAIL or INCONCLUSIVE performance skips **both** quality commands and records
 `quality_status: not_performed`, `quality_passed: null`. A successful performance
 check runs baseline quality, then candidate quality. Default project ordering
-remains available through `before_performance`. The new ordering currently
-requires one-shot AB/BA; it is rejected for sequential/managed-service sessions.
+remains available through `before_performance`. One-shot sequential projects
+can also select `after_performance`. They run quality after each side's
+completed measurements, even when the performance target is missed, so the
+check can consume those samples. Managed-service sessions retain the default
+ordering.
 
 The baseline is generated/scored completely on its first quality invocation,
 then reused under its source and full protocol identity. To populate it before

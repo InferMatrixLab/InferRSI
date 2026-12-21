@@ -36,6 +36,17 @@ from inferrsi.harness.manager import read_session_records
 
 QWEN_HTTP = "vllm-omni-qwen-image-npu"
 MAX_BOTTLENECK_CHARS = 4096  # session diagnose accepts characters, not UTF-8 bytes.
+RESPONSE_ATTEMPTS = 3
+MAX_DIRECTIONS = 3
+AGENT_STAGE_SECONDS = 3600
+
+
+class NoEngineChanges(ValueError):
+    """The agent left the tree unchanged or reverted to the original baseline."""
+
+    def __init__(self, plans=()):
+        super().__init__("No new engine changes. Edit the retained files in the workspace.")
+        self.plans = plans
 
 
 def prepare_http(root, manifest, repo, model):
@@ -171,7 +182,7 @@ def _propose(repo, retained, scope, run_agent, deadline):
         index("add", "--all", "--", ".")
         proposed = index("write-tree")
         if proposed in (start, index("rev-parse", "HEAD^{tree}")):
-            raise ValueError("No new engine changes. Edit the retained files in the workspace.")
+            raise NoEngineChanges()
         names = index("diff", "--cached", "--no-renames", "--name-only", "-z", "HEAD")
         if any(not name.startswith(scope.encode()) for name in names.split(b"\0") if name):
             raise ValueError(f"Only change files under {scope}.")
@@ -204,14 +215,15 @@ def ask(root, cwd, prompt, fields, command, environment, deadline, *,
         "properties": properties,
     }), encoding="utf-8")
     # Retries share the original call budget and never submit a session round.
-    deadline = min(deadline, time.monotonic() + 3600)
+    deadline = min(deadline, time.monotonic() + AGENT_STAGE_SECONDS)
     feedback = ""
+    plans = []
     with (root / "agent.jsonl").open("ab") as log:
-        for attempt in range(1, 4):
+        for attempt in range(1, RESPONSE_ATTEMPTS + 1):
             response.unlink(missing_ok=True)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise subprocess.TimeoutExpired(command, 3600)
+                raise subprocess.TimeoutExpired(command, AGENT_STAGE_SECONDS)
 
             def run_agent(project):
                 subprocess.run(
@@ -231,19 +243,37 @@ def ask(root, cwd, prompt, fields, command, environment, deadline, *,
             except subprocess.CalledProcessError as error:
                 if error.cmd[0] != command[0]:
                     raise
-                message = f"Codex attempt {attempt}/3 exited with code {error.returncode}"
+                message = (f"Codex attempt {attempt}/{RESPONSE_ATTEMPTS} "
+                           f"exited with code {error.returncode}")
                 print(message, flush=True)
                 log.write(f"\n[pytest] {message}\n".encode())
                 log.flush()
-                if attempt == 3 or error.returncode < 0:
+                if attempt == RESPONSE_ATTEMPTS or error.returncode < 0:
                     raise
                 continue
             except ValueError as error:
-                message = f"Agent response {attempt}/3 rejected: {error}"
+                message = f"Agent response {attempt}/{RESPONSE_ATTEMPTS} rejected: {error}"
                 print(message, flush=True)
                 log.write(f"\n[pytest] {message}\n".encode())
                 log.flush()
-                if attempt == 3:
+                if isinstance(error, NoEngineChanges):
+                    # Keep unmeasured ideas out of the measurement history and metrics.
+                    try:
+                        reply = _validated_reply(response, fields)
+                        plans.append({field: reply[field][:400] for field in fields})
+                    except ValueError:
+                        plans.append({})
+                    if len(plans) == RESPONSE_ATTEMPTS:
+                        raise NoEngineChanges(plans) from None
+                    feedback = (
+                        f"\n{error} Previous unimplemented plans: {json.dumps(plans)}\n"
+                        "A fresh workspace starts at the retained version. A clean Git status "
+                        "is expected on the baseline. Make a real edit now. If one approach "
+                        "is unsafe, choose a different, smaller change that preserves semantics."
+                    )
+                    if attempt < RESPONSE_ATTEMPTS:
+                        continue
+                if attempt == RESPONSE_ATTEMPTS:
                     raise
                 feedback = f"\nPrevious response rejected. {error} Return all required fields."
                 if retained is not None:
@@ -310,17 +340,19 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
     session = root / "session"
     deadline = time.monotonic() + 600 * 60
 
-    def cli(*argv):
+    def cli(*argv, until=deadline):
         print(task, mode, argv[0], argv[1] if argv[0] == "session" else "", flush=True)
         command = [sys.executable, "-m", "inferrsi", *argv]
-        timeout = deadline - time.monotonic()
+        timeout = until - time.monotonic()
+        if timeout <= 0:
+            raise subprocess.TimeoutExpired(command, 0)
         if argv[:2] in (("session", "status"), ("session", "final")):
             # A rejected final can return a committed, blocked session with exit 2.
             return checked_status(subprocess.run(command, stdout=subprocess.PIPE, timeout=timeout))
         output = subprocess.check_output(command, timeout=timeout)
         return json.loads(output)
 
-    def request(prompt, fields, *, retained=None, evidence_id=None):
+    def request(prompt, fields, until, *, retained=None, evidence_id=None):
         sandbox = "read-only" if retained is None else "workspace-write"
         command = codex_command([
             *_sandbox_command(),
@@ -328,10 +360,78 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
             "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
             "exec", "--json", "--skip-git-repo-check", "--sandbox", sandbox,
         ], agent_env)
-        return ask(root, cwd, prompt, fields, command, agent_env, deadline - 5400,
+        return ask(root, cwd, prompt, fields, command, agent_env, until,
                    retained=retained, evidence_id=evidence_id, scope=scope)
 
     binding = ["--session", str(session)]
+
+    def propose(context, patch, evidence_id, summary, number):
+        fields = ["bottleneck"] + (["query"] if mode == "rsi" else [])
+        instruction = (
+            "\nDiagnosis only. Inspect the read-only checkout with the retained "
+            "changes above. Do not output code, a patch or a candidate. "
+            "Describe the retained implementation's bottleneck in plain text in at most "
+            f"{MAX_BOTTLENECK_CHARS} characters. Cite "
+            f"{evidence_id} and operator names and times from this replay in "
+            "bottleneck. Distinguish startup from steady-state costs. Identify a specific "
+            "operation and a safe implementation change in the engine."
+        )
+        if mode == "rsi":
+            instruction += (
+                " Provide a query naming the bottleneck and a specific optimization "
+                "technique. The controller will search the knowledge base using this query."
+            )
+        until = deadline - 5400
+        for direction in range(1, MAX_DIRECTIONS + 1):
+            diagnosis = request(context + instruction, fields, until, evidence_id=evidence_id)
+            cli("session", "diagnose", *binding, f"--bottleneck={diagnosis['bottleneck']}",
+                "--evidence", str(summary), until=until)
+            refs = []
+            prompt = context + "\nDiagnosis: " + diagnosis["bottleneck"]
+            if mode == "rsi":
+                hits = cli("find", diagnosis["query"], *binding, "--limit", "1", until=until)
+                if hits["items"]:
+                    read = cli(*hits["items"][0]["read_args"], until=until)
+                    refs = ["--knowledge-ref", read["reference"]["path"]]
+                    prompt += "\nRetrieved guidance: " + json.dumps(read["content"])
+            # A new direction shares the original edit budget and the same unchanged source.
+            if direction == 1:
+                until = min(until, time.monotonic() + AGENT_STAGE_SECONDS)
+            try:
+                proposed = request(
+                    prompt + f"\nEdit the writable workspace under {scope} now. The current "
+                    "files already represent the retained version, even with an empty patch. "
+                    "Implement one concrete optimization. If the first idea is unsafe, choose "
+                    "another measured cost. Preserve correctness and the task constraints. "
+                    "The evaluator will test speed and quality, so an uncertain gain is fine. "
+                    "Verify your actual source edit before replying. Do not stage, commit, "
+                    "output a patch or make cosmetic edits. Return the hypothesis and strategy "
+                    "for the change you actually implemented.",
+                    ["hypothesis", "strategy"], until, retained=patch,
+                )
+                return proposed, refs
+            except NoEngineChanges as error:
+                if not error.plans:
+                    raise
+                report.setdefault("empty_proposals", []).append({
+                    "round": number, "direction": direction, "profile_id": evidence_id,
+                    "attempts": len(error.plans),
+                })
+                if direction == MAX_DIRECTIONS:
+                    print(f"Round {number}: no engine changes after {direction} directions. "
+                          "No candidate submitted.", flush=True)
+                    raise
+                print(f"Round {number}: no edit after {len(error.plans)} attempts. "
+                      f"Reanalyzing {evidence_id} for direction {direction + 1}/{MAX_DIRECTIONS}.",
+                      flush=True)
+                context += (
+                    f"\nDirection {direction} produced no code changes. Nothing was measured. "
+                    f"Previous diagnosis: {json.dumps(diagnosis)}\n"
+                    f"Unimplemented ideas: {json.dumps(error.plans)}\n"
+                    "Reanalyze the same profile and choose a different optimization direction. "
+                    "Do not repeat those plans. Use a new query if a query is required."
+                )
+
     # Allow a shorter session only for interruption recovery. A target hit never stops search.
     state = cli("session", "start", "benchmark", task, *binding, "--condition", mode,
                 "--knowledge", "on" if mode == "rsi" else "off",
@@ -363,50 +463,17 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
                     f"not acceptance timing). Operator counts and summed microseconds: {trace}\n"
                     f"Measured baseline:\n{evidence}\nPrevious attempts:\n{json.dumps(history)}"
                 )
-                fields = ["bottleneck"] + (["query"] if mode == "rsi" else [])
-                instruction = (
-                    "\nDiagnosis only. Inspect the read-only checkout with the retained "
-                    "changes above. Do not output code, a patch or a candidate. "
-                    "Describe the retained implementation's bottleneck in plain text in at most "
-                    f"{MAX_BOTTLENECK_CHARS} characters. Cite "
-                    f"{profile['evidence_id']} and operator names and times from this replay in "
-                    "bottleneck. Distinguish startup from steady-state costs."
-                )
-                if mode == "rsi":
-                    instruction += (
-                        " Provide a query naming the bottleneck and a specific optimization "
-                        "technique. The controller will search the knowledge base using this query."
-                    )
-                diagnosis = request(context + instruction, fields,
-                                    evidence_id=profile["evidence_id"])
                 summary = root / "measurement.txt"
                 measurement = {"baseline": evidence, "history": history, "profile": profile}
                 summary.write_text(json.dumps(measurement), encoding="utf-8")
-                cli("session", "diagnose", *binding, f"--bottleneck={diagnosis['bottleneck']}",
-                    "--evidence", str(summary))
-                refs = []
-                context += "\nDiagnosis: " + diagnosis["bottleneck"]
-                if mode == "rsi":
-                    hits = cli("find", diagnosis["query"], *binding, "--limit", "1")
-                    if hits["items"]:
-                        read = cli(*hits["items"][0]["read_args"])
-                        refs = ["--knowledge-ref", read["reference"]["path"]]
-                        context += "\nRetrieved guidance: " + json.dumps(read["content"])
                 patch = (ast.literal_eval(retained).encode("utf-8")
                          if state["best"]["kind"] == "candidate" else b"")
-                proposed = request(
-                    context + f"\nEdit the writable workspace under {scope} now. It already "
-                    "contains the retained changes. Implement one concrete, testable improvement "
-                    "based on the diagnosis. An incremental gain is useful even if reaching "
-                    "the full target is uncertain. Do not stage, commit or output a patch. "
-                    "The controller generates the cumulative diff and evaluates performance "
-                    "and quality. Return only your hypothesis and strategy.",
-                    ["hypothesis", "strategy"], retained=patch,
-                )
+                proposed, refs = propose(context, patch, profile["evidence_id"], summary, index + 1)
                 candidate.write_text(proposed["source"], encoding="utf-8")
         except (subprocess.SubprocessError, TimeoutError, ValueError) as error:
             state = _settle(cli, session, stage, report)
-            report["stop_reason"] = f"search_interrupted:{type(error).__name__}"
+            report["stop_reason"] = ("no_engine_changes" if isinstance(error, NoEngineChanges)
+                                     else f"search_interrupted:{type(error).__name__}")
             if not state["can_finalize"] or state["best"]["kind"] != "candidate":
                 raise
             print("Search interrupted. Independently retesting the retained candidate.", flush=True)

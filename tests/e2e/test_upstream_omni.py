@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import subprocess
@@ -13,6 +14,121 @@ from optimization_artifacts import metric_prefix
 
 from inferrsi.benchmark.omni_http import omni_profile, trial, upstream_omni
 from inferrsi.benchmark.omni_http.trial import compare_metrics, performance_gate
+
+
+def _quality_protocol(root, task_name, repetitions=1):
+    from test_agent_optimization import _managed_session_options
+
+    task = json.loads((Path(__file__).parent / "task" / task_name).read_bytes())
+    options = _managed_session_options(task)
+    assert options["--quality-order"] == "after_performance"
+    config = task["omni_bench"]
+    (root / "omni-bench.json").write_text(json.dumps({**config, "repetitions": repetitions}))
+    params = {"num_prompts": [2], **config.get("expected_params", {}),
+              "max_concurrency": [config["concurrency"]]}
+    cases = [{"test_name": name, "benchmark_params": [params]} for name in config["upstream_cases"]]
+    (root / "upstream-omni").mkdir()
+    (root / "upstream-omni/cases.json").write_text(json.dumps(cases))
+    return config, options["--quality-key"]
+
+
+@pytest.mark.parametrize("wer,similarity,expected", [
+    (0, 0.9, True), (0, 0.95, True), (0.01, 0.9, False), (0, 0.89, False),
+])
+def test_audio_quality_checks_every_scored_sample(tmp_path, monkeypatch, wer, similarity, expected):
+    config, key = _quality_protocol(tmp_path, "minicpmo-4-5-agent.json", repetitions=2)
+    assert key == "quality.seed_tts_passed"
+    load = config["upstream_cases"][0] + ".c64"
+    report = {
+        **dict.fromkeys(config["metrics"], 1), "seed_tts_content_error_mean": 0,
+        "seed_tts_sim_mean": 0.9, "seed_tts_content_evaluated": 1088,
+        "seed_tts_sim_evaluated": 1088, "max_concurrency": 64, "num_prompts": 1088,
+        "completed": 1088, "failed": 0,
+    }
+    reference = tmp_path / "baseline"
+    candidate = tmp_path / "candidate"
+    calls = []
+
+    def measure(snapshot, *args, **kwargs):
+        calls.append(snapshot)
+        return {load: report.copy()}
+
+    monkeypatch.setattr(trial, "run_upstream", measure)
+    for side in (reference, candidate):
+        evidence = {}
+        for i in (1, 2):
+            if side == candidate and i == 2:
+                report.update(seed_tts_content_error_mean=wer, seed_tts_sim_mean=similarity)
+            path = tmp_path / "execution" / f"measurement-{i:03d}-{side.name}" / "result.json"
+            path.parent.mkdir(parents=True)
+            trial.run_trial(side, path, tmp_path, reference=reference, campaign=tmp_path)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            evidence[path.relative_to(tmp_path).as_posix()] = digest
+        result = tmp_path / "execution" / f"quality-{side.name}" / "result.json"
+        result.parent.mkdir()
+        trial.validate_snapshot(side, result, tmp_path, reference, tmp_path)
+        quality = json.loads(result.read_bytes())["quality"]
+        assert len(quality["measurements"]) == 2
+        if side == reference:
+            assert quality["seed_tts_passed"]
+            observation = json.dumps({"assessment": {"evidence_files": evidence}}).encode()
+            (tmp_path / "observation.json").write_bytes(observation)
+            (tmp_path / "state.json").write_text(json.dumps({
+                "initial_reference": {"observation": "observation.json", "attempt_id": "base"},
+                "attempts": [{"attempt_id": "base",
+                              "observation_sha256": hashlib.sha256(observation).hexdigest()}],
+            }))
+        else:
+            assert quality["seed_tts_passed"] is expected
+            assert bool(quality["regressions"]) is not expected
+    assert calls == [reference, reference, candidate, candidate]
+
+
+@pytest.mark.parametrize("damage", ["coverage", "failed", "missing", "dataset", "score"])
+def test_audio_quality_rejects_incomplete_evidence(tmp_path, damage):
+    config, _ = _quality_protocol(tmp_path, "minicpmo-4-5-agent.json")
+    load = config["upstream_cases"][0] + ".c64"
+    report = {"seed_tts_content_error_mean": 0, "seed_tts_sim_mean": 0.9,
+              "seed_tts_content_evaluated": 1088, "seed_tts_sim_evaluated": 1088,
+              "max_concurrency": 64, "num_prompts": 1088, "completed": 1088, "failed": 0}
+    if damage == "coverage":
+        report["seed_tts_sim_evaluated"] = 1087
+    if damage == "failed":
+        report["seed_tts_asr_failed"] = 1
+    if damage == "score":
+        report["seed_tts_content_error_mean"] = None
+    sample = {"dataset": "wrong" if damage == "dataset" else config["dataset_id"],
+              "benchmark_metrics": {load: report}, "metrics": {load: report}}
+    path = tmp_path / "measurement-001-baseline" / "result.json"
+    path.parent.mkdir()
+    if damage != "missing":
+        path.write_text(json.dumps(sample))
+    result = tmp_path / "quality-baseline" / "result.json"
+    result.parent.mkdir()
+    with pytest.raises((ValueError, FileNotFoundError)):
+        trial.validate_snapshot(tmp_path, result, tmp_path, tmp_path, tmp_path)
+    assert not result.exists()
+
+
+def test_image_quality_needs_both_scenarios_and_uses_current_parent(tmp_path):
+    config, key = _quality_protocol(tmp_path, "qwen-image-21-turbo-agent.json")
+    assert key == "quality.requests_complete"
+    reports = {name + ".c1": {"completed": 2, "num_prompts": 2, "failed": 0, "max_concurrency": 1}
+               for name in config["upstream_cases"]}
+    sample = {"dataset": config["dataset_id"], "benchmark_metrics": reports}
+    result = tmp_path / "parent-quality-candidate" / "result.json"
+    result.parent.mkdir()
+    path = tmp_path / "parent-measurement-001-candidate" / "result.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(sample))
+    trial.validate_snapshot(tmp_path / "candidate", result, tmp_path, tmp_path, tmp_path)
+    assert json.loads(result.read_bytes())["quality"]["requests_complete"]
+    result.unlink()
+    reports.popitem()
+    path.write_text(json.dumps(sample))
+    with pytest.raises(upstream_omni.UpstreamReportError):
+        trial.validate_snapshot(tmp_path / "candidate", result, tmp_path, tmp_path, tmp_path)
+    assert not result.exists()
 
 
 def test_metric_prefix_uses_beijing_start_date_and_step(monkeypatch):
@@ -58,9 +174,9 @@ def test_profile_retries_only_incomplete_scenario(tmp_path, monkeypatch, failure
     now = 100
     monkeypatch.setattr(trial, "time", SimpleNamespace(monotonic=lambda: now))
 
-    def replay(snapshot, output, protocol, *, collect_only, profile, deadline, profile_case):
+    def replay(snapshot, output, protocol, *, profile, deadline, profile_case):
         nonlocal now
-        assert deadline == 123 and profile["requests"] == 2 and not collect_only
+        assert deadline == 123 and profile["requests"] == 2
         calls.append(profile_case)
         traces = output / profile_case / "traces"
         traces.mkdir(parents=True)
@@ -170,7 +286,8 @@ def test_minicpm_scopes_profiler_to_stages_only_during_replay(
     (frozen / "tests").mkdir(parents=True)
     (frozen / "pyproject.toml").touch()
     server = {
-        "extra_cli_args": ["--deploy-config", "deploy.yaml"], "update": bench["deploy_updates"],
+        "extra_cli_args": ["--deploy-config", "deploy.yaml"],
+        "update": {"platforms.npu.stages.0.kv_cache_memory_bytes": 12 * 1024**3},
     }
     params = {**bench["expected_params"], "max_concurrency": [bench["concurrency"]]}
     case = {"test_name": name, "server_params": server, "benchmark_params": [params]}
@@ -191,6 +308,13 @@ def test_minicpm_scopes_profiler_to_stages_only_during_replay(
             assert args == server["extra_cli_args"]
             assert config["benchmark_params"] == [params]
             assert params["require_speculative_stage"] == 0
+            assert "--collect-only" not in command
+            (directory / "pytest.xml").write_text("<testsuite><testcase /></testsuite>")
+            (directory / "service-source-1.json").write_text("{}")
+            (directory / "reports/result_1.json").write_text(json.dumps({
+                "max_concurrency": 64, "completed": 1088, "num_prompts": 1088, "failed": 0,
+                "seed_tts_content_evaluated": 1088, "seed_tts_sim_evaluated": 1088,
+            }))
             return
         attempts.append(directory)
         assert [arg for arg in command if arg.startswith("--inferrsi-profile-stage=")] == [
@@ -236,7 +360,7 @@ def test_minicpm_scopes_profiler_to_stages_only_during_replay(
     summary = trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
     assert len(attempts) == (2 if incomplete else 1)
     assert summary["kernels"] == [{"name": "MatMul", "count": 3, "total_us": 15}]
-    upstream_omni.run_upstream(tmp_path, tmp_path / "normal", frozen, collect_only=True)
+    upstream_omni.run_upstream(tmp_path, tmp_path / "normal", frozen)
 
 
 @pytest.mark.parametrize("fail_stage", [None, 1])
@@ -359,7 +483,7 @@ def test_vllm_shim_loads_candidate_and_records_source(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(upstream_omni.subprocess, "run", run_pytest)
-    assert "t2i.c1" in upstream_omni.run_upstream(candidate, output, frozen, collect_only=False)
+    assert "t2i.c1" in upstream_omni.run_upstream(candidate, output, frozen)
     receipt, = (output / "t2i").glob("service-source-*.json")
     assert json.loads(receipt.read_text(encoding="utf-8"))["snapshot"] == str(candidate.resolve())
 

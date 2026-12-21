@@ -8,7 +8,7 @@ The agent submits `round` and `final` requests through a local relay. The pytest
 process runs those InferRSI commands with access to the NPU, while Codex edits
 the candidate in its workspace sandbox.
 
-Use the checked-in `qwen-image-21-turbo-agent.json` directly. Pytest looks for
+Each Omni job selects its checked-in task JSON. Pytest looks for
 vLLM-Omni at `/workspace/vllm-omni`, under the working directory or InferRSI
 repository, then next to the InferRSI repository. For other locations, set
 `INFERRSI_E2E_PROJECT`. Pytest creates a temporary run directory and generates
@@ -27,6 +27,7 @@ directory. The local acceptance file supplies the gates without a GitHub Issue.
 | `agent_timeout_seconds` | Optional additional timeout for the agent. It cannot extend the remaining session budget. |
 | `model` | Hugging Face `repo_id` and optional `revision`. The test reuses or downloads one snapshot and supplies it as `INFERRSI_E2E_MODEL_SNAPSHOT`. |
 | `device` | Device `model` and positive integer `count` for managed runs. The test derives the RSI device scope from these fields. The runner allocates the devices. |
+| `final_accuracy` | Optional independent image regression on the verified final candidate. A skipped or incomplete test blocks delivery. |
 
 ## Qwen-Image 2.1 Turbo on one Ascend A2 card
 
@@ -59,8 +60,10 @@ and request throughput with the verified local baseline. The project driver read
 the primary metric, final improvement floor and regression tolerance from
 `omni_bench.performance_gate`. Every scenario must meet the primary floor
 and every metric must stay within the regression tolerance.
-The quality phase checks that the frozen pytest cases collect. The
-measurement phase requires complete, successful requests at both scenarios.
+The sequential session uses `--quality-order after_performance`. The
+`quality.requests_complete` check reads the current attempt's measured
+receipts and requires all requests to succeed in both scenarios. It makes
+no claim about the generated images.
 After a verified candidate completes the independent performance retest,
 including when it misses the performance target, the project driver runs the pinned A2 Turbo
 `run_ci.sh ... accuracy` against the selected source before CI acceptance
@@ -72,7 +75,7 @@ records the thresholds, metrics and verdict. On failure or timeout the job
 also uploads the redacted native server log as `*_accuracy-server.log` when
 available. The JSON references this artifact or reports why it is missing.
 A skipped test, missing evidence or timeout blocks delivery. The raw campaign
-export covers performance and collection only. The final retest and
+export covers performance and request completion. The final retest and
 optimization metrics JSON files record the performance and accuracy verdicts
 separately. Both must pass for delivery.
 
@@ -133,14 +136,13 @@ the driver attempts to export the recorded steps before reporting the failure.
 Step acceptance stays null when there are no assessed steps. The export
 does not run a final retest or change the verdict.
 
-### MiniCPM-o 4.5 on two A2 devices
+### MiniCPM-o 4.5 on two Ascend 910B2 devices
 
 With `NIGHTLY=1`, the real-agent group runs `minicpmo-4-5-agent-a2` by default.
-It uses the rolling Omni image and the `910B4_2` queue.
+It uses the rolling Omni image and the `910B2_2` queue.
 The deployment hook owns allocation. The repository hook forwards its
 comma-separated physical IDs. The upstream Turn configuration places the Thinker on device 1
 and a Talker and Code2Wav replica on each device.
-The Qwen4 job on the same queue uses its own TTFT image.
 
 The Omni image installs `step-audio2==1.0.0` for the `cosyvoice2` classes loaded
 from MiniCPM's `flow.yaml`. Do not install `stepaudio2-minicpmo` alongside it.
@@ -150,21 +152,21 @@ use the shared Hugging Face cache at runtime.
 
 The upstream two-card Turn case uses 1,088 English Seed-TTS requests at C64.
 Keep speculative decoding and measure TTFT at the first streamed text delta.
-For 32 GiB A2 cards, limit Thinker and Talker to four sequences per replica
-and use 1.5 GiB and 1 GiB of KV cache respectively. The Thinker keeps its
-8192-token context and leaves an extra 512 MiB for the co-located audio stages.
-Limit each Code2Wav replica to eight sequences per batch to reduce peak
-encoder memory. Its `gpu_memory_utilization` of 0.12 controls startup sizing
-and does not bound runtime allocations. The client still issues up to 64
-concurrent requests and queueing counts toward latency.
-Apply the same settings to the local baseline and all candidates. These
-settings require device qualification. The agent aims to halve mean audio RTF.
+Use the upstream two-device Turn deployment, including the benchmark's
+KV cache settings and per-stage batch limits. The runner freezes these
+settings for the local baseline, all candidates and the independent retest.
+The `a3` in the upstream case name identifies the source workload.
+The reference is measured on the same 910B2 pair as the candidates.
+The agent aims to halve mean audio RTF.
 The independent retest must reduce mean audio RTF by at least 5% against the
 local baseline. Mean audio TTFP must not increase. Audio throughput and request
 throughput must not decrease. Per-round profiling runs separately from timing.
 The C64 runner scores all requests with Whisper large-v3 and WavLM base-plus
-on logical NPU 0. Mean WER must not increase and mean speaker similarity must
-not decrease relative to the local baseline. Missing scores block acceptance.
+on logical NPU 0. After measurement, `quality.seed_tts_passed` checks every
+scored sample against the committed initial baseline. Mean WER must not
+increase and mean speaker similarity must not decrease. Missing scores or
+incomplete request coverage block acceptance. This check reuses the same
+receipts without launching the model again.
 Each diagnostic replay disables scoring and skips the assertion
 that the model accepted speculative tokens. Speculative decoding stays enabled.
 The full C64 measurement requires token acceptance on the configured stage.
@@ -179,6 +181,30 @@ log records each window and its kernel file count. Timed runs omit profiling.
 When `INFERRSI_E2E_PR_FORK`
 is set, `minicpmo-4-5-agent-a2-publish` downloads only this experiment's
 manifest and patch and publishes a draft independently of Qwen-Image.
+
+### HunyuanImage 3.0 Distil on four Ascend 910B2 devices
+
+With `NIGHTLY=1`, `hunyuan-image-3-agent-a2` runs the
+[HunyuanImage task](hunyuan-image-3-agent.json) on `910B2_4` using the shared
+Omni image. The queue must reserve four devices on one host. The task reuses
+the [upstream INT8 DiT SP4 case](https://github.com/vllm-project/vllm-omni/blob/main/tests/dfx/perf/tests/test_hunyuan_image3_dit_sp4.json)
+at C1 with two warmups and 16 random text-to-image requests, 1024×1024
+resolution and eight steps. The A3 suffix identifies the upstream case.
+Each run measures its own baseline on the allocated 910B2 devices.
+The independent retest requires at least 5% lower mean HTTP E2E latency
+and no throughput regression. Each round profiles two separate requests.
+
+After a verified candidate completes the retest, even if it misses the
+performance target, the driver runs
+[`test_hunyuan_image3_dit_tp4_it2i_online`](https://github.com/vllm-project/vllm-omni/blob/main/tests/e2e/accuracy/test_hunyuan_image3.py)
+from the frozen upstream checkout against that candidate. It compares a
+1280×720 BF16 TP4 edit with the upstream NPU reference using SSIM and PSNR.
+This checks a separate image editing path. It does not establish pixel
+equivalence for the timed INT8 generation workload. The runner needs access
+to the two input images referenced by the upstream `it2i.jsonl`.
+The prefixed `accuracy.json` records the scores, device profile, thresholds
+and verdict. Only successful performance and accuracy checks allow the
+optional CPU job `hunyuan-image-3-agent-a2-publish` to publish this patch.
 
 ### Packaged benchmarks in RSI Test
 
@@ -225,7 +251,21 @@ JSON, missing or blank fields and unchanged proposals trigger corrective
 feedback before a round is submitted. The driver applies each proposed diff
 to the original commit in a temporary Git index. A malformed diff or a tree
 identical to the baseline or retained candidate goes back to the agent
-without consuming a measurement round. Only RSI requests a knowledge query.
+without consuming a measurement round.
+
+After three consecutive unchanged proposals the agent reanalyzes the current
+profile and chooses a different optimization direction. The source has not
+changed, so this uses the same trace. Each new measurement round still starts
+with a fresh profile. Only RSI repeats the knowledge search and, when it finds
+a match, reads guidance for the new diagnosis. The driver submits only the
+references from the diagnosis that produced the edit.
+
+Each round allows up to three directions with three edits attempted per
+direction. Reanalysis and further edits share the first edit's one-hour
+deadline and preserve the final retest reserve. The metrics record exhausted
+directions in `empty_proposals`. If all directions produce no change, the
+stop reason is `no_engine_changes`. The driver independently retests an
+eligible retained candidate or leaves the run inconclusive if none exists.
 Each job uploads a redacted `*_agent.log` alongside
 its metrics, including rejected response diagnostics.
 
@@ -360,16 +400,17 @@ The build also publishes an inline layer cache under the shared
 reuse matching layers from that tag. Keep it available for future builds.
 Configure registry authentication on the agents. For Huawei Cloud SWR, inject
 `SWR_USERNAME` and `SWR_PASSWORD` as host-side runner secrets. The `cpu`
-preset includes SWR login. Both A2 queue presets include Docker, SWR login
+preset includes SWR login. All A2 queue presets include Docker, SWR login
 and local image cleanup. Set these secrets
 with permissions appropriate for each job. Existing runner registry logins
 also work when both secrets are unset. Set the image repository in the build
-environment so it is available when the pipeline is uploaded. Device and mount paths must match
-the assigned `910B4_1` test agent.
-The agent hook reserves one Ascend device. The repository pre-command hook
-exports the reserved ID as `ASCEND_VISIBLE_DEVICES` so Ascend Docker Runtime
-mounts that device. The A2 job lets CANN enumerate the single mounted NPU
-using its container-local device ID.
+environment so it is available when the pipeline is uploaded. Device and
+mount paths must match the assigned test agent.
+The agent hook reserves one device for `910B4_1`, two devices for
+`910B4_2` (Qwen4) or `910B2_2` (MiniCPM), and four devices for `910B2_4`
+(HunyuanImage). The repository pre-command hook
+exports the reserved IDs as `ASCEND_VISIBLE_DEVICES` so Ascend Docker Runtime
+mounts those devices. CANN enumerates them using container-local IDs.
 The hardware preset mounts the shared A2 model cache `/data/nvme1/models`
 at `/opt/hf-cache`
 and sets `HF_HOME` inside the container. All agents in the queue must expose the
@@ -387,7 +428,7 @@ same host cache path.
 | `GH_TOKEN`, `INFERRSI_PR_GIT_NAME`, `INFERRSI_PR_GIT_EMAIL` | Buildkite Secrets declared only by the publishing job selected when `INFERRSI_E2E_PR_FORK` is set. The identity supplies Author, Committer and DCO sign-off in the resulting commit. |
 
 The project session calls `inferrsi benchmarks run omni-http-e2e` for snapshot
-measurement, upstream pytest collection and the diagnostic replay. The task
+measurement, measured request and quality checks, and the diagnostic replay. The task
 keeps its upstream case selection and per-scenario acceptance in the frozen protocol.
 
 Metric JSON filenames use `<task>_<YYYYMMDD>_<step>_<report>.json`. The task

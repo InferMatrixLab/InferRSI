@@ -4,9 +4,9 @@
     "requests": 2,
     "stages": [0, 1, 2]
   },
-  "prompt": "Aim for a 2x speedup at C64 by reducing mean audio RTF to at most half of the local dual-A2 baseline. Mean English WER must not increase and mean speaker similarity must not decrease. Before every edit cite the retained version's measured operator or stage bottleneck and the expected effect. Preserve weights, English Seed-TTS inputs, placement and evaluation settings. Do not publish a PR.",
+  "prompt": "Aim for a 2x speedup at C64 by reducing mean audio RTF to at most half of the local baseline. Mean English WER must not increase and mean speaker similarity must not decrease. Before every edit cite the retained version's measured operator or stage bottleneck and the expected effect. Preserve weights, English Seed-TTS inputs, placement and evaluation settings. Do not publish a PR.",
   "device": {
-    "model": "Ascend 910B4",
+    "model": "Ascend 910B2",
     "count": 2
   },
   "model": {
@@ -32,9 +32,9 @@
   "upstream_pr": {
     "repository": "vllm-project/vllm-omni",
     "base": "main",
-    "title": "Reduce MiniCPM-o 4.5 audio RTF on dual Ascend A2",
-    "summary": "Optimize MiniCPM-o 4.5 for English Seed-TTS at concurrency 64 on two Ascend A2 devices. The independent retest compares audio RTF, TTFP, throughput, WER and speaker similarity.",
-    "contributor_intent": "- **Outcome** — Reduce mean audio real-time factor at concurrency 64.\n- **Scope** — Optimize inference code while preserving weights, speculative decoding, placement and evaluation inputs. Keep mean WER at or below baseline and speaker similarity at or above baseline.\n- **Users and needs** — Dual-A2 operators serving concurrent English speech synthesis requests need faster generation without losing speech quality."
+    "title": "Reduce MiniCPM-o 4.5 audio RTF on two Ascend 910B2 devices",
+    "summary": "Optimize MiniCPM-o 4.5 for English Seed-TTS at concurrency 64 on two Ascend 910B2 devices. The independent retest compares audio RTF, TTFP, throughput, WER and speaker similarity.",
+    "contributor_intent": "- **Outcome** — Reduce mean audio real-time factor at concurrency 64.\n- **Scope** — Optimize inference code while preserving weights, speculative decoding, placement and evaluation inputs. Keep mean WER at or below baseline and speaker similarity at or above baseline.\n- **Users and needs** — Operators serving concurrent English speech synthesis requests on two Ascend 910B2 devices need faster generation without losing speech quality."
   },
   "reference_guard": {
     "max_age_seconds": 43200
@@ -85,15 +85,6 @@
         "ttft_event=first_streamed_text_delta"
       ],
       "require_speculative_stage": 0
-    },
-    "deploy_updates": {
-      "platforms.npu.stages.0.kv_cache_memory_bytes": 1610612736,
-      "platforms.npu.stages.0.max_model_len": 8192,
-      "platforms.npu.stages.0.max_num_seqs": 4,
-      "platforms.npu.stages.1.kv_cache_memory_bytes": 1073741824,
-      "platforms.npu.stages.1.max_num_seqs": 4,
-      "platforms.npu.stages.2.max_num_seqs": 8,
-      "platforms.npu.stages.2.gpu_memory_utilization": 0.12
     }
   }
 }

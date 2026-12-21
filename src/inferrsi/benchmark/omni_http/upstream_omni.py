@@ -41,7 +41,9 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
         not re.fullmatch(r"[A-Za-z0-9_]+", name) for name in names
     ):
         raise ValueError("Specify unique upstream pytest test_name values")
-    paths = ["tests", "vllm_omni", "pyproject.toml"]
+    # The upstream image accuracy tests import these helpers outside tests/.
+    paths = ["tests", "vllm_omni", "pyproject.toml", "benchmarks/__init__.py",
+             "benchmarks/accuracy/__init__.py", "benchmarks/accuracy/common.py"]
     changes = subprocess.check_output(
         ["git", "status", "--porcelain", "--", *paths], cwd=project,
     )
@@ -127,7 +129,15 @@ def _profiler_args(profile, traces):
     return ["--stage-overrides", json.dumps(overrides)]
 
 
-def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadline=None,
+def stage_upstream_runner(snapshot, frozen, runner):
+    """Use frozen tests and record which engine the server actually imports."""
+    shutil.copytree(frozen / "tests", runner / "tests")
+    shutil.copyfile(frozen / "pyproject.toml", runner / "pyproject.toml")
+    (runner / "vllm_omni").symlink_to(snapshot / "vllm_omni", target_is_directory=True)
+    (runner / "sitecustomize.py").write_text(SOURCE_CHECK, encoding="utf-8")
+
+
+def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
                  profile_case=None):
     cases = json.loads((frozen / "cases.json").read_text(encoding="utf-8"))
     if profile_case is not None:
@@ -140,10 +150,7 @@ def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadli
     runner = output / "upstream-runner"
     if profile_case is not None:
         runner = runner / profile_case
-    shutil.copytree(frozen / "tests", runner / "tests")
-    shutil.copyfile(frozen / "pyproject.toml", runner / "pyproject.toml")
-    (runner / "vllm_omni").symlink_to(snapshot / "vllm_omni", target_is_directory=True)
-    (runner / "sitecustomize.py").write_text(SOURCE_CHECK, encoding="utf-8")
+    stage_upstream_runner(snapshot, frozen, runner)
     bin_dir = runner / "bin"
     bin_dir.mkdir()
     shim = bin_dir / "vllm"
@@ -209,13 +216,10 @@ def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadli
                 [sys.executable, "-m", "pytest", "-o", "addopts=", "-p", "no:cacheprovider",
                  "-sv", *profile_args, RUNNER, "--test-config-file", str(config),
                  "--run-level", "full_model",
-                 "--junitxml", str(junit),
-                 *(["--collect-only"] if collect_only else [])],
+                 "--junitxml", str(junit)],
                 cwd=runner, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True,
                 timeout=timeout,
             )
-        if collect_only:
-            continue
         executed = ElementTree.parse(junit).findall(".//testcase")
         if not executed or any(item.find("skipped") is not None for item in executed):
             raise UpstreamReportError(f"The upstream test was not executed for {name}")
@@ -244,10 +248,26 @@ def _read_reports(directory, name, case, reports):
         if key in reports or report["completed"] != report["num_prompts"] or report["failed"]:
             raise UpstreamReportError(f"Invalid upstream benchmark report: {path.name}")
         reports[key] = report
+    validate_case_reports(name, case, reports)
+
+
+def validate_case_reports(name, case, reports):
+    """Check both live reports and the retained numeric measurement evidence."""
+    if not case["benchmark_params"]:
+        raise UpstreamReportError(f"Missing benchmark parameters for {name}")
     for params in case["benchmark_params"]:
+        if not params["max_concurrency"]:
+            raise UpstreamReportError(f"Missing concurrency for {name}")
         for load, count in zip(params["max_concurrency"], params["num_prompts"], strict=True):
+            if type(count) is not int or count <= 0:
+                raise UpstreamReportError(f"Invalid request count for {name}")
             report = reports.get(f"{name}.c{load}")
-            if report is None or report["completed"] != count:
+            expected = {"max_concurrency": load, "completed": count, "num_prompts": count,
+                        "failed": 0}
+            if not isinstance(report, dict) or any(
+                type(report.get(key)) is not int or report[key] != value
+                for key, value in expected.items()
+            ):
                 raise UpstreamReportError(f"Missing complete upstream result for {name} C{load}")
             if params.get("require_seed_tts_sim_coverage"):
                 validate_seed_tts_coverage(report, count)
@@ -256,7 +276,7 @@ def _read_reports(directory, name, case, reports):
 def validate_seed_tts_coverage(report, count):
     """Require a scored English turn per request before comparing quality."""
     for key in ("seed_tts_content_evaluated", "seed_tts_sim_evaluated"):
-        if report.get(key) != count:
+        if type(report.get(key)) is not int or report[key] != count:
             raise UpstreamReportError(f"Incomplete {key}: expected {count}")
     for key in ("seed_tts_eval_setup_error", "seed_tts_no_pcm", "seed_tts_empty_audio",
                 "seed_tts_asr_failed", "seed_tts_sim_failed", "seed_tts_sim_skipped_no_ref"):

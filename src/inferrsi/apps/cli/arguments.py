@@ -244,7 +244,8 @@ def _optimization_start(start, *, project):
                                 "by the quality script")
         start.add_argument("--quality-order", choices=("before_performance", "after_performance"),
                            default="before_performance",
-                           help="AB/BA only: skip expensive quality when performance cannot pass")
+                           help="One-shot projects: check quality after sampling each side "
+                                "in sequential mode, or only after a performance pass in AB/BA")
         start.add_argument("--direction", choices=("minimize", "maximize"))
         start.add_argument("--min-improvement-pct", type=float)
         start.add_argument("--repetitions", type=int)

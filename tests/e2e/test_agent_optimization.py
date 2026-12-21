@@ -23,10 +23,10 @@ from agent_measurement import (
     save_redacted_log,
     stream_measurement_logs,
 )
+from omni_accuracy import check_hunyuan, check_turbo
 from optimization_artifacts import metric_prefix, optimization_metrics, record_metrics
-from qwen_accuracy import check_turbo
 
-from inferrsi.benchmark.omni_http.trial import performance_gate
+from inferrsi.benchmark.omni_http.trial import performance_gate, quality_metric
 from inferrsi.benchmark.omni_http.upstream_omni import freeze_runner
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -185,7 +185,8 @@ def _managed_session_options(config):
         "--metric-key": "performance_gate.score",
         "--metric-unit": "ratio",
         "--direction": "maximize",
-        "--quality-key": "quality.passed",
+        "--quality-key": "quality." + quality_metric(config["omni_bench"]),
+        "--quality-order": "after_performance",
         "--scope": f"{session['workload']} C{config['omni_bench']['concurrency']}",
         "--repetitions": session["repetitions"],
         "--warmups": session.get("warmups", 0),
@@ -270,7 +271,9 @@ def test_agent_optimization(tmp_path):
 def _final_accuracy(config, report, campaign, environment, work, artifact, deadline, stage):
     if not config.get("final_accuracy"):
         return None
-    assert config["final_accuracy"] == "turbo-t2i"
+    case = config["final_accuracy"]
+    if case not in ("turbo-t2i", "hunyuan-dit-it2i"):
+        raise ValueError(f"Unknown image accuracy case: {case}")
     selected = report["selected_candidate"]
     final = report["final"]
     if not (selected and selected.get("kind") == "candidate" and selected.get("verified")
@@ -280,8 +283,12 @@ def _final_accuracy(config, report, campaign, environment, work, artifact, deadl
     snapshot = (campaign / selected["path"]).resolve(strict=True)
     assert snapshot.is_relative_to(campaign.resolve())
     with stage("accuracy"):
-        return check_turbo(snapshot, environment["INFERRSI_E2E_MODEL_SNAPSHOT"], work,
-                           artifact, deadline - time.monotonic())
+        model = environment["INFERRSI_E2E_MODEL_SNAPSHOT"]
+        remaining = deadline - time.monotonic()
+        if case == "hunyuan-dit-it2i":
+            return check_hunyuan(snapshot, model, work, artifact, remaining,
+                                 suite=campaign / "frozen/protocol/upstream-omni")
+        return check_turbo(snapshot, model, work, artifact, remaining)
 
 
 def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, stage):
@@ -373,7 +380,9 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
     ])
     instructions_index = start_args.index("--instructions") + 1
     start_args[instructions_index] = str(project / start_args[instructions_index])
-    (staged / "omni-bench.json").write_text(json.dumps(omni_config), encoding="utf-8")
+    (staged / "omni-bench.json").write_text(
+        json.dumps({**omni_config, "repetitions": options["--repetitions"]}), encoding="utf-8",
+    )
     freeze_runner(
         project, staged / "upstream-omni", omni_config["upstream_cases"],
         config["model"]["repo_id"], serve_args=omni_config.get("serve_args"),
@@ -652,7 +661,7 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
         search_summary or "No optimized candidate was selected.", report["acceptance"],
     )
     assert final and final["binding"]["verified"], report["acceptance"]
-    assert accuracy in (None, "PASS"), f"Turbo T2I accuracy: {accuracy}"
+    assert accuracy in (None, "PASS"), f"{config['final_accuracy']} accuracy: {accuracy}"
     assert initiator in ("agent", "pytest_fallback"), "Final retest has no recorded initiator"
     assert report["acceptance"]["delivery_accepted"], report["acceptance"]
     primary = next(
