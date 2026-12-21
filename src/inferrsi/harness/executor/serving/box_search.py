@@ -2987,14 +2987,12 @@ def execute_service_search(
                 result["cleanup_verified"] = False
                 raise BoxSearchError("resident Box retirement is unverified")
             if pd_requested:
-                from .pd_search import ManagedPDSearch
+                from .pd_search import ManagedPDSearch, pd_devices_map, pd_lease_devices
 
                 managed = ManagedPDSearch(directory, selected_spec, settings, cancellation)
                 pd = selected_spec.native_serve["pd"]
-                result["pd_devices"] = {s: pd[s]["devices"] for s in ("prefill", "decode")}
-                guard = lease.guard_many(
-                    f"npu-{i}" for devices in result["pd_devices"].values() for i in devices
-                )
+                result["pd_devices"] = pd_devices_map(pd)
+                guard = lease.guard_many(pd_lease_devices(pd))
             elif selected_spec.native_serve is not None:
                 managed = NativeVllmBoxSearch(
                     directory,

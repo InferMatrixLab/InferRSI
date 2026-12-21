@@ -471,6 +471,7 @@ def _native_campaign(
     compound=False,
     pd=False,
     pd_decode_graph=False,
+    pd_plan=None,
     release_old=False,
     resident=False,
     control_plane=None,
@@ -746,11 +747,15 @@ class RuntimeExtension(CudaExtension):
                 "method": "mtp",
                 "num_speculative_tokens": 3,
             }
+        default_pd = {
+            "prefill": {"devices": [0, 1], "kv_port": 9301},
+            "decode": decode_plan,
+            "kv_lease_duration": 20,
+        }
         local["native_serve"].update(
-            backend="vllm_ascend", engine_args=shared_engine_args,
-            pd={"prefill": {"devices": [0, 1], "kv_port": 9301},
-                "decode": decode_plan,
-                "kv_lease_duration": 20},
+            backend="vllm_ascend",
+            engine_args=shared_engine_args,
+            pd=pd_plan if pd_plan is not None else default_pd,
         )
         include.append("vllm_ascend")
     if formal_ranks:
@@ -2190,16 +2195,22 @@ def test_formal_round_binds_previously_unregistered_modules(
         retire_resident_box(root)
 
 
-def _pd_campaign(tmp_path, monkeypatch, *, decode_graph=False, release_old=False):
+def _pd_campaign(
+    tmp_path, monkeypatch, *, decode_graph=False, release_old=False, pd_plan=None, visible="0,1,2,3"
+):
     from inferrsi.harness.executor.serving import pd_search
 
-    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1,2,3")
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", visible)
     monkeypatch.setattr(pd_search, "discover_ascend_container_devices", lambda: None)
     monkeypatch.setattr(pd_search, "probe_ascend_hbm_mb",
                         lambda devices, **kw: {str(i): 0 for i in devices})
     monkeypatch.setattr(pd_search, "_port_free", lambda port: True)
     return _native_campaign(
-        tmp_path, pd=True, pd_decode_graph=decode_graph, release_old=release_old
+        tmp_path,
+        pd=True,
+        pd_decode_graph=decode_graph,
+        pd_plan=pd_plan,
+        release_old=release_old,
     )
 
 
@@ -2236,6 +2247,7 @@ def test_pd_cli_screen(tmp_path, monkeypatch, capsys):
             (side, 0, rank) for side in ("prefill", "decode") for rank in range(2)
         }
         assert {r["side"] for r in ranks if not r["abstain"]} == changed
+        assert all("pd_role" not in r for r in ranks)
         for key in ("check", "parent_check", "reset_check"):
             details = trial[key]["details"]
             assert len(details["kv_handoff_witness"]) == 2
@@ -2243,6 +2255,36 @@ def test_pd_cli_screen(tmp_path, monkeypatch, capsys):
             assert details["drain"]["decode"]["clean"]
             generation = details["pd_group"]["group_generation"]
             assert generation == details["transfer"]["group_generation"]
+            assert "transfers" not in details
+            assert set(details["transfer"]) == {
+                "ext_id",
+                "group_generation",
+                "p_req_id",
+                "d_prefix",
+                "remote_engine_id",
+                "remote_block_ids",
+                "d_req_id",
+            }
+            for row in details["participants"].values():
+                assert "pd_role" not in row
+                assert set(row) == {
+                    "rank",
+                    "pid",
+                    "role",
+                    "device",
+                    "code",
+                    "phase",
+                    "operation_id",
+                    "transaction_id",
+                    "instance_id",
+                    "generation",
+                    "activation_id",
+                    "witnesses",
+                    "side",
+                    "dp_rank",
+                    "tp_rank",
+                    "abstain",
+                }
 
 
 @pytest.mark.parametrize("fault", [
@@ -2439,3 +2481,135 @@ def test_pd_decode_aclgraph_capture_fault_and_silent_eager_fail_closed(tmp_path,
     assert result2["status"] == "inconclusive"
     assert result2["pd_cleanup"]["domain_empty"]
     assert len(result2["attempts"]) <= 1
+
+
+def test_pd_cli_screen_xpyd_2p1d_and_1p2d_decode_aclgraph(tmp_path, monkeypatch, capsys):
+    # 1. 2P1D eager: prefill-0 (dev 0), prefill-1 (dev 1), decode (dev 2,3).
+    dir_2p1d = tmp_path / "xpyd_2p1d"
+    dir_2p1d.mkdir()
+    plan_2p1d = {
+        "prefill": [
+            {"devices": [0], "kv_port": 9401},
+            {"devices": [1], "kv_port": 9402},
+        ],
+        "decode": {"devices": [2, 3], "kv_port": 9403, "prefix_caching": False},
+        "kv_lease_duration": 20,
+    }
+    root, baseline, (candidate, _), lease = _pd_campaign(
+        dir_2p1d, monkeypatch, pd_plan=plan_2p1d
+    )
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease.directory))
+    others = []
+    for name in ("prefill", "decode"):
+        checkout = dir_2p1d / name
+        _git(candidate, "worktree", "add", "--quiet", "--detach", str(checkout), baseline)
+        _commit(checkout, f"vllm_ascend/{name}.py", "def render(value):\n    return value + 7\n")
+        others.append(checkout)
+    capsys.readouterr()
+    code = cli_main([
+        "session", "screen-candidates", "--session", str(root),
+        *[arg for path in (candidate, *others) for arg in ("--candidate", str(path))],
+        "--box-lease-dir", str(lease.directory),
+    ])
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    res_2p1d = json.loads(captured.out)
+    assert res_2p1d["status"] == "completed", json.dumps(res_2p1d)[:1500]
+    assert res_2p1d["pd_devices"] == {"prefill-0": [0], "prefill-1": [1], "decode": [2, 3]}
+    assert res_2p1d["cleanup_verified"] and res_2p1d["pd_cleanup"]["domain_empty"]
+    parent, *trials = [row["execution"]["box"] for row in res_2p1d["attempts"]]
+    assert set(parent["pd_processes"]) == {"prefill-0", "prefill-1", "decode"}
+    for trial, changed in zip(
+        trials,
+        ({"prefill-0", "prefill-1", "decode"}, {"prefill-0", "prefill-1"}, {"decode"}),
+    ):
+        assert parent["pd_processes"] == trial["pd_processes"]
+        assert trial["parent_restored"]
+        ranks = list(trial["install"]["details"]["participants"].values())
+        assert {r["side"] for r in ranks if not r["abstain"]} == changed
+        assert all(
+            r["pd_role"] == ("prefill" if r["side"].startswith("prefill") else "decode")
+            for r in ranks
+        )
+        for key in ("check", "parent_check", "reset_check"):
+            details = trial[key]["details"]
+            assert len(details["transfers"]) == 2
+            assert {
+                (t["prefill_name"], t["decode_name"]) for t in details["transfers"]
+            } == {("prefill-0", "decode"), ("prefill-1", "decode")}
+            assert {"prefill_name", "decode_name"} <= set(details["transfer"])
+            assert all(
+                row["pd_role"] == ("prefill" if row["side"].startswith("prefill") else "decode")
+                for row in details["participants"].values()
+            )
+            assert len(details["kv_handoff_witness"]) == 4
+
+    # 2. 1P2D Decode ACLGraph + MTP + release_old: prefill (dev 0,1), decode-0 (2), decode-1 (3).
+    dir_1p2d = tmp_path / "xpyd_1p2d"
+    dir_1p2d.mkdir()
+    comp = {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"}
+    plan_1p2d = {
+        "prefill": {"devices": [0, 1], "kv_port": 9411},
+        "decode": [
+            {
+                "devices": [2],
+                "kv_port": 9412,
+                "prefix_caching": False,
+                "enforce_eager": False,
+                "compilation_config": dict(comp),
+            },
+            {
+                "devices": [3],
+                "kv_port": 9413,
+                "prefix_caching": False,
+                "enforce_eager": False,
+                "compilation_config": dict(comp),
+            },
+        ],
+        "kv_lease_duration": 20,
+    }
+    root2, baseline2, (cand2, _), lease2 = _pd_campaign(
+        dir_1p2d, monkeypatch, decode_graph=True, release_old=True, pd_plan=plan_1p2d
+    )
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease2.directory))
+    decode_only = dir_1p2d / "decode_only"
+    _git(cand2, "worktree", "add", "--quiet", "--detach", str(decode_only), baseline2)
+    _commit(decode_only, "vllm_ascend/decode.py", "def render(value):\n    return value + 7\n")
+    capsys.readouterr()
+    code2 = cli_main([
+        "session", "screen-candidates", "--session", str(root2),
+        "--candidate", str(cand2), "--candidate", str(decode_only),
+        "--box-lease-dir", str(lease2.directory),
+    ])
+    captured2 = capsys.readouterr()
+    assert code2 == 0, captured2.err
+    res_1p2d = json.loads(captured2.out)
+    assert res_1p2d["status"] == "completed", json.dumps(res_1p2d)[:1500]
+    assert res_1p2d["pd_devices"] == {"prefill": [0, 1], "decode-0": [2], "decode-1": [3]}
+    assert res_1p2d["cleanup_verified"] and res_1p2d["pd_cleanup"]["domain_empty"]
+    parent2, *trials2 = [row["execution"]["box"] for row in res_1p2d["attempts"]]
+    assert set(parent2["pd_processes"]) == {"prefill", "decode-0", "decode-1"}
+    for trial, changed in zip(
+        trials2, ({"prefill", "decode-0", "decode-1"}, {"decode-0", "decode-1"})
+    ):
+        assert trial["parent_restored"]
+        install = trial["install"]["details"]
+        uninstall = trial["uninstall"]["details"]
+        assert install["graphs"]["captured_sizes"] == [1]
+        assert install["graphs"]["release_old"] is True
+        assert uninstall["graphs"]["captured_sizes"] == [1]
+        assert uninstall["graphs"]["release_old"] is True
+        ranks = list(install["participants"].values())
+        assert {r["side"] for r in ranks if not r["abstain"]} == changed
+        for r in ranks:
+            if r["side"] == "prefill":
+                assert "graphs" not in r
+            else:
+                assert r["graphs"]["captured_sizes"] == [1]
+        check = trial["check"]["details"]
+        assert {
+            (t["prefill_name"], t["decode_name"]) for t in check["transfers"]
+        } == {("prefill", "decode-0"), ("prefill", "decode-1")}
+        assert len(check["kv_handoff_witness"]) == 2
+        d_rows = [r for r in check["participants"].values() if r["side"].startswith("decode-")]
+        assert len(d_rows) == 2 and all(r.get("replay_buckets") for r in d_rows)

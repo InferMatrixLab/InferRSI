@@ -868,3 +868,349 @@ def test_disaggregated_pd_lab_pure_eager_rejects_rebuild_and_decode_capture_faul
             assert not fp.state["finalized"] and not fd.state["finalized"]
         finally:
             assert fault_lab.cleanup(deadline)
+
+
+def test_pd_proxy_xpyd_round_robin_arm_and_health():
+    for p_count, d_count in ((1, 2), (2, 1), (2, 2), (2, 3)):
+        prefills = {f"prefill-{i}": None for i in range(p_count)}
+        decodes = {f"decode-{j}": None for j in range(d_count)}
+        producers = {name: f"eng-{name}" for name in prefills}
+        proxy = PDProxy(prefills, decodes, producers, 3, lambda: True)
+        seen = [proxy._next_serving_pair() for _ in range(p_count * d_count)]
+        assert len(seen) == len(set(seen)) == p_count * d_count
+        assert {p for p, _ in seen} == set(prefills)
+        assert {d for _, d in seen} == set(decodes)
+
+    class HealthSide:
+        def __init__(self, status=200):
+            self.status = status
+
+        def _request_raw(self, method, path, *, deadline):
+            return self.status, b"{}"
+
+    p0, p1 = HealthSide(200), HealthSide(200)
+    d0, d1 = HealthSide(200), HealthSide(200)
+    proxy = PDProxy(
+        {"prefill-0": p0, "prefill-1": p1},
+        {"decode-0": d0, "decode-1": d1},
+        {"prefill-0": "eng-p0", "prefill-1": "eng-p1"},
+        3,
+        lambda: True,
+    )
+    deadline = monotonic() + 5
+    url = proxy.listen()
+    try:
+        # Probe targeting selects explicit (prefill_name, decode_name) and rejects unknown names.
+        with pytest.raises(BoxError, match="unknown instance"):
+            proxy.arm("prefill-9", "decode-0")
+        key = proxy.arm("prefill-1", "decode-0")
+        proxy.resume(1)
+        routed = []
+
+        def fake_transfer_pair(p_name, d_name, path, body, dl, deliver, req_key, gen):
+            routed.append((p_name, d_name, req_key))
+            return {
+                "ext_id": req_key,
+                "group_generation": gen,
+                "prefill_name": p_name,
+                "decode_name": d_name,
+            }
+
+        proxy._transfer_pair = fake_transfer_pair
+        proxy.forward(COMPLETION, {}, deadline, lambda *_: None, probe=key)
+        assert routed == [("prefill-1", "decode-0", key)]
+
+        # /health requires all prefill and decode instances to return 200.
+        proxy.drain(deadline)
+        proxy.resume(1, serving=True)
+        with urlopen(url + "/health", timeout=4) as resp:
+            assert resp.status == 200
+        d1.status = 503
+        with pytest.raises(HTTPError) as caught:
+            urlopen(url + "/health", timeout=4)
+        assert caught.value.code == 503
+        d1.status = 200
+        p1.status = 503
+        with pytest.raises(HTTPError) as caught:
+            urlopen(url + "/health", timeout=4)
+        assert caught.value.code == 503
+    finally:
+        assert proxy.close(deadline)
+
+
+def test_verify_transfers_xpyd_and_fault_rejection():
+    p_names = ("prefill-0", "prefill-1")
+    d_names = ("decode-0", "decode-1")
+    records = [
+        dict(
+            p_req_id="p0-1",
+            d_prefix="d0-1",
+            remote_engine_id="eng-p0",
+            remote_block_ids=[[1]],
+            prefill_name="prefill-0",
+            decode_name="decode-0",
+        ),
+        dict(
+            p_req_id="p1-1",
+            d_prefix="d1-1",
+            remote_engine_id="eng-p1",
+            remote_block_ids=[[2]],
+            prefill_name="prefill-1",
+            decode_name="decode-1",
+        ),
+    ]
+    receipts = {
+        "prefill-0": {
+            "engine_id": "eng-p0",
+            "requests": {"p0-1": dict(finished_sending=True, offered_blocks=1)},
+        },
+        "prefill-1": {
+            "engine_id": "eng-p1",
+            "requests": {"p1-1": dict(finished_sending=True, offered_blocks=1)},
+        },
+        "decode-0": {
+            "requests": {
+                "d0-1-00000001": dict(
+                    remote_request_id="p0-1",
+                    consumed=True,
+                    failed=False,
+                    status="FINISHED_STOPPED",
+                    external_tokens=4,
+                )
+            }
+        },
+        "decode-1": {
+            "requests": {
+                "d1-1-00000002": dict(
+                    remote_request_id="p1-1",
+                    consumed=True,
+                    failed=False,
+                    status="FINISHED_STOPPED",
+                    external_tokens=4,
+                )
+            }
+        },
+    }
+    _verify_transfers(
+        [dict(r) for r in records], receipts, prefill_names=p_names, decode_names=d_names
+    )
+
+    # Missing instance names in multi-instance mode must fail closed.
+    unnamed = [dict(r) for r in records]
+    unnamed[0].pop("prefill_name")
+    with pytest.raises(BoxError, match="unknown PD transfer instance"):
+        _verify_transfers(unnamed, receipts, prefill_names=p_names, decode_names=d_names)
+
+    # Cross-instance engine_id mismatch must fail closed.
+    wrong_engine = [dict(r) for r in records]
+    wrong_engine[0]["remote_engine_id"] = "eng-p1"
+    with pytest.raises(BoxError, match="stale PD transfer"):
+        _verify_transfers(wrong_engine, receipts, prefill_names=p_names, decode_names=d_names)
+
+    # Unaccounted request on decode-1 must fail closed.
+    extra_receipts = {
+        **receipts,
+        "decode-1": {
+            "requests": {
+                **receipts["decode-1"]["requests"],
+                "d1-extra-00000003": dict(
+                    remote_request_id="p1-extra",
+                    consumed=True,
+                    failed=False,
+                    status="FINISHED_STOPPED",
+                    external_tokens=4,
+                ),
+            }
+        },
+    }
+    with pytest.raises(BoxError, match="unaccounted"):
+        _verify_transfers(
+            [dict(r) for r in records], extra_receipts, prefill_names=p_names, decode_names=d_names
+        )
+
+
+def test_disaggregated_pd_lab_xpyd_recapture_and_failure_isolation():
+    from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
+    from inferrsi.box.protocol import Command, decode
+
+    resources = dict(hbm_released=True, transport_closed=True)
+    p_mods = ("vllm_ascend.p", "vllm_ascend.s")
+    d_mods = ("vllm_ascend.d", "vllm_ascend.s")
+    p_hashes = {"vllm_ascend.p": "hp", "vllm_ascend.s": "hs"}
+    d_hashes = {"vllm_ascend.d": "hd", "vllm_ascend.s": "hs"}
+    decode_args = {
+        "enforce_eager": False,
+        "compilation_config": {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
+    }
+    deadline = monotonic() + 10
+
+    # 1. Start rejects mixed eager/graph across decode instances.
+    mixed_d_lab = DisaggregatedPDLab(
+        {
+            "prefill": _make_fake_pd_side(
+                "prefill", "eng-p", p_mods, p_hashes,
+                engine_args={"enforce_eager": True}, graphs_enabled=False,
+            )
+        },
+        {
+            "decode-0": _make_fake_pd_side(
+                "decode-0", "eng-d0", d_mods, d_hashes,
+                engine_args=decode_args, graphs_enabled=True,
+            ),
+            "decode-1": _make_fake_pd_side(
+                "decode-1", "eng-d1", d_mods, d_hashes,
+                engine_args={"enforce_eager": True}, graphs_enabled=False,
+            ),
+        },
+        "lease",
+        timeout=5,
+        cleanup_resources=lambda _: {
+            "prefill": resources, "decode-0": resources, "decode-1": resources
+        },
+    )
+    with pytest.raises(BoxError, match="PD preflight rejected"):
+        mixed_d_lab.start(deadline)
+    assert mixed_d_lab.isolated and mixed_d_lab.cleanup(deadline)
+
+    # 2. Start rejects divergent loaded modules within the same role (2P1D).
+    div_p_lab = DisaggregatedPDLab(
+        {
+            "prefill-0": _make_fake_pd_side("prefill-0", "eng-p0", p_mods, p_hashes),
+            "prefill-1": _make_fake_pd_side(
+                "prefill-1", "eng-p1", ("vllm_ascend.p",), {"vllm_ascend.p": "hp"}
+            ),
+        },
+        {"decode": _make_fake_pd_side("decode", "eng-d", d_mods, d_hashes)},
+        "lease",
+        timeout=5,
+        cleanup_resources=lambda _: {
+            "prefill-0": resources, "prefill-1": resources, "decode": resources
+        },
+    )
+    with pytest.raises(BoxError, match="PD preflight rejected"):
+        div_p_lab.start(deadline)
+    assert div_p_lab.isolated and div_p_lab.cleanup(deadline)
+
+    # 3. 1P2D Decode ACLGraph forwards recapture to BOTH decode-0 and decode-1, not prefill.
+    p = _make_fake_pd_side(
+        "prefill", "eng-p", p_mods, p_hashes,
+        engine_args={"enforce_eager": True}, graphs_enabled=False,
+    )
+    d0 = _make_fake_pd_side(
+        "decode-0", "eng-d0", d_mods, d_hashes, engine_args=decode_args, graphs_enabled=True
+    )
+    d1 = _make_fake_pd_side(
+        "decode-1", "eng-d1", d_mods, d_hashes, engine_args=decode_args, graphs_enabled=True
+    )
+    lab = DisaggregatedPDLab(
+        {"prefill": p},
+        {"decode-0": d0, "decode-1": d1},
+        "lease",
+        timeout=5,
+        cleanup_resources=lambda _: {
+            "prefill": resources, "decode-0": resources, "decode-1": resources
+        },
+    )
+    try:
+        lab.start(deadline)
+        assert lab.graph_sides == frozenset({"decode-0", "decode-1"})
+        assert lab._probe_pairs() == (("prefill", "decode-0"), ("prefill", "decode-1"))
+        lab._parent_output = ("ok", [1])
+        patch_payload = CompoundPatchSpec(
+            "p-1p2d",
+            (
+                PatchSpec(
+                    "p-1p2d",
+                    "vllm_ascend.s",
+                    lab._identity.instance_id,
+                    lab._identity.generation,
+                    "hs",
+                    ("f",),
+                    "def f(): return 2\n",
+                ),
+            ),
+        ).payload()
+        cmd = Command(
+            "install", "op-1p2d-in", "tx-1p2d-in", deadline, lab._identity,
+            {**patch_payload, "rebuild": ["recapture"], "sizes": [1], "release_old": True},
+        )
+        res = decode(lab.exchange(cmd.wire(), deadline, None))
+        assert res["code"] == "ok" and res["phase"] == "committed"
+        assert res["details"]["graphs"] == {
+            "captured_sizes": [1],
+            "eager_sizes": [2],
+            "release_old": True,
+        }
+        assert not (set(p.state["committed"][-1].payload) & {"rebuild", "sizes", "release_old"})
+        for d_side in (d0, d1):
+            assert d_side.state["committed"][-1].payload["rebuild"] == ["recapture"]
+            assert d_side.state["committed"][-1].payload["sizes"] == [1]
+            assert d_side.state["committed"][-1].payload["release_old"] is True
+
+        un_cmd = Command(
+            "uninstall", "op-1p2d-un", "tx-1p2d-un", deadline, lab._identity,
+            {"patch_id": "p-1p2d", "rebuild": ["recapture"], "sizes": [1]},
+        )
+        un_res = decode(lab.exchange(un_cmd.wire(), deadline, None))
+        assert un_res["code"] == "ok"
+        assert p.state["committed"][-1].payload == {"patch_id": "p-1p2d"}
+        for d_side in (d0, d1):
+            assert d_side.state["committed"][-1].payload == {
+                "patch_id": "p-1p2d",
+                "rebuild": ["recapture"],
+                "sizes": [1],
+            }
+    finally:
+        assert lab.cleanup(deadline)
+
+    # 4. Commit failure on decode-1 isolates entire 1P2D group and verifies full cleanup.
+    fp = _make_fake_pd_side(
+        "prefill", "eng-p", p_mods, p_hashes,
+        engine_args={"enforce_eager": True}, graphs_enabled=False,
+    )
+    fd0 = _make_fake_pd_side(
+        "decode-0", "eng-d0", d_mods, d_hashes, engine_args=decode_args, graphs_enabled=True
+    )
+    fd1 = _make_fake_pd_side(
+        "decode-1", "eng-d1", d_mods, d_hashes,
+        engine_args=decode_args, graphs_enabled=True, commit_fail=True,
+    )
+    fault_lab = DisaggregatedPDLab(
+        {"prefill": fp},
+        {"decode-0": fd0, "decode-1": fd1},
+        "lease",
+        timeout=5,
+        cleanup_resources=lambda _: {
+            "prefill": resources, "decode-0": resources, "decode-1": resources
+        },
+    )
+    try:
+        fault_lab.start(deadline)
+        fault_lab._parent_output = ("ok", [1])
+        patch_payload = CompoundPatchSpec(
+            "p-1p2d-fail",
+            (
+                PatchSpec(
+                    "p-1p2d-fail",
+                    "vllm_ascend.s",
+                    fault_lab._identity.instance_id,
+                    fault_lab._identity.generation,
+                    "hs",
+                    ("f",),
+                    "def f(): return 2\n",
+                ),
+            ),
+        ).payload()
+        cmd = Command(
+            "install", "op-1p2d-fail", "tx-1p2d-fail", deadline, fault_lab._identity,
+            {**patch_payload, "rebuild": ["recapture"]},
+        )
+        with pytest.raises(BoxError):
+            fault_lab.exchange(cmd.wire(), deadline, None)
+        assert fault_lab.isolated
+        assert not fp.state["finalized"]
+        assert not fd0.state["finalized"]
+        assert not fd1.state["finalized"]
+    finally:
+        assert fault_lab.cleanup(deadline)
+        assert fault_lab.cleanup_proof["domain_empty"]
