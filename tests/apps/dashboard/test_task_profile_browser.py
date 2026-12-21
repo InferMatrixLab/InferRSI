@@ -92,6 +92,46 @@ def test_search_graph_tracks_recorded_edges_without_timing(browser, tmp_path):
         page.close()
 
 
+def test_search_link_opens_proposal_without_assigning_either_retry(browser, tmp_path):
+    from inferrsi.apps.views.dashboard import write_dashboard
+    from tests.apps.test_optimization_story import (
+        campaign,
+        log_document,
+        make_run,
+        write_json,
+        write_log,
+    )
+
+    write_log(tmp_path, log_document(campaign(tmp_path)))
+    make_run(tmp_path, "run-retry", 7.5)
+    write_json(tmp_path / "candidates/retry/candidate.json", {
+        "candidate_id": "a", "round": 1, "run_id": "run-retry", "title": "Retry A",
+    })
+    page = browser.new_page()
+    try:
+        page.goto(write_dashboard(tmp_path).as_uri())
+        primary = page.locator("#primary-trace")
+        link = primary.locator('#searchInfo [data-attempt="round-1:a"]')
+        assert link.count() == 1
+        link.click()
+        detail = primary.locator("#detail")
+        assert "round-1:a" in detail.inner_text()
+        assert detail.locator("table").count() == 0
+        assert primary.locator(".metric", has_text="采纳").locator("b").inner_text() == "1"
+        for run_id, value in (("run-a", "104"), ("run-retry", "107.5")):
+            row = primary.locator(".attempts tr[data-index]", has_text=run_id)
+            assert row.count() == 1
+            row.click()
+            assert "独立评测" in detail.inner_text()
+            assert value in detail.locator("tr", has_text="candidate_median").inner_text()
+        primary.locator('nav [data-page="search"]').click()
+        link.click()
+        assert "round-1:a" in detail.inner_text()
+        assert detail.locator("table").count() == 0
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("live", [False, True])
 @pytest.mark.parametrize("profile_first", [False, True])
 def test_native_entry_search_and_evidence_navigation(browser, tmp_path, live, profile_first):

@@ -64,7 +64,7 @@ def review(cases, *, sources=(), audit=None, checkout_head="local", prefer_searc
 
 
 def _attach_evaluations(attempts, evaluations):
-    """Only bind one unambiguous run. Keep unlogged candidates independently visible."""
+    """Attach unique runs to proposals and retain every other evaluation separately."""
     counts = Counter(r["candidate_id"] for r in evaluations)
     runs = Counter(r["extensions"]["run_id"] for r in evaluations)
     proposals = {(r["round"], r["candidate_id"]): r for r in attempts}
@@ -72,12 +72,16 @@ def _attach_evaluations(attempts, evaluations):
         key = row["round"], row["candidate_id"]
         entry = proposals.get(key)
         run = row["extensions"]["run_id"]
-        if entry is None:
-            attempts.append(row)
-        elif run and runs[run] == counts[row["candidate_id"]] == 1:
+        if entry is not None and run and runs[run] == counts[row["candidate_id"]] == 1:
             for field in ("metrics", "verdict", "quality_verdict", "status"):
                 entry[field] = row[field]
             entry["extensions"]["run_id"] = run
+            continue
+        if entry is not None:
+            # The native decision belongs to the proposal, not to each retry.
+            row = {**row, "decision": None,
+                   "extensions": {**row["extensions"], "binding": "ambiguous"}}
+        attempts.append(row)
 
 
 def from_search(path, *, profile=None, feedback=None, evaluations=()):

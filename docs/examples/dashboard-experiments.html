@@ -699,7 +699,8 @@ function spInspect(n) {
     const matches = currentCase().attempts.filter((row) =>
       s.attempt_id
         ? row.attempt_id === s.attempt_id
-        : n.item.candidate_id && row.round === s.round && row.candidate_id === n.item.candidate_id
+        : row.extensions.binding !== 'ambiguous' && n.item.candidate_id &&
+          row.round === s.round && row.candidate_id === n.item.candidate_id
     );
     if (matches.length === 1)
       attemptLink = `<button class="checklink" data-attempt="${esc(matches[0].attempt_id)}">回溯本次尝试 →</button>`;
@@ -1061,8 +1062,11 @@ let page = 'review',
   mode = 'attempts',
   focus = 0;
 const currentCase = () => cases[subject];
-const itemName = (r) =>
-  r.candidate_id || r.extensions.selection || r.extensions.candidate_sha256 || r.attempt_id;
+const itemName = (r) => {
+  if (r.extensions.binding === 'ambiguous')
+    return [r.candidate_id, r.extensions.run_id, r.attempt_id].filter(Boolean).join(' · ');
+  return r.candidate_id || r.extensions.selection || r.extensions.candidate_sha256 || r.attempt_id;
+};
 const step = (r) => r.decision || r.status || r.phase;
 const num = (r, i) =>
   mode === 'controls'
@@ -1111,6 +1115,7 @@ function details(r, i) {
       : '';
   return `<div class="line"><h2>${esc(num(r, i))} · ${mode === 'controls' ? '对照' : '尝试'} ${i + 1}</h2>${badge(step(r))}</div>
     <div class="identity mono">${esc(itemName(r))}</div><div class="line small">${results}</div>
+    ${r.extensions.binding === 'ambiguous' ? '<p class="hint warn">独立评测 · 无法唯一绑定提案，结果单独保留。</p>' : ''}
     ${conflict}${note}${block('测量记录', metrics)}
     ${block('证据定位', `<code>${esc(r.ref || r.attempt_id)}</code>`)}
     ${extras('来源字段', r.extensions)}`;

@@ -343,7 +343,8 @@ function spInspect(n) {
     const matches = currentCase().attempts.filter((row) =>
       s.attempt_id
         ? row.attempt_id === s.attempt_id
-        : n.item.candidate_id && row.round === s.round && row.candidate_id === n.item.candidate_id
+        : row.extensions.binding !== 'ambiguous' && n.item.candidate_id &&
+          row.round === s.round && row.candidate_id === n.item.candidate_id
     );
     if (matches.length === 1)
       attemptLink = `<button class="checklink" data-attempt="${esc(matches[0].attempt_id)}">回溯本次尝试 →</button>`;

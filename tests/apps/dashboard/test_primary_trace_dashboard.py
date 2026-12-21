@@ -105,21 +105,50 @@ def test_manual_review_binds_results_without_copying_native_details(logged_view)
     assert any(m["name"] == "improvement_pct" and m["value"] == 4 for m in first["metrics"])
 
 
-@pytest.mark.parametrize("conflict", ["retry", "shared-run", "wrong-round"])
-def test_no_implicit_measurement_join(tmp_path, logged_view, conflict):
+@pytest.mark.parametrize("conflict", ["retry", "shared-run", "missing-run", "wrong-round"])
+def test_unbound_evaluations_keep_their_measurements_separate(tmp_path, logged_view, conflict):
     from inferrsi.apps.views.case_trace import native_review
 
     data = logged_view["data"]
     a, b = data["candidates"]
     if conflict == "retry":
-        data["candidates"].append({**a, "run_id": "retry"})
+        data["candidates"].append({**a, "run_id": "retry", "candidate_median": 98,
+                                   "improvement_pct": -2, "verdict": "FAIL"})
     elif conflict == "shared-run":
         b["run_id"] = a["run_id"]
+    elif conflict == "missing-run":
+        a["run_id"] = None
     else:
         a["round"] += 1
-    first = native_review(tmp_path, data)["cases"][0]["attempts"][0]
-    assert first["metrics"] == [] and first["verdict"] is None
-    assert "run_id" not in first["extensions"]
+
+    case, = native_review(tmp_path, data)["cases"]
+    rows = case["attempts"]
+    proposals = {r["candidate_id"]: r for r in rows if r["phase"] == "search"}
+    unbound = {"a", "b"} if conflict == "shared-run" else {"a"}
+    expected = [c for c in data["candidates"] if c["candidate_id"] in unbound]
+    assert case["coverage"]["attempts"] == len(rows) == 2 + len(expected)
+    assert len({r["attempt_id"] for r in rows}) == len(rows)
+    assert case["coverage"]["measured_attempts"] == len(data["candidates"])
+    assert proposals["a"]["decision"] == "adopted"
+    if "b" not in unbound:
+        assert proposals["b"]["extensions"]["run_id"] == "run-b"
+    for name in unbound:
+        proposal = proposals[name]
+        assert proposal["metrics"] == [] and "run_id" not in proposal["extensions"]
+        assert all(proposal[k] is None for k in ("verdict", "quality_verdict", "status"))
+
+    separate = [r for r in rows if r["phase"] == "evaluation"]
+    for row, source in zip(separate, expected, strict=True):
+        if conflict != "wrong-round":
+            assert row["decision"] is None and row["extensions"]["binding"] == "ambiguous"
+        assert row["option_ids"] == [] and row["knowledge_refs"] == []
+        assert row["candidate_id"] == source["candidate_id"] and row["round"] == source["round"]
+        assert row["extensions"]["run_id"] == source["run_id"]
+        assert row["verdict"] == source["verdict"] and row["quality_verdict"] == source["quality"]
+        assert row["status"] == source["state"]
+        assert {m["name"]: m["value"] for m in row["metrics"]} == {
+            k: source[k] for k in ("baseline_median", "candidate_median", "improvement_pct")
+        }
 
 
 def test_bad_capture_or_ambiguous_proposal_never_hides_the_recorded_runs(tmp_path, logged_view):
