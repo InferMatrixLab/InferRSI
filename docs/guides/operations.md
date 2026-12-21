@@ -661,6 +661,24 @@ negative control changes only the attempt ID. The bound request returns
 corresponding native wait rejects the unknown attempt. Synthetic contract data,
 not a hardware result. No pool promotion, Final or publication occurs.
 
+### Rehearse a single CPU Final
+
+The [Slice 2.3 example](../../trace/stream_pool_cpu/final.md) creates one
+CPU search, reserves one Final under the search ID and verifies the result
+through the existing two-slot projection. The second slot stays idle.
+
+```bash
+python trace/stream_pool_cpu/rehearse.py "$new_root" --case lost-reply
+python trace/stream_pool_cpu/rehearse.py "$new_root" --reconcile
+```
+
+Use a fresh private directory for each search. Supply every other existing
+pool, work and session root with repeated `--exclude-root` arguments in the
+same order on both commands. Readback never dispatches a Final. Check
+`report.json` and the current `final-pool/control/final/<search_id>/operation.json`
+before interpreting a missing response. Synthetic contract data, not a hardware
+result. The independent holdouts are simulated and publication is disabled.
+
 ### Collect settled service records
 
 Stop all writers or use an offline copy of each single-stage service

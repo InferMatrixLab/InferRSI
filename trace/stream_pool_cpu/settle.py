@@ -53,7 +53,7 @@ def _collect(evidence, name, request):
     return process.returncode, json.loads(process.stdout)
 
 
-def execute(root, *, case="normal", other_roots=()):
+def execute(root, *, case="normal", other_roots=(), pool_id=None):
     """Create private inputs, then retain public replies separately from the pool journal."""
     if case not in ("normal", "lost-reply", "rejected"):
         raise ValueError("Unknown CPU case")
@@ -71,6 +71,7 @@ def execute(root, *, case="normal", other_roots=()):
     pool.mkdir()
     evidence.mkdir()
     counts = Counter()
+    pool_id = uuid.uuid4().hex if pool_id is None else pool_id
 
     def run(request):
         name = type(request).__name__
@@ -115,7 +116,7 @@ def execute(root, *, case="normal", other_roots=()):
         "candidate_id": "order", "baseline_revision": baseline_revision,
         "revision": _git(project, "rev-parse", "HEAD"),
         "protocol_id": json.loads((work / "evaluation.json").read_bytes())["protocol_id"],
-        "pool_id": uuid.uuid4().hex, "slot_id": "A", "slot_generation": 1,
+        "pool_id": pool_id, "slot_id": "A", "slot_generation": 1,
         "operation_id": uuid.uuid4().hex, "reference_epoch": baseline["reference_epoch"],
     }
     _write(evidence / "input.json", identity)

@@ -11,6 +11,9 @@ Git revisions. It does not load the scheduler change.
 identity, settlement, accounting and cleanup. It grants no promotion and
 does not run a Final, request a device or publish a result.
 
+For the [Slice 2.3 Final rehearsal](final.md), start with its own entry point.
+It reserves a separate Final pool before starting this same CPU search.
+
 ## Reproduce
 
 Run from the checkout with Git, Python 3.10 or later, the project dependencies
