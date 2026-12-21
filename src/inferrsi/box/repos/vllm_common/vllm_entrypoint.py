@@ -37,6 +37,7 @@ _ALLOWED_BODY_KEYS = frozenset({"method", "args", "kwargs", "timeout"})
 _ATTACHED_ATTR = "_inferrsi_box_collective_rpc_attached"
 _ORIGINAL_BUILD_APP_ATTR = "_inferrsi_box_original_build_app"
 _TIMEOUT_GRACE_SECONDS = 5.0
+_MAX_TIMEOUT_SECONDS = 86_400.0
 _MAX_SCRIPT_INSPECT_BYTES = 4096
 _PYTHON_BASENAME_RE = re.compile(r"python(?:3(?:\.\d+)?)?")
 
@@ -47,6 +48,12 @@ def _resolve_token(token: str | None) -> str:
         raise RuntimeError(
             f"Box all-DP collective_rpc requires a non-empty {CONTROL_TOKEN_ENV} token"
         )
+    try:
+        resolved.encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise RuntimeError(
+            f"Box all-DP collective_rpc {CONTROL_TOKEN_ENV} token must be ASCII"
+        ) from exc
     return resolved
 
 
@@ -76,19 +83,28 @@ def _parse_rpc_payload(
         raise ValueError("'kwargs' must be an object mapping strings to strings or null")
 
     timeout = body.get("timeout")
-    if timeout is not None and (
-        isinstance(timeout, bool)
-        or not isinstance(timeout, (int, float))
-        or not math.isfinite(timeout)
-        or timeout <= 0
-    ):
-        raise ValueError("'timeout' must be a positive finite number or null")
+    timeout_val: float | None = None
+    if timeout is not None:
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+            raise ValueError("'timeout' must be a positive finite number or null")
+        try:
+            timeout_val = float(timeout)
+        except OverflowError as exc:
+            raise ValueError("'timeout' exceeds finite float range") from exc
+        if (
+            not math.isfinite(timeout_val)
+            or timeout_val <= 0
+            or timeout_val > _MAX_TIMEOUT_SECONDS
+        ):
+            raise ValueError(
+                f"'timeout' must be a positive finite number <= {_MAX_TIMEOUT_SECONDS:g} or null"
+            )
 
     return (
         method,
         tuple(raw_args),
         dict(raw_kwargs),
-        float(timeout) if timeout is not None else None,
+        timeout_val,
     )
 
 
@@ -161,13 +177,23 @@ def attach_box_collective_rpc(app: Any, *, token: str | None = None) -> Any:
     from fastapi import HTTPException, Request
     from fastapi.responses import JSONResponse, Response
 
-    expected_header = f"Bearer {expected_token}"
+    expected_header_bytes = f"Bearer {expected_token}".encode("ascii")
 
     async def box_collective_rpc(raw_request):
         auth_header = raw_request.headers.get("authorization", "")
-        if not isinstance(auth_header, str) or not hmac.compare_digest(
-            auth_header, expected_header
-        ):
+        if not isinstance(auth_header, str):
+            raise HTTPException(
+                status_code=HTTPStatus.UNAUTHORIZED.value,
+                detail="Invalid Box control token",
+            )
+        try:
+            auth_bytes = auth_header.encode("ascii")
+        except UnicodeEncodeError as exc:
+            raise HTTPException(
+                status_code=HTTPStatus.UNAUTHORIZED.value,
+                detail="Invalid Box control token",
+            ) from exc
+        if not hmac.compare_digest(auth_bytes, expected_header_bytes):
             raise HTTPException(
                 status_code=HTTPStatus.UNAUTHORIZED.value,
                 detail="Invalid Box control token",

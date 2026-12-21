@@ -140,6 +140,8 @@ def test_attach_box_collective_rpc_gathers_all_dp_engines_and_validates(
 
     with pytest.raises(RuntimeError, match=CONTROL_TOKEN_ENV):
         attach_box_collective_rpc(app, token="")
+    with pytest.raises(RuntimeError, match="ASCII"):
+        attach_box_collective_rpc(app, token="non-ascii-\u00e9")
 
     assert attach_box_collective_rpc(app, token="secret-token") is app
     # Second attachment is idempotent and registers no duplicate route.
@@ -163,8 +165,14 @@ def test_attach_box_collective_rpc_gathers_all_dp_engines_and_validates(
 
     app.state.engine_client = SimpleNamespace(engine_core=_FakeDPLBCore())
 
-    # Reject missing or wrong Bearer token before touching engine_core.
-    for bad_headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": "Basic secret"}):
+    # Reject missing, wrong, non-ASCII, or surrogate Bearer tokens before touching engine_core.
+    for bad_headers in (
+        {},
+        {"Authorization": "Bearer wrong"},
+        {"Authorization": "Basic secret"},
+        {"Authorization": "Bearer \u00e9"},
+        {"Authorization": "Bearer \ud800"},
+    ):
         req = _FakeRequest(app, b'{"method":"box_boot_json"}', headers=bad_headers)
         with pytest.raises(_FakeHTTPException) as exc:
             asyncio.run(handler(req))
@@ -194,6 +202,20 @@ def test_attach_box_collective_rpc_gathers_all_dp_engines_and_validates(
         ("collective_rpc", ("box_pd_status", 4.5, ("status", None), {"scope": "all"}))
     ]
 
+    # Exact upper-bound timeout is accepted; above-bound and float-overflow integers return 400.
+    max_timeout = vllm_entrypoint._MAX_TIMEOUT_SECONDS
+    max_req = _FakeRequest(
+        app,
+        json.dumps({"method": "m", "timeout": max_timeout}).encode("utf-8"),
+        headers=auth,
+    )
+    max_resp = asyncio.run(handler(max_req))
+    assert max_resp.status_code == 200
+    assert seen_calls[-1] == ("collective_rpc", ("m", float(max_timeout), (), {}))
+
+    huge_int_timeout = f'{{"method":"m","timeout":{"1" + "0" * 400}}}'.encode("ascii")
+    over_max_timeout = json.dumps({"method": "m", "timeout": max_timeout + 0.5}).encode("ascii")
+
     # Validation errors return HTTP 400.
     for bad_body in (
         b"{not-json",
@@ -206,6 +228,10 @@ def test_attach_box_collective_rpc_gathers_all_dp_engines_and_validates(
         b'{"method":"m","timeout":true}',
         b'{"method":"m","timeout":0}',
         b'{"method":"m","timeout":-1}',
+        b'{"method":"m","timeout":1e500}',
+        b'{"method":"m","timeout":1e308}',
+        huge_int_timeout,
+        over_max_timeout,
     ):
         with pytest.raises(_FakeHTTPException) as exc:
             asyncio.run(handler(_FakeRequest(app, bad_body, headers=auth)))
