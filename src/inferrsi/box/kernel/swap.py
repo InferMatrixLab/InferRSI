@@ -169,6 +169,17 @@ def _staged_class_mro(definition):
     return tuple(mro)
 
 
+@cache
+def _has_attribute_columns() -> bool:
+    # This module's bytecode cache may have been written with different debug ranges.
+    probe = compile("obj.attr", "<box>", "eval", dont_inherit=True)
+    for instruction in dis.get_instructions(probe):
+        if instruction.opname == "LOAD_ATTR":
+            positions = getattr(instruction, "positions", None)
+            return positions is not None and None not in positions
+    return False
+
+
 def _mark_attribute_lines(tree):
     """Give attribute loads distinct line numbers in the validation-only AST."""
     nodes = tuple(ast.walk(tree))
@@ -587,8 +598,8 @@ def validate_method_removals(entries):
             bindings.append((path, owner, descriptor))
 
         # Unchanged live functions can still have line positions from an earlier source layout.
-        if sys.version_info < (3, 11):
-            # CPython 3.10 reports lines for member loads but has no bytecode columns.
+        if not _has_attribute_columns():
+            # CPython 3.10 and interpreters with debug ranges disabled only report lines.
             _mark_attribute_lines(tree)
         compiled = _compile(tree, str(module.path))
         calls = _call_shapes(tree)
