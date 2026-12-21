@@ -1,0 +1,46 @@
+{
+  "revision": "db9527a46873454610df6dbedf79a36d6bf1a7f6",
+  "archive": "e20baf18e40f88446f745999379db04c8f88c173dc7afde5dc6b869c06299ad0",
+  "python": "cpython-312",
+  "torch": "2.13.0+cpu",
+  "wheel": "torch-2.13.0+cpu-cp312-cp312-manylinux_2_28_x86_64.whl",
+  "wheel_sha256": "4ca4a9394b0c771238a4f73590fdbbc4debad85ed0fa63d026ae1b085da7d6e2",
+  "timeout_seconds": 240,
+  "files": {
+    "adapter.py": "a4b1d7f9aa953c25993ee97b1da21ded4910750c5c4bac85d016504228188090",
+    "requirements.txt": "2f80cbb9955b1b6883c9db787f138c65f329a3b45e76be3ccc8bf819c0ff8183",
+    "cases/config.json": "23cd7eeca7ec6d83b50c74ac8676c2fbdd6d982fa605b1fce374fa1fe9d529f4",
+    "cases/scenarios.json": "b74f0cc247fcf30f72756e937063cb1b972b3602eba12b0ae0c08e5cfd131735"
+  },
+  "sources": {
+    "vllm/v1/request.py": "dd7c30bf8b0894dc123a739c299c0133566f8cc075b081e45905f1c29506e69d",
+    "vllm/v1/core/sched/scheduler.py": "f820bee4f42b878b262a30f3728a97d7413477b2a277748e20f2528ac2ec2f2a",
+    "vllm/v1/core/single_type_kv_cache_manager.py": "3a3cb20bd6aa1e0ad46471fc9e5e01ee5797ab4bb759e00ef5fb309d2830db13"
+  },
+  "edits": {
+    "order": {
+      "file": "vllm/v1/request.py",
+      "after": 364,
+      "patch": "73571472ca0fee86914cc4ba741a2fc6b4f1cd8078b3842183972df81ef1f795",
+      "result": "cb0bae63b751140c49593d18632d9a419fc56c46c2ae75e12d5be105c9ff8370"
+    },
+    "chunk": {
+      "file": "vllm/v1/core/sched/scheduler.py",
+      "after": 2049,
+      "patch": "d202cec41d00faf47e606182ad8dd0c22fb3591f428a3b7076e07f52db09a86c",
+      "result": "28b26882f8ce262d437b59e7f3f1e0c91ef5ea2e307745045b39f80ba9242653"
+    },
+    "shared": {
+      "file": "vllm/v1/core/single_type_kv_cache_manager.py",
+      "after": 406,
+      "patch": "0eb106b3ae917b8758fad95605c729aa9d315c0d37f7ea2dbcd8e1990f0a3c16",
+      "result": "aa48c3bcf95f25eb704bbf652d7ba90ad49fa85f61e04f67ee0f5e9ddf926149"
+    },
+    "cancel": {
+      "file": "vllm/v1/core/sched/scheduler.py",
+      "after": 2039,
+      "patch": "191cae614afdddc8c1175e9ae2d566fc68511db6fc64078c11272421a6a9bd5f",
+      "result": "38ad36a3fa5fd1b534cae220c2cb94f7285cb95a75ba0e1bea9db62f428c3bfb"
+    }
+  }
+}

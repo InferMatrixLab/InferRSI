@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from inferrsi.knowledge.atomic.generation import filesystem_root
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from inferrsi.knowledge.skill_catalog import (
     skill_directories,
@@ -145,7 +146,12 @@ def test_two_real_consumers_resolve_one_authoritative_case():
         directory = skill_directory(ROOT, owner)
         case = skill_directory(ROOT, "inference-optimization-casebook") / "cases"
         relative = os.path.relpath(case / "admission-drain-occupancy.md", directory)
-        return skill_reference(ROOT, owner, Path(relative).as_posix())
+        reference = Path(relative).as_posix()
+        expected = skill_reference(ROOT, owner, reference)
+        if os.name == "nt":
+            extended = skill_reference(filesystem_root(ROOT), owner, reference)
+            assert extended == filesystem_root(expected)
+        return expected
 
     first = read_case("inference-benchmark-design")
     second = read_case("dense-performance-evidence")
@@ -164,6 +170,23 @@ def test_declared_reference_escape_and_missing_dependency_fail(tmp_path, referen
     (directory / "metadata.json").write_text(json.dumps({"references": [reference]}))
     with pytest.raises(ValueError, match="inside|Missing"):
         skill_reference(tmp_path, "selected", reference)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended paths")
+def test_extended_parent_fallback_cannot_leave_then_reenter_library(tmp_path):
+    root = tmp_path / "library"
+    owner = root / "selected"
+    owner.mkdir(parents=True)
+    (owner / "SKILL.md").write_text("---\nname: selected\ndescription: test\n---\n")
+    valid = "../shared.md"
+    reentry = "../../library/shared.md"
+    (root / "shared.md").write_text("shared")
+    (owner / "metadata.json").write_text(json.dumps({"references": [valid, reentry]}))
+    extended = filesystem_root(root)
+    assert skill_reference(extended, "selected", valid) == extended / "shared.md"
+    if ".." in (extended / "selected" / reentry).resolve().parts:
+        with pytest.raises(ValueError, match="inside"):
+            skill_reference(extended, "selected", reentry)
 
 
 @pytest.mark.parametrize("references", ["private-notes.md", None, ["notes.md", 3], {"notes.md": 1}])

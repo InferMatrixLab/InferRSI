@@ -542,7 +542,9 @@ class CatalogSelection:
             record = reader.records()[identity] if authority == "package" else {}
             try:
                 if record.get("index_type") == "packaged-skill":
-                    index = indexed_skill(record, view, bundle.content)
+                    index = indexed_skill(
+                        record, view, bundle.content, snapshot=bundle._skill_snapshot,
+                    )
                     if required_only:
                         core, required, optional = index
                         context, omission = context_view(

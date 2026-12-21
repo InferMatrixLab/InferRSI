@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from inferrsi.harness.executor import prepare_task_protocol, run_task_protocol
+from inferrsi.harness.executor import TaskProtocolError, prepare_task_protocol, run_task_protocol
 from tests.benchmark.engineering_task_support import load_task_module
 
 moe = load_task_module("moe-forward-npu", "benchmark")
@@ -22,10 +22,14 @@ def write(path, value):
 
 @pytest.fixture
 def transcript(tmp_path):
+    return _transcript(tmp_path, 1)
+
+
+def _transcript(tmp_path, pairs):
     candidate = tmp_path / "candidate.py"
     candidate.write_text("def compute(*args, **kwargs): pass\n", encoding="utf-8")
     output = tmp_path / "measurement"
-    identity = moe._prepare(candidate, output, 1)
+    identity = moe._prepare(candidate, output, pairs)
     launcher = output / "runner/launch.py"
     launcher.write_bytes(protocol.LAUNCHER_SOURCE.encode("utf-8"))
     identity["runner/launch.py"] = hashlib.sha256(launcher.read_bytes()).hexdigest()
@@ -35,8 +39,8 @@ def transcript(tmp_path):
     cases = []
     for case in task["cases"]:
         if case["measured"]:
-            samples = {"baseline": [12.0] * measure["samples_per_pair"],
-                       "candidate": [6.0] * measure["samples_per_pair"]}
+            count = pairs * measure["samples_per_pair"]
+            samples = {"baseline": [12.0] * count, "candidate": [6.0] * count}
             cases.append({"id": case["id"], "baseline_median_ms": 12.0,
                           "candidate_median_ms": 6.0, "speedup": 2.0,
                           "samples_ms": samples})
@@ -53,18 +57,26 @@ def transcript(tmp_path):
             if case["measured"]:
                 phases += [(base + 10 + i, "warmup", "standard", None, None)
                            for i in range(measure["warmups"])]
-                for sample in range(measure["samples_per_pair"]):
-                    phases += [(base + 100 + sample, "shape_warmup", "shape_warmup", 0, sample),
-                               (base + 100 + sample, "measurement", "standard", 0, sample)]
+                for pair in range(pairs):
+                    for sample in range(measure["samples_per_pair"]):
+                        seed = base + 100 + pair * 100 + sample
+                        phases += [(seed, "shape_warmup", "shape_warmup", pair, sample),
+                                   (seed, "measurement", "standard", pair, sample)]
             for seed, phase, variant, pair, sample in phases:
-                for label in ("baseline", "candidate"):
+                labels = ["baseline", "candidate"]
+                if pair is not None and pair % 2:
+                    labels.reverse()
+                data = f"{rank}-{seed}-{variant}".encode() if case["rank_tokens"][rank] else b""
+                for label in labels:
                     latency = (10.0 + 2 * rank) / (2 if label == "candidate" else 1)
                     call = {"case_id": case["id"], "seed": seed, "label": label,
                             "phase": phase, "variant": variant, "pair": pair, "sample": sample,
                             "included_in_score": phase == "measurement", "all_ranks_correct": True,
-                            "local_elapsed_ms": latency, "input_sha256": f"{rank}-{seed}-{variant}",
-                            "checks": {key: True for key in ("shape_dtype_device", "finite",
-                                       "values", "nrmse_pass", "input_parameters_preserved")}}
+                            "local_elapsed_ms": latency,
+                            "input_sha256": hashlib.sha256(data).hexdigest(),
+                            "checks": {"shape_dtype_device": True, "finite": True, "values": True,
+                                       "nrmse_pass": True, "input_parameters_preserved": True,
+                                       "nrmse": 0.0, "max_abs_error": 0.0}}
                     calls.append(call)
                     if phase == "measurement":
                         samples.append({key: call[key] for key in (
@@ -79,10 +91,10 @@ def transcript(tmp_path):
     write(output / "results/summary.json", summary)
     inner = {"status": "completed", "returncode": 0, "metric": 18.0, "metric_error": None}
     write(output / "execution/execution.json", inner)
-    settings = {"pairs": 1, "timeout_seconds": 900.0}
+    settings = {"pairs": pairs, "timeout_seconds": 900.0}
     guard = {"verified": True, "remaining": [], "signalled_pids": []}
-    result = protocol._adjudicate(output, inner, guard, identity, 1)
-    result.update(pairs=1, timeout_seconds=900.0, elapsed_seconds=2.0)
+    result = protocol._adjudicate(output, inner, guard, identity, pairs)
+    result.update(**settings, elapsed_seconds=2.0)
     write(output / "result.json", result)
     return tmp_path, settings
 
@@ -113,18 +125,96 @@ def rejection(transcript, *, cleanup=True, inner_status="failed", inner_code=1):
     write(output / "result.json", result)
 
 
-def test_complete_raw_result_runs_in_isolated_protocol_child(transcript):
+def _isolated_assessment(transcript):
     directory, settings = transcript
     source = Path(protocol.__file__)
-    result = run_task_protocol(source.parent, hashlib.sha256(source.read_bytes()).hexdigest(),
-                               "assess", directory=directory, settings=settings,
-                               execution={"status": "completed", "returncode": 0})
+    return run_task_protocol(source.parent, hashlib.sha256(source.read_bytes()).hexdigest(),
+                             "assess", directory=directory, settings=settings,
+                             execution={"status": "completed", "returncode": 0})
+
+
+def test_complete_raw_result_runs_in_isolated_protocol_child(transcript):
+    result = _isolated_assessment(transcript)
     assert result["status"] == "completed" and result["score"] == 2.0
     assert result["quality_passed"] is True
     assert len(result["case_metrics"]) == 3
     for name in ("results/rank-0.json", "results/rank-1.json", "results/summary.json",
                  "execution/execution.json", "task/optimization.py", "candidate/implementation.py"):
         assert "measurement/" + name in result["evidence_files"]
+
+
+@pytest.mark.parametrize("pairs", [2, 4])
+def test_multiple_pairs_preserve_the_full_task_score(tmp_path, pairs):
+    transcript = _transcript(tmp_path, pairs)
+    result = assess(transcript)
+    assert result["score"] == 2.0 and result["verdict"] == "PASS"
+    assert all(len(case["samples_ms"]["baseline"]) == 8 * pairs
+               for case in result["case_metrics"])
+    _, rank = document(transcript, "results/rank-0.json")
+    # All timed cases have tokens on both ranks. Only correctness calls see an empty rank.
+    empty = [call for call in rank["calls"] if call["case_id"] == "zero-input-rank"]
+    assert len(empty) == 4
+    assert all(call["phase"] == "correctness"
+               and call["input_sha256"] == hashlib.sha256(b"").hexdigest() for call in empty)
+
+
+def test_assessment_rejects_a_different_frozen_scorer_even_with_matching_identity(transcript):
+    path, identity = document(transcript, "identity.json")
+    scorer = path.parent / "task/optimization.py"
+    scorer.write_bytes(scorer.read_bytes() + b"\n# other revision\n")
+    identity["task/optimization.py"] = hashlib.sha256(scorer.read_bytes()).hexdigest()
+    write(path, identity)
+    with pytest.raises(ValueError, match="Evaluated task differs from the frozen task"):
+        assess(transcript)
+
+
+def test_isolated_replay_rejects_a_stale_score_without_blaming_the_candidate(transcript):
+    path, rank = document(transcript, "results/rank-0.json")
+    rank["calls"][0]["checks"]["nrmse"] = None
+    write(path, rank)
+    with pytest.raises(TaskProtocolError, match="disagrees with raw two-rank evidence"):
+        _isolated_assessment(transcript)
+    result = assess(transcript, status="failed", returncode=1)
+    assert result["verdict"] == "INCONCLUSIVE" and result["score"] is None
+    assert result["status"] == "infrastructure_failure"
+
+
+@pytest.mark.parametrize("change", [
+    "different_input", "timed_warmup", "repeated_sample", "late_warmup", "nrmse",
+    "odd_pair_forward", "odd_pair_warmup", "wrong_sample_order", "wrong_correctness_input",
+])
+def test_replay_refuses_a_stale_success_after_paired_evidence_changes(tmp_path, change):
+    transcript = _transcript(tmp_path, 2)
+    path, rank = document(transcript, "results/rank-1.json")
+    calls, samples = rank["calls"], rank["samples"]
+    index = next(i for i, c in enumerate(calls) if c["phase"] == "measurement" and c["pair"] == 1)
+    first = next(i for i, s in enumerate(samples) if s["pair"] == 1)
+    assert [c["label"] for c in calls[index:index + 2]] == ["candidate", "baseline"]
+    if change == "different_input":
+        calls[index]["input_sha256"] = samples[first]["input_sha256"] = "f" * 64
+    elif change == "timed_warmup":
+        for call in calls[index - 2:index]:
+            call["input_sha256"] = calls[index]["input_sha256"]
+    elif change == "repeated_sample":
+        for i in range(2):
+            calls[index + i]["input_sha256"] = samples[first + i]["input_sha256"] = (
+                samples[0]["input_sha256"])
+    elif change == "late_warmup":
+        calls[index - 2:index + 2] = calls[index:index + 2] + calls[index - 2:index]
+    elif change == "nrmse":
+        calls[index]["checks"]["nrmse"] = 0.5
+    elif change == "odd_pair_forward":
+        calls[index:index + 2] = reversed(calls[index:index + 2])
+        samples[first:first + 2] = reversed(samples[first:first + 2])
+    elif change == "odd_pair_warmup":
+        calls[index - 2:index] = reversed(calls[index - 2:index])
+    elif change == "wrong_sample_order":
+        samples[first:first + 2] = reversed(samples[first:first + 2])
+    elif change == "wrong_correctness_input":
+        calls[-1]["input_sha256"] = "a" * 64
+    write(path, rank)
+    with pytest.raises(ValueError, match="disagrees with raw two-rank evidence"):
+        assess(transcript)
 
 
 @pytest.mark.parametrize("arguments", [

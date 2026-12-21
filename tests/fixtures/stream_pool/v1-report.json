@@ -1,0 +1,681 @@
+{
+  "version": 1,
+  "sessions": [
+    {
+      "status": "observed",
+      "session_id": "10:42",
+      "campaign_id": "campaign",
+      "protocol_id": "synthetic-service-control",
+      "reference_epoch": 0,
+      "accepted_attempt_ids": [
+        "a001"
+      ],
+      "scenarios": [
+        {
+          "id": "a",
+          "workload": "synthetic-a",
+          "requests": 2,
+          "required_successes": 2
+        },
+        {
+          "id": "b",
+          "workload": "synthetic-b",
+          "requests": 2,
+          "required_successes": 2
+        }
+      ],
+      "initial_reference": {
+        "kind": "baseline",
+        "attempt_id": "base001",
+        "candidate_id": "baseline",
+        "revision": "native-baseline",
+        "reference_epoch": 0,
+        "protocol_path": "frozen/protocol",
+        "conditions": {
+          "id": "c0",
+          "workload": "synthetic",
+          "model": "synthetic",
+          "precision": "integers",
+          "topology": "one-cpu-process",
+          "runtime": "stdlib",
+          "timing_scope": "synthetic-value",
+          "effective_config": {
+            "mode": "fixture"
+          }
+        },
+        "measurements": {
+          "values": {
+            "a": 100.0,
+            "b": 100.0
+          },
+          "samples": {
+            "a": [
+              100,
+              100
+            ],
+            "b": [
+              100,
+              100
+            ]
+          }
+        },
+        "quality_score": 1
+      },
+      "comparison_parent": {
+        "kind": "candidate",
+        "attempt_id": "a001",
+        "candidate_id": "candidate-001",
+        "revision": "native-candidate",
+        "reference_epoch": 0,
+        "protocol_path": "frozen/protocol",
+        "conditions": {
+          "id": "c0",
+          "workload": "synthetic",
+          "model": "synthetic",
+          "precision": "integers",
+          "topology": "one-cpu-process",
+          "runtime": "stdlib",
+          "timing_scope": "synthetic-value",
+          "effective_config": {
+            "mode": "fixture"
+          }
+        },
+        "measurements": {
+          "values": {
+            "a": 90.0,
+            "b": 100.0
+          },
+          "samples": {
+            "a": [
+              90,
+              90
+            ],
+            "b": [
+              100,
+              100
+            ]
+          }
+        },
+        "quality_score": 1
+      },
+      "best": {
+        "kind": "candidate",
+        "attempt_id": "a001",
+        "candidate_id": "candidate-001",
+        "revision": "native-candidate",
+        "reference_epoch": 0,
+        "protocol_path": "frozen/protocol",
+        "conditions": {
+          "id": "c0",
+          "workload": "synthetic",
+          "model": "synthetic",
+          "precision": "integers",
+          "topology": "one-cpu-process",
+          "runtime": "stdlib",
+          "timing_scope": "synthetic-value",
+          "effective_config": {
+            "mode": "fixture"
+          }
+        },
+        "measurements": {
+          "values": {
+            "a": 90.0,
+            "b": 100.0
+          },
+          "samples": {
+            "a": [
+              90,
+              90
+            ],
+            "b": [
+              100,
+              100
+            ]
+          }
+        },
+        "quality_score": 1
+      },
+      "rounds": [
+        {
+          "round_number": 1,
+          "diagnosis_id": "diagnosis-a",
+          "reference_epoch": 0,
+          "comparable": true,
+          "promoted": true,
+          "search_only": false,
+          "attempt_ids": [
+            "a001"
+          ]
+        }
+      ],
+      "records": [
+        {
+          "attempt_id": "a001",
+          "kind": "round",
+          "role": "candidate",
+          "path": "rounds/round-01/attempt-a001",
+          "candidate_id": "candidate-001",
+          "revision": "native-candidate",
+          "reference_epoch": 0,
+          "conditions": {
+            "id": "c0",
+            "workload": "synthetic",
+            "model": "synthetic",
+            "precision": "integers",
+            "topology": "one-cpu-process",
+            "runtime": "stdlib",
+            "timing_scope": "synthetic-value",
+            "effective_config": {
+              "mode": "fixture"
+            }
+          },
+          "protocol_path": "frozen/protocol",
+          "round_number": 1,
+          "selected": true,
+          "assessment": {
+            "status": "completed",
+            "verdict": "PASS",
+            "eligible": true,
+            "reason": "fixed_checks_satisfied",
+            "quality_passed": true,
+            "performance": {
+              "passed": true,
+              "metrics": {
+                "a": {
+                  "value": 90.0,
+                  "unit": "ms",
+                  "parent_change": 10.0,
+                  "initial_change": 10.0,
+                  "limits_passed": true,
+                  "gain_passed": true,
+                  "thresholds": {
+                    "threshold_type": "relative_percent",
+                    "gain_threshold": 4,
+                    "parent_regression_limit": 3,
+                    "cumulative_regression_limit": 3
+                  }
+                },
+                "b": {
+                  "value": 100.0,
+                  "unit": "ms",
+                  "parent_change": -0.0,
+                  "initial_change": -0.0,
+                  "limits_passed": true,
+                  "gain_passed": false,
+                  "thresholds": {
+                    "threshold_type": "relative_percent",
+                    "gain_threshold": 4,
+                    "parent_regression_limit": 3,
+                    "cumulative_regression_limit": 3
+                  }
+                }
+              },
+              "reason": "performance_gate_satisfied"
+            }
+          },
+          "category": "round",
+          "parent": {
+            "kind": "baseline",
+            "attempt_id": "base001",
+            "candidate_id": "baseline",
+            "revision": "native-baseline",
+            "reference_epoch": 0,
+            "protocol_path": "frozen/protocol",
+            "conditions": {
+              "id": "c0",
+              "workload": "synthetic",
+              "model": "synthetic",
+              "precision": "integers",
+              "topology": "one-cpu-process",
+              "runtime": "stdlib",
+              "timing_scope": "synthetic-value",
+              "effective_config": {
+                "mode": "fixture"
+              }
+            },
+            "measurements": {
+              "values": {
+                "a": 100.0,
+                "b": 100.0
+              },
+              "samples": {
+                "a": [
+                  100,
+                  100
+                ],
+                "b": [
+                  100,
+                  100
+                ]
+              }
+            },
+            "quality_score": 1
+          },
+          "initial": {
+            "kind": "baseline",
+            "attempt_id": "base001",
+            "candidate_id": "baseline",
+            "revision": "native-baseline",
+            "reference_epoch": 0,
+            "protocol_path": "frozen/protocol",
+            "conditions": {
+              "id": "c0",
+              "workload": "synthetic",
+              "model": "synthetic",
+              "precision": "integers",
+              "topology": "one-cpu-process",
+              "runtime": "stdlib",
+              "timing_scope": "synthetic-value",
+              "effective_config": {
+                "mode": "fixture"
+              }
+            },
+            "measurements": {
+              "values": {
+                "a": 100.0,
+                "b": 100.0
+              },
+              "samples": {
+                "a": [
+                  100,
+                  100
+                ],
+                "b": [
+                  100,
+                  100
+                ]
+              }
+            },
+            "quality_score": 1
+          },
+          "current_epoch": true,
+          "in_acceptance_list": true,
+          "current_best": true,
+          "gaps": [],
+          "execution": {
+            "status": "completed",
+            "binding": {
+              "attempt_id": "a001",
+              "service_id": "service-a",
+              "run_id": "run-a",
+              "revision": "native-candidate",
+              "conditions": {
+                "id": "c0",
+                "workload": "synthetic",
+                "model": "synthetic",
+                "precision": "integers",
+                "topology": "one-cpu-process",
+                "runtime": "stdlib",
+                "timing_scope": "synthetic-value",
+                "effective_config": {
+                  "mode": "fixture"
+                }
+              },
+              "effective_config": {
+                "mode": "fixture"
+              }
+            },
+            "measurements": {
+              "values": {
+                "a": 90.0,
+                "b": 100.0
+              },
+              "samples": {
+                "a": [
+                  90,
+                  90
+                ],
+                "b": [
+                  100,
+                  100
+                ]
+              }
+            },
+            "cleanup_verified": true,
+            "quality_score": 1,
+            "external_cleanup_verified": true,
+            "checkpoint": {
+              "measurement_results": [
+                "rounds/round-01/attempt-a001/execution/measure-001/result.json",
+                "rounds/round-01/attempt-a001/execution/measure-002/result.json"
+              ]
+            },
+            "steps": [
+              {
+                "id": "precheck",
+                "status": "completed",
+                "result": {
+                  "status": "completed",
+                  "passed": true
+                }
+              },
+              {
+                "id": "service",
+                "status": "completed",
+                "owner_path": "service/owner.json"
+              },
+              {
+                "id": "ready",
+                "status": "completed",
+                "result": {
+                  "status": "completed",
+                  "binding": {
+                    "attempt_id": "a001",
+                    "service_id": "service-a",
+                    "run_id": "run-a",
+                    "revision": "native-candidate",
+                    "conditions": {
+                      "id": "c0",
+                      "workload": "synthetic",
+                      "model": "synthetic",
+                      "precision": "integers",
+                      "topology": "one-cpu-process",
+                      "runtime": "stdlib",
+                      "timing_scope": "synthetic-value",
+                      "effective_config": {
+                        "mode": "fixture"
+                      }
+                    },
+                    "effective_config": {
+                      "mode": "fixture"
+                    }
+                  },
+                  "ready": true,
+                  "ownership": "local_process_domain",
+                  "owner_pid": 12345,
+                  "loaded_root": "fixture/workspace",
+                  "loaded_revision": "native-candidate"
+                }
+              },
+              {
+                "id": "warmup-001",
+                "status": "completed",
+                "result": {
+                  "status": "completed",
+                  "binding": {
+                    "attempt_id": "a001",
+                    "service_id": "service-a",
+                    "run_id": "run-a",
+                    "revision": "native-candidate",
+                    "conditions": {
+                      "id": "c0",
+                      "workload": "synthetic",
+                      "model": "synthetic",
+                      "precision": "integers",
+                      "topology": "one-cpu-process",
+                      "runtime": "stdlib",
+                      "timing_scope": "synthetic-value",
+                      "effective_config": {
+                        "mode": "fixture"
+                      }
+                    },
+                    "effective_config": {
+                      "mode": "fixture"
+                    }
+                  },
+                  "scenarios": {
+                    "a": {
+                      "workload": "synthetic-a",
+                      "requests": 2,
+                      "successes": 2,
+                      "latency": 90,
+                      "units": {
+                        "a": "ms"
+                      }
+                    },
+                    "b": {
+                      "workload": "synthetic-b",
+                      "requests": 2,
+                      "successes": 2,
+                      "latency": 100,
+                      "units": {
+                        "b": "ms"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "id": "measure-001",
+                "status": "completed",
+                "result": {
+                  "status": "completed",
+                  "binding": {
+                    "attempt_id": "a001",
+                    "service_id": "service-a",
+                    "run_id": "run-a",
+                    "revision": "native-candidate",
+                    "conditions": {
+                      "id": "c0",
+                      "workload": "synthetic",
+                      "model": "synthetic",
+                      "precision": "integers",
+                      "topology": "one-cpu-process",
+                      "runtime": "stdlib",
+                      "timing_scope": "synthetic-value",
+                      "effective_config": {
+                        "mode": "fixture"
+                      }
+                    },
+                    "effective_config": {
+                      "mode": "fixture"
+                    }
+                  },
+                  "scenarios": {
+                    "a": {
+                      "workload": "synthetic-a",
+                      "requests": 2,
+                      "successes": 2,
+                      "latency": 90,
+                      "units": {
+                        "a": "ms"
+                      }
+                    },
+                    "b": {
+                      "workload": "synthetic-b",
+                      "requests": 2,
+                      "successes": 2,
+                      "latency": 100,
+                      "units": {
+                        "b": "ms"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "id": "measure-002",
+                "status": "completed",
+                "result": {
+                  "status": "completed",
+                  "binding": {
+                    "attempt_id": "a001",
+                    "service_id": "service-a",
+                    "run_id": "run-a",
+                    "revision": "native-candidate",
+                    "conditions": {
+                      "id": "c0",
+                      "workload": "synthetic",
+                      "model": "synthetic",
+                      "precision": "integers",
+                      "topology": "one-cpu-process",
+                      "runtime": "stdlib",
+                      "timing_scope": "synthetic-value",
+                      "effective_config": {
+                        "mode": "fixture"
+                      }
+                    },
+                    "effective_config": {
+                      "mode": "fixture"
+                    }
+                  },
+                  "scenarios": {
+                    "a": {
+                      "workload": "synthetic-a",
+                      "requests": 2,
+                      "successes": 2,
+                      "latency": 90,
+                      "units": {
+                        "a": "ms"
+                      }
+                    },
+                    "b": {
+                      "workload": "synthetic-b",
+                      "requests": 2,
+                      "successes": 2,
+                      "latency": 100,
+                      "units": {
+                        "b": "ms"
+                      }
+                    }
+                  }
+                }
+              },
+              {
+                "id": "quality",
+                "status": "completed",
+                "result": {
+                  "status": "completed",
+                  "binding": {
+                    "attempt_id": "a001",
+                    "service_id": "service-a",
+                    "run_id": "run-a",
+                    "revision": "native-candidate",
+                    "conditions": {
+                      "id": "c0",
+                      "workload": "synthetic",
+                      "model": "synthetic",
+                      "precision": "integers",
+                      "topology": "one-cpu-process",
+                      "runtime": "stdlib",
+                      "timing_scope": "synthetic-value",
+                      "effective_config": {
+                        "mode": "fixture"
+                      }
+                    },
+                    "effective_config": {
+                      "mode": "fixture"
+                    }
+                  },
+                  "dataset": "synthetic",
+                  "scorer": "exact-v1",
+                  "unit": "points",
+                  "samples": 2,
+                  "quality": 1
+                }
+              },
+              {
+                "id": "profile",
+                "status": "completed"
+              },
+              {
+                "id": "stop",
+                "status": "completed",
+                "result": {
+                  "status": "completed",
+                  "binding": {
+                    "attempt_id": "a001",
+                    "service_id": "service-a",
+                    "run_id": "run-a",
+                    "revision": "native-candidate",
+                    "conditions": {
+                      "id": "c0",
+                      "workload": "synthetic",
+                      "model": "synthetic",
+                      "precision": "integers",
+                      "topology": "one-cpu-process",
+                      "runtime": "stdlib",
+                      "timing_scope": "synthetic-value",
+                      "effective_config": {
+                        "mode": "fixture"
+                      }
+                    },
+                    "effective_config": {
+                      "mode": "fixture"
+                    }
+                  },
+                  "cleanup_complete": true
+                }
+              }
+            ]
+          },
+          "sampling": {
+            "repetitions": 2,
+            "warmups": 1
+          },
+          "cleanup": {
+            "inspections": [],
+            "domain_empty": true
+          },
+          "current_eligible": true
+        }
+      ],
+      "gaps": [],
+      "pool_gaps": [
+        {
+          "field": "S0",
+          "reason_kind": "unverified",
+          "reason": "no_pool_evidence",
+          "source": "native_session"
+        },
+        {
+          "field": "S2",
+          "reason_kind": "unverified",
+          "reason": "no_pool_evidence",
+          "source": "native_session"
+        },
+        {
+          "field": "same_window_canary",
+          "reason_kind": "unverified",
+          "reason": "no_pool_evidence",
+          "source": "native_session"
+        }
+      ],
+      "binding": {
+        "pool_id": "demo",
+        "slot_id": "A",
+        "slot_generation": 1,
+        "session_id": "10:42",
+        "operation_id": "op-a",
+        "attempt_id": "a001",
+        "source_revision": "reserved-source",
+        "revision": "native-candidate",
+        "protocol_id": "synthetic-service-control",
+        "reference_epoch": 0,
+        "run_id": "run-a"
+      }
+    },
+    {
+      "status": "pending",
+      "root": "fixture/campaign",
+      "records": [],
+      "gaps": [
+        {
+          "field": "attempt_id",
+          "reason_kind": "pending",
+          "reason": "attempt_not_committed",
+          "source": "session"
+        }
+      ],
+      "request_indices": [
+        1
+      ]
+    },
+    {
+      "status": "quarantined",
+      "root": "fixture/campaign",
+      "records": [],
+      "gaps": [
+        {
+          "field": "slot_generation",
+          "reason_kind": "invalid",
+          "reason": "expected_positive_integer",
+          "source": "session"
+        }
+      ],
+      "request_indices": [
+        2
+      ]
+    }
+  ]
+}

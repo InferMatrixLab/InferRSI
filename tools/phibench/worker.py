@@ -608,7 +608,7 @@ def main(argv=None) -> int:
     parser.add_argument("--agent-env", action="append", default=[], metavar="NAME")
     parser.add_argument("--executor", choices=("rootless", "docker"), default="rootless")
     parser.add_argument("--proot", default="proot")
-    parser.add_argument("--cli", default=f"{sys.executable} -m inferrsi",
+    parser.add_argument("--cli", default=shlex.join([sys.executable, "-m", "inferrsi"]),
                         help="command that runs the InferRSI CLI")
     parser.add_argument("--pythonpath", help="PYTHONPATH for the CLI (source checkout)")
     parser.add_argument("--bind", action="append", default=[], metavar="HOST:CONTAINER",

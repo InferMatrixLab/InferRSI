@@ -38,9 +38,6 @@ TARGET = f"{MODULE}:render_token"
 SRC = Path(__file__).resolve().parents[3] / "src"
 FIXTURE_DIR = Path(__file__).resolve().parent
 
-pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups require POSIX")
-
-
 @pytest.mark.parametrize("config_cls", [VllmConfig, VllmAscendConfig])
 @pytest.mark.parametrize("enforce_eager", [None, True, False])
 @pytest.mark.parametrize("json_args", [False, True], ids=["dict", "json"])
@@ -116,7 +113,12 @@ def _stop_on_term(stop_event: Event | None = None):
 def _http_worker_main(pipe, extension: str, caching: bool, rank: int):
     import native_fixture
 
-    worker = getattr(native_fixture, extension.rsplit(".", 1)[-1])(caching, rank)
+    if extension.endswith(".PDWorkerExtension"):
+        from pd_fixture import PDWorker
+
+        worker = PDWorker(caching, rank)
+    else:
+        worker = getattr(native_fixture, extension.rsplit(".", 1)[-1])(caching, rank)
     while True:
         method, args = pipe.recv()
         try:
@@ -162,6 +164,13 @@ def _serve_public_http(argv: list[str]):
     stop_profile_fail_on_call = int(mode_flags.get("stop_profile_fail_on_call", 0))
     inject_profile_symlink_on_call = int(mode_flags.get("inject_profile_symlink_on_call", 0))
     state_dir = Path(mode_flags["state_dir"]) if "state_dir" in mode_flags else Path.cwd()
+
+    pd = None
+    if "--kv-transfer-config" in argv:
+        from pd_fixture import PDService
+
+        pd = PDService(json.loads(argv[argv.index("--kv-transfer-config") + 1]))
+        state_dir = pd.directory
 
     stop_event = Event()
     _stop_on_term(stop_event)
@@ -275,6 +284,10 @@ def _serve_public_http(argv: list[str]):
         }
         for route in missing_routes:
             all_paths.pop(route, None)
+        if pd:
+            all_paths["/reset_prefix_cache"]["post"]["parameters"] = [
+                {"in": "query", "name": "reset_external"}
+            ]
         return {"openapi": "3.1.0", "paths": all_paths}
 
     def hold_until_release(prompt: str, abort_event: Event) -> bool:
@@ -454,6 +467,8 @@ def _serve_public_http(argv: list[str]):
                     state["reset_cache_calls"] += 1
                     call_num = state["reset_cache_calls"]
                     record_state()
+                if pd and query.get("reset_external") == ["true"]:
+                    pd.publish(call_num)
                 success = not (fail_reset_cache or (fail_reset_cache_once and call_num == 1))
                 self._send_json(200, {"success": success})
                 return
@@ -554,6 +569,7 @@ def _serve_public_http(argv: list[str]):
                         self._send_json(200, {"tokens": list(map(ord, prompt))})
                         return
                     request_id = req.get("request_id", f"req-{monotonic()}")
+                    transfer = pd.infer(req) if pd else {}
                     max_tokens = int(req.get("max_tokens", 2))
                     stream = bool(req.get("stream", False))
                     graph_size = {"graph-narrow": 1, "graph-wide": 2}.get(prompt, 0)
@@ -667,6 +683,7 @@ def _serve_public_http(argv: list[str]):
                         200,
                         {
                             "id": f"cmpl-{request_id}",
+                            **transfer,
                             "choices": [
                                 {
                                     "text": " ".join(map(str, tokens)),
@@ -725,6 +742,10 @@ def _launch_http(
     extra_engine_args: dict | None = None,
     preload_core_modules: tuple[str, ...] | None = None,
 ):
+    if os.name != "posix":
+        pytest.skip("process groups require POSIX")
+    if not hasattr(socketserver, "UnixStreamServer"):
+        pytest.skip("native HTTP lab requires a Unix domain socket server")
     executable = tmp_path / "vllm-http-cli"
     executable.write_text(
         f"#!{sys.executable}\n"

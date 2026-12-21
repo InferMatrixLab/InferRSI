@@ -158,6 +158,40 @@ def test_online_stop_saves_generation_and_replays_offline(incremental, tmp_path,
                              "verdict"] == "INCONCLUSIVE"
 
 
+@pytest.mark.parametrize("stage", ["generate-", "score-batch-"])
+def test_non_object_execution_receipt_is_inconclusive(incremental, tmp_path, monkeypatch, stage):
+    plan, _, _, _, _, _, run = incremental
+    result = run()
+    assert result["verdict"] == "PASS"
+    baseline = tmp_path / "r1/baseline-evidence"
+    candidate = tmp_path / "r1/candidate-evidence"
+    completed = candidate / "completed.json"
+    manifest = vbench.read(completed)
+    assert manifest["mode"] == "sequential"
+    relative = next(path for path in manifest["evidence"]
+                    if path.startswith(f"steps/{stage}") and path.endswith("/execution.json"))
+    execution = candidate / relative
+    monkeypatch.setattr(SyntheticWorkers, "__call__",
+                        lambda *a, **k: pytest.fail("offline dispatch"))
+
+    def check_rejection(detail):
+        before = sha256(execution), sha256(completed)
+        assessed = vbench.assess(plan, baseline, candidate,
+                                 result["baseline_identity"], result["candidate_identity"])
+        assert assessed["verdict"] == "INCONCLUSIVE"
+        assert assessed["quality_passed"] is None
+        assert assessed["reason"] == "incomplete_or_invalid_quality_evidence"
+        assert assessed["detail"] == detail
+        assert (sha256(execution), sha256(completed)) == before
+
+    for receipt in ([], None, 1):
+        write_json(execution, receipt)
+        check_rejection("Sequential retained evidence changed")
+        manifest["evidence"][relative] = sha256(execution)
+        write_json(completed, manifest)
+        check_rejection("Incomplete sequential worker or unconfirmed cleanup")
+
+
 def test_final_is_independent_and_missing_ledger_cannot_restart(incremental):
     _, _, _, _, workers, ledger, run = incremental
     result = run()

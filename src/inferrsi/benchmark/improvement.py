@@ -2,6 +2,7 @@
 # judgments over retained reports and normalized usage totals; no execution.
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 
@@ -52,11 +53,15 @@ def assessment(report: dict, policy: SelectionPolicy, usage: dict) -> dict:
 
 def search_block(scores: dict[str, dict], reports: dict[str, dict]) -> str | None:
     """Why these probes cannot drive a selection: uncertain evidence, then baseline drift."""
-    if any(s["reason"] in ("incomplete_evidence", "unknown_usage") for s in scores.values()):
+    return _search_block(scores.values(), reports.values())
+
+
+def _search_block(scores: Iterable[dict], reports: Iterable[dict]) -> str | None:
+    if any(s["reason"] in ("incomplete_evidence", "unknown_usage") for s in scores):
         return "uncertain_probe"
     signatures = {
         tuple((p["case_id"], p["repeat"], p["baseline"]["verdict"]) for p in r["pairs"])
-        for r in reports.values()
+        for r in reports
     }
     if len(signatures) > 1:
         return "unstable_baseline"
@@ -77,9 +82,9 @@ def rerun_assessment(score: dict, report: dict, probes: dict[str, dict],
     """
     if not score["eligible"]:
         return score
-    if search_block({**scores, "rerun": score}, {**probes, "rerun": report}) == (
-            "unstable_baseline"):
-        return {**score, "eligible": False, "reason": "unstable_baseline"}
+    block = _search_block([*scores.values(), score], [*probes.values(), report])
+    if block is not None:
+        return {**score, "eligible": False, "reason": block}
     rank = (-score["successes"], score["usage"]["candidate"]["total_tokens"])
     for other in scores.values():
         if other["eligible"] and (

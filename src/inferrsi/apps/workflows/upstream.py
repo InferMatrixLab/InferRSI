@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from urllib.parse import quote, urlencode
 
-from ...harness.executor.candidates import describe, private_git_environment
+from ...harness.executor.candidates import describe, isolated_git_environment
 from .. import delivery
 from ..storage.artifacts import atomic_write_json, digest, file_lock
 
@@ -42,7 +42,7 @@ def _run(args, stage, *, cwd=None, env=None, payload=None, output=subprocess.PIP
 
 
 def _git(repo, *args, stage, payload=None, output=subprocess.PIPE, protocol=""):
-    env = private_git_environment()
+    env = isolated_git_environment()
     env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL=protocol,
                GH_PROMPT_DISABLED="1")
     return _run(["git", "--no-pager", *args], stage, cwd=repo, env=env,

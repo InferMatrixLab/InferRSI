@@ -74,7 +74,6 @@ seven days. Incomplete comparisons fail and require investigation. Findings do n
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
 | [knowledge/build_skill_index.py](knowledge/build_skill_index.py) | file | Compile catalog and search inputs or check freshness | `build_skill_index.py` |
-| [knowledge/skill_owners.py](knowledge/skill_owners.py) | support | Validate skill owners for catalog compilation | — |
 | [knowledge/build_skill_coverage.py](knowledge/build_skill_coverage.py) | file | Generate coverage views from skill data | `build_skill_coverage.py` |
 | [knowledge/check_knowledge_lifecycle.py](knowledge/check_knowledge_lifecycle.py) | module | Audit deadlines, changes, capacity and retirement | — |
 | [knowledge/lifecycle_inputs.py](knowledge/lifecycle_inputs.py) | support | Read immutable lifecycle inputs and inventory | — |
@@ -151,6 +150,11 @@ Run `python -m pytest tests/repository -k doc_navigation` to include the Ready j
 | [doc_navigation/snapshot.py](doc_navigation/snapshot.py) | support | Read navigation inputs from immutable Git objects | — |
 
 ## Governance
+
+Ready CI uses the [pytest partition helper](../tests/repository/ready_shards.py)
+inside the test suite. It writes finished node IDs under `RUNNER_TEMP` and
+checks downloaded reports against the checkout. Exercise it with
+`python -m pytest tests/repository/test_ready_shards.py tests/repository/test_ci_pytest_reports.py`.
 
 Repository maintainers · maintained. Read Git, event payloads, policy and optionally GitHub
 metadata. The trusted runner may fetch revisions and report checks with CI permissions.
@@ -262,6 +266,7 @@ benchmark session. Results are copied out before cleanup. Run
 
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
+| [experiments/continuous_lane.py](experiments/continuous_lane.py) | file | Coordinate Continuous Lane open/claim/serve/drain offline | — |
 | [experiments/direction_alpha_replay.py](experiments/direction_alpha_replay.py) | file | Replay UCB choices on synthetic rewards and print JSON offline | — |
 | [experiments/indexer_replay.py](experiments/indexer_replay.py) | module | Replay the [fixed inference queries](../tests/fixtures/indexer/inference/README.md) on local Harness Find | — |
 | [experiments/measurement_simulation.py](experiments/measurement_simulation.py) | file | Simulate paired measurement statistics on CPU | `measurement_simulation.py` |

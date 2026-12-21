@@ -1410,6 +1410,51 @@ def test_discover_ascend_container_devices_filters_char_devices(
     assert discover_ascend_container_devices(Path("/dev")) is None
 
 
+def test_discover_ascend_container_devices_respects_cgroup_open_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import errno
+
+    from inferrsi.box.repos.vllm_ascend import zygote_campaign as zc
+
+    dev_dir = tmp_path / "dev"
+    dev_dir.mkdir()
+    for idx in range(8):
+        (dev_dir / f"davinci{idx}").write_text("", encoding="utf-8")
+
+    class _CharEntry:
+        def __init__(self, real_entry: os.DirEntry[str]):
+            self._real = real_entry
+            self.name = real_entry.name
+
+        def stat(self, *, follow_symlinks: bool = True):
+            return SimpleNamespace(st_mode=stat.S_IFCHR | 0o666)
+
+    real_scandir = os.scandir
+    real_open = os.open
+
+    @contextmanager
+    def _fake_scandir(path):
+        with real_scandir(path) as entries:
+            yield [_CharEntry(e) for e in entries]
+
+    def _fake_open(path, flags, *args, **kwargs):
+        name = Path(path).name
+        if name in {"davinci0", "davinci1", "davinci6", "davinci7"}:
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        if name == "davinci5":
+            raise OSError(errno.EBUSY, "Device or resource busy")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(zc.os, "scandir", _fake_scandir)
+    monkeypatch.setattr(zc.os, "open", _fake_open)
+    discovered = discover_ascend_container_devices(dev_dir)
+    assert discovered == (2, 3, 4, 5)
+    assert zc.parse_visible_device_env(
+        {"ASCEND_RT_VISIBLE_DEVICES": "0,1,2,3"}, container_devices=discovered
+    ) == ((2, 3, 4, 5), None)
+
+
 def test_resolve_ascend_physical_devices_container_davinci_mapping():
     obs8 = {i: 4750.0 for i in range(8)}
     # Single-card Docker (--device=/dev/davinci7) with host-wide /usr/local/dcmi npu-smi.

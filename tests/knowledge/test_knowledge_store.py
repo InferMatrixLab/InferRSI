@@ -155,6 +155,36 @@ def test_store_cannot_shadow_read_only_identities(tmp_path):
     assert store.identities() == []
 
 
+def test_store_reserves_derived_skill_ids_and_rejects_changed_registry(tmp_path, monkeypatch):
+    from inferrsi.knowledge import _source_snapshot as snapshot
+    from inferrsi.knowledge.atomic import knowledge_store
+
+    package = tmp_path / "package"
+    library = package / "knowledge/data/skill_library"
+    (library / "_compiled").mkdir(parents=True)
+    raw = json.dumps({"schema_version": 1, "skills": {
+        "new-skill": {"path": "playbooks/new-skill", "backend": "common"},
+    }}).encode()
+    registry = library / "skill-index.json"
+    registry.write_bytes(raw)
+    manifest = snapshot.manifest("b" * 40, "a" * 64, derived_registry=raw)
+    (library / "_compiled/_provenance.json").write_text(json.dumps(manifest), encoding="utf-8")
+    monkeypatch.setattr(knowledge_store.InstalledGeneration, "from_package", lambda **kw: None)
+    monkeypatch.setattr(knowledge_store, "files", lambda name: package)
+    monkeypatch.setattr(knowledge_store, "authored_records", lambda root: [])
+    workspace = tmp_path / "store"
+    workspace.mkdir()
+    store = store_at(workspace)
+    with pytest.raises(IdentityError, match="read-only package"):
+        store.create(adaptation(identity="inferrsi.common.skills.new_skill"))
+    assert not store.identities()
+    assert store.create(adaptation()) == store.read(LOCAL).revision
+
+    registry.write_bytes(raw + b"\n")
+    with pytest.raises(ValueError, match="registry disagrees"):
+        store_at(workspace).create(adaptation(identity="another-local-id"))
+
+
 def test_store_reserves_authored_records_hidden_from_legacy_readers(tmp_path, monkeypatch):
     from inferrsi.knowledge.atomic import knowledge_store
     from tests.knowledge.test_record_contract import record

@@ -28,6 +28,8 @@ ROOT = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows extended-length filesystem paths")
 def test_deep_installed_library_keeps_find_read_and_retained_material(tmp_path, monkeypatch):
+    from tests.fixtures.legacy_catalog import stage_checkout_catalog
+
     query = "reproducible diffusion baseline correctness fixed seed end to end benchmark design"
 
     def lookup(reader):
@@ -56,7 +58,9 @@ def test_deep_installed_library_keeps_find_read_and_retained_material(tmp_path, 
         base = tmp_path / Path(stage).name
         package = base / ("p" * max(1, 175 - len(str(base)))) / "inferrsi"
         data = filesystem_root(package) / "knowledge" / "data"
-        shutil.copytree(filesystem_root(files("inferrsi.knowledge") / "data"), data)
+        source = filesystem_root(files("inferrsi.knowledge") / "data")
+        shutil.copytree(source, data)
+        stage_checkout_catalog(source / "skill_library", data / "skill_library")
         for module in (knowledge_find, knowledge_operations, source_catalog):
             monkeypatch.setattr(module, "files", lambda name: (
                 package if name == "inferrsi" else package / "knowledge"

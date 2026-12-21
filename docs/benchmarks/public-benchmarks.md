@@ -3,6 +3,84 @@
 InferRSI can run tasks from a public benchmark suite and score them with that
 suite's own grader. Select [OpenRSI-AI-Infra-Bench](#openrsi-ai-infra-bench)
 with `--suite openrsi` or omit `--suite` for the default, Φ-Bench.
+Use [RSIBench-Infra Lite](#rsibench-infra-lite) for offline discovery,
+configuration previews and inspection of saved results.
+
+## RSIBench-Infra Lite
+
+Use a trusted checkout of the [supported upstream revision](https://github.com/GenSI-THUAIR/RSIBench-Infra/tree/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f)
+outside the InferRSI source and knowledge directories. Run these commands in a
+private working directory. Listing needs Git and InferRSI only.
+
+```bash
+git -c core.autocrlf=false clone https://github.com/GenSI-THUAIR/RSIBench-Infra.git lite
+git -C lite checkout --detach bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f
+inferrsi benchmarks external list --suite rsibench-infra --root lite
+```
+
+Check `upstream_revision`, `pinned_revision` and `revision_match` alongside the exit code.
+An unknown or mismatched revision, dirty checkout or unexpected task set exits
+nonzero. The five task records separate declared resources from the Modal
+preset's overrides. The Serve allocation alone does not describe the whole job.
+
+### Preview a single task
+
+Prepare the trusted upstream dependencies separately with Python 3.12 or 3.13
+and `(cd lite && uv sync --frozen --extra modal)`. The compiler needs Linux,
+Bash and permission to create user and network namespaces with `unshare`.
+No cloud login, model weights, GPU or API keys are needed. Use a new output
+directory each time.
+
+```bash
+inferrsi benchmarks external run --suite rsibench-infra --root lite \
+  --task infer-qwen3p8-27b --mode oracle --print-config --output preview-oracle
+inferrsi benchmarks external run --suite rsibench-infra --root lite \
+  --task infer-qwen3p8-27b --mode agent --agent codex --model example/placeholder \
+  --print-config --output preview-agent
+```
+
+The placeholder model is for checking command construction. Both modes require
+`--print-config`. The adapter rejects `selfcheck`, executor options and other
+suites' flags. It compiles the upstream preset in a private temporary copy with
+an empty home, a minimal environment and no external network. A failed namespace
+launch stops the preview. Only selected metadata goes into `<output>/preview.json`
+with `formal=false`. The upstream configuration can say `score` even though no
+job ran. Keep snapshots, solutions, trajectories and raw output outside knowledge
+imports and release packages.
+
+### Inspect an existing trial with Python
+
+Use the revision recorded when the trial was produced. The reader checks the
+task in `config.json`, reads the official `verifier/reward.json` and checks the
+compressed OCI layer against `artifacts/patch-metadata.json`. It uses the
+`steps/optimize/` directories together when Harbor has relocated the step.
+
+```python
+from pathlib import Path
+from inferrsi.benchmark.external.rsibench_infra import read_result
+
+report = read_result(
+    Path("retained-trial"), "infer-qwen3p8-27b",
+    upstream_revision="<recorded-suite-revision>", returncode=0,
+)
+```
+
+Pass the actual process exit code when available. Keep the trial intact for
+audit. The reader returns relative file references and retains `diff_id`
+separately from the verified compressed digest. An explicit zero can be
+`graded` even after a veto. An undefined SOL stays null with the upstream
+validity flag and reason. Smoke, calibration or missing compliance evidence
+is `ungraded`. Missing or contradictory artifacts yield `invalid_result`.
+Process and infrastructure failures take precedence as `runner_failed`.
+Offline inspection never authorizes a formal performance claim.
+
+Real runs are outside this integration. The [upstream running guide](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/docs/running.md)
+requires an authenticated Modal workspace with permission to prepare model
+and data volumes and run the task's sandboxes. Use the task's model revision
+and verify the dataset against its `runtimes/open-lite-data.json` manifest.
+Agent runs need separate model provider access. Configure the compliance
+judge endpoint and credentials through `GRM_JUDGE_BASE_URL` and
+`GRM_JUDGE_API_KEY` in the authorized runner. Never pass secrets to the preview.
 
 ## Φ-Bench
 

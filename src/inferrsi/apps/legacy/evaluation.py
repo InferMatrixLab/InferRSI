@@ -1,8 +1,9 @@
 # The old `evaluate` entry: a RunSpec goes in and the original result dict comes out.
 # The gates live in Benchmark; this module only converts the old argument.
 
-from inferrsi.benchmark.legacy_run_v0 import RunRules, _summary, read_metric
+from inferrsi.benchmark.legacy_run_v0 import RunRules, read_metric
 from inferrsi.benchmark.legacy_run_v0 import evaluate as _evaluate
+from inferrsi.benchmark.legacy_run_v0 import summary as _summary
 from inferrsi.contracts import RunSpec
 
 __all__ = ["evaluate", "read_metric", "run_rules", "_summary"]

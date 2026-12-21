@@ -7,11 +7,11 @@ import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.apps.cli.arguments import parser
-from inferrsi.knowledge.catalog import search_knowledge
+from inferrsi.knowledge.catalog import search_knowledge, skill_views
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from inferrsi.knowledge.skill_catalog import get_skill, skill_metadata, skill_records
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
-from tests.knowledge.skill_inventory import skill_owners
+from tests.knowledge.skill_inventory import freeze_skills, skill_owners
 from tools.knowledge import build_skill_index as index_builder
 from tools.knowledge.build_skill_index import (
     DESTINATION,
@@ -51,12 +51,24 @@ def _physical(relative: str) -> Path:
     return PROJECT / LIBRARY / relative[len(pinned) + 1:]
 
 
-def test_complete_index_retains_metadata_states_and_unknown_license():
-    owners = skill_owners(ROOT)
-    records = search_knowledge(repo="inferrsi", limit=len(owners) + 1)
-    registry = json.loads((ROOT / "skill-index.json").read_bytes())["skills"]
-    assert sorted(record["name"] for record in skill_records(ROOT)) == sorted(owners)
-    assert sorted(record["skill_metadata"]["name"] for record in records) == sorted(owners)
+@pytest.fixture(scope="module")
+def inventory():
+    return freeze_skills(ROOT)
+
+
+def test_complete_index_retains_metadata_states_and_unknown_license(inventory):
+    records = search_knowledge(repo="inferrsi", limit=len(inventory) + 1)
+    registry = {name: entry["registration"] for name, entry in inventory.items()}
+    assert sorted(record["name"] for record in skill_records(ROOT)) == sorted(inventory)
+    assert sorted(record["skill_metadata"]["name"] for record in records) == sorted(inventory)
+    seed = (ROOT / "skill-index.json").read_bytes()
+    if inventory.keys() != json.loads(seed)["skills"].keys():
+        revision = subprocess.check_output(
+            ["git", "-C", str(PROJECT), "rev-parse", "HEAD"], text=True,
+        ).strip()
+    else:
+        manifest = json.loads((PROJECT / DESTINATION / "_provenance.json").read_bytes())
+        revision = manifest["source_revision"]
     for record in records:
         metadata = record["skill_metadata"]
         name = metadata["name"]
@@ -70,7 +82,14 @@ def test_complete_index_retains_metadata_states_and_unknown_license():
         assert record["skill_documents"] == {
             "original": f"data/skill_library/{registry[name]['path']}/SKILL.md",
         }
+        assert record["sources"][0]["commit"] == revision
         assert set(record["source_files"]) == set(record["sources"][0]["paths"])
+        directory = f"{LIBRARY.as_posix()}/{registry[name]['path']}"
+        owner = inventory[name]["inputs"]["files"]
+        assert record["source_files"] == {
+            f"{LIBRARY.as_posix()}/skill-index.json": hashlib.sha256(seed).hexdigest(),
+            **{f"{directory}/{path}": digest for path, digest in owner.items()},
+        }
         assert metadata["status"] == "candidate"
     profiling = next(r for r in records if r["title"] == "ascend-operator-profiling")
     assert profiling["skill_metadata"]["license"] == "UNKNOWN"
@@ -79,8 +98,8 @@ def test_complete_index_retains_metadata_states_and_unknown_license():
     )
 
 
-def test_generated_index_matches_current_sources_without_historical_git_objects():
-    records = search_knowledge(repo="inferrsi", limit=len(skill_owners(ROOT)) + 1)
+def test_generated_index_matches_reviewed_sources_without_historical_git_objects(reviewed_library):
+    records = list(skill_views(reviewed_library))
     revisions = {record["sources"][0]["commit"] for record in records}
     assert len(revisions) == 1
     snapshot = json.loads((PROJECT / DESTINATION / "_provenance.json").read_text(encoding="utf-8"))
@@ -92,7 +111,7 @@ def test_generated_index_matches_current_sources_without_historical_git_objects(
         for record in records for relative, digest in record["source_files"].items()
     }
     source_files = {}
-    for relative in source_inputs(ROOT):
+    for relative in source_inputs(reviewed_library):
         data = _physical(relative).read_bytes()
         raw_hash = hashlib.sha256(data).hexdigest()
         # Byte-preserved upstream notices can contain canonical CRLF. Ordinary
@@ -102,7 +121,7 @@ def test_generated_index_matches_current_sources_without_historical_git_objects(
             raw_hash if raw_hash == recorded_hashes.get(relative)
             else hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
         )
-    generated = render_index(ROOT, revisions.pop(), source_files)
+    generated = render_index(reviewed_library, revisions.pop(), source_files)
     destination = PROJECT / DESTINATION
     actual = {
         path.relative_to(destination).as_posix(): path.read_text(encoding="utf-8")
@@ -319,17 +338,13 @@ def test_index_cli_search_show_context_and_execution_boundary(capsys):
         parser().parse_args(["doctor", "--repo-type", "inferrsi"])
 
 
-def test_hardware_filters_include_only_matching_and_shared_skills():
-    owners = skill_owners(ROOT)
-    ascend = {"torch-npu", "vllm-ascend"} | {
-        name for name, path in owners.items()
-        if path.startswith(("systems/platforms/ascend/", "casebooks/ascend/"))
-    }
-    cuda = {"audit-afd-p2p-exchanges", "audit-flare-session-lifecycle"} | {
-        name for name, path in owners.items() if path.startswith("systems/platforms/cuda/")
-    }
-    shared = owners.keys() - ascend - cuda
-    for backend, specific in (("ascend", ascend), ("cuda", cuda), ("cpu", set())):
+def test_hardware_filters_include_only_matching_and_shared_skills(inventory):
+    owners = {name: item["registration"]["backend"] for name, item in inventory.items()}
+    assert owners["torch-npu"] == owners["vllm-ascend"] == "ascend"
+    assert owners["audit-afd-p2p-exchanges"] == owners["audit-flare-session-lifecycle"] == "cuda"
+    shared = {name for name, backend in owners.items() if backend == "common"}
+    for backend in ("ascend", "cuda", "cpu"):
+        specific = {name for name, scope in owners.items() if scope == backend}
         records = search_knowledge(repo="inferrsi", backend=backend, limit=len(owners) + 1)
         assert sorted(row["title"] for row in records) == sorted(shared | specific)
         for row in records:

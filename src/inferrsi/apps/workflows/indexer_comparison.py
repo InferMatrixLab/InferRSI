@@ -314,7 +314,7 @@ class _InstalledGenerationReader:
             if view.get("kind") == "case":
                 view.setdefault("title", identity.removeprefix("case."))
             record = self._record_for(ref, bundle)
-            found_entries.append((view, record, bundle.content, hit["body_resource"]))
+            found_entries.append((view, record, bundle, hit["body_resource"]))
         if not found_entries:
             return {"contexts": [], "context_omissions": [], "context_bytes": 0}
         contexts, context_omissions, context_used = candidate_contexts(

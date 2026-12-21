@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "requests": [
+    {
+      "root": "campaign",
+      "pool_id": "demo",
+      "slot_id": "A",
+      "slot_generation": 1,
+      "session_id": "10:42",
+      "operation_id": "op-a",
+      "attempt_id": "a001",
+      "source_revision": "reserved-source",
+      "revision": "native-candidate",
+      "protocol_id": "synthetic-service-control",
+      "reference_epoch": 0,
+      "run_id": "run-a"
+    },
+    {
+      "root": "campaign",
+      "pool_id": "demo",
+      "slot_id": "A",
+      "slot_generation": 1,
+      "session_id": "10:42",
+      "operation_id": "op-pending",
+      "attempt_id": "not-committed",
+      "source_revision": "next-source",
+      "revision": "next-candidate",
+      "protocol_id": "synthetic-service-control",
+      "reference_epoch": 0,
+      "run_id": "run-pending"
+    },
+    {
+      "root": "campaign",
+      "pool_id": "demo",
+      "slot_id": "B",
+      "slot_generation": true,
+      "session_id": "10:42",
+      "operation_id": "op-invalid",
+      "attempt_id": "invalid",
+      "source_revision": "invalid-source",
+      "revision": "invalid-candidate",
+      "protocol_id": "synthetic-service-control",
+      "reference_epoch": 0,
+      "run_id": "run-invalid"
+    }
+  ]
+}

@@ -37,6 +37,7 @@ class Inventory:
     unregistered: list[str]
     missing: dict[str, str]
     root: str = LIBRARY
+    registration_basis: str = REGISTRY
     match: str = "tracked regular file named SKILL.md at any depth"
     exclusions: str = "outside the library, including test copies"
 

@@ -38,6 +38,8 @@ TTS currently exposes its single-candidate task entry.
 For paired knowledge on/off experiments over the default MoE and denoising tasks, use the Apps
 [`benchmarks compare` workflow](benchmark-comparison.md). It reuses this session
 lifecycle and collects complete optimization traces and independent finals.
+For a plain agent versus the same agent using InferRSI, use
+[`benchmarks compare --focus inferrsi`](benchmark-comparison.md#compare-the-same-agent-with-and-without-inferrsi).
 
 ## Start the complete workflow
 

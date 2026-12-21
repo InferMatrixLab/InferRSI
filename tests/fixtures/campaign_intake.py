@@ -8,15 +8,14 @@ from pathlib import Path
 
 from inferrsi.apps.cli import intake_contract as intake
 from inferrsi.apps.cli import main, task_intake
-from inferrsi.apps.cli.arguments import parser
 from inferrsi.harness.executor import service_revision, validate_service_settings
 from inferrsi.harness.executor.candidates import identity
-from tests.fixtures.target_review import calibrated_start
+from tests.fixtures.target_review import calibrated_start, parse_project_start
 
 
 def write_start_record(arguments, *, overrides=None):
     """Seed supplied project and acceptance inputs without approving the brief."""
-    args = parser().parse_args(arguments)
+    args = parse_project_start(arguments)
     path = args.session.with_suffix(".intake.json")
     fixture = Path(__file__).parent / "intake/performance/complete.json"
     data = json.loads(fixture.read_text())
@@ -144,7 +143,7 @@ def approved_start(arguments, *, overrides=None):
 
 def preparation_arguments(arguments):
     """Reach Harness validation with a complete planning brief even for invalid flags."""
-    args = parser().parse_args(arguments)
+    args = parse_project_start(arguments)
     path = args.session.with_suffix(".intake.json")
     fixture = Path(__file__).parent / "intake/performance/complete.json"
     data = json.loads(fixture.read_text())

@@ -1,0 +1,5 @@
+--- a/vllm/v1/request.py
++++ b/vllm/v1/request.py
+@@ -364,0 +365,2 @@
++        if self.num_prompt_tokens != other.num_prompt_tokens:
++            return self.num_prompt_tokens < other.num_prompt_tokens

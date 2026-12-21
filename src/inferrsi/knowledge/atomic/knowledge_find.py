@@ -1085,7 +1085,10 @@ def _read_preview(
         ref = f"package:{record['id']}"
         bundle = package_reader.read(ref)
         view = bundle.view()
-        core, _, _ = indexed_skill(record, {**view, "authority": "package"}, bundle.content)
+        core, _, _ = indexed_skill(
+            record, {**view, "authority": "package"}, bundle.content,
+            snapshot=bundle._skill_snapshot,
+        )
         data = bundle.content[core]
         if package_skills:
             data, _ = skill_procedure(core, data)
@@ -1127,7 +1130,7 @@ def _ranked_source_mismatch(document: Document, preview: _ReadPreview) -> str | 
 
 def _decision_links(
     hit: dict, document: Document, preview: _ReadPreview | None, tokens: list[str],
-    query_backend: str | None,
+    query_backend: str | None, reader,
 ) -> str | None:
     """Attach verified links, or return a public reason for withholding them."""
     from .decision_cards import DecisionSource
@@ -1143,7 +1146,8 @@ def _decision_links(
         root = document.root
         if _is_installed_library(root, installed_skill_root()):
             root = _package_files(root)
-        registration = skill_registrations(root).get(document.identity)
+        registrations = reader._checkout_registrations if reader else skill_registrations
+        registration = registrations(root).get(document.identity)
         if registration is None or registration[0] / "SKILL.md" != root / document.path:
             return "Skill registration changed after ranking; repeat Find"
         backend = registration[1]
@@ -1333,6 +1337,7 @@ def _project_hits(
                 try:
                     reason = mismatch or _decision_links(
                         view, document, preview, query_tokens, query_backend,
+                        readers.get(document.root),
                     )
                 except (ValueError, KeyError, OSError, TypeError):
                     reason = _DECISION_SOURCE_UNAVAILABLE

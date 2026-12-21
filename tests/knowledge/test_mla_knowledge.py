@@ -1,6 +1,7 @@
 """CUDA MLA, FlashMLA, and sparse-MLA (DSA) knowledge discovery and contrast."""
 
 import json
+import sys
 from pathlib import Path
 
 from inferrsi.knowledge.catalog import get_knowledge, search_knowledge
@@ -10,7 +11,9 @@ from inferrsi.knowledge.skill_catalog import (
     skill_metadata,
     skill_reference,
 )
-from tests.knowledge._catalog_find import find_package_records
+from tests.fixtures.skill_yaml import _record_worker_peak
+from tests.knowledge import _catalog_find
+from tests.knowledge._catalog_find import find_package_records, make_package_finder
 
 ROOT = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_library"
 NAME = "reason-mla-kernels"
@@ -24,8 +27,27 @@ PREFIX = f"data/skill_library/systems/platforms/cuda/{NAME}/"
 CHECKOUT_PREFIX = f"systems/platforms/cuda/{NAME}/"
 
 
-def test_mla_discovery_keeps_cuda_scope_and_unverified_candidate_state():
+def test_mla_queries_share_only_the_inventory_snapshot(monkeypatch):
+    enumerations = []
+
+    def inventory(*, repo, backend, limit):
+        enumerations.append((repo, backend, limit))
+        return [{"tags": ["mla"]}]
+
+    monkeypatch.setattr(_catalog_find, "list_knowledge", inventory)
+    monkeypatch.setattr(_catalog_find, "_find_in_inventory", lambda query, rows, limit: rows)
+    lookup = make_package_finder(repo="inferrsi", backend="cuda")
+    lookup("FlashMLA")[0]["tags"].clear()
+    assert lookup("sparse-mla")[0]["tags"] == ["mla"]
+    assert enumerations == [("inferrsi", "cuda", sys.maxsize)]
+    find_package_records("FlashMLA", repo="inferrsi", backend="cuda")
+    assert len(enumerations) == 2
+
+
+def test_mla_discovery_keeps_cuda_scope_and_unverified_candidate_state(request):
     record = get_knowledge(IDENTITY)
+    _record_worker_peak(request, "before", "mla")
+    find_cuda_records = make_package_finder(repo="inferrsi", backend="cuda")
     for query in (
         "FlashMLA",
         "sparse-mla",
@@ -36,9 +58,8 @@ def test_mla_discovery_keeps_cuda_scope_and_unverified_candidate_state():
         "fp8_ds_mla",
         "mla_kv_pack",
     ):
-        assert record in find_package_records(
-            query, repo="inferrsi", backend="cuda", limit=100
-        )
+        assert record in find_cuda_records(query, limit=100)
+    _record_worker_peak(request, "after", "mla")
     assert record not in search_knowledge(repo="inferrsi", backend="ascend", limit=100)
     assert record not in search_knowledge(repo="inferrsi", backend="cpu", limit=100)
     assert record["status"] == "imported"
@@ -58,61 +79,40 @@ def test_mla_discovery_keeps_cuda_scope_and_unverified_candidate_state():
     assert any("ascend_kernels" in item for item in excluded)
 
 
-def test_mla_vs_dense_attention_and_siblings_retrieval_contrast():
+def test_mla_vs_dense_attention_and_siblings_retrieval_contrast(request):
     mla = get_knowledge(IDENTITY)
     attn = get_knowledge(ATTN_IDENTITY)
     moe = get_knowledge(MOE_IDENTITY)
     blackwell = get_knowledge(BLACKWELL_IDENTITY)
     hopper = get_knowledge(HOPPER_IDENTITY)
 
-    skip_lse_hits = find_package_records(
-        "Batch-MLA skip_softmax LSE",
-        repo="inferrsi",
-        backend="cuda",
-        limit=10,
-    )
+    _record_worker_peak(request, "before", "mla_contrast")
+    find_cuda_records = make_package_finder(repo="inferrsi", backend="cuda")
+    skip_lse_hits = find_cuda_records("Batch-MLA skip_softmax LSE", limit=10)
     assert skip_lse_hits and skip_lse_hits[0] == mla
 
-    mla_hits = find_package_records(
-        "FlashMLA sparse MLA DSA split-KV",
-        repo="inferrsi",
-        backend="cuda",
-        limit=10,
-    )
+    mla_hits = find_cuda_records("FlashMLA sparse MLA DSA split-KV", limit=10)
     assert mla_hits and mla_hits[0] == mla
 
-    dense_attn_hits = find_package_records(
+    dense_attn_hits = find_cuda_records(
         "online-softmax normalization attention bottleneck HBM traffic",
-        repo="inferrsi",
-        backend="cuda",
         limit=10,
     )
     assert dense_attn_hits and dense_attn_hits[0] == attn
 
-    io_recompute_hits = find_package_records(
+    io_recompute_hits = find_cuda_records(
         "attention-kernel bottleneck after IO reduction HBM traffic scalar work",
-        repo="inferrsi",
-        backend="cuda",
         limit=10,
     )
     assert io_recompute_hits and io_recompute_hits[0] == attn
 
-    moe_hits = find_package_records(
-        "MoE grouped GEMM",
-        repo="inferrsi",
-        backend="cuda",
-        limit=10,
-    )
+    moe_hits = find_cuda_records("MoE grouped GEMM", limit=10)
     assert moe_hits and moe_hits[0] == moe
 
-    dense_scaling_hits = find_package_records(
-        "dense block scaling",
-        repo="inferrsi",
-        backend="cuda",
-        limit=10,
-    )
+    dense_scaling_hits = find_cuda_records("dense block scaling", limit=10)
     assert dense_scaling_hits and dense_scaling_hits[0] == blackwell
 
+    _record_worker_peak(request, "after", "mla_contrast")
     for record in (mla, attn, moe, blackwell, hopper):
         assert record["skill_metadata"]["status"] == "candidate"
         assert record["skill_metadata"]["empirical_validation"] == "not_run"

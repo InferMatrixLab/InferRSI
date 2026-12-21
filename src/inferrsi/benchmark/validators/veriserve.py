@@ -215,6 +215,7 @@ class _WindowsJob:
                 ("BasicLimitInformation", BasicLimits),
                 ("IoInfo", IOCounters),
                 ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
                 ("PeakProcessMemoryUsed", ctypes.c_size_t),
                 ("PeakJobMemoryUsed", ctypes.c_size_t),
             ]

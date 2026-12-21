@@ -29,6 +29,7 @@ def source_repo(root):
         (directory / "SKILL.md").write_text(
             f"---\nname: {identity}\ndescription: offline snapshot fixture\n---\nOld body\n",
             encoding="utf-8",
+            newline="\n",
         )
     write_json(repo / "library/selected/metadata.json", {"references": ["../shared/notes.md"]})
     (repo / "library/selected/resource.txt").write_text("old resource", encoding="utf-8")
@@ -39,7 +40,7 @@ def source_repo(root):
     baseline = git(repo, "rev-parse", "HEAD")
     skill = repo / "library/selected/SKILL.md"
     skill.write_text(skill.read_text(encoding="utf-8").replace("Old body", "New body"),
-                     encoding="utf-8")
+                     encoding="utf-8", newline="\n")
     (repo / "library/selected/resource.txt").write_text("new resource", encoding="utf-8")
     (repo / "library/shared/notes.md").write_text("new dependency", encoding="utf-8")
     (repo / "exam.txt").write_text("new exam (not selected)", encoding="utf-8")

@@ -31,8 +31,18 @@ dsh plugin --profile web add "<absolute-path>/inferrsi-dsh.tgz"
 dsh --profile web
 ```
 
-This preview targets DSH 0.2.1, starting at `0.2.1-rc.2`. Initial Windows checks
-with DSH `0.2.1-rc.5` covered native installation, skill discovery, and removal.
+The plugin declares `engines.dsh` as `>=0.2.1-rc.2` with no upper bound.
+DSH includes prereleases when checking this range. A version that satisfies
+the installation requirement may still have untested host API changes.
+
+| DSH version | Platform | Checks performed |
+| --- | --- | --- |
+| `0.2.1-rc.5` | Windows (historical) | Native installation, skill discovery, removal |
+| `0.3.0-rc.4` | macOS, Web profile | Installation, plugin loading, skill discovery and loading, form submission, `inferrsi_remote` marker read over SSH to Linux, removal |
+
+The macOS check used a local scripted model endpoint to request tools.
+It did not run an optimization task.
+
 Put `pnpm` on `PATH` for plugin management. For DSH and Node.js setup, see the
 [DeepSeek Harness bundle guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.md).
 

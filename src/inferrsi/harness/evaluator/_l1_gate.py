@@ -494,6 +494,41 @@ def sample_op_shapes(
     }
 
 
+def _finite_number(value: object) -> bool:
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _timing_problem(timing: object, bias_limit: float) -> str | None:
+    if timing is None:
+        return None
+    if not isinstance(timing, dict):
+        return "invalid_timing_evidence"
+    for key in ("center_gain_pct", "neighbor_loss_ratio", "max_single_shape_degradation_pct",
+                "speedup_pct", "order_bias_pct"):
+        if timing.get(key) is not None and not _finite_number(timing[key]):
+            return "invalid_timing_evidence"
+    if type(timing.get("repeatable", True)) is not bool:
+        return "invalid_timing_evidence"
+    for key in ("hardware_alignment_boundary", "noise_exceeded"):
+        if timing.get(key) is not None and type(timing[key]) is not bool:
+            return "invalid_timing_evidence"
+
+    bias = timing.get("order_bias_pct")
+    retest = timing.get("retest_order_bias_pct")
+    if bias is not None and bias > bias_limit:
+        # Only a usable retest can clear an observed order bias.
+        if not _finite_number(retest) or retest > bias_limit:
+            return "persistent_timing_noise"
+    elif retest is not None and not _finite_number(retest):
+        return "invalid_timing_evidence"
+    if timing.get("noise_exceeded") is True:
+        return "persistent_timing_noise"
+    return None
+
+
 def evaluate_probe_evidence(
     l1_plan: dict,
     evidence: dict,
@@ -550,35 +585,35 @@ def evaluate_probe_evidence(
         reasons.append("graph_replay_failed")
 
     attribution_required = False
-    timing = evidence.get("timing") or {}
+    timing = evidence.get("timing")
     if isinstance(timing, dict):
         center_gain = timing.get("center_gain_pct")
         neighbor_loss = timing.get("neighbor_loss_ratio")
         repeatable = timing.get("repeatable", True)
         alignment_boundary = timing.get("hardware_alignment_boundary", False)
         if (
-            type(center_gain) in (int, float)
-            and type(neighbor_loss) in (int, float)
+            _finite_number(center_gain)
+            and _finite_number(neighbor_loss)
             and center_gain > limits["cliff_center_gain_pct"]
             and neighbor_loss > limits["cliff_neighbor_loss_ratio"]
-            and repeatable
-            and not alignment_boundary
+            and repeatable is True
+            and (alignment_boundary is False or alignment_boundary is None)
         ):
             categories.append("generalization")
             reasons.append("shape_cliff_detected")
 
         degradation = timing.get("max_single_shape_degradation_pct")
         if (
-            type(degradation) in (int, float)
+            _finite_number(degradation)
             and degradation > limits["degradation_pct"]
-            and repeatable
+            and repeatable is True
         ):
             categories.append("generalization")
             reasons.append("single_shape_degradation")
 
         speedup_pct = timing.get("speedup_pct")
         attribution_required = (
-            type(speedup_pct) in (int, float)
+            _finite_number(speedup_pct)
             and speedup_pct > limits["attribution_speedup_pct"]
         )
         if attribution_required and evidence.get("trace_attribution_ok") is False:
@@ -639,22 +674,16 @@ def evaluate_probe_evidence(
             "private_reason": str(evidence.get("reason") or missing_reason),
         }
 
-    if isinstance(timing, dict):
-        order_bias = timing.get("order_bias_pct")
-        retest_bias = timing.get("retest_order_bias_pct")
-        if timing.get("noise_exceeded") is True or (
-            type(order_bias) in (int, float)
-            and order_bias > limits["order_bias_pct"]
-            and (retest_bias is None or retest_bias > limits["order_bias_pct"])
-        ):
-            return {
-                "verdict": "INCONCLUSIVE",
-                "feedback": L1_FEEDBACK["INCONCLUSIVE"],
-                "basis": "noisy_timing",
-                "device_executed": device_executed,
-                "allow_downstream": True,
-                "private_reason": "persistent_timing_noise",
-            }
+    problem = _timing_problem(timing, limits["order_bias_pct"])
+    if problem:
+        return {
+            "verdict": "INCONCLUSIVE",
+            "feedback": L1_FEEDBACK["INCONCLUSIVE"],
+            "basis": "noisy_timing" if problem == "persistent_timing_noise" else "missing_evidence",
+            "device_executed": device_executed,
+            "allow_downstream": True,
+            "private_reason": problem,
+        }
 
     if l1_plan.get("unmapped_warns") or l1_plan.get("unmapped_checks"):
         return {

@@ -22,7 +22,14 @@ CHANNEL_NAME = "cannbot-knowledge"
 def read_arguments(
     locator: str, card_sha256: str, revision: str, *, page: int = 1
 ) -> tuple[str, ...]:
-    args = ("read", "--locator", locator, "--sha256", card_sha256, "--revision", revision)
+    # Python 3.10 argparse drops a literal "--" even in --locator=--.
+    if locator == "--":
+        target = ("--locator=cannbot://--",)
+    elif locator.startswith("-"):
+        target = (f"--locator={locator}",)
+    else:
+        target = ("--locator", locator)
+    args = ("read", *target, "--sha256", card_sha256, "--revision", revision)
     return (*args, "--page", str(page)) if page > 1 else args
 
 

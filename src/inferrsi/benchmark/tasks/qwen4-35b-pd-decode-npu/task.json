@@ -16,9 +16,11 @@
     "secondary": [
       "Decode output throughput per Decode NPU (tok/s/NPU)",
       "end-to-end cohort output throughput (sum(completion_tokens) / wall_seconds)",
-      "median and p95 Decode TPOT (ms/token, gated)",
+      "median, p90 (with InferenceX interactivity 1000/tpot_p90_ms), and p95 Decode TPOT (ms/token, gated)",
       "median and p95 TTFT including Mooncake KV transfer (ms, p95 gated)",
-      "median SSE chunk inter-arrival latency (ms, informational under MTP)",
+      "median and p99 SSE chunk inter-arrival latency (ms, informational under MTP)",
+      "median and p95 end-to-end request latency (ms)",
+      "optional opt-in NPU board power telemetry via --sample-npu-power (avg_power_w, peak_power_w, j_per_tok, tok_per_mw)",
       "Prefill and Decode Prometheus /metrics counters (prompt tokens, generation tokens, external KV cache hits, MTP accepted tokens per draft, preemptions)"
     ],
     "aggregation": "min_improvement_pct is enforced on every configured concurrency cohort individually (gain_pct > 0 and gain_pct >= min_improvement_pct); top-level speedup is the geometric mean of per-concurrency candidate/baseline Decode output throughput ratios only after every cohort, latency, quality, and 1P1D anti-bypass gate passes",

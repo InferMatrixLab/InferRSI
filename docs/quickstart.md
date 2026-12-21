@@ -4,7 +4,8 @@ This release uses CLI args and a **local executor on a prepared machine**. Insta
 
 ## Install and smoke
 
-From the repository checkout:
+Build from a clean checkout with Python 3.10+ and Git 2.45+. The build verifies
+skill sources against the checked-out commit.
 
 ```bash
 python -m venv .venv
@@ -14,14 +15,21 @@ inferrsi --help
 inferrsi doctor --repo . --repo-type vllm_omni --backend cpu
 ```
 
+With older Git or offline, replace `.` with the path to a
+[release wheel](https://github.com/InferMatrixLab/InferRSI/releases). Installing
+a wheel needs no Git. Stage dependencies locally for offline use. For offline
+`find`, use a wheel with a knowledge snapshot or a full checkout.
+
+To rebuild without Git, replace `.` with a sealed setuptools sdist built with
+`python -m build --sdist` from a clean checkout. The build verifies the skill
+library digest in the sdist. GitHub's automatic source archives lack this
+digest and can omit skill files.
+
 The base install supports `read --task <task-id>`, `find`, Case reads and
 package-only knowledge operations. PyYAML is a core dependency, so it also supports
 commands that parse skill frontmatter, including direct reads from a checkout or a
 custom skill root, and the read-only [YAML task file](guides/task-input.md) commands
 `inferrsi task validate|preview`. The `skills` extra remains as a compatibility alias.
-
-For offline `find`, use a full checkout or an official release wheel with a knowledge
-snapshot because Git source archives can omit required skill files.
 
 For the maintained model examples, see [Qwen B300](field-notes/qwen-image-2.1-turbo-b300.md)
 and [Qwen Ascend](field-notes/qwen-image-2.1-turbo-ascend.md). Continue below for the generic

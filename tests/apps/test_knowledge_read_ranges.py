@@ -22,14 +22,43 @@ def call(capsys, *argv):
     return json.loads(text), text
 
 
-def store_edition(tmp_path, body):
+def store_edition(tmp_path, body, resource="pages.md"):
     (tmp_path / "store").mkdir()
     store = KnowledgeStore(tmp_path / "store", skill_root=None)
     record = {"id": "paging-demo", "kind": "knowledge", "state": "candidate",
               "title": "pagingdemo", "entrypoint": "note.md", "sources": [{"type": "unknown"}],
               "applicability": {}, "limitations": [], "attribution": []}
-    bundle = Bundle(record, {"note.md": b"pagingdemo introduction\n", "pages.md": body}, {})
+    bundle = Bundle(record, {"note.md": b"pagingdemo introduction\n", resource: body}, {})
     return store, store.create(bundle), bundle
+
+
+@pytest.mark.parametrize(("scoped", "name"), [
+    (False, "-pages.md"), (True, "-pages.md"), (True, "--session"),
+])
+def test_option_like_resource_continuation_replays_verbatim(tmp_path, capsys, scoped, name):
+    body = b"x" * (INLINE_PAGE_BYTES - 3) + "资料😀".encode()
+    store, revision, _ = store_edition(tmp_path, body, name)
+    argv = ["read", "store:paging-demo", "--store", str(store.workspace), "--revision", revision]
+    if scoped:
+        root = tmp_path / "campaign"
+        call(capsys, "evidence", "init", "--id", "paging", "--directory", str(root))
+        found, _ = call(capsys, "find", "pagingdemo", "--session", str(root),
+                        "--store", str(store.workspace), "--no-external", "--limit", "1")
+        argv = found["items"][0]["read_args"]
+    first, _ = call(capsys, *argv, f"--resource={name}")
+    last, _ = call(capsys, *first["next_read_args"])
+    assert first["content_resource"] == last["content_resource"] == name
+    assert first["revision"] == last["revision"] == revision
+    assert first["content_range"]["end"] == last["content_range"]["start"]
+    assert (first["content"] + last["content"]).encode() == body
+    assert "next_read_args" not in last
+    if scoped:
+        assert first["search_ref"] == last["search_ref"] == found["reference"]["path"]
+        document, state = verify_capture((root / last["reference"]["path"]).read_bytes())
+        assert state == "verified"
+        resource, = document["contexts"][0]["resources"]
+        assert resource["content_range"] == last["content_range"]
+        assert resource["content"] == last["content"]
 
 
 def test_large_attachment_continues_at_the_original_pin_and_records_each_page(tmp_path, capsys):

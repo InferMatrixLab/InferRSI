@@ -3,6 +3,8 @@
 import builtins
 import importlib
 import linecache
+import os
+import subprocess
 import sys
 import zipfile
 from contextlib import closing
@@ -964,6 +966,64 @@ def test_removal_checks_a_new_class_and_its_declared_receiver(setup, receiver, i
     assert "Leaf" not in vars(module) and module.Provider.score is old
 
 
+@pytest.mark.parametrize(
+    ("body", "before", "after"),
+    [
+        ("return other, self.score()", (7, 17), (7, 29)),
+        ("tmp = other; return self.score()", 17, 29),
+        ("left, right = self, other\n        return self.score()", 17, 29),
+    ],
+)
+def test_method_removal_checks_paired_local_loads(setup, monkeypatch, body, before, after):
+    module, _, _, box = setup
+    monkeypatch.setattr(module.Parent, "score", lambda self, item: item, raising=False)
+    score = "\n    def score(self):\n        return 17\n"
+    source = BASE + score + f"\n    def report(self, other):\n        {body}\n"
+    assert box.install(patch(box, module.__name__, source))["code"] == "ok"
+    instance = module.Model()
+    old = module.Model.score
+    assert instance.report(7) == before
+
+    removed = source.replace(score, "")
+    result = box.install(patch(box, module.__name__, removed, name="invalid"))
+    assert result["code"] == "restart_required"
+    assert module.Model.score is old and instance.report(7) == before
+
+    monkeypatch.setattr(module.Parent, "score", lambda self, item=29: item)
+    assert box.install(patch(box, module.__name__, removed, name="fallback"))["code"] == "ok"
+    assert instance.report(7) == after
+    assert box.uninstall("fallback")["code"] == "ok"
+    assert module.Model.score is old and instance.report(7) == before
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("return (self, other.score(2, 3))[1]", 5),
+        ("self = other; return self.score(2, 3)", 5),
+        ("self = other; return other.score(2, 3), self.score(2, 3)", (5, 5)),
+        ("self, tmp = other, other\n        return self.score(2, 3)", 5),
+        ("tmp, self = other, other\n        return self.score(2, 3)", 5),
+    ],
+)
+def test_method_removal_respects_paired_local_rebinding(setup, monkeypatch, body, expected):
+    module, _, _, box = setup
+    monkeypatch.setattr(module.Parent, "score", lambda self, item: item, raising=False)
+    score = "\n    def score(self):\n        return 17\n"
+    source = BASE + score + f"\n    def report(self, other):\n        {body}\n"
+    assert box.install(patch(box, module.__name__, source))["code"] == "ok"
+    instance = module.Model()
+    other = type("Other", (), {"score": lambda self, left, right: left + right})()
+    old = module.Model.score
+    assert instance.report(other) == expected
+
+    removed = source.replace(score, "")
+    assert box.install(patch(box, module.__name__, removed, name="remove"))["code"] == "ok"
+    assert "score" not in vars(module.Model) and instance.report(other) == expected
+    assert box.uninstall("remove")["code"] == "ok"
+    assert module.Model.score is old and instance.report(other) == expected
+
+
 def test_nested_receiver_rebinding_does_not_resolve_a_managed_method(setup):
     module, _, _, box = setup
     source = BASE + (
@@ -1044,6 +1104,67 @@ def test_nested_explicit_class_method_does_not_need_a_receiver_capture(setup):
     assert "score" not in vars(module.Model) and instance.report() == 29
     assert box.uninstall("rewrite")["code"] == "ok"
     assert module.Model.score is old and instance.report() == 17
+
+
+@pytest.mark.parametrize(
+    ("body", "result", "verdict"),
+    [
+        ("return [1 for self in []], self.score()", ([], 17), "restart_required"),
+        ("return self.score(), {1 for self in [other]}", (17, {1}), "restart_required"),
+        (
+            "return {0: 1 for self, _ in [(other, 1)]}, (lambda: self.score())()",
+            ({0: 1}, 17),
+            "restart_required",
+        ),
+        ("return [x for x in [self.score()] for self in [other]]", [17], "restart_required"),
+        (
+            "try:\n            [1 // 0 for self in [other]]\n"
+            "        except ZeroDivisionError:\n            return self.score()",
+            17,
+            "restart_required",
+        ),
+        (
+            "value = [(lambda: self.score(2, 3))() for self in [other]][0]\n"
+            "        return value, self.score(31)",
+            (5, 31),
+            "ok",
+        ),
+        (
+            "self = other\n        return [1 for self in []], self.score(2, 3)",
+            ([], 5),
+            "ok",
+        ),
+        (
+            "[(self := x) for x in [other]]\n"
+            "        return [1 for self in []], self.score(2, 3)",
+            ([], 5),
+            "ok",
+        ),
+    ],
+)
+def test_comprehension_receiver_scope_during_method_removal(
+    setup, monkeypatch, body, result, verdict
+):
+    module, _, _, box = setup
+    monkeypatch.setattr(module.Parent, "score", lambda self, item: item, raising=False)
+    score = "\n    def score(self, item=17):\n        return item\n"
+    source = BASE + score + f"\n    def report(self, other):\n        {body}\n"
+    assert box.install(patch(box, module.__name__, source))["code"] == "ok"
+    instance = module.Model()
+    other = SimpleNamespace(score=lambda left, right: left + right)
+    old = module.Model.score
+    report = module.Model.report.__code__
+    assert instance.report(other) == result
+
+    removed = source.replace(score, "")
+    assert box.install(patch(box, module.__name__, removed, name="drop"))["code"] == verdict
+    assert module.Model.report.__code__ is report
+    assert instance.report(other) == result
+    if verdict == "ok":
+        assert "score" not in vars(module.Model)
+        assert box.uninstall("drop")["code"] == "ok"
+    assert module.Model.score is old and instance.report(other) == result
+    assert module.Model.report.__code__ is report
 
 
 def test_removed_method_can_be_replaced_by_data_after_the_read_is_rewritten(setup, monkeypatch):
@@ -1156,6 +1277,72 @@ def test_same_line_direct_calls_check_each_fallback_signature(
     assert id(module.Model.score) == original_binding and instance.report(other) == (17, 31, 5)
 
 
+def test_same_line_unpacked_calls_allow_callable_fallback(setup, monkeypatch):
+    module, _, _, box = setup
+    monkeypatch.setattr(module.Parent, "score", lambda self, item: item, raising=False)
+    score = "\n    def score(self, item):\n        return item + 1\n"
+    source = BASE + score + "\n    def report(self, *args, **kw):\n" + (
+        "        return self.score(*args), self.score(**kw)\n"
+    )
+    assert box.install(patch(box, module.__name__, source))["code"] == "ok"
+    instance = module.Model()
+    original = module.Model.score
+    assert instance.report(17, item=19) == (18, 20)
+
+    removed = source.replace(score, "")
+    assert box.install(patch(box, module.__name__, removed, name="fallback"))["code"] == "ok"
+    assert instance.report(17, item=19) == (17, 19)
+    assert box.uninstall("fallback")["code"] == "ok"
+    assert module.Model.score is original and instance.report(17, item=19) == (18, 20)
+
+
+def test_same_line_read_does_not_hide_direct_call(setup, monkeypatch):
+    module, _, _, box = setup
+    monkeypatch.setattr(
+        module.Parent, "score", lambda self, left, right: left + right, raising=False
+    )
+    score = "\n    def score(self, item):\n        return item + 1\n"
+    source = BASE + score + "\n    def report(self):\n        return self.score, self.score(31)\n"
+    assert box.install(patch(box, module.__name__, source))["code"] == "ok"
+    instance = module.Model()
+    original = module.Model.score
+
+    removed = source.replace(score, "")
+    result = box.install(patch(box, module.__name__, removed, name="invalid"))
+    assert result["code"] == "restart_required" and module.Model.score is original
+    call, value = instance.report()
+    assert (call(17), value) == (18, 32)
+
+    monkeypatch.setattr(module.Parent, "score", lambda self, item: item)
+    assert box.install(patch(box, module.__name__, removed, name="fallback"))["code"] == "ok"
+    call, value = instance.report()
+    assert (call(17), value) == (17, 31)
+    assert box.uninstall("fallback")["code"] == "ok"
+    assert module.Model.score is original and instance.report()[1] == 32
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="Debug ranges were added in Python 3.11")
+def test_same_line_fallbacks_without_debug_ranges(tmp_path):
+    # Run the real compiler without columns and reuse the ordinary CPU conformance cases.
+    test_path = Path(__file__).resolve()
+    result = subprocess.run(
+        [
+            sys.executable, "-B", "-X", "no_debug_ranges", "-m", "pytest", "-q",
+            "-p", "no:cacheprovider", "--tb=short", "--basetemp", str(tmp_path / "pytest"),
+            f"{test_path}::test_known_direct_call_checks_live_fallback_signature",
+            f"{test_path}::test_same_line_direct_calls_check_each_fallback_signature",
+            f"{test_path}::test_same_line_unpacked_calls_allow_callable_fallback",
+            f"{test_path}::test_same_line_read_does_not_hide_direct_call",
+            f"{test_path}::test_same_line_finally_does_not_use_a_shadowed_receivers_signature",
+            f"{test_path}::test_same_line_non_call_read_does_not_inherit_an_unrelated_call_shape",
+        ],
+        cwd=test_path.parents[3],
+        env={**os.environ, "PYTEST_ADDOPTS": "", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+        capture_output=True, text=True, timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_same_line_finally_does_not_use_a_shadowed_receivers_signature(setup, monkeypatch):
     module, _, _, box = setup
     monkeypatch.setattr(module.Parent, "score", lambda self, item: item, raising=False)
@@ -1177,6 +1364,19 @@ def test_same_line_finally_does_not_use_a_shadowed_receivers_signature(setup, mo
     assert instance.report(other) == 5
     assert box.uninstall("fallback")["code"] == "ok"
     assert id(module.Model.score) == original_binding
+
+    # Recompile the caller in the same transaction. Both frames must point to the
+    # final source line, even when validation gives the two attribute loads distinct lines.
+    updated = removed.replace("return 5", "return 7")
+    assert box.install(patch(box, module.__name__, updated, name="rewrite"))["code"] == "ok"
+    assert instance.report(other) == 7
+    with pytest.raises(AttributeError) as error:
+        instance.report(None)
+    caller = error.value.__traceback__.tb_next
+    assert caller.tb_frame.f_code is module.Model.report.__code__
+    assert caller.tb_lineno == caller.tb_next.tb_lineno == len(updated.splitlines())
+    assert box.uninstall("rewrite")["code"] == "ok"
+    assert id(module.Model.score) == original_binding and instance.report(other) == 5
 
 
 def test_direct_call_checks_prospective_fallback_signature(setup):

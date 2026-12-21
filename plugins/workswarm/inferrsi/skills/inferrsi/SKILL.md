@@ -111,8 +111,17 @@ Edit the working candidate, submit each hypothesis with `session round`, read
 feedback and keep failed rounds. When the frozen condition permits knowledge,
 run `find "<question>" --session <dir>` and use the selected hit's scoped Read.
 For AB/BA and benchmark rounds pass a used read's `reference.path` to
-`--knowledge-ref`. Service reuse retains prepared context. When a passage
-influences a choice, describe it in the hypothesis and append
+`--knowledge-ref`.
+
+With a per-attempt service instance, InferRSI retains prepared contexts
+automatically. Citations are optional. To cite a local Read, pass its
+`reference.path` with `--knowledge-ref`. The Read must match this session
+and the current reference epoch. In staged campaigns, it must also match
+the current evaluation stage. Find, external and stale receipts do not
+qualify. Each attempt records its own citations. To reuse a valid receipt
+on a retry, pass its path again with `--knowledge-ref`.
+
+When a passage influences a choice, describe it in the hypothesis and append
 `[use REF | EXACT SOURCE EXCERPT]` with its material ref and a verbatim excerpt
 on one line.
 

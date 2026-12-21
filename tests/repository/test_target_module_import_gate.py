@@ -51,7 +51,8 @@ def _module(relative):
 def test_harness_root_exposes_the_accepted_component_layout():
     root = ROOT / "harness"
     assert {p.name for p in root.iterdir() if p.is_dir() and p.name != "__pycache__"} == {
-        "analyzer", "api", "evaluator", "executor", "indexer", "manager", "profiler", "records",
+        "analyzer", "api", "continuous_lane", "evaluator", "executor", "indexer", "manager",
+        "profiler", "records",
     }
     assert {p.name for p in root.glob("*.py")} == {"__init__.py"}
     assert (root / "README.md").is_file()

@@ -80,8 +80,9 @@ def render(report: dict) -> str:
         lines.append(f"Checked ({side}): {', '.join(pages)}")
         if facts := report["inventory"].get(side):
             lines.append(
-                f"{facts['root']} ({side}): {len(facts['registered'])} registered, "
-                f"{len(facts['documents'])} documents, {len(facts['unregistered'])} unregistered, "
+                f"{facts['root']} ({side}): {len(facts['registered'])} in Git skill-index.json, "
+                f"{len(facts['documents'])} documents, "
+                f"{len(facts['unregistered'])} outside that index, "
                 f"{len(facts['missing'])} missing"
             )
     for path in report["out_of_scope"]:

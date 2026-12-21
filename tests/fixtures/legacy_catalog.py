@@ -26,18 +26,19 @@ def released_records():
 def _package(released):
     """Use the released Records for legacy reads, leaving Skill metadata checks live."""
     package = files("inferrsi")
-    library = package.joinpath("knowledge", "data", "skill_library")
+    library = catalog._package_files(package).joinpath("knowledge", "data", "skill_library")
 
-    class Library:
+    # Only records come from the archive. Keep the real checkout path for skill discovery.
+    class Library(type(library)):
         def joinpath(self, first, *rest):
-            if first == "records":
+            if self == library and first == "records":
                 return released.joinpath(*rest) if rest else released
-            return library.joinpath(first, *rest)
+            return super().joinpath(first, *rest)
 
     class Package:
         def joinpath(self, *parts):
             if parts == ("knowledge", "data", "skill_library"):
-                return Library()
+                return Library(library)
             return package.joinpath(*parts)
 
     return Package()
@@ -56,6 +57,15 @@ def legacy_records(monkeypatch):
         yield records
 
 
+def stage_checkout_catalog(source, destination):
+    """A copy outside Git needs the same registry and compiled inputs as an installation."""
+    from inferrsi.knowledge.atomic._skill_build import checkout_catalog
+    from tools.knowledge.build_skill_index import _write
+
+    if outputs := checkout_catalog(source):
+        _write(destination, outputs)
+
+
 @pytest.fixture
 def legacy_package(tmp_path, legacy_records):
     """Expose the same verified inputs to child interpreters outside the checkout."""
@@ -68,6 +78,7 @@ def legacy_package(tmp_path, legacy_records):
         return {"records"} if directory == str(source / library) else ignore(directory, names)
 
     shutil.copytree(source, package, ignore=exclude)
+    stage_checkout_catalog(source / library, package / library)
     records = package / library / "records"
     records.mkdir()
     for record in legacy_records.iterdir():

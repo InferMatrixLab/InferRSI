@@ -1,0 +1,368 @@
+"""PR 1 acceptance: Box profile parsing stays identical after the CLI extraction."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import venv
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from inferrsi.apps.cli import box_search_profile, campaign_intake
+from inferrsi.apps.cli import main as cli_main
+from inferrsi.apps.cli.arguments import parser as cli_parser
+from inferrsi.harness.executor.serving.box_search import (
+    BoxSearchProfile,
+    conditions_digest,
+    protocol_digest,
+)
+from inferrsi.harness.manager._runtime import session_runtime_digest, source_files
+from inferrsi.harness.records.atomic_json import atomic_write_json
+from inferrsi.harness.records.service_io import ROUND_PROFILE_PATH
+from tests.fixtures.campaign_intake import approved_start, write_start_record
+from tests.fixtures.service_reuse import settings
+from tests.fixtures.target_review import service_review
+from tests.harness.test_managed_box_search import campaign
+
+REPO = Path(__file__).resolve().parents[2]
+POSIX = os.name == "posix" and hasattr(socket, "AF_UNIX")
+
+
+def _write_profile(path: Path, payload: dict) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+    return path
+
+
+def _base_payload(**overrides):
+    payload = dict(
+        id="fixture", qualification="cpu", device="cpu", conditions_digest="conditions",
+        protocol_digest="protocol", workload="work", workload_input=1, reset_items=[],
+        warmup_requests=0, participant="worker", module="engine", module_path="engine.py",
+        targets=["predict"],
+    )
+    payload.update(overrides)
+    return payload
+
+
+def test_parser_rejects_malformed_missing_and_absent_inputs(tmp_path):
+    missing = tmp_path / "missing.json"
+    with pytest.raises(ValueError, match="regular JSON file"):
+        box_search_profile._box_search_profile(missing)
+
+    malformed = tmp_path / "malformed.json"
+    malformed.write_text("{", encoding="utf-8")
+    with pytest.raises(ValueError, match="UTF-8 JSON object"):
+        box_search_profile._box_search_profile(malformed)
+
+    not_object = tmp_path / "array.json"
+    not_object.write_text("[]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="UTF-8 JSON object"):
+        box_search_profile._box_search_profile(not_object)
+
+    incomplete = tmp_path / "missing-field.json"
+    payload = _base_payload()
+    payload.pop("module")
+    _write_profile(incomplete, payload)
+    with pytest.raises(ValueError, match="missing module"):
+        box_search_profile._box_search_profile(incomplete)
+
+
+def test_parser_accepts_paths_with_spaces(tmp_path):
+    directory = tmp_path / "profile dir"
+    path = _write_profile(directory / "box profile.json", _base_payload())
+    profile = box_search_profile._box_search_profile(path)
+    assert profile.module == "engine"
+    assert profile.registration.startswith("sha256:")
+
+
+@pytest.mark.skipif(not POSIX, reason="private Unix socket fixture")
+def test_screen_candidates_maps_profiles_with_and_without_round_qualification(
+    tmp_path, monkeypatch,
+):
+    root, _, candidates, profile, lease = campaign(tmp_path)
+    qualified = replace(profile, round_qualification="cpu-formal")
+    unqualified_path = tmp_path / "screen-unqualified.json"
+    qualified_path = tmp_path / "screen-qualified.json"
+    atomic_write_json(unqualified_path, asdict(profile))
+    atomic_write_json(qualified_path, asdict(qualified))
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease.directory))
+
+    for path, expected in (
+        (unqualified_path, profile),
+        (qualified_path, qualified),
+    ):
+        args = cli_parser().parse_args([
+            "session", "screen-candidates",
+            "--session", str(root),
+            "--candidate", str(candidates[0][0]),
+            "--box-profile", str(path),
+            "--box-lease-dir", str(lease.directory),
+        ])
+        from inferrsi.apps import cli
+
+        profiles, bound_lease = cli._box_search_runtime(args)
+        assert set(profiles) == {expected.registration}
+        assert profiles[expected.registration].registration == expected.registration
+        assert bound_lease.directory == lease.directory.resolve()
+        assert expected.round_qualification == (
+            None if path == unqualified_path else "cpu-formal"
+        )
+        assert profile.registration != qualified.registration
+
+    assert cli_main([
+        "session", "screen-candidates",
+        "--session", str(root),
+        "--candidate", str(candidates[0][0]),
+        "--box-profile", str(unqualified_path),
+        "--box-lease-dir", str(lease.directory),
+    ]) == 0
+
+
+def _formal_start(tmp_path: Path, *, round_qualification: str | None):
+    repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
+    repo.mkdir()
+    protocol.mkdir()
+    subprocess.check_call(["git", "-C", str(repo), "init", "-q"])
+    (repo / "engine.py").write_text("def predict(value):\n    return value + 1, 100\n")
+    subprocess.check_call(
+        ["git", "-C", str(repo), "-c", "user.name=Fixture",
+         "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+         "add", "."],
+    )
+    subprocess.check_call(
+        ["git", "-C", str(repo), "-c", "user.name=Fixture",
+         "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+         "commit", "-qm", "Synthetic service version"],
+    )
+    baseline = subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True,
+    ).strip()
+
+    configuration = settings()
+    configuration["reference_guard"] = {"disabled": True, "reason": "CPU fixture"}
+    configuration["commands"].pop("profile")
+    configuration["conditions"]["effective_config"] = {"fault": None}
+    configuration["sampling"]["stage_timeout_seconds"] = 10.0
+    configuration["scenarios"] = [
+        {"id": "a", "workload": "synthetic", "requests": 2, "required_successes": 2}
+    ]
+    configuration["objectives"] = [{**configuration["objectives"][0], "id": "latency"}]
+    configuration["ranking"] = ["latency"]
+    shutil.copyfile(REPO / "tests/fixtures/box_serving_protocol.py", protocol / "protocol.py")
+    profile = BoxSearchProfile(
+        id="cpu-fixture", qualification="synthetic-cpu-conformance",
+        device="cpu-fixture-device",
+        conditions_digest=conditions_digest(configuration["conditions"]),
+        protocol_digest=protocol_digest(
+            protocol, configuration, python=sys.executable, prefix=[],
+        ),
+        module="engine", module_path="engine.py", targets=("predict",),
+        workload="predict", workload_input=1, reset_items=("requests",),
+        warmup_requests=1, participant="cpu-fixture-process",
+        round_qualification=round_qualification,
+    )
+    configuration["box_search_profile"] = profile.registration
+    configuration_path = tmp_path / "evaluation.json"
+    atomic_write_json(configuration_path, configuration)
+    instructions = tmp_path / "TASK.md"
+    instructions.write_text("Formal Box profile fixture.\n", encoding="utf-8")
+    review = service_review(
+        root, configuration["conditions"], baseline, configuration, protocol,
+        python=sys.executable, evaluation_prefix=[],
+    )
+    profile_path = tmp_path / "box-profile.json"
+    atomic_write_json(profile_path, asdict(profile))
+    lease_dir = tmp_path / "leases"
+    lease_dir.mkdir()
+    arguments = [
+        "session", "start", "project", "--session", str(root),
+        "--repo", str(repo), "--include", "engine.py", "--protocol", str(protocol),
+        "--instructions", str(instructions), "--evaluation-config", str(configuration_path),
+        "--target-review", str(review), "--rounds", "1", "--max-minutes", "4",
+        "--evaluation-timeout-seconds", "15", "--final-reserve-seconds", "30",
+        "--python", sys.executable, "--box-profile", str(profile_path),
+    ]
+    return root, profile, arguments, lease_dir
+
+
+@pytest.mark.skipif(not POSIX, reason="private Unix socket fixture")
+def test_formal_intake_rejects_profile_missing_round_qualification(
+    tmp_path, capsys, monkeypatch,
+):
+    root, _, arguments, lease_dir = _formal_start(tmp_path, round_qualification=None)
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease_dir))
+    record = write_start_record(arguments, overrides={"protocol.hot_reload_box": "on"})
+    assert cli_main([*arguments, "--intake", str(record), "--prepare-intake"]) == 2
+    blocked = json.loads(capsys.readouterr().out)
+    assert blocked["status"] == "blocked"
+    assert blocked["reason"] == "unqualified_box_profile"
+    assert not root.exists()
+    assert not (root / ROUND_PROFILE_PATH).exists()
+    assert not list(tmp_path.glob("**/frozen/box-round-profile.json"))
+
+
+@pytest.mark.skipif(not POSIX, reason="private Unix socket fixture")
+def test_formal_intake_writes_qualified_profile_bytes(tmp_path, capsys, monkeypatch):
+    root, profile, arguments, lease_dir = _formal_start(
+        tmp_path, round_qualification="cpu-formal",
+    )
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease_dir))
+    launch = approved_start(arguments, overrides={"protocol.hot_reload_box": "on"})
+    capsys.readouterr()
+    assert cli_main(launch) == 0
+    started = json.loads(capsys.readouterr().out)
+    assert started["state"] == "needs_baseline"
+    frozen = root / ROUND_PROFILE_PATH
+    expected = tmp_path / "expected-profile.json"
+    atomic_write_json(expected, asdict(profile))
+    assert frozen.read_bytes() == expected.read_bytes()
+    assert frozen.stat().st_mode & 0o222 == 0
+
+
+@pytest.mark.skipif(not POSIX, reason="private Unix socket fixture")
+def test_formal_path_rejects_profiles_without_unix_sockets(tmp_path, capsys, monkeypatch):
+    from inferrsi.harness.executor.serving import box_search
+
+    root, profile, arguments, lease_dir = _formal_start(
+        tmp_path, round_qualification="cpu-formal",
+    )
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease_dir))
+    monkeypatch.delattr(box_search.socket, "AF_UNIX")
+    record = write_start_record(arguments, overrides={"protocol.hot_reload_box": "on"})
+    assert cli_main([*arguments, "--intake", str(record), "--prepare-intake"]) == 2
+    blocked = json.loads(capsys.readouterr().out)
+    assert blocked["reason"] == "unqualified_box_profile"
+    assert not root.exists()
+    assert profile.round_qualification == "cpu-formal"
+
+
+def test_dynamic_adapter_and_absent_profile_do_not_read_static_files(monkeypatch, tmp_path):
+    reads = []
+    qualifications = []
+
+    def forbidden(path):
+        reads.append(path)
+        raise AssertionError("static profile files must not be read")
+
+    @dataclass
+    class FakeAdapter:
+        registration: str = "sha256:" + "a" * 64
+        native_serve: dict | None = None
+        modules: tuple = ()
+        conditions_digest: str = ""
+        protocol_digest: str = ""
+
+        def supports(self, *args, **kwargs):
+            return True
+
+    def qualified(staged, plan, anchor, raw):
+        qualifications.append(raw)
+        return FakeAdapter()
+
+    monkeypatch.setattr(box_search_profile, "_box_search_profile", forbidden)
+    monkeypatch.setattr(
+        "inferrsi.harness.executor.serving.box_search.qualified_runtime_box_adapter",
+        qualified,
+    )
+    monkeypatch.setattr(
+        "inferrsi.harness.executor.device_lease.resolve_box_lease_dir",
+        lambda *args, **kwargs: tmp_path / "leases",
+    )
+
+    dynamic_plan = {
+        "evaluation_settings": {
+            "conditions": {},
+            "box_adapter": {"qualified_registration": "sha256:" + "a" * 64},
+        },
+        "box_round": {},
+    }
+    args = SimpleNamespace(box_profile=None)
+    assert campaign_intake._freeze_box_round(args, tmp_path, dynamic_plan) is None
+    assert campaign_intake._freeze_box_round(args, tmp_path, dynamic_plan) is None
+    assert reads == []
+    assert len(qualifications) == 2
+    assert not (tmp_path / ROUND_PROFILE_PATH).exists()
+
+    absent_plan = {"evaluation_settings": {"conditions": {}}, "box_round": {}}
+    assert campaign_intake._freeze_box_round(args, tmp_path, absent_plan) is None
+    assert reads == []
+    assert len(qualifications) == 2
+    assert "box_round" in absent_plan
+    assert absent_plan["box_round"] == {"adapter": None, "registration": None}
+
+
+def test_session_runtime_digest_ignores_cli_profile_module():
+    from importlib.resources import files
+
+    root = Path(str(files("inferrsi")))
+    sources = source_files(root)
+    assert not any(name.startswith("apps/cli/") for name in sources)
+    digest = session_runtime_digest()
+    assert len(digest) == 64
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX source, wheel and subprocess check")
+def test_posix_profile_parse_matches_source_wheel_and_subprocess(tmp_path):
+    path = _write_profile(tmp_path / "posix profile.json", _base_payload())
+    source_profile = box_search_profile._box_search_profile(path)
+    source_registration = source_profile.registration
+
+    script = (
+        "from pathlib import Path\n"
+        "from inferrsi.apps.cli.box_search_profile import _box_search_profile\n"
+        f"print(_box_search_profile(Path({str(path)!r})).registration)\n"
+    )
+    subprocess_registration = subprocess.check_output(
+        [sys.executable, "-c", script],
+        cwd=REPO,
+        env={**os.environ, "PYTHONPATH": str(REPO / "src")},
+        text=True,
+    ).strip()
+    assert subprocess_registration == source_registration
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    build_env = os.environ.copy()
+    if subprocess.run(
+        ["git", "--no-lazy-fetch", "--version"], capture_output=True,
+    ).returncode != 0:
+        shim = tmp_path / "git-shim"
+        shim.mkdir()
+        wrapper = shim / "git"
+        wrapper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "args = [arg for arg in sys.argv[1:] if arg != '--no-lazy-fetch']\n"
+            "os.execv('/usr/bin/git', ['git', *args])\n",
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        build_env["PATH"] = str(shim) + os.pathsep + build_env.get("PATH", "")
+    if subprocess.run(
+        [sys.executable, "-m", "build", "--version"], capture_output=True,
+    ).returncode != 0:
+        pytest.skip("python -m build is required to produce the wheel")
+    subprocess.check_call(
+        [sys.executable, "-m", "build", "--wheel", "--outdir", str(dist)],
+        cwd=REPO,
+        env=build_env,
+    )
+    wheel = next(dist.glob("*.whl"))
+    wheel_env = tmp_path / "wheel-env"
+    venv.EnvBuilder(with_pip=True).create(wheel_env)
+    pip = wheel_env / "bin" / "pip"
+    python = wheel_env / "bin" / "python"
+    subprocess.check_call([str(pip), "install", str(wheel)], stdout=subprocess.DEVNULL)
+    wheel_registration = subprocess.check_output(
+        [str(python), "-I", "-c", script],
+        text=True,
+    ).strip()
+    assert wheel_registration == source_registration

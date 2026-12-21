@@ -259,9 +259,9 @@ def test_unclosed_comments_are_unchecked(text):
 
 def test_operation_row_and_following_row():
     text = (ROOT / OPERATIONS).read_text(encoding="utf-8")
-    valid = r"knowledge\|indexer\|analyzer"
+    valid = r"knowledge\|inferrsi\|indexer\|analyzer"
     assert valid in text and not list(tables(OPERATIONS, parse(OPERATIONS, text)))
-    original = text.replace(valid, "knowledge|indexer|analyzer")
+    original = text.replace(valid, valid.replace(r"\|", "|"))
     issue, = tables(OPERATIONS, parse(OPERATIONS, original))
     assert issue.section == "intent-map"
     assert "Effect class, Boundary" in issue.advice and r"\|" in issue.advice

@@ -141,6 +141,7 @@ def validate_eager_worker(
     expert_parallel: bool = False,
     ep_world_size: int | None = None,
     allow_graph: bool = False,
+    pd_role: str | None = None,
 ) -> None:
     """Admit eager execution under one EngineCore and its declared worker ranks."""
     rank = getattr(worker, "rank", None)
@@ -175,7 +176,21 @@ def validate_eager_worker(
         raise BoxError("restart_required", "dynamic expert balancing is outside the eager profile")
     if expert_parallel and ep_world_size != expected_tp:
         raise BoxError("restart_required", "expert parallel group does not match the worker ranks")
-    if getattr(vllm_config, "kv_transfer_config", None) is not None:
+    transfer = getattr(vllm_config, "kv_transfer_config", None)
+    if pd_role is not None:
+        extra = getattr(transfer, "kv_connector_extra_config", None) or {}
+        if (
+            pd_role not in ("kv_producer", "kv_consumer")
+            or allow_graph or getattr(vllm_config.model_config, "enforce_eager", False) is not True
+            or getattr(transfer, "kv_role", None) != pd_role
+            or getattr(transfer, "kv_connector", None) != "MooncakeConnectorV2"
+            or extra.get("use_layerwise") or extra.get("local_decode_benchmark")
+            or extra.get("pull_transfer_mode", "request") != "request"
+            or not extra.get("pull_receipt_dir")
+            or (pd_role == "kv_consumer" and transfer.kv_load_failure_policy != "fail")
+        ):
+            raise BoxError("restart_required", "unsupported PD worker or Mooncake pull mode")
+    elif transfer is not None:
         raise BoxError("restart_required", "KV transfer is outside the single-NPU eager profile")
     if bool(getattr(runner, "is_pooling_model", False)):
         raise BoxError(

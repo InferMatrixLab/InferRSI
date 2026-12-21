@@ -1,5 +1,6 @@
 """Git object parity and rejected input for the single-candidate seal."""
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -39,17 +40,49 @@ def test_streamed_candidate_has_the_same_git_objects(tmp_path, monkeypatch, sing
 
     monkeypatch.setattr(tempfile, "TemporaryFile", verify_no_spool)
     assert seal_candidate(repo, source, snapshot_id) == previous
+    _assert_published_candidate(repo, previous, git_name, binary)
+
+
+def _assert_published_candidate(repo, expected, git_name, binary):
     assert len(list((repo / "objects" / "pack").glob("*.pack"))) == 1
     git = ["git", "-C", str(repo)]
     env = private_git_environment()
     published = subprocess.check_output(
         [*git, "rev-parse", "refs/heads/candidate"], env=env, text=True,
     ).strip()
-    assert published == previous
+    assert published == expected
     content = subprocess.check_output(
         [*git, "cat-file", "blob", f"{published}:{git_name}"], env=env,
     )
     assert content == binary
+
+
+@pytest.mark.parametrize("service", [False, True], ids=["ordinary", "service"])
+def test_snapshot_round_trip_with_long_pack_paths(tmp_path, service, monkeypatch):
+    # Restoring an empty variable via putenv deletes it on Windows.
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.longpaths")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "false")
+    binary = b"value = 42\n"
+    payload = tmp_path / "source" / "candidate.py"
+    payload.parent.mkdir()
+    payload.write_bytes(binary)
+    source = payload.parent if service else payload
+    snapshot_id = identity(source)
+
+    def snapshot(repo):
+        if service:
+            return seal_candidate(repo, source, snapshot_id)
+        return import_snapshots(repo, (("candidate", source, snapshot_id),))
+
+    # Git's SHA-1 pack .keep suffix adds 64 characters, crossing MAX_PATH at 196.
+    short = tmp_path / "repo".ljust(195 - len(str(tmp_path)) - 1, "x")
+    long = short.with_name(short.name + "x")
+    expected = snapshot(short)
+    _assert_published_candidate(short, expected, payload.name, binary)
+    assert snapshot(long) == expected
+    _assert_published_candidate(long, expected, payload.name, binary)
 
 
 def test_streamed_blob_rejects_growth_before_sending_extra_bytes(tmp_path, monkeypatch):

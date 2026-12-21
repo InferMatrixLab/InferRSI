@@ -1,0 +1,71 @@
+{
+  "label": "Synthetic contract data, not a hardware result",
+  "archives": [
+    {
+      "rule_version": "fixture-a",
+      "reference_epoch": 0,
+      "reference_valid": true,
+      "domain": {
+        "task": "synthetic-service",
+        "protocol_id": "fixture-protocol",
+        "protocol_path": "frozen/protocol",
+        "benchmark_reference": "baseline-a",
+        "conditions": {
+          "id": "c0",
+          "workload": "synthetic",
+          "model": "fixture",
+          "hardware": "cpu",
+          "precision": "integers",
+          "runtime": "stdlib",
+          "timing_scope": "synthetic-value",
+          "topology": "one-process",
+          "effective_config": {"mode": "offline"}
+        },
+        "scenarios": {
+          "short": {"workload": "short-requests", "requests": 2, "required_successes": 2},
+          "long": {"workload": "long-requests", "requests": 3, "required_successes": 2}
+        },
+        "canary": {
+          "manifest_id": "fixture-canaries",
+          "mask_id": "ordinary-only",
+          "epoch": 0,
+          "positions": {"short": [0], "long": [1]}
+        },
+        "sampling": {"repetitions": 2, "warmups": 1}
+      },
+      "accepted_attempt_ids": ["attempt-a"],
+      "accepted_event_ids": ["a"],
+      "cells": {
+        "scheduler/balanced/hotswap_compact": {
+          "event_id": "a",
+          "commit_seq": 1,
+          "rule_version": "fixture-a",
+          "reference_epoch": 0,
+          "attempt_id": "attempt-a",
+          "revision": "revision-a",
+          "source_revision": "source-a",
+          "binding": {"pool_id": "demo", "slot_id": "A", "slot_generation": 1, "session_id": "session-a"},
+          "cell_key": "scheduler/balanced/hotswap_compact",
+          "values": {"latency": 90, "rate": 30},
+          "stagnation_rounds": 0
+        }
+      },
+      "coverage": 0.2,
+      "coverage_reason": null,
+      "events": [
+        {
+          "event_id": "a",
+          "kind": "round",
+          "commit_seq": 1,
+          "rule_version": "fixture-a",
+          "reference_epoch": 0,
+          "source_revision": "source-a",
+          "binding": {"pool_id": "demo", "slot_id": "A", "slot_generation": 1, "session_id": "session-a"},
+          "cell_key": "scheduler/balanced/hotswap_compact",
+          "attempt_id": "attempt-a"
+        }
+      ],
+      "revocations": []
+    }
+  ]
+}

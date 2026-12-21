@@ -9,6 +9,9 @@ python tools/knowledge/build_skill_coverage.py --check
 
 Open `docs/skill-coverage.generated.md` to see each registered skill’s task,
 backend, source references, coverage gaps and frozen campaign selections.
+The report discovers owners using the catalog builder’s rules. A new standard
+candidate appears here before a package is built. Nested skills stay with
+their owners. A missing matrix entry remains a gap.
 The second command compares that local report with a fresh projection in memory.
 It fails if the file is missing or stale, or if a matrix link cannot be resolved.
 

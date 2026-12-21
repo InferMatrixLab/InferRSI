@@ -330,6 +330,29 @@ def test_an_overflowing_integer_measurement_drops_the_pair():
     assert verdict["dropped"][0]["reason"] == "candidate invalid measurement"
 
 
+@pytest.mark.parametrize(("better", "sign"), [("lower", -1), ("higher", 1)])
+@pytest.mark.parametrize(
+    ("threshold", "incumbent", "gain", "expected"),
+    [
+        (0.1, 1000, 1, "promote"),
+        (0.2, 1000, 2, "promote"),
+        (0.3, 10**19, 3 * 10**16 - 1, "retain"),
+        (0.3, 10**19, 3 * 10**16, "promote"),
+        (0.3, 10**19, 3 * 10**16 + 1, "promote"),
+        (0.5, 1000, 5, "promote"),
+    ],
+)
+def test_joint_verdict_compares_exact_gain_to_decimal_threshold(
+    better, sign, threshold, incumbent, gain, expected
+):
+    samples = [
+        _sample("lane", "incumbent", incumbent),
+        _sample("lane", "candidate", incumbent + sign * gain),
+    ]
+    result = joint_verdict(samples, minimum_pairs=1, better=better, min_improvement_pct=threshold)
+    assert result["verdict"] == expected
+
+
 def test_joint_threshold_uses_exact_combined_median():
     # Two replicas each clear 20% alone; the combined median is only 12.5%.
     samples = [

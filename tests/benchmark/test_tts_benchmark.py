@@ -2,6 +2,7 @@
 
 import base64
 import contextlib
+import io
 import json
 import math
 import shutil
@@ -9,6 +10,7 @@ import struct
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
@@ -82,7 +84,7 @@ def prepared(tmp_path, concurrencies=(1,)):
     return root
 
 
-@pytest.mark.parametrize("terminal", [None, "length", "error"])
+@pytest.mark.parametrize("terminal", [None, "length", "abort", "error", "cancelled", "timeout"])
 def test_incomplete_or_truncated_audio_is_rejected(tmp_path, terminal):
     with service(events(terminal=terminal)) as url:
         result = tts._request(url, {"input": "fixture"}, tmp_path, "request", 2)
@@ -99,14 +101,88 @@ def test_pcm_sample_split_and_terminal_are_accepted(tmp_path, chunked):
     assert result["pcm_bytes"] == 480
 
 
+@pytest.fixture(
+    params=[{}, {"finish_reason": None}, {"finish_reason": "timeout"}, {"finish_reason": "other"}],
+    ids=["missing", "null", "timeout", "unknown"],
+)
+def invalid_done(request):
+    return {"type": "speech.audio.done", **request.param}
+
+
+def test_done_requires_natural_completion(tmp_path, invalid_done):
+    stream = events(terminal=None)
+    stream.append(invalid_done)
+    with service(stream) as url:
+        doc = tts.collect(
+            prepared(tmp_path), tmp_path / "trial", endpoint=url, model="synthetic-model", timeout=2
+        )
+    assert doc["status"] == "request_failure"
+    row = doc["cohorts"][0]["warmups"][0]
+    assert not row["success"] and row["error"] == "ValueError"
+    assert row["pcm_bytes"] > 0
+
+
+@pytest.mark.parametrize("side", ["baseline", "candidate"])
+@pytest.mark.parametrize("phase", ["warmups", "requests"])
+def test_replay_requires_natural_completion(comparison, capsys, side, phase, invalid_done):
+    directory = comparison[1] if side == "baseline" else comparison[2]
+    doc = tts.read(directory / "result.json")
+    row = doc["cohorts"][0][phase][-1]
+    # Keep both copies consistent so replay checks the terminal event itself.
+    row["terminal"] = invalid_done
+    tts.write(directory / (row["id"] + ".json"), row)
+    tts.write(directory / "result.json", doc)
+
+    report = tts.assess(*comparison)
+    assert (report["verdict"], report["speedup"]) == ("INCONCLUSIVE", None)
+    assert_cli_assessment(comparison, capsys, report, 2)
+
+
 def test_silent_audio_is_rejected(tmp_path):
     with service(events(pcm=b"\0" * 480)) as url:
         result = tts._request(url, {"input": "fixture"}, tmp_path, "request", 2)
     assert not result["success"]
 
 
+def test_deadline_reader_reuses_absolute_deadline(monkeypatch):
+    now = 0.0
+    budgets = []
+    monkeypatch.setattr(tts, "time", SimpleNamespace(perf_counter=lambda: now))
+
+    class SlowRaw(io.BytesIO):
+        def readinto(self, buffer):
+            nonlocal now
+            now += 0.13
+            return super().readinto(buffer)
+
+    sock = SimpleNamespace(settimeout=budgets.append)
+    with tts._DeadlineReader(SlowRaw(b"abcde"), sock, 0.4) as reader:
+        for _ in range(3):
+            assert reader.readinto(bytearray(1)) == 1
+        # A byte returned after the deadline is late even if the socket didn't time out.
+        with pytest.raises(TimeoutError):
+            reader.readinto(bytearray(1))
+        # Once expired, a further read must fail before touching the socket.
+        with pytest.raises(TimeoutError):
+            reader.readinto(bytearray(1))
+    assert budgets == pytest.approx([0.4, 0.27, 0.14, 0.01])
+    assert now == pytest.approx(0.52)
+
+
 @pytest.mark.parametrize("stream", ["heartbeats", "partial_line", "headers", "chunked", "stall"])
-def test_absolute_deadline_covers_all_response_reads(tmp_path, stream):
+def test_absolute_deadline_covers_all_response_reads(tmp_path, stream, monkeypatch):
+    last_read = None
+    raw_read = tts._DeadlineReader.readinto
+
+    def timed_read(self, buffer):
+        nonlocal last_read
+        try:
+            return raw_read(self, buffer)
+        finally:
+            last_read = time.perf_counter()
+
+    monkeypatch.setattr(tts._DeadlineReader, "readinto", timed_read)
+
     stop = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
@@ -162,7 +238,11 @@ def test_absolute_deadline_covers_all_response_reads(tmp_path, stream):
         worker.join()
     assert result.get("error") == "TimeoutError", result
     assert not result["success"]
-    assert 0.35 <= result["elapsed_seconds"] <= elapsed < 0.6
+    assert 0.35 <= result["elapsed_seconds"] < 0.6
+    assert result["elapsed_seconds"] <= elapsed
+    # The outer call includes WAV and JSON writes after the request clock stops.
+    assert last_read is not None
+    assert last_read - started < 0.6
     assert (tmp_path / "deadline.wav").is_file()
     assert tts.read(tmp_path / "deadline.json") == result
 

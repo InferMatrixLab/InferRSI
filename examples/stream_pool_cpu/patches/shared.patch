@@ -1,0 +1,5 @@
+--- a/vllm/v1/core/single_type_kv_cache_manager.py
++++ b/vllm/v1/core/single_type_kv_cache_manager.py
+@@ -406,0 +407,2 @@
++            if request_id == "B":
++                req_blocks[-1] = self.req_to_blocks["A"][1]

@@ -11,6 +11,7 @@ from tools.knowledge.lifecycle_inputs import (
     DATA,
     INVENTORIES,
     Incomplete,
+    ParentMismatch,
     Tree,
     accounting,
     compare,
@@ -78,6 +79,47 @@ def test_unrelated_base_growth_is_not_a_submission_or_a_deletion(repo):
         revisions("HEAD", None)
     with pytest.raises(Incomplete):
         revisions("0" * 40, None)
+
+
+def test_newer_main_is_compared_and_other_parent_shapes_stay_rejected(repo):
+    put(DATA + "old.json", b"old")
+    event = commit()
+    put(DATA + "pr.json", b"pr-only")
+    head = commit(event)
+    Path(DATA + "pr.json").unlink()
+    put(DATA + "main.json", b"main-only")
+    advanced = commit(event)
+    put(DATA + "pr.json", b"pr-only")
+    merge = commit(advanced, head)
+    git("update-ref", "HEAD", merge)
+    pins = revisions(head, event)
+    assert pins == {
+        "base": advanced, "head": head, "fork": event, "candidate": merge, "event_base": event,
+    }
+    assert "event_base" not in revisions(head, advanced)
+    assert compare(Tree.load(event), Tree.load(head)) == {
+        DATA + "pr.json": {"before": None, "after": 7},
+    }
+    assert compare(Tree.load(advanced), Tree.load(merge)) == {
+        DATA + "pr.json": {"before": None, "after": 7},
+    }
+    put(".git/shallow", (event + "\n").encode())
+    with pytest.raises(Incomplete, match="shallow"):
+        revisions(head, event)
+    Path(".git/shallow").unlink()
+    unrelated = commit(message="unrelated")
+    for parents, requested in (
+        ([unrelated, head], event),
+        ([head, advanced], event),
+        ([advanced, event], event),
+        ([event, head], advanced),
+        ([advanced], event),
+        ([], event),
+        ([advanced, head, unrelated], advanced),
+    ):
+        git("update-ref", "HEAD", commit(*parents, message="rejected"))
+        with pytest.raises(ParentMismatch, match="parents"):
+            revisions(head, requested)
 
 
 def test_ambiguous_or_shallow_history_never_falls_back_to_two_dots(repo):

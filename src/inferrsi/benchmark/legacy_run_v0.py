@@ -62,7 +62,7 @@ def trial_metric(
     return validate_metric(key, reader(document, key))
 
 
-def _summary(trials: list[dict]) -> dict | None:
+def summary(trials: list[dict]) -> dict | None:
     # Only a completed trial recorded a measurement. A timed-out or failed trial
     # may still have written a result file, but its metric is not a datapoint;
     # `evaluate` reports the exclusion in `reasons` instead of dropping it silently.
@@ -141,7 +141,7 @@ def evaluate(
     if integrity is None or not integrity.get("verified"):
         incomplete.append((integrity or {}).get("reason", "source integrity was not verified"))
 
-    before, after = _summary(baseline), _summary(candidate)
+    before, after = summary(baseline), summary(candidate)
     improvement = None
     all_metrics = len(baseline) == len(candidate) == rules.repetitions and all(
         t.get("status") == "completed" and _is_valid_metric(t.get("metric"))
