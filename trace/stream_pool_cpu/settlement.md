@@ -14,6 +14,12 @@ does not run a Final, request a device or publish a result.
 For the [Slice 2.3 Final rehearsal](final.md), start with its own entry point.
 It reserves a separate Final pool before starting this same CPU search.
 
+Both command-line examples measure the local CPU during preparation. The
+integration tests supply fixed calibration samples for the target review so
+that concurrent workloads cannot change the planning inputs. The Manager
+still checks the revision, protocol and gain target. Both paths run the
+loopback service and measure the actual attempts.
+
 ## Reproduce
 
 Run from the checkout with Git, Python 3.10 or later, the project dependencies

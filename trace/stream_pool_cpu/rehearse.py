@@ -146,7 +146,7 @@ def _verify_case(report):
         raise RuntimeError("Unexpected Final evidence. Inspect report.json and the journal.")
 
 
-def execute(root, *, case="normal", other_roots=()):
+def execute(root, *, case="normal", other_roots=(), calibrate=None):
     if case not in CASES:
         raise ValueError("Unknown Final case")
     root = Path(root).absolute()
@@ -165,7 +165,7 @@ def execute(root, *, case="normal", other_roots=()):
     _write(root / "plan.json", plan)
     work = root / "settlement"
     settle.execute(work, pool_id=search_id, case="rejected" if case == "no-candidate" else "normal",
-                   other_roots=(pool, idle, holdout, *other_roots))
+                   other_roots=(pool, idle, holdout, *other_roots), calibrate=calibrate)
     journal = pool / "control/final" / search_id / "operation.json"
     counts = Counter(requests=0, forwarded=0, readbacks=0)
     future = None

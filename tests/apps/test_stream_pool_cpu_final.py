@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 from stream_pool_cpu import rehearse
 
+from tests.fixtures.target_review import functional_cpu_calibration
+
 
 @pytest.mark.parametrize("case", ["normal", "lost-reply", "blocked", "no-candidate"])
 def test_public_cpu_final(tmp_path, monkeypatch, case):
@@ -18,12 +20,15 @@ def test_public_cpu_final(tmp_path, monkeypatch, case):
     for path in existing:
         path.mkdir()
     root = tmp_path / case
-    report = rehearse.execute(root, case=case, other_roots=existing)
+    report = rehearse.execute(root, case=case, other_roots=existing,
+                              calibrate=functional_cpu_calibration)
     search = report["search_id"]
 
     def load(path):
         return json.loads((root / path).read_bytes())
 
+    start = load("settlement/evidence/StartProjectSession-1.json")
+    assert start["target_review"]["objectives"]["compute"]["baseline_samples"] == [100, 100]
     source = load("settlement/pool/control/operation.json")
     journal = load(f"final-pool/control/final/{search}/operation.json")
     plan = load("plan.json")
@@ -107,4 +112,5 @@ def test_negative_control_rejects_an_unrelated_inconclusive_result(tmp_path, mon
 
     monkeypatch.setattr(rehearse, "receipts", wrong_fault)
     with pytest.raises(RuntimeError, match="Unexpected Final evidence"):
-        rehearse.execute(tmp_path / "case", case="wrong-generation")
+        rehearse.execute(tmp_path / "case", case="wrong-generation",
+                         calibrate=functional_cpu_calibration)
