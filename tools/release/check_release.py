@@ -352,6 +352,54 @@ def _check_comparison_reads(invoke, generation: str | None) -> None:
         raise ValueError("Plugin did not deliver the comparison playbook and criteria")
 
 
+def _check_feedback(read, host: str) -> None:
+    """Check both instruction files against this release checkout, not the archive itself."""
+    project = Path(__file__).resolve().parents[2]
+    shared = project / "plugins/inferrsi/skills"
+    primary = project / "plugins/workswarm/inferrsi/skills" if host == "workswarm" else shared
+    package, skills = (("package", "assets") if host == "dsh" else ("inferrsi", "skills"))
+    root = f"{package}/{skills}"
+    try:
+        for name, source in (("inferrsi", primary), ("inferrsi-feedback", shared)):
+            if read(f"{root}/{name}/SKILL.md") != (source / name / "SKILL.md").read_bytes():
+                raise ValueError(f"Stale or modified feedback instructions in {name}/SKILL.md")
+        manifest = json.loads(read(f"{package}/runtime/manifest.json"))
+        for name in ("submit_optimization_record.py", "optimization_records.py",
+                     "evidence_archives.py"):
+            data = read(f"{root}/inferrsi-feedback/scripts/{name}")
+            if hashlib.sha256(data).hexdigest() != manifest.get("feedback_files", {}).get(name):
+                raise ValueError("Plugin feedback helper checksum mismatch")
+        if host == "dsh" and read("package/index.js") != (
+            project / "plugins/inferrsi-dsh/index.js"
+        ).read_bytes():
+            raise ValueError("DSH feedback registration differs from the release source")
+    except KeyError as error:
+        raise ValueError(f"Missing feedback package member: {error}") from error
+
+
+def check_manual_feedback(path: Path, host: str) -> None:
+    """Check the two manual distributions without extracting or running their code."""
+    if host == "antigravity":
+        with zipfile.ZipFile(path) as archive:
+            _standalone_entries(archive)
+            _check_feedback(archive.read, host)
+        return
+    if host != "dsh":
+        raise ValueError("Unknown manual plugin host")
+    with tarfile.open(path, "r:gz") as bundle:
+        members = {}
+        for member in bundle:
+            if not member.isfile() or member.name in members:
+                raise ValueError("Expected unique regular files in the DSH feedback bundle")
+            members[member.name] = member
+
+        def read(name):
+            with bundle.extractfile(members[name]) as stream:
+                return stream.read()
+
+        _check_feedback(read, host)
+
+
 def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
     version = release_version(tag)
     if host not in {"codex", "workswarm"}:
@@ -407,16 +455,7 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
                 if not expected_classes <= classes:
                     raise ValueError(f"WorkSwarm tool module {file} lacks a declared tool class")
             identity = metadata["id"]
-        archive.getinfo(f"{plugin}/skills/inferrsi/SKILL.md")
-        feedback = f"{plugin}/skills/inferrsi-feedback"
-        if f"{feedback}/SKILL.md" not in names:
-            raise ValueError("Plugin ZIP must contain the inferrsi-feedback skill")
-        for name in ("submit_optimization_record.py", "optimization_records.py",
-                     "evidence_archives.py"):
-            helper_path = f"{feedback}/scripts/{name}"
-            if (helper_path not in names or hashlib.sha256(archive.read(helper_path)).hexdigest()
-                    != manifest.get("feedback_files", {}).get(name)):
-                raise ValueError("Plugin feedback helper missing or checksum mismatch")
+        _check_feedback(archive.read, host)
         archive.getinfo(f"{plugin}/README.md")
         archive.getinfo(f"{plugin}/LICENSE")
         check_versions(tag, metadata["version"], manifest["runtime_version"])
@@ -526,6 +565,9 @@ def main() -> None:
     plugin.add_argument("path", type=Path)
     plugin.add_argument("--tag", required=True)
     plugin.add_argument("--host", choices=("codex", "workswarm"), default="codex")
+    feedback = commands.add_parser("feedback", help="Verify a manual plugin's feedback workflow")
+    feedback.add_argument("path", type=Path)
+    feedback.add_argument("--host", choices=("antigravity", "dsh"), required=True)
     generation = commands.add_parser("generation")
     generation.add_argument("--expected-generation")
     for name in ("source", "sdist", "wheel", "codex", "workswarm"):
@@ -554,6 +596,8 @@ def main() -> None:
             check_sdist(args.path)
         elif args.command == "plugin":
             check_plugin(args.path, args.tag, args.host)
+        elif args.command == "feedback":
+            check_manual_feedback(args.path, args.host)
         elif args.command == "generation":
             from inferrsi import __file__ as installed_package
 

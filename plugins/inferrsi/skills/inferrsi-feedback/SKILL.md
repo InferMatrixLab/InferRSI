@@ -21,11 +21,18 @@ Resolve `<launcher>` from the [installed launcher](../inferrsi/scripts/inferrsi.
 or the absolute `launcher` returned by `inferrsi_runtime_info({})` on WorkSwarm.
 Use Python 3.10+ on the host with the selected session or its native v1 delivery.
 For a remote run use only an authorized local copy of the delivery. In DSH,
-after opt-in, use the tested `inferrsi_remote` connection with operation `cli`
+both export paths must resolve inside the selected remote repository. After
+opt-in, arrange a new private temporary directory outside the session and an
+authorized cleanup method. Verify `git check-ignore -q -- <new-delivery>` in
+the remote checkout before export. If the session is outside the root or these
+checks are unavailable, stop and use a separately authorized local delivery.
+Use the tested `inferrsi_remote` connection with operation `cli`
 and `args: ["export", "--input", "<session>", "--output", "<new-delivery>"]`.
-Keep both paths inside the selected remote workspace. Transfer `campaign-result.json`,
+The export is private and unredacted. Obtain separate transfer permission
+before reading it. The bridge does not enforce consent. Transfer `campaign-result.json`,
 `artifacts.json`, `report.md` and `report.html` only with permission, preserving
-their exact bytes in private local scratch. Stop if that transfer is unavailable.
+their exact bytes in private local scratch. Verify the copy and clean up only
+the temporary remote delivery. On failure, stop and report any retained files.
 Run all `feedback` commands locally. Keep Git credentials on the publishing host.
 
 Create a private, empty scratch directory outside all checkouts and the session.

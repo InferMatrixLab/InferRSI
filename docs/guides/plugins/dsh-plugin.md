@@ -12,15 +12,16 @@ From the InferRSI source checkout, build the native bundle with Python 3.10+.
 
 ```text
 python -m tools.plugins.build_dsh_plugin
+python tools/release/check_release.py feedback dist/inferrsi-dsh.tgz --host dsh
 ```
 
-The command creates `dist/inferrsi-dsh.tgz` and prints its SHA-256. Use
-`--output <new-path>.tgz` to build again. The archive includes both
-`inferrsi` and `inferrsi-feedback`,
-launcher, Python runtime, knowledge, and license. Keep the printed checksum
-with the archive when moving it to another machine. The archive includes the
-pure JavaScript SSH transport with its license notices, Python runtime and
-knowledge resources.
+The first command creates `dist/inferrsi-dsh.tgz` and prints its SHA-256.
+Use `--output <new-path>.tgz` to build again. The second checks both skills
+and their registration against the same checkout and verifies the feedback
+helpers against the bundled manifest. Keep the printed checksum with the
+archive when moving it to another machine. The archive includes `inferrsi`,
+`inferrsi-feedback`, the launcher, Python runtime, knowledge resources,
+license and pure JavaScript SSH transport with its license notices.
 
 On the DSH machine, select the profile you use and install the archive. The
 examples use `web`. Use an absolute archive path so it resolves from the
@@ -135,11 +136,18 @@ After reporting an interactive optimization result, the agent offers to preview
 a redacted trace locally. You can also ask `使用inferrsi-feedback反馈优化trace`
 later. Prompts and measurements stay private by default.
 
-For a remote run, keep its tested connection available for export and approve
-any transfer of the private delivery separately. The SSH bridge cannot publish
-feedback. Review the exact staged files and PR text before approving a public
-PR to InferMatrixLab/InferRSI. Publication uses local Git and an authenticated
-GitHub CLI.
+For a remote run, the bridge confines both export paths to the selected
+repository. A session outside that root requires a separately authorized local
+delivery. Export creates a private snapshot that can contain sensitive data.
+Use a fresh, private, Git-ignored temporary directory inside the repository
+and outside the session. Verify the output is ignored before exporting.
+Obtain separate permission to transfer the four files, verify the local copy,
+and remove only the temporary remote copy using the authorized cleanup method.
+If these steps are unavailable, skip remote export. The bridge provides no
+delete operation. It can read files inside the repository, so the agent must
+enforce the transfer permission step. The bridge cannot publish feedback.
+Review the exact staged files and PR text before approving a public PR to
+InferMatrixLab/InferRSI. Publication uses local Git and an authenticated GitHub CLI.
 
 ## Import a task from YAML
 

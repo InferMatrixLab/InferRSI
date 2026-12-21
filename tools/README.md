@@ -189,7 +189,7 @@ GitHub notes. Run `python -m pytest tests/repository -k release` with offline fi
 
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
-| [release/check_release.py](release/check_release.py) | file | Plan releases and verify packages from an independent copy | `check_release.py` |
+| [release/check_release.py](release/check_release.py) | file | Plan releases, verify packages and check manual plugin feedback archives against their source | `check_release.py` |
 | [release/check_release_windows_tasks.py](release/check_release_windows_tasks.py) | file | Exercise Task CLI against an installed Windows wheel | `check_release_windows_tasks.py` |
 | [release/generate_release_notes.py](release/generate_release_notes.py) | file | Generate a bounded optional release overview | `generate_release_notes.py` |
 | [release/stage_release_knowledge.py](release/stage_release_knowledge.py) | file | Prepare permitted generated files in a staging tree | `stage_release_knowledge.py` |

@@ -9,7 +9,9 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -24,6 +26,7 @@ from tests.knowledge.test_atomic_reader import allow
 from tools.plugins import build_dsh_plugin
 from tools.plugins.build_dsh_plugin import build_bundle
 from tools.plugins.plugin_bundle import FEEDBACK_SCRIPTS, PROJECT, _io_path
+from tools.release.check_release import check_manual_feedback
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -33,11 +36,21 @@ def require_node_in_ci():
         pytest.fail("Node.js is required for DSH form, bridge and SSH checks in CI")
 
 
-def test_bundle_file_and_stdin_preview_match_the_public_cli(tmp_path):
-    archive = tmp_path / "inferrsi-dsh.tgz"
-    build_bundle(archive)
-    installed = _io_path(tmp_path / "extracted")
+@pytest.fixture(scope="module")
+def dsh_archive(tmp_path_factory):
+    archive = tmp_path_factory.mktemp("dsh-build") / "inferrsi-dsh.tgz"
+    result = build_bundle(archive)
+    assert result["sha256"] == hashlib.sha256(archive.read_bytes()).hexdigest()
     with tarfile.open(archive) as bundle:
+        with bundle.extractfile("package/runtime/manifest.json") as stream:
+            assert len(json.load(stream)["files"]) == result["runtime_files"]
+    check_manual_feedback(archive, "dsh")
+    return archive
+
+
+def test_bundle_file_and_stdin_preview_match_the_public_cli(tmp_path, dsh_archive):
+    installed = _io_path(tmp_path / "extracted")
+    with tarfile.open(dsh_archive) as bundle:
         bundle.extractall(installed)
     package = installed / "package"
     assert_preview_contract(
@@ -46,10 +59,19 @@ def test_bundle_file_and_stdin_preview_match_the_public_cli(tmp_path):
     )
 
 
-def test_manual_bundle_runs_from_an_external_workspace(tmp_path, project):  # noqa: F811
-    archive = tmp_path / "inferrsi-dsh.tgz"
-    result = build_bundle(archive)
-    assert result["sha256"] == hashlib.sha256(archive.read_bytes()).hexdigest()
+def test_dsh_rejects_missing_feedback_skill(tmp_path, dsh_archive):
+    broken = tmp_path / "missing-feedback.tgz"
+    with tarfile.open(dsh_archive) as source, tarfile.open(broken, "w:gz") as dest:
+        for member in source:
+            if member.name != "package/assets/inferrsi-feedback/SKILL.md":
+                with source.extractfile(member) as data:
+                    dest.addfile(member, data)
+    with pytest.raises(ValueError, match="Missing feedback.*inferrsi-feedback/SKILL.md"):
+        check_manual_feedback(broken, "dsh")
+
+
+def test_manual_bundle_runs_from_an_external_workspace(tmp_path, project, dsh_archive):  # noqa: F811
+    archive = dsh_archive
 
     installed = _io_path(tmp_path / "extracted")
     with tarfile.open(archive) as bundle:
@@ -90,7 +112,6 @@ def test_manual_bundle_runs_from_an_external_workspace(tmp_path, project):  # no
 
     runtime = package / "runtime"
     manifest = json.loads((runtime / "manifest.json").read_text(encoding="utf-8"))
-    assert len(manifest["files"]) == result["runtime_files"]
     for relative, digest in manifest["files"].items():
         installed_bytes = (runtime / relative).read_bytes()
         assert installed_bytes == _io_path(PROJECT / "src" / relative).read_bytes()
@@ -306,14 +327,7 @@ def _check_remote_runtime(package, target):
     library = package / "runtime/inferrsi/knowledge/data/skill_library"
     assert opened["content"] == (library / hit["path"]).read_bytes().decode("utf-8")
 
-    workspace = target / "feedback workspace"
-    campaign = make_campaign(workspace)
-    delivery = workspace / "delivery"
-    exported = invoke_remote("export", "--input", str(campaign), "--output", str(delivery))
-    assert exported.returncode == 0, exported.stderr
-    assert {file.name for file in delivery.iterdir()} == {
-        "campaign-result.json", "artifacts.json", "report.md", "report.html",
-    }
+    _check_remote_feedback(invoke_remote, target)
 
     evidence = target / "remote-evidence"
     init = ("init", "--directory", evidence.name, "--id", "dsh-cutover")
@@ -333,6 +347,39 @@ def _check_remote_runtime(package, target):
     assert "campaign init has retired. Use inferrsi evidence init" in old.stderr
     assert list(evidence.iterdir()) == [manifest]
     assert manifest.read_bytes() == original
+
+
+def _check_remote_feedback(invoke_remote, target):
+    campaign = make_campaign(target / "feedback workspace")
+    outside = make_campaign(target.parent / "outside")
+    for source, destination in ((outside, target / "rejected"), (campaign, outside.parent / "out")):
+        result = invoke_remote("export", "--input", str(source), "--output", str(destination))
+        assert result.returncode == 2 and "Remote operation failed." in result.stderr
+        assert not destination.exists()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=target)
+
+    git("init", "-q")
+    local = target.parent / "private delivery"
+    with tempfile.TemporaryDirectory(dir=target) as tmp:
+        scratch = Path(tmp)
+        (scratch / ".gitignore").write_text("*\n", encoding="utf-8")
+        delivery = scratch / "delivery"
+        git("check-ignore", "-q", "--", str(delivery))
+        exported = invoke_remote("export", "--input", str(campaign), "--output", str(delivery))
+        assert exported.returncode == 0, exported.stderr
+        assert {file.name for file in delivery.iterdir()} == {
+            "campaign-result.json", "artifacts.json", "report.md", "report.html",
+        }
+        git("add", "-A")
+        assert git("ls-files", "--", str(scratch)) == b""
+        # Simulate a permitted transfer to local scratch, then clean up only our temporary tree.
+        shutil.copytree(delivery, local)
+        for file in delivery.iterdir():
+            assert file.read_bytes() == (local / file.name).read_bytes()
+    assert not scratch.exists()
+    assert campaign.is_dir() and (local / "campaign-result.json").is_file()
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is needed for native SSH checks")

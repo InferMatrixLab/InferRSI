@@ -203,9 +203,14 @@ def test_installed_feedback_previews_then_reviews_one_record(distribution, tmp_p
     assert (feedback.parent / "inferrsi/scripts/inferrsi.py").is_file()
     assert "feedback prepare" in guide and "--approved-review" in guide
     offer = " ".join(entry.split("## Offer trace feedback\n")[1].split("## ")[0].split())
-    for phrase in ("once per run", "Keep private", "Preview trace", "inferrsi-feedback",
-                   "refusal or silence", "separate approval of the exact preview"):
+    assert offer.count("once per run") == 1
+    assert offer.index("final result") < offer.index("once per run")
+    for phrase in ("“Keep private” (default)", "“Preview trace”", "inferrsi-feedback",
+                   "unattended", "offline", "private", "already answered", "status checks",
+                   "refusal or silence stop without exporting, contacting GitHub or uploading",
+                   "separate approval of the exact preview"):
         assert phrase in offer
+    assert "report replay" in offer or "repeated reports" in offer
     for name in FEEDBACK_SCRIPTS:
         assert (feedback / "scripts" / name).read_bytes() == (
             PROJECT / "tools/evidence" / name
@@ -853,7 +858,7 @@ def test_release_archive_rejects_missing_icon(release_distribution, tmp_path, mi
         check_plugin(changed, "v0.2.0", "codex")
 
 
-@pytest.mark.parametrize("broken", ["skill", "helper"])
+@pytest.mark.parametrize("broken", ["skill", "helper", "stale-entry", "stale-feedback"])
 def test_release_requires_feedback_workflow(release_distribution, tmp_path, broken):
     _, _, result = release_distribution
     changed = tmp_path / "incomplete-feedback.zip"
@@ -863,6 +868,10 @@ def test_release_requires_feedback_workflow(release_distribution, tmp_path, brok
             if broken == "skill" and item.filename == f"{root}/SKILL.md":
                 continue
             data = source.read(item)
+            if broken == "stale-entry" and item.filename == "inferrsi/skills/inferrsi/SKILL.md":
+                data = data.split(b"## Offer trace feedback")[0]
+            if broken == "stale-feedback" and item.filename == f"{root}/SKILL.md":
+                data = data.replace(b"--withhold-prompt", b"")
             if broken == "helper" and item.filename == f"{root}/scripts/optimization_records.py":
                 data += b"\n"
             output.writestr(item, data)

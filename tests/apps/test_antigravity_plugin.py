@@ -18,6 +18,7 @@ from tests.fixtures.plugin_references import (
 )
 from tools.plugins.build_antigravity_plugin import MAX_SKILL_BODY_BYTES, build_plugin
 from tools.plugins.plugin_bundle import FEEDBACK_SCRIPTS, PROJECT, _io_path
+from tools.release.check_release import check_manual_feedback
 
 ALLOWED_PLUGIN_JSON_KEYS = {
     "name",
@@ -33,11 +34,16 @@ ALLOWED_PLUGIN_JSON_KEYS = {
 }
 
 
-def test_antigravity_plugin_bundle_layout_and_manifest(tmp_path):
-    output = tmp_path / "antigravity-plugin"
-    result = build_plugin(output)
-    archive_path = Path(result["archive"])
-    assert archive_path.is_file()
+@pytest.fixture(scope="module")
+def antigravity_archive(tmp_path_factory):
+    output = tmp_path_factory.mktemp("antigravity-build") / "antigravity-plugin"
+    archive = Path(build_plugin(output)["archive"])
+    check_manual_feedback(archive, "antigravity")
+    return archive
+
+
+def test_antigravity_plugin_bundle_layout_and_manifest(tmp_path, antigravity_archive):
+    archive_path = antigravity_archive
 
     extracted = _io_path(tmp_path / "extracted")
     with zipfile.ZipFile(archive_path) as archive:
@@ -128,6 +134,16 @@ def test_antigravity_plugin_bundle_layout_and_manifest(tmp_path):
     entered = json.loads(enter_run.stdout)
     assert entered["name"] == "task-performance"
     assert entered["instructions"]
+
+
+def test_antigravity_rejects_missing_feedback_skill(tmp_path, antigravity_archive):
+    broken = tmp_path / "missing-feedback.zip"
+    with zipfile.ZipFile(antigravity_archive) as source, zipfile.ZipFile(broken, "w") as dest:
+        for item in source.infolist():
+            if item.filename != "inferrsi/skills/inferrsi-feedback/SKILL.md":
+                dest.writestr(item, source.read(item))
+    with pytest.raises(ValueError, match="Missing feedback.*inferrsi-feedback/SKILL.md"):
+        check_manual_feedback(broken, "antigravity")
 
 
 @pytest.mark.parametrize(
