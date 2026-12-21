@@ -79,7 +79,7 @@ def _runtime_uid():
 def _catalog(grant):
     """Expose only reviewed public locators and limits in the launch plan."""
     entries = grant["sources"]
-    if ("source" in grant or grant.get("allow_snapshot_cache") is not True
+    if ("source" in grant or grant.get("allow_source_selection") is not True
             or not isinstance(entries, list) or not 1 <= len(entries) <= 8):
         raise ValueError("Invalid authorized source list")
     seen = set()
@@ -122,6 +122,7 @@ def _approved_grant(project_id, spec):
                     or not _safe_path(grant["license_path"])):
                 return None
         else:
+            # The launch freezes both the source list and the full grant digest.
             catalog = _catalog(grant)
             if spec is not None and catalog != spec:
                 return None
@@ -286,33 +287,14 @@ def _snippet(body, literal, deadline):
     return (line[:offset].decode()[-80:] + line[offset:].decode().rstrip("\r\n"))[:240]
 
 
-def public_searcher():
-    """Share one in-memory snapshot per source and one I/O budget per consultation."""
-    cache = {}
-    remaining = 20.0
-
-    def search(spec, literal, *, project_id, deadline, catalog=None):
-        nonlocal remaining
-        if catalog is None:
-            return search_public(spec, literal, project_id=project_id, deadline=deadline)
-        start = time.monotonic()
-        try:
-            return search_public(spec, literal, project_id=project_id, deadline=deadline,
-                                 catalog=catalog, cache=cache, remaining=remaining)
-        finally:
-            remaining -= time.monotonic() - start
-
-    return search
-
-
-def search_public(spec, literal, *, project_id, deadline, catalog=None, cache=None, remaining=20):
+def search_public(spec, literal, *, project_id, deadline, catalog=None):
     """Keep the deadline even if DNS, response headers or a response body stalls."""
     repo, revision, _ = _SPEC.fullmatch(repository_spec(spec)).groups()
     policy = spec if catalog is None else catalog
     grant = _approved_grant(project_id, policy)
     if grant is None:
         return {"state": "not_enabled", "items": []}
-    deadline = min(time.monotonic() + remaining, deadline - 1)
+    deadline = min(time.monotonic() + 20, deadline - 1)
     if not shutil.which("rg") or deadline <= time.monotonic():
         return {"state": "unavailable", "items": []}
     expected = grant_digest(grant)
@@ -321,27 +303,15 @@ def search_public(spec, literal, *, project_id, deadline, catalog=None, cache=No
         if not isinstance(catalog, dict) or spec not in {e["source"] for e in grant["sources"]}:
             return {"state": "not_enabled", "items": []}
         request["catalog"] = catalog
-    else:
-        cache = None
-        if grant.get("allow_path_ranking"):
-            request["path_terms"] = _terms(literal)
-    key = project_id, expected, spec
-    cached = cache is not None and key in cache
+    elif grant.get("allow_path_ranking"):
+        request["path_terms"] = _terms(literal)
     try:
-        if cached:
-            snapshot = cache[key]
-            if snapshot is None:
-                return {"state": "unavailable", "items": []}
-        else:
-            # Count even failed fetches against this source's one download attempt.
-            if cache is not None:
-                cache[key] = None
-            output = _run_until(
-                [sys.executable, "-m", __name__], stage="public snapshot",
-                data=json.dumps(request),
-                cwd=Path(__file__).resolve().parents[3], deadline=deadline,
-            )
-            snapshot = json.loads(output)
+        output = _run_until(
+            [sys.executable, "-m", __name__], stage="public snapshot",
+            data=json.dumps(request),
+            cwd=Path(__file__).resolve().parents[3], deadline=deadline,
+        )
+        snapshot = json.loads(output)
         if snapshot is None:
             return {"state": "not_enabled", "items": []}
         items, files = [], []
@@ -357,10 +327,7 @@ def search_public(spec, literal, *, project_id, deadline, catalog=None, cache=No
                               "snippet": snippet})
         if approval(project_id, policy) != expected:
             return {"state": "not_enabled", "items": []}
-        if cache is not None:
-            cache[key] = snapshot
         return {"state": "ok", "grant_sha256": expected,
-                "cache_hit": cached,
                 "files": files, "truncated": snapshot["truncated"],
                 "selection": snapshot["selection"],
                 "matched": len(items), "items": items}

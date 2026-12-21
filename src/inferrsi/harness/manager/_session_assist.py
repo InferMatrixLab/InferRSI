@@ -83,16 +83,40 @@ def _literal(literal):
     return literal.strip()
 
 
-def _public_lookup(question, previews, provider, search, check_scope, scope, deadline):
-    spec = scope["public_repo"]
-    literal = provider("public_query", {"question": question, "hits": previews, "source": spec})
+def _public_lookup(question, previews, provider, search, check_scope, scope, deadline, *,
+                   queries=()):
+    policy = scope["public_repo"]
+    payload = {"question": question, "hits": previews}
+    if isinstance(policy, dict):
+        sources = [entry["source"] for entry in policy["sources"]]
+        choice = provider("public_source", {**payload, "sources": sources, "queries": queries})
+        check_scope()
+        if choice is None:
+            return {"state": "skipped", "items": []}
+        if (not isinstance(choice, dict) or set(choice) != {"source_index", "query_index"}
+                or type(choice["source_index"]) is not int
+                or not 0 <= choice["source_index"] < len(sources)
+                or type(choice["query_index"]) is not int
+                or not 0 <= choice["query_index"] < len(queries)):
+            return {"state": "unavailable", "reason": "invalid_selection", "items": []}
+        spec = sources[choice["source_index"]]
+        try:
+            literal = _literal(queries[choice["query_index"]])
+        except ValueError:
+            return {"state": "unavailable", "reason": "invalid_literal", "items": []}
+        options = {"catalog": policy}
+        selection = {"source": spec, "query_index": choice["query_index"]}
+    else:
+        spec = policy
+        literal = provider("public_query", {**payload, "source": spec})
+        check_scope()
+        if literal is None:
+            return {"state": "skipped", "items": []}
+        literal = _literal(literal)
+        options, selection = {}, {}
+    found = search(spec, literal, project_id=scope["project_id"], deadline=deadline, **options)
     check_scope()
-    if literal is None:
-        return {"state": "skipped", "items": []}
-    literal = _literal(literal)
-    found = search(spec, literal, project_id=scope["project_id"], deadline=deadline)
-    check_scope()
-    return {"literal_sha256": hashlib.sha256(literal.encode()).hexdigest(), **found}
+    return {**selection, "literal_sha256": hashlib.sha256(literal.encode()).hexdigest(), **found}
 
 
 def _retain_public(root, scope, cutoff, report, references):
@@ -104,79 +128,9 @@ def _retain_public(root, scope, cutoff, report, references):
                   "items": [{k: v for k, v in item.items() if k != "snippet"}
                             for item in report["items"]]}
         ref = _state._store_knowledge(root, "public_search", scope["round"], record)
-    fields = ("state", "matched", "truncated", "selection", "source", "cache_hit",
+    fields = ("state", "matched", "truncated", "selection", "source", "query_index",
               "preview_count", "reason")
     return {"reference": ref, **{k: report[k] for k in fields if k in report}}
-
-
-def _source_action(action, sources, seen):
-    if (not isinstance(action, dict) or set(action) != {"source_index", "literal"}
-            or type(action["source_index"]) is not int
-            or not 0 <= action["source_index"] < len(sources)):
-        raise ValueError("Expected a public source index and a literal")
-    source = sources[action["source_index"]]
-    literal = _literal(action["literal"])
-    # Use a conservative duplicate check even when rg's simple case fold differs.
-    key = source, literal.casefold()
-    if key in seen:
-        raise ValueError("Expected a new public source or literal")
-    seen.add(key)
-    return source, literal
-
-
-def _search_sources(question, previews, ask, search, check_scope, scope, deadline,
-                    current_grant, retain):
-    """Choose approved pins by index. Persist each scan before the next model turn."""
-    catalog = scope["public_repo"]
-    sources = [entry["source"] for entry in catalog["sources"]]
-    expected = catalog["grant_sha256"]
-    steps, history, seen, leads = [], [], set(), {}
-
-    def withheld():
-        status = retain({"state": "not_enabled", "items": []})
-        return {**status, "steps": steps, "previews_withheld": bool(leads)}, []
-
-    for _ in range(3):
-        check_scope()
-        if current_grant() != expected:
-            return withheld()
-        action = ask("public_step", {"question": question, "hits": previews,
-                                     "sources": sources, "previous": history})
-        check_scope()
-        if current_grant() != expected:
-            return withheld()
-        if action is None:
-            if not steps:
-                return retain({"state": "skipped", "items": []}), []
-            break
-        try:
-            source, literal = _source_action(action, sources, seen)
-        except ValueError:
-            steps.append(retain({"state": "unavailable", "reason": "invalid_action", "items": []}))
-            break
-        found = search(source, literal, project_id=scope["project_id"], deadline=deadline,
-                       catalog=catalog)
-        check_scope()
-        matches = found["items"][:12]
-        report = {**found, "source": source, "preview_count": len(matches),
-                  "literal_sha256": hashlib.sha256(literal.encode()).hexdigest()}
-        steps.append(retain(report))
-        if (current_grant() != expected or found["state"] == "not_enabled"
-                or (found["state"] == "ok" and found["grant_sha256"] != expected)):
-            return withheld()
-        history.append({"source": source, "literal": literal, "state": found["state"],
-                        "truncated": found.get("truncated"), "matched": found.get("matched"),
-                        "matches": [{"path": h["path"], "snippet": h["snippet"]}
-                                    for h in matches]})
-        for hit in matches:
-            # Let the final ranking see the refined match for a revisited file.
-            leads[hit["url"]] = hit
-    if current_grant() != expected:
-        return withheld()
-    completed = sum(step["state"] == "ok" for step in steps)
-    state = "ok" if completed == len(steps) else "partial" if completed else "unavailable"
-    summary = {"state": state, "steps": steps, "reference": steps[-1]["reference"]}
-    return summary, list(leads.values())
 
 
 def _shortlist(root, question, provider, find, check_scope, *, public_lookup=None):
@@ -202,7 +156,7 @@ def _shortlist(root, question, provider, find, check_scope, *, public_lookup=Non
     hits = list(by_source.values())
     check_scope()
     previews = [dict(hit, index=i) for i, hit in enumerate(_previews(hits))]
-    public, leads = public_lookup(previews, references) if public_lookup else (None, [])
+    public, leads = public_lookup(previews, references, queries) if public_lookup else (None, [])
     local_count = len(hits)
     for item in leads:
         previews.append({"index": len(hits), "unverified_public_source": item["repository"],
@@ -286,23 +240,20 @@ def consult_session(root, question, *, provider=None, find=None, read=None, advi
         def current_grant():
             return public_approval(scope["project_id"], scope["public_repo"])
 
-        def lookup(previews, references):
-            if isinstance(scope["public_repo"], dict):
-                return _search_sources(
-                    question, previews, ask, public_search, check_scope, scope, deadline,
-                    current_grant,
-                    lambda report: _retain_public(root, scope, cutoff, report, references),
-                )
+        def lookup(previews, references, queries):
             if current_grant() is None:
                 report = {"state": "not_enabled", "items": []}
             else:
                 report = _public_lookup(question, previews, ask, public_search, check_scope,
-                                        scope, deadline)
+                                        scope, deadline, queries=queries)
+            leads = report["items"][:12]
+            if report["state"] == "ok":
+                report["preview_count"] = len(leads)
             # Commit the search independently of the model's subsequent ranking.
             receipt = _retain_public(root, scope, cutoff, report, references)
             if report["items"] and current_grant() != report["grant_sha256"]:
                 return {**receipt, "previews_withheld": True}, []
-            return receipt, report["items"]
+            return receipt, leads
 
         result = _shortlist(root, question, ask, find, check_scope, public_lookup=lookup)
     else:

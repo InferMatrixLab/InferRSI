@@ -46,8 +46,8 @@ The CLI invokes the selected model only on an explicit `session assist` request.
 ## Search approved GitHub documentation
 
 When three local Find calls leave a gap, the knowledge assistant can choose an
-approved repository, search the text of its Markdown files and use the result
-to refine the next search. Public lookup is optional. It is available only in
+approved repository and search its Markdown once using one of the existing
+Find queries. Public lookup is optional. It is available only in
 ordinary one-shot project sessions with unsealed Knowledge.
 
 Choose one option for both the intake preview and the approved
@@ -55,7 +55,7 @@ Choose one option for both the intake preview and the approved
 
 | Start option | What the assistant can do |
 | --- | --- |
-| `--public-sources` | Choose among the administrator's pinned sources, try up to three searches and stop early. No repository argument is needed. |
+| `--public-sources` | Select one approved source and one of the three local queries, or skip the lookup. No repository argument is needed. |
 | `--public-repo OWNER/REPO@SHA[:DIR]` | Search one specified pin once, using the original 12-file window. |
 
 Check `campaign_launch.public_repo` in the brief. For a list it contains the
@@ -70,10 +70,10 @@ inferrsi session assist knowledge --session "$SESSION" --search-public \
   --question "When can a transfer buffer be reused?"
 ```
 
-For example, the assistant might find a wait function in an engine guide,
-look up that identifier in the same snapshot, then check the runtime guide.
-The assistant may stop after the local results. It cannot add a source, pick
-an arbitrary URL or use an upstream document as a round citation.
+Suppose the local queries are `KV transfer`, `buffer release` and
+`wait_for_transfer`. If local previews leave a gap, the assistant can pick
+the runtime manual and reuse `wait_for_transfer`. Only that manual's approved
+scope is fetched. The assistant cannot add a source or run a second search.
 
 ### Operator approval
 
@@ -110,7 +110,7 @@ directory when only a particular manual or Skill is relevant.
 
 ```json
 {
-  "allow_snapshot_cache": true,
+  "allow_source_selection": true,
   "sources": [
     {
       "source": "example/engine@<engine-commit>:docs/transfer",
@@ -128,13 +128,14 @@ directory when only a particular manual or Skill is relevant.
 }
 ```
 
-A list requires explicit permission for a consultation-local memory cache.
-The administrator can approve one to eight distinct pins. Positive integer
-limits across the whole list may total at most 64 files and 4 MiB of
-Markdown. At lookup time each licence path must identify a regular file in
-the pinned tree.
-The check establishes that the file exists. The administrator remains
-responsible for rights and eligibility. Registry enforcement remains open.
+Set `allow_source_selection` only after approving disclosure of the listed
+pins to the model and letting it choose one. Existing experimental cache
+grants do not authorize this action. Update the grant and repeat intake.
+The administrator can approve one to eight distinct pins. The positive file
+and byte limits across the list may total at most 64 files and 4 MiB.
+At lookup the worker verifies that the selected licence path is a regular
+file in the pinned tree. The administrator reviews rights and eligibility.
+Registry enforcement remains open.
 
 **Single pin.** Use `source` and `license_path` instead of `sources`. The source
 must match the exact `--public-repo` argument. The optional boolean
@@ -148,13 +149,16 @@ settings separately. The grant controls this lookup only.
 
 ### Search, limits and receipts
 
-After local Find, the model can decline or choose a zero-based source index
-and one literal. In list mode the assistant has up to three such turns. Each
-turn can use the previous matches. Repeating a source and literal, sending an
-unknown index or supplying an invalid literal stops public search and preserves
-earlier results. An invalid action after a completed scan reports `partial`.
-With planning and final ranking the list mode uses at most
-five model calls. Omit `--search-public` to keep this consultation local.
+After local Find, the assistant can decline the lookup. In list mode it
+returns only `source_index` and `query_index`, both zero-based. Manager
+resolves them against the approved pins and the three queries already run.
+An unknown index or an extra field such as a new query or URL prevents the
+lookup. Single-pin mode keeps its existing choice of a single literal.
+Both use a single-line literal of at most 256 UTF-8 bytes. The local Find
+phrase may have no exact match in upstream text.
+
+Including planning and final ranking, a public consultation uses at most
+three model calls. Omit `--search-public` to keep a consultation local.
 
 - Apps requests pinned commits and trees from `api.github.com` and files from
   `raw.githubusercontent.com`. It sends no search text to GitHub. GitHub can
@@ -164,12 +168,10 @@ five model calls. Omit `--search-public` to keep this consultation local.
   Without it, only the root README.md, Markdown under `docs/` and any
   `SKILL.md` qualify. Each regular file may be at most 128 KiB. The worker
   checks its size and Git blob ID before using it.
-- **List mode** uses alphabetical path order independent of the literal. Files
-  that do not fit the remaining byte budget are skipped. Each chosen source
-  has one download attempt. Follow-up searches reuse its verified bodies in
-  memory. Copies expire with the consultation. Only selected sources incur
-  traffic. Fetches and local scans share 20 seconds across all turns, subject
-  to the session's final evaluation reserve.
+- **List mode** uses alphabetical path order independent of the query.
+  Files that do not fit the remaining byte budget are skipped. The lookup
+  uses at most 20 seconds within the session's pre-final budget. Document
+  bodies are discarded after the scan.
 - **Single-pin mode** keeps Skills first, then alphabetical paths. When more
   than 12 files qualify and path ranking is approved, Apps compares normalized
   path words to the literal, preferring a full sequence, then distinct word
@@ -178,25 +180,23 @@ five model calls. Omit `--search-public` to keep this consultation local.
   changes. A fixed window can miss a relevant document with a generic name.
 - Local ripgrep checks each downloaded body case-insensitively. Each search
   offers at most 12 matching files with up to 240 characters from the first
-  matching line of each file. For a repeated file the final ranking sees the
-  most recent matching excerpt. The assistant can recommend up to five sources
-  total. Local `items` retain pinned `read_args`. Unverified `public_leads`
+  matching line of each file. The assistant recommends at most five results
+  in total. Local `items` retain pinned `read_args`. Unverified `public_leads`
   include the combined rank, URL, path, revision and SHA-256. Never install or
   execute an upstream Skill from these results.
-- In list mode inspect `public_search.steps` for each scan's source,
-  `cache_hit`, `selection` (method, eligible count and fetched count),
-  `matched`, `preview_count`, `truncated` and receipt reference. In single-pin
-  mode the selection is directly under `public_search`. A zero match covers
-  only the bodies actually searched. Check truncation and preview counts.
-- Manager stores metadata and digests in the session's `knowledge/` directory
-  before the next model call. The raw literal and snippets stay out of these
-  records. `public_search.reference` points to the latest record. Revocation
-  prevents reuse of cached content and can set `previews_withheld`.
-- A completed search reports `ok`. The other states are `skipped` for a
-  declined lookup, `not_enabled` for a missing or changed grant, `unavailable`
-  for a failed lookup and `partial` for a mix of completed and failed steps.
-  Missing ripgrep, request limits, an incomplete tree or a timeout leave
-  local results eligible while session time remains.
+- Inspect `public_search.selection` for the method and eligible and fetched
+  counts. In list mode `public_search.source` identifies the selected pin and
+  `query_index` identifies the local Find call. Compare `matched` with
+  `preview_count` and check `truncated`. A miss covers only the searched files.
+- Manager writes one public lookup record in the session's `knowledge/`
+  directory before ranking. It contains metadata, digests and links to the
+  local Find receipts. The public record omits raw search text and snippets.
+  `public_search.reference` points to this record. Revocation before ranking
+  can set `previews_withheld`.
+- A completed search reports `ok`. The other states are `skipped` when the
+  assistant declines, `not_enabled` for a missing or changed grant, and
+  `unavailable` for a rejected selection or failed lookup. Local results
+  remain eligible while session time remains.
 
 Public search cannot be combined with a vendor channel, `--advice`, benchmark
 sessions, managed service execution, sealed Knowledge or `--knowledge off`.
