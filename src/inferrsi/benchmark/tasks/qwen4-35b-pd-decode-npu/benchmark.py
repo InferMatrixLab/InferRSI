@@ -24,6 +24,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -131,6 +132,15 @@ def positive(value: object) -> bool:
 def nonnegative(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and (
         math.isfinite(value) and value >= 0
+    )
+
+
+def _exceeds_regression_limit(value_ms: float, limit_ms: float) -> bool:
+    # A percentage-derived limit can round just below equality. Cap the relative
+    # tolerance at half a clock tick so even a long TTFT cannot hide a 1 ns overrun.
+    return value_ms > limit_ms and (
+        value_ms - limit_ms >= 0.5e-6
+        or not math.isclose(value_ms, limit_ms, rel_tol=1e-12, abs_tol=0.0)
     )
 
 
@@ -706,6 +716,12 @@ def _extract_cached_tokens(usage: dict) -> int:
     )
 
 
+def _matches_needle(code: str, text: str) -> bool:
+    """Match a complete ASCII code even when adjacent Chinese text has no spaces."""
+    pattern = rf"(?<![A-Za-z0-9_-]){re.escape(code)}(?![A-Za-z0-9_-])"
+    return re.search(pattern, text) is not None
+
+
 def _request(
     endpoint: str,
     payload: dict,
@@ -745,6 +761,7 @@ def _request(
         "ttft_ms": None,
         "tpot_ms": None,
         "chunk_itl_median_ms": None,
+        "chunk_itl_p99_ms": None,
         "e2e_ms": None,
         "chunk_count": 0,
         "finish_reason": None,
@@ -796,8 +813,14 @@ def _request(
                 if isinstance(event.get("usage"), dict):
                     usage = event["usage"]
                 choices = event.get("choices") or []
-                if choices:
-                    choice = choices[0]
+                for choice in choices:
+                    if not isinstance(choice, dict):
+                        raise ValueError("SSE choice must be a JSON object")
+                    index = choice.get("index", 0)
+                    if type(index) is not int:
+                        raise ValueError("SSE choice index must be an integer")
+                    if index != 0:
+                        continue
                     delta = choice.get("delta") or {}
                     text_piece = delta.get("content") or ""
                     reasoning_piece = delta.get("reasoning_content") or delta.get("reasoning") or ""
@@ -811,8 +834,14 @@ def _request(
                             output_parts.append(text_piece)
                         if reasoning_piece:
                             reasoning_parts.append(reasoning_piece)
-                    if choice.get("finish_reason") is not None:
-                        record["finish_reason"] = choice["finish_reason"]
+                    reason = choice.get("finish_reason")
+                    if reason is not None:
+                        previous = record["finish_reason"]
+                        if previous is not None and previous != reason:
+                            raise ValueError(
+                                f"Conflicting finish_reason: {previous!r} then {reason!r}"
+                            )
+                        record["finish_reason"] = reason
             _remaining(deadline)
 
         end_ns = time.perf_counter_ns()
@@ -890,10 +919,14 @@ def _request(
                 for i in range(1, len(token_timestamps_ns))
             ]
             record["chunk_itl_median_ms"] = statistics.median(deltas_ms)
+            record["chunk_itl_p99_ms"] = percentile(deltas_ms, 99.0)
         else:
             record["chunk_itl_median_ms"] = 0.0
+            record["chunk_itl_p99_ms"] = 0.0
 
-        record["needle_matched"] = bool(expect_needle and case_row["needle_value"] in output_text)
+        record["needle_matched"] = bool(expect_needle) and _matches_needle(
+            case_row["needle_value"], output_text
+        )
         record["success"] = True
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
         end_ns = time.perf_counter_ns()
@@ -925,12 +958,17 @@ def summarize_quality(records: list[dict]) -> dict | None:
 
 
 def summarize_throughput_cohort(
-    records: list[dict], wall_seconds: float, decode_devices: int
+    records: list[dict],
+    wall_seconds: float,
+    decode_devices: int,
+    total_devices: int | None = None,
 ) -> dict | None:
+    cluster_devices = decode_devices if total_devices is None else total_devices
     if (
         not records
         or not positive(wall_seconds)
         or decode_devices < 1
+        or cluster_devices < 1
         or not all(r["success"] for r in records)
     ):
         return None
@@ -944,10 +982,16 @@ def summarize_throughput_cohort(
     ttfts = [float(r["ttft_ms"]) for r in records]
     tpots = [float(r["tpot_ms"]) for r in records]
     itls = [float(r["chunk_itl_median_ms"]) for r in records]
+    itl_p99s = [float(r.get("chunk_itl_p99_ms", r["chunk_itl_median_ms"])) for r in records]
     e2es = [float(r["e2e_ms"]) for r in records]
     reps = [float(r["repetition_ratio"]) for r in records]
     cached = [int(r["cached_tokens"]) for r in records]
     decode_tok_s = total_completion_tokens / decode_span_seconds
+    wall_input_tok_s = total_prompt_tokens / wall_seconds
+    wall_output_tok_s = total_completion_tokens / wall_seconds
+    wall_total_tok_s = (total_prompt_tokens + total_completion_tokens) / wall_seconds
+    tpot_p90 = percentile(tpots, 90.0)
+    p90_interactivity = (1000.0 / tpot_p90) if positive(tpot_p90) else 0.0
     return {
         "request_count": len(records),
         "total_prompt_tokens": total_prompt_tokens,
@@ -956,16 +1000,779 @@ def summarize_throughput_cohort(
         "decode_span_seconds": decode_span_seconds,
         "decode_output_tok_per_s": decode_tok_s,
         "decode_output_tok_per_s_per_decode_npu": decode_tok_s / float(decode_devices),
-        "wall_output_tok_per_s": total_completion_tokens / wall_seconds,
+        "wall_input_tok_per_s": wall_input_tok_s,
+        "wall_output_tok_per_s": wall_output_tok_s,
+        "wall_total_tok_per_s": wall_total_tok_s,
+        "input_tok_per_s_per_npu": wall_input_tok_s / float(cluster_devices),
+        "output_tok_per_s_per_npu": wall_output_tok_s / float(cluster_devices),
+        "total_tok_per_s_per_npu": wall_total_tok_s / float(cluster_devices),
         "tpot_median_ms": statistics.median(tpots),
+        "tpot_p90_ms": tpot_p90,
         "tpot_p95_ms": percentile(tpots, 95.0),
+        "p90_interactivity_tok_per_s": p90_interactivity,
         "ttft_median_ms": statistics.median(ttfts),
         "ttft_p95_ms": percentile(ttfts, 95.0),
         "chunk_itl_median_ms": statistics.median(itls),
+        "chunk_itl_p99_ms": percentile(itl_p99s, 99.0),
         "e2e_median_ms": statistics.median(e2es),
+        "e2e_p95_ms": percentile(e2es, 95.0),
         "max_repetition_ratio": max(reps),
         "cached_tokens_max": max(cached),
     }
+
+
+_NPU_PRESENT_HEALTH_VALUES = frozenset({"ok", "warning", "alarm", "critical", "general"})
+_NPU_SMI_ALL_HEALTH_VALUES = _NPU_PRESENT_HEALTH_VALUES | frozenset({"unknown"})
+_NPU_SMI_IGNORED_NAMES = frozenset({"na", "n/a"})
+_NPU_SMI_PCIE_BUS_ID_RE = re.compile(
+    r"^[0-9a-fA-F]{4,8}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]$"
+)
+_NPU_SMI_BUS_ID_RE = re.compile(
+    r"^(?:[0-9a-fA-F]{4,8}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-9a-fA-F]|NA|-)$"
+)
+_NPU_SMI_MEM_RATIO_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
+_FLOAT_TOKEN_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
+
+
+def _npu_smi_framed_cells(line: str) -> list[str] | None:
+    """Split one pipe-framed ``npu-smi info`` row into stripped cells."""
+    stripped = line.strip()
+    if not stripped.startswith("|") or not stripped.endswith("|"):
+        return None
+    return [cell.strip() for cell in stripped[1:-1].split("|")]
+
+
+def _npu_smi_is_process_header(cells: list[str]) -> bool:
+    return len(cells) >= 2 and any(
+        "process" in cell.casefold() or "pid" in cell.casefold() for cell in cells
+    )
+
+
+def _npu_smi_memory_total_mb(cell: str) -> int | None:
+    totals = [int(match.group(2)) for match in _NPU_SMI_MEM_RATIO_RE.finditer(cell)]
+    for total in reversed(totals):
+        if total > 0:
+            return total
+    return None
+
+
+def _parse_npu_smi_entries(stdout: str) -> tuple[list[dict], bool]:
+    """Parse the framed top device/chip tables of local ``npu-smi info`` output."""
+    device_header_has_chip = False
+    chip_header_has_phy_id = False
+    chip_header_single_col = False
+    raw_entries: list[dict] = []
+    current: dict | None = None
+
+    for line in stdout.splitlines():
+        cells = _npu_smi_framed_cells(line)
+        if cells is None:
+            continue
+        if _npu_smi_is_process_header(cells):
+            break
+        if len(cells) != 3:
+            current = None
+            continue
+
+        col0_tokens = [token.casefold() for token in cells[0].split()]
+        col1_lower = cells[1].casefold()
+        if col0_tokens and col0_tokens[0] == "npu" and "health" in col1_lower:
+            device_header_has_chip = len(col0_tokens) >= 3 and col0_tokens[1] == "chip"
+            current = None
+            continue
+        if col0_tokens and col0_tokens[0] == "chip" and "bus-id" in col1_lower:
+            chip_header_has_phy_id = any(
+                token.replace("-", "").replace("_", "") == "phyid"
+                for token in col0_tokens[1:]
+            )
+            chip_header_single_col = len(col0_tokens) == 1
+            current = None
+            continue
+
+        head = cells[0].split()
+        col1 = " ".join(cells[1].split())
+        col1_lower = col1.casefold()
+
+        if len(head) >= 2 and head[0].isdigit() and col1_lower in _NPU_SMI_ALL_HEALTH_VALUES:
+            if device_header_has_chip and len(head) >= 3 and head[1].isdigit():
+                npu_id = head[0]
+                row_chip_id: str | None = head[1]
+                name = " ".join(head[2:])
+            else:
+                npu_id = head[0]
+                row_chip_id = None
+                name = " ".join(head[1:])
+            if not name or name.casefold() in _NPU_SMI_IGNORED_NAMES:
+                current = None
+                continue
+            current = {
+                "npu_id": npu_id,
+                "name": name,
+                "health": col1.upper(),
+                "row_chip_id": row_chip_id,
+                "chips": [],
+            }
+            raw_entries.append(current)
+            continue
+
+        if current is not None and head and _NPU_SMI_BUS_ID_RE.match(col1):
+            bus_id = col1 if _NPU_SMI_PCIE_BUS_ID_RE.match(col1) else None
+            memory_total_mb = _npu_smi_memory_total_mb(cells[2])
+            if len(head) == 1 and head[0].isdigit():
+                current["chips"].append((head[0], None, bus_id, memory_total_mb))
+            elif (
+                len(head) == 2
+                and head[0].isdigit()
+                and (head[1].isdigit() or head[1].upper() == "NA")
+            ):
+                if (
+                    chip_header_single_col
+                    and not chip_header_has_phy_id
+                    and head[0] == current["npu_id"]
+                    and head[1].isdigit()
+                ):
+                    current["chips"].append((head[1], None, bus_id, memory_total_mb))
+                else:
+                    second = head[1] if head[1].isdigit() else None
+                    current["chips"].append((head[0], second, bus_id, memory_total_mb))
+
+    return raw_entries, chip_header_has_phy_id
+
+
+def _expand_npu_smi_devices(
+    raw_entries: list[dict], chip_header_has_phy_id: bool
+) -> list[dict]:
+    expanded: list[tuple[str, str, str | None, str, str, str | None, int | None]] = []
+    for entry in raw_entries:
+        if entry["chips"]:
+            for chip_id, second_id, bus_id, memory_total_mb in entry["chips"]:
+                expanded.append(
+                    (
+                        entry["npu_id"],
+                        chip_id,
+                        second_id,
+                        entry["name"],
+                        entry["health"],
+                        bus_id,
+                        memory_total_mb,
+                    )
+                )
+        else:
+            expanded.append(
+                (
+                    entry["npu_id"],
+                    entry["row_chip_id"] or "0",
+                    None,
+                    entry["name"],
+                    entry["health"],
+                    None,
+                    None,
+                )
+            )
+
+    npu_counts: dict[str, int] = {}
+    for npu_id, *_rest in expanded:
+        npu_counts[npu_id] = npu_counts.get(npu_id, 0) + 1
+    has_multi_chip = any(count > 1 for count in npu_counts.values())
+
+    second_ids = [item[2] for item in expanded]
+    distinct_second_ids = (
+        bool(expanded)
+        and all(item is not None for item in second_ids)
+        and len(set(second_ids)) == len(expanded)
+    )
+    if has_multi_chip and not (chip_header_has_phy_id and distinct_second_ids):
+        raise ValueError(
+            "Multi-chip npu-smi output lacks unambiguous physical device IDs (Phy-ID); "
+            "refusing row-index fallback"
+        )
+
+    source_keys = [(item[0], item[1]) for item in expanded]
+    if len(set(source_keys)) != len(expanded):
+        raise ValueError(
+            "Conflicting duplicate (NPU, Chip) source keys in npu-smi output; "
+            "device identity mapping must be one-to-one"
+        )
+
+    records: list[dict] = []
+    seen_ids: set[str] = set()
+    for npu_id, chip_id, second_id, name, health, bus_id, memory_total_mb in expanded:
+        if chip_header_has_phy_id and second_id is not None:
+            device_id = second_id
+        else:
+            device_id = npu_id
+        if device_id in seen_ids:
+            raise ValueError(
+                "Duplicate Ascend physical device IDs in npu-smi output; "
+                "device identity mapping must be one-to-one"
+            )
+        seen_ids.add(device_id)
+        records.append(
+            {
+                "id": device_id,
+                "name": name,
+                "health": health,
+                "npu_id": npu_id,
+                "chip_id": chip_id,
+                "bus_id": bus_id,
+                "memory_total_mb": memory_total_mb,
+            }
+        )
+    return records
+
+
+def parse_npu_smi_device_to_board_map(stdout: str) -> dict[int, int]:
+    """Map physical device ID (Phy-ID) -> physical NPU board ID from ``npu-smi info``.
+
+    The task bundle owns this parser (standard-library only) so it never imports
+    ``inferrsi.apps``. Raises ``ValueError`` when multi-chip output lacks explicit,
+    unambiguous ``Phy-ID`` entries or contains duplicate device identities.
+    """
+    raw_entries, chip_header_has_phy_id = _parse_npu_smi_entries(stdout)
+    devices = _expand_npu_smi_devices(raw_entries, chip_header_has_phy_id)
+    mapping: dict[int, int] = {}
+    for item in devices:
+        health = str(item.get("health", "")).casefold()
+        if health not in _NPU_PRESENT_HEALTH_VALUES:
+            continue
+        dev_str = str(item.get("id", ""))
+        board_str = str(item.get("npu_id", ""))
+        if not (dev_str.isdigit() and board_str.isdigit()):
+            raise ValueError("Non-integer Ascend device or board ID in npu-smi output")
+        mapping[int(dev_str)] = int(board_str)
+    return mapping
+
+
+def _parse_visible_device_ids(raw: object) -> list[int] | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    devices: list[int] = []
+    seen: set[int] = set()
+    for part in raw.split(","):
+        tok = part.strip()
+        if not tok:
+            return None
+        if "-" in tok:
+            bounds = tok.split("-", 1)
+            if not (bounds[0].isdigit() and bounds[1].isdigit()):
+                return None
+            lo, hi = int(bounds[0]), int(bounds[1])
+            if hi < lo:
+                return None
+            rng = range(lo, hi + 1)
+        elif tok.isdigit():
+            rng = (int(tok),)
+        else:
+            return None
+        for dev in rng:
+            if dev in seen:
+                return None
+            seen.add(dev)
+            devices.append(dev)
+    return devices or None
+
+
+_ACL_LOGIC_TO_PHY_PROBE = """
+import ctypes
+import json
+import sys
+
+expected = int(sys.argv[1])
+lib = ctypes.CDLL("libascendcl.so")
+lib.aclInit.argtypes = [ctypes.c_void_p]
+lib.aclInit.restype = ctypes.c_int
+lib.aclrtGetDeviceCount.argtypes = [ctypes.POINTER(ctypes.c_uint32)]
+lib.aclrtGetDeviceCount.restype = ctypes.c_int
+if lib.aclInit(None) != 0:
+    raise SystemExit(2)
+out = {}
+try:
+    count = ctypes.c_uint32(0)
+    if lib.aclrtGetDeviceCount(ctypes.byref(count)) != 0 or count.value != expected:
+        raise SystemExit(3)
+    # This API's parameter is the visible/user index (renumbered from 0), not
+    # the host-level value written in ASCEND_RT_VISIBLE_DEVICES.
+    fn = getattr(lib, "aclrtGetPhyDevIdByUserDevId", None)
+    if fn is None:
+        fn = lib.aclrtGetPhyDevIdByLogicDevId
+    fn.argtypes = [ctypes.c_int32, ctypes.POINTER(ctypes.c_int32)]
+    fn.restype = ctypes.c_int
+    for index in range(count.value):
+        phy = ctypes.c_int32(-1)
+        rc = fn(index, ctypes.byref(phy))
+        if rc != 0 or phy.value < 0:
+            raise SystemExit(4)
+        out[str(index)] = int(phy.value)
+finally:
+    lib.aclFinalize()
+json.dump(out, sys.stdout)
+"""
+
+
+def _probe_role_logical_to_phy_map(
+    verified_ident: dict, role: str
+) -> tuple[dict[int, int] | None, str | None]:
+    """Resolve one role's visible *logical* IDs to physical chip IDs via ACL.
+
+    ``ASCEND_RT_VISIBLE_DEVICES`` uses CANN logical device IDs; ``npu-smi``
+    reports physical ``Phy-ID`` values. Production collects therefore probe the
+    mapping in a short-lived child with the same role environment instead of
+    assuming the two number spaces coincide.
+    """
+    env = verified_ident.get(f"{role}_env_overrides") or {}
+    logical_ids = _parse_visible_device_ids(env.get("ASCEND_RT_VISIBLE_DEVICES"))
+    if not logical_ids:
+        return None, "unbound_pd_visible_devices"
+    probe_env = dict(os.environ)
+    # The collector may itself carry a visibility variable; never let it shadow
+    # the role's explicit env overrides in the probe child.
+    probe_env.pop("ASCEND_RT_VISIBLE_DEVICES", None)
+    probe_env.pop("ASCEND_VISIBLE_DEVICES", None)
+    probe_env.update({str(k): str(v) for k, v in env.items()})
+    probe_env["ASCEND_RT_VISIBLE_DEVICES"] = ",".join(str(i) for i in logical_ids)
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", _ACL_LOGIC_TO_PHY_PROBE, str(len(logical_ids))],
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+            check=False,
+            env=probe_env,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None, "acl_logical_to_phy_probe_unavailable"
+    if proc.returncode != 0:
+        return None, "acl_logical_to_phy_probe_failed"
+    try:
+        raw = json.loads(proc.stdout.strip())
+    except (TypeError, ValueError):
+        return None, "acl_logical_to_phy_probe_invalid_output"
+    if not isinstance(raw, dict) or set(raw) != {
+        str(i) for i in range(len(logical_ids))
+    }:
+        return None, "acl_logical_to_phy_probe_invalid_output"
+    mapping: dict[int, int] = {}
+    for index, env_value in enumerate(logical_ids):
+        physical = raw[str(index)]
+        if type(physical) is not int or physical < 0:
+            return None, "acl_logical_to_phy_probe_invalid_output"
+        mapping[env_value] = physical
+    return mapping, None
+
+
+def _logical_to_phy_detail(
+    verified_ident: dict, maps: dict[str, dict[int, int]] | None
+) -> dict[str, list[dict[str, int]]] | None:
+    """Retain the visible-index -> env value -> Phy-ID triple for the receipt."""
+    if maps is None:
+        return None
+    detail: dict[str, list[dict[str, int]]] = {}
+    for role in ("prefill", "decode"):
+        env = verified_ident.get(f"{role}_env_overrides") or {}
+        logical_ids = _parse_visible_device_ids(env.get("ASCEND_RT_VISIBLE_DEVICES")) or []
+        role_map = maps.get(role) or {}
+        detail[role] = [
+            {"visible_index": index, "env_value": env_value, "phy_id": role_map[env_value]}
+            for index, env_value in enumerate(logical_ids)
+        ]
+    return detail
+
+
+def _probe_role_logical_to_phy_maps(
+    verified_ident: dict,
+) -> tuple[dict[str, dict[int, int]] | None, str | None]:
+    maps: dict[str, dict[int, int]] = {}
+    for role in ("prefill", "decode"):
+        role_map, reason = _probe_role_logical_to_phy_map(verified_ident, role)
+        if role_map is None:
+            return None, reason
+        maps[role] = role_map
+    return maps, None
+
+
+def _coerce_role_phy_map(value: object) -> dict[int, int] | None:
+    """Normalize a JSON receipt's per-role ``{logical: physical}`` map."""
+    if not isinstance(value, dict):
+        return None
+    out: dict[int, int] = {}
+    for key, physical in value.items():
+        try:
+            logical = int(key)
+        except (TypeError, ValueError):
+            return None
+        if type(physical) is not int or physical < 0 or logical in out:
+            return None
+        out[logical] = physical
+    return out
+
+
+def _is_local_service_host(bind_host: str | None, endpoint_host: str | None) -> bool:
+    local_names = {"127.0.0.1", "localhost", "::1", "0.0.0.0", "::"}
+    for name in (socket.gethostname(), socket.getfqdn()):
+        if name:
+            local_names.add(name.lower())
+    if not bind_host or bind_host.lower() not in local_names:
+        return False
+    if endpoint_host is not None and endpoint_host.lower() not in local_names:
+        return False
+    return True
+
+
+def resolve_bound_pd_npu_boards(
+    verified_ident: dict,
+    *,
+    endpoint_host: str | None,
+    npu_smi_stdout: str | None,
+    collector_env: dict[str, str] | None = None,
+    require_local_host: bool = True,
+    logical_to_phy: dict[str, dict[int, int]] | None = None,
+) -> tuple[list[int] | None, str | None]:
+    """Prove the exact physical NPU board set covering both bound P and D roles.
+
+    ``ASCEND_RT_VISIBLE_DEVICES`` values are CANN logical IDs, not the physical
+    Phy-IDs printed by ``npu-smi``.  A collection-time per-role logical->physical
+    map is required; numeric equality alone is never trusted.
+    """
+    if require_local_host and not _is_local_service_host(
+        verified_ident.get("bind_host"), endpoint_host
+    ):
+        return None, "non_local_service_host"
+    p_env = verified_ident.get("prefill_env_overrides") or {}
+    d_env = verified_ident.get("decode_env_overrides") or {}
+    c_env = os.environ if collector_env is None else collector_env
+    for env_map in (p_env, d_env, c_env):
+        if isinstance(env_map, dict) and str(env_map.get("ASCEND_VISIBLE_DEVICES", "")).strip():
+            return None, "ambiguous_ascend_visible_devices_remap"
+    p_devs = _parse_visible_device_ids(p_env.get("ASCEND_RT_VISIBLE_DEVICES"))
+    d_devs = _parse_visible_device_ids(d_env.get("ASCEND_RT_VISIBLE_DEVICES"))
+    exp_p = int(verified_ident.get("prefill_devices") or 0)
+    exp_d = int(verified_ident.get("decode_devices") or 0)
+    if (
+        p_devs is None
+        or d_devs is None
+        or len(p_devs) != exp_p
+        or len(d_devs) != exp_d
+    ):
+        return None, "unbound_pd_visible_devices"
+    if logical_to_phy is None:
+        return None, "logical_to_phy_mapping_unavailable"
+    p_map = _coerce_role_phy_map(logical_to_phy.get("prefill"))
+    d_map = _coerce_role_phy_map(logical_to_phy.get("decode"))
+    if p_map is None or d_map is None:
+        return None, "logical_to_phy_mapping_invalid"
+    if set(p_map) != set(p_devs) or set(d_map) != set(d_devs):
+        return None, "logical_to_phy_mapping_incomplete"
+    p_phy = [p_map[dev] for dev in p_devs]
+    d_phy = [d_map[dev] for dev in d_devs]
+    if not set(p_phy).isdisjoint(set(d_phy)):
+        return None, "pd_physical_device_overlap"
+    if not npu_smi_stdout:
+        return None, "npu_smi_topology_unavailable"
+    try:
+        dev_to_board = parse_npu_smi_device_to_board_map(npu_smi_stdout)
+    except ImportError:
+        return None, "ascend_topology_parser_unavailable"
+    except ValueError:
+        return None, "npu_smi_phy_id_mapping_ambiguous"
+    if not dev_to_board:
+        return None, "npu_smi_topology_unavailable"
+    bound_devs = p_phy + d_phy
+    if any(dev not in dev_to_board for dev in bound_devs):
+        return None, "bound_pd_device_not_present_in_npu_smi"
+    expected_boards = sorted({dev_to_board[dev] for dev in bound_devs})
+    return expected_boards, None
+
+
+def _probe_local_npu_smi_topology() -> str | None:
+    """Return local ``npu-smi info`` output, or ``None`` when unavailable/timed out."""
+    try:
+        proc = subprocess.run(
+            ["npu-smi", "info"],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def expected_pd_npu_ids_for_identity(
+    verified_ident: dict,
+    *,
+    npu_smi_stdout: str | None = None,
+    logical_to_phy: dict[str, dict[int, int]] | None = None,
+) -> list[int] | None:
+    """Resolve the physical P+D board set implied by a verified launch identity.
+
+    The identity records each role's ``ASCEND_RT_VISIBLE_DEVICES`` *logical*
+    IDs.  A logical-to-physical mapping (ACL runtime probe) is required before
+    those IDs can be joined to the physical ``Phy-ID`` table from ``npu-smi``;
+    without it the result is ``None`` so cluster power efficiency fails closed.
+    """
+    if npu_smi_stdout is None:
+        npu_smi_stdout = _probe_local_npu_smi_topology()
+    if logical_to_phy is None:
+        logical_to_phy, _mapping_reason = _probe_role_logical_to_phy_maps(verified_ident)
+    boards, _reason = resolve_bound_pd_npu_boards(
+        verified_ident,
+        endpoint_host=verified_ident.get("bind_host"),
+        npu_smi_stdout=npu_smi_stdout,
+        logical_to_phy=logical_to_phy,
+    )
+    return boards
+
+
+def _power_topology_receipt_stdout(document: dict) -> tuple[str | None, str | None]:
+    """Read the collection-time npu-smi topology receipt bound to identity and trial."""
+    receipt = document.get("power_topology_receipt")
+    if not isinstance(receipt, dict):
+        return None, "power_topology_receipt_missing"
+    if receipt.get("identity_sha256") != document.get("service_identity_sha256"):
+        return None, "power_topology_receipt_identity_mismatch"
+    if receipt.get("trial_nonce") != document.get("trial_nonce"):
+        return None, "power_topology_receipt_trial_mismatch"
+    stdout = receipt.get("npu_smi_stdout")
+    if not isinstance(stdout, str) or not stdout.strip():
+        return None, "power_topology_receipt_missing"
+    digest = receipt.get("npu_smi_stdout_sha256")
+    if not isinstance(digest, str) or digest != hashlib.sha256(
+        stdout.encode("utf-8")
+    ).hexdigest():
+        return None, "power_topology_receipt_digest_mismatch"
+    return stdout, None
+
+
+def _power_topology_receipt_logical_to_phy(
+    document: dict,
+) -> tuple[dict | None, str | None]:
+    """Read the collection-time logical-to-physical mapping from the receipt."""
+    receipt = document.get("power_topology_receipt")
+    if not isinstance(receipt, dict):
+        return None, "power_topology_receipt_missing"
+    mapping = receipt.get("logical_to_phy")
+    if not isinstance(mapping, dict):
+        return None, "power_topology_receipt_logical_to_phy_missing"
+    return mapping, None
+
+
+def _expected_pd_npu_ids_from_power_receipt(
+    verified_ident: dict, document: dict
+) -> tuple[list[int] | None, str | None]:
+    """Derive the P+D board set offline from the collection-time topology receipt."""
+    stdout, reason = _power_topology_receipt_stdout(document)
+    if stdout is None:
+        return None, reason
+    mapping, reason = _power_topology_receipt_logical_to_phy(document)
+    if mapping is None:
+        return None, reason
+    return resolve_bound_pd_npu_boards(
+        verified_ident,
+        endpoint_host=verified_ident.get("bind_host"),
+        npu_smi_stdout=stdout,
+        collector_env={},
+        require_local_host=False,
+        logical_to_phy=mapping,
+    )
+
+
+def parse_npu_smi_power_w(stdout: str, npu_ids: list[int] | None = None) -> float | None:
+    """Sum physical NPU board power (watts) from ``npu-smi info`` output.
+
+    When ``npu_ids`` is explicitly provided, every requested physical NPU ID
+    must be present in the sample; partial readings return ``None`` so
+    missing boards are never divided against full cluster throughput.
+    """
+    target = set(npu_ids) if npu_ids is not None else None
+    per_npu: dict[int, float] = {}
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not (line.startswith("|") and line.endswith("|")):
+            continue
+        cells = [cell.strip() for cell in line[1:-1].split("|")]
+        if len(cells) >= 3 and "process id" in cells[1].casefold():
+            break
+        if len(cells) != 3:
+            continue
+        head = cells[0].split()
+        health = " ".join(cells[1].split()).casefold()
+        metrics = cells[2].split()
+        if (
+            len(head) < 2
+            or not head[0].isdigit()
+            or health not in _NPU_PRESENT_HEALTH_VALUES
+            or not metrics
+            or not _FLOAT_TOKEN_RE.match(metrics[0])
+        ):
+            continue
+        npu_id = int(head[0])
+        if target is not None and npu_id not in target:
+            continue
+        watts = float(metrics[0])
+        if npu_id not in per_npu:
+            per_npu[npu_id] = watts
+    if not per_npu:
+        return None
+    if target is not None and set(per_npu) != target:
+        return None
+    return sum(per_npu.values())
+
+
+class _NpuPowerSampler:
+    """Opt-in background ``npu-smi info`` power sampler for energy-efficiency telemetry."""
+
+    def __init__(
+        self,
+        npu_ids: list[int] | None = None,
+        interval_s: float = 0.5,
+        *,
+        expected_pd_npu_ids: list[int] | None = None,
+        coverage_unavailable_reason: str | None = None,
+    ) -> None:
+        self._requested_npu_ids = list(npu_ids) if npu_ids is not None else None
+        self._expected_pd_npu_ids = (
+            sorted(set(expected_pd_npu_ids)) if expected_pd_npu_ids is not None else None
+        )
+        self._coverage_verified = False
+        self._coverage_reason: str | None = None
+        if self._expected_pd_npu_ids is None:
+            self._sample_npu_ids = self._requested_npu_ids
+            self._coverage_reason = coverage_unavailable_reason or "unproven_pd_board_coverage"
+        elif self._requested_npu_ids is None:
+            self._sample_npu_ids = list(self._expected_pd_npu_ids)
+            self._coverage_verified = True
+        elif set(self._requested_npu_ids) == set(self._expected_pd_npu_ids):
+            self._sample_npu_ids = list(self._expected_pd_npu_ids)
+            self._coverage_verified = True
+        else:
+            self._sample_npu_ids = list(self._requested_npu_ids)
+            self._coverage_reason = "power_npu_ids_mismatch_bound_pd_boards"
+        self._interval_s = max(0.1, float(interval_s))
+        self._samples_w: list[float] = []
+        self._dropped_samples: int = 0
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _poll_once(self) -> float | None:
+        try:
+            proc = subprocess.run(
+                ["npu-smi", "info"],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                check=False,
+            )
+            if proc.returncode != 0:
+                return None
+            return parse_npu_smi_power_w(proc.stdout, self._sample_npu_ids)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            val = self._poll_once()
+            if val is not None and positive(val):
+                self._samples_w.append(val)
+            else:
+                self._dropped_samples += 1
+            self._stop.wait(self._interval_s)
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=3.0)
+            self._thread = None
+
+    def summarize(
+        self,
+        decode_tok_per_s: float,
+        *,
+        wall_input_tok_per_s: float = 0.0,
+        wall_output_tok_per_s: float = 0.0,
+        wall_total_tok_per_s: float = 0.0,
+    ) -> dict:
+        if not self._samples_w:
+            reason = (
+                "incomplete_requested_npu_ids_or_npu_smi_failed"
+                if self._sample_npu_ids is not None
+                else "no_valid_npu_power_samples"
+            )
+            return {
+                "available": False,
+                "cluster_efficiency_available": False,
+                "npu_ids": self._sample_npu_ids,
+                "expected_pd_npu_ids": self._expected_pd_npu_ids,
+                "samples": 0,
+                "dropped_samples": self._dropped_samples,
+                "unavailable_reason": self._coverage_reason or reason,
+            }
+        avg_w = statistics.mean(self._samples_w)
+        peak_w = max(self._samples_w)
+        if not self._coverage_verified or not positive(wall_output_tok_per_s):
+            return {
+                "available": False,
+                "cluster_efficiency_available": False,
+                "npu_ids": self._sample_npu_ids,
+                "expected_pd_npu_ids": self._expected_pd_npu_ids,
+                "samples": len(self._samples_w),
+                "dropped_samples": self._dropped_samples,
+                "measured_avg_power_w": avg_w,
+                "measured_peak_power_w": peak_w,
+                "j_per_tok": None,
+                "tok_per_mw": None,
+                "input_tok_per_mw": None,
+                "output_tok_per_mw": None,
+                "total_tok_per_mw": None,
+                "unavailable_reason": (
+                    self._coverage_reason
+                    or (
+                        "wall_output_rate_unavailable"
+                        if not positive(wall_output_tok_per_s)
+                        else "unproven_pd_board_coverage"
+                    )
+                ),
+            }
+        # Energy and throughput share the cohort wall window (the same window that the
+        # power sampler spans). Do not divide wall-window watts by decode-span tokens.
+        j_per_tok = avg_w / wall_output_tok_per_s
+        tok_per_mw = wall_output_tok_per_s * 1e6 / avg_w
+        return {
+            "available": True,
+            "cluster_efficiency_available": True,
+            "npu_ids": self._sample_npu_ids,
+            "expected_pd_npu_ids": self._expected_pd_npu_ids,
+            "samples": len(self._samples_w),
+            "dropped_samples": self._dropped_samples,
+            "avg_power_w": avg_w,
+            "peak_power_w": peak_w,
+            "j_per_tok": j_per_tok,
+            "tok_per_mw": tok_per_mw,
+            "input_tok_per_mw": (wall_input_tok_per_s * 1e6 / avg_w) if positive(avg_w) else None,
+            "output_tok_per_mw": (wall_output_tok_per_s * 1e6 / avg_w) if positive(avg_w) else None,
+            "total_tok_per_mw": (wall_total_tok_per_s * 1e6 / avg_w) if positive(avg_w) else None,
+        }
+
+    def stop_and_summarize(
+        self,
+        decode_tok_per_s: float,
+        *,
+        wall_input_tok_per_s: float = 0.0,
+        wall_output_tok_per_s: float = 0.0,
+        wall_total_tok_per_s: float = 0.0,
+    ) -> dict:
+        self.stop()
+        return self.summarize(
+            decode_tok_per_s,
+            wall_input_tok_per_s=wall_input_tok_per_s,
+            wall_output_tok_per_s=wall_output_tok_per_s,
+            wall_total_tok_per_s=wall_total_tok_per_s,
+        )
 
 
 def _endpoint_port(parsed: urllib.parse.SplitResult) -> int | None:
@@ -1426,14 +2233,21 @@ def _compute_and_verify_pd_metrics(
             raise ValueError(f"Negative /metrics delta for {key}")
         return max(0.0, diff)
 
+    def _mtp_delta(key: str) -> float | None:
+        # The parser zero-fills absent counters. Check each pair independently
+        # so a missing sample cannot hide a reset of the other counter.
+        if key not in d_before["present_metrics"] or key not in d_after["present_metrics"]:
+            return None
+        return _delta(d_before, d_after, key)
+
     p_prompt = _delta(p_before, p_after, "prompt_tokens_total")
     p_gen = _delta(p_before, p_after, "generation_tokens_total")
     d_prompt = _delta(d_before, d_after, "prompt_tokens_total")
     d_gen = _delta(d_before, d_after, "generation_tokens_total")
     d_ext_hits = _delta(d_before, d_after, "external_prefix_cache_hits_total")
     d_ext_queries = _delta(d_before, d_after, "external_prefix_cache_queries_total")
-    d_drafts = _delta(d_before, d_after, "spec_decode_num_drafts_total")
-    d_accepted = _delta(d_before, d_after, "spec_decode_num_accepted_tokens_total")
+    d_drafts = _mtp_delta("spec_decode_num_drafts_total")
+    d_accepted = _mtp_delta("spec_decode_num_accepted_tokens_total")
     d_preempt = _delta(d_before, d_after, "num_preemptions_total")
 
     total_in = sum(int(r["usage"]["prompt_tokens"]) for r in records)
@@ -1475,7 +2289,11 @@ def _compute_and_verify_pd_metrics(
         "decode_external_kv_hits": d_ext_hits,
         "decode_external_kv_queries": d_ext_queries,
         "external_kv_hit_ratio": ext_hit_ratio,
-        "decode_mtp_accepted_per_draft": (d_accepted / d_drafts) if d_drafts > 0 else 0.0,
+        "decode_mtp_accepted_per_draft": (
+            d_accepted / d_drafts
+            if d_drafts is not None and d_drafts > 0 and d_accepted is not None
+            else None
+        ),
         "decode_preemptions": d_preempt,
     }
 
@@ -1659,6 +2477,8 @@ def _verify_identity(
         "parity_decode_args": _normalize_serve_args_for_parity(decode_args),
         "parity_prefill_env": _parity_env(ident.get("prefill_env_overrides")),
         "parity_decode_env": _parity_env(ident.get("decode_env_overrides")),
+        "prefill_env_overrides": dict(ident.get("prefill_env_overrides") or {}),
+        "decode_env_overrides": dict(ident.get("decode_env_overrides") or {}),
     }
 
 
@@ -1672,6 +2492,8 @@ def collect(
     service_identity: Path,
     tokenizer_path: Path | None = None,
     trial_nonce: str | None = None,
+    sample_npu_power: bool = False,
+    power_npu_ids: list[int] | None = None,
 ) -> dict:
     """Collect 1P1D Decode throughput, quality probe, and P/D /metrics from a live 1P1D stack."""
     if not positive(timeout):
@@ -1893,6 +2715,40 @@ def collect(
         write(output / "result.json", document)
         return document
 
+    expected_pd_boards: list[int] | None = None
+    power_coverage_reason: str | None = None
+    if sample_npu_power:
+        topo_stdout = _probe_local_npu_smi_topology()
+        logical_to_phy, mapping_reason = _probe_role_logical_to_phy_maps(verified_ident)
+        expected_pd_boards, power_coverage_reason = resolve_bound_pd_npu_boards(
+            verified_ident,
+            endpoint_host=parsed_endpoint.hostname,
+            npu_smi_stdout=topo_stdout,
+            logical_to_phy=logical_to_phy,
+        )
+        if power_coverage_reason is None and mapping_reason is not None:
+            power_coverage_reason = mapping_reason
+        document["power_topology_receipt"] = {
+            "identity_sha256": verified_ident["identity_sha256"],
+            "trial_nonce": nonce,
+            "npu_smi_stdout": topo_stdout,
+            "npu_smi_stdout_sha256": (
+                hashlib.sha256(topo_stdout.encode("utf-8")).hexdigest()
+                if topo_stdout
+                else None
+            ),
+            "logical_to_phy": logical_to_phy,
+            "logical_to_phy_detail": _logical_to_phy_detail(
+                verified_ident, logical_to_phy
+            ),
+            "logical_to_phy_source": (
+                "aclrtGetPhyDevIdByLogicDevId" if logical_to_phy is not None else None
+            ),
+            "logical_to_phy_reason": mapping_reason,
+            "expected_pd_npu_ids": expected_pd_boards,
+            "coverage_reason": power_coverage_reason,
+        }
+
     for concurrency in policy["concurrencies"]:
         n_reqs = policy["requests_per_concurrency"] or concurrency
         cohort_specs = []
@@ -1910,36 +2766,70 @@ def collect(
 
         c_p_before = _scrape_role_metrics(prefill_metrics_url, timeout)
         c_d_before = _scrape_role_metrics(decode_metrics_url, timeout)
+        power_sampler = (
+            _NpuPowerSampler(
+                power_npu_ids,
+                expected_pd_npu_ids=expected_pd_boards,
+                coverage_unavailable_reason=power_coverage_reason,
+            )
+            if sample_npu_power
+            else None
+        )
+        if power_sampler is not None:
+            power_sampler.start()
         started = time.perf_counter()
-        with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
-            futures = [
-                pool.submit(
-                    _request,
-                    endpoint,
-                    payload,
-                    output=output,
-                    request_id=request_id,
-                    case_row=row,
-                    phase="throughput",
-                    prompt_meta=meta,
-                    policy=policy,
-                    timeout=timeout,
-                    expect_needle=False,
-                    target_output_tokens=policy["target_output_tokens"],
-                    output_token_tolerance=policy["output_token_tolerance"],
-                )
-                for request_id, row, payload, meta in cohort_specs
-            ]
-            c_records = [f.result() for f in futures]
-        wall_seconds = time.perf_counter() - started
+        try:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+                futures = [
+                    pool.submit(
+                        _request,
+                        endpoint,
+                        payload,
+                        output=output,
+                        request_id=request_id,
+                        case_row=row,
+                        phase="throughput",
+                        prompt_meta=meta,
+                        policy=policy,
+                        timeout=timeout,
+                        expect_needle=False,
+                        target_output_tokens=policy["target_output_tokens"],
+                        output_token_tolerance=policy["output_token_tolerance"],
+                    )
+                    for request_id, row, payload, meta in cohort_specs
+                ]
+                c_records = [f.result() for f in futures]
+        finally:
+            wall_seconds = time.perf_counter() - started
+            if power_sampler is not None:
+                power_sampler.stop()
         c_p_after = _scrape_role_metrics(prefill_metrics_url, timeout)
         c_d_after = _scrape_role_metrics(decode_metrics_url, timeout)
         c_pd_raw = {
             "prefill": {"before": c_p_before, "after": c_p_after},
             "decode": {"before": c_d_before, "after": c_d_after},
         }
+        total_devices = (
+            int(verified_ident["prefill_devices"]) + int(verified_ident["decode_devices"])
+        )
         c_metrics = summarize_throughput_cohort(
-            c_records, wall_seconds, verified_ident["decode_devices"]
+            c_records, wall_seconds, verified_ident["decode_devices"], total_devices
+        )
+        c_power = (
+            power_sampler.summarize(
+                c_metrics["decode_output_tok_per_s"] if c_metrics is not None else 0.0,
+                wall_input_tok_per_s=(
+                    c_metrics["wall_input_tok_per_s"] if c_metrics is not None else 0.0
+                ),
+                wall_output_tok_per_s=(
+                    c_metrics["wall_output_tok_per_s"] if c_metrics is not None else 0.0
+                ),
+                wall_total_tok_per_s=(
+                    c_metrics["wall_total_tok_per_s"] if c_metrics is not None else 0.0
+                ),
+            )
+            if power_sampler is not None
+            else None
         )
         try:
             c_pd_summary = (
@@ -1978,6 +2868,8 @@ def collect(
             "pd_metrics": c_pd_raw,
             "pd_summary": c_pd_summary,
         }
+        if c_power is not None:
+            cohort["power_metrics"] = c_power
         document["cohorts"].append(cohort)
         write(output / "result.json", document)
         if c_metrics is None:
@@ -2087,7 +2979,7 @@ def _verify_request_row(
     ):
         raise ValueError(f"Inconsistent repetition_ratio: {row['id']}")
 
-    recomputed_needle = bool(expect_needle and spec["needle_value"] in output_text)
+    recomputed_needle = bool(expect_needle) and _matches_needle(spec["needle_value"], output_text)
     if row["needle_matched"] is not recomputed_needle:
         raise ValueError(f"Inconsistent needle_matched flag: {row['id']}")
 
@@ -2128,15 +3020,148 @@ def _verify_request_row(
         raise ValueError(f"TPOT arithmetic mismatch: {row['id']}")
 
 
+def _verify_board_id_list(value: object, *, field: str, conc: int) -> list[int] | None:
+    if value is None:
+        return None
+    if (
+        not isinstance(value, list)
+        or any(type(item) is not int or item < 0 for item in value)
+        or len(set(value)) != len(value)
+    ):
+        raise ValueError(f"Invalid power_metrics.{field} at C={conc}")
+    return value
+
+
+def _withhold_unverified_power_metrics(power: dict, *, conc: int) -> dict:
+    """Downgrade unverifiable power metrics without invalidating the trial."""
+    samples = power.get("samples")
+    dropped = power.get("dropped_samples", 0)
+    if type(samples) is not int or samples < 0 or type(dropped) is not int or dropped < 0:
+        raise ValueError(f"Invalid power_metrics sample counts at C={conc}")
+    withheld = {
+        "available": False,
+        "cluster_efficiency_available": False,
+        "npu_ids": power.get("npu_ids"),
+        "expected_pd_npu_ids": power.get("expected_pd_npu_ids"),
+        "samples": samples,
+        "dropped_samples": dropped,
+        "j_per_tok": None,
+        "tok_per_mw": None,
+        "input_tok_per_mw": None,
+        "output_tok_per_mw": None,
+        "total_tok_per_mw": None,
+        "unavailable_reason": "identity_power_topology_receipt_unavailable",
+    }
+    if samples > 0:
+        avg_w = power.get("avg_power_w")
+        peak_w = power.get("peak_power_w")
+        if not positive(avg_w) or not positive(peak_w) or float(peak_w) + 1e-9 < float(avg_w):
+            raise ValueError(f"Invalid avg_power_w/peak_power_w in power_metrics at C={conc}")
+        withheld["measured_avg_power_w"] = float(avg_w)
+        withheld["measured_peak_power_w"] = float(peak_w)
+    return withheld
+
+
+def _verify_power_metrics(
+    power: object,
+    metrics: dict,
+    *,
+    conc: int,
+    expected_pd_npu_ids: list[int] | None = None,
+) -> dict:
+    if not isinstance(power, dict):
+        raise ValueError(f"power_metrics must be an object at C={conc}")
+    avail = power.get("available")
+    cluster_avail = power.get("cluster_efficiency_available")
+    if type(avail) is not bool or type(cluster_avail) is not bool or avail != cluster_avail:
+        raise ValueError(f"Inconsistent power_metrics availability flags at C={conc}")
+    samples = power.get("samples")
+    dropped = power.get("dropped_samples", 0)
+    if type(samples) is not int or samples < 0 or type(dropped) is not int or dropped < 0:
+        raise ValueError(f"Invalid power_metrics sample counts at C={conc}")
+    npu_ids = _verify_board_id_list(power.get("npu_ids"), field="npu_ids", conc=conc)
+    exp_ids = _verify_board_id_list(
+        power.get("expected_pd_npu_ids"), field="expected_pd_npu_ids", conc=conc
+    )
+    expected_ids = (
+        sorted(set(expected_pd_npu_ids)) if expected_pd_npu_ids is not None else None
+    )
+    if exp_ids and expected_ids is not None and set(exp_ids) != set(expected_ids):
+        raise ValueError(
+            "power_metrics.expected_pd_npu_ids does not match the verified launch identity "
+            f"P+D board set at C={conc}"
+        )
+    if avail and expected_ids is None:
+        return _withhold_unverified_power_metrics(power, conc=conc)
+    if avail:
+        if samples < 1 or not npu_ids or not exp_ids or set(npu_ids) != set(expected_ids):
+            raise ValueError(f"Available power_metrics lacks verified P+D board set at C={conc}")
+        avg_w = power.get("avg_power_w")
+        peak_w = power.get("peak_power_w")
+        if not positive(avg_w) or not positive(peak_w) or float(peak_w) + 1e-9 < float(avg_w):
+            raise ValueError(f"Invalid avg_power_w/peak_power_w in power_metrics at C={conc}")
+        wall_in = float(metrics["wall_input_tok_per_s"])
+        wall_out = float(metrics["wall_output_tok_per_s"])
+        wall_tot = float(metrics["wall_total_tok_per_s"])
+        if not positive(wall_out):
+            raise ValueError(f"Available power_metrics lacks wall output rate at C={conc}")
+        expected = {
+            "j_per_tok": float(avg_w) / wall_out,
+            "tok_per_mw": wall_out * 1e6 / float(avg_w),
+            "input_tok_per_mw": wall_in * 1e6 / float(avg_w),
+            "output_tok_per_mw": wall_out * 1e6 / float(avg_w),
+            "total_tok_per_mw": wall_tot * 1e6 / float(avg_w),
+        }
+        for key, exp_val in expected.items():
+            obs = power.get(key)
+            if exp_val is None:
+                if obs is not None:
+                    raise ValueError(f"Unexpected power_metrics.{key} at C={conc}")
+            elif not nonnegative(obs) or not math.isclose(
+                float(obs), exp_val, rel_tol=1e-6, abs_tol=1e-9
+            ):
+                raise ValueError(f"power_metrics.{key} arithmetic mismatch at C={conc}")
+        return power
+
+    reason = power.get("unavailable_reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError(f"Unavailable power_metrics missing unavailable_reason at C={conc}")
+    for key in (
+        "avg_power_w",
+        "peak_power_w",
+        "j_per_tok",
+        "tok_per_mw",
+        "input_tok_per_mw",
+        "output_tok_per_mw",
+        "total_tok_per_mw",
+    ):
+        if power.get(key) is not None:
+            raise ValueError(f"Unavailable power_metrics must not publish {key} at C={conc}")
+    if samples > 0:
+        m_avg = power.get("measured_avg_power_w")
+        m_peak = power.get("measured_peak_power_w")
+        if not positive(m_avg) or not positive(m_peak) or float(m_peak) + 1e-9 < float(m_avg):
+            raise ValueError(f"Invalid measured power bounds in power_metrics at C={conc}")
+    return power
+
+
 def _verify_trial(
     directory: Path,
     policy: dict,
     workload: list[dict],
     policy_hash: str,
     decode_devices: int,
+    total_devices: int | None = None,
+    *,
+    expected_pd_npu_ids: list[int] | None = None,
+    verified_identity: dict | None = None,
 ) -> dict:
     root = Path(directory)
     document = read(root / "result.json")
+    if verified_identity is not None:
+        expected_pd_npu_ids, _receipt_reason = _expected_pd_npu_ids_from_power_receipt(
+            verified_identity, document
+        )
     if (
         document.get("policy_sha256") != policy_hash
         or document.get("status") != "collected"
@@ -2254,11 +3279,20 @@ def _verify_trial(
                 seen_nonces=seen_nonces,
                 seen_head_hashes=seen_head_hashes,
             )
-        recomputed = summarize_throughput_cohort(c_rows, cohort["wall_seconds"], decode_devices)
+        recomputed = summarize_throughput_cohort(
+            c_rows, cohort["wall_seconds"], decode_devices, total_devices
+        )
         if recomputed is None or recomputed != cohort.get("metrics"):
             raise ValueError(f"Cohort metrics mismatch at concurrency {conc}")
         if float(cohort["wall_seconds"]) + 1e-6 < float(recomputed["decode_span_seconds"]):
             raise ValueError(f"Cohort wall_seconds is shorter than decode_span at C={conc}")
+        if cohort.get("power_metrics") is not None:
+            cohort["power_metrics"] = _verify_power_metrics(
+                cohort["power_metrics"],
+                recomputed,
+                conc=conc,
+                expected_pd_npu_ids=expected_pd_npu_ids,
+            )
     return document
 
 
@@ -2317,52 +3351,142 @@ def _verify_pd_history(document: dict, ident: dict, min_external_kv_hit_ratio: f
             raise ValueError(f"{name}: missing or invalid pd_summary")
         for key, expected in summary.items():
             value = retained.get(key)
-            if type(value) not in (float, int) or value != expected or not math.isfinite(expected):
+            if key == "decode_mtp_accepted_per_draft" and expected is None:
+                matches = key in retained and value is None
+            else:
+                matches = (
+                    type(value) in (float, int) and value == expected and math.isfinite(expected)
+                )
+            if not matches:
                 raise ValueError(f"{name}: inconsistent pd_summary.{key}")
         previous, previous_name = metrics, name
 
 
-def _aggregate_arm(documents: list[dict], decode_devices: int) -> tuple[dict, dict[int, dict]]:
+def _aggregate_arm(
+    documents: list[dict], decode_devices: int, total_devices: int | None = None
+) -> tuple[dict, dict[int, dict]]:
+    cluster_devices = decode_devices if total_devices is None else total_devices
     q_rows = [r for doc in documents for r in doc["quality_probe"]["requests"]]
     quality_agg = summarize_quality(q_rows)
 
     by_conc_rows: dict[int, list[dict]] = {}
     by_conc_tok_s: dict[int, list[float]] = {}
+    by_conc_wall_in_tok_s: dict[int, list[float]] = {}
     by_conc_wall_tok_s: dict[int, list[float]] = {}
+    by_conc_wall_tot_tok_s: dict[int, list[float]] = {}
+    by_conc_power: dict[int, list[dict]] = {}
     for doc in documents:
         for cohort in doc["cohorts"]:
             conc = cohort["concurrency"]
             by_conc_rows.setdefault(conc, []).extend(cohort["requests"])
-            by_conc_tok_s.setdefault(conc, []).append(
-                float(cohort["metrics"]["decode_output_tok_per_s"])
+            m = cohort["metrics"]
+            by_conc_tok_s.setdefault(conc, []).append(float(m["decode_output_tok_per_s"]))
+            wall_out = float(m["wall_output_tok_per_s"])
+            wall_in = float(
+                m.get("wall_input_tok_per_s", m["total_prompt_tokens"] / m["wall_seconds"])
             )
-            by_conc_wall_tok_s.setdefault(conc, []).append(
-                float(cohort["metrics"]["wall_output_tok_per_s"])
-            )
+            wall_tot = float(m.get("wall_total_tok_per_s", wall_in + wall_out))
+            by_conc_wall_in_tok_s.setdefault(conc, []).append(wall_in)
+            by_conc_wall_tok_s.setdefault(conc, []).append(wall_out)
+            by_conc_wall_tot_tok_s.setdefault(conc, []).append(wall_tot)
+            if isinstance(cohort.get("power_metrics"), dict):
+                by_conc_power.setdefault(conc, []).append(cohort["power_metrics"])
 
     cohorts_agg: dict[int, dict] = {}
     for conc, rows in sorted(by_conc_rows.items()):
         med_tok_s = statistics.median(by_conc_tok_s[conc])
+        med_wall_in = statistics.median(by_conc_wall_in_tok_s[conc])
         med_wall_tok_s = statistics.median(by_conc_wall_tok_s[conc])
+        med_wall_tot = statistics.median(by_conc_wall_tot_tok_s[conc])
         ttfts = [float(r["ttft_ms"]) for r in rows]
         tpots = [float(r["tpot_ms"]) for r in rows]
         itls = [float(r["chunk_itl_median_ms"]) for r in rows]
+        itl_p99s = [float(r.get("chunk_itl_p99_ms", r["chunk_itl_median_ms"])) for r in rows]
+        e2es = [float(r["e2e_ms"]) for r in rows]
         reps = [float(r["repetition_ratio"]) for r in rows]
         cached = [int(r["cached_tokens"]) for r in rows]
-        cohorts_agg[conc] = {
+        tpot_p90 = percentile(tpots, 90.0)
+        entry: dict = {
             "trial_count": len(documents),
             "request_count": len(rows),
             "decode_output_tok_per_s": med_tok_s,
             "decode_output_tok_per_s_per_decode_npu": med_tok_s / float(decode_devices),
+            "wall_input_tok_per_s": med_wall_in,
             "wall_output_tok_per_s": med_wall_tok_s,
+            "wall_total_tok_per_s": med_wall_tot,
+            "input_tok_per_s_per_npu": med_wall_in / float(cluster_devices),
+            "output_tok_per_s_per_npu": med_wall_tok_s / float(cluster_devices),
+            "total_tok_per_s_per_npu": med_wall_tot / float(cluster_devices),
             "tpot_median_ms": statistics.median(tpots),
+            "tpot_p90_ms": tpot_p90,
             "tpot_p95_ms": percentile(tpots, 95.0),
+            "p90_interactivity_tok_per_s": (1000.0 / tpot_p90) if positive(tpot_p90) else 0.0,
             "ttft_median_ms": statistics.median(ttfts),
             "ttft_p95_ms": percentile(ttfts, 95.0),
             "chunk_itl_median_ms": statistics.median(itls),
+            "chunk_itl_p99_ms": percentile(itl_p99s, 99.0),
+            "e2e_median_ms": statistics.median(e2es),
+            "e2e_p95_ms": percentile(e2es, 95.0),
             "max_repetition_ratio": max(reps),
             "cached_tokens_max": max(cached),
         }
+        p_rows = by_conc_power.get(conc, [])
+        if p_rows and len(p_rows) == len(documents):
+            valid_rows = [
+                p
+                for p in p_rows
+                if p.get("available", True)
+                and p.get("cluster_efficiency_available", True)
+                and p.get("avg_power_w") is not None
+            ]
+            if len(valid_rows) == len(documents):
+                avg_w = statistics.median(float(p["avg_power_w"]) for p in valid_rows)
+                entry["power_metrics"] = {
+                    "available": True,
+                    "cluster_efficiency_available": True,
+                    "avg_power_w": avg_w,
+                    "peak_power_w": max(float(p["peak_power_w"]) for p in valid_rows),
+                    "j_per_tok": (avg_w / med_wall_tok_s) if positive(med_wall_tok_s) else None,
+                    "tok_per_mw": (
+                        (med_wall_tok_s * 1e6 / avg_w) if positive(avg_w) else None
+                    ),
+                    "input_tok_per_mw": (med_wall_in * 1e6 / avg_w) if positive(avg_w) else None,
+                    "output_tok_per_mw": (
+                        (med_wall_tok_s * 1e6 / avg_w) if positive(avg_w) else None
+                    ),
+                    "total_tok_per_mw": (med_wall_tot * 1e6 / avg_w) if positive(avg_w) else None,
+                }
+            else:
+                reasons = sorted(
+                    {
+                        str(p.get("unavailable_reason", "missing_power_samples"))
+                        for p in p_rows
+                        if not (
+                            p.get("available", True)
+                            and p.get("cluster_efficiency_available", True)
+                            and p.get("avg_power_w") is not None
+                        )
+                    }
+                )
+                unavail_entry: dict = {
+                    "available": False,
+                    "cluster_efficiency_available": False,
+                    "j_per_tok": None,
+                    "tok_per_mw": None,
+                    "input_tok_per_mw": None,
+                    "output_tok_per_mw": None,
+                    "total_tok_per_mw": None,
+                    "unavailable_reason": ",".join(reasons),
+                }
+                measured = [
+                    float(p["measured_avg_power_w"])
+                    for p in p_rows
+                    if p.get("measured_avg_power_w") is not None
+                ]
+                if len(measured) == len(documents):
+                    unavail_entry["measured_avg_power_w"] = statistics.median(measured)
+                entry["power_metrics"] = unavail_entry
+        cohorts_agg[conc] = entry
     return quality_agg, cohorts_agg
 
 
@@ -2410,12 +3534,40 @@ def assess(
         task_spec = read(Path(prepared) / "task.json")
         profile_spec = task_spec["hardware_profiles"][policy["profile"]]
         decode_devices = int(profile_spec["decode_devices"])
+        total_devices = int(profile_spec["prefill_devices"]) + decode_devices
 
+        expected_model = profile_spec["served_model_name"]
+        base_idents = [
+            _verify_identity(p, policy, profile_spec, expected_model)
+            for p in base_ident_paths
+        ]
+        cand_idents = [
+            _verify_identity(p, policy, profile_spec, expected_model)
+            for p in cand_ident_paths
+        ]
         base_docs = [
-            _verify_trial(d, policy, workload, policy_hash, decode_devices) for d in base_dirs
+            _verify_trial(
+                d,
+                policy,
+                workload,
+                policy_hash,
+                decode_devices,
+                total_devices,
+                verified_identity=ident,
+            )
+            for d, ident in zip(base_dirs, base_idents)
         ]
         cand_docs = [
-            _verify_trial(d, policy, workload, policy_hash, decode_devices) for d in cand_dirs
+            _verify_trial(
+                d,
+                policy,
+                workload,
+                policy_hash,
+                decode_devices,
+                total_devices,
+                verified_identity=ident,
+            )
+            for d, ident in zip(cand_dirs, cand_idents)
         ]
 
         models = {d["model"] for d in base_docs + cand_docs}
@@ -2426,16 +3578,14 @@ def assess(
             raise ValueError("Duplicate trial_nonce across compared trials")
 
         single_model = next(iter(models))
-        base_idents = [
-            _verify_identity(p, policy, profile_spec, single_model) for p in base_ident_paths
-        ]
-        cand_idents = [
-            _verify_identity(p, policy, profile_spec, single_model) for p in cand_ident_paths
-        ]
+        if single_model != expected_model:
+            raise ValueError("Trial model does not match hardware profile served_model_name")
 
         def _bind_trial_to_identity(arm_name: str, idx: int, doc: dict, ident: dict) -> None:
             if doc["service_identity_sha256"] != ident["identity_sha256"]:
                 raise ValueError(f"{arm_name} trial {idx} does not match its launch identity")
+            if doc["model"] != ident["served_model_name"]:
+                raise ValueError(f"{arm_name} trial {idx} model does not match launch identity")
             for role, port_key in (
                 ("proxy", "proxy_port"),
                 ("prefill", "prefill_port"),
@@ -2584,8 +3734,8 @@ def assess(
                 "Unverified hardware profile or context override opt-in cannot yield a PASS verdict"
             )
 
-        base_quality, base_cohorts = _aggregate_arm(base_docs, decode_devices)
-        cand_quality, cand_cohorts = _aggregate_arm(cand_docs, decode_devices)
+        base_quality, base_cohorts = _aggregate_arm(base_docs, decode_devices, total_devices)
+        cand_quality, cand_cohorts = _aggregate_arm(cand_docs, decode_devices, total_devices)
         result["quality"] = {"baseline": base_quality, "candidate": cand_quality}
         gates = policy["gates"]
 
@@ -2644,18 +3794,31 @@ def assess(
                     f"Candidate output repetition gate failed at C={conc}: "
                     f"{cm['max_repetition_ratio']:.3f} > {gates['max_repetition_ratio']:.3f}"
                 )
-            if gain_pct <= 0 or gain_pct < gates["min_improvement_pct"]:
+            # Subtracting 1 from the throughput ratio loses precision near equality.
+            # Allow rounding in percentage points only at the target, never at zero.
+            minimum = gates["min_improvement_pct"]
+            if gain_pct <= 0:
                 failed.append(
                     f"Decode throughput gain gate failed at C={conc}: "
-                    f"{gain_pct:.2f}% < {gates['min_improvement_pct']:.2f}%"
+                    f"throughput did not improve (gain {gain_pct:.12g}%, minimum {minimum:.15g}%)"
+                )
+            elif gain_pct < minimum and not math.isclose(
+                gain_pct, minimum, rel_tol=0.0, abs_tol=1e-12
+            ):
+                failed.append(
+                    f"Decode throughput gain gate failed at C={conc}: "
+                    f"{gain_pct:.15g}% gain, {minimum:.15g}% required "
+                    f"(short by {minimum - gain_pct:.3g} percentage points)"
                 )
             tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
             if not positive(cm["tpot_median_ms"]):
                 failed.append(f"Candidate Decode TPOT must be positive at C={conc}")
-            elif cm["tpot_median_ms"] > tpot_limit:
+            elif _exceeds_regression_limit(cm["tpot_median_ms"], tpot_limit):
                 failed.append(
                     f"Decode TPOT regression gate failed at C={conc}: "
-                    f"{cm['tpot_median_ms']:.2f} ms > {tpot_limit:.2f} ms"
+                    f"observed {cm['tpot_median_ms']:.15g} ms, "
+                    f"limit {tpot_limit:.15g} ms exceeded by "
+                    f"{cm['tpot_median_ms'] - tpot_limit:.6g} ms"
                 )
             max_tpot_p95 = gates["max_tpot_p95_ms"]
             if max_tpot_p95 is not None and cm["tpot_p95_ms"] > max_tpot_p95:
@@ -2664,10 +3827,12 @@ def assess(
                     f"{cm['tpot_p95_ms']:.2f} ms > {gates['max_tpot_p95_ms']:.2f} ms"
                 )
             ttft_limit = bm["ttft_p95_ms"] * (1.0 + gates["max_ttft_regression_pct"] / 100.0)
-            if cm["ttft_p95_ms"] > ttft_limit:
+            if _exceeds_regression_limit(cm["ttft_p95_ms"], ttft_limit):
                 failed.append(
                     f"TTFT P95 regression gate failed at C={conc}: "
-                    f"{cm['ttft_p95_ms']:.2f} ms > {ttft_limit:.2f} ms"
+                    f"observed {cm['ttft_p95_ms']:.15g} ms, "
+                    f"limit {ttft_limit:.15g} ms exceeded by "
+                    f"{cm['ttft_p95_ms'] - ttft_limit:.6g} ms"
                 )
 
         result.update(verdict="FAIL" if failed else "PASS", reasons=failed)
@@ -3117,10 +4282,23 @@ def verify_baseline(prepared: Path, trial: Path, identity: Path) -> dict:
         raise ValueError("Unverified hardware profile cannot serve as an iterative baseline")
 
     decode_devices = int(profile_spec["decode_devices"])
-    doc = _verify_trial(Path(trial), policy, workload, policy_hash, decode_devices)
-    ident = _verify_identity(Path(identity), policy, profile_spec, doc["model"])
+    total_devices = int(profile_spec["prefill_devices"]) + decode_devices
+    ident = _verify_identity(
+        Path(identity), policy, profile_spec, profile_spec["served_model_name"]
+    )
+    doc = _verify_trial(
+        Path(trial),
+        policy,
+        workload,
+        policy_hash,
+        decode_devices,
+        total_devices,
+        verified_identity=ident,
+    )
     if doc["service_identity_sha256"] != ident["identity_sha256"]:
         raise ValueError("Baseline trial does not match its launch identity")
+    if doc["model"] != ident["served_model_name"]:
+        raise ValueError("Baseline trial model does not match launch identity")
     for role, port_key in (
         ("proxy", "proxy_port"),
         ("prefill", "prefill_port"),
@@ -3239,13 +4417,15 @@ def _iterative_quality_passed(assess_report: dict, policy: dict) -> bool:
         if cm["max_repetition_ratio"] > gates["max_repetition_ratio"]:
             return False
         tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
-        if not positive(cm["tpot_median_ms"]) or cm["tpot_median_ms"] > tpot_limit:
+        if not positive(cm["tpot_median_ms"]) or _exceeds_regression_limit(
+            cm["tpot_median_ms"], tpot_limit
+        ):
             return False
         max_tpot_p95 = gates.get("max_tpot_p95_ms")
         if max_tpot_p95 is not None and cm["tpot_p95_ms"] > max_tpot_p95:
             return False
         ttft_limit = bm["ttft_p95_ms"] * (1.0 + gates["max_ttft_regression_pct"] / 100.0)
-        if cm["ttft_p95_ms"] > ttft_limit:
+        if _exceeds_regression_limit(cm["ttft_p95_ms"], ttft_limit):
             return False
     return True
 
@@ -3615,6 +4795,19 @@ def main(argv=None) -> int:
     collect_cmd.add_argument("--tokenizer-path", type=Path, default=None)
     collect_cmd.add_argument("--timeout-seconds", type=float, default=600.0)
     collect_cmd.add_argument("--trial-nonce", default=None)
+    collect_cmd.add_argument(
+        "--sample-npu-power",
+        action="store_true",
+        help=(
+            "Opt-in background npu-smi info power polling during throughput cohorts "
+            "(J/tok, tok/MW)"
+        ),
+    )
+    collect_cmd.add_argument(
+        "--power-npu-ids",
+        default=None,
+        help="Optional comma-separated physical NPU IDs to sum for --sample-npu-power (e.g. 0,1)",
+    )
     collect_cmd.add_argument("--output-dir", type=Path, required=True)
 
     assess_cmd = commands.add_parser("assess", help="Assess retained 1P1D baseline vs candidate")
@@ -3802,6 +4995,11 @@ def main(argv=None) -> int:
         return rc
 
     if args.action == "collect":
+        power_ids = (
+            [int(tok.strip()) for tok in args.power_npu_ids.split(",") if tok.strip()]
+            if args.power_npu_ids
+            else None
+        )
         result = collect(
             args.prepared,
             args.output_dir,
@@ -3811,6 +5009,8 @@ def main(argv=None) -> int:
             service_identity=args.service_identity,
             tokenizer_path=args.tokenizer_path,
             trial_nonce=args.trial_nonce,
+            sample_npu_power=args.sample_npu_power,
+            power_npu_ids=power_ids,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
         return 0 if result["status"] == "collected" else 1

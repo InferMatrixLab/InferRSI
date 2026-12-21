@@ -365,7 +365,7 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             )
             stage.add_argument(
                 "--box-lease-dir", type=Path,
-                help="Shared host-local directory for exclusive Box DeviceLease locks "
+                help="Shared host-local Box locks, including every frozen PD device "
                      "(must match INFERRSI_BOX_LEASE_DIR when set)",
             )
         if name in ("round", "exclude-mechanism") and not (historical and project):
@@ -715,6 +715,44 @@ def _session_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentPa
     return root
 
 
+def _stream_pool_parser(
+    *, entry_protocol: str | None = None, action: str | None = None
+) -> argparse.ArgumentParser:
+    """Select an explicit offline grammar without changing the original replay grammar."""
+    root, commands = _parser_root(entry_protocol=entry_protocol)
+    if action in ("collect", "archive"):
+        pool = commands.add_parser("stream-pool", allow_abbrev=False)
+        actions = pool.add_subparsers(dest="pool_action", required=True)
+        if action == "archive":
+            command = actions.add_parser(
+                "archive", allow_abbrev=False,
+                description="Index a v1 report or replay synthetic MAP-Elites events offline.",
+            )
+            inputs = command.add_mutually_exclusive_group(required=True)
+            inputs.add_argument("--report", type=Path, help="Historical v1 JSON (index only)")
+            inputs.add_argument("--synthetic", type=Path, help="Synthetic Benchmark replay log")
+            return root
+        command = actions.add_parser(
+            "collect", allow_abbrev=False,
+            description="Read quiescent single-stage service sessions and print a v1 JSON index.",
+        )
+        inputs = command.add_mutually_exclusive_group(required=True)
+        inputs.add_argument("--session", type=Path, action="append", help="Audit root (repeatable)")
+        inputs.add_argument("--request", type=Path, help="JSON batch of bound attempt requests")
+        return root
+    command = commands.add_parser(
+        "stream-pool", allow_abbrev=False,
+        description="Two-slot CPU replay. Synthetic contract data, not a hardware result.",
+        epilog="Slot roots are relative to the fixture. Extend a run by appending events in order.",
+    )
+    command.add_argument("--pool-root", type=Path, required=True, help="Owns control/replay.json")
+    command.add_argument(
+        "--fixture", type=Path, required=True,
+        help="JSON with pool_id, two slots (slot_id, slot_generation, root) and ordered events",
+    )
+    return root
+
+
 def parser(*, parser_class=argparse.ArgumentParser, historical=False,
            entry_protocol: str | None = None) -> argparse.ArgumentParser:
     """Build the live CLI, or also recognize retired spellings when decoding recorded argv."""
@@ -810,7 +848,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         help="List only tasks with a packaged optimization.py file for iterative sessions",
     )
     compare = actions.add_parser(
-        "compare", help="Compare complete RSI optimization sessions (default: knowledge on/off)",
+        "compare", help="Compare optimization runs (default: knowledge on/off)",
         description=("Apps coordinates paired fresh-Agent optimizations and reports. Knowledge "
                      "defaults to qwen21-denoise-npu and moe-forward-npu, each on/off. "
                      "CLI values override .inferrsi/benchmarks.json, then built-ins. "
@@ -824,15 +862,19 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
 
     compare.add_argument(
-        "--focus", choices=("knowledge", "indexer", "analyzer"), default="knowledge",
+        "--focus", choices=("knowledge", "inferrsi", "indexer", "analyzer"), default="knowledge",
         help=(
-            "Comparison focus: knowledge on/off (default), indexer candidate vs baseline "
+            "Comparison focus: knowledge on/off (default), inferrsi vs plain agent "
+            "(two rounds per arm by default), indexer candidate vs baseline "
             "policy, or analyzer candidate vs baseline policy"
         ),
     )
     compare.add_argument("--action", choices=("prepare", "status", "dispatch", "bind", "record",
-                                              "collect", "retry", "report"), default="prepare",
+                                              "grade", "collect", "retry", "report"),
+                         default="prepare",
                          help="Prepare a new experiment; use its --output for later operations")
+    compare.add_argument("--step", type=int, help="Next plain submission number for --action grade")
+    compare.add_argument("--description", help="Plain agent's change summary for --action grade")
     compare_base = compare.add_mutually_exclusive_group()
     compare_base.add_argument(
         "--baseline-ranking-policy", choices=tuple(MANAGED_RANKING_POLICIES),
@@ -1198,26 +1240,31 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     external = actions.add_parser(
         "external", help="Run a public suite's task and score it with that suite's grader",
         description=("Phi-Bench (default) uses Docker or proot. OpenRSI-AI-Infra-Bench "
-                     "uses the official rsi-harness for oracle and agent runs."),
+                     "uses the official rsi-harness for oracle and agent runs. "
+                     "RSIBench-Infra Lite supports list and run --print-config only."),
     )
     external_actions = external.add_subparsers(dest="external_action", required=True)
     for name in ("list", "run", "selfcheck"):
         action = external_actions.add_parser(name)
-        action.add_argument("--suite", choices=("phibench", "openrsi"), default="phibench")
+        action.add_argument("--suite", choices=("phibench", "openrsi", "rsibench-infra"),
+                            default="phibench")
         action.add_argument("--root", type=Path, required=True, help="Local clone of the suite")
         if name == "list":
             continue
         action.add_argument("--task", required=True, help="Suite task ID from external list")
         action.add_argument("--output", type=Path, required=True,
-                            help="New directory; each mode writes <output>/<mode>/result.json")
+                            help="New directory for per-mode results or preview.json")
         rsi = action.add_argument_group("OpenRSI (selfcheck runs the oracle)")
         rsi.add_argument("--gpus", help="One GPU selector for rsi-harness, e.g. 0")
         if name == "run":
-            rsi.add_argument("--agent", help="RSI-Harness agent name for --mode agent")
-            rsi.add_argument("--model", help="Agent model ID")
+            action.add_argument("--print-config", action="store_true",
+                                help="Required for RSIBench-Infra: offline preview only")
+            action.add_argument("--agent", help="OpenRSI or RSIBench-Infra agent name")
+            action.add_argument("--model", help="OpenRSI or RSIBench-Infra model ID")
             rsi.add_argument("--reasoning-effort", help="Effort accepted by the selected agent")
             rsi.add_argument("--agent-auth", choices=("local",), help="Use the host CLI login")
-        action.add_argument("--executor", choices=("rootless", "docker"), default="docker")
+        action.add_argument("--executor", choices=("rootless", "docker"),
+                            help="Defaults to docker for Phi-Bench and OpenRSI")
         action.add_argument("--proot", help="proot binary for the rootless executor")
         action.add_argument("--python", help="Interpreter for the runner or the task venv")
         action.add_argument("--python-env", type=Path,
@@ -1689,6 +1736,13 @@ def _session_arguments(commands) -> None:
                          help="Read one source and return a suggestion with a verified quote")
 
 
+class _ReadResource(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        # Python 3.10 strips a literal "--" even in --resource=--. For this
+        # single-value option only, it arrives as [] (an empty string stays "").
+        setattr(namespace, self.dest, "--" if values == [] else values)
+
+
 def _read_arguments(commands) -> None:
     """Register the same Read grammar for complete and command-specific parsers."""
     read = commands.add_parser(
@@ -1735,7 +1789,7 @@ def _read_arguments(commands) -> None:
         help="Omit the resource inventory; content reads already omit it. "
              "The revision still covers the full bundle",
     )
-    read.add_argument("--resource",
+    read.add_argument("--resource", action=_ReadResource,
                       help="Read a UTF-8 bundle key or a link relative to the primary body")
     _read_sources(read)
 

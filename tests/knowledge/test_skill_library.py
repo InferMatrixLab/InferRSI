@@ -2,13 +2,17 @@ import json
 import re
 import subprocess
 import sys
+from copy import deepcopy
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import pytest
 
 from inferrsi.apps.cli import main
-from inferrsi.knowledge.catalog import authored_records, search_knowledge
+from inferrsi.knowledge.catalog import authored_records, knowledge_records, search_knowledge
+from inferrsi.knowledge.skill_catalog import skill_registrations
+from tests.fixtures.skill_yaml import _record_worker_peak
+from tests.knowledge.skill_inventory import skill_owners
 
 PACKAGE = Path(__file__).resolve().parents[2] / "src/inferrsi"
 LIBRARY = PACKAGE / "knowledge/data/skill_library"
@@ -16,7 +20,9 @@ REPOSITORIES = ("strata", "vllm", "sglang", "sglang_omni", "vllm_omni")
 
 
 @pytest.mark.parametrize("repo", REPOSITORIES)
-def test_imported_repository_cli_and_scope_boundaries(repo, capsys, tmp_path, legacy_records):
+def test_imported_repository_cli_and_scope_boundaries(
+    repo, capsys, tmp_path, legacy_records, request,
+):
     records = search_knowledge(repo=repo, backend="cpu", limit=100)
     imported = [record for record in records if "skill_documents" in record]
     assert len(imported) == 3
@@ -24,18 +30,23 @@ def test_imported_repository_cli_and_scope_boundaries(repo, capsys, tmp_path, le
     assert main(["knowledge", "list", "--repo-type", repo, "--backend", "cpu", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == records
 
+    # Cross-repository negatives need the entire inventory, including the other owners.
+    _record_worker_peak(request, "before", "repository_scope")
+    inventory = knowledge_records()
+
+    def scenario_records(**filters):
+        return search_knowledge(records=deepcopy(inventory), limit=100, **filters)
+
     for record in imported:
         assert main(["knowledge", "show", record["id"]]) == 0
         assert json.loads(capsys.readouterr().out) == record
         scenario = record["scenario"].replace("*", "integration_probe")
-        scoped = search_knowledge(repo=repo, backend="rocm", scenario=scenario, limit=100)
+        scoped = scenario_records(repo=repo, backend="rocm", scenario=scenario)
         assert record in scoped
         assert all(item["repo"] == repo and item["backend"] == "common" for item in scoped)
         for other in set(REPOSITORIES) - {repo}:
-            assert record not in search_knowledge(repo=other, scenario=scenario, limit=100)
-        assert record not in search_knowledge(
-            repo=repo, scenario="unrelated.integration_probe", limit=100
-        )
+            assert record not in scenario_records(repo=other, scenario=scenario)
+        assert record not in scenario_records(repo=repo, scenario="unrelated.integration_probe")
 
         destination = tmp_path / f"{record['id']}.md"
         assert (
@@ -56,6 +67,7 @@ def test_imported_repository_cli_and_scope_boundaries(repo, capsys, tmp_path, le
         boundaries = json.loads(re.search(r"```json\n(.*?)\n```", context, re.DOTALL)[1])
         for field in ("applicability", "verification", "claims", "skill_documents"):
             assert boundaries[field] == record.get(field)
+    _record_worker_peak(request, "after", "repository_scope")
 
 
 def test_previous_twelve_records_keep_their_ids_and_scopes():
@@ -165,12 +177,23 @@ def test_library_root_exposes_task_routing_and_supporting_categories():
     assert {path.name for path in LIBRARY.iterdir() if path.is_dir()} == {
         "tasks", "systems", "playbooks", "workflows", "casebooks", "records", "config", "_compiled",
     }
-    assert len(list(LIBRARY.rglob("SKILL.md"))) == 156
     assert not any(path.name == "zh-CN" for path in LIBRARY.rglob("*") if path.is_dir())
     references = LIBRARY / "workflows/research/inference-engine-research/references"
     assert (references / "import.md").is_file()
     manifest = json.loads((references / "source-manifest.json").read_text(encoding="utf-8"))
-    assert len(manifest["sources"]) == 5
+    assert {row["skill"] for row in manifest["sources"]} == {
+        repo.replace("_", "-") for repo in REPOSITORIES
+    }
+    assert {
+        name: directory.relative_to(LIBRARY).as_posix()
+        for name, (directory, _) in skill_registrations(LIBRARY).items()
+    } == skill_owners(LIBRARY)
+    entries = set(LIBRARY.rglob("SKILL.md"))
+    nested = {p for p in entries if "sub-skills" in p.relative_to(LIBRARY).parts}
+    assert nested == {
+        owner.parent / link for owner in entries - nested
+        for link in re.findall(r"sub-skills/[^/\s]+/SKILL\.md", owner.read_text(encoding="utf-8"))
+    }
     router = LIBRARY / "workflows/research/inference-engine-research"
     strata = LIBRARY / "systems/engines/strata"
     assert (router / "references/overview.md").is_file()

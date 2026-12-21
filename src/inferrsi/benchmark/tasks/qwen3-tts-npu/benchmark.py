@@ -179,6 +179,10 @@ class _DeadlineHandler(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
         return super().do_open(connection, request, **kwargs)
 
 
+def _natural_completion(event):
+    return event.get("finish_reason") == "stop"
+
+
 def _request(endpoint, payload, output, request_id, timeout):
     """One attempt, including failed partial audio. SSE chunks may split PCM samples."""
     started = time.perf_counter()
@@ -222,7 +226,7 @@ def _request(endpoint, payload, output, request_id, timeout):
                         record["ttfa_seconds"] = elapsed
                     record["chunks"].append({"seconds": elapsed, "bytes": len(block)})
                 elif kind == "speech.audio.done":
-                    if event.get("finish_reason") in {"length", "abort", "error", "cancelled"}:
+                    if not _natural_completion(event):
                         raise ValueError("Unsuccessful generation termination")
                     record["terminal"] = event
                 else:
@@ -322,7 +326,7 @@ def collect(prepared, output, *, endpoint, model, timeout):
 
 
 class _TimingError(ValueError):
-    """Safe diagnostic using only the trial side, validated request ID and field names."""
+    """Safe diagnostic using the trial side, cohort, request ID and field names."""
 
 
 def _verify_timing(row, pcm_bytes, side):
@@ -355,6 +359,29 @@ def _verify_timing(row, pcm_bytes, side):
     ttfa = row.get("ttfa_seconds")
     if ttfa != first_sample or not positive(ttfa):
         raise _TimingError(f"{request}: ttfa_seconds inconsistent with first sample in chunks")
+
+
+def _verify_cohort_timing(cohort, side):
+    # The timed pool starts after warmups and runs at most this many requests at once.
+    concurrency = cohort["concurrency"]
+    label = f"{side} concurrency {concurrency}"
+    wall = cohort.get("wall_seconds")
+    if type(wall) not in (int, float) or not 0 < wall <= sys.float_info.max:
+        raise _TimingError(f"{label}: invalid wall_seconds")
+    requests = cohort["requests"]
+    for row in requests:
+        if row["elapsed_seconds"] > wall:
+            raise _TimingError(f"{label}: {row['id']} elapsed_seconds exceeds wall_seconds")
+    capacity = concurrency * wall
+    if not 0 < capacity <= sys.float_info.max:
+        raise _TimingError(f"{label}: invalid concurrency * wall_seconds")
+    try:
+        total = math.fsum(row["elapsed_seconds"] for row in requests)
+    except OverflowError as error:
+        raise _TimingError(f"{label}: sum(elapsed_seconds) overflow") from error
+    # Allow one ULP at the capacity for independent rounding, e.g. fsum([0.1]*3) vs 0.3.
+    if not math.isfinite(total) or total > math.nextafter(capacity, math.inf):
+        raise _TimingError(f"{label}: sum(elapsed_seconds) exceeds concurrency * wall_seconds")
 
 
 def _verify_trial(directory, policy, workload, policy_hash, *, side):
@@ -401,8 +428,7 @@ def _verify_trial(directory, policy, workload, policy_hash, *, side):
                     or len(pcm) / 48000 != row["audio_seconds"]
                     or not isinstance(row["terminal"], dict)
                     or row["terminal"].get("type") != "speech.audio.done"
-                    or row["terminal"].get("finish_reason")
-                    in {"length", "abort", "error", "cancelled"}
+                    or not _natural_completion(row["terminal"])
                 ):
                     raise ValueError("Missing or inconsistent retained audio/timing evidence")
                 samples = array.array("h", pcm)
@@ -412,10 +438,8 @@ def _verify_trial(directory, policy, workload, policy_hash, *, side):
                     raise ValueError("Constant audio")
                 _verify_timing(row, len(pcm), side)
                 retained[row["id"]] = row
-        if (
-            not positive(cohort["wall_seconds"])
-            or summarize(cohort["requests"], cohort["wall_seconds"]) != cohort["metrics"]
-        ):
+        _verify_cohort_timing(cohort, side)
+        if summarize(cohort["requests"], cohort["wall_seconds"]) != cohort["metrics"]:
             raise ValueError("Metrics do not match retained requests")
     return document, retained
 

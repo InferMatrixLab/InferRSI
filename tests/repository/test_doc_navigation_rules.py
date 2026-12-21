@@ -62,6 +62,18 @@ def registry(*names):
     return json.dumps({"schema_version": 1, "skills": {k: {"path": "apps/" + k} for k in names}})
 
 
+def test_navigation_counts_only_the_tracked_index(compare):
+    known = LIBRARY + "apps/foo/SKILL.md"
+    added = LIBRARY + "playbooks/new/SKILL.md"
+    before = {REGISTRY: registry("foo"), KNOWLEDGE[0]: "", known: ""}
+    report = compare(before, {**before, added: ""})
+    head = report["inventory"]["head"]
+    assert head["registration_basis"] == REGISTRY
+    assert head["registered"] == {"foo": known} and head["unregistered"] == [added]
+    assert "(head): 1 in Git skill-index.json, 2 documents, 1 outside that index" in render(report)
+    assert not report["findings"]
+
+
 def test_registered_path_moved_to_same_name(compare):
     source = LIBRARY + "apps/foo/SKILL.md"
     moved = LIBRARY + "apps/foo/nested/foo/SKILL.md"

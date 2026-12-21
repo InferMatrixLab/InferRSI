@@ -169,6 +169,17 @@ def _staged_class_mro(definition):
     return tuple(mro)
 
 
+@cache
+def _has_attribute_columns() -> bool:
+    # This module's bytecode cache may have been written with different debug ranges.
+    probe = compile("obj.attr", "<box>", "eval", dont_inherit=True)
+    for instruction in dis.get_instructions(probe):
+        if instruction.opname == "LOAD_ATTR":
+            positions = getattr(instruction, "positions", None)
+            return positions is not None and None not in positions
+    return False
+
+
 def _mark_attribute_lines(tree):
     """Give attribute loads distinct line numbers in the validation-only AST."""
     nodes = tuple(ast.walk(tree))
@@ -348,6 +359,18 @@ def _mro_after(mro, anchor):
     return next((mro[index + 1 :] for index, cls in enumerate(mro) if cls is anchor), ())
 
 
+def _local_accesses(instruction):
+    """Keep CPython 3.13's paired local operations in execution order for receiver checks."""
+    name, value = instruction.opname, instruction.argval
+    if name == "LOAD_FAST_LOAD_FAST":
+        return ("LOAD_FAST", value[0]), ("LOAD_FAST", value[1])
+    if name == "STORE_FAST_LOAD_FAST":
+        return ("STORE_FAST", value[0]), ("LOAD_FAST", value[1])
+    if name == "STORE_FAST_STORE_FAST":
+        return ("STORE_FAST", value[0]), ("STORE_FAST", value[1])
+    return ((name, value),)
+
+
 def _reads_removed_method(
     code, owner, descriptor, namespace, removed, planned, class_mros, receiver_mros, calls
 ):
@@ -362,10 +385,10 @@ def _reads_removed_method(
             param = code.co_varnames[0]
             captures = {id(code), *(id(child) for child in _nested_codes(code, capture=param))}
             if not any(
-                op.argval == param
-                and op.opname in {"STORE_FAST", "STORE_DEREF", "DELETE_FAST", "DELETE_DEREF"}
+                name == param and op in {"STORE_FAST", "STORE_DEREF", "DELETE_FAST", "DELETE_DEREF"}
                 for identity in captures
-                for op in units[identity]
+                for instruction in units[identity]
+                for op, name in _local_accesses(instruction)
             ):
                 receiver = param
                 receiver_units = captures
@@ -385,7 +408,7 @@ def _reads_removed_method(
                 obj = owner
             elif base.opname == "LOAD_GLOBAL":
                 obj, fixed_class = namespace.get(base.argval), True
-            elif base.opname in {"LOAD_FAST", "LOAD_DEREF"} and base.argval == receiver:
+            elif _local_accesses(base)[-1] in (("LOAD_FAST", receiver), ("LOAD_DEREF", receiver)):
                 obj = owner
             else:
                 continue
@@ -443,6 +466,55 @@ def _prospective_method_shape(module, plan, target, node, namespace):
         return known, descriptor, signature if known else None
     owner, name = _location(module.module, target)
     return _live_method_shape(syntax.raw_namespace(owner)[name], signature)
+
+
+def _binds_comprehension_target(target, receiver):
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return any(_binds_comprehension_target(item, receiver) for item in target.elts)
+    if isinstance(target, ast.Starred):
+        return _binds_comprehension_target(target.value, receiver)
+    return isinstance(target, ast.Name) and target.id == receiver
+
+
+def _scoped_comprehension(node, receiver):
+    if not any(_binds_comprehension_target(c.target, receiver) for c in node.generators):
+        return node
+
+    # A generator keeps the first iterable outside and the target inside, even
+    # when the compiler would inline a comprehension. Keep the container kind
+    # for consumers such as subscripts. These values are never executed.
+    if isinstance(node, ast.DictComp):
+        element = ast.copy_location(ast.Tuple(elts=[node.key, node.value], ctx=ast.Load()), node)
+    else:
+        element = node.elt
+    scope = ast.copy_location(ast.GeneratorExp(elt=element, generators=node.generators), node)
+    if isinstance(node, ast.DictComp):
+        wrapper = ast.Dict(keys=[ast.copy_location(ast.Constant(value=None), node)], values=[scope])
+    elif isinstance(node, ast.SetComp):
+        wrapper = ast.Set(elts=[scope])
+    else:
+        wrapper = ast.List(elts=[scope], ctx=ast.Load())
+    return ast.copy_location(wrapper, node)
+
+
+def _isolate_receiver_comprehensions(method):
+    """Preserve shadowing scopes in the validation tree without recursive AST traversal."""
+    params = method.args.posonlyargs or method.args.args
+    if not params:
+        return
+    receiver = params[0].arg
+    kinds = (ast.ListComp, ast.SetComp, ast.DictComp)
+    pending = list(method.body)
+    while pending:
+        parent = pending.pop()
+        for name, value in ast.iter_fields(parent):
+            if isinstance(value, kinds):
+                setattr(parent, name, _scoped_comprehension(value, receiver))
+            elif isinstance(value, list):
+                for index, child in enumerate(value):
+                    if isinstance(child, kinds):
+                        value[index] = _scoped_comprehension(child, receiver)
+        pending.extend(ast.iter_child_nodes(parent))
 
 
 def validate_method_removals(entries):
@@ -512,18 +584,27 @@ def validate_method_removals(entries):
             receiver_mros.setdefault(id(owner), []).append(mro)
 
     for module, locations, namespace, tree in views:
-        # Unchanged live functions can still have line positions from an earlier source layout.
-        if sys.version_info < (3, 11):
-            # CPython 3.10 reports lines for member loads but has no bytecode columns.
-            _mark_attribute_lines(tree)
-        compiled = _compile(tree, str(module.path))
-        calls = _call_shapes(tree)
+        bindings = []
         for target, (owner, name) in locations.items():
+            path = _node(tree, target, module.branch, module.class_branches)
             descriptor = None
             if isinstance(owner, (type, ClassPlan)):
                 shape = planned.get(id(owner), {}).get(name)
                 descriptor = shape[1] if shape else type(syntax.raw_namespace(owner)[name])
-            code = _code(compiled, _node(tree, target, module.branch, module.class_branches))
+                if sys.version_info >= (3, 12) and any(
+                    descriptor is kind for kind in (FunctionType, classmethod, property)
+                ):
+                    _isolate_receiver_comprehensions(path[-1])
+            bindings.append((path, owner, descriptor))
+
+        # Unchanged live functions can still have line positions from an earlier source layout.
+        if not _has_attribute_columns():
+            # CPython 3.10 and interpreters with debug ranges disabled only report lines.
+            _mark_attribute_lines(tree)
+        compiled = _compile(tree, str(module.path))
+        calls = _call_shapes(tree)
+        for path, owner, descriptor in bindings:
+            code = _code(compiled, path)
             if _reads_removed_method(
                 code,
                 owner,

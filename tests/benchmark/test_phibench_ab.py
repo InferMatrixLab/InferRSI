@@ -162,6 +162,51 @@ def make_suite(tmp_path):
     return root
 
 
+@pytest.mark.parametrize("batch", [True, False], ids=["batch", "standalone"])
+@pytest.mark.parametrize(("executable", "cli"), [
+    ("/opt/bin/python", None),
+    ("/tmp/RSI Workspace/bin/python", None),
+    ("/tmp/RSI's/bin/python", None),
+    (r"C:\RSI\venv\python.exe", None),
+    ("/tmp/unused python", 'wrapper "two words" -m inferrsi'),
+])
+def test_cli_preserves_interpreter_and_explicit_arguments(tmp_path, monkeypatch, batch,
+                                                          executable, cli):
+    root = make_suite(tmp_path)
+    monkeypatch.setattr(sys, "executable", executable)
+    commands = []
+
+    def capture(worker):
+        if cli is not None:
+            assert worker.args.cli == cli
+        for action in ("selfcheck", "run"):
+            commands.append(worker.cli_base(action, tmp_path / "result.json"))
+        return 0
+
+    def dispatch(args, chosen, run_dir, ident):
+        argv = AB.worker_argv(args, chosen[0]["task"], run_dir, ident)
+        assert TASK.main(argv[2:]) == 0
+
+    monkeypatch.setattr(TASK.Worker, "run", capture)
+    monkeypatch.setattr(AB, "run", dispatch)
+    argv = ["--root", str(root), "--venv", str(root), "--agent-command", "unused"]
+    if cli is not None:
+        argv += ["--cli", cli]
+    if batch:
+        plugin = tmp_path / "plugin"
+        plugin.mkdir()
+        assert AB.main([*argv, "--plugin", str(plugin), "--out", str(tmp_path / "run"),
+                        "--allow-partial"]) == 0
+    else:
+        assert TASK.main([*argv, "--runs", str(tmp_path / "runs"), "--task", "kfc/fake",
+                          "--run-id", "run", "--plan-sha", "plan"]) == 0
+
+    prefix = shlex.split(cli) if cli is not None else [executable, "-m", "inferrsi"]
+    assert [cmd[:len(prefix) + 3] for cmd in commands] == [
+        [*prefix, "benchmarks", "external", action] for action in ("selfcheck", "run")
+    ]
+
+
 @pytest.mark.parametrize("module", [AB, TASK])
 def test_interrupted_atomic_write_preserves_the_old_file(tmp_path, monkeypatch, module):
     path = tmp_path / "nested" / "report.json"
@@ -768,6 +813,7 @@ def test_resume_rejects_same_name_task_index_drift(tmp_path, monkeypatch, field,
 
 
 @pytest.mark.parametrize("override", [
+    ["--cli", "different-command -m inferrsi"],
     ["--taskenv-change"], ["--executor", "docker"], ["--oracle-tolerance", "0.2"],
     ["--max-attempts", "2"], ["--max-attempts", "3"], ["--gpu-workers", "4"], ["--seed", "0"],
 ])
@@ -789,6 +835,7 @@ def test_resume_rejects_taskenv_edits_and_explicit_overrides(tmp_path, monkeypat
     monkeypatch.setattr(AB, "run_pool", fake_run_pool)
     assert AB.main(["--root", str(root), "--out", str(out), "--plugin", str(plugin),
                     "--agent-command", "true", "--taskenv", str(taskenv), "--max-attempts", "1",
+                    "--cli", 'runner "saved argument" -m inferrsi',
                     "--gpu-workers", "1", "--seed", "1", "--oracle-tolerance", "0.1"]) == 0
     saved = json.loads((out / "run.json").read_text())
     assert saved["taskenv_sha256"]

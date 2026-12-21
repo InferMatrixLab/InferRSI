@@ -1898,6 +1898,8 @@ def test_runtime_identity_covers_migrated_process_domain_and_not_removed_executo
 
     identity = session_runtime_identity()
     root = Path(str(files("inferrsi")))
+    assert "contracts/runspec.py" in identity
+    assert "contracts/RunSpec.py" not in identity
     assert "harness/executor/local_process.py" in identity
     assert "harness/executor/_service_snapshot_git.py" in identity
     # #412 R2: the Harness-owned primitives replace infra.artifacts in six modules.
@@ -1941,6 +1943,47 @@ def test_runtime_identity_covers_migrated_process_domain_and_not_removed_executo
     assert identity["apps/workflows/campaign.py"] == sha256(root / "apps/workflows/campaign.py")
 
 
+def test_runtime_discovery_requires_exact_package_and_module_names(tmp_path, monkeypatch):
+    # Simulate case-insensitive file access on every platform, keeping real directory entries.
+    class FoldedPath(type(tmp_path)):
+        def _lookup(self):
+            key = self.relative_to(tmp_path).as_posix().casefold()
+            return physical.get(key, Path(self))
+
+        def is_file(self):
+            return self._lookup().is_file()
+
+        def read_bytes(self):
+            return self._lookup().read_bytes()
+
+    (tmp_path / "__init__.py").write_bytes(
+        b"from .contracts import RunSpec\n"
+        b"import inferrsi.Foo.leaf, inferrsi.foo.leaf\n"
+        b"import importlib\nimportlib.import_module('inferrsi.Foo')\n"
+    )
+    (tmp_path / "contracts").mkdir()
+    (tmp_path / "contracts/__init__.py").write_bytes(b"from .runspec import RunSpec\n")
+    (tmp_path / "contracts/runspec.py").write_bytes(b"class RunSpec: pass\n")
+    (tmp_path / "foo").mkdir()
+    (tmp_path / "foo/__init__.py").touch()
+    (tmp_path / "foo/leaf.py").touch()
+    (tmp_path / "Foo.py").touch()
+    monkeypatch.setattr(_runtime, "_ROOTS", ("inferrsi",))
+    root = FoldedPath(tmp_path)
+
+    physical = {path.relative_to(tmp_path).as_posix().casefold(): path
+                for path in tmp_path.rglob("*.py")}
+    expected = {
+        "__init__.py", "contracts/__init__.py", "contracts/runspec.py",
+        "foo/__init__.py", "foo/leaf.py",
+    }
+    assert set(_runtime.source_files(root)) == expected | {"Foo.py"}
+    # A fresh scan must observe a case-only rename even with unchanged import statements.
+    temporary = (tmp_path / "Foo.py").rename(tmp_path / "temporary.py")
+    physical["foo.py"] = temporary.rename(tmp_path / "foo.py")
+    assert set(_runtime.source_files(root)) == expected
+
+
 def test_runtime_identity_parses_only_changed_sources(tmp_path, monkeypatch):
     # Every session command checks the identity, so unchanged sources must not be parsed again.
     installed = Path(str(_runtime.files("inferrsi")))
@@ -1958,6 +2001,77 @@ def test_runtime_identity_parses_only_changed_sources(tmp_path, monkeypatch):
     changed = session_runtime_identity()
     assert changed["harness/records/evidence.py"] != first["harness/records/evidence.py"]
     assert _runtime._module_imports.cache_info().misses == parsed + 1
+
+
+def test_runtime_identity_reuses_only_exact_bytes(tmp_path, monkeypatch):
+    path = tmp_path / "__init__.py"
+    original, changed = b"VALUE = 1\n", b"VALUE = 2\n"
+    path.write_bytes(original)
+    stamp = path.stat()
+    monkeypatch.setattr(_runtime, "files", lambda _: tmp_path)
+    monkeypatch.setattr(_runtime, "_ROOTS", ("inferrsi",))
+    hashed = []
+
+    def record(source):
+        hashed.append(source)
+        return hashlib.sha256(source)
+
+    monkeypatch.setattr(_runtime, "hashlib", SimpleNamespace(sha256=record))
+    first = session_runtime_identity()
+    assert first == {path.name: hashlib.sha256(original).hexdigest()}
+    hashed.clear()
+    assert session_runtime_identity() == first
+    assert not hashed
+    path.write_bytes(changed)
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert session_runtime_identity() == {path.name: hashlib.sha256(changed).hexdigest()}
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_runtime_identity_reopens_sources_after_discovery(tmp_path, monkeypatch, remove):
+    path = tmp_path / "__init__.py"
+    path.write_bytes(b"import inferrsi.child\n")
+    child = tmp_path / "child.py"
+    child.write_bytes(b"")
+    monkeypatch.setattr(_runtime, "files", lambda _: tmp_path)
+    monkeypatch.setattr(_runtime, "_ROOTS", ("inferrsi",))
+    read = Path.read_bytes
+    replacement = b"# no longer imports child\n"
+
+    def edit_after_import(self):
+        data = read(self)
+        if self == child:
+            if remove:
+                path.unlink()
+            else:
+                path.write_bytes(replacement)
+        return data
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", edit_after_import)
+        if remove:
+            with pytest.raises(FileNotFoundError):
+                session_runtime_identity()
+            return
+        result = session_runtime_identity()
+    assert list(result) == ["__init__.py", "child.py"]
+    assert result[path.name] == hashlib.sha256(replacement).hexdigest()
+    assert list(session_runtime_identity()) == ["__init__.py"]
+
+
+def test_runtime_identity_checks_package_precedence_each_time(tmp_path, monkeypatch):
+    (tmp_path / "__init__.py").write_bytes(b"import inferrsi.item\n")
+    (tmp_path / "item.py").touch()
+    monkeypatch.setattr(_runtime, "files", lambda _: tmp_path)
+    monkeypatch.setattr(_runtime, "_ROOTS", ("inferrsi",))
+    first = session_runtime_identity()
+    assert list(first) == ["__init__.py", "item.py"]
+    package = tmp_path / "item/__init__.py"
+    package.parent.mkdir()
+    package.touch()
+    assert list(session_runtime_identity()) == ["__init__.py", "item/__init__.py"]
+    package.unlink()
+    assert session_runtime_identity() == first
 
 
 def test_runtime_identity_rejects_computed_dynamic_imports(tmp_path, monkeypatch):

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from inferrsi.apps.cli import main
 from inferrsi.harness.analyzer import profile_diagnostics as analyzer_profiles
 from inferrsi.harness.analyzer import replay_profile
 from inferrsi.harness.evaluator import MIN_PAIRS, explain
@@ -63,6 +64,61 @@ def test_versioned_offline_bytes_and_legacy_overview(tmp_path, compressed):
     assert hashlib.sha256(old.encode()).hexdigest() == (
         "71d3be6d78b1ecc05d01ccacc868c4d482c64cef34f7ef45da1a9eb34fb7491f"
     )
+
+
+@pytest.mark.parametrize(
+    "version", ["chrome-trace-json-v1", "chrome-trace-gzip-v1", "kineto-summary-v1"]
+)
+@pytest.mark.parametrize("source", ["external", "retained"])
+@pytest.mark.parametrize("draft", [False, True])
+def test_profile_summarize_replays_single_trace(tmp_path, capsys, version, source, draft):
+    raw = gzip.compress(_RAW, mtime=0) if version == "chrome-trace-gzip-v1" else _RAW
+    path = tmp_path / "capture"
+    path.write_bytes(raw)
+    receipt = _receipt(raw, version)
+    args = ["profile", "summarize", "--capture-id", receipt.capture_id]
+    if source == "retained":
+        retain_profile(tmp_path, path, receipt, decode=decode_profile)
+        path.unlink()
+        args.extend(["--directory", str(tmp_path)])
+    else:
+        args.extend(["--source", str(path), "--decoder-version", version])
+    if draft:
+        args.append("--diagnosis-draft")
+
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["source"] == source
+    assert report["capture_id"] == receipt.capture_id
+    assert report["decoder_version"] == version
+    assert report["raw_sha256"] == receipt.raw_sha256
+    if draft:
+        assert "summary" not in report
+    else:
+        assert report["summary"] == decode_bytes(raw, version)
+    if version == "kineto-summary-v1":
+        assert report["suggestions"][0]["evidence"]["decoder_version"] == version
+    else:
+        assert report["suggestions"] == []
+
+
+@pytest.mark.parametrize(
+    "version,raw,options,error",
+    [
+        ("chrome-trace-json-v1", b'{"traceEvents":[', [], "truncated profile"),
+        ("chrome-trace-gzip-v1", b"\x1f\x8b", [], "invalid compressed profile"),
+        ("chrome-trace-json-v1", _RAW, ["--cross-rank"], "registered archive decoder"),
+    ],
+    ids=["truncated-json", "truncated-gzip", "cross-rank"],
+)
+def test_profile_summarize_rejects_invalid_chrome(tmp_path, capsys, version, raw, options, error):
+    path = tmp_path / "capture"
+    path.write_bytes(raw)
+    args = ["profile", "summarize", "--source", str(path), "--decoder-version", version]
+    with pytest.raises(SystemExit) as exc:
+        main([*args, "--capture-id", "capture", *options])
+    assert exc.value.code == 2
+    assert error in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -606,19 +662,10 @@ def test_trace_directory_validation_emptiness_and_drain_guards(tmp_path):
 
     base = tmp_path / "resident"
     base.mkdir()
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    sentinel = outside / "keep.txt"
-    sentinel.write_text("keep", encoding="utf-8")
 
     for bad in (".", "..", "../outside", "/tmp/abs", ""):
         with pytest.raises(ValueError):
             validate_trace_directory(base, bad, create=True)
-
-    sym_dir = base / "sym-traces"
-    os.symlink(str(outside), str(sym_dir))
-    with pytest.raises(ValueError, match="Symbolic|symbolic"):
-        validate_trace_directory(base, "sym-traces", create=True)
 
     loose = base / "loose-traces"
     loose.mkdir(mode=0o755)
@@ -640,9 +687,34 @@ def test_trace_directory_validation_emptiness_and_drain_guards(tmp_path):
     assert drain_trace_directory(base, "profile-traces") == 0
     require_empty_trace_directory(trace_dir)
 
-    os.symlink(str(sentinel), str(trace_dir / "escape.json"))
-    with pytest.raises(ValueError, match="symbolic"):
-        drain_trace_directory(base, "profile-traces")
+
+@pytest.mark.parametrize("directory", [True, False], ids=["directory", "file"])
+def test_trace_directory_rejects_symlinks(tmp_path, directory):
+    import os
+
+    from inferrsi.harness.profiler.capture import drain_trace_directory, validate_trace_directory
+
+    base = tmp_path / "resident"
+    base.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+    trace_dir = validate_trace_directory(base, "profile-traces", create=True)
+    link = base / "sym-traces" if directory else trace_dir / "escape.json"
+    try:
+        link.symlink_to(outside if directory else sentinel, target_is_directory=directory)
+    except OSError as error:
+        if os.name == "nt" and error.winerror == 1314:
+            pytest.skip("creating symlinks requires Windows developer mode or privileges")
+        raise
+
+    if directory:
+        with pytest.raises(ValueError, match="Symbolic|symbolic"):
+            validate_trace_directory(base, "sym-traces", create=True)
+    else:
+        with pytest.raises(ValueError, match="symbolic"):
+            drain_trace_directory(base, "profile-traces")
     assert sentinel.read_text(encoding="utf-8") == "keep"
 
 

@@ -11,6 +11,7 @@ import concurrent.futures
 import hashlib
 import http.client
 import io
+import ipaddress
 import json
 import math
 import os
@@ -526,6 +527,28 @@ def build_calibrated_prompt(
     return best_messages, meta
 
 
+def _is_loopback_host(host: str | None) -> bool:
+    if not host:
+        return False
+    if host.lower().removesuffix(".") == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped.is_loopback
+    return address.is_loopback
+
+
+def _opener_for_url(url: str, deadline: float) -> urllib.request.OpenerDirector:
+    handlers: list[urllib.request.BaseHandler] = []
+    if _is_loopback_host(urllib.parse.urlsplit(url).hostname):
+        handlers.append(urllib.request.ProxyHandler({}))
+    handlers.append(_DeadlineHandler(deadline))
+    return urllib.request.build_opener(*handlers)
+
+
 def _make_token_counter(
     *,
     mode: str,
@@ -581,7 +604,7 @@ def _make_token_counter(
                 data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
             )
-            opener = urllib.request.build_opener(_DeadlineHandler(deadline))
+            opener = _opener_for_url(tokenize_url, deadline)
             with opener.open(req, timeout=_remaining(deadline)) as resp:
                 if resp.status != 200:
                     raise ValueError(f"/tokenize returned status {resp.status}")
@@ -596,6 +619,12 @@ def _make_token_counter(
     raise ValueError(f"Unsupported tokenizer mode: {mode!r}")
 
 
+def _matches_needle(code: str, text: str) -> bool:
+    """Match a complete ASCII code even when adjacent Chinese text has no spaces."""
+    pattern = rf"(?<![A-Za-z0-9_-]){re.escape(code)}(?![A-Za-z0-9_-])"
+    return re.search(pattern, text) is not None
+
+
 def _extract_cached_tokens(usage: dict) -> int:
     details = usage.get("prompt_tokens_details")
     if not isinstance(details, dict) or "cached_tokens" not in details:
@@ -607,6 +636,13 @@ def _extract_cached_tokens(usage: dict) -> int:
     if type(value) is not int or value < 0:
         raise ValueError("Invalid usage.prompt_tokens_details.cached_tokens")
     return value
+
+
+def _check_completion_limit(count: int, limit: int, request_id: str) -> None:
+    if count > limit:
+        raise ValueError(
+            f"usage.completion_tokens={count} exceeds max_tokens={limit} for {request_id}"
+        )
 
 
 def _request(
@@ -669,7 +705,7 @@ def _request(
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
         )
-        opener = urllib.request.build_opener(_DeadlineHandler(deadline))
+        opener = _opener_for_url(endpoint, deadline)
         with opener.open(req, timeout=_remaining(deadline)) as response:
             content_type = response.headers.get("Content-Type", "")
             if response.status != 200 or "text/event-stream" not in content_type:
@@ -695,8 +731,14 @@ def _request(
                 if isinstance(event.get("usage"), dict):
                     usage = event["usage"]
                 choices = event.get("choices") or []
-                if choices:
-                    choice = choices[0]
+                for choice in choices:
+                    if not isinstance(choice, dict):
+                        raise ValueError("SSE choice must be a JSON object")
+                    index = choice.get("index", 0)
+                    if type(index) is not int:
+                        raise ValueError("SSE choice index must be an integer")
+                    if index != 0:
+                        continue
                     delta = choice.get("delta") or {}
                     text_piece = delta.get("content") or ""
                     reasoning_piece = delta.get("reasoning_content") or delta.get("reasoning") or ""
@@ -710,8 +752,14 @@ def _request(
                             output_parts.append(text_piece)
                         if reasoning_piece:
                             reasoning_parts.append(reasoning_piece)
-                    if choice.get("finish_reason") is not None:
-                        record["finish_reason"] = choice["finish_reason"]
+                    reason = choice.get("finish_reason")
+                    if reason is not None:
+                        previous = record["finish_reason"]
+                        if previous is not None and previous != reason:
+                            raise ValueError(
+                                f"Conflicting finish_reason: {previous!r} then {reason!r}"
+                            )
+                        record["finish_reason"] = reason
             _remaining(deadline)
 
         end_ns = time.perf_counter_ns()
@@ -740,6 +788,7 @@ def _request(
             raise ValueError("Invalid usage.prompt_tokens")
         if type(completion_tokens) is not int or completion_tokens <= 0:
             raise ValueError("Invalid usage.completion_tokens")
+        _check_completion_limit(completion_tokens, case_row["max_tokens"], request_id)
 
         cached_tokens = _extract_cached_tokens(usage)
         record["usage"] = {
@@ -781,7 +830,7 @@ def _request(
         else:
             record["chunk_itl_median_ms"] = 0.0
 
-        record["needle_matched"] = case_row["needle_value"] in output_text
+        record["needle_matched"] = _matches_needle(case_row["needle_value"], output_text)
         record["success"] = True
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
         end_ns = time.perf_counter_ns()
@@ -955,11 +1004,7 @@ def _attest_live_session(
     url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, ""))
     deadline = time.perf_counter() + min(timeout, 30.0)
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
-    handlers: list[urllib.request.BaseHandler] = []
-    if parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
-        handlers.append(urllib.request.ProxyHandler({}))
-    handlers.append(_DeadlineHandler(deadline))
-    opener = urllib.request.build_opener(*handlers)
+    opener = _opener_for_url(url, deadline)
     try:
         with opener.open(req, timeout=_remaining(deadline)) as resp:
             if resp.status != 200:
@@ -985,11 +1030,7 @@ def _probe_models_endpoint(endpoint: str, expected_model: str, timeout: float) -
     models_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "/v1/models", "", ""))
     deadline = time.perf_counter() + min(timeout, 30.0)
     req = urllib.request.Request(models_url, headers={"Accept": "application/json"})
-    handlers: list[urllib.request.BaseHandler] = []
-    if parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
-        handlers.append(urllib.request.ProxyHandler({}))
-    handlers.append(_DeadlineHandler(deadline))
-    opener = urllib.request.build_opener(*handlers)
+    opener = _opener_for_url(models_url, deadline)
     with opener.open(req, timeout=_remaining(deadline)) as resp:
         if resp.status != 200:
             raise ValueError(f"/v1/models returned HTTP {resp.status}")
@@ -1286,6 +1327,7 @@ def _verify_trial(directory: Path, policy: dict, workload: list[dict], policy_ha
                     or usage["completion_tokens"] <= 0
                 ):
                     raise ValueError(f"Missing or invalid usage evidence: {row['id']}")
+                _check_completion_limit(usage["completion_tokens"], spec["max_tokens"], row["id"])
                 prompt_tokens = usage["prompt_tokens"]
                 local_tokens = row["local_prompt_tokens"]
                 if (
@@ -1309,7 +1351,7 @@ def _verify_trial(directory: Path, policy: dict, workload: list[dict], policy_ha
                 ):
                     raise ValueError(f"Invalid output or finish_reason: {row['id']}")
 
-                recomputed_needle = spec["needle_value"] in output_text
+                recomputed_needle = _matches_needle(spec["needle_value"], output_text)
                 if row["needle_matched"] is not recomputed_needle:
                     raise ValueError(f"Inconsistent needle_matched flag: {row['id']}")
 
@@ -1526,6 +1568,11 @@ def _normalize_paths(value: Path | list[Path] | None) -> list[Path]:
     if value is None:
         return []
     return [Path(value)] if isinstance(value, (str, Path)) else [Path(p) for p in value]
+
+
+def _exceeds_tpot_limit(value: float, limit: float) -> bool:
+    # Multiplying by the allowed regression can round the inclusive limit down.
+    return value > limit and not math.isclose(value, limit, rel_tol=1e-12)
 
 
 def assess(
@@ -1760,10 +1807,21 @@ def assess(
                     f"Candidate Needle recall gate failed at concurrency {conc}: "
                     f"{cm['needle_recall']:.3f} < {gates['min_needle_recall']:.3f}"
                 )
-            if gain_pct <= 0 or gain_pct < gates["min_improvement_pct"]:
+            # Cancellation near a speedup of 1 affects the gain in percentage points.
+            # Apply the tolerance only to the target. Zero gain must still fail.
+            minimum = gates["min_improvement_pct"]
+            if gain_pct <= 0:
                 failed.append(
                     f"TTFT gain gate failed at concurrency {conc}: "
-                    f"{gain_pct:.2f}% < {gates['min_improvement_pct']:.2f}%"
+                    f"TTFT did not improve (gain {gain_pct:.12g}%, minimum {minimum:.15g}%)"
+                )
+            elif gain_pct < minimum and not math.isclose(
+                gain_pct, minimum, rel_tol=0.0, abs_tol=1e-12
+            ):
+                failed.append(
+                    f"TTFT gain gate failed at concurrency {conc}: "
+                    f"{gain_pct:.12g}% gain, {minimum:.15g}% required "
+                    f"(short by {minimum - gain_pct:.3g} percentage points)"
                 )
             tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
             if not positive(cm["tpot_median_ms"]):
@@ -1771,10 +1829,11 @@ def assess(
                     f"Candidate decode TPOT must be positive at concurrency {conc} "
                     "to verify decode latency"
                 )
-            elif cm["tpot_median_ms"] > tpot_limit:
+            elif _exceeds_tpot_limit(cm["tpot_median_ms"], tpot_limit):
                 failed.append(
                     f"Decode TPOT regression gate failed at concurrency {conc}: "
-                    f"{cm['tpot_median_ms']:.2f} ms > {tpot_limit:.2f} ms"
+                    f"{cm['tpot_median_ms']:.12g} ms, limit {tpot_limit:.12g} ms "
+                    f"(above the limit by {cm['tpot_median_ms'] - tpot_limit:.3g} ms)"
                 )
 
         result.update(verdict="FAIL" if failed else "PASS", reasons=failed)
@@ -2292,7 +2351,8 @@ def _iterative_quality_passed(assess_report: dict, policy: dict) -> bool:
         if cm["needle_recall"] < gates["min_needle_recall"]:
             return False
         tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
-        if not positive(cm["tpot_median_ms"]) or cm["tpot_median_ms"] > tpot_limit:
+        tpot = cm["tpot_median_ms"]
+        if not positive(tpot) or _exceeds_tpot_limit(tpot, tpot_limit):
             return False
     return True
 
