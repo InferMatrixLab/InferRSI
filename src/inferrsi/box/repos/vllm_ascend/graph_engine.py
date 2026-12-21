@@ -395,6 +395,8 @@ class AscendGraphEngine:
             selected: tuple[Any, ...],
             on_desc: Callable[[Any, Callable[[], None]], None],
         ) -> None:
+            if getattr(self.runner, "speculator", None) is not speculator:
+                raise BoxError("in_doubt", "enrolled speculator instance changed (speculator)")
             orig_capture = spec_manager.capture
             orig_descs = spec_manager._capture_descs
             invoked = False
@@ -440,8 +442,10 @@ class AscendGraphEngine:
             pool=spec_manager.pool,
             params=None,
             stream=getattr(spec_manager, "capture_stream", None),
-            owner_getter=lambda: getattr(
-                getattr(self.runner, "speculator", None), "cudagraph_manager", None
+            owner_getter=lambda _spec=speculator: (
+                getattr(_spec, "cudagraph_manager", None)
+                if getattr(self.runner, "speculator", None) is _spec
+                else None
             ),
             rebuild_with_target=True,
             batch_capture_fn=capture_batch,
@@ -569,6 +573,8 @@ class AscendGraphEngine:
                 selected: tuple[Any, ...],
                 on_desc: Callable[[Any, Callable[[], None]], None],
             ) -> None:
+                if getattr(self.runner, "speculator", None) is not speculator:
+                    raise BoxError("in_doubt", f"enrolled speculator instance changed ({label})")
                 orig_capture = active_mgr.capture
                 orig_descs = active_mgr._capture_descs
                 orig_peer_capture = peer_mgr.capture if peer_mgr is not None else None
@@ -663,8 +669,10 @@ class AscendGraphEngine:
                     pool=mgr.pool,
                     params=prefill_params if name == "speculator_prefill" else decode_params,
                     stream=getattr(mgr, "capture_stream", None),
-                    owner_getter=lambda _attr=attr: getattr(
-                        getattr(self.runner, "speculator", None), _attr, None
+                    owner_getter=lambda _attr=attr, _spec=speculator: (
+                        getattr(_spec, _attr, None)
+                        if getattr(self.runner, "speculator", None) is _spec
+                        else None
                     ),
                     rebuild_with_target=True,
                     batch_capture_fn=batch_fn,

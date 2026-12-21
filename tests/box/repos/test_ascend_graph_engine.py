@@ -1793,6 +1793,22 @@ def test_ascend_mtp_single_step_enrolls_prefill_only_and_rejects_drift(monkeypat
         eng2.verify()
     assert exc.value.code == "in_doubt"
 
+    # Fail closed if runner.speculator is swapped to a new instance retaining the same managers.
+    _b3, w3, eng3, graphs3, _t3, p3, d3, spec3, _pp3, _dp3 = _make_mtp_setup(
+        monkeypatch, target_reqs=(1,), num_speculative_steps=3
+    )
+    eng3.verify()
+    w3.model_runner.speculator = type(spec3)(p3, d3, num_speculative_steps=3)
+    with pytest.raises(BoxError, match="speculator_prefill") as exc_owner:
+        eng3.verify()
+    assert exc_owner.value.code == "in_doubt"
+    calls_before = spec3.capture_calls
+    d4_owner = _MultiDesc(_FakeCUDAGraphMode.FULL, 4, 1)
+    with pytest.raises(BoxError, match="enrolled speculator instance changed") as exc_rebuild:
+        graphs3.rebuild((d4_owner,), (), monotonic() + 5)
+    assert exc_rebuild.value.code == "in_doubt"
+    assert spec3.capture_calls == calls_before
+
     # Upstream CudaGraphManager initializes target/prefill/decode on the shared global graph pool.
     # Verify auto-enrollment succeeds when all 3 start on one pool, rebuild allocates 3 distinct
     # fresh pools, zero-recapture restore returns all 3 to the shared initial pool, and
