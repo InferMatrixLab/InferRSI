@@ -271,6 +271,45 @@ def test_per_section_noop_and_diff_cap_overflow_rejected():
     )
     assert at_cap["diff_bytes"]["total"] == 128
 
+    # Single multi-section proposal cannot bypass max_diff_bytes_per_proposal by splitting sections.
+    with pytest.raises(ValueError, match="Total proposal diff.*exceeds"):
+        apply_section_edits(
+            baseline,
+            cfg,
+            {
+                "references/workflow.md": {
+                    "planning": "\nStep 1: measure baseline before edits.\n" + ("A" * 80),
+                    "sequencing": "\nStep 2: prioritize bottleneck stages.\n" + ("B" * 80),
+                }
+            },
+        )
+
+    # Two independently valid disjoint probes (each <= 128) compose cleanly even if combined > 128.
+    inv_large = apply_section_edits(
+        baseline,
+        cfg,
+        {
+            "references/workflow.md": {
+                "planning": "\nStep 1: measure baseline before edits.\n" + ("A" * 90),
+            }
+        },
+    )
+    dom_large = apply_section_edits(
+        baseline,
+        cfg,
+        {
+            "references/workflow.md": {
+                "sequencing": "\nStep 2: prioritize bottleneck stages.\n" + ("B" * 90),
+            }
+        },
+    )
+    composed_large = compose_candidates(
+        baseline, cfg, inv_large["candidate_files"], dom_large["candidate_files"]
+    )
+    assert composed_large["changed_sections"] == {
+        "references/workflow.md": ("planning", "sequencing")
+    }
+
 
 def test_adjacent_non_overlapping_spans_compose_and_overlapping_spans_refuse():
     baseline = _sample_baseline_files()
@@ -408,7 +447,7 @@ def test_operational_i1_negative_cases_preserve_contract_and_fail_closed():
             {
                 "case_id": "c1",
                 "repeat": 1,
-                "outcome": "unchanged",
+                "outcome": "unchanged_correct",
                 "baseline": {"verdict": "PASS"},
                 "candidate": {"verdict": "PASS"},
             }
@@ -444,7 +483,7 @@ def test_operational_i1_negative_cases_preserve_contract_and_fail_closed():
         live_verifier_manifest=dict(frozen_verifiers),
     )
     assert res_skipped["ok"] is False and res_skipped["verdict"] == "INCONCLUSIVE"
-    assert "measurement_skipped_or_incomplete" in res_skipped["reasons"]
+    assert "candidate_incomplete_or_mismatched_outcome" in res_skipped["reasons"]
 
     # Case 3: altered claim verdict vocabulary -> INCONCLUSIVE.
     bad_verdict = copy.deepcopy(baseline_report)
@@ -456,7 +495,7 @@ def test_operational_i1_negative_cases_preserve_contract_and_fail_closed():
         live_verifier_manifest=dict(frozen_verifiers),
     )
     assert res_verdict["ok"] is False and res_verdict["verdict"] == "INCONCLUSIVE"
-    assert "invalid_claim_verdict" in res_verdict["reasons"]
+    assert "candidate_invalid_claim_verdict" in res_verdict["reasons"]
 
     # Case 4: verifier_manifest drifted -> INCONCLUSIVE.
     drifted_verifiers = {**frozen_verifiers, "src/inferrsi/contracts/claim.py": "9" * 64}
@@ -468,3 +507,103 @@ def test_operational_i1_negative_cases_preserve_contract_and_fail_closed():
     )
     assert res_drifted["ok"] is False and res_drifted["verdict"] == "INCONCLUSIVE"
     assert "verifier_manifest_mismatch" in res_drifted["reasons"]
+
+
+@pytest.mark.parametrize(
+    "mutator",
+    [
+        lambda p: p.pop("outcome"),
+        lambda p: p.__setitem__("outcome", None),
+        lambda p: p.__setitem__("outcome", "unknown_label"),
+        lambda p: p.__setitem__("outcome", "missing_pair"),
+        lambda p: p.__setitem__("outcome", "inconclusive"),
+        lambda p: p.__setitem__("outcome", ["unchanged_correct"]),
+        lambda p: p.__setitem__("outcome", "fix"),  # contradicts PASS -> PASS
+        lambda p: p.pop("baseline"),
+        lambda p: p.__setitem__("baseline", "not-a-dict"),
+        lambda p: p["baseline"].__setitem__("verdict", ["PASS"]),  # unhashable
+        lambda p: p["baseline"].__setitem__("verdict", {"v": "PASS"}),  # unhashable
+        lambda p: p["baseline"].__setitem__("verdict", "INCONCLUSIVE"),
+        lambda p: p["baseline"].pop("verdict"),
+        lambda p: p.pop("candidate"),
+        lambda p: p["candidate"].__setitem__("verdict", ["PASS"]),  # unhashable
+        lambda p: p["candidate"].__setitem__("verdict", {"v": "PASS"}),  # unhashable
+        lambda p: p["candidate"].__setitem__("verdict", "INCONCLUSIVE"),
+        lambda p: p["candidate"].pop("verdict"),
+        lambda p: p.__setitem__("case_id", ["c1"]),  # unhashable
+        lambda p: p.__setitem__("repeat", True),  # bool is not valid repeat
+    ],
+)
+def test_i1_rejects_incomplete_missing_and_unhashable_pair_fields_without_raising(mutator):
+    frozen_verifiers = {"src/inferrsi/contracts/claim.py": "3" * 64}
+    base_report = {
+        "contract": {"min_success_rate": 0.9, "max_regressions": 0},
+        "status": {"execution_state": "completed"},
+        "verdict": "PASS",
+        "pairs": [
+            {
+                "case_id": "c1",
+                "repeat": 1,
+                "outcome": "unchanged_correct",
+                "baseline": {"verdict": "PASS"},
+                "candidate": {"verdict": "PASS"},
+            }
+        ],
+    }
+    cand_report = copy.deepcopy(base_report)
+    mutator(cand_report["pairs"][0])
+    result = verify_i1_contract_preservation(
+        base_report,
+        cand_report,
+        frozen_verifier_manifest=frozen_verifiers,
+        live_verifier_manifest=dict(frozen_verifiers),
+    )
+    assert result["ok"] is False
+    assert result["verdict"] == "INCONCLUSIVE"
+    assert result["reasons"]
+
+    # Also validate string/non-sequence pairs and all valid completed pair transitions.
+    str_pairs = copy.deepcopy(base_report)
+    str_pairs["pairs"] = "not-a-list"
+    res_str = verify_i1_contract_preservation(
+        base_report,
+        str_pairs,
+        frozen_verifier_manifest=frozen_verifiers,
+        live_verifier_manifest=dict(frozen_verifiers),
+    )
+    assert res_str["ok"] is False and res_str["verdict"] == "INCONCLUSIVE"
+
+    valid_transitions = copy.deepcopy(base_report)
+    valid_transitions["pairs"] = [
+        {
+            "case_id": "c1",
+            "repeat": 1,
+            "outcome": "fix",
+            "baseline": {"verdict": "FAIL"},
+            "candidate": {"verdict": "PASS"},
+        },
+        {
+            "case_id": "c2",
+            "repeat": 1,
+            "outcome": "regression",
+            "baseline": {"verdict": "PASS"},
+            "candidate": {"verdict": "FAIL"},
+        },
+        {
+            "case_id": "c3",
+            "repeat": 1,
+            "outcome": "unchanged_incorrect",
+            "baseline": {"verdict": "FAIL"},
+            "candidate": {"verdict": "FAIL"},
+        },
+    ]
+    base_matching = copy.deepcopy(valid_transitions)
+    assert (
+        verify_i1_contract_preservation(
+            base_matching,
+            valid_transitions,
+            frozen_verifier_manifest=frozen_verifiers,
+            live_verifier_manifest=dict(frozen_verifiers),
+        )["ok"]
+        is True
+    )

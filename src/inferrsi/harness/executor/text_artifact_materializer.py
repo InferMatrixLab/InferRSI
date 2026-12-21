@@ -262,7 +262,10 @@ def materialize_text_artifact_repo(
 
     Never accesses any caller repository. Streams ``100644`` blobs unconditionally via
     ``git fast-import`` and optionally verifies Apps-pinned tree OIDs against the built
-    baseline tree.
+    baseline tree. ``baseline_sha`` always records the 40-hex SHA-1 source repository
+    commit SHA (matching ``text_artifact_slot.py`` and ``snapshot.py``), while
+    ``object_format`` (``"sha1"`` or ``"sha256"``) pins the private bare repository's
+    Git object format for deterministic tree OID comparison.
     """
     repo_dir = Path(repo_dir)
     if repo_dir.exists() or repo_dir.is_symlink():

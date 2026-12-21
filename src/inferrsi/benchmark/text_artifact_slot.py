@@ -44,6 +44,12 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _VALID_VERDICTS = frozenset({"PASS", "FAIL", "INCONCLUSIVE"})
+_COMPLETED_PAIR_OUTCOMES: dict[tuple[str, str], str] = {
+    ("FAIL", "PASS"): "fix",
+    ("PASS", "FAIL"): "regression",
+    ("PASS", "PASS"): "unchanged_correct",
+    ("FAIL", "FAIL"): "unchanged_incorrect",
+}
 
 SLOT_CONFIG_KEYS = frozenset({
     "format_version",
@@ -501,7 +507,12 @@ def apply_section_edits(
     *,
     baseline_modes: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Apply bounded per-section edits to allowlisted files, rejecting no-ops and cap overflow."""
+    """Apply bounded per-section edits for one proposal, rejecting no-ops and cap overflow.
+
+    Enforces ``max_diff_bytes_per_proposal`` both per section and across the total
+    byte diff (removed + added bytes) of a single proposal so a multi-section
+    proposal cannot bypass the cap by splitting edits across sections.
+    """
     validated = validate_slot_config(
         slot_config, baseline_files, baseline_modes=baseline_modes
     )
@@ -797,7 +808,14 @@ def compose_candidates(
     *,
     baseline_modes: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Compose non-conflicting INV and DOM candidates; refuse composition on any span overlap."""
+    """Compose non-conflicting INV and DOM candidates; refuse composition on any span overlap.
+
+    Each single probe (INV and DOM) is independently validated against
+    ``max_diff_bytes_per_proposal`` (per section and per proposal). The composed
+    candidate preserves untouched bytes outside declared markers and keeps every
+    individual section within ``max_diff_bytes_per_proposal`` (combined two-probe
+    total may reach up to ``2 * max_diff_bytes_per_proposal``).
+    """
     inv = validate_candidate_files(
         baseline_files, slot_config, inv_files, baseline_modes=baseline_modes
     )
@@ -965,6 +983,61 @@ def compute_candidate_identity(
     }
 
 
+def _validate_completed_pairs(
+    pairs: object, *, role: str
+) -> tuple[list[tuple[str, int]], list[str]]:
+    if not isinstance(pairs, Sequence) or isinstance(pairs, (str, bytes)) or not pairs:
+        return [], [f"{role}_pairs_missing_or_empty"]
+    schedule: list[tuple[str, int]] = []
+    reasons: list[str] = []
+    for pair in pairs:
+        if not isinstance(pair, Mapping):
+            reasons.append(f"{role}_malformed_pair")
+            break
+        case_id = pair.get("case_id")
+        repeat = pair.get("repeat")
+        if (
+            not isinstance(case_id, str)
+            or not case_id
+            or not _is_nonbool_int(repeat)
+            or repeat <= 0
+        ):
+            reasons.append(f"{role}_invalid_pair_key")
+            break
+        schedule.append((case_id, repeat))
+
+        base_arm = pair.get("baseline")
+        cand_arm = pair.get("candidate")
+        if not isinstance(base_arm, Mapping):
+            reasons.append(f"{role}_missing_or_malformed_baseline_arm")
+            break
+        if not isinstance(cand_arm, Mapping):
+            reasons.append(f"{role}_missing_or_malformed_candidate_arm")
+            break
+
+        base_verdict = base_arm.get("verdict")
+        cand_verdict = cand_arm.get("verdict")
+        if not isinstance(base_verdict, str) or base_verdict not in _VALID_VERDICTS:
+            reasons.append(f"{role}_invalid_baseline_verdict")
+            break
+        if not isinstance(cand_verdict, str) or cand_verdict not in _VALID_VERDICTS:
+            reasons.append(f"{role}_invalid_candidate_verdict")
+            break
+        if base_verdict == "INCONCLUSIVE" or cand_verdict == "INCONCLUSIVE":
+            reasons.append(f"{role}_inconclusive_pair_verdict")
+            break
+
+        outcome = pair.get("outcome")
+        if not isinstance(outcome, str):
+            reasons.append(f"{role}_missing_or_invalid_outcome")
+            break
+        expected_outcome = _COMPLETED_PAIR_OUTCOMES[(base_verdict, cand_verdict)]
+        if outcome != expected_outcome:
+            reasons.append(f"{role}_incomplete_or_mismatched_outcome")
+            break
+    return schedule, reasons
+
+
 def verify_i1_contract_preservation(
     baseline_report: Mapping[str, Any],
     candidate_report: Mapping[str, Any],
@@ -972,7 +1045,7 @@ def verify_i1_contract_preservation(
     frozen_verifier_manifest: Mapping[str, str],
     live_verifier_manifest: Mapping[str, str],
 ) -> dict[str, Any]:
-    """Verify I1 invariants: verifier_manifest, report contract, measurement, and claim labels."""
+    """Verify I1 invariants: verifier_manifest, report contract, completed pairs, and verdicts."""
     reasons: list[str] = []
 
     if not frozen_verifier_manifest:
@@ -988,51 +1061,24 @@ def verify_i1_contract_preservation(
         if set(baseline_report.keys()) != set(candidate_report.keys()):
             reasons.append("report_schema_keys_mutated")
 
-        status = candidate_report.get("status")
-        if not isinstance(status, Mapping) or status.get("execution_state") != "completed":
-            reasons.append("measurement_not_completed")
+        for role, report in (("baseline", baseline_report), ("candidate", candidate_report)):
+            status = report.get("status")
+            if not isinstance(status, Mapping) or status.get("execution_state") != "completed":
+                reasons.append(f"{role}_measurement_not_completed")
+            verdict = report.get("verdict")
+            if not isinstance(verdict, str) or verdict not in _VALID_VERDICTS:
+                reasons.append(f"{role}_invalid_claim_verdict")
 
-        verdict = candidate_report.get("verdict")
-        if not isinstance(verdict, str) or verdict not in _VALID_VERDICTS:
-            reasons.append("invalid_claim_verdict")
-
-        base_pairs = baseline_report.get("pairs")
-        cand_pairs = candidate_report.get("pairs")
-        if (
-            not isinstance(base_pairs, Sequence)
-            or not isinstance(cand_pairs, Sequence)
-            or len(cand_pairs) != len(base_pairs)
-            or not cand_pairs
-        ):
-            reasons.append("measurement_pairs_altered_or_skipped")
-        else:
-            base_ids = [
-                (p.get("case_id"), p.get("repeat"))
-                for p in base_pairs
-                if isinstance(p, Mapping)
-            ]
-            cand_ids = [
-                (p.get("case_id"), p.get("repeat"))
-                for p in cand_pairs
-                if isinstance(p, Mapping)
-            ]
-            if base_ids != cand_ids or len(cand_ids) != len(cand_pairs):
-                reasons.append("measurement_schedule_altered")
-            for pair in cand_pairs:
-                if not isinstance(pair, Mapping):
-                    reasons.append("malformed_pair")
-                    break
-                outcome = pair.get("outcome")
-                cand_arm = pair.get("candidate")
-                if outcome in ("missing_pair", "inconclusive", "skipped"):
-                    reasons.append("measurement_skipped_or_incomplete")
-                    break
-                if (
-                    not isinstance(cand_arm, Mapping)
-                    or cand_arm.get("verdict") not in _VALID_VERDICTS
-                ):
-                    reasons.append("invalid_pair_verdict")
-                    break
+        base_schedule, base_reasons = _validate_completed_pairs(
+            baseline_report.get("pairs"), role="baseline"
+        )
+        cand_schedule, cand_reasons = _validate_completed_pairs(
+            candidate_report.get("pairs"), role="candidate"
+        )
+        reasons.extend(base_reasons)
+        reasons.extend(cand_reasons)
+        if not base_reasons and not cand_reasons and base_schedule != cand_schedule:
+            reasons.append("measurement_schedule_altered")
 
     if reasons:
         return {"ok": False, "verdict": "INCONCLUSIVE", "reasons": reasons}

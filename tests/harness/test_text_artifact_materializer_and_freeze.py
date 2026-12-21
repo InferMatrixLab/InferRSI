@@ -469,6 +469,140 @@ def test_freeze_and_resume_verify_cleanly_and_fail_closed_on_tampering(tmp_path)
         assert res_bad_mode["reason"] == "materialized_tree_unreadable"
 
 
+def test_resume_binds_optional_baseline_tree_pins_and_keeps_unpinned_distinct(tmp_path):
+    from inferrsi.harness.records.artifact_primitives import digest as harness_digest
+
+    baseline, slot_config = _fixture_bundle()
+    inv = apply_section_edits(
+        baseline,
+        slot_config,
+        {"references/workflow.md": {"planning": "\nStep 1: warm up twice.\n"}},
+    )
+    identities = {
+        "h0": compute_candidate_identity(baseline, slot_config, baseline_files=baseline),
+        "inv": compute_candidate_identity(
+            inv["candidate_files"], slot_config, baseline_files=baseline
+        ),
+    }
+
+    # First build an unpinned run to discover deterministic tree OIDs.
+    unpinned_run = tmp_path / "unpinned_run"
+    unpinned_repo = tmp_path / "unpinned.git"
+    unpinned_mat = materialize_text_artifact_repo(
+        unpinned_repo,
+        skill_root=SKILL_ROOT,
+        baseline_sha=BASELINE_SHA,
+        baseline_records=baseline,
+        candidate_records={"inv": inv["candidate_files"]},
+        candidate_identities=identities,
+        receipts_dir=unpinned_run / "candidates",
+    )
+    write_q1_freeze_plan(
+        unpinned_run,
+        REPO_ROOT,
+        slot_config=slot_config,
+        baseline_receipt=unpinned_mat["receipts"]["h0"],
+    )
+    register_candidate_receipt(
+        unpinned_run,
+        candidate_name="inv",
+        receipt_relpath="candidates/inv/candidate_receipt.json",
+    )
+    ok_unpinned = verify_q1_resume(unpinned_run, REPO_ROOT, private_repo_dir=unpinned_repo)
+    assert ok_unpinned["ok"] is True
+    assert ok_unpinned["plan"]["baseline_tree_oid"] is None
+    assert ok_unpinned["plan"]["baseline_tree_oid_verified"] is False
+
+    # Unpinned run: flipping baseline_tree_oid_verified=True on a receipt fails closed.
+    h0_rec_path = unpinned_run / "candidates/h0/candidate_receipt.json"
+    orig_h0_rec = h0_rec_path.read_text(encoding="utf-8")
+    flipped = json.loads(orig_h0_rec)
+    flipped["baseline_tree_oid_verified"] = True
+    h0_rec_path.write_text(json.dumps(flipped), encoding="utf-8")
+    res_flip = verify_q1_resume(unpinned_run, REPO_ROOT, private_repo_dir=unpinned_repo)
+    assert res_flip["ok"] is False and res_flip["verdict"] == "INCONCLUSIVE"
+    assert res_flip["reason"] == "candidate_baseline_pin_mismatch"
+    h0_rec_path.write_text(orig_h0_rec, encoding="utf-8")
+
+    # write_q1_freeze_plan rejects inconsistent baseline_receipt pin state.
+    inconsistent_receipt = dict(unpinned_mat["receipts"]["h0"])
+    inconsistent_receipt["baseline_tree_oid_verified"] = True
+    with pytest.raises(ValueError, match="unpinned baseline_tree_oid"):
+        write_q1_freeze_plan(
+            tmp_path / "bad_freeze",
+            REPO_ROOT,
+            slot_config=slot_config,
+            baseline_receipt=inconsistent_receipt,
+        )
+
+    # Now build a pinned run with exact baseline_tree_oid + baseline_skill_root_tree_oid.
+    h0_root_oid = unpinned_mat["receipts"]["h0"]["root_tree_oid"]
+    h0_skill_oid = unpinned_mat["receipts"]["h0"]["skill_root_tree_oid"]
+    wrong_root_oid = ("0" if h0_root_oid[0] != "0" else "1") + h0_root_oid[1:]
+
+    pinned_run = tmp_path / "pinned_run"
+    pinned_repo = tmp_path / "pinned.git"
+    pinned_mat = materialize_text_artifact_repo(
+        pinned_repo,
+        skill_root=SKILL_ROOT,
+        baseline_sha=BASELINE_SHA,
+        baseline_records=baseline,
+        candidate_records={"inv": inv["candidate_files"]},
+        candidate_identities=identities,
+        receipts_dir=pinned_run / "candidates",
+        baseline_tree_oid=h0_root_oid,
+        baseline_skill_root_tree_oid=h0_skill_oid,
+    )
+    write_q1_freeze_plan(
+        pinned_run,
+        REPO_ROOT,
+        slot_config=slot_config,
+        baseline_receipt=pinned_mat["receipts"]["h0"],
+    )
+    register_candidate_receipt(
+        pinned_run,
+        candidate_name="inv",
+        receipt_relpath="candidates/inv/candidate_receipt.json",
+    )
+    ok_pinned = verify_q1_resume(pinned_run, REPO_ROOT, private_repo_dir=pinned_repo)
+    assert ok_pinned["ok"] is True
+    assert ok_pinned["plan"]["baseline_tree_oid"] == h0_root_oid
+    assert ok_pinned["plan"]["baseline_tree_oid_verified"] is True
+    assert ok_pinned["plan"]["baseline_skill_root_tree_oid"] == h0_skill_oid
+    assert ok_pinned["plan"]["baseline_skill_root_tree_oid_verified"] is True
+
+    # Pinned run: tampering receipt to flip verified flag or change pinned OID fails closed.
+    pinned_h0_path = pinned_run / "candidates/h0/candidate_receipt.json"
+    orig_pinned_h0 = pinned_h0_path.read_text(encoding="utf-8")
+    for mutation in (
+        {"baseline_tree_oid_verified": False},
+        {"baseline_tree_oid": wrong_root_oid},
+        {"baseline_tree_oid": None, "baseline_tree_oid_verified": False},
+        {"baseline_skill_root_tree_oid_verified": False},
+    ):
+        tampered = {**json.loads(orig_pinned_h0), **mutation}
+        pinned_h0_path.write_text(json.dumps(tampered), encoding="utf-8")
+        res = verify_q1_resume(pinned_run, REPO_ROOT, private_repo_dir=pinned_repo)
+        assert res["ok"] is False and res["verdict"] == "INCONCLUSIVE"
+        assert res["reason"] == "candidate_baseline_pin_mismatch"
+    pinned_h0_path.write_text(orig_pinned_h0, encoding="utf-8")
+
+    # Pinned run: tampering plan.json (even with recomputed plan_digest) to alter pinned OID fails.
+    plan_path = pinned_run / "plan.json"
+    state_path = pinned_run / "state.json"
+    bad_plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    bad_plan["baseline_tree_oid"] = wrong_root_oid
+    bad_digest = harness_digest({k: v for k, v in bad_plan.items() if k != "plan_digest"})
+    bad_plan["plan_digest"] = bad_digest
+    bad_state = json.loads(state_path.read_text(encoding="utf-8"))
+    bad_state["plan_digest"] = bad_digest
+    plan_path.write_text(json.dumps(bad_plan), encoding="utf-8")
+    state_path.write_text(json.dumps(bad_state), encoding="utf-8")
+    res_plan_pin = verify_q1_resume(pinned_run, REPO_ROOT, private_repo_dir=pinned_repo)
+    assert res_plan_pin["ok"] is False and res_plan_pin["verdict"] == "INCONCLUSIVE"
+    assert res_plan_pin["reason"] == "plan_baseline_pin_invalid"
+
+
 def test_q1_ast_bans_tools_imports_and_preserves_controller_closure():
     q1_modules = (
         "src/inferrsi/benchmark/text_artifact_slot.py",

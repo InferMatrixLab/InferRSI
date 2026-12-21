@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,8 @@ FORMAT_VERSION = 2
 CONTROLLER_VERSION = 3
 SECTION_BOUNDARY_SCHEMA_VERSION = 1
 _MAX_RECEIPT_BYTES = 2 * 1024 * 1024
+_HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 # Explicit module-level self-including controller tuple (RFC #1472 §5.3).
 # Covers Q1-S1 Benchmark & Harness modules plus every shared infrastructure primitive
@@ -179,6 +182,74 @@ def _plan_body_for_digest(plan: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in plan.items() if k != "plan_digest"}
 
 
+def _is_valid_oid(value: object, *, object_format: str) -> bool:
+    if not isinstance(value, str):
+        return False
+    pattern = _HEX40_RE if object_format == "sha1" else _HEX64_RE
+    return pattern.fullmatch(value) is not None
+
+
+def _validate_baseline_pin_fields(
+    record: Mapping[str, Any],
+    *,
+    object_format: str,
+    root_tree_oid: str,
+    skill_root_tree_oid: str,
+    label: str,
+) -> dict[str, Any]:
+    pin_root = record.get("baseline_tree_oid")
+    pin_root_verified = record.get("baseline_tree_oid_verified")
+    if type(pin_root_verified) is not bool:
+        raise ValueError(f"{label}: baseline_tree_oid_verified must be a boolean")
+    if pin_root is None:
+        if pin_root_verified is not False:
+            raise ValueError(
+                f"{label}: unpinned baseline_tree_oid cannot mark baseline_tree_oid_verified=True"
+            )
+    else:
+        if not _is_valid_oid(pin_root, object_format=object_format):
+            raise ValueError(f"{label}: invalid baseline_tree_oid for {object_format}")
+        if pin_root_verified is not True:
+            raise ValueError(
+                f"{label}: pinned baseline_tree_oid requires baseline_tree_oid_verified=True"
+            )
+        if pin_root != root_tree_oid:
+            raise ValueError(
+                f"{label}: pinned baseline_tree_oid disagrees with H0 root_tree_oid"
+            )
+
+    pin_skill = record.get("baseline_skill_root_tree_oid")
+    pin_skill_verified = record.get("baseline_skill_root_tree_oid_verified")
+    if type(pin_skill_verified) is not bool:
+        raise ValueError(f"{label}: baseline_skill_root_tree_oid_verified must be a boolean")
+    if pin_skill is None:
+        if pin_skill_verified is not False:
+            raise ValueError(
+                f"{label}: unpinned baseline_skill_root_tree_oid cannot mark verified=True"
+            )
+    else:
+        if not _is_valid_oid(pin_skill, object_format=object_format):
+            raise ValueError(
+                f"{label}: invalid baseline_skill_root_tree_oid for {object_format}"
+            )
+        if pin_skill_verified is not True:
+            raise ValueError(
+                f"{label}: pinned baseline_skill_root_tree_oid requires verified=True"
+            )
+        if pin_skill != skill_root_tree_oid:
+            raise ValueError(
+                f"{label}: pinned baseline_skill_root_tree_oid disagrees with H0 "
+                f"skill_root_tree_oid"
+            )
+
+    return {
+        "baseline_tree_oid": pin_root,
+        "baseline_tree_oid_verified": pin_root_verified,
+        "baseline_skill_root_tree_oid": pin_skill,
+        "baseline_skill_root_tree_oid_verified": pin_skill_verified,
+    }
+
+
 def write_q1_freeze_plan(
     run_root: Path,
     repo_root: Path,
@@ -222,6 +293,25 @@ def write_q1_freeze_plan(
         raise ValueError("Baseline receipt section_boundaries_sha256 disagrees with slot_config")
     if baseline_receipt.get("allowlist_version") != slot_config["allowlist_version"]:
         raise ValueError("Baseline receipt allowlist_version disagrees with slot_config")
+    if baseline_receipt.get("baseline_sha_provenance") != "caller_asserted":
+        raise ValueError("Baseline receipt must declare baseline_sha_provenance='caller_asserted'")
+    object_format = baseline_receipt.get("object_format")
+    if object_format not in ("sha1", "sha256"):
+        raise ValueError("Baseline receipt object_format must be 'sha1' or 'sha256'")
+    baseline_root_tree_oid = baseline_receipt.get("root_tree_oid")
+    baseline_skill_tree_oid = baseline_receipt.get("skill_root_tree_oid")
+    if not _is_valid_oid(baseline_root_tree_oid, object_format=object_format):
+        raise ValueError("Baseline receipt root_tree_oid is missing or invalid")
+    if not _is_valid_oid(baseline_skill_tree_oid, object_format=object_format):
+        raise ValueError("Baseline receipt skill_root_tree_oid is missing or invalid")
+    assert isinstance(baseline_root_tree_oid, str) and isinstance(baseline_skill_tree_oid, str)
+    pin_fields = _validate_baseline_pin_fields(
+        baseline_receipt,
+        object_format=object_format,
+        root_tree_oid=baseline_root_tree_oid,
+        skill_root_tree_oid=baseline_skill_tree_oid,
+        label="baseline_receipt",
+    )
 
     plan: dict[str, Any] = {
         "format_version": FORMAT_VERSION,
@@ -233,6 +323,11 @@ def write_q1_freeze_plan(
         "section_boundary_schema_version": slot_config["section_boundary_schema_version"],
         "section_boundaries_sha256": bounds_sha,
         "baseline_sha": slot_config["baseline_sha"],
+        "baseline_sha_provenance": "caller_asserted",
+        "baseline_object_format": object_format,
+        "baseline_root_tree_oid": baseline_root_tree_oid,
+        "baseline_materialized_skill_root_tree_oid": baseline_skill_tree_oid,
+        **pin_fields,
         "baseline_artifact_tree_sha256": baseline_receipt["artifact_tree_sha256"],
         "baseline_candidate_identity_sha256": baseline_receipt["candidate_identity_sha256"],
     }
@@ -369,6 +464,32 @@ def verify_q1_resume(
     if plan.get("allowlist_version") != slot_config.get("allowlist_version"):
         return fail("allowlist_version_mismatch", "allowlist_version drifted between plan/config")
 
+    if plan.get("baseline_sha_provenance") != "caller_asserted":
+        return fail("plan_provenance_mismatch", "Unexpected baseline_sha_provenance in plan.json")
+    plan_object_format = plan.get("baseline_object_format")
+    if plan_object_format not in ("sha1", "sha256"):
+        return fail("plan_object_format_invalid", "Invalid baseline_object_format in plan.json")
+    plan_root_tree_oid = plan.get("baseline_root_tree_oid")
+    plan_skill_tree_oid = plan.get("baseline_materialized_skill_root_tree_oid")
+    if not _is_valid_oid(plan_root_tree_oid, object_format=plan_object_format):
+        return fail("plan_baseline_root_tree_oid_invalid", "Invalid baseline_root_tree_oid")
+    if not _is_valid_oid(plan_skill_tree_oid, object_format=plan_object_format):
+        return fail(
+            "plan_baseline_skill_tree_oid_invalid",
+            "Invalid baseline_materialized_skill_root_tree_oid",
+        )
+    assert isinstance(plan_root_tree_oid, str) and isinstance(plan_skill_tree_oid, str)
+    try:
+        plan_pins = _validate_baseline_pin_fields(
+            plan,
+            object_format=plan_object_format,
+            root_tree_oid=plan_root_tree_oid,
+            skill_root_tree_oid=plan_skill_tree_oid,
+            label="plan.json",
+        )
+    except ValueError as exc:
+        return fail("plan_baseline_pin_invalid", str(exc))
+
     receipt_map = state.get("candidate_receipts")
     if not isinstance(receipt_map, dict) or "h0" not in receipt_map:
         return fail("missing_candidate_receipts", "state.json must record at least h0 receipt")
@@ -398,6 +519,18 @@ def verify_q1_resume(
                 "candidate_provenance_mismatch",
                 f"{cand_name}: unexpected baseline_sha_provenance",
             )
+        if receipt.get("object_format") != plan_object_format:
+            return fail(
+                "candidate_object_format_mismatch",
+                f"{cand_name}: object_format disagrees with plan.json",
+            )
+        for pin_key, expected_val in plan_pins.items():
+            actual_val = receipt.get(pin_key)
+            if type(actual_val) is not type(expected_val) or actual_val != expected_val:
+                return fail(
+                    "candidate_baseline_pin_mismatch",
+                    f"{cand_name}: {pin_key} disagrees with frozen plan.json",
+                )
         if receipt.get("baseline_sha") != slot_config.get("baseline_sha"):
             return fail("candidate_baseline_sha_mismatch", f"{cand_name}: baseline_sha mismatch")
         if receipt.get("allowlist_version") != slot_config.get("allowlist_version"):
@@ -479,6 +612,33 @@ def verify_q1_resume(
                 f"{cand_name}: receipt candidate_identity_sha256 disagrees with recomputed digest",
             )
         if cand_name == "h0":
+            if tree_oids["root_tree_oid"] != plan_root_tree_oid:
+                return fail(
+                    "baseline_root_tree_oid_mismatch",
+                    "Live h0 root_tree_oid disagrees with frozen plan.json",
+                )
+            if tree_oids["skill_root_tree_oid"] != plan_skill_tree_oid:
+                return fail(
+                    "baseline_skill_root_tree_oid_mismatch",
+                    "Live h0 skill_root_tree_oid disagrees with frozen plan.json",
+                )
+            if (
+                plan_pins["baseline_tree_oid"] is not None
+                and tree_oids["root_tree_oid"] != plan_pins["baseline_tree_oid"]
+            ):
+                return fail(
+                    "baseline_pinned_root_tree_mismatch",
+                    "Live h0 root_tree_oid disagrees with pinned baseline_tree_oid",
+                )
+            if (
+                plan_pins["baseline_skill_root_tree_oid"] is not None
+                and tree_oids["skill_root_tree_oid"] != plan_pins["baseline_skill_root_tree_oid"]
+            ):
+                return fail(
+                    "baseline_pinned_skill_tree_mismatch",
+                    "Live h0 skill_root_tree_oid disagrees with pinned "
+                    "baseline_skill_root_tree_oid",
+                )
             if recomputed_tree_sha != plan.get("baseline_artifact_tree_sha256"):
                 return fail("baseline_tree_digest_mismatch", "h0 tree digest disagrees with plan")
             if recomputed_identity != plan.get("baseline_candidate_identity_sha256"):
