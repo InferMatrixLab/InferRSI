@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import time
@@ -29,6 +30,11 @@ else:
 DIRECTIONS = {"lower", "higher"}
 # Finite sentinel for zero-baseline deltas (JSON-safe; never ±inf/NaN).
 _ZERO_BASE_DELTA = 1.0e12
+# A bound claimed ticket whose claim lease is gone is stale after this long;
+# recovery drops it so a crash between the base_digest write and claim returning
+# cannot keep the lane busy forever (contract: crash before measure_budget_started
+# means the lane may retry fresh).
+_CLAIM_ORPHAN_TTL_SECONDS = 3600.0
 
 
 class CampaignPlanError(ValueError):
@@ -209,18 +215,35 @@ def _path_is_dir_alias(path: Path) -> bool:
 
 
 def _reclaim_orphan_claim_placeholders(campaign_dir: Path) -> int:
-    """Drop claimed tickets that never bound base_digest and have no live lease."""
+    """Drop claimed tickets with no live owner; requeue nothing.
+
+    A ticket is orphaned when its claim lease is no longer held (fork finished or
+    the claiming process died). Placeholders (``base_digest`` unset) are always
+    dropped. A bound ticket (``base_digest`` set) is only dropped once its
+    ``claimed_at`` is older than ``_CLAIM_ORPHAN_TTL_SECONDS``: a crash after the
+    ``base_digest`` write but before ``claim`` returned strands that ticket, and
+    ``_lane_busy`` would otherwise keep the lane busy forever. Fresh bound claims
+    owned by a live caller are left alone.
+    """
     tickets_dir = campaign_dir / "tickets"
     if not tickets_dir.is_dir():
         return 0
+    now = time.time()
     reclaimed = 0
     for path in list(tickets_dir.glob("*.json")):
         ticket = _read_json(path)
-        if ticket.get("status") != "claimed" or ticket.get("base_digest"):
+        if ticket.get("status") != "claimed":
             continue
         tid = str(ticket.get("ticket_id") or "")
         if not tid or _claim_lease_live(campaign_dir, tid):
             continue
+        if ticket.get("base_digest"):
+            claimed_at = ticket.get("claimed_at")
+            if (
+                isinstance(claimed_at, (int, float))
+                and (now - float(claimed_at)) < _CLAIM_ORPHAN_TTL_SECONDS
+            ):
+                continue
         expected_ticket = tickets_dir / f"{tid}.json"
         if path.resolve() != expected_ticket.resolve():
             ticket["status"] = "discarded"
@@ -368,8 +391,8 @@ def read_tree_metric(tree: Path, metric_file: str) -> float:
         raise ValueError(f"missing metric file: {metric_file}")
     text = path.read_text(encoding="utf-8").strip()
     value = float(text.splitlines()[0])
-    if value != value:  # NaN
-        raise ValueError("metric is NaN")
+    if not math.isfinite(value):  # NaN / +inf / -inf never persist JSON-safe
+        raise ValueError("metric is not finite")
     return value
 
 
@@ -439,16 +462,78 @@ def _overlay_parent_clash(stacked: Path, rel: str) -> str | None:
     return None
 
 
+def _glob_atoms(pattern: str) -> list[str]:
+    """Split a fnmatch pattern into literal/wildcard atoms for overlap checks."""
+    atoms: list[str] = []
+    i = 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch in "*?":
+            atoms.append(ch)
+            i += 1
+        elif ch == "[":
+            j = i + 1
+            if j < len(pattern) and pattern[j] in "!^":
+                j += 1
+            if j < len(pattern) and pattern[j] == "]":
+                j += 1
+            while j < len(pattern) and pattern[j] != "]":
+                j += 1
+            if j >= len(pattern):
+                atoms.append("[")
+                i += 1
+            else:
+                atoms.append(pattern[i : j + 1])
+                i = j + 1
+        else:
+            atoms.append(ch)
+            i += 1
+    return atoms
+
+
+def _single_char_overlap(a: str, b: str) -> bool:
+    """True when both atoms can match at least one common single character."""
+    if a in "*?" or b in "*?":
+        return True
+    if len(a) == 1:
+        return fnmatch(a, b)
+    if len(b) == 1:
+        return fnmatch(b, a)
+    # Two bracket classes: conservatively assume a shared character.
+    return True
+
+
+def _patterns_overlap(a: str, b: str) -> bool:
+    """True when two fnmatch patterns can match the same relative path."""
+    pa = _glob_atoms(a)
+    pb = _glob_atoms(b)
+    n, m = len(pa), len(pb)
+    seen: set[tuple[int, int]] = set()
+
+    def reach(i: int, j: int) -> bool:
+        if i == n and j == m:
+            return True
+        if (i, j) in seen:
+            return False
+        seen.add((i, j))
+        # A '*' can match the empty string and be skipped.
+        if i < n and pa[i] == "*" and reach(i + 1, j):
+            return True
+        if j < m and pb[j] == "*" and reach(i, j + 1):
+            return True
+        # Otherwise both sides consume one common character.
+        if i < n and j < m and _single_char_overlap(pa[i], pb[j]):
+            ni = i if pa[i] == "*" else i + 1
+            nj = j if pb[j] == "*" else j + 1
+            if reach(ni, nj):
+                return True
+        return False
+
+    return reach(0, 0)
+
+
 def _globs_overlap(left: list[str], right: list[str]) -> bool:
-    for a in left:
-        for b in right:
-            if a == b:
-                return True
-            a_pref = a.rstrip("*").rstrip("/")
-            b_pref = b.rstrip("*").rstrip("/")
-            if a_pref and b_pref and (a_pref.startswith(b_pref) or b_pref.startswith(a_pref)):
-                return True
-    return False
+    return any(_patterns_overlap(a, b) for a in left for b in right)
 
 
 def _list_merge_receipts(campaign_dir: Path) -> list[dict]:
@@ -921,43 +1006,59 @@ def serve_continuous_lane_ticket(campaign_dir: Path, ticket_id: str) -> dict:
     threshold = float(plan["metric"]["min_improvement_pct"])
     work = Path(ticket["work_tree"])
     deletes = _managed_deletes(work, Path(ticket["base_tree"]), list(ticket["globs"]))
+    measure_error = None
+    metric = None
     if deletes:
-        ticket["status"] = "failed"
-        ticket["result"] = "failed"
-        ticket["error"] = (
-            "managed path deletes are refused in M0: " + ", ".join(deletes)
-        )
-        write_json(path, ticket)
-        return {"ok": True, "ticket": ticket, "enqueued": False, "managed_deletes": deletes}
-    try:
-        metric = read_tree_metric(work, metric_file)
-    except ValueError as exc:
-        ticket["status"] = "failed"
-        ticket["result"] = "failed"
-        ticket["error"] = str(exc)
-        write_json(path, ticket)
-        return {"ok": True, "ticket": ticket, "enqueued": False}
+        measure_error = "managed path deletes are refused in M0: " + ", ".join(deletes)
+    else:
+        try:
+            metric = read_tree_metric(work, metric_file)
+        except ValueError as exc:
+            measure_error = str(exc)
 
     baseline = float(ticket["baseline_metric"])
-    delta_pct = _delta_pct(metric, baseline, better)
-    passed = delta_pct < -abs(threshold)
-    ticket["metric"] = metric
-    ticket["delta_pct"] = delta_pct
-    if passed:
-        ticket["status"] = "queued_merge"
-        ticket["result"] = "pass"
-        with _campaign_lock(campaign_dir):
+    delta_pct = _delta_pct(metric, baseline, better) if metric is not None else None
+    passed = delta_pct is not None and delta_pct < -abs(threshold)
+
+    # Settle under one lock and re-read the ticket first: a concurrent
+    # cancel / drain / recover that already wrote a terminal status must not
+    # be resurrected into queued_merge or retain by this stale in-memory copy.
+    with _campaign_lock(campaign_dir):
+        current = _read_json(path)
+        if current.get("status") not in {"claimed", "measuring"}:
+            return _refusal(
+                reason=f"ticket no longer servable: {current.get('status')}",
+                ticket=current,
+            )
+        if measure_error is not None:
+            current["status"] = "failed"
+            current["result"] = "failed"
+            current["error"] = measure_error
+            write_json(path, current)
+            if deletes:
+                return {
+                    "ok": True,
+                    "ticket": current,
+                    "enqueued": False,
+                    "managed_deletes": deletes,
+                }
+            return {"ok": True, "ticket": current, "enqueued": False}
+        current["metric"] = metric
+        current["delta_pct"] = delta_pct
+        if passed:
+            current["status"] = "queued_merge"
+            current["result"] = "pass"
             queue = _load_queue(campaign_dir)
             if ticket_id not in queue:
                 queue.append(ticket_id)
                 _save_queue(campaign_dir, queue)
-        enqueued = True
-    else:
-        ticket["status"] = "retain"
-        ticket["result"] = "retain"
-        enqueued = False
-    write_json(path, ticket)
-    return {"ok": True, "ticket": ticket, "enqueued": enqueued}
+            enqueued = True
+        else:
+            current["status"] = "retain"
+            current["result"] = "retain"
+            enqueued = False
+        write_json(path, current)
+        return {"ok": True, "ticket": current, "enqueued": enqueued}
 
 
 def continuous_lane_ticket_status(campaign_dir: Path, ticket_id: str) -> dict:

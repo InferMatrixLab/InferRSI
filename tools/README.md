@@ -47,23 +47,6 @@ write generated files only in generation mode. Use check mode for validation. In
 anchor checks and indexer evaluation inspect private source snapshots, search inputs and selection
 to detect drift. Keep these probes local. Run `python -m pytest tests/knowledge`.
 
-To inspect the next catalog, use Git 2.45 or newer and the skills extra. Run
-`python tools/knowledge/build_skill_index.py --source-revision HEAD --catalog-dir <scratch>`
-with a fresh path outside the library. The command writes and verifies the registry
-and both compiled inputs privately, then renames the directory in one step. Repeating
-an identical build does nothing. Use a new path for a new generation. Add `--check`
-to compare without writing. The v2 manifest distinguishes the reviewed registry's Git
-digest from the generated digest.
-The default command reproduces a v1 snapshot only when the existing registry is complete.
-
-For a new local candidate, the CUDA and Ascend platform directories fix the backend.
-Host and playbooks are shared. Elsewhere declare `backend` inside `metadata.inferrsi`.
-Keep provenance files in their owner and all references, including third-party notices,
-inside the library. Use regular tracked files. The build rejects links in the library
-and checks local bytes against Git even when the index hides edits. Nested `sub-skills`
-require a parent skill or dispatcher and remain resources. Staging alone does not
-install a skill or grant access to it.
-
 With `PYTHONPATH=src`, run `python -m tools.knowledge.check_knowledge_lifecycle --help` for the
 [offline lifecycle checks](../docs/guides/knowledge/knowledge-contribution-workflow.md#check-a-snapshot-or-a-proposed-change).
 Use full Git revisions and a UTC review time. The command reads committed inputs
@@ -244,10 +227,9 @@ temporary local stores and processes only. Run `python -m pytest tests/harness/t
 
 Benchmark maintainers own the read-only Indexer replay until the fixed suite is retired.
 Run `python -m tools.experiments.indexer_replay` in an editable checkout. It prints scores or
-a JSON report to stdout and rejects changed inputs, policy or corpus. Add `--expanded` for
-the [separate development set](../tests/fixtures/indexer/inference/expanded/README.md).
-Use `knowledge/evaluate_indexer.py` to compare worktrees and timings. Check both sets offline
-with `python -m pytest tests/benchmark/test_indexer_replay.py tests/benchmark/test_indexer_expanded.py`.
+a JSON report to stdout and rejects changed inputs, policy or corpus. The separate
+`knowledge/evaluate_indexer.py` compares worktrees and timings. Check the ranking replay
+offline with `python -m pytest tests/benchmark/test_indexer_replay.py`.
 
 Harness maintainers own synthetic measurements and parallel rounds, Apps maintainers own Realtime,
 and Knowledge maintainers own reproduction. Retain each probe while the corresponding experiment

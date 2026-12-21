@@ -272,6 +272,48 @@ class ContinuousLaneAPITests(unittest.TestCase):
             with self.assertRaisesRegex(CampaignPlanError, "max_batch_size=1"):
                 drain_continuous_lane_merge(camp, max_batch_size=2)
 
+    def test_open_rejects_overlapping_globs(self) -> None:
+        """Overlapping ownership is rejected even for wildcard-prefix patterns."""
+        overlapping = [
+            (["*"], ["lane_b/*"]),
+            (["*.py"], ["lane_b/*"]),
+            (["*"], ["*"]),
+        ]
+        for left, right in overlapping:
+            with self.subTest(left=left, right=right), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                seed = _seed(base / "seed", 100.0)
+                camp = base / "camp"
+                with self.assertRaisesRegex(CampaignPlanError, "overlaps"):
+                    open_continuous_lane(
+                        _spec(
+                            lanes=[
+                                {"id": "L_a", "globs": left},
+                                {"id": "L_b", "globs": right},
+                            ]
+                        ),
+                        seed,
+                        camp,
+                    )
+
+    def test_open_allows_disjoint_globs(self) -> None:
+        """Directory-scoped globs sharing no path remain openable."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            opened = open_continuous_lane(
+                _spec(
+                    lanes=[
+                        {"id": "L_a", "globs": ["lane_a/*"]},
+                        {"id": "L_b", "globs": ["lane_b/*"]},
+                    ]
+                ),
+                seed,
+                camp,
+            )
+            self.assertTrue(opened["ok"], opened)
+
     def test_m0_drain_consumes_one_queued_ticket(self) -> None:
         """Two PASS tickets: one drain takes one; the other stays queued_merge."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -655,6 +697,79 @@ class ContinuousLaneAPITests(unittest.TestCase):
             budget = json.loads((camp / "budget.json").read_text())
             self.assertEqual(budget["merge_count"], 1)
 
+    def test_serve_does_not_resurrect_settled_ticket(self) -> None:
+        """Slow serve must not re-enqueue a ticket a faster serve already settled."""
+        import inferrsi.harness.continuous_lane.primitives as prim
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            tid = claimed["ticket"]["ticket_id"]
+            Path(claimed["ticket"]["work_tree"], "score.txt").write_text("80\n")
+            # Charge once up front so both serves resume a measuring ticket.
+            mark_measure_budget_started(camp, tid)
+
+            original = prim.read_tree_metric
+            first_serve_blocked = threading.Event()
+            release_first_serve = threading.Event()
+            counter_lock = threading.Lock()
+            state = {"work_measures": 0}
+
+            def _gated_metric(tree: Path, metric_file: str) -> float:
+                if Path(tree).name == tid:
+                    with counter_lock:
+                        state["work_measures"] += 1
+                        first = state["work_measures"] == 1
+                    if first:
+                        first_serve_blocked.set()
+                        release_first_serve.wait(timeout=5)
+                return original(tree, metric_file)
+
+            prim.read_tree_metric = _gated_metric  # type: ignore[assignment]
+            results: list[dict] = []
+            try:
+
+                def run_serve() -> None:
+                    results.append(serve_continuous_lane_ticket(camp, tid))
+
+                threads = [threading.Thread(target=run_serve) for _ in range(2)]
+                for thread in threads:
+                    thread.start()
+                self.assertTrue(first_serve_blocked.wait(timeout=5))
+                # The unblocked serve enqueues; wait for that durable status.
+                for _ in range(250):
+                    if (
+                        continuous_lane_ticket_status(camp, tid)["ticket"].get("status")
+                        == "queued_merge"
+                    ):
+                        break
+                    time.sleep(0.02)
+                else:
+                    raise AssertionError("fast serve did not enqueue the ticket")
+                drained = drain_continuous_lane_merge(camp, max_batch_size=1)
+                self.assertTrue(drained["promoted"], drained)
+                release_first_serve.set()
+                for thread in threads:
+                    thread.join(timeout=10)
+            finally:
+                prim.read_tree_metric = original
+
+            ok_results = [r for r in results if r.get("ok")]
+            refused = [r for r in results if not r.get("ok")]
+            self.assertEqual(len(ok_results), 1, results)
+            self.assertTrue(ok_results[0].get("enqueued"), results)
+            self.assertEqual(len(refused), 1, results)
+            self.assertIn("no longer servable", refused[0].get("reason", ""))
+            st = continuous_lane_ticket_status(camp, tid)["ticket"]
+            self.assertEqual(st["status"], "merged")
+            queue = json.loads((camp / "merge-queue.json").read_text())["tickets"]
+            self.assertNotIn(tid, queue)
+            receipts = list((camp / "merges").glob("m*.json"))
+            self.assertEqual(len(receipts), 1)
+
     def test_pre_receipt_keeps_ticket_queued(self) -> None:
         """No durable promote receipt ⇒ HEAD unchanged; ticket stays retryable."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -869,6 +984,98 @@ class ContinuousLaneAPITests(unittest.TestCase):
             self.assertEqual(head_tree.joinpath("lane_a", "x.txt").read_text(), "a-promoted\n")
             self.assertEqual(head_tree.joinpath("score.txt").read_text().strip(), "60")
 
+    def test_conflict_stale_head_reapplies_not_discards(self) -> None:
+        """Apply-conflict vs a stale HEAD re-applies on refreshed HEAD, not discard."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            tid = claimed["ticket"]["ticket_id"]
+            work = Path(claimed["ticket"]["work_tree"])
+            work.joinpath("score.txt").write_text("50\n")
+            work.joinpath("lane_a", "x.txt").write_text("b\n")
+            serve_continuous_lane_ticket(camp, tid)
+            self.assertEqual(
+                continuous_lane_ticket_status(camp, tid)["ticket"]["status"],
+                "queued_merge",
+            )
+
+            heads = camp / "heads"
+            # Stale HEAD conflicts with the ticket's x.txt and score edits.
+            stale = heads / "head_0001"
+            shutil.copytree(heads / "head_0000", stale)
+            (stale / "lane_a" / "x.txt").write_text("X\n")
+            (stale / "score.txt").write_text("60\n")
+            stale_digest = _tree_digest_safe(stale)
+            # Fresh HEAD matches the ticket's x.txt and reverts score to base.
+            fresh = heads / "head_0002"
+            shutil.copytree(heads / "head_0000", fresh)
+            (fresh / "lane_a" / "x.txt").write_text("b\n")
+            fresh_digest = _tree_digest_safe(fresh)
+            gate_digest = json.loads((camp / "campaign-plan.json").read_text())[
+                "campaign_digest"
+            ]
+            write_json(
+                camp / "head.json",
+                {
+                    "digest": stale_digest,
+                    "tree": str(stale.resolve()),
+                    "gen": 1,
+                    "metric": 60.0,
+                    "note": "stale",
+                    "gate_digest": gate_digest,
+                },
+            )
+
+            original_copytree = shutil.copytree
+            first_stack_copy = threading.Event()
+            release_apply = threading.Event()
+            result: dict = {}
+
+            def _gated_copytree(src, dst, *args, **kwargs):
+                if Path(dst).name.startswith("stack_m") and not first_stack_copy.is_set():
+                    first_stack_copy.set()
+                    release_apply.wait(timeout=5)
+                return original_copytree(src, dst, *args, **kwargs)
+
+            def run_drain() -> None:
+                result.update(drain_continuous_lane_merge(camp, max_batch_size=1))
+
+            shutil.copytree = _gated_copytree  # type: ignore[assignment]
+            try:
+                thread = threading.Thread(target=run_drain)
+                thread.start()
+                self.assertTrue(first_stack_copy.wait(timeout=5))
+                # Advance HEAD while the first apply is blocked on the stale tree.
+                write_json(
+                    camp / "head.json",
+                    {
+                        "digest": fresh_digest,
+                        "tree": str(fresh.resolve()),
+                        "gen": 2,
+                        "metric": 100.0,
+                        "note": "fresh",
+                        "gate_digest": gate_digest,
+                    },
+                )
+                release_apply.set()
+                thread.join(timeout=10)
+            finally:
+                shutil.copytree = original_copytree
+
+            self.assertTrue(result.get("ok"), result)
+            self.assertTrue(result.get("promoted"), result)
+            self.assertTrue(result.get("receipt", {}).get("stale_remeasure"), result)
+            self.assertEqual(
+                result["receipt"]["target_head_digest"], fresh_digest, result
+            )
+            st = continuous_lane_ticket_status(camp, tid)["ticket"]
+            self.assertEqual(st["status"], "merged")
+            head_tree = Path(json.loads((camp / "head.json").read_text())["tree"])
+            self.assertEqual(head_tree.joinpath("lane_a", "x.txt").read_text(), "b\n")
+
     def test_sequential_promotes_keep_both_edits(self) -> None:
         """Concurrent drains on disjoint edits; final HEAD keeps both overlays."""
         import inferrsi.harness.continuous_lane.primitives as prim
@@ -1075,6 +1282,79 @@ class ContinuousLaneAPITests(unittest.TestCase):
             self.assertFalse((camp / "tickets" / f"{tid}.json").is_file())
             again = claim_continuous_lane_ticket(camp, "L_a")
             self.assertTrue(again["ok"], again)
+
+    def test_recover_reclaims_stale_bound_claim(self) -> None:
+        """Crash after base_digest write, before return -> recovery frees lane."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            tid = "L_a-stalebound"
+            write_json(
+                camp / "tickets" / f"{tid}.json",
+                {
+                    "ticket_id": tid,
+                    "lane_id": "L_a",
+                    "globs": ["lane_a/*", "score.txt"],
+                    "base_digest": "deadbeef",
+                    "baseline_metric": 100.0,
+                    "work_tree": str((camp / "work").resolve() / tid),
+                    "base_tree": str((camp / "work").resolve() / f"{tid}.base"),
+                    "status": "claimed",
+                    "measure_budget_started": False,
+                    "metric": None,
+                    "result": None,
+                    "batch_id": None,
+                    "claimed_at": time.time() - 7200.0,
+                },
+            )
+            recovered = recover_continuous_lane_head(camp)
+            self.assertTrue(recovered["ok"], recovered)
+            self.assertFalse((camp / "tickets" / f"{tid}.json").is_file())
+            again = claim_continuous_lane_ticket(camp, "L_a")
+            self.assertTrue(again["ok"], again)
+
+    def test_recover_keeps_fresh_bound_claim(self) -> None:
+        """A freshly bound claim (lease released, caller alive) is not aged out."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            tid = claimed["ticket"]["ticket_id"]
+            self.assertTrue(claimed["ticket"].get("base_digest"))
+            recovered = recover_continuous_lane_head(camp)
+            self.assertTrue(recovered["ok"], recovered)
+            self.assertTrue((camp / "tickets" / f"{tid}.json").is_file())
+            st = continuous_lane_ticket_status(camp, tid)["ticket"]
+            self.assertEqual(st["status"], "claimed")
+            self.assertTrue(st.get("base_digest"))
+
+    def test_non_finite_metric_is_measure_error_not_crash(self) -> None:
+        """inf/-inf metric fails serve to a terminal state; the lane is not stuck."""
+        for raw in ("inf", "-inf"):
+            with self.subTest(raw=raw), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                seed = _seed(base / "seed", 100.0)
+                camp = base / "camp"
+                open_continuous_lane(_spec(), seed, camp)
+                claimed = claim_continuous_lane_ticket(camp, "L_a")
+                tid = claimed["ticket"]["ticket_id"]
+                Path(claimed["ticket"]["work_tree"], "score.txt").write_text(f"{raw}\n")
+                served = serve_continuous_lane_ticket(camp, tid)
+                self.assertTrue(served["ok"], served)
+                self.assertFalse(served.get("enqueued"))
+                self.assertEqual(served["ticket"]["status"], "failed")
+                self.assertIn("not finite", served["ticket"].get("error", ""))
+                saved = json.loads((camp / "tickets" / f"{tid}.json").read_text())
+                self.assertIsNone(saved.get("metric"))
+                self.assertNotIn("delta_pct", saved)
+                budget = json.loads((camp / "budget.json").read_text())
+                self.assertEqual(budget["attempt_count"], 1)
+                again = claim_continuous_lane_ticket(camp, "L_a")
+                self.assertTrue(again["ok"], again)
 
     def test_live_claim_fork_not_reclaimed_by_recover(self) -> None:
         """In-flight claim lease survives recover; second claim stays lane busy."""

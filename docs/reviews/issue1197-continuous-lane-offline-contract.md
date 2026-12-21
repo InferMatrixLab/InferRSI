@@ -373,6 +373,34 @@ PYTHONPATH=src python -m unittest tests.test_continuous_lane -v
 PYTHONPATH=src python tools/experiments/continuous_lane.py open --spec camp.json --seed ./seed --campaign-dir /tmp/cl
 ```
 
+## External orchestration (reference)
+
+InferRSI ships **offline primitives** only (`open` / `claim` / `serve` / `status` /
+`drain`). The **caller remains director** (external driver, watchdog, measure/serve
+helpers). Ascend image campaigns add a **three-role** pattern on top; this is **not**
+implemented inside `src/inferrsi/harness/continuous_lane/` and does **not** require
+new harness APIs for a planning model.
+
+| Role | Typical actor | Responsibility |
+| --- | --- | --- |
+| **Planning brain** | Separate LLM worker (e.g. DeepSeek via Jiuwen `arnq-brain`) | Each tick: read campaign `knowledge/` (promotes, history, lane lessons) → update **`knowledge/lane_plan.json`** with per-lane **direction** text |
+| **Lane editors** | One LLM worker per lane | Edit claim-bound globs per direction; globs are **fixed at claim** time |
+| **Babysit / infra** | Watchdog + optional human operator | API/relay health, driver liveness, stale tickets, curate **`knowledge/promotes.md`** so the planning brain has evidence |
+
+**Invariants for orchestrators:**
+
+- Lane **globs** are disjoint and frozen for the life of a ticket; only **direction**
+  hints may change between ticks via campaign-local overlay files.
+- **Do not** widen globs from a planning tick without a new campaign spec — the
+  harness overlap checks at claim time are authoritative.
+
+**Reference implementation (host paths, not vendored):** AddRmsNorm Continuous Lane
+`brain_tick.py` + `knowledge/lane_plan.json`; operator skill
+`continuous-lane-main-brain` (Cursor skills tree on the campaign host).
+
+Playbook cross-refs in `skill_library` (e.g. `parallel-round-campaign` Continuous
+Lane section) must **defer to this contract** for acceptance wording.
+
 ## Open items for maintainer stamp
 
 1. Accept **separate offline primitive** placement (this doc + code).
