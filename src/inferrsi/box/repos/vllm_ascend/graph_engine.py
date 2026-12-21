@@ -35,20 +35,52 @@ _OPTIONAL_MODEL_MANAGER_RESET_FIELDS = (
 )
 _FLASH_DFLY_MODULE = "vllm_ascend.models.hy_v4_flash.dfly_speculator"
 _FLASH_DFLY_CLASS = "FlashDFlySpeculator"
+_TARGET_DEPENDENT_AR_SPECULATORS = frozenset(
+    {
+        (
+            "vllm_ascend.worker.v2.spec_decode.target_dependent_ar.speculator",
+            "AscendTargetDependentARSpeculator",
+        ),
+        (
+            "vllm_ascend.worker.v2.spec_decode.mtp.speculator",
+            "AscendMTPSpeculator",
+        ),
+        (
+            "vllm_ascend.worker.v2.spec_decode.eagle.speculator",
+            "AscendEagleSpeculator",
+        ),
+        (
+            "vllm_ascend.worker.v2.spec_decode.gemma4.speculator",
+            "AscendGemma4Speculator",
+        ),
+    }
+)
+_SPECULATOR_GRAPH_MANAGER_ATTRS = (
+    "cudagraph_manager",
+    "prefill_cudagraph_manager",
+    "decode_cudagraph_manager",
+    "query_cudagraph_manager",
+)
 _MISSING = object()
 
 
 def _has_captured_speculator_graphs(runner, *, managed_managers: Iterable[Any] = ()) -> bool:
-    """Return True if an unmanaged speculator graph manager holds captured graphs."""
+    """Return True if any unmanaged speculator graph manager holds captured graphs."""
     speculator = getattr(runner, "speculator", None)
-    spec_manager = getattr(speculator, "cudagraph_manager", None)
-    if spec_manager is None:
+    if speculator is None:
         return False
-    if any(spec_manager is manager for manager in managed_managers):
-        return False
-    return bool(getattr(spec_manager, "_graphs_captured", False)) or _has_populated_entries(
-        getattr(spec_manager, "graphs", None)
-    )
+    managed = tuple(managed_managers)
+    for attr in _SPECULATOR_GRAPH_MANAGER_ATTRS:
+        spec_manager = getattr(speculator, attr, None)
+        if spec_manager is None:
+            continue
+        if any(spec_manager is manager for manager in managed):
+            continue
+        if bool(getattr(spec_manager, "_graphs_captured", False)) or _has_populated_entries(
+            getattr(spec_manager, "graphs", None)
+        ):
+            return True
+    return False
 
 
 def _draft_workspace_context(runner: Any):
@@ -127,6 +159,8 @@ class _ManagedGraphTarget:
         Callable[[tuple[Any, ...], Callable[[Any, Callable[[], None]], None]], None] | None
     ) = None
     extra_state_attrs: tuple[tuple[Any, str], ...] = ()
+    select_descriptors: Callable[[tuple[Any, ...], bool], tuple[Any, ...]] | None = None
+    allow_shared_initial_pool: bool = False
 
 
 class AscendGraphEngine:
@@ -158,23 +192,32 @@ class AscendGraphEngine:
         cuda_graph_manager_cls = getattr(
             sys.modules.get("vllm.v1.worker.gpu.cudagraph_utils"), "CudaGraphManager", None
         )
-        auto_speculator = self._maybe_enroll_flash_dfly_speculator(
+        auto_speculators: list[_ManagedGraphTarget] = []
+        flash_dfly = self._maybe_enroll_flash_dfly_speculator(
             manager,
             extra_list,
             CUDAGraphMode,
             cuda_graph_manager_cls,
         )
+        if flash_dfly is not None:
+            auto_speculators.append(flash_dfly)
+        else:
+            auto_speculators.extend(
+                self._maybe_enroll_target_dependent_ar_speculator(
+                    manager,
+                    extra_list,
+                    CUDAGraphMode,
+                    cuda_graph_manager_cls,
+                    use_updatable_graph,
+                )
+            )
         prospective_managers = [
             *(
                 extra.manager
                 for extra in extra_list
                 if isinstance(extra, _ManagedGraphTarget) and extra.manager is not None
             ),
-            *(
-                (auto_speculator.manager,)
-                if auto_speculator is not None
-                else ()
-            ),
+            *(entry.manager for entry in auto_speculators),
         ]
         if _has_captured_speculator_graphs(
             self.runner, managed_managers=prospective_managers
@@ -224,7 +267,7 @@ class AscendGraphEngine:
         )
         entries: list[_ManagedGraphTarget] = [target_entry]
         seen = {"target"}
-        all_extras = [*extra_list, *((auto_speculator,) if auto_speculator is not None else ())]
+        all_extras = [*extra_list, *auto_speculators]
         for extra in all_extras:
             if not isinstance(extra, _ManagedGraphTarget):
                 raise BoxError(
@@ -243,11 +286,20 @@ class AscendGraphEngine:
                     "invalid_request",
                     f"managed target {extra.name!r} shares a graph manager with another target",
                 )
-            if extra.pool is not None and any(extra.pool is existing.pool for existing in entries):
-                raise BoxError(
-                    "invalid_request",
-                    f"managed target {extra.name!r} shares a graph pool with another target",
-                )
+            if extra.pool is not None:
+                for existing in entries:
+                    if extra.pool is not existing.pool:
+                        continue
+                    if (
+                        extra.allow_shared_initial_pool
+                        and extra.rebuild_with_target
+                        and (existing.name == "target" or existing.rebuild_with_target)
+                    ):
+                        continue
+                    raise BoxError(
+                        "invalid_request",
+                        f"managed target {extra.name!r} shares a graph pool with another target",
+                    )
             if not extra.descriptors or not set(extra.manager.graphs) <= set(extra.descriptors):
                 raise BoxError(
                     "invalid_request",
@@ -395,6 +447,234 @@ class AscendGraphEngine:
             batch_capture_fn=capture_batch,
             extra_state_attrs=((speculator, "graph_block_tables"),),
         )
+
+    def _maybe_enroll_target_dependent_ar_speculator(
+        self,
+        target_manager: Any,
+        extra_targets: Iterable[Any],
+        cuda_graph_mode: Any,
+        cuda_graph_manager_cls: Any,
+        use_updatable_graph_fn: Callable[[Any], bool],
+    ) -> tuple[_ManagedGraphTarget, ...]:
+        speculator = getattr(self.runner, "speculator", None)
+        if speculator is None:
+            return ()
+        if not any(
+            (getattr(base, "__module__", None), base.__name__) in _TARGET_DEPENDENT_AR_SPECULATORS
+            for base in type(speculator).__mro__
+        ):
+            return ()
+        spec_cfg = getattr(self.worker.vllm_config, "speculative_config", None)
+        if spec_cfg is not None and bool(getattr(spec_cfg, "enforce_eager", False)):
+            return ()
+        prefill_mgr = getattr(speculator, "prefill_cudagraph_manager", None)
+        decode_mgr = getattr(speculator, "decode_cudagraph_manager", None)
+        if prefill_mgr is None and decode_mgr is None:
+            return ()
+
+        prefill_captured = prefill_mgr is not None and (
+            bool(getattr(prefill_mgr, "_graphs_captured", False))
+            or _has_populated_entries(getattr(prefill_mgr, "graphs", None))
+        )
+        decode_captured = decode_mgr is not None and (
+            bool(getattr(decode_mgr, "_graphs_captured", False))
+            or _has_populated_entries(getattr(decode_mgr, "graphs", None))
+        )
+        if not prefill_captured and not decode_captured:
+            return ()
+
+        num_spec_steps = getattr(speculator, "num_speculative_steps", None)
+        if num_spec_steps is None and spec_cfg is not None:
+            num_spec_steps = getattr(spec_cfg, "num_speculative_tokens", None)
+        if type(num_spec_steps) is not int or num_spec_steps < 1:
+            return ()
+        if num_spec_steps == 1 and decode_captured:
+            return ()
+
+        capture_method = getattr(speculator, "capture", None)
+        if not callable(capture_method) or not _accepts_zero_args(capture_method):
+            return ()
+        if not isinstance(cuda_graph_manager_cls, type):
+            return ()
+
+        extra_managers = {
+            id(extra.manager)
+            for extra in extra_targets
+            if isinstance(extra, _ManagedGraphTarget) and extra.manager is not None
+        }
+        extra_names = {
+            extra.name for extra in extra_targets if isinstance(extra, _ManagedGraphTarget)
+        }
+        if (
+            (prefill_mgr is not None and id(prefill_mgr) in extra_managers)
+            or (decode_mgr is not None and id(decode_mgr) in extra_managers)
+            or "speculator_prefill" in extra_names
+            or "speculator_decode" in extra_names
+        ):
+            return ()
+
+        active_specs: list[tuple[str, str, Any, Any]] = []
+        if prefill_captured:
+            active_specs.append(
+                ("speculator_prefill", "prefill_cudagraph_manager", prefill_mgr, decode_mgr)
+            )
+        if decode_captured:
+            active_specs.append(
+                ("speculator_decode", "decode_cudagraph_manager", decode_mgr, prefill_mgr)
+            )
+
+        seen_managers: list[Any] = [target_manager] if target_manager is not None else []
+        for _name, _attr, mgr, _other in active_specs:
+            if (
+                not isinstance(mgr, cuda_graph_manager_cls)
+                or not bool(getattr(mgr, "_graphs_captured", False))
+                or not _has_populated_entries(getattr(mgr, "graphs", None))
+                or any(mgr is existing for existing in seen_managers)
+                or getattr(mgr, "cudagraph_mode", None) != cuda_graph_mode.FULL_DECODE_ONLY
+                or getattr(mgr, "pool", None) is None
+                or getattr(mgr, "ubatch_runner", None) is not None
+                or getattr(mgr, "breakable_cg_runner", None) is not None
+                or not hasattr(mgr, "_capture_descs")
+                or not isinstance(getattr(mgr, "graphs", None), dict)
+                or not callable(getattr(mgr, "capture", None))
+                or not callable(getattr(mgr, "run_fullgraph", None))
+                or not callable(getattr(mgr, "dispatch", None))
+                or any(desc.cg_mode != cuda_graph_mode.FULL for desc in mgr.graphs)
+            ):
+                return ()
+            seen_managers.append(mgr)
+
+        from vllm_ascend.compilation import acl_graph as acl_graph_mod
+
+        attn_backend = getattr(speculator, "attn_backend", None)
+        uses_global_params = not (
+            attn_backend is not None and bool(use_updatable_graph_fn(attn_backend))
+        )
+        prefill_params = None
+        decode_params = None
+        if uses_global_params:
+            if prefill_captured:
+                getter = getattr(acl_graph_mod, "get_draft_graph_prefill_params", None)
+                prefill_params = getter() if callable(getter) else None
+                if prefill_params is None:
+                    return ()
+            if decode_captured:
+                getter = getattr(acl_graph_mod, "get_draft_graph_params", None)
+                decode_params = getter() if callable(getter) else None
+                if decode_params is None:
+                    return ()
+
+        def _make_batch_capture(active_mgr: Any, peer_mgr: Any, label: str):
+            def capture_batch(
+                selected: tuple[Any, ...],
+                on_desc: Callable[[Any, Callable[[], None]], None],
+            ) -> None:
+                orig_capture = active_mgr.capture
+                orig_descs = active_mgr._capture_descs
+                orig_peer_capture = peer_mgr.capture if peer_mgr is not None else None
+                had_eplb_flag = hasattr(speculator, "_eplb_dummy_run")
+                orig_eplb_flag = getattr(speculator, "_eplb_dummy_run", False)
+                invoked = False
+
+                def wrapped_capture(*args, **kwargs):
+                    nonlocal invoked
+                    if invoked:
+                        raise BoxError(
+                            "rebuild_failed",
+                            f"speculator.capture() invoked {label}.capture() more than once",
+                        )
+                    invoked = True
+                    for desc in selected:
+
+                        def _run_one(current_desc=desc):
+                            active_mgr._capture_descs = {current_desc.cg_mode: [current_desc]}
+                            orig_capture(*args, **kwargs)
+
+                        on_desc(desc, _run_one)
+
+                def noop_peer(*_args, **_kwargs):
+                    return None
+
+                active_mgr.capture = wrapped_capture
+                if peer_mgr is not None:
+                    peer_mgr.capture = noop_peer
+                try:
+                    with _draft_workspace_context(self.runner):
+                        speculator.capture()
+                    if not invoked:
+                        raise BoxError(
+                            "rebuild_failed",
+                            f"speculator.capture() did not invoke {label}.capture()",
+                        )
+                finally:
+                    active_mgr.capture = orig_capture
+                    active_mgr._capture_descs = orig_descs
+                    if peer_mgr is not None:
+                        peer_mgr.capture = orig_peer_capture
+                    if had_eplb_flag:
+                        speculator._eplb_dummy_run = orig_eplb_flag
+
+            return capture_batch
+
+        query_len = num_spec_steps + 1
+
+        def _make_selector(descs: frozenset[Any], *, is_decode: bool):
+            def _select(target_descs: tuple[Any, ...], full_rebuild: bool) -> tuple[Any, ...]:
+                if full_rebuild:
+                    return tuple(sorted(descs, key=lambda d: (-d.num_tokens, repr(d))))
+                if not is_decode:
+                    wanted = {d.num_tokens for d in target_descs}
+                    matched = (d for d in descs if d.num_tokens in wanted)
+                else:
+                    wanted_reqs: set[int] = set()
+                    for d in target_descs:
+                        req_count = getattr(d, "num_reqs", None)
+                        if type(req_count) is int and req_count > 0:
+                            wanted_reqs.add(req_count)
+                        elif d.num_tokens % query_len == 0:
+                            wanted_reqs.add(d.num_tokens // query_len)
+                        else:
+                            wanted_reqs.add(d.num_tokens)
+                    matched = (
+                        d
+                        for d in descs
+                        if d.num_tokens in wanted_reqs
+                        or getattr(d, "num_reqs", None) in wanted_reqs
+                    )
+                return tuple(sorted(matched, key=lambda d: (-d.num_tokens, repr(d))))
+
+            return _select
+
+        enrolled: list[_ManagedGraphTarget] = []
+        for name, attr, mgr, peer_mgr in active_specs:
+            descs = frozenset(mgr.graphs)
+            batch_fn = _make_batch_capture(mgr, peer_mgr, name)
+
+            def _capture_one(desc: Any, _batch=batch_fn) -> None:
+                _batch((desc,), lambda _d, run: run())
+
+            enrolled.append(
+                _ManagedGraphTarget(
+                    name=name,
+                    manager=mgr,
+                    capture_fn=_capture_one,
+                    descriptors=descs,
+                    omitted=frozenset(),
+                    pool=mgr.pool,
+                    params=prefill_params if name == "speculator_prefill" else decode_params,
+                    stream=getattr(mgr, "capture_stream", None),
+                    owner_getter=lambda _attr=attr: getattr(
+                        getattr(self.runner, "speculator", None), _attr, None
+                    ),
+                    rebuild_with_target=True,
+                    batch_capture_fn=batch_fn,
+                    select_descriptors=_make_selector(
+                        descs, is_decode=(name == "speculator_decode")
+                    ),
+                    allow_shared_initial_pool=True,
+                )
+            )
+        return tuple(enrolled)
 
     def _ensure_entries(self) -> tuple[_ManagedGraphTarget, ...]:
         entries = self.__dict__.get("_entries")
