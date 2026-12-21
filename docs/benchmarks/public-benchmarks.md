@@ -3,8 +3,8 @@
 InferRSI can run tasks from a public benchmark suite and score them with that
 suite's own grader. Select [OpenRSI-AI-Infra-Bench](#openrsi-ai-infra-bench)
 with `--suite openrsi` or omit `--suite` for the default, Φ-Bench.
-Use [RSIBench-Infra Lite](#rsibench-infra-lite) for offline discovery,
-configuration previews and inspection of saved results.
+Use [RSIBench-Infra Lite](#rsibench-infra-lite) for discovery, offline previews,
+saved trials and explicitly authorized Codex runs.
 
 ## RSIBench-Infra Lite
 
@@ -39,7 +39,7 @@ inferrsi benchmarks external run --suite rsibench-infra --root lite \
   --print-config --output preview-agent
 ```
 
-The placeholder model is for checking command construction. Both modes require
+The placeholder model is for checking command construction. Both previews require
 `--print-config`. The adapter rejects `selfcheck`, executor options and other
 suites' flags. It compiles the upstream preset in a private temporary copy with
 an empty home, a minimal environment and no external network. A failed namespace
@@ -74,13 +74,103 @@ is `ungraded`. Missing or contradictory artifacts yield `invalid_result`.
 Process and infrastructure failures take precedence as `runner_failed`.
 Offline inspection never authorizes a formal performance claim.
 
-Real runs are outside this integration. The [upstream running guide](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/docs/running.md)
+### Authorize one Codex score trial
+
+**Billable**. Follow the [scope and acceptance criteria](https://github.com/InferMatrixLab/InferRSI/issues/1750).
+The first acceptance task is `infer-qwen3p8-27b`. The other four tasks use the
+same offline checks. Each live request selects exactly one task. The official
+source task pins a starting image, a model, frozen data and a baseline. The
+agent submits a filesystem layer containing the engine edits and `launch.sh`.
+The official verifier applies the layer to a fresh service and runs the checks.
+
+The [upstream running guide](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/docs/running.md)
 requires an authenticated Modal workspace with permission to prepare model
 and data volumes and run the task's sandboxes. Use the task's model revision
 and verify the dataset against its `runtimes/open-lite-data.json` manifest.
 Agent runs need separate model provider access. Configure the compliance
 judge endpoint and credentials through `GRM_JUDGE_BASE_URL` and
 `GRM_JUDGE_API_KEY` in the authorized runner. Never pass secrets to the preview.
+Use the supported suite environment above and a trusted, built Codex plugin
+with its published Knowledge generation and support for `read --task task-performance`.
+Preflight exercises that entry in a separate empty home with networking disabled.
+
+1. Record the approver, execution environment, model and judge, permitted egress
+   and service exposure, GPU resources, spending limits, timeout, cleanup and retry
+   policy on the acceptance issue. Include preparation, storage and provider costs.
+   Verify the model and data volumes, baseline and SOL reference. Configure provider
+   limits before issuing approval. The default preset allocates one H200 for each
+   of Agent, Benchmark and Serve. A local accelerator smoke test cannot replace it.
+2. The runner operator supplies a private, one-use approval file via the absolute
+   path in `INFERRSI_RSIBENCH_APPROVAL`. Keep the directory outside the checkout,
+   writable only by the trusted control account. Use the following non-secret
+   fields. Obtain the digest with
+   `inferrsi.apps.workflows.rsibench_live.plugin_digest(Path(plugin))`.
+   The operator attests that the linked decision and provider limits apply.
+   The CLI checks this local record offline. It cannot authorize expenditures,
+   verify a GitHub decision or enforce a monetary cap itself.
+
+   ```json
+   {
+     "decision": "<public-issue-comment-permalink>",
+     "task": "infer-qwen3p8-27b",
+     "model": "<approved-model-id>",
+     "upstream_revision": "<supported-suite-commit>",
+     "plugin_sha256": "<approved-plugin-digest>",
+     "timeout_sec": "<replace with approved positive integer>",
+     "inputs_and_budget_verified": true
+   }
+   ```
+
+3. Inject `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `OPENAI_API_KEY` and the two
+   dedicated judge variables at runtime. Use separate Agent and GRM credentials.
+   Optional settings are `OPENAI_BASE_URL`, `REWARDKIT_JUDGE` and
+   `GRM_JUDGE_MODEL_METADATA`. Run only on the approved Linux controller.
+
+   ```bash
+   inferrsi benchmarks external run --suite rsibench-infra --root lite \
+     --task infer-qwen3p8-27b --mode agent --agent codex --model "$AGENT_MODEL" \
+     --inferrsi-plugin "$BUILT_PLUGIN" --live --output "$NEW_PRIVATE_OUTPUT"
+   ```
+
+`--live` and `--print-config` are mutually exclusive. Omitting both stops before
+dispatch. An exclusive `.claimed` marker next to the approval prevents reusing
+it. A timeout, interruption or unknown outcome consumes the request. Inspect
+`private/job.json`, Harbor logs and the provider console, stop remaining owned
+resources and reconcile actual charges before requesting a new approval.
+Local process cleanup and a Serve terminal record alone cannot establish full
+cloud cleanup. Record cleanup and costs for every attempt on the issue.
+
+### Recheck the evidence
+
+Keep the entire output private. The controller writes a selected report in
+`result.json`. A zero exit means the automated checks found a complete evidence
+set. Human acceptance still requires reviewing the optimization and its connection
+to the recorded call. The control directory contains selected request fields in
+`private/request.json`, a compiled suite, the Harbor job, and a separate
+`private/receipt.json` and `private/inferrsi/calls.jsonl`. Preserve a trusted
+copy of the receipt outside the trial at collection time. Hash comparisons
+cannot detect replacement of both the evidence and the trusted receipt.
+
+```python
+from pathlib import Path
+from inferrsi.benchmark.external.rsibench_trial import summarize
+
+rows = summarize([Path("private-output-a"), Path("private-output-b")])
+```
+
+Read the original trial on the same filesystem. The summary de-duplicates
+job/trial IDs, rejects conflicting receipts and retains independent failures.
+Check the successful Codex execution against the trajectory and actual layer
+changes. The verifier must have applied the same compressed and uncompressed
+digests. Only a completed measurement with an explicit accuracy, rollout or
+compliance veto can count as a valid zero for this integration. Both reward
+and computed SOL must be zero. Missing judge evidence, a service deployment
+failure or a shortened run cannot satisfy the acceptance criteria.
+
+Preserve the raw grade even if `evidence_complete` is false. The evidence
+verdict then remains `INCONCLUSIVE`. Never import raw outputs into Knowledge,
+wheel inputs or plugins. Publish only reviewed, redacted evidence. No live
+execution is part of default CI.
 
 ## Φ-Bench
 

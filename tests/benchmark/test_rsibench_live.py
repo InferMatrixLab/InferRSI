@@ -1,0 +1,319 @@
+"""Offline negative and positive controls. No Harbor, GPU or service credentials required."""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import io
+import json
+import shutil
+import tarfile
+from argparse import Namespace
+
+import pytest
+
+from inferrsi.apps.workflows import external_benchmark, rsibench_live, rsibench_preview
+from inferrsi.benchmark.external import rsibench_infra as lite
+from inferrsi.benchmark.external import rsibench_trial as evidence
+
+TASK = "infer-qwen3p8-27b"
+
+
+def write(path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj), encoding="utf-8")
+
+
+def update(path, **fields):
+    write(path, json.loads(path.read_bytes()) | fields)
+
+
+def arguments(tmp_path):
+    return Namespace(external_action="run", suite=lite.SUITE, mode="agent", task=TASK,
+                     agent="codex", model="example", inferrsi_plugin=tmp_path / "plugin",
+                     live=True, print_config=False, output=tmp_path / "out",
+                     root=tmp_path / "suite")
+
+
+@pytest.mark.parametrize("invalid", [
+    {"print_config": True}, {"agent": "oracle"}, {"agent": "other"}, {"mode": "oracle"},
+    {"model": "model && other"}, {"model": "-v"}, {"inferrsi_plugin": None}, {"task": ""},
+    {"runner_arg": ["--help"]}, {"agent_env": ["NAME"]}, {"external_action": "list"},
+    {"suite": "openrsi"}, {"suite": "phibench"}, {"live": False, "print_config": True},
+])
+def test_live_rejected_before_inspect(tmp_path, monkeypatch, invalid):
+    args = arguments(tmp_path)
+    vars(args).update(invalid)
+    monkeypatch.setattr(rsibench_preview, "_inspect", lambda *_: pytest.fail("reached inspect"))
+    with pytest.raises(ValueError):
+        external_benchmark.command(args)
+    assert not args.output.exists()
+
+
+def test_event_is_execution_not_an_install_or_a_mention():
+    def event(command, code=0, kind="command_execution"):
+        return "\n".join((
+            "unexpected text",
+            json.dumps(dict(type="thread.started", thread_id="session")),
+            json.dumps(dict(type="item.completed", item=dict(
+                command=command, status="completed", exit_code=code, type=kind, id="event"
+            ))),
+        ))
+
+    entry = evidence.ENTRY
+    assert rsibench_live.successful_entry(event(f"/bin/bash -lc '{entry}'")) == {
+        "event_id": "event", "session_id": "session", "exit_code": 0,
+    }
+    for log in [event(f"echo {entry}"), event(entry, 1), event(entry, kind="agent_message"),
+                event(entry + " || true"), event(entry.replace("read --task task-performance",
+                                                               "--plugin-info"))]:
+        assert rsibench_live.successful_entry(log) is None
+
+
+def plugin_files(plugin):
+    for name in rsibench_live._PLUGIN:
+        write(plugin / name, "synthetic")
+    write(plugin / "plugin.json", dict(name="inferrsi", version="test"))
+    write(plugin / "runtime/manifest.json", dict(
+        plugin_version="test", host="codex",
+        launcher_sha256=evidence.digest(plugin / "runtime/launcher.py"),
+        payload_sha256=evidence.digest(plugin / "runtime/payload.zip"),
+    ))
+    write(plugin / ".env", "SYNTHETIC_UNRELATED_MATERIAL")
+
+
+def test_single_use_grant_and_private_run(tmp_path, monkeypatch):
+    args = arguments(tmp_path)
+    plugin_files(args.inferrsi_plugin)
+    monkeypatch.setattr(rsibench_live.sys, "platform", "linux")
+    monkeypatch.setattr(rsibench_preview, "_inspect", lambda root: {
+        "tasks": [dict(task=TASK, effective_resources={})],
+    })
+    key = "INFERRSI_RSIBENCH_APPROVAL"
+    monkeypatch.delenv(key, raising=False)
+    for name in rsibench_live._REQUIRED:
+        monkeypatch.setenv(name, "FAKE_" + name)
+    grant = tmp_path / "approval"
+    with pytest.raises(ValueError, match="approval"):
+        external_benchmark.command(args)
+    write(grant, dict(decision="https://github.com/example/demo/issues/1#issuecomment-1",
+                      upstream_revision=lite.REVISION, task="wrong", model=args.model,
+                      plugin_sha256=rsibench_live.plugin_digest(args.inferrsi_plugin),
+                      timeout_sec=60, inputs_and_budget_verified=True))
+    monkeypatch.setenv(key, str(grant))
+    with pytest.raises(ValueError, match="approval"):
+        external_benchmark.command(args)
+    update(grant, task=TASK)
+    assert not args.output.exists()
+
+    def compile_job(root, work, args):
+        assert not (work / "plugin/.env").exists()
+
+    def timeout(argv, work, env, stdout, stderr, deadline):
+        if argv[0] == "/usr/bin/unshare":
+            assert argv[-3:] == ["read", "--task", "task-performance"]
+            assert not (set(env) & set(rsibench_live._REQUIRED))
+            assert env["TMPDIR"] != str(work)
+            write(stdout, dict(name="task-performance", instructions="Synthetic instructions"))
+            return dict(status="completed", returncode=0, domain_empty=True)
+        assert env["HOME"] == str(work / "home") and env["HARBOR_TELEMETRY"] == "0"
+        assert "FAKE_" not in str(argv) and "PRIVATE_OTHER" not in env
+        return dict(status="timeout", returncode=None, domain_empty=True)
+
+    monkeypatch.setenv("PRIVATE_OTHER", "FAKE_OTHER")
+    monkeypatch.setattr(rsibench_preview, "_compile", compile_job)
+    monkeypatch.setattr(rsibench_live, "_supervise", timeout)
+    record, code = external_benchmark.command(args)
+    assert code == 1 and record["status"] == "runner_failed"
+    assert record["runner_status"] == "timeout" and not record["evidence_complete"]
+    assert "FAKE_" not in (args.output / "result.json").read_text()
+    args.output = tmp_path / "retry"
+    with pytest.raises(ValueError, match="already claimed"):
+        external_benchmark.command(args)
+    write(args.inferrsi_plugin / "runtime/payload.zip", "different")
+    with pytest.raises(ValueError, match="approval"):
+        external_benchmark.command(args)
+
+
+def make_trial(tmp, task, step):
+    trial = tmp / "trial"
+    p = trial / "steps/optimize" if step else trial
+    write(trial / "config.json", dict(job_id="job", task=dict(path="tasks/" + task),
+                                     agent=dict(import_path=evidence.ADAPTER, model_name="example"),
+                                     verifier=dict(kwargs=dict(mode="score"))))
+    write(trial / "result.json", dict(id="trial", task_name=task, task_checksum="checksum",
+                                     agent_info=dict(name="codex")))
+    write(trial / "lock.json", dict(task=dict(digest="task-digest")))
+    tool = dict(function_name="exec_command", tool_call_id="call",
+                arguments=dict(cmd=evidence.ENTRY))
+    observation = dict(results=[dict(source_call_id="call", content="SYNTHETIC_PRIVATE_TRACE")])
+    write(p / "agent/trajectory.json", dict(session_id="s", steps=[
+        dict(source="agent", tool_calls=[tool], observation=observation)]))
+    blob = io.BytesIO()
+    with tarfile.open(fileobj=blob, mode="w") as tar:
+        for name in ("launch.sh", "engine.py"):
+            tar.addfile(tarfile.TarInfo("work/engine/" + name))
+    layer = gzip.compress(blob.getvalue())
+    digests = dict(layer_sha256="sha256:" + hashlib.sha256(layer).hexdigest(),
+                   diff_id="sha256:" + hashlib.sha256(blob.getvalue()).hexdigest())
+    write(p / "artifacts/patch-metadata.json", dict(
+        **digests, base_commit="base", baseline_tree="clean", final_tree="modified",
+        changed_files=["engine.py"], layer_artifact="submit_oci.tar.gz"))
+    (p / "artifacts/submit_oci.tar.gz").write_bytes(layer)
+    write(p / "verifier/oci-layer-rank-0.json", dict(rank=0, **digests))
+    write(p / "verifier/runtime-lifecycle.json", dict(runtime_spec_sha256="runtime",
+                                                      serve_terminal_status=0))
+    write(p / "verifier/baseline-usage.json", dict(
+        mode="score", used_for_score=True, baseline_output_throughput=2,
+        policy="reuse_resources", baseline_source="test"))
+    gate = {"accuracy": 0.9}
+    write(p / "verifier/gate-result.json", gate)
+    write(p / "verifier/benchmark-summary.json", dict(gate=gate, performance=dict(
+        output_throughput=2, request_success_rate=1, window_duration_sec=60, wall_time_sec=60)))
+    write(p / "verifier/reward.json", dict(
+        gate_accuracy=0.9, output_throughput=2, request_success_rate=1, benchmark_wall_time_sec=60,
+        deploy_success=1, performance_score=1, reward=1, accuracy_within_tolerance=1,
+        grm_succ_quality=1, sol_score=0.5, sol_score_valid=1, sol_score_status="computed"))
+    identity = dict(job_id="job", trial_id="trial", task_digest="task-digest",
+                    plugin_sha256="build", plugin_version="test")
+    calls = tmp / "inferrsi/calls.jsonl"
+    write(calls, dict(**identity, call_id="call", session_id="s", exit_code=0))
+    receipt = dict(**identity, task=task, upstream_revision=lite.REVISION, returncode=0,
+                   task_checksum="checksum", model="example", calls_sha256=evidence.digest(calls),
+                   engine_repo="/work/engine", launch_sha256="original",
+                   baseline_policy="reuse_resources", baseline_source="test", baseline_throughput=2,
+                   harbor_scores=dict(performance_score=1, reward=1, sol_score=0.5,
+                                      sol_score_valid=1),
+                   full_window_sec=60, runtime_sha256="runtime", files=evidence.fingerprints(trial))
+    return trial, p, receipt, calls
+
+
+@pytest.mark.parametrize("task", lite.TASKS)
+@pytest.mark.parametrize("step", [True, False])
+def test_receipt_bound_to_one_trial(tmp_path, task, step):
+    trial, p, receipt, calls = make_trial(tmp_path, task, step)
+    result = evidence.inspect_trial(trial, receipt, calls)
+    assert result["evidence_complete"] and result["status"] == "graded" and not result["formal"]
+    assert "SYNTHETIC_PRIVATE_TRACE" not in json.dumps(result)
+    # A copied same-task, valid gate veto is readable but does not match this receipt.
+    reward = p / "verifier/reward.json"
+    update(reward, reward=0, sol_score=0, accuracy_within_tolerance=0)
+    wrong = evidence.inspect_trial(trial, receipt, calls)
+    assert wrong["status"] == "graded" and wrong["evidence_error"] == "trial_mismatch"
+    # A genuine veto captured by the controller is still a recorded zero.
+    receipt.update(files=evidence.fingerprints(trial))
+    assert not evidence.inspect_trial(trial, receipt, calls)["evidence_complete"]
+    receipt["harbor_scores"].update(reward=0, sol_score=0)
+    zero = evidence.inspect_trial(trial, receipt, calls)
+    assert zero["evidence_complete"] and zero["reward"] == 0
+    update(reward, grm_error="SYNTHETIC_JUDGE_ERROR")
+    missing = evidence.inspect_trial(trial, receipt, calls)
+    assert missing["status"] == "ungraded" and not missing["evidence_complete"]
+    assert "SYNTHETIC_JUDGE_ERROR" not in json.dumps(missing)
+
+
+@pytest.mark.parametrize("change", [
+    "no_call", "other_session", "other_plugin", "other_job", "other_snapshot", "other_model",
+    "oracle", "failed_call", "missing_deploy", "diff_id", "deployment_failed", "short_window",
+    "service_mismatch", "summary_mismatch", "missing_trajectory", "malformed_layer",
+    "cleanup_missing", "runtime_mismatch", "zero_without_veto", "baseline_mismatch",
+    "unchanged_launch", "unknown_file",
+])
+def test_missing_or_contradictory_at_collection(tmp_path, change):
+    trial, p, receipt, calls = make_trial(tmp_path, TASK, False)
+    verifier = p / "verifier"
+    if change == "no_call":
+        calls.write_bytes(b"")
+    elif change == "other_session":
+        update(calls, session_id="different")
+    elif change == "cleanup_missing":
+        update(verifier / "runtime-lifecycle.json", serve_terminal_status=None)
+    elif change == "runtime_mismatch":
+        receipt["runtime_sha256"] = "different"
+    elif change == "baseline_mismatch":
+        update(verifier / "baseline-usage.json", baseline_source="different")
+    elif change == "unchanged_launch":
+        receipt["launch_sha256"] = hashlib.sha256(b"").hexdigest()
+        update(p / "artifacts/patch-metadata.json", changed_files=["launch.sh"])
+    elif change == "unknown_file":
+        update(p / "artifacts/patch-metadata.json", changed_files=["unrelated.py"])
+    elif change == "zero_without_veto":
+        receipt["harbor_scores"].update(reward=0, sol_score=0, performance_score=0)
+        update(verifier / "reward.json", performance_score=0, reward=0, sol_score=0,
+               output_throughput=0)
+        update(verifier / "benchmark-summary.json", performance=dict(
+            output_throughput=0, request_success_rate=1, window_duration_sec=60, wall_time_sec=60))
+    elif change == "other_plugin":
+        update(calls, plugin_sha256="different")
+    elif change == "other_job":
+        update(trial / "config.json", job_id="different")
+    elif change == "other_snapshot":
+        update(trial / "lock.json", task=dict(digest="different"))
+    elif change == "other_model":
+        receipt["model"] = "different"
+    elif change == "oracle":
+        update(trial / "result.json", agent_info=dict(name="oracle"))
+    elif change == "failed_call":
+        update(calls, exit_code=1)
+    elif change == "missing_deploy":
+        (verifier / "oci-layer-rank-0.json").unlink()
+    elif change == "diff_id":
+        wrong = "sha256:" + "b" * 64
+        update(p / "artifacts/patch-metadata.json", diff_id=wrong)
+        update(verifier / "oci-layer-rank-0.json", diff_id=wrong)
+    elif change == "deployment_failed":
+        receipt["harbor_scores"].update(reward=0, sol_score=0, performance_score=0)
+        update(verifier / "reward.json", deploy_success=0, performance_score=0,
+               reward=0, sol_score=0)
+    elif change == "short_window":
+        receipt["full_window_sec"] = 120
+    elif change == "service_mismatch":
+        update(verifier / "oci-layer-rank-0.json", layer_sha256="different")
+    elif change == "summary_mismatch":
+        update(verifier / "gate-result.json", accuracy=0)
+    elif change == "missing_trajectory":
+        (p / "agent/trajectory.json").unlink()
+    elif change == "malformed_layer":
+        layer = p / "artifacts/submit_oci.tar.gz"
+        layer.write_bytes(b"malformed")
+        update(p / "artifacts/patch-metadata.json", layer_sha256="sha256:" + evidence.digest(layer))
+    receipt.update(files=evidence.fingerprints(trial), calls_sha256=evidence.digest(calls))
+    result = evidence.inspect_trial(trial, receipt, calls)
+    assert not result["evidence_complete"] and result["formal"] is False
+    assert result["status"] == "graded" and result["evidence_error"]
+
+
+def test_summary_isolates_failures_and_rejects_conflicting_replays(tmp_path):
+    out = tmp_path / "out"
+    private = out / "private"
+    trial, _, receipt, calls = make_trial(private / "jobs", TASK, True)
+    dest = private / "inferrsi/calls.jsonl"
+    dest.parent.mkdir()
+    calls.rename(dest)
+    write(out / "result.json", dict(status="graded"))
+    write(private / "request.json", dict(task=TASK))
+    write(private / "receipt.json", dict(receipt, trial="jobs/trial"))
+    replay = tmp_path / "replay"
+    shutil.copytree(out, replay)
+    invalid = tmp_path / "missing"
+    failed = tmp_path / "failed"
+    write(failed / "private/request.json", dict(task=TASK))
+    write(failed / "result.json", dict(status="runner_failed"))
+    rows = evidence.summarize([invalid, out, failed, replay, out])
+    assert [row["status"] for row in rows] == ["invalid_result", "graded", "runner_failed"]
+    assert rows[1]["evidence_complete"]
+    update(replay / "private/receipt.json", plugin_sha256="another")
+    conflict, = evidence.summarize([out, replay])
+    assert conflict["reason"] == "conflicting_receipts" and "reward" not in conflict
+    update(trial / "result.json", step_results=[{"exception_info": {"type": "timeout"}}])
+    row = evidence.inspect_trial(trial, receipt, dest)
+    assert row["status"] == "runner_failed" and not row["evidence_complete"]
+
+
+def test_undefined_sol_with_zero_is_invalid(tmp_path):
+    trial, step, receipt, calls = make_trial(tmp_path, TASK, False)
+    update(step / "verifier/reward.json", reward=0, accuracy_within_tolerance=0,
+           sol_score=None, sol_score_valid=0,
+           sol_score_status="undefined_nonpositive_or_nonfinite_denominator")
+    row = evidence.inspect_trial(trial, receipt, calls)
+    assert row["status"] == "invalid_result" and not row["evidence_complete"]
