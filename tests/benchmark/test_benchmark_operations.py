@@ -14,6 +14,7 @@ from inferrsi.benchmark import registry
 from inferrsi.harness.executor import _benchmark_child
 
 PACKAGED_WORKLOADS = {
+    "minimax-h3-t2va": "minimax-h3-t2va-v1",
     "moe-forward-npu": "moe-shared-ep2-npu-v1",
     "omni-http-e2e": "omni-http-e2e-v1",
     "qwen21-denoise-npu": "qwen21-denoise-npu-v1",
@@ -21,6 +22,12 @@ PACKAGED_WORKLOADS = {
     "qwen4-35b-pd-decode-npu": "qwen4-35b-pd-decode-npu-v1",
     "qwen4-35b-ttft-npu": "qwen4-35b-ttft-npu-v1",
     "vllm-omni-qwen-image-npu": "vllm-omni-qwen-image-npu-v1",
+}
+
+# minimax-h3-t2va does not fix CUDA or Ascend yet; every other package targets Ascend.
+PACKAGED_BACKENDS = {
+    **{name: "ascend" for name in PACKAGED_WORKLOADS},
+    "minimax-h3-t2va": "any",
 }
 
 
@@ -171,6 +178,7 @@ def test_cli_lists_packaged_workloads(capsys):
 def test_cli_lists_packaged_iterative_workloads(capsys):
     assert main(["benchmarks", "list", "--iterative"]) == 0
     assert json.loads(capsys.readouterr().out) == [
+        "minimax-h3-t2va",
         "moe-forward-npu",
         "qwen21-denoise-npu",
         "qwen4-35b-pd-decode-npu",
@@ -192,7 +200,7 @@ def test_cli_show_reads_the_relocated_manifest(name, task_id, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["package"] == name
     assert result["manifest"]["id"] == task_id
-    assert result["manifest"]["backend"] == "ascend"
+    assert result["manifest"]["backend"] == PACKAGED_BACKENDS[name]
     for resource in result["files"]:
         assert registry.task_resources(name).joinpath(resource).is_file()
     assert {"task.json", "TASK.md", "LICENSE"} <= set(result["files"])
@@ -240,6 +248,7 @@ def test_packaged_task_entry_help_needs_no_npu(name):
     assert result.returncode == 0, result.stderr
     assert "usage:" in result.stdout
     markers = {
+        "minimax-h3-t2va": ("--candidate", "--reference"),
         "moe-forward-npu": ("--pairs", "--candidate"),
         "omni-http-e2e": ("measure-snapshot", "validate-snapshot", "profile-snapshot"),
         "qwen21-denoise-npu": ("--candidate", "--check-only"),

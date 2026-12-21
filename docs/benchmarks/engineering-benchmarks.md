@@ -7,8 +7,8 @@ All packages live directly under
 
 For a complete optimization benchmark driven by the current Agent, use the
 [iterative session workflow](optimization-benchmarks.md) with
-`qwen21-denoise-npu`, `vllm-omni-qwen-image-npu`, `moe-forward-npu`,
-`qwen4-35b-ttft-npu`, or `qwen4-35b-pd-decode-npu`. It binds knowledge delivery, candidate
+`qwen21-denoise-npu`, `vllm-omni-qwen-image-npu`, `minimax-h3-t2va`,
+`moe-forward-npu`, `qwen4-35b-ttft-npu`, or `qwen4-35b-pd-decode-npu`. It binds knowledge delivery, candidate
 snapshots, round feedback, selection, independent final evaluation and cumulative
 usage exports.
 The entries in the table below are the individual task measurement operations.
@@ -18,6 +18,7 @@ the [public benchmark adapter](public-benchmarks.md).
 | Package | Optimization target | Execution entry |
 | --- | --- | --- |
 | `omni-http-e2e` | Frozen upstream vLLM-Omni HTTP workloads against a project snapshot | `inferrsi benchmarks run omni-http-e2e` |
+| `minimax-h3-t2va` | MiniMax-H3 T2VA HTTP video+audio generation on vLLM-Omni with video fidelity gate (hardware not fixed) | `inferrsi benchmarks run minimax-h3-t2va` |
 | `moe-forward-npu` | Complete expert-parallel forward with routing, shared expert and communication on two NPUs | `inferrsi benchmarks run moe-forward-npu` |
 | `qwen21-denoise-npu` | Prefill and all denoising steps of a scaled Qwen-Image 2.1 DiT on one NPU | `inferrsi benchmarks run qwen21-denoise-npu` |
 | `qwen3-tts-npu` | Real 1.7B CustomVoice text-to-audio generation and service scheduling on one NPU | `inferrsi benchmarks run qwen3-tts-npu` |
@@ -33,6 +34,7 @@ Discovery reads packaged resources and works without device libraries.
 inferrsi benchmarks list
 inferrsi benchmarks list --iterative
 inferrsi benchmarks show omni-http-e2e
+inferrsi benchmarks show minimax-h3-t2va
 inferrsi benchmarks show moe-forward-npu
 inferrsi benchmarks show qwen21-denoise-npu
 inferrsi benchmarks show qwen3-tts-npu
@@ -60,6 +62,7 @@ arguments. Examples below display the task's own supported arguments.
 
 ```bash
 inferrsi benchmarks run omni-http-e2e --help
+inferrsi benchmarks run minimax-h3-t2va --help
 inferrsi benchmarks run moe-forward-npu --help
 inferrsi benchmarks run qwen21-denoise-npu --help
 inferrsi benchmarks run qwen3-tts-npu --help
@@ -263,3 +266,49 @@ count and size checks. After shutdown a separate Diffusers
 `QwenImage21Pipeline` process runs the same weights, sigmas and CPU seed on the
 same card. Compare the decoded RGBA image using SSIM ≥ 0.99 and PSNR ≥ 40 dB.
 A valid speedup below the 50% median latency reduction goal remains measurable.
+
+## MiniMax-H3 T2VA HTTP
+
+The built-in task measures changes to vLLM-Omni's MiniMax-H3 text-to-video-with-audio
+(T2VA) serving on four devices. Hardware is not fixed: run it on the vLLM-Omni environment
+supplied with `--repo` (CUDA GPU or Ascend NPU). It packages the merged nightly protocol
+(`trace/minimax_h3_nightly`, #1054) as an iterative benchmark task. The
+[task manifest](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/task.json) holds the
+request, both scenarios (`8step`, `50step`), serve defaults, the frozen cap (`1.0`) and the
+`strict`/`parity` video quality tiers. The
+[minimax-h3-t2va benchmark](minimax-h3-t2va-benchmark.md) note summarizes its layout.
+
+Candidates are cumulative Git patches relative to the pinned baseline revision recorded in
+the reference, encoded as one Python string literal in `candidate.py`. The patch may change
+`vllm_omni/` and the optional root `.h3-serve.json` (whitelisted serve overrides only).
+
+Measure a clean reference on the target machine once, from a clean checkout at the
+baseline commit, and pass the output directory as `--reference`:
+
+```bash
+inferrsi benchmarks run minimax-h3-t2va \
+  --repo <clean-vllm-omni-checkout> --model <MiniMax-H3-dir> \
+  --output-dir <new-reference-dir>
+```
+
+The directory holds `reference.json` (per-scenario timings, host, device identities, model
+revision, pinned commit and retained video paths) and `reference/<scenario>_run1.mp4`.
+A reference is bound to its host, device lease, workload fingerprint and model revision;
+`benchmark.py` refuses one produced elsewhere.
+
+Start an iterative session with the same reference directory:
+
+```bash
+inferrsi session start benchmark minimax-h3-t2va \
+  --session <session-dir> \
+  --rounds 6 --max-minutes 180 --evaluation-timeout-seconds 1200 \
+  --condition current-agent-with-rsi \
+  --evaluation-args '--repo <vllm-omni-checkout> --model <MiniMax-H3-dir> --reference <reference-dir>'
+```
+
+Each round times every scenario once warmup plus three timed `POST /v1/videos/sync`
+requests, gates `gate_ratio = max_i(e2e_i / reference_i / cap_i)` with `cap_i = 1.0`, and
+runs each scenario twice for determinism plus PSNR/SSIM against the retained reference
+video (default tier `strict`: PSNR ≥ 40 dB, SSIM ≥ 0.99). `speedup = 1 / gate_ratio` is
+the selection score. Exit codes are 0 for completed, 2 for rejected candidates (gate or
+patch) and 1 for infrastructure or reference failures.
