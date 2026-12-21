@@ -219,6 +219,7 @@ class DisaggregatedPDLab:
         )
         self.prefill_names = tuple(self.prefill_sides)
         self.decode_names = tuple(self.decode_sides)
+        self._is_legacy_1p1d = self.prefill_names == (P,) and self.decode_names == (D,)
         self.side_roles = {
             **dict.fromkeys(self.prefill_names, P),
             **dict.fromkeys(self.decode_names, D),
@@ -441,7 +442,9 @@ class DisaggregatedPDLab:
             if previous is not None:
                 require(current == previous, "PD source drifted without a mutation")
             self._sources[name, module] = current
-            ranks.update(_ranks(name, item, role=self.side_roles[name]))
+            ranks.update(
+                _ranks(name, item, role=None if self._is_legacy_1p1d else self.side_roles[name])
+            )
         return details, ranks
 
     def _seed_sources(self, deadline):
@@ -654,7 +657,11 @@ class DisaggregatedPDLab:
                         item["source_hashes"][module],
                         item["bindings"][module],
                     )
-                ranks.update(_ranks(name, item, role=self.side_roles[name]))
+                ranks.update(
+                    _ranks(
+                        name, item, role=None if self._is_legacy_1p1d else self.side_roles[name]
+                    )
+                )
                 if name in self.graph_sides and command.operation in ("install", "uninstall"):
                     graphs = item.get("graphs")
                     require(
@@ -729,7 +736,10 @@ class DisaggregatedPDLab:
                         "PD abstaining binding drifted",
                     )
                     for key, value in _ranks(
-                        name, observed, abstain=True, role=self.side_roles[name]
+                        name,
+                        observed,
+                        abstain=True,
+                        role=None if self._is_legacy_1p1d else self.side_roles[name],
                     ).items():
                         row = ranks.setdefault(key, value)
                         row.setdefault("source_hashes", {})[module] = observed["source_hash"]
@@ -910,7 +920,13 @@ class DisaggregatedPDLab:
         for s_name in self.sides:
             require(s_name in side_obs, "PD probe missed an enrolled instance")
             item = side_obs[s_name]
-            ranks.update(_ranks(s_name, item, role=self.side_roles[s_name]))
+            ranks.update(
+                _ranks(
+                    s_name,
+                    item,
+                    role=None if self._is_legacy_1p1d else self.side_roles[s_name],
+                )
+            )
             for mod, digest in item["source_hashes"].items():
                 hashes[mod] = digest
             graph_replayed = item["graph_replayed"]

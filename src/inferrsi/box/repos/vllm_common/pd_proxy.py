@@ -84,6 +84,9 @@ class PDProxy:
         )
         self._prefill_names = tuple(self.prefills)
         self._decode_names = tuple(self.decodes)
+        self._is_legacy_1p1d = (
+            self._prefill_names == ("prefill",) and self._decode_names == ("decode",)
+        )
         self.prefill = self.prefills[self._prefill_names[0]]
         self.decode = self.decodes[self._decode_names[0]]
         self.producer = self.producers[self._prefill_names[0]]
@@ -402,13 +405,15 @@ class PDProxy:
                         "invalid PD completion",
                     )
                     deliver(raw, False)
-        return dict(
+        record = dict(
             ext_id=key,
             group_generation=generation,
             p_req_id=p_id,
             d_prefix=prefix,
             remote_engine_id=producer,
             remote_block_ids=blocks,
-            prefill_name=p_name,
-            decode_name=d_name,
         )
+        if not self._is_legacy_1p1d:
+            record["prefill_name"] = p_name
+            record["decode_name"] = d_name
+        return record

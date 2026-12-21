@@ -2247,6 +2247,7 @@ def test_pd_cli_screen(tmp_path, monkeypatch, capsys):
             (side, 0, rank) for side in ("prefill", "decode") for rank in range(2)
         }
         assert {r["side"] for r in ranks if not r["abstain"]} == changed
+        assert all("pd_role" not in r for r in ranks)
         for key in ("check", "parent_check", "reset_check"):
             details = trial[key]["details"]
             assert len(details["kv_handoff_witness"]) == 2
@@ -2254,6 +2255,36 @@ def test_pd_cli_screen(tmp_path, monkeypatch, capsys):
             assert details["drain"]["decode"]["clean"]
             generation = details["pd_group"]["group_generation"]
             assert generation == details["transfer"]["group_generation"]
+            assert "transfers" not in details
+            assert set(details["transfer"]) == {
+                "ext_id",
+                "group_generation",
+                "p_req_id",
+                "d_prefix",
+                "remote_engine_id",
+                "remote_block_ids",
+                "d_req_id",
+            }
+            for row in details["participants"].values():
+                assert "pd_role" not in row
+                assert set(row) == {
+                    "rank",
+                    "pid",
+                    "role",
+                    "device",
+                    "code",
+                    "phase",
+                    "operation_id",
+                    "transaction_id",
+                    "instance_id",
+                    "generation",
+                    "activation_id",
+                    "witnesses",
+                    "side",
+                    "dp_rank",
+                    "tp_rank",
+                    "abstain",
+                }
 
 
 @pytest.mark.parametrize("fault", [
@@ -2496,12 +2527,21 @@ def test_pd_cli_screen_xpyd_2p1d_and_1p2d_decode_aclgraph(tmp_path, monkeypatch,
         assert trial["parent_restored"]
         ranks = list(trial["install"]["details"]["participants"].values())
         assert {r["side"] for r in ranks if not r["abstain"]} == changed
+        assert all(
+            r["pd_role"] == ("prefill" if r["side"].startswith("prefill") else "decode")
+            for r in ranks
+        )
         for key in ("check", "parent_check", "reset_check"):
             details = trial[key]["details"]
             assert len(details["transfers"]) == 2
             assert {
                 (t["prefill_name"], t["decode_name"]) for t in details["transfers"]
             } == {("prefill-0", "decode"), ("prefill-1", "decode")}
+            assert {"prefill_name", "decode_name"} <= set(details["transfer"])
+            assert all(
+                row["pd_role"] == ("prefill" if row["side"].startswith("prefill") else "decode")
+                for row in details["participants"].values()
+            )
             assert len(details["kv_handoff_witness"]) == 4
 
     # 2. 1P2D Decode ACLGraph + MTP + release_old: prefill (dev 0,1), decode-0 (2), decode-1 (3).
