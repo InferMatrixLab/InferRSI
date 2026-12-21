@@ -166,6 +166,7 @@ class AscendDeviceBackend:
             expert_parallel=expert_parallel,
             ep_world_size=ep_world_size,
             allow_graph=allow_graph,
+            pd_role=getattr(config, "pd_role", None),
         )
 
     def graph_recapture(self, worker, config):

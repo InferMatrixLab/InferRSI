@@ -86,6 +86,29 @@ def protocol(tmp_path):
     return module, args
 
 
+def test_inferrsi_compare_freezes_qwen_protocol_and_budget(tmp_path, protocol, capsys):
+    _, args = protocol
+    command = ["benchmarks", "compare", "--focus", "inferrsi", "--task", NAME,
+               "--evaluation-args", NAME + "=" + " ".join("'" + x + "'" for x in args)]
+    assert main(command) == 0
+    config = json.loads(capsys.readouterr().out)["resolved_config"]
+    assert config["rounds"] == 2 and config["repeats"] == 1
+    with pytest.raises(SystemExit):
+        main([*command, "--rounds", "9"])
+    assert "at most 8" in capsys.readouterr().err
+    root = tmp_path / "comparison"
+    assert main([*command, "--environment-id", "fixture", "--output", str(root),
+                 "--rounds", "8"]) == 0
+    plan = json.loads((root / "experiment.json").read_bytes())
+    assert plan["config"]["rounds"] == 8
+    assert [t["condition"] for t in plan["trials"]] == ["inferrsi", "plain"]
+    assert plan["task_settings"][NAME]["settings"]["reference_files"] == {
+        name: digest(tmp_path / "clean" / name) for name in SPEC["reference_files"]}
+    for trial in plan["trials"]:
+        task = root / trial["workspace"] / "runtime/inferrsi/benchmark/tasks" / NAME
+        assert digest(task / "optimization.py") == digest(TASK / "optimization.py")
+
+
 def test_managed_task_and_round_ceiling(tmp_path, protocol, capsys):
     _, args = protocol
     target = tmp_path / "managed"

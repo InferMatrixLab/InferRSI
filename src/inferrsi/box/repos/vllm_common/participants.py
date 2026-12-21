@@ -252,7 +252,8 @@ class Participants:
         details["participants"] = self._evidence(frames, replies)
         return encode(value), command.expected
 
-    def mutate(self, command, cache_enabled, reset_cache, isolated, *, force_reset_cache=False):
+    def prepare(self, command):
+        """Leave votes pending until the owner has collected every group's vote."""
         prepared = self.call("prepare", command)
         rejected, failures = {}, []
         for label, frame in prepared.items():
@@ -282,34 +283,43 @@ class Participants:
         )
         if class_witness_disagrees(prepared, rejected, result):
             result = class_witness_rejection(command, rejected)
-        if result is not None:
-            cancelled = self.call("cancel_prepare", command)
-            _require_settled(
-                "preflight cancellation was not verified by all participants",
-                [failure_entry(command, "cancel_prepare", frame, "field_mismatch", "conflict",
-                               ("result",))
-                 for label, frame in cancelled.items()
-                 if frame["result"] is not (label not in rejected)],
-            )
-            return result, command.expected
+        if result is None:
+            plans = {label: (f["result"].get("capture_plan"), f["result"].get("release_old", False))
+                     for label, f in prepared.items() if f["role"] == "worker"}
+            if plans:
+                first = next(iter(plans.values()))
+                _require_settled(
+                    "workers did not agree on the recapture plan",
+                    [failure_entry(command, "prepare", prepared[label],
+                                   "field_mismatch", "conflict",
+                                   [key for key, value, expected in zip(
+                                       ("capture_plan", "release_old"), plan, first
+                                   ) if value != expected])
+                     for label, plan in plans.items() if plan != first],
+                )
+        return result, frozenset(rejected)
 
-        plans = {label: (f["result"].get("capture_plan"), f["result"].get("release_old", False))
-                 for label, f in prepared.items() if f["role"] == "worker"}
-        if plans:
-            first = next(iter(plans.values()))
-            _require_settled(
-                "workers did not agree on the recapture plan",
-                [failure_entry(command, "prepare", prepared[label], "field_mismatch", "conflict",
-                               [key for key, value, expected in zip(
-                                   ("capture_plan", "release_old"), plan, first
-                               ) if value != expected])
-                 for label, plan in plans.items() if plan != first],
-            )
-        remaining(command.deadline)
-        _require(not isolated(), "mutation control was isolated before commit")
-        if cache_enabled or force_reset_cache:
-            _require(reset_cache() is True, "engine did not reset the idle prefix cache")
+    def abort_prepare(self, command, rejected):
+        cancelled = self.call("cancel_prepare", command)
+        _require_settled(
+            "preflight cancellation was not verified by all participants",
+            [failure_entry(command, "cancel_prepare", frame, "field_mismatch", "conflict",
+                           ("result",))
+             for label, frame in cancelled.items()
+             if frame["result"] is not (label not in rejected)],
+        )
 
+    def finalize(self, command):
+        finalized = self.call("finalize", command)
+        _require_settled(
+            "commit finalization did not reach every participant",
+            [failure_entry(command, "finalize", frame, "field_mismatch", "conflict",
+                           ("result",))
+             for frame in finalized.values() if frame["result"] is not True],
+        )
+
+    def commit(self, command, cache_enabled, *, allow_rollback=False):
+        """Retain reversal state until a separate finalize decision."""
         committed = self.call("commit", command, cache_enabled)
         failures = [failure_entry(command, "commit", frame, "missing_receipt", frame["error"])
                     for frame in committed.values() if frame["error"] is not None]
@@ -325,19 +335,17 @@ class Participants:
             r["code"] == "ok" and r["phase"] == "committed" for r in replies.values()
         ):
             result = encode(self._mutation_receipt(command, committed, replies, "ok", settled))
-            finalized = self.call("finalize", command)
-            _require_settled(
-                "commit finalization did not reach every participant",
-                [failure_entry(command, "finalize", frame, "field_mismatch", "conflict",
-                               ("result",))
-                 for frame in finalized.values() if frame["result"] is not True],
-            )
             return result, settled
         failures.extend(failure_entry(
             command, "commit", committed[label], "field_mismatch", reply["code"], ("code", "phase"),
-        ) for label, reply in replies.items() if reply["code"] != "ok")
-        if cache_enabled or force_reset_cache:
-            _require_settled("commit failed after prefix cache reset", failures)
+        ) for label, reply in replies.items()
+                        if reply["code"] != "ok" or reply["phase"] != "committed")
+        if not allow_rollback:
+            reason = (
+                "commit failed after prefix cache reset" if cache_enabled else "group commit failed"
+            )
+            _require_settled(reason, failures)
+            raise BoxError("in_doubt", reason)
         try:
             reversed_frames = self.call("rollback", command)
             reversed_replies = self._replies(command, "rollback", reversed_frames)
@@ -360,6 +368,23 @@ class Participants:
         doc["details"]["commit_errors"] = _collect_commit_errors(committed, replies)
         doc["details"]["failure_diagnostics"] = pack_failure_diagnostics(failures)
         return encode(doc), settled
+
+    def mutate(self, command, cache_enabled, reset_cache, isolated, *, force_reset_cache=False):
+        refusal, rejected = self.prepare(command)
+        if refusal is not None:
+            self.abort_prepare(command, rejected)
+            return refusal, command.expected
+        remaining(command.deadline)
+        _require(not isolated(), "mutation control was isolated before commit")
+        if cache_enabled or force_reset_cache:
+            _require(reset_cache() is True, "engine did not reset the idle prefix cache")
+
+        result, settled = self.commit(
+            command, cache_enabled, allow_rollback=not (cache_enabled or force_reset_cache),
+        )
+        if decode(result)["code"] == "ok":
+            self.finalize(command)
+        return result, settled
 
     def _mutation_receipt(self, command, frames, replies, code, settled):
         canonical, groups, bindings, hashes, structures = None, {}, {}, {}, {}

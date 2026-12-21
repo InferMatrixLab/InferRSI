@@ -99,13 +99,15 @@ def test_snapshot_round_trip_and_missing_start(tmp_path, monkeypatch, capsys):
 
 def test_ready_observations_are_advisory_and_keep_the_report_pair():
     path = Path(__file__).resolve().parents[2] / ".github/workflows/ci-ready.yml"
-    steps = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]["full-check"]["steps"]
+    jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    steps = jobs["pytest-shards"]["steps"]
     index = next(i for i, step in enumerate(steps) if step.get("id") == "parallel-tests")
     tests, upload = steps[index:index + 2]
     before, after = [s for s in steps if "ready_runner_counters.py" in s.get("run", "")]
-    serial = next(s for s in steps if "pytest -rs -m serial" in s.get("run", ""))
+    assert jobs["full-check"]["needs"] == "pytest-shards"
+    assert any("pytest -rs -m serial" in s.get("run", "") for s in jobs["full-check"]["steps"])
     assert steps.index(before) < index
-    assert index + 1 < steps.index(after) < steps.index(serial)
+    assert index + 1 < steps.index(after)
     assert before["continue-on-error"] and after["continue-on-error"]
     assert not tests.get("continue-on-error")
     assert upload["if"] == "always()"

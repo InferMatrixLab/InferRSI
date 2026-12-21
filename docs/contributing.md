@@ -339,6 +339,14 @@ The ready test and installed-package jobs cover the declared minimum Python
 3.10 alongside Python 3.11. This matrix does not certify later Python releases
 or accelerator runtime compatibility.
 
+Ready runs parallel pytest in three module groups per Python version. Each
+`ready-pytest-<python>-parallel-<group>` artifact contains JUnit and log output,
+plus the finished node IDs on success. The two required `full-check` jobs wait
+for the entire matrix. Each compares its interpreter's reports with a fresh
+unsharded collection, rejects missing, repeated or misplaced items and runs the
+serial suite on its own runner. The separate architecture check remains advisory.
+This trades extra runner starts and collection work for shorter elapsed time.
+
 The ready `host-compatibility` jobs on Windows and macOS are **advisory and
 non-blocking**. They continue to run the selected host tests and installed-wheel
 checks and retain available logs and artifacts, with job-level

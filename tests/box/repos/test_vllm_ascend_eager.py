@@ -2139,3 +2139,29 @@ def test_ascend_worker_allows_external_runtime_imports_and_blocks_disallowed_edi
         for key in list(sys.modules):
             if key == ext_pkg or key.startswith(f"{ext_pkg}."):
                 sys.modules.pop(key, None)
+
+
+@pytest.mark.parametrize("role", ["kv_producer", "kv_consumer"])
+def test_pd_role_is_explicit_and_preserves_single_service_kv_refusal(role):
+    worker, ascend = _eager_worker_stub()
+    extra = {"pull_receipt_dir": "private-fixture", "pull_transfer_mode": "request"}
+    transfer = worker.vllm_config.kv_transfer_config = NS(
+        kv_connector="MooncakeConnectorV2", kv_role=role, kv_load_failure_policy="fail",
+        kv_connector_extra_config=extra,
+    )
+    with pytest.raises(BoxError, match="KV transfer"):
+        validate_eager_worker(worker, ascend_config=ascend)
+    validate_eager_worker(worker, ascend_config=ascend, pd_role=role)
+    other = "kv_producer" if role == "kv_consumer" else "kv_consumer"
+    with pytest.raises(BoxError, match="Mooncake"):
+        validate_eager_worker(worker, ascend_config=ascend, pd_role=other)
+    for change in ({"use_layerwise": True}, {"local_decode_benchmark": True},
+                   {"pull_transfer_mode": "batch"}, {"pull_receipt_dir": None}):
+        transfer.kv_connector_extra_config = {**extra, **change}
+        with pytest.raises(BoxError, match="Mooncake"):
+            validate_eager_worker(worker, ascend_config=ascend, pd_role=role)
+    if role == "kv_consumer":
+        transfer.kv_connector_extra_config = extra
+        transfer.kv_load_failure_policy = "recompute"
+        with pytest.raises(BoxError, match="Mooncake"):
+            validate_eager_worker(worker, ascend_config=ascend, pd_role=role)
