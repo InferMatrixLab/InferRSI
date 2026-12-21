@@ -36,6 +36,20 @@ To prepare the files without executing an attempt:
 python external_service_cpu/prepare.py another-new-directory
 ```
 
+Use `prepare.py --fixed-requests another-new-directory` to select the separate
+v2 fixed-request protocol. The prepared evaluation configuration freezes each
+scenario's request IDs, groups, timing unit and nearest-rank P95 rule. Each
+measured repetition returns an outcome and duration for every planned ID.
+Warmup output does not enter the calculation.
+
+Before using P95 to judge a candidate or final, InferRSI verifies the reported
+counts and latency against the individual outcomes and checks the exact success
+IDs against the applicable references in the same scenario and repetition.
+Invalid evidence or a changed success set yields `INCONCLUSIVE` with a reason
+and the observed group completion rates. Online evaluation and retained replay
+use the same rule. Runners that only support service evaluation schema v1
+reject v2 plans. The original preparation command still creates a v1 plan.
+
 Preparation times both integer algorithms with the thread CPU clock, which excludes time spent waiting to be scheduled on a shared runner. This projects compute time on a dedicated core. The service still measures elapsed wall time. Preparation saves the repeated baseline samples, formula timings and protocol snapshot under `calibration/`. The example proposes a 50% reduction in compute time. The ordinary target-review gate checks that proposal against the local measurements before launch.
 
 If the gate reports `indistinguishable_from_baseline`, inspect `baseline_samples` in

@@ -21,9 +21,11 @@ def functional_calibration(root, protocol):
     ))
 
 
-def test_external_service_walkthrough(tmp_path):
+@pytest.mark.parametrize("fixed_requests", [False, True], ids=["v1", "fixed-requests-v2"])
+def test_external_service_walkthrough(tmp_path, fixed_requests):
     example = Path(__file__).resolve().parents[2] / "trace/external_service_cpu"
-    result = checker.verify(tmp_path, example, calibrate=functional_calibration)
+    result = checker.verify(tmp_path, example, calibrate=functional_calibration,
+                            fixed_requests=fixed_requests)
     assert result["cancelled_owned_cleanup_verified"] is True
 
 

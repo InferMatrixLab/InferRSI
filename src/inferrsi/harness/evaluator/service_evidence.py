@@ -4,6 +4,7 @@ from pathlib import Path
 
 from ..records import service_io
 from . import reference_guard, service
+from .service_requests import INCOMPARABLE_REASONS
 
 
 def service_short_check(plan, job):
@@ -588,6 +589,13 @@ def evaluation_reason(root, plan, record):
         )
         if gate != assessed["performance"]:
             return "unverifiable_evaluation_evidence"
+        if gate.get("inconclusive"):
+            decision = service.service_measurement_decision(
+                role, record.get("reference_kind"), gate, settings["quality"]
+            )
+            if assessed != decision.assessment or execution["quality_score"] is not None:
+                return "unverifiable_evaluation_evidence"
+            return None
         # Legacy condition refreshes and the independent final baseline collect performance only.
         if record.get("reference_kind") in ("parent", "final_baseline"):
             if assessed["verdict"] != "PASS" or execution["quality_score"] is not None:
@@ -706,7 +714,10 @@ def service_settlement_reason(root, plan, state, record):
     if (kind in ("baseline", "round")
             and assessed["reason"] in reference_guard.REFERENCE_BLOCK_REASONS):
         return evaluation_reason(root, plan, record)
-    if kind not in ("baseline", "round", "final") or assessed["verdict"] not in ("PASS", "FAIL"):
+    if kind not in ("baseline", "round", "final") or (
+        assessed["verdict"] not in ("PASS", "FAIL")
+        and assessed["reason"] not in INCOMPARABLE_REASONS
+    ):
         return None
     if (kind == "round" and assessed["verdict"] == "FAIL"
             and (record.get("static_check", {}).get("status") == "rejected"

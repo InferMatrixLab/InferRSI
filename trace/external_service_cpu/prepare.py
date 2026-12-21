@@ -26,11 +26,17 @@ def write_calibration(root, protocol):
     revision = subprocess.check_output(
         ["git", "-C", str(root / "project"), "rev-parse", "HEAD"], text=True
     ).strip()
-    compute = runpy.run_path(str(protocol / "protocol.py"))["compute"]
+    driver = runpy.run_path(str(protocol / "protocol.py"))
+    compute = driver["compute"]
     faster = {**config, "algorithm": "formula"}
     assert compute(config) == compute(faster)
 
     def samples(variant):
+        if settings["schema_version"] == 2:
+            manifest = settings["scenarios"][0]["fixed_requests"]["manifest"]
+            return [driver["measure_fixed_requests"](
+                variant, manifest, clock=time.thread_time,
+            )["seconds"] for _ in range(3)]
         timer = timeit.Timer(lambda: compute(variant), timer=time.thread_time)
         return [median(timer.repeat(repeat=5, number=32)) / 32 for _ in range(3)]
 
@@ -75,7 +81,7 @@ def write_calibration(root, protocol):
     )
 
 
-def prepare(root, *, with_calibration=True):
+def prepare(root, *, with_calibration=True, fixed_requests=False):
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=False)
     project, protocol = root / "project", root / "protocol"
@@ -184,6 +190,15 @@ def prepare(root, *, with_calibration=True):
             "threshold": 1,
         },
     }
+    if fixed_requests:
+        manifest = {f"{group}-{index}": group for group in ("short", "long") for index in range(5)}
+        specification = {"manifest": manifest, "timing_unit": "s", "percentile": "nearest_rank_p95"}
+        settings.update(schema_version=2, protocol_id="external-cpu-fixed-requests-v2")
+        settings["scenarios"][0].update(requests=len(manifest), required_successes=8,
+                                        fixed_requests=specification)
+        for role in ("baseline", "candidate", "final"):
+            settings["sampling"][role]["repetitions"] = 3
+        (protocol / "fixed-requests.json").write_text(json.dumps(specification), encoding="utf-8")
     (root / "evaluation.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
     if with_calibration:
         calibrate(root, protocol)
@@ -193,9 +208,10 @@ def prepare(root, *, with_calibration=True):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="new directory outside the InferRSI checkout")
+    parser.add_argument("--fixed-requests", action="store_true", help="prepare the v2 P95 example")
     parser.add_argument("--calibrate-protocol", type=Path, help="measure a prepared CPU protocol")
     args = parser.parse_args()
     if args.calibrate_protocol:
         write_calibration(args.directory, args.calibrate_protocol)
     else:
-        print(prepare(args.directory))
+        print(prepare(args.directory, fixed_requests=args.fixed_requests))

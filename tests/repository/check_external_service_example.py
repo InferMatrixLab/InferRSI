@@ -14,6 +14,7 @@ from inferrsi.harness.manager import (
     BaselineSession,
     DiagnoseSession,
     EvaluateSessionRound,
+    FinalizeSession,
     RecoverSession,
     SessionStatus,
     StartProjectSession,
@@ -72,7 +73,7 @@ def assert_precheck_rejection(session):
     assert service.get("owner_path") is None, service
 
 
-def verify(directory, example, *, calibrate=None):
+def verify(directory, example, *, calibrate=None, fixed_requests=False):
     # Copy the example outside the checkout before importing it.
     copied = directory / "example"
     shutil.copytree(example, copied)
@@ -83,7 +84,9 @@ def verify(directory, example, *, calibrate=None):
         calibrate = setup.calibrate
 
     def start(name, **config):
-        root = setup.prepare(directory / name, with_calibration=False)
+        root = setup.prepare(
+            directory / name, with_calibration=False, fixed_requests=fixed_requests,
+        )
         if config:
             commit(root / "project", **config)
         moved = root / "moved protocol"
@@ -133,13 +136,20 @@ def verify(directory, example, *, calibrate=None):
         record = json.loads(path.read_text(encoding="utf-8"))
         assert record["cleanup_verified"] is True, record
         measurements = list(path.parent.glob("measure-*/result.json"))
-        assert len(measurements) == 1, str(path)
+        assert len(measurements) == (3 if fixed_requests else 1), str(path)
         measured = json.loads(measurements[0].read_text(encoding="utf-8"))
         configurations.append(measured["observed_config"]["label"])
         assert measured["scenarios"]["sum"]["seconds"] > 0
         assert measured["client_roundtrip_seconds"] > 0
         assert measured["timing_boundary"].startswith("server compute only")
+        if fixed_requests:
+            assert record["assessment"]["verdict"] == "PASS", record["assessment"]
+            for cohort in record["measurements"]["request_cohorts"]["sum"]:
+                assert len(cohort["success_ids"]) == 10 and not cohort["errors"]
     assert sorted(configurations) == ["A", "B"]
+    if fixed_requests:
+        final = operation(FinalizeSession(session=root / "session", reason="CPU example final"))
+        assert final["final"]["assessment"]["verdict"] == "PASS", final["final"]
 
     rejected = start("rejected", allow=False)
     operation(BaselineSession(session=rejected / "session"))

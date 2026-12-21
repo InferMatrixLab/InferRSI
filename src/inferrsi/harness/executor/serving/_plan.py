@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ...evaluator.reference_guard import validate_reference_guard
+from ...evaluator.service_requests import FIXED_REQUEST_SCHEMA, validate_fixed_requests
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, private_git_environment, retain, stage_frozen_inputs
@@ -180,8 +181,12 @@ def validate_service_settings(
     for name in ("conditions", "commands", "sampling", "quality", "stagnation"):
         if not isinstance(settings.get(name), dict):
             raise ValueError(f"{name} must be an explicit object")
-    if type(settings.get("schema_version")) is not int or settings["schema_version"] != 1:
-        raise ValueError("Service evaluation schema_version must be 1")
+    version = settings.get("schema_version")
+    if type(version) is not int or version not in (1, FIXED_REQUEST_SCHEMA):
+        raise ValueError("Unsupported service evaluation schema_version")
+    fixed = version == FIXED_REQUEST_SCHEMA
+    if fixed and (staged or "staged_evaluation" in settings or "screening" in settings):
+        raise ValueError("Fixed requests require ordinary service evaluation without screening")
     if not isinstance(settings.get("protocol_id"), str) or not settings["protocol_id"].strip():
         raise ValueError("Explicit protocol_id required")
     validate_service_conditions(settings.get("conditions"))
@@ -239,6 +244,8 @@ def validate_service_settings(
         ):
             raise ValueError("Declare scenario workload, request and success counts")
         ids.append(item["id"])
+        if fixed:
+            validate_fixed_requests(item)
     if len(set(ids)) != len(ids):
         raise ValueError("Duplicate scenario")
     objectives = settings.get("objectives")
@@ -285,6 +292,13 @@ def validate_service_settings(
             if not service_io.finite_number(obj.get(key)) or obj[key] < 0:
                 raise ValueError(f"Nonnegative finite {key} required")
     ranking = settings.get("ranking")
+    if fixed:
+        units = {s["id"]: s["fixed_requests"]["timing_unit"] for s in scenarios}
+        if sorted(obj["scenario"] for obj in objectives) != sorted(ids) or any(
+            obj["direction"] != "minimize" or obj["unit"] != units[obj["scenario"]]
+            for obj in objectives
+        ):
+            raise ValueError("Fixed requests require one P95 latency objective per scenario")
     if len(set(names)) != len(names) or not any(obj["gain"] for obj in objectives):
         raise ValueError("Unique objectives and at least one gain objective required")
     if (

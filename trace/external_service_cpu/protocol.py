@@ -26,6 +26,35 @@ def compute(config):
     raise ValueError("Unknown example algorithm")
 
 
+def measure_fixed_requests(config, manifest, *, clock=time.perf_counter):
+    results = []
+    for request_id, group in manifest.items():
+        units = config["units"] * (4 if group == "long" else 1)
+        workload = {**config, "units": units}
+        started = clock()
+        try:
+            compute(workload)
+        except TimeoutError:
+            status = "timeout"
+        except (ArithmeticError, ValueError):
+            status = "failure"
+        else:
+            status = "success"
+        elapsed = max(clock() - started, 1e-12)
+        results.append({"id": request_id, "status": status, "duration": elapsed})
+    successful = sorted(row["duration"] for row in results if row["status"] == "success")
+    rank = (95 * len(successful) + 99) // 100
+    return {
+        "workload": "integer-sum-squares",
+        "requests": len(manifest),
+        "successes": len(successful),
+        "seconds": successful[rank - 1] if successful else None,
+        "units": {"compute": "s"},
+        "timing_unit": "s",
+        "request_results": results,
+    }
+
+
 def main():
     phase, candidate, repository, request_file, receipt, result = sys.argv[1:]
     candidate, repository, request_file, receipt, result = map(
@@ -56,6 +85,11 @@ def main():
         write(result, body)
         return
 
+    fixed_path = Path(__file__).with_name("fixed-requests.json")
+    manifest = json.loads(fixed_path.read_text(encoding="utf-8"))["manifest"] if (
+        fixed_path.is_file()
+    ) else None
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -72,18 +106,21 @@ def main():
                     loaded_revision=request["revision"],
                 )
             elif stage in ("warmup", "measure"):
-                started = time.perf_counter()
-                compute(config)
-                elapsed = max(time.perf_counter() - started, 1e-12)
-                body["scenarios"] = {
-                    "sum": {
-                        "workload": "integer-sum-squares",
-                        "requests": 1,
-                        "successes": 1,
-                        "seconds": elapsed,
-                        "units": {"compute": "s"},
+                if manifest is not None and stage == "measure":
+                    body["scenarios"] = {"sum": measure_fixed_requests(config, manifest)}
+                else:
+                    started = time.perf_counter()
+                    compute(config)
+                    elapsed = max(time.perf_counter() - started, 1e-12)
+                    body["scenarios"] = {
+                        "sum": {
+                            "workload": "integer-sum-squares",
+                            "requests": 1,
+                            "successes": 1,
+                            "seconds": elapsed,
+                            "units": {"compute": "s"},
+                        }
                     }
-                }
                 body["timing_boundary"] = "server compute only; excludes HTTP, startup and quality"
             elif stage == "quality":
                 n = config["units"]
