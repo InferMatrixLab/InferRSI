@@ -142,7 +142,7 @@ point.
 
 Run from the InferRSI checkout on Linux with one allocated 64 GiB Ascend A2.
 The [task manifest](../../src/inferrsi/benchmark/tasks/vllm-omni-minicpmo-duplex-npu/task.json)
-pins the [vLLM-Omni source](https://github.com/vllm-project/vllm-omni/tree/b164fea797531c1fa10f8b87829632cad006b9fc),
+pins the [Day 0 branch](https://github.com/Bounty-hunter/vllm-omni/tree/2098751c573ac3f86ad115d9605df2f8720b6e17),
 the upstream `response_required_16k.wav` fixture and the
 [model assets](https://modelscope.cn/models/OpenBMB/MiniCPM-o-4_5).
 Use a trusted, read-only local checkpoint including `assets/HT_ref_audio.wav`
@@ -150,21 +150,23 @@ and `assets/token2wav/`. The server enables remote model code. Review patches
 before execution and isolate the machine from credentials and unrelated data.
 
 Load CANN and the matching NNAL ATB environment (`libatb.so`) before starting.
-Prepare a vLLM 0.31 environment with torch and torch-npu 2.10, a matching
-vllm-ascend worker, Transformers 5.14.1, tokenizers 0.22.2, websockets,
+Prepare a vLLM 0.34.0 environment with torch 2.10, torch-npu 2.10.0.post7,
+vllm-ascend 0.34.0rc1, Transformers 5.19.0, tokenizers 0.23.3, websockets,
 soundfile, torchaudio, step-audio2 1.0.0, s3tokenizer 0.3.0, ONNX, ONNX Runtime
-and HyperPyYAML. The pinned engine imports `vllm_ascend.worker.model_runner_v1`.
-For a 0.31.0rc1 installation that ships `worker.v1.model_runner`, use a private
-environment with a compatibility module at `vllm_ascend/worker/model_runner_v1.py`
-that re-exports `NPUModelRunner`, `SEQ_LEN_WITH_MAX_PA_WORKSPACE` and
-`graph_capture` from `vllm_ascend.worker.v1.model_runner`.
+and HyperPyYAML. The baseline starts from [release/v0.34.0](https://github.com/vllm-project/vllm-omni/tree/438d9dc4f0ecef4611848403e189bf71199957e4).
+It switches the Ascend deployment to eager single-step execution and disables
+Code2Wav graphs, fusion and cross-bucket batching. It retains MRv2, duplex
+fixes, the release sampling parameters, five flow steps and codec chunk size.
+Day 0 describes this execution profile. The release still contains its optimized
+implementations. Use a new baseline for this version of the benchmark.
 
 ```bash
 work=$(mktemp -d)
 task=vllm-omni-minicpmo-duplex-npu
 export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
-git clone --filter=blob:none --no-checkout https://github.com/vllm-project/vllm-omni "$work/engine"
-git -C "$work/engine" switch --detach b164fea797531c1fa10f8b87829632cad006b9fc
+git clone --filter=blob:none --no-checkout --single-branch \
+    --branch baseline/minicpmo-4.5-duplex-day0-v0.34.0 https://github.com/Bounty-hunter/vllm-omni "$work/engine"
+git -C "$work/engine" switch --detach 2098751c573ac3f86ad115d9605df2f8720b6e17
 model=/path/to/MiniCPM-o-4_5
 args=(--repo "$work/engine" --model "$model")
 python -m inferrsi benchmarks run "$task" "${args[@]}" --output-dir "$work/base"
@@ -172,7 +174,7 @@ python -m inferrsi benchmarks run "$task" "${args[@]}" --reference "$work/base" 
     --candidate "src/inferrsi/benchmark/tasks/$task/baseline.py" --output-dir "$work/control"
 ```
 
-Allow up to 15 minutes for server startup on a cold host. Use a fresh output
+Allow up to 20 minutes for server startup on a cold host. Use a fresh output
 directory for every invocation. An offline source export
 with the same `vllm_omni/` tree and fixture also works. Each run starts a fresh
 three-stage server. The client streams 16 kHz mono PCM16 every 200 ms to
@@ -193,8 +195,9 @@ For an [iterative session](optimization-benchmarks.md), pass
 `--evaluation-args "--repo $work/engine --model $model --reference $work/base"`
 and the same task name. Keep the reference and engine clean. Edit a separate
 checkout and encode the cumulative staged Git diff as a single Python string
-literal in `candidate.py`, as in the Qwen example below. Only Python source
-under `vllm_omni/` may change.
+literal in `candidate.py`, as in the Qwen example below. In addition to Python
+source under `vllm_omni/`, the task permits only the NPU execution options
+listed in [TASK.md](../../src/inferrsi/benchmark/tasks/vllm-omni-minicpmo-duplex-npu/TASK.md).
 
 ## Qwen-Image 2.1 Turbo HTTP
 

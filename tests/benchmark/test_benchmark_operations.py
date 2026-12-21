@@ -20,7 +20,7 @@ PACKAGED_WORKLOADS = {
     "qwen3-tts-npu": "qwen3-tts-npu-v2",
     "qwen4-35b-pd-decode-npu": "qwen4-35b-pd-decode-npu-v1",
     "qwen4-35b-ttft-npu": "qwen4-35b-ttft-npu-v1",
-    "vllm-omni-minicpmo-duplex-npu": "vllm-omni-minicpmo-duplex-npu-v1",
+    "vllm-omni-minicpmo-duplex-npu": "vllm-omni-minicpmo-duplex-npu-v2",
     "vllm-omni-qwen-image-npu": "vllm-omni-qwen-image-npu-v1",
 }
 

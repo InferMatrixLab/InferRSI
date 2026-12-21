@@ -25,9 +25,13 @@ one chunk or more. Missing evidence is INCONCLUSIVE and earns no score.
 Both captures must identify the same device model and runtime package
 versions, including the vLLM core and vllm-ascend separately.
 
-Use the engine revision in task.json. Submit only cumulative Python source
-changes under vllm_omni/ as one Git diff encoded as a string literal in
-candidate.py. Keep the supplied baseline checkout clean. Do not change the
+Use the pinned 0.34 Day 0 branch in task.json. It retains the upstream MRv2
+duplex implementation and starts with eager execution, single-step decoding
+and CFM fusion disabled. Submit a cumulative Git diff as a string literal
+in candidate.py. Only Python sources under vllm_omni/ and the execution
+options in the NPU section of the pinned deployment may change. These cover
+graph replay, CFM batching and fusion, and the release eight-token ngram
+profiles. Keep the supplied baseline checkout clean. Do not change the
 model, precompute a response, special-case the fixture, replay cached results,
 change the client or move work outside the timer.
 

@@ -256,6 +256,36 @@ def test_checkout_binds_source_and_restricts_edits(entry, tmp_path, monkeypatch)
         checkout(repo, tmp_path / "dirty", b"")
 
 
+def test_day_zero_deploy_allows_execution_changes_only(entry, tmp_path):
+    extra = dict.fromkeys(("enable_hift_graph", "enable_cfm_graph",
+                           "enable_code2wav_encoder_graph", "cfm_fused_body",
+                           "cfm_cross_bucket_merge", "cfm_npu_cross_reference_batching",
+                           "cfm_graph_precapture_at_init"), False)
+    stages = [{"stage_id": i, "enforce_eager": True,
+               "compilation_config": {"cudagraph_mode": "NONE"}} for i in range(2)]
+    stages[0]["additional_config"] = {"encoder_enable_npu_graph": False}
+    stages.append({"stage_id": 2, "additional_config": {"code2wav_enable_npu_graph": False}})
+    npu = {"stages": stages, "connectors": {"connector_of_shared_memory": {"extra": extra}}}
+    deploy = {"platforms": {"npu": npu}, "session_mode": "duplex"}
+    path = tmp_path / "profile.yaml"
+    put(path, deploy)
+    frozen = entry["fixed_deployment"](path)
+    extra["enable_hift_graph"] = True
+    stages[1]["enforce_eager"] = False
+    stages[1]["compilation_config"]["cudagraph_mode"] = "FULL_DECODE_ONLY"
+    stages[1]["speculative_config"] = {"method": "ngram", "num_speculative_tokens": 7,
+                                       "prompt_lookup_min": 1, "prompt_lookup_max": 1}
+    put(path, deploy)
+    assert entry["fixed_deployment"](path) == frozen
+    extra["token2wav_n_timesteps"] = 1
+    put(path, deploy)
+    assert entry["fixed_deployment"](path) != frozen
+    stages[1]["speculative_config"]["num_speculative_tokens"] = 3
+    put(path, deploy)
+    with pytest.raises(ValueError, match="ngram"):
+        entry["fixed_deployment"](path)
+
+
 def test_reader_runs_during_input_and_excludes_credentials(entry, monkeypatch):
     client = sys.modules["client"]
     monkeypatch.setitem(client.MEASURE, "chunk_ms", 1)

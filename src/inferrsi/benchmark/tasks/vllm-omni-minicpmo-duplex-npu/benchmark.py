@@ -20,6 +20,37 @@ from client import replay
 from optimization import RUNTIME_PACKAGES, SPEC, evaluate, inspect_run, parser, read_patch, sha
 
 
+def fixed_deployment(path):
+    """Strip only the Ascend execution options allowed to vary from Day 0."""
+    import yaml
+
+    deploy = yaml.safe_load(path.read_bytes())
+    npu = deploy["platforms"]["npu"]
+    extra = npu["connectors"]["connector_of_shared_memory"]["extra"]
+    for key in ("enable_hift_graph", "enable_cfm_graph", "enable_code2wav_encoder_graph",
+                "cfm_fused_body", "cfm_cross_bucket_merge", "cfm_npu_cross_reference_batching",
+                "cfm_graph_precapture_at_init"):
+        if type(extra.pop(key)) is not bool:
+            raise ValueError(f"Invalid graph switch: {key}")
+    thinker, talker, vocoder = npu["stages"]
+    for stage in (thinker, talker):
+        if type(stage.pop("enforce_eager")) is not bool:
+            raise ValueError("Invalid execution mode")
+        mode = stage["compilation_config"].pop("cudagraph_mode")
+        if mode not in ("NONE", "FULL_DECODE_ONLY", "PIECEWISE"):
+            raise ValueError("Invalid decode graph mode")
+        if "speculative_config" in stage:
+            spec = stage.pop("speculative_config")
+            if spec != {"method": "ngram", "num_speculative_tokens": 7,
+                        "prompt_lookup_min": 1, "prompt_lookup_max": 1}:
+                raise ValueError("Only the release ngram profile is allowed")
+    for stage, key in ((thinker, "encoder_enable_npu_graph"),
+                       (vocoder, "code2wav_enable_npu_graph")):
+        if type(stage["additional_config"].pop(key)) is not bool:
+            raise ValueError(f"Invalid graph switch: {key}")
+    return json.dumps(deploy, sort_keys=True, allow_nan=False)
+
+
 def checkout(repo, engine, patch):
     """Accept a checkout or offline export. Never import the caller's working tree."""
     scope = SPEC["scope"]
@@ -42,9 +73,14 @@ def checkout(repo, engine, patch):
         git("apply", "--index", "--whitespace=nowarn", "-", data=patch)
         paths = git("diff", "--name-only", "--no-renames", "-z", "--cached",
                     git_base).split(b"\0")[:-1]
-        if not paths or any(not path.startswith(scope.encode()) or not path.endswith(b".py")
+        deploy = SPEC["deploy"]
+        if not paths or any(not path.startswith(scope.encode())
+                            or not (path.endswith(b".py") or path == deploy.encode())
                             or (engine / os.fsdecode(path)).is_symlink() for path in paths):
-            raise ValueError("Only Python source changes inside vllm_omni/ are allowed")
+            raise ValueError("Only Python sources and the MiniCPM NPU profile are allowed")
+        if (deploy.encode() in paths
+                and fixed_deployment(engine / deploy) != fixed_deployment(repo / deploy)):
+            raise ValueError("Only NPU execution options may change")
     return tree()
 
 
@@ -55,6 +91,7 @@ def server(engine, model, log):
         port = sock.getsockname()[1]
     cmd = [sys.executable, "-m", "vllm_omni.entrypoints.cli.main", "serve", str(model),
            "--omni", "--host", "127.0.0.1", "--port", str(port), "--trust-remote-code",
+           "--stage-init-timeout", "720", "--init-timeout", "1140",
            "--deploy-config", SPEC["deploy"], "--served-model-name", SPEC["model"]]
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "HF_HUB_OFFLINE": "1",
            "PYTHONPATH": os.pathsep.join([str(engine), os.environ.get("PYTHONPATH", "")])}
@@ -62,7 +99,7 @@ def server(engine, model, log):
         proc = subprocess.Popen(cmd, cwd=engine, env=env, start_new_session=True,
                                 stdout=stream, stderr=subprocess.STDOUT)
         try:
-            deadline = time.monotonic() + 900
+            deadline = time.monotonic() + 1200
             while proc.poll() is None and time.monotonic() < deadline:
                 try:
                     with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2):
