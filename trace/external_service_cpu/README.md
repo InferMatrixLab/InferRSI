@@ -135,7 +135,7 @@ For the full protocol, source binding, reference policy and cleanup budget, see
 
 ```text
 python -m pytest tests/apps/test_external_service_example.py -q
-ruff check workloads/external_service_cpu tests/apps/test_external_service_example.py tests/repository/check_external_service_example.py
+ruff check trace/external_service_cpu tests/apps/test_external_service_example.py tests/repository/check_external_service_example.py
 ```
 
 Loopback sockets and Windows Job/process-group access must be available. A host

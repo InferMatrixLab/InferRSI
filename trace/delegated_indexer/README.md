@@ -27,7 +27,7 @@ has a 4 MiB limit. Lower the hit limit if preparation exceeds it.
    A host with its own tool system can wrap the equivalent CLI directly.
 
    ```bash
-   python /path/to/workloads/delegated_indexer/worker.py --session "$SESSION" --ticket "$ticket"
+   python /path/to/trace/delegated_indexer/worker.py --session "$SESSION" --ticket "$ticket"
    ```
 
    Internally the tool executes this command with the host-bound arguments.

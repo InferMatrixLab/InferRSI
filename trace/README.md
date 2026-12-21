@@ -1,14 +1,30 @@
-# Optimization traces
+# Case Trace
 
-Start here to find a reproducible case, a historical result or a reviewed trace.
-This is a checkout directory. Keep the Python standard library's `trace` name free.
+Use the **Case** selector in the [Dashboard](../docs/dashboard.md) to follow a
+search, open the selected attempt and inspect recorded timings. The automatic
+session page, static or live `inferrsi dashboard` and offline checkout review
+use the same [viewer](../src/inferrsi/apps/views/trace_dashboard.html).
+The native command also includes experiment details below the viewer.
 
-| Entry | Owner and intended use |
+## Checkout layout
+
+Each direct subdirectory of `trace/` represents one case. Keep runners, local
+fixtures and protocols beside their `case.json`. The checkout uses no intermediate
+source categories and no Python package named `trace`. The standard library
+owns that name.
+
+| Entry | What it describes |
 |---|---|
-| [Qwen A2](../workloads/qwen_image/) | [Ascend A2 journey](../docs/e2e-qwen-image-codex.md). Three separate one-round sessions, original receipts and independent cumulative retest. Run outputs stay private. |
-| [Workloads](../workloads/) | Runners, protocols, integration examples and explicitly exploratory observations. No run is implied by the presence of an example. |
-| [inventory.json](inventory.json) | Single validation inventory. Resolve bundle names under the original [evidence root](../evidence/). Keep historical paths, checksums, review ownership and public submission rules intact. |
-| [Packaged dashboard](../src/inferrsi/apps/views/trace_dashboard.html) | The checkout exporter embeds the selected review data. Open the generated HTML. For live or native session inspection use the [existing dashboard](../docs/dashboard.md). |
+| [qwen_image/case.json](qwen_image/case.json) | A checkout declaration. `case_id` matches the directory name. `name`, `kind`, `entrypoint` and `artifacts` describe the local files. |
+| [case_trace.schema.json](case_trace.schema.json) | JSON Schema for one **exported** Case Trace. A protocol with no run has empty attempts and no measured verdict. |
+| [inventory.json](inventory.json) | Validated references to the [immutable evidence](../evidence/) with the original review rules, relative paths and checksums. |
+
+Add a case by creating `trace/<case_id>/case.json` with `schema_version: 1`
+and tracked relative filenames. Use `protocol`, `example`, `diagnostic` or
+`exploratory` for `kind`. The [catalog](../tools/evidence/case_catalog.py)
+reads tracked declarations. Importing a new result format requires an explicit
+projection. Listing a file never executes the runner or authorizes raw data import.
+Keep user results in a session directory outside the checkout catalog.
 
 ## Default session artifacts
 
@@ -112,14 +128,13 @@ The Chrome Trace download keeps concurrent reads on separate tracks.
 
 ## Inspect task time
 
-The trace directory is flat. Workload code lives in [workloads](../workloads/), and frozen
-campaign bytes retain their original paths. The [local CPU example](../workloads/capture_cpu.py)
+The [local CPU example](skill_retrieval_cpu/capture_cpu.py)
 calls real InferRSI components on a small synthetic retrieval task. It starts only a
 loopback server and uses no model or device. Use Python 3.11+ with PyYAML installed.
 
 ```bash
 mkdir -p runs
-python workloads/capture_cpu.py --repo . --out runs/cpu.profile.json
+python trace/skill_retrieval_cpu/capture_cpu.py --repo . --out runs/cpu.profile.json
 python -m tools.evidence.trace_view --task-profile runs/cpu.profile.json --output runs/profile
 ```
 
@@ -155,7 +170,7 @@ Run `python -m pytest tests/repository/test_task_profile.py` for timing edge cas
 
 From a trusted checkout run the following offline commands. The second creates a **new**
 output directory. Each input is optional. Omitted datasets are never inferred from names.
-The inventory and A2 protocol remain visible with no selected runs.
+The inventory and all declared cases remain visible with no selected runs.
 
 ```bash
 python tools/evidence/validate_evidence.py
@@ -165,7 +180,7 @@ python -m tools.evidence.trace_view --output runs/trace-review \
 ```
 
 Open `runs/trace-review/index.html`. It embeds the same data as `trace.json`, works
-offline and opens GitHub only through explicit source links. The Git revision identifies
+offline and never sends session data. The Git revision identifies
 the source checkout base. Counts use tracked paths. The tool does not download external
 archives, execute a validator from a bundle or change any recorded verdict.
 
@@ -181,19 +196,33 @@ archives, execute a validator from a bundle or change any recorded verdict.
 
 ## Read a trace
 
-The view has `kind=trace_review`, `schema_version=1`, and `allowed_use=review_only`.
-Its `sources` list describes the catalog. Only `traces` contains selected details.
-Identity is scoped by source kind, root and relative `ref` within this snapshot.
-JSON pointers are zero-based. JSONL references use one-based line numbers.
-Do not join on a display name, a token in a candidate ID or a source hash alone.
+The JSON envelope is `trace_review` v2. Select a member of `cases[]` by its
+unique `case_id`. Each member follows [Case Trace v1](case_trace.schema.json).
+`sources` describes available checkout files. The session-only `history` stores
+the validated CLI clock window for the next refresh. The publisher's ownership
+marker is independent of the review schema version.
 
-| Collection | Relevant fields |
+| Within a case | Contract |
 |---|---|
-| Each trace | `kind`, `name`, `root`, `attempts`, `controls`, `verification`, `verdict`, `split`, `eligible_for_evolver`, `exclusion_reasons` |
-| Reconstructed campaign | `ordinal`, `campaign_round`, `candidate_id`, `session_alias`, `hypothesis`, `rationale`, `reason`, `next_step`, `log_ref`. The action taken, quality, performance and delivery verdict remain separate. |
-| Observations | `execution_metrics` retains recorded control values. `metrics` contains result rows with explicit scenario and control bindings. Do not count these two descriptions as independent trials. Empty means no matching row in the result table. |
-| VATS | `owner`, `phase`, `selection`, `candidate_sha256`, `result_sha256`, `score`, `verdict`. The trial verdict applies only to that evaluation. |
-| A2 | `stage`, loop `number`, `starting_source_sha256`, `candidate_sha256`, per-loop times, optional `reported_final`. The original reported verdict stays distinct from an independently verified verdict. |
+| `source`, `root`, `verification`, `verdict` | Source format, optional record root and independent verification status. A reported result alone cannot certify an evaluation. |
+| `attempts[]`, `controls[]` | Same row shape. `attempt_id` identifies an occurrence across both lists, including repeats. `round` and `candidate_id` can repeat. |
+| Decision | `phase`, `status`, `decision`, `verdict`, `performance_verdict` and `quality_verdict` are separate. `hypothesis`, `rationale`, `option_ids`, `knowledge_refs`, `reason` and `next_step` preserve the recorded choices. |
+| `metrics[]` | Each attempt or control carries measurements with `name`, `value`, `unit`, `ref` and `extensions`. The absence of a measurement never implies zero. |
+| `coverage` | Reports the search state, timing source and attempt, control and measured-attempt counts. |
+| `search_path`, `profile`, `feedback` | Independent, nullable projections. A standalone `--task-profile` receives its own case ID. No search or timing association is inferred from argument order. |
+| `extensions` | Source-only fields such as H3 `ordinal` and `log_ref`, VATS costs and digests, A2 `reported_final` or exploratory Inkling labels. |
+
+For H3, use `round` for the original campaign round and `extensions.ordinal`
+for the recorded attempt order. The control record's `extensions.execution_metrics`
+and the result table can describe the same measurement. Preserve both sources
+without counting them twice. JSON pointers are zero-based. JSONL references use
+one-based line numbers. The search graph links to a single attempt only when an
+explicit occurrence or a unique round and candidate pair resolves it.
+
+To migrate a v1 offline view, run the exporter again against its original inputs.
+Read `case.search_path` and `case.profile` instead of indexing separate top-level
+arrays. Managed sessions refresh on the next committed CLI operation and reuse
+valid timing history only. Existing self-contained offline pages remain readable.
 
 [Indexer evolution](../docs/guides/indexer-evolution.md) uses separately designated
 development sessions. The Indexer packer omits review exports even if a caller labels
@@ -205,13 +234,15 @@ for any performance claim.
 
 | Purpose | Entry |
 |---|---|
-| Qwen B300 HTTP campaign | [Runner](../workloads/qwen21_turbo_b300.py), [image gate](../workloads/qwen21_turbo_quality.py), [legacy adapter](../workloads/qwen21_turbo_validation_adapter.py). New campaigns need fresh frozen helpers. |
-| Multi-session protocol | [MiniMax-H3 nightly](../workloads/minimax_h3_nightly/README.md) |
-| Local integration | [External service](../workloads/external_service_cpu/README.md), [stream pool](../workloads/stream_pool_cpu/README.md), [Ascend build](../workloads/vllm_ascend_native_build/README.md) |
-| Knowledge retrieval | [Delegated Indexer](../workloads/delegated_indexer/README.md), [session assistance](../workloads/session_assist.md) |
-| Exploratory MLX observations | [Inkling](../workloads/inkling2_mini_mlx/README.md). Historical keep labels are superseded. |
+| Qwen A2 protocol | [Ascend A2 journey](../docs/e2e-qwen-image-codex.md) and [runner](qwen_image/test_user_journey.py) |
+| CPU timing | [Skill retrieval](skill_retrieval_cpu/capture_cpu.py) |
+| Qwen B300 HTTP campaign | [Runner](qwen_image_b300/qwen21_turbo_b300.py), [image gate](qwen_image_b300/qwen21_turbo_quality.py), [legacy adapter](qwen_image_b300/qwen21_turbo_validation_adapter.py). New campaigns need fresh frozen helpers. |
+| Multi-session protocol | [MiniMax-H3 nightly](minimax_h3_nightly/README.md) |
+| Local integration | [External service](external_service_cpu/README.md), [stream pool](stream_pool_cpu/README.md), [Ascend build](vllm_ascend_native_build/README.md) |
+| Knowledge retrieval | [Delegated Indexer](delegated_indexer/README.md), [session assistance](session_assist/README.md) |
+| Exploratory MLX observations | [Inkling](inkling2_mini_mlx/README.md). Historical keep labels are superseded. |
 
-The former checkout roots `e2e/` and `examples/` now share `workloads/`. No forwarding
+The former `e2e/qwen_image` and `examples` entries now live here. No forwarding
 packages or duplicate inventories are installed. Use historical commands at their
 recorded revision. Run the offline checks with
-`python -m pytest tests/repository/test_trace_view.py tests/repository/test_evidence_inventory.py`.
+`python -m pytest tests/repository/test_case_*.py tests/repository/test_trace_*.py tests/repository/test_evidence_inventory.py`.

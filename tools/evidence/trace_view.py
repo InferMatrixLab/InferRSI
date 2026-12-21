@@ -4,15 +4,19 @@ import json
 import math
 import re
 import subprocess
-from collections import Counter
 from pathlib import Path
 from statistics import median
 
+from . import case_catalog
 from . import evidence_archives as archive
 from . import optimization_records as records
 from .search_path import from_campaign, from_log
 from .task_profile import read_profile
 from .validate_evidence import safe_path, validate_inventory
+
+# isort: split
+# Load the checkout readers first to support an uninstalled source tree.
+from inferrsi.apps.views import case_trace as ct  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 OMISSION_FIELDS = records.OMISSION_FIELDS | {
@@ -76,7 +80,7 @@ def _execution_row(raw, *, control):
     return row
 
 
-def campaign(directory, *, search_paths=None):
+def campaign(directory):
     try:
         meta, files = records.load_record(directory)
     except (KeyError, TypeError, RecursionError, OSError) as exc:
@@ -90,8 +94,7 @@ def campaign(directory, *, search_paths=None):
     )
     if log["campaign_id"] != meta["campaign_id"]:
         raise ValueError("Campaign and search path identity mismatch")
-    if search_paths is not None:
-        search_paths.append(from_log(log))
+    search = from_log(log)
     # The owner loader validates positional binding only for this record format.
     attempts = [_execution_row(r, control=False) for r in execution["attempts"]]
     controls = [_execution_row(r, control=True) for r in execution["baseline_and_control_runs"]]
@@ -129,7 +132,7 @@ def campaign(directory, *, search_paths=None):
         omissions={k: v for k, v in meta["omissions"].items() if k in OMISSION_FIELDS},
         **_pick(result, "verification", "verdict", "delivery_accepted", "gap_codes"),
         refs={a["path"]: a["sha256"] for a in meta["artifacts"]},
-        attempts=attempts, controls=controls, sessions=sessions,
+        attempts=attempts, controls=controls, sessions=sessions, search_path=search,
     )
 
 
@@ -177,7 +180,7 @@ def _quality_counts(doc):
 
 def qwen(path=None):
     """Read a user-selected summary. Never follow paths inside the private document."""
-    view = _view("qwen-a2", "Qwen-Image 2.1 Turbo", "workloads/qwen_image",
+    view = _view("qwen-a2", "Qwen-Image 2.1 Turbo", "trace/qwen_image",
                  ["protocol_only"] if path is None else ["summary_only", "no_split"],
                  verification="not_run" if path is None else "unverified", stage=None)
     if path is None:
@@ -265,16 +268,70 @@ def _search_path(root):
     return from_campaign(root)
 
 
+def _normalize_row(item, *, control=False):
+    fields = dict(item)
+    reference = fields["ref"]
+    fields["round"] = fields.pop("campaign_round", fields.get("round"))
+    if "number" in fields:
+        fields["round"] = fields.pop("number")
+        fields["phase"] = "loop"
+    fields["decision"] = fields.pop("round_decision", None)
+    if control:
+        fields["phase"] = "control"
+        fields["status"] = fields.pop("state", None)
+    metrics = []
+    for entry in fields.pop("metrics", []):
+        if "mean_s" in entry:
+            metrics.append(ct.metric("latency_mean", entry["mean_s"], "s", **{
+                k: v for k, v in entry.items() if k != "mean_s"
+            }))
+        else:
+            metrics.append(ct.metric(**entry))
+    for k, label, unit in (("score", "task_score", None), ("starting_ms", "baseline", "ms"),
+                           ("candidate_ms", "candidate", "ms")):
+        value = fields.pop(k, None)
+        if value is not None:
+            metrics.append(ct.metric(label, value, unit, ref=reference))
+    return ct.attempt(reference, metrics=metrics, **fields)
+
+
+def _record_case(raw, case_id):
+    fields = dict(raw)
+    source = fields.pop("kind")
+    path = fields.get("search_path")
+    attempts = [_normalize_row(r) for r in fields.pop("attempts")]
+    controls = [_normalize_row(r, control=True) for r in fields.pop("controls")]
+    if path:
+        # Resolve by the log's own identifiers, never by container position.
+        links = {(s["round"], c["candidate_id"]): c for s in path["iterations"]
+                 for c in s["candidates"]}
+        for row in attempts:
+            link = links.get((row["round"], row["candidate_id"]))
+            if link:
+                row["option_ids"] = link["option_ids"]
+                row["extensions"]["why"] = link["why"]
+    return ct.make_case(case_id, fields.pop("name"), source,
+                        attempts=attempts, controls=controls, **fields)
+
+
+def _session_case(directory):
+    from inferrsi.apps.views.trace_review import managed_case
+
+    path = _search_path(directory)
+    if path["source"] == "managed":
+        return managed_case(directory, path)
+    return ct.from_search(path)
+
+
 def build(repo, *, record=None, trials=None, result=None, profiles=(), searches=()):
     audit = validate_inventory(repo)
     if audit["errors"]:
         raise ValueError("Inventory failed. Run tools/evidence/validate_evidence.py")
     tracked = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", "workloads", "evidence"], cwd=repo,
+        ["git", "ls-files", "-z", "--", "trace", "evidence"], cwd=repo,
     ).decode().split("\0")
-    counts = Counter("/".join(p.split("/")[:2]) for p in tracked if p.startswith("workloads/"))
-    sources = [{"path": path, "kind": "workload", "files": n}
-               for path, n in sorted(counts.items())]
+    entries = case_catalog.catalog(repo, tracked)
+    sources = list(entries)
     for entry in audit["bundles"]:
         prefix = "evidence/" + entry["name"]
         sources.append({"path": prefix, "kind": entry["kind"],
@@ -282,30 +339,40 @@ def build(repo, *, record=None, trials=None, result=None, profiles=(), searches=
                         "artifacts": [f for f in ("results/summary.json", "results/trials.jsonl",
                                                   "results/artifacts.json")
                                       if prefix + "/" + f in tracked]})
-    views = []
-    paths = [_search_path(path) for path in searches]
+    cases = [_session_case(path) for path in searches]
     if record:
         if not re.fullmatch(records.RECORD_ID, record):
             raise ValueError("Expected one public record ID")
-        views.append(campaign(safe_path(repo / "evidence/records", record), search_paths=paths))
+        raw = campaign(safe_path(repo / "evidence/records", record))
+        cases.append(_record_case(raw, "record:" + record))
     if trials:
         if not any(b["name"] == trials and b["kind"] == "campaign" for b in audit["bundles"]):
             raise ValueError("Select a registered campaign")
-        views.append(vats(repo, trials))
-    views.append(qwen(result))
-    return {"schema_version": 1, "kind": "trace_review", "allowed_use": "review_only",
-            "checkout_head": subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
-            "audit": {"checked_hashes": audit["checked_hashes"],
-                      "unavailable_messages": len(audit["unavailable"])},
-            "search_paths": paths, "prefer_search": bool(searches),
-            "sources": sources, "traces": views, "profiles": [read_profile(p) for p in profiles]}
+        cases.append(_record_case(vats(repo, trials), "campaign:" + trials))
+    profile_cases = [ct.from_profile(read_profile(p)) for p in profiles]
+    for entry in entries:
+        key = entry["case_id"]
+        if key == "qwen_image":
+            case = _record_case(qwen(result), key)
+        elif key == "inkling2_mini_mlx":
+            case = _record_case(case_catalog.inkling(repo, entry), key)
+        else:
+            case = ct.make_case(key, entry["name"], entry["kind"], root=entry["path"],
+                                verification="not_run", exclusion_reasons=["protocol_only"])
+        case["extensions"]["entrypoint"] = entry["entrypoint"]
+        cases.append(case)
+    cases.extend(profile_cases)
+    return ct.review(cases, sources=sources, prefer_search=bool(searches),
+                     checkout_head=subprocess.check_output(
+                         ["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
+                     audit={"checked_hashes": audit["checked_hashes"],
+                            "unavailable_messages": len(audit["unavailable"])})
 
 
 def export(data, output, *, repo=None):
     root = (repo or ROOT).resolve()
     target = output.resolve()
-    if any(target.is_relative_to((root / p).resolve()) for p in ("evidence", "trace", "workloads")):
+    if any(target.is_relative_to((root / p).resolve()) for p in ("evidence", "trace")):
         raise ValueError("Keep generated views outside source directories")
     from inferrsi.apps.views.trace_review import render_trace
 

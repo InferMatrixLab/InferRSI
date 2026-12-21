@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from inferrsi.apps.views.case_trace import from_profile
 from tests.fixtures.task_profile_demo import simulated_profile
 from tools.evidence.task_profile import project
 from tools.evidence.trace_view import ROOT, build, export
@@ -18,7 +19,7 @@ def test_task_profile_keeps_parallel_reads_and_request_links(browser, tmp_path):
         span["lane"] = "worker"
     profile["label"] = "</script><img src=x> timing fixture"
     data = build(ROOT)
-    data["profiles"] = [project(profile)]
+    data["cases"].append(from_profile(project(profile)))
     output = tmp_path / "review"
     export(data, output)
     page = browser.new_page(viewport={"width": 1280, "height": 900})
@@ -75,12 +76,122 @@ def test_search_graph_tracks_recorded_edges_without_timing(browser, tmp_path):
         assert page.locator("#relations .hot").count() == 1
         page.locator("button.snode.pruned").click()
         assert page.locator("#relations .hot[data-evidence=candidate]").count() == 0
-        page.locator("#pathChoice").select_option(index=1)
+        page.locator("#caseChoice").select_option(index=1)
         assert "0 条检索记录" in page.locator(".notice").inner_text()
         assert page.locator("#relations [data-evidence=hit]").count() == 0
         page.locator('button[data-hop="25"]').first.click()
         assert "R27" in page.locator("#searchInfo").inner_text()
         assert "R32_cand12" in page.locator("#searchInfo").inner_text()
+        page.locator("#searchInfo [data-attempt]").click()
+        assert "R32_cand12" in page.locator("#detail").inner_text()
+        assert "未达到性能目标" in page.locator("#detail").inner_text()
+        page.locator('nav [data-page="search"]').click()
+        assert "R27" in page.locator("#searchInfo").inner_text()
+        assert not errors
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize("profile_first", [False, True])
+def test_native_entry_search_and_evidence_navigation(browser, tmp_path, live, profile_first):
+    import threading
+    from contextlib import ExitStack
+
+    from playwright.sync_api import expect
+
+    from inferrsi.apps.views.dashboard import write_dashboard
+    from inferrsi.apps.views.dashboard_live import DashboardServer
+    from inferrsi.harness.records.optimization_log import read_latest_log, record_log
+    from tests.fixtures.search_path_demo import build_demo
+
+    root = build_demo(tmp_path / "campaign")
+    if profile_first:
+        manifest = root / "campaign.json"
+        metadata = json.loads(manifest.read_bytes())
+        manifest.write_text(json.dumps({**metadata, "review_layout": "profile_first"}))
+    with ExitStack() as cleanup:
+        if live:
+            server = cleanup.enter_context(DashboardServer(root, None, 0))
+            worker = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+            worker.start()
+            cleanup.callback(worker.join, timeout=5)
+            cleanup.callback(server.shutdown)
+            url = f"http://127.0.0.1:{server.server_port}/"
+        else:
+            url = write_dashboard(root).as_uri()
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        cleanup.callback(page.close)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(url)
+        primary = page.locator("#primary-trace")
+        expect(primary.locator("nav .on")).to_have_text("搜索路径")
+        expect(primary.locator("h1")).to_be_in_viewport()
+        primary.locator('nav [data-page="review"]').click()
+        primary.locator('nav [data-page="search"]').click()
+        if live:
+            # The same state poll should update the open panel without reloading.
+            page.evaluate("window.keepDocument = true")
+            log, _, _ = read_latest_log(root)
+            log["goal"]["statement"] = "Updated search objective"
+            new_log = tmp_path / "next.json"
+            new_log.write_text(json.dumps(log), encoding="utf-8")
+            record_log(root, new_log)
+            expect(primary.locator(".headline .intro")).to_have_text(
+                "Updated search objective", timeout=10000,
+            )
+            assert page.evaluate("window.keepDocument") is True
+        primary.locator("button.snode", has_text="KV 分层存储").click()
+        expect(primary.locator("#searchInfo")).to_contain_text("仅命中")
+        primary.locator('a[href="#native-evidence"]').click()
+        expect(page.locator("#native-evidence")).to_be_in_viewport()
+        assert page.url.endswith("#native-evidence")
+        details = "#review-links" if profile_first else "#candidate-section"
+        expect(page.locator(details)).to_be_visible()
+        assert not errors
+
+
+def test_switching_cases_purges_unrelated_profile_requests_and_search(browser, tmp_path):
+    from playwright.sync_api import expect
+
+    from tests.fixtures.search_path_demo import build_demo
+
+    search = build_demo(tmp_path / "campaign")
+    data = build(ROOT, searches=[search])
+    timed = simulated_profile()
+    timed["label"] = "Timing-only fixture"
+    timed_index = len(data["cases"])
+    data["cases"].append(from_profile(project(timed)))
+    out = tmp_path / "cases"
+    export(data, out)
+    page = browser.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        page.goto((out / "index.html").as_uri())
+        select = page.locator("#caseChoice")
+        requests = page.locator('nav [data-page="requests"]')
+        profile = page.locator('nav [data-page="profile"]')
+        search_tab = page.locator('nav [data-page="search"]')
+        expect(search_tab).to_be_visible()
+        expect(profile).to_be_hidden()
+        select.select_option(index=timed_index)
+        expect(search_tab).to_be_hidden()
+        expect(page.locator("#searchGraph")).to_have_count(0)
+        expect(page.locator("#view")).to_contain_text(timed["label"])
+        requests.click()
+        expect(page.locator(".rchart button")).to_have_count(120)
+        page.locator('[data-phase="performance"]').click()
+        select.select_option(index=0)
+        expect(profile).to_be_hidden()
+        expect(requests).to_be_hidden()
+        expect(page.locator("#view")).not_to_contain_text(timed["label"])
+        expect(page.locator("#view [data-span]")).to_have_count(0)
+        expect(page.locator("#searchInfo")).to_contain_text("M1")
+        select.select_option(index=timed_index)
+        requests.click()
+        expect(page.locator(".rchart button")).to_have_count(120)
         assert not errors
     finally:
         page.close()

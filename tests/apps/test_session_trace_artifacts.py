@@ -6,6 +6,7 @@ import re
 import pytest
 
 from inferrsi.apps.cli import main
+from inferrsi.apps.views.dashboard import dashboard_snapshot
 from tests.apps.test_campaign_task_selection import BASELINE_CUE
 from tests.apps.test_optimization_session import round_arguments, start_args
 from tests.apps.test_optimization_session import task as task
@@ -34,8 +35,14 @@ def _review(root):
     embedded = re.search(r'<script[^>]*id="trace-data"[^>]*>(.*?)</script>', html, re.S)
     assert embedded and json.loads(embedded[1]) == review
     assert review["kind"] == "trace_review" and review["allowed_use"] == "review_only"
-    assert isinstance(review["profiles"], list)
-    path, = review["search_paths"]
+    assert review["schema_version"] == 2
+    case, = review["cases"]
+    assert case["kind"] == "case_trace" and case["schema_version"] == 1
+    assert case["allowed_use"] == "review_only" and case["eligible_for_evolver"] is False
+    assert case["profile"]["source"] == "measured"
+    native = dashboard_snapshot(root)["case_review"]
+    assert native["cases"] == review["cases"] and "history" not in native
+    path = case["search_path"]
     assert path["campaign_id"] == json.loads((root / "campaign.json").read_bytes())["campaign_id"]
     assert path["eligible_for_evolver"] is False
     return path
@@ -90,11 +97,15 @@ def test_benchmark_commands_refresh_search_path_and_dashboard(task, tmp_path, ca
     assert result["state"] == "completed" and "dashboard.html" in err
     final = _review(root)
     trace = json.loads((root / "trace/trace.json").read_bytes())
-    assert [s["component"] for s in trace["profiles"][0]["spans"]] == [
+    case, = trace["cases"]
+    assert [row["metrics"][0]["value"] for row in case["attempts"]] == [2, 1, 3]
+    assert all(row["metrics"][0]["ref"] == row["attempt_id"] for row in case["attempts"])
+    assert case["coverage"]["measured_attempts"] == 3
+    assert [s["component"] for s in case["profile"]["spans"]] == [
         "start", "diagnose", "find", "read", "round", "round", "round", "final",
     ]
     feedback = json.loads((root / "trace/feedback.json").read_bytes())
-    assert feedback == trace["feedback"]
+    assert feedback == case["feedback"] and "score" not in json.dumps(feedback)
     assert feedback["attempts"] == 3 and feedback["attempts_with_citations"] == 1
     assert feedback["hits"] == len(found["items"])
     assert feedback["delivered_hits"] == feedback["cited_hits"] == feedback["adopted_hits"] == 1
@@ -105,6 +116,23 @@ def test_benchmark_commands_refresh_search_path_and_dashboard(task, tmp_path, ca
     before = _snapshot(root / "trace")
     _cli(capsys, ["session", "status", "--session", str(root)])
     assert _snapshot(root / "trace") == before
+
+
+def test_native_review_never_republishes_saved_case_text(task, tmp_path, capsys):
+    root = tmp_path / "session"
+    _cli(capsys, start_args(task, root))
+    path = root / "trace/trace.json"
+    trace = json.loads(path.read_bytes())
+    case, = trace["cases"]
+    expected = dashboard_snapshot(root)["case_review"]
+    case["search_path"]["goal"] = "private-sentinel"
+    case["profile"]["label"] = "private-sentinel"
+    case["verdict"] = "PASS"
+    path.write_text(json.dumps(trace), encoding="utf-8")
+    before = _snapshot(path.parent)
+    rebuilt = dashboard_snapshot(root)["case_review"]
+    assert rebuilt == expected and "private-sentinel" not in json.dumps(rebuilt)
+    assert _snapshot(path.parent) == before
 
 
 def test_project_preparation_waits_for_actual_launch(project, capsys):
@@ -205,3 +233,20 @@ def test_trace_lock_does_not_block_optimization_and_next_update_catches_up(task,
     _cli(capsys, round_arguments(root, 2))
     updated = _review(root)
     assert len(updated["diagnoses"]) == len(updated["iterations"]) == 1
+
+
+def test_previous_export_refreshes_history_but_never_reuses_a_saved_path(task, tmp_path, capsys):
+    root = tmp_path / "session"
+    _cli(capsys, start_args(task, root))
+    out = root / "trace/trace.json"
+    current = json.loads(out.read_bytes())
+    previous = {k: current[k] for k in ("generator", "campaign_id", "history")}
+    previous.update(schema_version=1, search_paths=[{"goal": "private-sentinel"}])
+    out.write_text(json.dumps(previous), encoding="utf-8")
+    _cli(capsys, diagnosis_args(root, "session"))
+    updated = json.loads(out.read_bytes())
+    assert updated["schema_version"] == 2 and "private-sentinel" not in json.dumps(updated)
+    assert "search_paths" not in updated
+    assert [s["component"] for s in updated["cases"][0]["profile"]["spans"]] == [
+        "start", "diagnose",
+    ]

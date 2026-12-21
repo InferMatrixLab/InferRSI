@@ -16,7 +16,7 @@ Manager owns the campaign lock, frozen plan and session state. Apps reads these
 records to present progress and results.
 
 For a model-free, relocatable CPU walkthrough using an installed core wheel, see
-the [external-service example](../../workloads/external_service_cpu/README.md). It
+the [external-service example](../../trace/external_service_cpu/README.md). It
 checks actual configurations, measurement boundaries, precheck refusal and owned
 interruption/cleanup without adding another runner.
 

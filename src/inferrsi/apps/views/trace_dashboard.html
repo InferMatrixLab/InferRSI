@@ -19,7 +19,12 @@ header{background:#112437;color:#fff}.bar,main{max-width:1336px;padding:0 36px;m
 nav{gap:24px}nav button{background:none;border:0;border-bottom:3px solid transparent;color:#b9c9d8;border-radius:0;padding:22px 3px 19px;font-weight:500}
 nav button.on,nav button:hover{border-color:#60d2bb;background:none;color:white}
 .rev{margin-left:auto;display:flex;align-items:center;gap:8px;color:#bbcad6;font-size:12px}.rev i{height:7px;width:7px;border-radius:50%;background:#78d9be}
-main{padding-block:28px 45px}h1,h2,h3,p{margin:0}h1{font-size:26px;font-weight:650;letter-spacing:-.5px}h2{font-size:16px;font-weight:650}h3{font-size:14px}
+main{padding-block:19px 45px}
+.casebar{display:flex;align-items:center;flex-wrap:wrap;gap:7px 14px;margin-bottom:18px;font-size:13px}
+.casebar label{font-weight:650}.casebar select{flex:0 1 425px;min-width:0;font-weight:500}
+.casebar a{margin-left:auto}.casebar small{overflow-wrap:anywhere}
+pre.mono{white-space:pre-wrap}.metric b{overflow-wrap:anywhere}
+@media(max-width:650px){.casebar select{flex:1 1 65%}.casebar small{width:100%}}h1,h2,h3,p{margin:0}h1{font-size:26px;font-weight:650;letter-spacing:-.5px}h2{font-size:16px;font-weight:650}h3{font-size:14px}
 small,.small{font-size:12px;color:var(--muted)}.intro,.metric p{color:var(--secondary);font-size:13px}
 .line{justify-content:space-between}.headline{margin-bottom:20px}.headline select{font-weight:550;min-width:235px;padding:9px 16px}
 .panel,.stats{border:1px solid var(--line);background:var(--paper);border-radius:13px;min-width:0}
@@ -138,17 +143,19 @@ main:has(.profile){max-width:1500px;padding:22px 32px 26px}
 <header><div class="bar">
 <div class="brand"><svg width="34" height="31" viewBox="0 0 34 31" fill="none" aria-hidden="true"><path d="M2 16H8L13 4L20 27L25 16H32" stroke="#6ed6be" stroke-width="3" stroke-linejoin="round"/><circle cx="25" cy="16" r="3" fill="#fff"/></svg>InferRSI <span>/ Trace</span></div>
 <nav aria-label="导航"><button data-page="search">搜索路径</button><button data-page="profile">任务 Profile</button><button data-page="requests">请求明细</button><button data-page="review">优化回溯</button><button data-page="sources">来源目录</button><button data-page="learning">学习准入</button></nav>
-<div class="rev"><i></i> 离线快照 <span id="rev"></span></div>
+<div class="rev"><i></i> <span id="snapshotType">离线快照</span> <span id="rev"></span></div>
 </div></header>
-<main><div id="view"></div><footer>只读快照 · 结论沿用来源记录。文件校验不代表独立复测。学习与发布需单独审核。</footer></main>
+<main><div class="casebar"><label for="caseChoice">Case</label>
+<select id="caseChoice" aria-label="选择 Case"></select><small id="caseInfo"></small><!--NATIVE_LINK--></div>
+<div id="view"></div><footer>只读快照 · 结论沿用来源记录。文件校验不代表独立复测。学习与发布需单独审核。</footer></main>
 <dialog id="spanDetails" class="pdetail"></dialog><div id="ptip" hidden></div>
 <!--SEARCH_PATH_VIEW-->
 <script type="application/json" id="trace-data"><!--TRACE_DATA--></script>
 <script>
 'use strict';
 
-const data = JSON.parse(document.getElementById('trace-data').textContent),
-  view = document.getElementById('view');
+let data = JSON.parse(window.document.getElementById('trace-data').textContent);
+const view = document.getElementById('view');
 const esc = (v) =>
   String(v ?? '—').replace(
     /[&<>"']/g,
@@ -174,6 +181,10 @@ const labels = {
 const badge = (v, tone) =>
   `<span class="badge ${tone || labels[v]?.[1] || 'grey'}">${esc(labels[v]?.[0] || v)}</span>`;
 const reasons = {
+  timing_only: '只有计时信息，无法独立验证优化结果',
+  exploratory_only: '探索性观察，保留来源标记',
+  split_not_independent: '样本集相互依赖，不能用于独立验证',
+  review_only: '仅供回溯，未经学习准入审核',
   unverified_reconstruction: '事后重建，未经独立验证',
   no_split: '无冻结开发集绑定',
   no_delivery_proof: '未保留知识交付凭证',
@@ -185,22 +196,10 @@ const reasons = {
   interrupted: '未完成独立终验',
   incomplete_retest: '复测、画质或最终绑定不完整',
 };
-const cases = data.traces,
-  count = (arr, f) => arr.filter(f).length,
+let cases = data.cases;
+const count = (arr, f) => arr.filter(f).length,
   el = (id) => document.getElementById(id);
-const names = {
-  'campaign-trace': '多会话重建',
-  vats: 'VATS / GVO 诊断',
-  'qwen-a2': '单卡 A2 · 离线生图',
-};
-const title = (t) =>
-  t.kind === 'vats'
-    ? 'Qwen · VATS / GVO'
-    : t.kind === 'qwen-a2'
-      ? 'Qwen-Image · A2'
-      : String(t.name || t.campaign_id)
-          .split('/')
-          .at(-1);
+const title = (t) => t.name || t.case_id;
 const stats = (items) =>
   '<div class="stats">' +
   items
@@ -217,204 +216,105 @@ let page = 'review',
   subject = 0,
   mode = 'attempts',
   focus = 0;
-el('rev').textContent = data.checkout_head.slice(0, 8);
-const idOf = (r) => r.candidate_id || r.selection || r.candidate_sha256;
-const step = (r) => r.round_decision || r.phase || (r.role ? 'control' : 'loop');
+const currentCase = () => cases[subject];
+const itemName = (r) =>
+  r.candidate_id || r.extensions.selection || r.extensions.candidate_sha256 || r.attempt_id;
+const step = (r) => r.decision || r.status || r.phase;
 const num = (r, i) =>
-  r.role
+  mode === 'controls'
     ? 'C' + (i + 1)
-    : r.campaign_round != null
-      ? 'R' + String(r.campaign_round).padStart(2, '0')
-      : r.number
-        ? 'L' + r.number
-        : '#' + (i + 1);
-const flag = (r) => r.performance_verdict || r.verdict;
-function refs(t, r) {
-  const paths = [r.ref, r.log_ref, ...(r.metrics || []).map((m) => m.ref)].filter(Boolean);
-  return `<details class="refs"><summary>原始证据 · ${paths.length} 个定位符</summary><code>${esc(t.root)}</code>${paths
-    .map((path) => {
-      const [file, loc] = path.split('#'),
-        link =
-          'https://github.com/InferMatrixLab/InferRSI/blob/' +
-          data.checkout_head +
-          '/' +
-          t.root +
-          '/' +
-          file +
-          (/^L\d+$/.test(loc) ? '#' + loc : '');
-      return (
-        '<code>' +
-        (t.kind === 'qwen-a2'
-          ? esc(path)
-          : `<a target="_blank" rel="noopener noreferrer" href="${esc(link)}">${esc(path)} ↗</a>`) +
-        '</code>'
-      );
-    })
-    .join(
-      ''
-    )}<p class="small">数组下标从 0 开始。JSON 链接打开原文件，# 后为文件内路径。</p></details>`;
-}
-function details(t, r, i) {
-  const h = t.kind === 'campaign-trace',
-    v = t.kind === 'vats';
-  const caption = r.role
-    ? '基线 / 对照 · R' + r.campaign_round
-    : h
-      ? '尝试 ' + r.ordinal
-      : v
-        ? '试次 ' + (i + 1)
-        : '累计优化第 ' + r.number + ' 段';
-  let body = `<div class="line"><h2>${esc(num(r, i))} · ${esc(caption)}</h2>${badge(step(r))}</div>
- <div class="identity mono">${esc(idOf(r))}</div>`;
-  if (h) {
-    body += `<div class="line small">${r.role ? esc(r.role) : '性能 ' + badge(flag(r)) + ' 质量 ' + badge(r.quality_verdict)} · ${esc(r.session_alias)}</div>`;
-    if (r.role) {
-      body += block('对照用途', esc(r.purpose));
-      if (r.execution_metrics?.length)
-        body += block(
-          '执行记录 · 对照原值',
-          r.execution_metrics.map((m) => esc(m.id) + ' · ' + esc(m.mean_s) + ' s').join('<br>')
-        );
-    } else {
-      const note =
-        r.quality_verdict === 'LOSSY_CAVEAT'
-          ? '按有损路线保留，不能计作无损成功。'
-          : r.round_decision === 'adopted' && flag(r) === 'FAIL'
-            ? '保留用于后续探索，性能仍未达到验收目标。'
-            : r.status === 'failed'
-              ? '执行失败，不能据此推断性能退化。'
-              : '';
-      if (note) body += '<p class="prose hint warn">' + note + '</p>';
-      body +=
-        block('为什么尝试', esc(r.hypothesis)) +
-        `<details><summary>运行前依据与知识引用</summary><p class="prose">${esc(r.rationale)}</p><p class="small">${esc(r.knowledge_refs.join(' · ') || '没有交付引用记录')}</p></details>`;
-    }
-    body += block(
-      '结果表 · 场景与对照',
-      r.metrics.length
-        ? table(
-            ['场景', '记录均值', '参照'],
-            r.metrics.map(
-              (m) =>
-                `<tr><td>${esc(m.scenario)}</td><td>${esc(m.mean_s)} s</td><td>${m.reference_binding === 'bound_control' ? badge('已绑定', 'blue') : badge('历史值未核验', 'gold')}</td></tr>`
-            )
-          )
-        : '结果表未列出该候选的结构化指标。'
-    );
-    if (!r.role) body += block('运行后决定', esc(r.reason)) + block('下一步', esc(r.next_step));
-  } else if (v) {
-    body +=
-      `<div class="line">任务判定 ${badge(r.verdict)} · ${esc(r.owner)}</div>` +
-      block('记录分数', esc(r.score ?? '无有效分数') + ' · ' + esc(r.calls) + ' 次调用') +
-      block('源码 SHA-256', '<code>' + esc(r.candidate_sha256) + '</code>') +
-      block('结果 SHA-256', '<code>' + esc(r.result_sha256) + '</code>') +
-      block(
-        '同一份源码',
-        count(t.attempts, (x) => x.candidate_sha256 === r.candidate_sha256) +
-          ' 次独立记录。相同源码的不同测量分别保留。'
-      );
-  } else
-    body +=
-      block('上一版本 SHA-256', '<code>' + esc(r.starting_source_sha256) + '</code>') +
-      block('单轮耗时', esc(r.starting_ms) + ' → ' + esc(r.candidate_ms) + ' ms');
-  return body + refs(t, r);
-}
-function metrics(t, h, v) {
-  const rows = t.attempts,
-    adopted = rows.filter((r) => step(r) === 'adopted');
-  if (h)
-    return [
-      ['优化尝试', rows.length, t.sessions.length + ' 个会话 · ' + t.controls.length + ' 条对照'],
-      ['采纳', adopted.length, count(adopted, (r) => flag(r) === 'FAIL') + ' 次采纳仍未达性能目标'],
-      [
-        '有场景指标',
-        count(rows, (r) => r.metrics.length) + ' / ' + rows.length,
-        '仅计结果表中有对应行的尝试',
-      ],
-      ['整体判定', t.verdict, '未经独立核验'],
-    ];
-  if (v)
-    return [
-      [
-        '物理评测',
-        rows.length,
-        count(rows, (r) => r.phase === 'root') +
-          ' 次起始 · ' +
-          count(rows, (r) => r.phase === 'verify') +
-          ' 次验证',
-      ],
-      ['不同源码', new Set(rows.map((r) => r.candidate_sha256)).size, '按源码摘要统计'],
-      ['独立终验', count(rows, (r) => r.phase === 'final'), '保留每个重复测量'],
-      ['任务 PASS', count(rows, (r) => r.verdict === 'PASS'), '不代表搜索策略有效'],
-    ];
-  return [
-    ['已读取轮次', rows.length + ' / 3', '每段来自单独的会话'],
-    ['测量范围', 'A2 单卡', '1280 × 704 · RGBA'],
-    ['终验协议', 'AB / BA / AB', '初始基线与累计实现'],
-    ['执行阶段', t.stage || '未导入', '仅显示本地摘要'],
-  ];
-}
-// Render the selected record without inferring any missing measurements.
-function review() {
-  const t = cases[subject],
-    h = t.kind === 'campaign-trace',
-    v = t.kind === 'vats',
-    rows = t[mode];
-  const kinds = [...new Set(rows.map(step))],
-    choices = cases
-      .map(
-        (c, i) =>
-          `<option value="${i}" ${i === subject ? 'selected' : ''}>${esc(title(c))} · ${esc(names[c.kind])}</option>`
+    : r.round == null
+      ? '#' + (i + 1)
+      : 'R' + String(r.round).padStart(2, '0');
+const extras = (label, obj) =>
+  Object.keys(obj).length
+    ? `<details><summary>${esc(label)}</summary>
+  <pre class="mono">${esc(JSON.stringify(obj, null, 2))}</pre></details>`
+    : '';
+function details(r, i) {
+  const note = [
+    ['优化假设', r.hypothesis],
+    ['方向与依据', r.rationale],
+    ['方案', r.extensions.why],
+    ['关联选项', r.option_ids.join(' · ')],
+    ['知识引用', r.knowledge_refs.join(' · ')],
+    ['决策依据', r.reason],
+    ['下一步', r.next_step],
+  ]
+    .filter(([, v]) => v)
+    .map(([k, v]) => block(k, esc(v)))
+    .join('');
+  const results = [
+    ['判定', r.verdict],
+    ['性能', r.performance_verdict],
+    ['精度', r.quality_verdict],
+  ]
+    .filter(([, v]) => v)
+    .map(([k, v]) => k + ' ' + badge(v))
+    .join(' ');
+  const metrics = r.metrics.length
+    ? table(
+        ['指标', '测量值', '场景 / 依据'],
+        r.metrics.map(
+          (m) =>
+            `<tr><td>${esc(m.name)}</td><td>${esc(m.value)} ${esc(m.unit || '')}</td><td>${esc(m.extensions.scenario || m.ref)}${extras('更多字段', m.extensions)}</td></tr>`
+        )
       )
-      .join('');
-  const toggles = t.controls.length
+    : '<p class="hint">没有绑定测量值。</p>';
+  const conflict =
+    r.decision === 'adopted' && r.performance_verdict === 'FAIL'
+      ? '<p class="hint warn">本轮被采纳，但未达到性能目标。</p>'
+      : '';
+  return `<div class="line"><h2>${esc(num(r, i))} · ${mode === 'controls' ? '对照' : '尝试'} ${i + 1}</h2>${badge(step(r))}</div>
+    <div class="identity mono">${esc(itemName(r))}</div><div class="line small">${results}</div>
+    ${conflict}${note}${block('测量记录', metrics)}
+    ${block('证据定位', `<code>${esc(r.ref || r.attempt_id)}</code>`)}
+    ${extras('来源字段', r.extensions)}`;
+}
+function review() {
+  const t = currentCase(),
+    rows = t[mode],
+    c = t.coverage;
+  const switches = t.controls.length
     ? ['attempts', 'controls']
         .map(
-          (m, i) =>
-            `<button data-mode="${m}" class="${mode === m ? 'on' : ''}">${i ? '基线 / 对照' : '尝试'} ${t[m].length}</button>`
+          (k) =>
+            `<button data-mode="${k}" class="${mode === k ? 'on' : ''}">${k === 'controls' ? '对照' : '尝试'} · ${t[k].length}</button>`
         )
         .join('')
     : '';
-  let note = '';
-  if (v) {
-    const cost = t.costs,
-      seconds = (val) => Number(val).toFixed(1) + ' s';
-    note = `<div class="panel"><h2>时间开销</h2><p class="prose">起始评测 ${seconds(cost.root_seconds)}　·　训练 ${seconds(cost.training_seconds)}　·　在线各组总计 ${seconds(cost.online.reduce((s, b) => s + b.online_seconds, 0))}</p><p class="small">在线时间包含各组终验，不含起始评测、训练及环境准备。</p></div>`;
-  }
-  if (!h && !v) {
-    note = `<div class="panel stack"><h2>三轮源码链</h2><div class="hint ${t.exclusion_reasons.length > 1 ? 'warn' : ''}">${t.exclusion_reasons.map((x) => esc(reasons[x])).join(' · ')}</div>
-  ${t.reported_verdict ? `<p>摘要报告 · 未核验原件　${badge(t.reported_verdict, 'grey')}</p>` : ''}
-  ${t.reported_quality ? `<p>画质检查　${esc(t.reported_quality.passed)} / ${esc(t.reported_quality.total)} 通过</p>` : ''}
-  <div class="mono">计划路径 · B0 → loop-01 → B1 → loop-02 → B2 → loop-03 → B3</div><p>最终只比较原始 B0 和重建 B3。单轮收益不累加。</p>
-  ${t.reported_final ? '<p>摘要记录的独立复测　' + esc(t.reported_final.baseline_ms) + ' → ' + esc(t.reported_final.candidate_ms) + ' ms · 未核验原件</p>' : ''}
-  <p class="small">每轮只核对摘要记录的版本链，终验检查三组双侧中位数及六张图的质量计数。摘要无法独立证明像素相同。</p>
-  <p class="small">使用 --qwen-result 指定本地 result.json。原始会话、提示词与图像不进入页面。</p></div>`;
-  }
-  view.innerHTML = `<div class="line headline"><div><h1>优化回溯</h1><p class="intro">${esc(t.name)}　/　${esc(names[t.kind])}　·　仅供复盘</p></div><select id="choose" aria-label="选择数据源">${choices}</select></div>
- ${stats(metrics(t, h, v))}${
-   rows.length
-     ? `<section class="panel"><div class="line"><h2>${h ? '轮次决策' : v ? '试次阶段' : '逐轮快照'}</h2><div class="filters">${toggles}</div></div>
- <div class="rounds">${rows.map((r, i) => `<button class="${labels[step(r)]?.[1] || 'grey'}" data-index="${i}" aria-label="${esc(num(r, i))} ${esc(idOf(r))}">${esc(num(r, i))}</button>`).join('')}</div>
- <div class="legend">${kinds.map((k) => `<span><i class="${labels[k]?.[1] || 'grey'}"></i>${esc(labels[k]?.[0] || k)} ${count(rows, (r) => step(r) === k)}</span>`).join('')}<small>${h ? (mode === 'controls' ? 'C 为对照序号，原始轮号见详情' : 'R 为记录轮号，尝试序号单列') : '按原文件顺序索引'}</small></div></section>
- <div class="split"><div class="stack"><section class="panel"><div class="line"><h2>${mode === 'controls' ? '对照明细' : '尝试明细'}</h2><small>共 ${rows.length} 条</small></div>
- ${table(
-   [
-     h && mode === 'attempts' ? '轮次' : '序号',
-     v ? '候选策略' : '候选标识',
-     h ? '决定' : '阶段',
-     h ? '性能' : '判定',
-   ],
-   rows.map(
-     (r, i) =>
-       `<tr data-index="${i}"><td><button data-index="${i}">${esc(num(r, i))}</button></td><td><code>${esc(idOf(r))}</code><small>${esc(r.owner || r.session_alias || 'A2')}</small></td><td>${badge(step(r))}</td><td>${flag(r) ? badge(flag(r)) : '—'}</td></tr>`
-   ),
-   'attempts'
- )}</section>${note}</div><aside id="detail" class="panel detail wrap" aria-live="polite"></aside></div>`
-     : note
- }`;
-  el('choose').onchange = (e) => choose(Number(e.target.value));
+  const note = `<div class="panel detail wrap"><h2>来源与限制</h2>
+    <code>${esc(t.root || t.case_id)}</code>
+    ${t.extensions.entrypoint ? `<p>入口　<code>${esc(t.extensions.entrypoint)}</code></p>` : ''}
+    <p class="prose">${t.exclusion_reasons.map((x) => esc(reasons[x] || x)).join(' · ')}</p>
+    ${extras('Case 来源字段', t.extensions)}</div>`;
+  view.innerHTML = `<div class="headline line"><div><h1>优化回溯</h1>
+    <p class="intro">按实际记录顺序展示。轮次可以重复，采纳与最终判定分别记录。</p></div>${badge(t.verification)}</div>
+    ${stats([
+      ['候选尝试', c.attempts, c.controls + ' 条对照独立统计'],
+      ['有测量的尝试', c.measured_attempts, '仅统计有指标的记录'],
+      ['采纳', count(t.attempts, (r) => r.decision === 'adopted'), '按明确决策计数'],
+      ['最终判定', t.verdict || '未记录', '沿用来源结论'],
+    ])}
+    ${
+      rows.length
+        ? `<section class="panel"><div class="line"><h2>逐轮记录</h2><div class="filters">${switches}</div></div>
+     <div class="rounds">${rows.map((r, i) => `<button class="${labels[step(r)]?.[1] || 'grey'}" data-index="${i}" aria-label="${esc(num(r, i))} ${esc(itemName(r))}">${esc(num(r, i))}</button>`).join('')}</div></section>
+     <div class="split"><div class="stack"><section class="panel"><h2>记录明细</h2>
+     ${table(
+       ['轮次', '候选 / 记录', '决定或阶段', '性能或判定'],
+       rows.map(
+         (r, i) =>
+           `<tr data-index="${i}"><td><button data-index="${i}">${esc(num(r, i))}</button></td><td><code>${esc(itemName(r))}</code></td><td>${badge(step(r))}</td><td>${badge(r.performance_verdict || r.verdict)}</td></tr>`
+       ),
+       'attempts'
+     )}</section>
+     ${note}</div><aside id="detail" class="panel detail wrap" aria-live="polite"></aside></div>`
+        : `<div class="stack"><p class="panel empty">当前 Case 没有可展示的尝试记录。${switches}</p>${note}</div>`
+    }`;
   if (rows.length) selectRow(Math.min(focus, rows.length - 1));
 }
+
 function selectRow(i) {
   focus = i;
   const t = cases[subject],
@@ -426,14 +326,14 @@ function selectRow(i) {
   const tr = view.querySelector('tr.active'),
     scroller = view.querySelector('.attempts');
   if (tr && scroller) scroller.scrollTop = Math.max(0, tr.offsetTop - scroller.clientHeight / 2);
-  el('detail').innerHTML = details(t, r, i);
+  el('detail').innerHTML = details(r, i);
 }
 function sources() {
   const list = data.sources;
   view.innerHTML = `<div class="headline"><h1>来源目录</h1><p class="intro">按用途找入口。文件数、归档数和尝试数分别统计。</p></div>
  ${stats([
-   ['任务计时', data.profiles?.length || 0, '加载的独立时钟'],
-   ['工作负载', count(list, (r) => r.kind === 'workload'), '运行器、协议与示例'],
+   ['任务计时', count(cases, (t) => t.profile), '加载的独立时钟'],
+   ['Case 目录', count(list, (r) => r.case_id), '运行器、协议与示例'],
    ['证据清单', count(list, (r) => r.path.startsWith('evidence/')), '包括模板和公开记录根目录'],
    ['校验哈希', data.audit.checked_hashes, data.audit.unavailable_messages + ' 条不可用说明'],
  ])}
@@ -448,7 +348,7 @@ function sources() {
           rows.map((s) => {
             const open = cases
               .map((t, i) =>
-                t.root === s.path || t.root.startsWith(s.path + '/')
+                t.case_id === s.case_id || t.root === s.path || t.root?.startsWith(s.path + '/')
                   ? `<button data-open="${i}">查看 ${esc(title(t))} ↗</button>`
                   : ''
               )
@@ -488,8 +388,7 @@ function learning() {
 }
 
 // Task-relative spans are prevalidated. Keep samples from different clocks separate.
-const PF = data.profiles || [],
-  colors = {
+const colors = {
     Harness: '#087f79',
     Knowledge: '#5a5bcc',
     Agent: '#9d61bd',
@@ -542,16 +441,12 @@ const shortName = {
   Edit: '编辑',
 };
 let basis = 'stage',
-  pi = Math.max(
-    0,
-    PF.findIndex((p) => p.source === location.hash.slice(1))
-  ),
   wi = 0,
   scope = 'all',
   reqPhase = 'all',
   arm = 'all',
   reqOrder = 'time';
-const pf = () => PF[pi],
+const pf = () => currentCase().profile,
   win = () => pf().windows[wi],
   dur = (s) => s.end_ms - s.start_ms;
 const inside = (s) => !wi || s.round === win().round;
@@ -578,13 +473,9 @@ const pRow = (v, l) => `<div class="pair"><span>${esc(l)}</span><b>${esc(v)}</b>
 function hprofile(title) {
   const p = pf(),
     sim = p.source === 'simulated';
-  const choices = PF.map(
-    (pr, i) =>
-      `<option value="${i}" ${i === pi ? 'selected' : ''}>${esc(pr.label)}${pr.source === 'measured' ? ' · 实测' : ''}</option>`
-  ).join('');
   return `<div class="line headline"><div><div class="ptitle"><h1>${title}</h1>${badge(sim ? '模拟时序 · 非实测' : '实测时序', sim ? 'gold' : 'teal')}</div>
  <div class="intro">${esc(p.label)} · ${p.spans.length} 个区间 · ${sim ? '仅演示计时方式，不作为性能证据' : '实测调用耗时 · 不代表设备推理性能'}</div></div>
- <div class="pselect"><select aria-label="选择计时任务" id="profileChoice">${choices}</select><button id="perfetto">导出 Chrome Trace ↓</button></div></div>`;
+ <div class="pselect"><button id="perfetto">导出 Chrome Trace ↓</button></div></div>`;
 }
 function pMetrics(items) {
   return (
@@ -852,7 +743,7 @@ function detailsFor(id) {
   const box = el('spanDetails');
   box.innerHTML = `<div class="line"><b>${esc(s.group)} / ${esc(s.component)}</b><button id="closeSpan" aria-label="关闭">关闭 ×</button></div><hr>
  <h2 class="wrap">${esc(s.label)}</h2><code>${esc(s.api || s.id)}</code>
- ${pRow(p.source === 'simulated' ? '模拟' : s.attribution === 'library_call' ? '实测 · 库调用' : '实测 · 脚本区间', '来源')}
+ ${pRow(p.source === 'simulated' ? '模拟' : s.attribution === 'cli_action' ? '实测 · CLI 操作' : s.attribution === 'library_call' ? '实测 · 库调用' : '实测 · 脚本区间', '来源')}
  ${pRow(s.round, '轮次')}${pRow(time(s.start_ms) + ' → ' + time(s.end_ms), '相对任务起点')}
  ${pRow(time(dur(s)), '覆盖耗时')}${pRow(time(Math.max(0, dur(s) - nested)), '自身耗时')}
  ${s.request_id ? pRow(s.request_id + ' · ' + (s.arm || '—'), '请求') : ''}
@@ -900,7 +791,7 @@ function chromeExport() {
     name: 'process_name',
     args: { name: p.label + ' · ' + p.source },
   });
-  const link = document.createElement('a');
+  const link = window.document.createElement('a');
   link.href = URL.createObjectURL(
     new Blob([JSON.stringify({ traceEvents: events })], { type: 'application/json' })
   );
@@ -908,14 +799,6 @@ function chromeExport() {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
-document.addEventListener('change', (e) => {
-  if (e.target.id === 'profileChoice') {
-    pi = Number(e.target.value);
-    wi = 0;
-    scope = reqPhase = arm = 'all';
-    show(page);
-  }
-});
 document.addEventListener('click', (e) => {
   const node = e.target.closest(
     '[data-span],[data-group],[data-window],[data-phase],[data-basis],#perfetto'
@@ -949,12 +832,51 @@ view.addEventListener('pointermove', (e) => {
 });
 view.addEventListener('pointerleave', () => (el('ptip').hidden = true));
 
-function choose(i) {
+function choose(i, desired) {
   subject = i;
-  mode = 'attempts';
-  focus = 0;
-  show('review');
+  const t = currentCase();
+  mode = t.attempts.length || !t.controls.length ? 'attempts' : 'controls';
+  focus = wi = spPage = 0;
+  scope = reqPhase = arm = 'all';
+  spFocus = spGraph = null;
+  el('spanDetails').close();
+  el('caseChoice').value = String(i);
+  el('caseInfo').textContent =
+    t.case_id +
+    '  ·  ' +
+    (t.search_path ? '有搜索记录' : '无搜索记录') +
+    '  ·  ' +
+    (t.profile ? '有计时' : '无计时');
+  const available = {
+    search: !!t.search_path,
+    profile: !!t.profile,
+    requests: t.profile?.spans.some((s) => s.kind === 'request'),
+    review: true,
+    sources: data.sources.length,
+    learning: true,
+  };
+  document.querySelectorAll('nav button').forEach((b) => (b.hidden = !available[b.dataset.page]));
+  const path = t.search_path;
+  const searchFirst = path && (path.iterations.length || path.retrievals.length || !t.attempts.length);
+  show(available[desired] ? desired : searchFirst ? 'search' : t.profile ? 'profile' : 'review');
 }
+function loadCases(preferredId, desired) {
+  cases = data.cases;
+  el('rev').textContent = data.checkout_head.slice(0, 8);
+  el('caseChoice').innerHTML = cases
+    .map((t, i) => `<option value="${i}">${esc(title(t))} · ${esc(t.source)}</option>`)
+    .join('');
+  let i = cases.findIndex((t) => t.case_id === preferredId);
+  const hash = location.hash.slice(1);
+  if (i < 0 && hash) i = cases.findIndex((t) => t.case_id === hash || t.profile?.source === hash);
+  if (i < 0 && (data.prefer_search || hash === 'search')) i = cases.findIndex((t) => t.search_path);
+  if (i < 0) i = cases.findIndex((t) => t.profile);
+  if (i < 0) i = cases.findIndex((t) => t.search_path);
+  if (i < 0) i = cases.findIndex((t) => t.attempts.length);
+  choose(Math.max(i, 0), desired);
+}
+el('caseChoice').onchange = (e) => choose(Number(e.target.value));
+
 function show(p) {
   page = p;
   view.classList.toggle('searchpath', p === 'search');
@@ -966,10 +888,17 @@ function show(p) {
   ({ review, sources, learning, profile, requests, search: renderSearchPath })[page]();
 }
 document.addEventListener('click', (e) => {
-  const n = e.target.closest('[data-page],[data-mode],[data-index],[data-open]');
+  const n = e.target.closest('[data-page],[data-mode],[data-index],[data-open],[data-attempt]');
   if (!n) return;
   const d = n.dataset;
-  if (d.page) show(d.page);
+  if (d.attempt) {
+    const index = currentCase().attempts.findIndex((row) => row.attempt_id === d.attempt);
+    if (index < 0) return;
+    mode = 'attempts';
+    focus = index;
+    show('review');
+    el('detail').scrollIntoView({ block: 'nearest' });
+  } else if (d.page) show(d.page);
   else if (d.mode) {
     mode = d.mode;
     focus = 0;
@@ -977,14 +906,16 @@ document.addEventListener('click', (e) => {
   } else if (d.index !== undefined) {
     selectRow(Number(d.index));
     if (innerWidth <= 920) el('detail').scrollIntoView({ block: 'nearest' });
-  } else if (d.open !== undefined) choose(Number(d.open));
+  } else if (d.open !== undefined) choose(Number(d.open), 'review');
 });
-const pathCount = data.search_paths?.length || 0;
-const visiblePages = {search:pathCount, profile:PF.length, requests:PF.some(p=>p.spans.some(s=>s.kind==='request')),
-  review:cases.length, sources:data.sources.length, learning:cases.length};
-document.querySelectorAll('nav button').forEach(b=>b.hidden=!visiblePages[b.dataset.page]);
-if (data.generator) document.querySelector('footer').textContent='本地快照 · 运行下一条优化命令后刷新页面即可查看更新。请先审阅再分享 feedback.json，完整 trace.json 和 HTML 仅留本地。';
-show(pathCount && (data.prefer_search || !PF.length || !cases.length || location.hash==='#search')
-  ? 'search' : PF.length ? 'profile' : 'review');
+if (data.generator)
+  document.querySelector('footer').textContent =
+    '本地快照 · 运行下一条优化命令后刷新页面即可查看更新。请先审阅再分享 feedback.json，完整 trace.json 和 HTML 仅留本地。';
+window.addEventListener('inferrsi:case-review', (e) => {
+  const id = currentCase().case_id;
+  data = e.detail;
+  loadCases(id, page);
+});
+loadCases();
 </script>
 </body></html>

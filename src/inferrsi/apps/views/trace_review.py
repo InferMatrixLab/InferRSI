@@ -9,20 +9,54 @@ from pathlib import Path
 
 from ..storage._staging import staged
 from ..storage.artifacts import file_lock
+from . import case_trace
 
 PRODUCER = "inferrsi.session-trace.v1"
 MARKER = '<meta name="generator" content="InferRSI session trace">'
 MAX_BYTES = 16 * 1024 * 1024
 
 
+def _templates():
+    assets = files("inferrsi").joinpath("apps", "views")
+    return tuple(assets.joinpath(name).read_text(encoding="utf-8")
+                 for name in ("trace_dashboard.html", "search_path.html"))
+
+
+def _script_data(payload):
+    return payload.replace("<", r"\u003c").replace("&", r"\u0026").replace(">", r"\u003e")
+
+
 def render_trace(data):
     """Return canonical JSON and the same snapshot embedded in the packaged viewer."""
     payload = json.dumps(data, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2)
-    assets = files("inferrsi").joinpath("apps", "views")
-    template = assets.joinpath("trace_dashboard.html").read_text(encoding="utf-8")
-    search = assets.joinpath("search_path.html").read_text(encoding="utf-8")
+    template, search = _templates()
     template = template.replace("<!--SEARCH_PATH_VIEW-->", search)
-    return payload, template.replace("<!--TRACE_DATA-->", payload.replace("<", r"\u003c"))
+    return payload, template.replace("<!--TRACE_DATA-->", _script_data(payload))
+
+
+def primary_panel(data, *, live=False):
+    """Mount the shared viewer above native details, isolating its styles and events."""
+    template, search = _templates()
+    # Only packaged markup is split here. All untrusted values stay in the JSON block.
+    css = template.split("<style>", 1)[1].split("</style>", 1)[0]
+    css = css.replace(":root{", ":host{").replace("body{margin:0;", ":host{display:block;margin:0;")
+    markup = template.split("<body>", 1)[1].split("<!--SEARCH_PATH_VIEW-->", 1)[0]
+    markup = markup.replace("<!--NATIVE_LINK-->", '<a href="#native-evidence">实验与原始证据 ↓</a>')
+    if live:
+        markup = markup.replace("离线快照", "实时更新").replace("只读快照", "只读视图")
+    styles, graph = search.split("<script>", 1)
+    script = template.split("<script>", 1)[1].split("</script>", 1)[0]
+    payload = _script_data(json.dumps(data, ensure_ascii=False, allow_nan=False, sort_keys=True))
+    return (
+        '<div id="primary-trace" lang="zh-CN"></div>'
+        f'<template id="trace-template"><style>{css}</style>{styles}{markup}</template>'
+        f'<script type="application/json" id="trace-data">{payload}</script>'
+        '<script data-inferrsi-primary>(function(document) {\n'
+        "document.append(window.document.querySelector('#trace-template').content.cloneNode(true));\n"
+        + graph.split("</script>", 1)[0] + "\n" + script
+        + "})(window.document.getElementById('primary-trace').attachShadow({mode:'open'}));\n"
+        "</script>"
+    )
 
 
 def _hit_counts(rows, steps):
@@ -93,6 +127,29 @@ def _owned(path):
     return doc
 
 
+def retained_profile(root, campaign_id):
+    """Recover only validated clock values. Never reuse saved narrative or verdicts."""
+    from .task_profile import retained_commands
+
+    directory = root / "trace"
+    if directory.is_symlink() or directory.resolve().parent != root.resolve():
+        return None
+    try:
+        previous = _owned(directory / "trace.json")
+        if previous.get("campaign_id") != campaign_id:
+            return None
+        return retained_commands(previous.get("history"))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, RecursionError):
+        return None
+
+
+def managed_case(root, path, *, profile=None):
+    """Use identical case projection for automatic, native and checkout reviews."""
+    if profile is None:
+        profile = retained_profile(root, path["campaign_id"])
+    return case_trace.from_search(path, profile=profile, feedback=counters(path))
+
+
 def _publish(root, action, start_ns, end_ns):
     from .managed_search_path import managed_path
     from .task_profile import append_operation, project
@@ -121,14 +178,10 @@ def _publish(root, action, start_ns, end_ns):
             raise ValueError("Trace belongs to a different session")
         raw = append_operation(previous.get("history"), action=action,
                                start_ns=start_ns, end_ns=end_ns)
-        counts = counters(path)
-        data = {
-            "schema_version": 1, "kind": "trace_review", "allowed_use": "review_only",
-            "eligible_for_evolver": False, "generator": PRODUCER,
-            "campaign_id": path["campaign_id"],
-            "checkout_head": "local", "sources": [], "traces": [], "search_paths": [path],
-            "history": raw["history"], "profiles": [project(raw)], "feedback": counts,
-        }
+        case = managed_case(root, path, profile=project(raw))
+        counts = case["feedback"]
+        data = case_trace.review([case], generator=PRODUCER, campaign_id=path["campaign_id"],
+                                 history=raw["history"], prefer_search=True)
         payload, html = render_trace(data)
         if len(payload.encode()) > MAX_BYTES:
             raise ValueError("Trace too large")

@@ -10,9 +10,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from qwen_image_b300 import qwen21_turbo_b300 as campaign
+from qwen_image_b300 import qwen21_turbo_quality as quality
+
 from inferrsi.apps.views.dashboard_workflow import validation_progress
-from workloads import qwen21_turbo_b300 as campaign
-from workloads import qwen21_turbo_quality as quality
 
 
 class QwenTurboTests(unittest.TestCase):

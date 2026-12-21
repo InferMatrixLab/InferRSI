@@ -1,6 +1,7 @@
 """Read-only search history from a validated managed session. No log or transcript import."""
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -214,6 +215,11 @@ def _iteration(record, index, rows, accepted, pending):
         raise ValueError("Invalid managed round number")
     choice = (record.get("selection") or {}).get("outcome")
     result = _assessment(record)
+    assessment = record.get("assessment") or {}
+    score = assessment.get("score")
+    if not pending and type(score) in (int, float) and math.isfinite(score):
+        result["score"] = score
+    result["status"] = "pending" if pending else _text(assessment.get("status"))
     if pending:
         outcome = "pending"
     elif record.get("recovery") or (record.get("execution") or {}).get("status") == "interrupted":
@@ -272,7 +278,7 @@ def managed_path(root: Path) -> dict:
     if service_io.is_service_record(manifest):
         from .dashboard_service import service_inputs
 
-        plan, state, summary, captures = observe_service_records(root)
+        plan, state, summary, captures = observe_service_records(root, search_only=True)
         queries = service_inputs(plan, state, captures)["managed_retrievals"]
     else:
         plan, state, summary = read_session_records(root)

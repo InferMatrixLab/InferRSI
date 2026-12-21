@@ -3,13 +3,21 @@ import json
 import re
 import shutil
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from qwen_image import test_user_journey as journey
+from qwen_image.sampling_trace import SamplingTraceExtension
 
 from inferrsi.apps.cli.arguments import parser
-from workloads.qwen_image import test_user_journey as journey
-from workloads.qwen_image.sampling_trace import SamplingTraceExtension
+
+
+def test_case_imports_leave_the_standard_library_trace_available():
+    import trace
+
+    assert trace.Trace.__module__ == "trace" and not hasattr(trace, "__path__")
+    assert journey.CASE == Path(__file__).resolve().parents[2] / "trace/qwen_image"
 
 
 def scheduler_trace(timesteps):

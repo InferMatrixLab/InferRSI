@@ -9,9 +9,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from vllm_ascend_native_build import native_build
 
 from inferrsi.harness.executor.serving._plan import retain_service_revision
-from workloads.vllm_ascend_native_build import native_build
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux" or not hasattr(tarfile, "data_filter"),

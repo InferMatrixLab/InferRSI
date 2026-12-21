@@ -1,6 +1,6 @@
 """CPU checks for the Inkling 2 Mini MLX round scorer; no MLX import needed."""
 
-from workloads.inkling2_mini_mlx import rsi_mlx as rsi
+from inkling2_mini_mlx import rsi_mlx as rsi
 
 REF = [[1, 2, 3], [4, 5]]
 

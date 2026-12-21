@@ -11,10 +11,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-
-from workloads import qwen21_turbo_b300 as campaign
-from workloads import qwen21_turbo_quality as quality
-from workloads import qwen21_turbo_validation_adapter as adapter
+from qwen_image_b300 import qwen21_turbo_b300 as campaign
+from qwen_image_b300 import qwen21_turbo_quality as quality
+from qwen_image_b300 import qwen21_turbo_validation_adapter as adapter
 
 ROOT = Path(__file__).resolve().parents[2]
 

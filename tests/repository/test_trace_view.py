@@ -25,28 +25,28 @@ def test_inventory_preserves_review_only_sources(review):
     assert {k: v for k, v in sources.items() if k.startswith("evidence/")} == {
         f"evidence/{name}": entry["kind"] for name, entry in inventory["bundles"].items()
     }
-    assert sources["workloads/qwen_image"] == "workload"
-    assert sources["workloads/inkling2_mini_mlx"] == "workload"
+    assert sources["trace/qwen_image"] == "protocol"
+    assert sources["trace/inkling2_mini_mlx"] == "exploratory"
     assert review["allowed_use"] == "review_only" and review["audit"]["checked_hashes"] > 0
-    for trace in review["traces"]:
+    for trace in review["cases"]:
         assert trace["split"] is None and trace["eligible_for_evolver"] is False
-    qwen = next(t for t in review["traces"] if t["kind"] == "qwen-a2")
+    qwen = next(t for t in review["cases"] if t["source"] == "qwen-a2")
     assert qwen["verification"] == "not_run" and qwen["attempts"] == []
     assert qwen["verdict"] is None
 
 
 def test_h3_distinguishes_attempt_order_round_and_verdict(review):
-    h3 = next(t for t in review["traces"] if t["kind"] == "campaign-trace")
+    h3 = next(t for t in review["cases"] if t["source"] == "campaign-trace")
     assert len(h3["attempts"]) == 36 and len(h3["controls"]) == 10
-    assert sum(len(r["execution_metrics"]) for r in h3["controls"]) == 12
+    assert sum(len(r["extensions"]["execution_metrics"]) for r in h3["controls"]) == 12
     assert sum(len(r["metrics"]) for r in h3["attempts"] + h3["controls"]) == 16
     row = h3["attempts"][25]
-    assert (row["ordinal"], row["campaign_round"]) == (26, 27)
-    assert row["log_ref"].endswith("#/iterations/25")
-    assert {m["scenario"] for m in row["metrics"]} == {"8-step-209f", "50-step-124f"}
-    assert row["round_decision"] == "adopted" and row["performance_verdict"] == "FAIL"
+    assert (row["extensions"]["ordinal"], row["round"]) == (26, 27)
+    assert row["extensions"]["log_ref"].endswith("#/iterations/25")
+    assert {m["extensions"]["scenario"] for m in row["metrics"]} == {"8-step-209f", "50-step-124f"}
+    assert row["decision"] == "adopted" and row["performance_verdict"] == "FAIL"
     assert h3["verdict"] == "INCONCLUSIVE" and h3["verification"] == "unverified"
-    assert h3["delivery_accepted"] is False
+    assert h3["extensions"]["delivery_accepted"] is False
 
 
 def revise_h3(tmp_path, role, edit):
@@ -100,10 +100,10 @@ def test_invalid_control_values_are_not_projected(tmp_path, bad):
 
 
 def test_vats_keeps_physical_evaluations_and_final_repeats(review):
-    vats = next(t for t in review["traces"] if t["kind"] == "vats")
+    vats = next(t for t in review["cases"] if t["source"] == "vats")
     rows = vats["attempts"]
     assert len(rows) == len({r["ref"] for r in rows}) == 38
-    assert len({r["candidate_sha256"] for r in rows}) == 4
+    assert len({r["extensions"]["candidate_sha256"] for r in rows}) == 4
     assert Counter(r["phase"] for r in rows) == {"root": 2, "verify": 27, "final": 9}
     assert rows[0]["verdict"] == "INCONCLUSIVE" and vats["verdict"] is None
 

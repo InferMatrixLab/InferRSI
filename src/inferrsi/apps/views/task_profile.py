@@ -200,10 +200,20 @@ def append_operation(history: dict | None, *, action: str, start_ns: int, end_ns
         rows, gap = rows[1:], "history_limit"
     current = {"action": action, "start_ns": start_ns, "end_ns": end_ns}
     rows.append(current)
+    return _command_profile(rows, gap)
+
+
+def retained_commands(history):
+    """Re-project an intact command history without adding another observation."""
+    rows, gap = _history(history)
+    return project(_command_profile(rows, gap)) if rows else None
+
+
+def _command_profile(rows, gap):
     origin = rows[0]["start_ns"]
     # Never round a narrow, far-away interval into an invented duration.
     if any((r["start_ns"] - origin) / 1e6 >= (r["end_ns"] - origin) / 1e6 for r in rows):
-        rows, gap, origin = [current], "clock_discontinuity", start_ns
+        rows, gap, origin = [rows[-1]], "clock_discontinuity", rows[-1]["start_ns"]
     spans = [{
         "id": f"command-{i}", "parent": None, "round": "会话", "group": "Other",
         "component": row["action"], "label": f"CLI · {row['action']}", "kind": "other",

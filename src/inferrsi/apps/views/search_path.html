@@ -66,8 +66,7 @@ main:has(.searchpath){max-width:1460px;padding:23px 31px}
 <script>
 // Search relations use capture IDs, revisions and qualified option IDs only.
 // Round order is a navigation aid. It is never treated as candidate ancestry.
-let spIndex = 0,
-  spPage = 0,
+let spPage = 0,
   spFocus = null,
   spGraph = null;
 const spSize = 6;
@@ -335,12 +334,19 @@ function spInspect(n) {
   const graph = spGraph;
   const hop = (c) =>
     `<button class="snav" data-hop="${c.stage.index}" data-choice="${c.id}">${esc(spRound(c.stage.step))} · ${esc(c.item.candidate_id)}</button>`;
-  let title,
+  let title, attemptLink = '',
     columns = [],
     links = [];
   if (n.kind === 'candidate') {
     const s = n.stage.step,
       d = s.decision;
+    const matches = currentCase().attempts.filter((row) =>
+      s.attempt_id
+        ? row.attempt_id === s.attempt_id
+        : n.item.candidate_id && row.round === s.round && row.candidate_id === n.item.candidate_id
+    );
+    if (matches.length === 1)
+      attemptLink = `<button class="checklink" data-attempt="${esc(matches[0].attempt_id)}">回溯本次尝试 →</button>`;
     title =
       spRound(s) +
       ' · ' +
@@ -407,7 +413,7 @@ function spInspect(n) {
     ];
     links = [...new Set(n.down.flatMap((h) => h.down.flatMap((o) => o.down)))];
   }
-  return `<div class="line"><h3>${esc(title)}</h3><button class="checklink" data-clear="1">查看全部关联</button></div>
+  return `<div class="line"><h3>${esc(title)}</h3><div class="filters">${attemptLink}<button class="checklink" data-clear="1">查看全部关联</button></div></div>
   <div class="sinfoGrid">${columns.map(([name, v]) => `<p><b>${esc(name)}</b>${esc(spText(v))}</p>`).join('')}</div>
   ${links.length ? `<div class="flex" style="margin-top:10px"><small>复用同一方案或来源</small>${links.map(hop).join('')}</div>` : ''}`;
 }
@@ -477,8 +483,8 @@ function highlightSearch() {
 }
 
 function renderSearchPath() {
-  const paths = data.search_paths,
-    g = (spGraph = searchGraph(paths[spIndex])),
+  const { search_path, feedback } = currentCase(),
+    g = (spGraph = searchGraph(search_path)),
     p = g.path;
   const pageCount = Math.max(1, Math.ceil(g.steps.length / spSize));
   if (spFocus === null && p.source === 'managed' && spPage === 0 && pageCount > 1)
@@ -524,12 +530,6 @@ function renderSearchPath() {
   if (!queries.length) queries.push(...g.queries.slice(-5));
   const skills = queries.flatMap((q) => q.down);
   const missing = count(p.retrievals, (r) => r.state !== 'verified');
-  const options = paths
-    .map(
-      (x, i) =>
-        `<option value="${i}" ${i === spIndex ? 'selected' : ''}>${esc(x.campaign_id)} · ${esc(spSource[x.source])}</option>`
-    )
-    .join('');
   const intro = p.goal && p.goal !== 'not_recorded' ? p.goal : p.campaign_id;
   const gaps = [];
   if (!p.retrievals.length) gaps.push('0 条检索记录，未推断 Skill 来源');
@@ -538,7 +538,6 @@ function renderSearchPath() {
   if (p.source === 'reconstructed') gaps.push('重建记录仅供复盘，决策不代表验收结果');
   if (p.source === 'managed' && p.diagnoses?.length)
     gaps.push('最近诊断 · ' + p.diagnoses.at(-1).bottleneck);
-  const selector = `<select id="pathChoice" aria-label="选择优化任务">${options}</select>`;
   const pager =
     pageCount > 1
       ? `<div class="sbuttons"><button data-turn="-1" ${spPage === 0 ? 'disabled' : ''}>← 上一组</button><span class="small">${spPage + 1} / ${pageCount}</span><button data-turn="1" ${spPage === pageCount - 1 ? 'disabled' : ''}>下一组 →</button></div>`
@@ -584,7 +583,7 @@ function renderSearchPath() {
  </details>`;
   const current =
     pageCount === 1 ? '全部轮次' : spRound(visible[0].step) + ' – ' + spRound(visible.at(-1).step);
-  view.innerHTML = `<div class="line headline"><div><div class="stitle"><h1>优化搜索路径</h1>${badge(spSource[p.source] || '未记录', p.source === 'managed' ? 'teal' : 'gold')}</div><p class="intro">${esc(intro)}</p></div>${selector}</div>
+  view.innerHTML = `<div class="line headline"><div><div class="stitle"><h1>优化搜索路径</h1>${badge(spSource[p.source] || '未记录', p.source === 'managed' ? 'teal' : 'gold')}</div><p class="intro">${esc(intro)}</p></div></div>
  ${spSummary(g)}
  <section class="panel ssection"><div class="line"><div class="sbuttons"><h2>搜索空间</h2>${badge(current, 'blue')}${toc}</div>
  <div class="slegend"><span><i></i>记录关联</span><span><i class="dashed"></i>仅来源声明</span><button class="checklink" data-clear="1">全部路径</button></div></div>
@@ -604,14 +603,8 @@ function renderSearchPath() {
        `<tr><td><code>${esc(r.context_id)}</code></td><td>${esc(r.entrypoint)} · ${esc(r.state)}</td><td>${esc(r.query || r.purpose || r.relevance)}</td><td>${r.items.map((m) => esc(m.ref) + ' · ' + (m.delivered ? '有交付' : '无正文')).join('<br>')}</td></tr>`
    )
  )}</details>
- ${data.feedback ? `<div class="notice">仅保存在本机。可自行审阅同目录 feedback.json 的计数摘要，未自动上传。${data.feedback.attempts_with_citations} / ${data.feedback.attempts} 次尝试有明确引用，${data.feedback.unresolved_citations} 条引用未绑定。</div>` : ''}
+ ${feedback ? `<div class="notice">仅保存在本机。可自行审阅同目录 feedback.json 的计数摘要，未自动上传。${feedback.attempts_with_citations} / ${feedback.attempts} 次尝试有明确引用，${feedback.unresolved_citations} 条引用未绑定。</div>` : ''}
  </section>`;
-  el('pathChoice').onchange = (e) => {
-    spIndex = Number(e.target.value);
-    spPage = 0;
-    spFocus = null;
-    renderSearchPath();
-  };
   if (el('spJump'))
     el('spJump').onchange = (e) => {
       const n = g.nodes.get(e.target.value);
