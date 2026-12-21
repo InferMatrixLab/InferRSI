@@ -2129,12 +2129,35 @@ def test_missing_or_invalid_updatable_graph_exports_fail_closed(monkeypatch):
         AscendGraphEngine(_MultiFakeBackend(), worker, SimpleNamespace())
     assert exc1.value.code == "restart_required"
 
+    # Explicit use_updatable_graph=None must NOT fall through to UpdatableGraph-only mode
+    # even when a valid UpdatableGraph class and captured UpdatableGraph instances coexist.
+    updatable_cls = _install_updatable_graph_only_stubs(monkeypatch)
+    sys.modules["vllm_ascend.utils"].use_updatable_graph = None
+    desc = _FakeDesc(cg_mode=_FakeCUDAGraphMode.FULL, num_tokens=1)
+    worker_explicit_none = _make_worker()
+    worker_explicit_none.model_runner.cudagraph_manager.graphs = {
+        desc: updatable_cls("target", 1)
+    }
+    with pytest.raises(BoxError, match="use_updatable_graph must be callable") as exc_none:
+        AscendGraphEngine(_MultiFakeBackend(), worker_explicit_none, SimpleNamespace())
+    assert exc_none.value.code == "restart_required"
+
     # Neither use_updatable_graph nor UpdatableGraph fails closed.
     monkeypatch.setitem(sys.modules, "vllm_ascend.utils", ModuleType("vllm_ascend.utils"))
     monkeypatch.delitem(sys.modules, "vllm_ascend.compilation.updatable_graph", raising=False)
     with pytest.raises(BoxError, match="neither use_updatable_graph nor UpdatableGraph") as exc2:
         AscendGraphEngine(_MultiFakeBackend(), worker, SimpleNamespace())
     assert exc2.value.code == "restart_required"
+
+    # Module present without UpdatableGraph attribute fails closed with the missing-export reason.
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm_ascend.compilation.updatable_graph",
+        ModuleType("vllm_ascend.compilation.updatable_graph"),
+    )
+    with pytest.raises(BoxError, match="neither use_updatable_graph nor UpdatableGraph") as exc_abs:
+        AscendGraphEngine(_MultiFakeBackend(), worker, SimpleNamespace())
+    assert exc_abs.value.code == "restart_required"
 
     # Non-class UpdatableGraph fails closed.
     bad_ug = ModuleType("vllm_ascend.compilation.updatable_graph")

@@ -180,10 +180,10 @@ def _resolve_graph_update_mode():
                 "restart_required", "vllm_ascend.utils is unavailable for ACLGraph admission"
             ) from exc
 
-    use_updatable = getattr(ascend_utils, "use_updatable_graph", None)
-    if callable(use_updatable):
-        return use_updatable, None
-    if use_updatable is not None:
+    use_updatable = getattr(ascend_utils, "use_updatable_graph", _MISSING)
+    if use_updatable is not _MISSING:
+        if callable(use_updatable):
+            return use_updatable, None
         raise BoxError(
             "restart_required", "vllm_ascend.utils.use_updatable_graph must be callable"
         )
@@ -197,7 +197,12 @@ def _resolve_graph_update_mode():
                 "restart_required",
                 "vllm_ascend exposes neither use_updatable_graph nor UpdatableGraph",
             ) from exc
-    updatable_graph_cls = getattr(updatable_mod, "UpdatableGraph", None)
+    updatable_graph_cls = getattr(updatable_mod, "UpdatableGraph", _MISSING)
+    if updatable_graph_cls is _MISSING:
+        raise BoxError(
+            "restart_required",
+            "vllm_ascend exposes neither use_updatable_graph nor UpdatableGraph",
+        )
     if not isinstance(updatable_graph_cls, type):
         raise BoxError(
             "restart_required",
