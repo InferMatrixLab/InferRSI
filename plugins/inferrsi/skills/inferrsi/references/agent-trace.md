@@ -1,7 +1,8 @@
 # Organize and trace an optimization
 
 Use this companion only when the host explicitly sets
-`INFERRSI_AGENT_GUIDANCE=1` for this task. Otherwise follow the original Skill.
+both `INFERRSI_AGENT_GUIDANCE=1` and `INFERRSI_AGENT_TRACE=1` for this task.
+With guidance alone use [optimization components](optimization-components.md).
 Keep the same launcher and managed session throughout. In the examples `S`
 is the session directory. Discover components with `plugin capabilities --json`.
 Check `session status --session "$S"` when taking over an existing session.
@@ -145,7 +146,7 @@ means the owner reused it, without changing the evaluator's verdict.
 
 ## Review
 
-Only calls made with `INFERRSI_AGENT_GUIDANCE=1` enable automatic observations
+Only calls made with both settings enable automatic observations
 and the Dashboard trace panel. A manual event records just that event. A prior
 trace never activates a new call. An invocation can pass `INFERRSI_TRACE_WORK_ID`
 to associate that call with a decision. Keep the evaluation call separate

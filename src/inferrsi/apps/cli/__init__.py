@@ -129,10 +129,6 @@ def _read_primary_task(
             "--target-revision, --target-checkout and --target-context require --native"
         )
     result["instructions"] = primary_task_instructions(skill_root, name)
-    if name == "task-performance" and root is None and agent_trace.enabled():
-        from .guidance import SKILL_REFERENCE
-
-        result["skill_reference"] = SKILL_REFERENCE
     _print(result)
     return 0
 
@@ -459,9 +455,20 @@ def _session_command(args) -> int:
             return 2 if result.get("status") == "blocked" else 0
     else:
         result = _optimization_session(args)
-    from .guidance import present
+    view = after_final(args, result)
+    if agent_trace.enabled():
+        from .orchestration import present
 
-    _print(present(args, after_final(args, result)))
+        view = present(args, view)
+    elif (args.command == "session" and args.session_action == "status"
+          and args.round_receipt is None):
+        from .plugin import components_enabled
+
+        if components_enabled():
+            from .guidance import present
+
+            view = present(args.session, view)
+    _print(view)
     if args.command == "session" and "exit_code" in result:
         return result["exit_code"]
     return 2 if result.get("state") == "blocked" else 0
@@ -486,7 +493,7 @@ def _trace_command(args) -> int:
         event = agent_trace.record_event(args.session, kind, **fields)
         receipt = {"event_id": event["event_id"], "time": event["time"]}
         if kind == "span_end":
-            from .guidance import present_work_end
+            from .orchestration import present_work_end
 
             receipt = present_work_end(args.session, event, receipt)
         _print(receipt, compact=True)
@@ -1237,9 +1244,16 @@ def _dispatch(args, argument_parser, argv, entry_protocol, bundled_seal, bundle_
                 _print({"path": str(skill_resource(root, args.name, args.path))})
             return 0
         if args.command == "knowledge" and args.knowledge_action == "directory":
-            from ..workflows.session_knowledge import session_directory
+            from ...harness.manager.knowledge_directory import session_directory
+            from ...knowledge.atomic.catalog import open_catalog_selection
+            from ...knowledge.atomic.delivery import assemble_context_text
+            from ...knowledge.atomic.ranking_policy import managed_ranking_policy
 
-            _print(session_directory(args, bundled_seal=bundled_seal))
+            _print(session_directory(
+                args.session, cite=args.cite,
+                catalog=lambda: open_catalog_selection(bundled_seal=bundled_seal),
+                ranking_policy_for=managed_ranking_policy, assemble_context=assemble_context_text,
+            ))
             return 0
         if args.command in {"knowledge", "context"}:
             from .atomic_knowledge import AtomicKnowledgeCLI, decision_query

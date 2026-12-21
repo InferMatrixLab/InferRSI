@@ -5,7 +5,7 @@ import json
 import pytest
 
 from inferrsi.apps import cli
-from inferrsi.apps.cli.guidance import guidance
+from inferrsi.apps.cli.orchestration import guidance
 from inferrsi.harness.records import agent_trace
 from inferrsi.harness.records.artifact_primitives import digest
 
@@ -30,6 +30,7 @@ def _write(root, rounds, pending=None):
     (root / "plan.json").write_text(json.dumps(_PLAN))
     (root / "state.json").write_text(json.dumps(state))
     return {"state": "active", "pending": None, "completed_rounds": len(rounds),
+            "next_action": "edit_candidate_and_submit_round",
             "remaining_search_seconds": 5555, "round_limit": 60}
 
 
@@ -69,7 +70,9 @@ def test_sequential_project_uses_current_reference_epoch(tmp_path):
              "attempts": [dict(_round(1, 700), reference_epoch=1),
                           dict(_round(2, 310), reference_epoch=2)]}
     (tmp_path / "state.json").write_text(json.dumps(state))
-    receipt = {"state": "active", "completed_rounds": 2, "round_limit": 5, "reference_epoch": 2}
+    receipt = {"state": "active", "next_action": "edit_candidate_and_submit_round",
+               "remaining_search_seconds": 1000, "completed_rounds": 2,
+               "round_limit": 5, "reference_epoch": 2}
     view = guidance(tmp_path, "round", receipt, plan)["before_wait"]
     assert view["evaluation_window"]["typical_seconds"] == 310
     receipt["reference_epoch"] = 1
@@ -101,6 +104,7 @@ def _async_session(root):
 def test_age_starts_at_worker_execution_never_submission_or_last_update(tmp_path, monkeypatch):
     plan, receipt = _async_session(tmp_path)
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
     now = 1300
     monkeypatch.setattr(agent_trace.time, "time", lambda: now)
 
@@ -144,6 +148,7 @@ def test_reassess_only_matched_opted_in_work(tmp_path, monkeypatch, capsys,
     before = (tmp_path / "state.json").read_bytes()
     agent_trace.record_event(tmp_path, "box_stage", attempt_id=_ID, stage="install_check")
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", enabled)
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
     args = ["--session", str(tmp_path), "--work-id", "review", "--span-id", "s1"]
     if attempt:
         args.extend(["--attempt", attempt])

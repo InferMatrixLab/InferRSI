@@ -107,7 +107,8 @@ def _valid(event: object) -> bool:
                 and isinstance(event["sources"], list)
                 and all(v in ("plan", "receipt", "state.json", "agent_trace.jsonl",
                               "profile-evidence/comparison.json",
-                              "profile-evidence/receipt", "receipt.retrieval_guidance")
+                              "profile-evidence/receipt", "profile-evidence/receipt+raw",
+                              "env:INFERRSI_PROFILE_BINDINGS_SHA256", "receipt.retrieval_guidance")
                         for v in event["sources"]))
     if not all(isinstance(event[key], str) for key in fields if key != "exit_code"):
         return False
@@ -142,7 +143,8 @@ def _path(root: Path) -> Path:
 
 def enabled() -> bool:
     """A prior trace is data, never permission to observe a later invocation."""
-    return os.getenv("INFERRSI_AGENT_GUIDANCE") == "1"
+    return (os.getenv("INFERRSI_AGENT_GUIDANCE") == "1"
+            and os.getenv("INFERRSI_AGENT_TRACE") == "1")
 
 
 def clock_id() -> str:

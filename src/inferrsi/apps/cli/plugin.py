@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+import os
 import re
 
 from ... import __version__
 from .task_input import yaml_parser
+
+SKILL_REFERENCE = "references/optimization-components.md"
+TRACE_REFERENCE = "references/agent-trace.md"
+
+
+def components_enabled() -> bool:
+    """Only the invoking host selects the optional CLI view."""
+    return os.getenv("INFERRSI_AGENT_GUIDANCE") == "1"
 
 
 def validate_capabilities(document: dict) -> None:
@@ -56,11 +65,14 @@ def validate_capabilities(document: dict) -> None:
             raise ValueError("an unavailable plugin operation must have a nonempty reason_code")
 
 
-# These describe CLI bindings. Availability is checked by the normal command.
 _CLI_ACTIONS = (
-    ("Session", "session.status", "session status", "observe", "Read best, budget and gates",
-     "session",
-     "--session DIR", "Best, budget, pending attempt and gates"),
+    ("Session", "session.status", "session status", "observe",
+     "Read best, budget and gates with session status --session DIR. Each eligible query may "
+     "replay all paired profiles on the local CPU. Cost grows with trace count and size. "
+     "Avoid polling with guidance enabled.",
+     "session", "--session DIR",
+     "Original status with optional agent_guidance. Computing hints may replay retained "
+     "profiles on the local CPU"),
     ("Session", "evidence.read", "session status --round-receipt", "observe",
      "Verify a retained round", "completed_round",
      "N --session DIR", "Verified round receipt"),
@@ -71,14 +83,17 @@ _CLI_ACTIONS = (
      "--session DIR", "Updated session and cleanup status"),
     ("Session", "session.refresh", "session refresh-references", "device",
      "Restore comparable references", "service",
-     "--session DIR --reason TEXT (one refresh target)", "Updated reference epoch"),
+     "--session DIR --reason TEXT "
+     "(--conditions FILE | --next-stage | --stage-config FILE | --drift)",
+     "Updated reference epoch"),
     ("Session", "session.resume", "session resume", "session_write",
      "Resume an eligible session", "continuation",
      "--session DIR --reason TEXT", "Resumed session status"),
     ("Knowledge", "knowledge.directory", "knowledge directory", "session_write",
      "Browse local files with your own tools or cite a file used in a candidate",
-     "eligible_session", "--session DIR [--cite ID/FILE]",
-     "Read-only directory path and ID, or a session citation for --knowledge-ref"),
+     "knowledge_enabled_non_service_search", "--session DIR [--cite ID/FILE]",
+     "Directory id, path and a knowledge_directory inventory for local search. "
+     "For --knowledge-ref use the delivered_context reference.path returned by --cite"),
     ("Profiler", "profile.analyze", "profile summarize", "offline_cpu",
      "Summarize a capture", "capture",
      "--directory DIR --capture-id ID", "Decoded profile summary"),
@@ -86,8 +101,10 @@ _CLI_ACTIONS = (
      "Request diagnostic backfill", "reproducible_settled_service_round",
      "--session DIR --round N", "Diagnostic capture status"),
     ("Analyzer", "profile.compare", "profile compare", "offline_cpu",
-     "Compare paired profiles", "verified_manifest",
-     "--directory DIR --manifest FILE", "Evidence availability and paired changes"),
+     "Compare paired profiles using the frozen bindings digest from an independent workload record",
+     "verified_manifest_and_bindings_sha256_from_independent_workload_record",
+     "--directory DIR --manifest FILE --bindings-sha256 SHA256",
+     "Evidence availability and paired changes"),
     ("Analyzer", "session.diagnose", "session diagnose", "session_write",
      "Record a supported bottleneck", "measurement",
      "--session DIR --bottleneck TEXT --evidence FILE", "Session with retained diagnosis"),
@@ -99,11 +116,15 @@ _CLI_ACTIONS = (
      "--session DIR --candidate CHECKOUT", "Screening observations"),
     ("Evaluation", "candidate.evaluate", "session round", "device",
      "Evaluate a frozen candidate", "round_admission",
-     "--session DIR --candidate PATH --hypothesis TEXT",
+     "--session DIR --candidate PATH --hypothesis TEXT [--knowledge-ref RECEIPT]",
      "Round result or provisional attempt ID"),
     ("Evaluation", "session.final", "session final", "device",
      "Retest selected candidate", "final_admission",
      "--session DIR", "Independent final assessment"),
+)
+
+
+_TRACE_ACTIONS = (
     ("Trace", "trace.decision", "trace decision", "trace_write", "Record a choice", "session",
      "--session DIR --work-id ID --task TASK --action ACTION --reason CODE",
      "Event ID and time"),
@@ -150,17 +171,18 @@ def capabilities(bundle_identity: dict | None = None) -> dict:
             "reason_code": None if available else "missing_pyyaml",
         }],
     }
-    from ...harness.records import agent_trace
-    from .guidance import SKILL_REFERENCE
+    if components_enabled():
+        from ...harness.records import agent_trace
 
-    if agent_trace.enabled():
+        traced = agent_trace.enabled()
+        actions = _CLI_ACTIONS + _TRACE_ACTIONS if traced else _CLI_ACTIONS
         result["protocol_minor"] = 1
-        result["skill_reference"] = SKILL_REFERENCE
+        result["skill_reference"] = TRACE_REFERENCE if traced else SKILL_REFERENCE
         result["cli_actions"] = [
             {"component": component, "id": name, "command": command,
              "effect": effect, "purpose": purpose, "requires": requires,
              "inputs": inputs, "returns": output}
-            for component, name, command, effect, purpose, requires, inputs, output in _CLI_ACTIONS
+            for component, name, command, effect, purpose, requires, inputs, output in actions
         ]
     validate_capabilities(result)
     return result

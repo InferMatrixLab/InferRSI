@@ -28,6 +28,7 @@ from ...knowledge.atomic.source_catalog import (
     KNOWLEDGE_SCOPES,
     REPO_TYPES,
 )
+from .plugin import components_enabled
 from .task_input import FIELDS as TASK_FIELDS
 
 # Mirror benchmark.indexer_comparison.INDEXER_METRICS here so parser() stays free
@@ -727,7 +728,8 @@ def _trace_arguments(commands) -> None:
     trace = commands.add_parser(
         "trace", help="Inspect a RecordRef or trace managed session work",
         description="Record decisions, work and outcomes in an existing managed session. "
-                    "Only INFERRSI_AGENT_GUIDANCE=1 enables automatic observation. Set "
+                    "Automatic observation requires INFERRSI_AGENT_GUIDANCE=1 and "
+                    "INFERRSI_AGENT_TRACE=1. Set "
                     "INFERRSI_TRACE_WORK_ID to link calls to a work item. "
                     "Use --record-ref with --storage-config to inspect a fixed attempt.",
     )
@@ -1569,7 +1571,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         "knowledge", help="Browse installed Knowledge or inspect catalog records",
     )
     actions = knowledge.add_subparsers(dest="knowledge_action", required=True)
-    if agent_trace.enabled():
+    if not historical and components_enabled():
         directory = actions.add_parser(
             "directory", help="Browse a session's authorized local knowledge as read-only files",
         )

@@ -27,22 +27,17 @@ For authoring, see [preview a local Knowledge contribution](knowledge/knowledge-
 
 ## Intent map
 
-Default invocations keep the original task procedure and CLI responses.
-A compatible host can set `INFERRSI_AGENT_GUIDANCE=1` on each call for one
-task. At startup run `plugin capabilities --json` and load the returned
-`skill_reference` relative to the plugin's `skills/inferrsi/` directory.
-The agent chooses which components to use. For optional knowledge research,
-the agent or a permitted project subagent searches the read-only files from
-`knowledge directory --session DIR` with its own tools. Use the same command
-with `--cite ID/FILE` to retain a used source for `session round --knowledge-ref`.
-See the [plugin protocol](plugins/runtime-protocol.md) for the boundaries.
+For autonomous orchestration set both `INFERRSI_AGENT_GUIDANCE=1` and
+`INFERRSI_AGENT_TRACE=1` on each invocation for that task. With guidance
+alone the [component view](plugins/runtime-protocol.md#optimization-components)
+retains its original status-only hints and never enables automatic recording.
 
 Use
 [`trace decision`, `trace span-start`, `trace span-end` and `trace artifact`](../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md)
 for opt-in local observations in `<session>/agent_trace.jsonl`. Each event is a
 validated, bounded line. These writes are outside the experiment ledger and do not spend
 rounds, approve access, change state or override evidence. Keep the session
-private. Only an explicit `1` enables automatic observations and the Dashboard
+private. Only the two settings together enable automatic observations and the Dashboard
 trace panel. A prior trace, manual event or work ID never switches modes.
 Automatic observations are best effort. Missing events may reflect incomplete capture.
 Read `trace report --session DIR` offline to compare declared spans with recorded
@@ -169,6 +164,12 @@ backend and scenario. `collect`, `read` and `resource` can also open known IDs
 in a selected checkout or store.
 
 ## Discovery and reading
+
+For an explicit component-driven optimization, see the
+[opt-in CLI directory](plugins/runtime-protocol.md#optimization-components).
+Discovery and status hints are read-only. Opening a session knowledge directory
+or citing a file records a delivery under the existing session lock.
+The default plugin and session commands keep their original output.
 
 ### Discover MLX hardware — doctor --backend mlx
 
@@ -659,6 +660,25 @@ Identifiers, including revisions and protocol references, are limited to
 256 UTF-8 bytes each. Directory paths are separate. Each Final selection
 references the original reservation by operation and attempt ID. The entire
 replay file, including native line endings, must fit within 4 MiB.
+
+### Settle one synchronous CPU round
+
+The opt-in [CPU example](../../examples/stream_pool_cpu/settlement.md) creates an
+isolated project, baseline, diagnosis and one synchronous candidate submission.
+It requires Git, Python with InferRSI installed and local loopback access. Use
+a fresh directory outside all existing pool, session and project roots.
+
+```bash
+python examples/stream_pool_cpu/settle.py "$case_root"
+```
+
+The example writes the reservation and settlement under
+`pool/control/operation.json`, public Manager responses and CLI outputs under
+`evidence/`, and the accounting summary in `report.json`. The independent
+negative control changes only the attempt ID. The bound request returns
+`0 / observed`, the uncommitted attempt returns `2 / pending`, and the
+corresponding native wait rejects the unknown attempt. Synthetic contract data,
+not a hardware result. No pool promotion, Final or publication occurs.
 
 ### Collect settled service records
 

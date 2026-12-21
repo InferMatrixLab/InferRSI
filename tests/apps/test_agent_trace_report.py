@@ -304,6 +304,7 @@ def test_worker_progress_remains_independent_of_stage_events(tmp_path, monkeypat
     state = {"schema_version": 2, "attempts": [], "pending": pending}
     _write(tmp_path / "state.json", state)
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "0" if mode == "disabled" else "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
     reset_progress(tmp_path, pending)
     emitter = ProgressEmitter(tmp_path, pending)
     agent_trace.observe_stage(tmp_path, _ATTEMPT, "install_check")

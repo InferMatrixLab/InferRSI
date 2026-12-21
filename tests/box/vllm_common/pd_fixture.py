@@ -6,9 +6,11 @@ from dataclasses import asdict
 from importlib import import_module
 from pathlib import Path
 
-from native_fixture import AscendExtension
+from native_fixture import Captured, FakeGraphEngine, FakeNPU, FakeWorker
 
-from inferrsi.box.repos.vllm_ascend.pd import PDConfig
+from inferrsi.box.repos.vllm_ascend.backend import AscendDeviceBackend
+from inferrsi.box.repos.vllm_ascend.pd import PDConfig, PDWorkerExtension
+from inferrsi.box.repos.vllm_common.recapture import Recapture
 
 
 class PDService:
@@ -61,7 +63,44 @@ class PDService:
         return {}
 
 
-class PDWorker(AscendExtension):
+class FakePDGraphEngine(FakeGraphEngine):
+    def capture(self, desc):
+        offset = self.worker.shared.render(self.worker.local.render(0))
+        self.manager.graphs[desc] = Captured(offset)
+        self.params.events[desc.num_tokens].append(object())
+        self.manager._graphs_captured = True
+        if self.failure is not None:
+            raise self.failure
+
+
+class FakeAscendPDBackend(AscendDeviceBackend):
+    def __init__(self):
+        super().__init__(npu=FakeNPU(), verify_profile=lambda: None)
+
+    def graph_recapture(self, worker, config):
+        if config.effective_engine_args()["enforce_eager"]:
+            return None
+        if os.environ.get("BOX_PD_GRAPH_FAULT") == "silent_eager":
+            return None
+        worker.graph_engine = FakePDGraphEngine(self, worker, config)
+        return Recapture(worker.graph_engine)
+
+    @property
+    def npu(self):
+        return type(
+            "_FakeGraphNPU",
+            (),
+            {
+                "device": self._npu.device,
+                "current_device": self._npu.current_device,
+                "graph_pool_handle": staticmethod(object),
+                "empty_cache": staticmethod(lambda: None),
+            },
+        )()
+
+
+class PDWorker(FakeWorker, PDWorkerExtension):
+    box_backend = FakeAscendPDBackend()
     box_config_cls = PDConfig
 
     def __init__(self, caching, rank):
@@ -71,7 +110,33 @@ class PDWorker(AscendExtension):
         side = "prefill" if self.role == "kv_producer" else "decode"
         self.local = import_module("vllm_ascend." + side)
 
+    def box_boot(self, *args):
+        reply = super().box_boot(*args)
+        if "error" in reply:
+            return reply
+        if (
+            os.environ.get("BOX_PD_GRAPH_FAULT") == "capture"
+            and self.rank == 1
+            and hasattr(self, "graph_engine")
+        ):
+            commit = self.box_service.group_commit
+
+            def capture_fault(data, cache_cleared):
+                self.graph_engine.failure = RuntimeError("decode ACLGraph capture failed")
+                try:
+                    return commit(data, cache_cleared)
+                finally:
+                    self.graph_engine.failure = None
+
+            self.box_service.group_commit = capture_fault
+        return reply
+
     def infer(self, index, sparse, graph_size):
+        if graph_size and hasattr(self, "graph_engine"):
+            manager = self.graph_engine.manager
+            desc = manager.dispatch(graph_size, graph_size)
+            if desc.cg_mode == "FULL":
+                return index + manager.run_fullgraph(desc)
         return self.shared.render(self.local.render(index))
 
     def box_pd_status(self, action, prefix):

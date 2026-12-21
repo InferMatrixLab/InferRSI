@@ -518,10 +518,11 @@ def test_progress_json_schema_measured_wait_and_perf_fail_skipped_quality(tmp_pa
     )
     (cand_pass, _), (cand_fail, _) = candidates
 
-    from inferrsi.apps.cli.guidance import guidance
+    from inferrsi.apps.cli.orchestration import guidance
     from inferrsi.apps.views.agent_trace import agent_trace_report
 
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
     # Hold quality so wait --until measured returns while quality is still blocked!
     (barrier / "hold-quality").write_text("1", encoding="utf-8")
     r_pass = _op(EvaluateSessionRound(

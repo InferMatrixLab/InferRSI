@@ -58,6 +58,7 @@ def test_opt_in_only_and_observed_errors_exclude_raw_input(session, monkeypatch,
     _decision(session)
     monkeypatch.setenv("INFERRSI_TRACE_WORK_ID", "edit")
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
     for command in ("status", "wait"):
         assert cli.main(["session", command, "--session", str(session)]) == 0
     assert len(agent_trace.read_events(session)[0]) == 1
@@ -91,6 +92,7 @@ def test_opt_in_only_and_observed_errors_exclude_raw_input(session, monkeypatch,
 @pytest.mark.parametrize("failed_event", ["cli_start", "cli_end"])
 def test_trace_failure_does_not_retry_or_mask_a_command(session, monkeypatch, failed_event):
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
     _decision(session)
     record = agent_trace.record_event
     executed = []
@@ -117,6 +119,7 @@ def test_previous_trace_and_work_id_cannot_opt_in_a_new_command(session, monkeyp
     monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE", raising=False)
     if flag is not None:
         monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", flag)
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
     monkeypatch.setenv("INFERRSI_TRACE_WORK_ID", "previous")
     _decision(session)
     path = session / agent_trace.FILENAME

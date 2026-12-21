@@ -28,11 +28,11 @@ def test_capabilities_source_runtime_and_legacy_main_call(capsys, monkeypatch):
     result = json.loads(capsys.readouterr().out)
     actions = result.pop("cli_actions")
     commands = {action["id"]: action["command"] for action in actions}
-    assert len(commands) == len(actions) == 20
+    assert len(commands) == len(actions) == 15
     reference = result.pop("skill_reference")
     assert (REPO / "plugins/inferrsi/skills/inferrsi" / reference).is_file()
     assert {a["component"] for a in actions} == {
-        "Session", "Knowledge", "Profiler", "Analyzer", "Evaluation", "Trace",
+        "Session", "Knowledge", "Profiler", "Analyzer", "Evaluation",
     }
     knowledge = [a for a in actions if a["component"] == "Knowledge"]
     assert {a["id"]: a["command"] for a in knowledge} == {
@@ -40,11 +40,22 @@ def test_capabilities_source_runtime_and_legacy_main_call(capsys, monkeypatch):
     }
     assert all(a["effect"] == "session_write" for a in knowledge)
     assert "--cite" in knowledge[0]["inputs"]
+    for token in ("knowledge_directory", "--cite", "delivered_context", "reference.path",
+                  "--knowledge-ref"):
+        assert token in knowledge[0]["returns"]
     assert commands["candidate.evaluate"] == "session round"
-    assert commands["trace.report"] == "trace report"
+    status, = (a for a in actions if a["id"] == "session.status")
+    assert (status["command"], status["inputs"], status["effect"]) == (
+        "session status", "--session DIR", "observe",
+    )
+    assert "local CPU" in status["returns"] and "replay" in status["returns"]
+    for term in ("local CPU", "replay", "trace count and size", "polling"):
+        assert term in status["purpose"]
     for action in actions:
         assert action["effect"] and action["inputs"] and action["returns"]
-    assert "--hypothesis" in next(a["inputs"] for a in actions if a["id"] == "candidate.evaluate")
+    evaluate, = (a for a in actions if a["id"] == "candidate.evaluate")
+    assert "--hypothesis" in evaluate["inputs"]
+    assert "[--knowledge-ref RECEIPT]" in evaluate["inputs"]
     assert result == {
         "protocol_major": 1, "protocol_minor": 1, "runtime_version": __version__,
         "content_sha256": None,
@@ -56,7 +67,25 @@ def test_capabilities_source_runtime_and_legacy_main_call(capsys, monkeypatch):
     }
 
 
-def test_cli_discovery_matches_installed_parser_without_executing_actions(monkeypatch):
+def test_extended_mode_adds_trace_to_the_existing_component_catalog(monkeypatch):
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE", raising=False)
+    assert "cli_actions" not in capabilities()
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    extended = capabilities()
+    assert extended["skill_reference"] == "references/agent-trace.md"
+    actions = extended["cli_actions"]
+    assert len({action["id"] for action in actions}) == 20
+    assert {a["command"] for a in actions if a["component"] == "Trace"} == {
+        "trace decision", "trace span-start", "trace span-end", "trace artifact", "trace report",
+    }
+    monkeypatch.delenv("INFERRSI_AGENT_TRACE")
+    assert [a for a in actions if a["component"] != "Trace"] == capabilities()["cli_actions"]
+
+
+@pytest.mark.parametrize("trace", ["0", "1"])
+def test_cli_discovery_matches_installed_parser_without_executing_actions(monkeypatch, trace):
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", trace)
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
     root = parser()
     for action in capabilities()["cli_actions"]:
@@ -66,11 +95,26 @@ def test_cli_discovery_matches_installed_parser_without_executing_actions(monkey
                 assert token in current.format_help()
             else:
                 current = command_parser(current, token)
+        for token in action["inputs"].replace("[", "").replace("(", "").split():
+            if token.startswith("--"):
+                assert token in current.format_help(), action["id"]
+
+
+def test_opt_in_preserves_existing_round_and_status_arguments(monkeypatch):
+    def flags():
+        session = command_parser(parser(), "session")
+        return [command_parser(session, name).format_help() for name in ("round", "status")]
+
+    monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE", raising=False)
+    legacy = flags()
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    assert flags() == legacy
 
 
 def test_default_session_help_does_not_prompt_new_work(monkeypatch):
-    for flag in ("0", "1"):
-        monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", flag)
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    for flag in ("0", "1", "true", "2"):
+        monkeypatch.setenv("INFERRSI_AGENT_TRACE", flag)
         session = command_parser(parser(), "session")
         round_help = command_parser(session, "round").format_help()
         status_help = command_parser(session, "status").format_help()

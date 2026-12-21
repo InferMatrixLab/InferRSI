@@ -318,11 +318,14 @@ def test_opt_in_guide_is_packaged_without_changing_task_text(distribution, tmp_p
     original = read(*task)
     assert "skill_reference" not in original
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
-    reference = read("plugin", "capabilities", "--json")["skill_reference"]
-    assert read(*task) == {**original, "skill_reference": reference}
-    guide = distribution / "skills/inferrsi" / reference
-    source = PROJECT / "plugins/inferrsi/skills/inferrsi" / reference
-    assert guide.read_bytes() == source.read_bytes()
+    for enabled, name in (("0", "optimization-components"), ("1", "agent-trace")):
+        monkeypatch.setenv("INFERRSI_AGENT_TRACE", enabled)
+        reference = read("plugin", "capabilities", "--json")["skill_reference"]
+        assert reference == f"references/{name}.md"
+        assert read(*task) == original
+        guide = distribution / "skills/inferrsi" / reference
+        source = PROJECT / "plugins/inferrsi/skills/inferrsi" / reference
+        assert guide.read_bytes() == source.read_bytes()
 
 
 @pytest.mark.parametrize("distribution", ["codex"], indirect=True)
@@ -330,14 +333,20 @@ def test_autonomous_launcher_scopes_mode_to_the_command(distribution, tmp_path, 
     entry = distribution / "skills/inferrsi-autonomous"
     assert "自主编排模式" in (entry / "SKILL.md").read_text(encoding="utf-8")
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "0")
+    monkeypatch.delenv("INFERRSI_AGENT_TRACE", raising=False)
     args = ["plugin", "capabilities", "--json"]
     result = invoke(distribution, tmp_path, *args, skill="inferrsi-autonomous")
     assert result.returncode == 0, result.stderr
     doc = json.loads(result.stdout)
+    assert doc["skill_reference"] == "references/agent-trace.md"
     assert doc["protocol_minor"] == 1
     assert [a["id"] for a in doc["cli_actions"] if a["component"] == "Knowledge"] == [
         "knowledge.directory",
     ]
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "0")
+    components = invoke(distribution, tmp_path, *args, skill="inferrsi-autonomous")
+    ref = json.loads(components.stdout)["skill_reference"]
+    assert ref == "references/optimization-components.md"
     assert json.loads(invoke(distribution, tmp_path, *args).stdout)["protocol_minor"] == 0
 
 

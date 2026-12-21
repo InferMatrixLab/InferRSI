@@ -45,29 +45,133 @@ has `reason_code=null`, while an unavailable one has a nonempty machine code.
 Without importable PyYAML, discovery still exits 0 and reports preview as
 `available=false, reason_code="missing_pyyaml"`.
 
-### Choose an optimization mode
+The initial operation list contains only `task.preview`, using file or
+[stdin task input](../task-input.md#preview-inline-input). Runtime availability
+is only one prerequisite: the host must support the operation and input location,
+and the current session must authorize access. In particular, this local runtime
+response does not grant DSH SSH support or task cancellation.
 
-Ordinary optimization requests and explicit requests for the original mode
-use the original InferRSI Skill. For an explicit request such as
-“用 InferRSI 自主编排模式优化这个项目”, Codex can select the
-[inferrsi-autonomous Skill](../../../plugins/inferrsi/skills/inferrsi-autonomous/SKILL.md).
-Its launcher enables guidance only for the invoked process. A host that
-cannot route Skills can make the same choice explicitly.
+Adapters must reject an unknown major, and call only recognized operation IDs,
+schemas and effects. Compatible minor versions may add fields and operations
+that older adapters ignore. Unknown-command errors from old bundles may select
+their existing file preview; malformed responses and unknown delivery state are
+not evidence of an old bundle. Native adapter integration and host acceptance
+are tracked separately from these runtime contracts.
 
-For clients that understand the extended output, the host sets
-`INFERRSI_AGENT_GUIDANCE=1` for each invocation in the opted-in task.
-Unset or other values keep protocol 1.0, the default Skill and legacy results.
-Version 1.1 adds `cli_actions` and `skill_reference`. At task start the host
-loads the [companion guide](../../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md)
-named by `skill_reference` relative to the installed plugin's `skills/inferrsi/`
-directory. The opt-in `read --task task-performance` also points to the guide
-alongside the unchanged installed instructions. Hosts using a source or wheel
-runtime can supply the matching guide from the same release.
-Each entry lists an ID such as `candidate.evaluate`, a command prefix such as
-`session round`, its principal effect, typical `inputs` and what it `returns`.
-Use the matching CLI help for all flags and local requirements.
-The directory does not convey authorization, guarantee a valid action at this
-instant or introduce new RPCs.
+## Optimization components
+
+The default response above remains protocol 1.0. A host that understands
+the extension can select `INFERRSI_AGENT_GUIDANCE=1` for each invocation of
+one task. The Codex `inferrsi-autonomous` Skill sets it on its own launcher.
+Keep it unset for legacy clients. The runtime never saves the preference.
+
+`plugin capabilities --json` then reports protocol 1.1, a `skill_reference`
+relative to the installed `skills/inferrsi` directory and a `cli_actions`
+array. Each action describes its component, stable ID, command, purpose,
+effect, prerequisites (`requires`), input synopsis and result (`returns`).
+These are CLI bindings, separate from the versioned adapter `operations`.
+Inspect command help for the full argument contract. The runtime still checks
+task permissions, frozen inputs, budget and current state on every operation.
+
+| Component | Purpose | Possible effects |
+| --- | --- | --- |
+| Session | Inspect status or a verified round, wait, recover, refresh or resume | Observation, local CPU replay for status hints, session writes or device work |
+| Knowledge | Expose authorized text files and cite individual selections | Session writes |
+| Profiler | Summarize an existing capture or request a permitted capture | Offline CPU or device work |
+| Analyzer | Compare profiles and retain a measured diagnosis | Offline CPU or session writes |
+| Evaluation | Measure the baseline, screen or evaluate candidates and independently retest | Device work |
+
+With guidance alone, only `session status --session DIR` can add an optional view. Before
+submitting work, read the original status in `receipt` if the wrapper is
+present. The adjacent `agent_guidance` object carries `schema_version: 1`,
+evidence sources and optional suggestions. A missing hint returns the original
+status unchanged. A pending attempt has no new hint. Device availability stays
+unknown. A summary suggestion requires replaying the retained profile with
+its pinned decoder on the local CPU. The receipt alone is insufficient.
+Guidance does not change exit codes, authorization or verdicts.
+`status --round-receipt N`, `round`, `wait` and `final` keep their original
+results with either setting.
+
+The `observe` effect for `session.status` applies to the exact invocation
+`session status --session DIR`. If frozen inputs change during a pending
+attempt, this command reports an error and preserves the session files.
+The legacy `benchmarks session status --session DIR` can instead settle that
+attempt as `INCONCLUSIVE` and block the session. Both commands can exit 2.
+
+`observe` means the query leaves session files unchanged. CPU time can vary.
+With guidance enabled, a status query can decode the latest capture or replay
+all baseline and candidate captures in a comparison. Cost grows with trace
+count and size. Use guided status at decision points. For frequent polling,
+use the regular CLI with `INFERRSI_AGENT_GUIDANCE` unset to skip hint replay.
+
+For `profile compare --directory DIR --manifest FILE --bindings-sha256 SHA256`,
+use the comparison manifest as `FILE`. Obtain the SHA-256 of
+`profile-evidence/diagnostic-bindings.json` from an independently frozen
+workload record. Do not derive the expected digest from the files under test.
+The host can supply this trusted value to status via
+`INFERRSI_PROFILE_BINDINGS_SHA256`. A `compare_profiles` hint lists
+`env:INFERRSI_PROFILE_BINDINGS_SHA256` in `sources` without exposing its value.
+This identifies the input channel. Status cannot verify how the caller obtained
+the digest. The comparison command still requires the explicit flag for
+available evidence. Check `evidence.status` even on exit 0.
+
+In an eligible session, `knowledge directory --session DIR` materializes
+read-only local copies of authorized catalog text under the session. It
+returns a directory ID, path, counts and inventory reference. File permissions
+discourage edits. Integrity is checked again when a file is cited. Use your
+own local search tools. Both commands below register evidence in the session.
+
+| Command | `reference.kind` | How to use the result |
+| --- | --- | --- |
+| `knowledge directory --session DIR` | `knowledge_directory` | Search under `path`. A round rejects the inventory's `reference.path` before execution. |
+| `knowledge directory --session DIR --cite ID/FILE` | `delivered_context` | For a file that influenced the candidate, pass this `reference.path` to `session round --knowledge-ref`. |
+
+Use the returned `id` for `ID` and the file path relative to `path` for
+`FILE`. In the `candidate.evaluate` input synopsis, `RECEIPT` is the
+`reference.path` from the citation. Repeat `--knowledge-ref RECEIPT` for
+each file used, or omit it when no files were used. The inventory alone
+does not establish that a file was read.
+Search terms remain local. A new diagnosis requires a new directory.
+Knowledge-off sessions, pending attempts and all service sessions (including
+attempt-scoped services) cannot use this entry and receive no directory hint.
+The session lock protects registration of both references. Files
+become visible at the returned path after registration. If the process exits,
+the next eligible directory or citation request reconciles the pending capture
+with the registered path and digest before cleaning up or finishing publication.
+While an evaluation is pending, both requests leave the recovery marker and
+files untouched. Recovery checks every inventory entry even if the directory
+has already been renamed. Missing, modified or linked files leave the pending
+marker and registration intact.
+Status does not perform this recovery. Existing Find and Read commands retain
+their own rules.
+
+The directory response's `omitted` count matches the retained inventory's
+`omissions` list. Each skipped catalog entry or resource has a reason code
+and, when safe, its catalog reference and relative path. This includes
+duplicates and file name collisions. If one entry needs a file where another
+needs a directory, the first keeps its place. The later entry is skipped with
+`path_collision`, including when the names differ only in case. Other files
+remain available. The list excludes skipped content, private paths and
+diagnostic details. Only files in `items` can be cited.
+
+## Autonomous orchestration and Trace
+
+The [inferrsi-autonomous Skill](../../../plugins/inferrsi/skills/inferrsi-autonomous/SKILL.md)
+selects both `INFERRSI_AGENT_GUIDANCE=1` and `INFERRSI_AGENT_TRACE=1` for
+each call. Set the latter to `0` on that launcher for just the component view.
+Source and wheel hosts must explicitly set both to `1` to opt in. Trace alone
+does not enable guidance or automatic writes. Existing guidance-only callers
+keep the original component catalog and read-only status behavior.
+
+Look for `trace.report` in `cli_actions` and load the
+[companion guide](../../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md)
+named by `skill_reference` relative to `skills/inferrsi/`. The primary task
+instructions stay unchanged. With both flags, Trace adds five commands and
+best-effort writes to `agent_trace.jsonl` alongside the listed command effects.
+This includes a summary when status or wait returns guidance. Use the regular
+CLI for observation without automatic writes. Never treat observations as
+managed evidence or a result.
+
 When guidance applies, Apps returns `{"receipt": <original>, "agent_guidance":
 {"schema_version": 1, ...}}` after normal validation. Without guidance the
 original result is returned directly. The opt-in host can consume hints on
@@ -98,23 +202,6 @@ or scheduling permission. For split hosts use the
 [remote timing guidance](../../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md#decide-before-waiting).
 Trace reports measure observed intervals only.
 
-During eligible search, `agent_guidance.knowledge` offers one operation,
-`knowledge directory --session DIR`. It exports authorized local catalog text
-into a fresh directory under that session. The response includes its ID, path,
-snapshot ID, groups, file count and size. Discovery does no retrieval. The
-agent chooses the search tool, questions and sources. The directory records
-availability only. Individual shell commands require host observation.
-
-Use `knowledge directory --session DIR --cite ID/FILE` to retain an exact file
-under the current diagnosis, then pass its `reference.path` to the round via
-`--knowledge-ref`. Only cited material is recorded as a selected delivery.
-Previously delivered files remain on disk. Isolate sessions at the host,
-mount only the authorized directory for a helper, and never share it with
-a knowledge-disabled task. Directory export and citation are unavailable
-while pending, after the search budget, or in service reuse sessions that
-require fingerprint-free evidence. Frozen mandatory checks, the existing
-service retrieval protocol and the default CLI remain in force.
-
 In an ordinary project, the host can attest explicit assignment permission with
 `INFERRSI_AGENT_TASK_DELEGATION=1` and actual subtask isolation with
 `INFERRSI_AGENT_ISOLATED=1`. Both are required for a delegation suggestion.
@@ -125,16 +212,3 @@ procedure, responses and Dashboard without automatic tracing. Neither a
 previous trace nor `INFERRSI_TRACE_WORK_ID` enables this mode. Explicit trace
 events and read-only `trace report` remain available in either mode. Never parse
 `agent_trace.jsonl` as a result, proof of permission, or publication criterion.
-
-The typed operation list contains only `task.preview`, using file or
-[stdin task input](../task-input.md#preview-inline-input). Runtime availability
-is only one prerequisite: the host must support the operation and input location,
-and the current session must authorize access. In particular, this local runtime
-response does not grant DSH SSH support or task cancellation.
-
-Adapters must reject an unknown major, and call only recognized operation IDs,
-schemas and effects. Compatible minor versions may add fields and operations
-that older adapters ignore. Unknown-command errors from old bundles may select
-their existing file preview; malformed responses and unknown delivery state are
-not evidence of an old bundle. Native adapter integration and host acceptance
-are tracked separately from these runtime contracts.
