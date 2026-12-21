@@ -278,6 +278,7 @@ class PythonInspectionTests(unittest.TestCase):
         names = (
             "torch",
             "vllm",
+            "vllm-ascend",
             "vllm-omni",
             "vllm-afd-plugin",
             "vllm-rlt",
@@ -298,6 +299,7 @@ class PythonInspectionTests(unittest.TestCase):
                 self.assertEqual(environment["packages"][name], expected)
         self.assertEqual(result["device"]["status"], "available")
         self.assertEqual(result["compatibility"], "unverified")
+        self.assertNotIn("ascend", result)
 
 
 def test_hostname_is_not_captured_in_environment_or_report(tmp_path):
@@ -446,6 +448,102 @@ def test_retired_root_inspection_is_gone_and_host_facts_load_no_core():
         env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")},
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_ascend_provenance_collected_via_command_port_and_non_ascend_unaffected(monkeypatch):
+    info_stdout = (
+        "+--------------------------------------------------------------------------------+\n"
+        "| npu-smi 26.0.rc1                   Version: 26.0.rc1                           |\n"
+        "+-------------------+---------------+--------------------------------------------+\n"
+        "| NPU   Name        | Health        | Power(W)  Temp(C)  Hugepages-Usage(page)   |\n"
+        "| Chip              | Bus-Id        | AICore(%) Memory-Usage(MB) HBM-Usage(MB)   |\n"
+        "+===================+===============+============================================+\n"
+        "| 0     910B4-1     | OK            | 90.0      39       0 / 0                   |\n"
+        "| 0                 | 0000:C1:00.0  | 0         0 / 0    1024 / 65536            |\n"
+        "+===================+===============+============================================+\n"
+        "| 1     910B4-1     | OK            | 91.0      40       0 / 0                   |\n"
+        "| 0                 | 0000:C2:00.0  | 0         0 / 0    1024 / 65536            |\n"
+        "+===================+===============+============================================+\n"
+    )
+    board_versions = {"0": "7.5.0.2.220", "1": "7.5.0.2.220"}
+    seen: list[list[str]] = []
+
+    def command(argv):
+        seen.append(list(argv))
+        if "-c" in argv and "get_cann_version" in argv[-1]:
+            return {
+                "argv": argv,
+                "returncode": 0,
+                "stdout": json.dumps({"cann_version": "8.1.RC1"}),
+                "stderr": "",
+            }
+        if "-c" in argv:
+            return {
+                "argv": argv,
+                "returncode": 0,
+                "stdout": json.dumps(
+                    {
+                        "python": "3.11",
+                        "packages": {
+                            "torch": "2.5.1",
+                            "vllm": "0.8.5",
+                            "vllm-ascend": "0.8.5rc1",
+                            "torch-npu": "2.5.1",
+                        },
+                    }
+                ),
+                "stderr": "",
+            }
+        if argv == ["npu-smi", "info"]:
+            return {"argv": argv, "returncode": 0, "stdout": info_stdout, "stderr": ""}
+        if argv == ["npu-smi", "info", "-t", "topo"]:
+            return {
+                "argv": argv,
+                "returncode": 0,
+                "stdout": "      NPU0  NPU1\nNPU0  X     HCCS\nNPU1  HCCS  X\n",
+                "stderr": "",
+            }
+        if argv[:4] == ["npu-smi", "info", "-t", "board"] and argv[4] == "-i":
+            fw = board_versions[argv[5]]
+            return {
+                "argv": argv,
+                "returncode": 0,
+                "stdout": f"\tFirmware Version : {fw}\n",
+                "stderr": "",
+            }
+        if argv[0] == "nvidia-smi":
+            stdout = (
+                "0, GPU-A, NVIDIA H200, 560.35\n"
+                if "--query-gpu=index,uuid,name,driver_version" in argv
+                else "GPU0\tX\n"
+            )
+            return {"argv": argv, "returncode": 0, "stdout": stdout, "stderr": ""}
+        raise AssertionError(f"Unexpected command: {argv!r}")
+
+    monkeypatch.setattr(host_inspection, "repository_identity", lambda _: {"available": True})
+    monkeypatch.setattr(host_inspection, "_command", command)
+
+    ascend_report = inspect_environment(
+        ".", None, "ascend", device_ids=("0", "1"), device_model="910B4-1", python="py-probe"
+    )
+    assert ascend_report["target_python"]["environment"]["packages"]["vllm-ascend"] == "0.8.5rc1"
+    assert ascend_report["ascend"] == {
+        "cann_version": "8.1.RC1",
+        "firmware_version": "7.5.0.2.220",
+        "driver_version": "26.0.rc1",
+    }
+
+    board_versions["1"] = "7.5.0.2.221"
+    hetero = inspect_environment(
+        ".", None, "ascend", device_ids=("0", "1"), device_model="910B4-1", python="py-probe"
+    )
+    assert hetero["ascend"]["firmware_version"] is None
+
+    seen.clear()
+    cuda_report = inspect_environment(".", None, "cuda", device_ids=("0",), device_model="H200")
+    assert "ascend" not in cuda_report
+    assert all(argv[0] != "npu-smi" for argv in seen)
+    assert all("get_cann_version" not in argv[-1] for argv in seen)
 
 
 if __name__ == "__main__":

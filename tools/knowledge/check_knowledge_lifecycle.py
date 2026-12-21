@@ -11,7 +11,7 @@ from pathlib import Path
 
 from inferrsi.knowledge.atomic.record_contract import _utc
 from tools.knowledge.lifecycle_capacity import BASELINE, capacity, measure
-from tools.knowledge.lifecycle_inputs import Incomplete, Tree, parse_json, revisions
+from tools.knowledge.lifecycle_inputs import Incomplete, ParentMismatch, Tree, parse_json, revisions
 from tools.knowledge.lifecycle_records import Records
 from tools.knowledge.lifecycle_release import Release, reconcile
 from tools.knowledge.lifecycle_retirement import Snapshot, changes, preview
@@ -137,7 +137,7 @@ def _audit(args, report: dict) -> None:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--head", required=True, help="full commit ID, PR head in comparison mode")
-    parser.add_argument("--base", help="full PR base ID, requires ordered merge at HEAD")
+    parser.add_argument("--base", help="full PR base ID; HEAD^1 is that commit or a descendant")
     parser.add_argument("--as-of", required=True, help="UTC, YYYY-MM-DDTHH:MM:SSZ")
     parser.add_argument("--events", type=Path, help="public HTTPS sources {revision, urls}")
     parser.add_argument("--retire", type=Path, help="advisory preview {revision, targets}")
@@ -149,6 +149,8 @@ def main(argv=None) -> int:
     try:
         _audit(args, report)
     except (Incomplete, OSError, subprocess.CalledProcessError) as exc:
+        if isinstance(exc, ParentMismatch) and exc.diagnostic:
+            print(exc.diagnostic, file=sys.stderr)
         report.update(status="incomplete", error=str(exc))
         code = 3
     except (ValueError, KeyError, TypeError) as exc:

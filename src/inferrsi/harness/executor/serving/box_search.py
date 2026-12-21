@@ -20,10 +20,10 @@ from tokenize import detect_encoding
 from uuid import uuid4
 
 from inferrsi.box.control import Box
-from inferrsi.box.kernel.syntax import check_unstarted_edit
 from inferrsi.box.patch import (
     CompoundPatchSpec,
     PatchSpec,
+    check_unstarted_edit,
     module_key,
     module_role,
     validate_source,

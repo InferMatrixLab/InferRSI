@@ -55,7 +55,7 @@ def _rolling_launch_digest(conditions, launch):
     }, stable)
 
 
-def _tracked_main_revision(repo, expected_repository):
+def _tracked_revision(repo, expected_repository, upstream_ref):
     def git(*args):
         return subprocess.check_output(
             ["git", "-C", str(repo), *args], text=True, encoding="utf-8", stderr=subprocess.DEVNULL,
@@ -64,7 +64,11 @@ def _tracked_main_revision(repo, expected_repository):
     if git("config", "--local", "--get", "remote.origin.url") != expected_repository:
         return None
     revision = git("rev-parse", "--verify", "HEAD^{commit}")
-    tracked = git("rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+    if not isinstance(upstream_ref, str) or not upstream_ref.startswith("refs/heads/"):
+        return None
+    git("check-ref-format", upstream_ref)
+    remote_ref = "refs/remotes/origin/" + upstream_ref.removeprefix("refs/heads/")
+    tracked = git("rev-parse", "--verify", remote_ref + "^{commit}")
     if git("status", "--porcelain", "--untracked-files=all"):
         return None
     git("merge-base", "--is-ancestor", revision, tracked)
@@ -105,12 +109,13 @@ def _ci_authorization(path, rule_id, launch_digest, *, conditions, launch, repo)
                     or rule["launch_scope_sha256"] != scope_digest):
                 return None
             repository = rule["upstream_repository"]
-            revision = _tracked_main_revision(repo, repository)
+            upstream_ref = rule.get("upstream_ref", "refs/heads/main")
+            revision = _tracked_revision(repo, repository, upstream_ref)
             if (revision is None or revision != conditions.get("acceptance.baseline_revision")
                     or not _matches_upstream_snapshot(repo, launch)):
                 return None
             details = {"launch_scope_sha256": scope_digest, "upstream_repository": repository,
-                       "upstream_ref": "refs/heads/main", "upstream_revision": revision}
+                       "upstream_ref": upstream_ref, "upstream_revision": revision}
         elif rule["launch_sha256"] != launch_digest:
             return None
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
@@ -445,7 +450,7 @@ def _freeze_box_round(args, staged, plan):
     from ...harness.executor.serving.box_resident import ROUND_PROFILE_PATH
     from ...harness.executor.serving.box_search import qualified_runtime_box_adapter
     from ...harness.records.atomic_json import atomic_write_json
-    from . import _box_search_profile
+    from . import box_search_profile
 
     settings = plan["evaluation_settings"]
     anchor = {"protocol_path": "frozen/protocol", "conditions": settings["conditions"]}
@@ -464,7 +469,7 @@ def _freeze_box_round(args, staged, plan):
     else:
         if "box_adapter" in settings:
             return _blocked("conflicting_box_enrollment_policy")
-        profile = _box_search_profile(args.box_profile)
+        profile = box_search_profile._box_search_profile(args.box_profile)
 
     config = {"registration": (settings["box_adapter"].get("qualified_registration")
                                if dynamic else profile.registration)}

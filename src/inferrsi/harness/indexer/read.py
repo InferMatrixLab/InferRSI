@@ -185,7 +185,10 @@ def prepare_read(
     if "next_byte_range" in view:
         argv = list(material_args)
         if resource is not None:
-            argv.extend(("--resource", resource))
+            if resource.startswith("-"):
+                argv.append(f"--resource={resource}")
+            else:
+                argv.extend(("--resource", resource))
         display["next_read_args"] = [
             *argv, "--session", ".", "--search-ref", location,
             "--byte-range", *map(str, view["next_byte_range"]),

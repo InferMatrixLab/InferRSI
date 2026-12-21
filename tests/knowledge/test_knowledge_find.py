@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.cli import main
+from inferrsi.knowledge.atomic_generation import PUBLIC_TASKS, filesystem_root
 from inferrsi.knowledge.catalog import search_knowledge
 from inferrsi.knowledge.knowledge_find import (
     FINDING_OUTCOMES,
@@ -28,6 +29,7 @@ from inferrsi.knowledge.knowledge_find import (
     tokens,
 )
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+from tests.knowledge.skill_inventory import skill_owners
 
 PROJECT = Path(__file__).resolve().parents[2]
 ROOT = Path(files("inferrsi").joinpath("knowledge", "data", "skill_library"))
@@ -63,31 +65,35 @@ def test_find_loads_canonical_owners_without_compiled_catalog(monkeypatch, legac
         pytest.fail("find materialized a duplicate packaged-skill view")
 
     monkeypatch.setattr(catalog, "skill_views", unexpected_view)
-    corpus = load_corpus(ROOT)
-    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents}) == 142
+    _assert_corpus_owners(load_corpus(ROOT))
+
+
+def _assert_corpus_owners(corpus):
+    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents})
+    # All task procedures resolve by exact ID, outside the evidence corpus and its IDF.
+    navigation = {path.parent.name for path in (ROOT / "tasks").glob("*/SKILL.md")}
+    owners = skill_owners(ROOT)
+    assert navigation == PUBLIC_TASKS | {"inference-task-router"}
+    assert navigation <= owners.keys()
+    skills = [doc.identity for doc in corpus.documents if doc.kind == "skill"]
+    assert sorted(skills) == sorted(owners.keys() - navigation)
+    assert navigation.isdisjoint(document.identity for document in corpus.documents)
+    kinds = {}
+    for document in corpus.documents:
+        kinds[document.kind] = kinds.get(document.kind, 0) + 1
+    assert kinds == {"skill": len(skills), "case": 9, "record": 48}
 
 
 def test_corpus_covers_all_three_kinds_without_double_counting(legacy_records):
     corpus = load_corpus(ROOT)
-    kinds = {}
-    for document in corpus.documents:
-        kinds[document.kind] = kinds.get(document.kind, 0) + 1
-    assert kinds["skill"] == 85
-    # All task procedures resolve by exact ID, outside the evidence corpus and its IDF.
-    navigation = {path.parent.name for path in (ROOT / "tasks").glob("*/SKILL.md")}
-    assert len(navigation) == 8
-    assert navigation.isdisjoint(document.identity for document in corpus.documents)
+    _assert_corpus_owners(corpus)
     day0 = find("day-0 model integration on Ascend", corpus, limit=3)
     assert day0["items"] and _ranked(day0, "inference-task-router") is None
-    assert kinds["case"] == 9
-    assert kinds["record"] == 48
     # Packaged-skill projections are excluded so one owner is not ranked twice.
     assert all(
         document.kind != "record" or "skills." not in document.identity
         for document in corpus.documents
     )
-    identities = [document.identity for document in corpus.documents]
-    assert len(set(identities)) == len(identities)
 
 
 def test_cases_are_ranked_beside_skills(corpus):
@@ -346,7 +352,7 @@ def test_read_accepts_the_reference_find_reports(capsys, tmp_path):
 def test_reference_survives_a_root_whose_path_has_spaces(tmp_path, capsys):
     """An unquoted argument splits on the space and the command fails."""
     root = tmp_path / "a directory with spaces" / "skill_library"
-    shutil.copytree(ROOT, root)
+    shutil.copytree(ROOT, filesystem_root(root))
     corpus = load_corpus(root)
     result = find("mask caching ran out of device memory", corpus, limit=10)
     item = next(i for i in result["items"] if i["id"] == "case.qwen-ascend-rejected-directions")
@@ -926,6 +932,41 @@ def test_record_only_search_ignores_an_unused_skill_root(tmp_path, capsys, legac
     assert item["kind"] == "record"
     assert item["authority"] == "package"
     assert item["locally_verified"] is False
+
+
+@pytest.mark.parametrize("kinds", [[], ["--kinds", "case"], ["--kinds", "skill"]])
+def test_find_explains_incomplete_installed_library(tmp_path, monkeypatch, capsys, kinds):
+    from inferrsi.knowledge import knowledge_find
+
+    monkeypatch.setattr(knowledge_find, "installed_skill_root", lambda: tmp_path)
+    index = {"schema_version": 1, "skills": {"ordinary": {"path": "ordinary", "backend": "common"}}}
+    (tmp_path / "skill-index.json").write_text(json.dumps(index), encoding="utf-8")
+    with pytest.raises(SystemExit) as caught:
+        main(["find", "vLLM CUDA graph replay", "--no-external", "--json", *kinds])
+    streams = capsys.readouterr()
+    assert caught.value.code == 2 and not streams.out
+    assert "Unknown skill: ordinary" in streams.err
+    assert "Git source archive" in streams.err
+    assert "full checkout" in streams.err and "release wheel" in streams.err
+
+
+@pytest.mark.parametrize(
+    "path, error",
+    [
+        ("ordinary", "Unknown skill: ordinary"),
+        ("../ordinary", "Skill path must be a relative POSIX path"),
+        (None, "Skill index requires a path and supported backend"),
+    ],
+)
+def test_find_preserves_custom_root_registration_errors(tmp_path, capsys, path, error):
+    index = {"schema_version": 1, "skills": {"ordinary": {"path": path, "backend": "common"}}}
+    (tmp_path / "skill-index.json").write_text(json.dumps(index), encoding="utf-8")
+    with pytest.raises(SystemExit) as caught:
+        main(["find", "graph", "--skill-root", str(tmp_path), "--no-external", "--json"])
+    streams = capsys.readouterr()
+    assert caught.value.code == 2 and not streams.out
+    assert error in streams.err
+    assert "Git source archive" not in streams.err
 
 
 def test_record_body_excludes_fields_scored_separately(legacy_records):

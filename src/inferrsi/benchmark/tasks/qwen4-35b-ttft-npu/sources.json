@@ -59,7 +59,8 @@
     "Calibrate each request near 131072 prompt tokens using the real Qwen4Tokenizer and cross-check server usage.prompt_tokens",
     "Embed deterministic early/middle/late Needles with temperature=0 to guard sparse-attention and prefill correctness while tracking decode ITL/TPOT",
     "Default a2 profile uses --max-model-len 524288 (configured for 2x 32 GiB Ascend 910B4 HBM) while enforcing fail-closed rejection of >524288 overrides or reserved_unverified a3/a5 profiles unless --allow-unverified-profile is explicitly passed (and assess returns INCONCLUSIVE for unverified opt-ins)",
-    "Require immutable container image_digest (sha256:<64-hex>) and clean 40-hex baseline_vllm_ascend_commit in prepare, bind every collect trial to its launch service_identity_sha256, and enforce per-trial identity and source parity in assess"
+    "Require immutable container image_digest (sha256:<64-hex>) and clean 40-hex baseline_vllm_ascend_commit in prepare, bind every collect trial to its launch service_identity_sha256, and enforce per-trial identity and source parity in assess",
+    "Provide optimization.py iterative protocol and benchmark.py evaluate / verify-baseline subcommands accepting cumulative vllm_ascend/-only Git patches encoded as string literals while preserving standalone prepare / serve / collect / assess CLI compatibility and POSIX process-group cleanup in baseline.py"
   ],
-  "qualification": "Offline CPU tests verify CLI, SSE timing, fail-closed profile guards, anti-cheat checks, and assessment logic; hardware acceptance requires fresh-process paired device execution."
+  "qualification": "Offline CPU tests verify CLI, iterative session protocol, patch scope/tamper rejection, POSIX process-group cleanup, SSE timing, fail-closed profile guards, anti-cheat checks, and assessment logic; hardware acceptance requires fresh-process paired device execution."
 }

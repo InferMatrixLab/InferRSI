@@ -6,7 +6,7 @@ import posixpath
 import re
 from collections.abc import Iterable
 
-from ._source_snapshot import source_entry
+from ._source_snapshot import REGISTRY, _snapshot, source_entry
 from .ranking_policy import DEFAULT_RANKING_POLICY, RankingPolicy
 from .source_catalog import _skill_search_source, packaged_skill_id
 
@@ -77,7 +77,7 @@ def declared_skill_references(metadata: dict) -> list[str]:
 
 
 def indexed_skill(
-    record: dict, view: dict, content: dict[str, bytes],
+    record: dict, view: dict, content: dict[str, bytes], *, snapshot: bytes | None = None,
 ) -> tuple[str, list[str], list[str]]:
     """Validate the existing projection against this exact canonical bundle."""
     registry_path = "data/skill_library/skill-index.json"
@@ -102,6 +102,22 @@ def indexed_skill(
         for path, digest in view["resources"].items()
         if path.startswith(prefix) or path == registry_path
     }
+    if snapshot is not None:
+        manifest = json.loads(snapshot)
+        revision, git_hash = _snapshot(manifest, registry_bytes=content[registry_path])
+        if manifest["schema_version"] == 2:
+            owner = {
+                source_entry(path): hashlib.sha256(data).hexdigest()
+                for path, data in content.items() if path.startswith(prefix)
+            }
+            if (
+                expected != {REGISTRY: manifest["derived_registry_sha256"], **owner}
+                or len(record["sources"]) != 1
+                or record["sources"][0].get("commit") != revision
+            ):
+                raise SkillIndexError("Skill registry disagrees with its source snapshot")
+            # Only the registry is derived. All owner paths and hashes are Git inputs.
+            expected[REGISTRY] = git_hash
     if record["source_files"] != expected:
         raise SkillIndexError("Stale packaged skill projection. In a source checkout, run "
                               "python tools/knowledge/build_skill_index.py")
@@ -285,8 +301,8 @@ def candidate_contexts(entries, cue: str, budget: int, ranking_policy: RankingPo
                 reserved.append(context)
                 remaining -= context["content_bytes"]
             continue
-        view, record, content, body = entry
-        data, _ = skill_procedure(body, content[body])
+        view, record, bundle, body = entry
+        data, _ = skill_procedure(body, bundle.content[body])
         try:
             data.decode("utf-8")
         except UnicodeDecodeError:
@@ -297,15 +313,18 @@ def candidate_contexts(entries, cue: str, budget: int, ranking_policy: RankingPo
                               "required_bytes": len(data), "available_bytes": remaining})
             continue
         remaining -= len(data)
-        reserved.append((view, record, content, body, len(data)))
+        reserved.append((view, record, bundle, body, len(data)))
 
     for entry in reserved:
         if isinstance(entry, dict):
             contexts.append(entry)
             continue
-        view, record, content, body, size = entry
+        view, record, bundle, body, size = entry
+        content = bundle.content
         if record.get("index_type") == "packaged-skill":
-            _, declared, optional = indexed_skill(record, view, content)
+            _, declared, optional = indexed_skill(
+                record, view, content, snapshot=bundle._skill_snapshot,
+            )
             paths = [*declared, *optional]
         else:
             paths = list(content)

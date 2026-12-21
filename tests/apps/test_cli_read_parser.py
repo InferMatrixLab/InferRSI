@@ -138,6 +138,19 @@ def test_read_task_refuses_knowledge_options(options):
     assert "--task cannot be combined with Knowledge read options" in outcome[3]
 
 
+@pytest.mark.parametrize("build", [arguments.parser, arguments._read_parser])
+def test_read_resource_preserves_attached_values_and_requires_an_argument(build):
+    parser = build()
+    args = ["read", "item"]
+    assert parser.parse_args(args).resource is None
+    for tail in ([], ["--"], ["--session", "session"]):
+        with pytest.raises(SystemExit) as error:
+            parser.parse_args([*args, "--resource", *tail])
+        assert error.value.code == 2
+    for value in ("", "--session", "-docs=v1", "--"):
+        assert parser.parse_args([*args, f"--resource={value}"]).resource == value
+
+
 def test_implicit_argv_matches_explicit_read(read_calls, monkeypatch):
     argv = ["read", "--session", "session", "--resource", "body.md"]
     explicit = _capture(argv)

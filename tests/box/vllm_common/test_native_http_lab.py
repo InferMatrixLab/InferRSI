@@ -38,9 +38,6 @@ TARGET = f"{MODULE}:render_token"
 SRC = Path(__file__).resolve().parents[3] / "src"
 FIXTURE_DIR = Path(__file__).resolve().parent
 
-pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups require POSIX")
-
-
 @pytest.mark.parametrize("config_cls", [VllmConfig, VllmAscendConfig])
 @pytest.mark.parametrize("enforce_eager", [None, True, False])
 @pytest.mark.parametrize("json_args", [False, True], ids=["dict", "json"])
@@ -745,6 +742,10 @@ def _launch_http(
     extra_engine_args: dict | None = None,
     preload_core_modules: tuple[str, ...] | None = None,
 ):
+    if os.name != "posix":
+        pytest.skip("process groups require POSIX")
+    if not hasattr(socketserver, "UnixStreamServer"):
+        pytest.skip("native HTTP lab requires a Unix domain socket server")
     executable = tmp_path / "vllm-http-cli"
     executable.write_text(
         f"#!{sys.executable}\n"

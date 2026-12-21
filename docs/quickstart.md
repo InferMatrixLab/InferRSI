@@ -4,7 +4,8 @@ This release uses CLI args and a **local executor on a prepared machine**. Insta
 
 ## Install and smoke
 
-From the repository checkout:
+Build from a clean checkout with Python 3.10+ and Git 2.45+. The build verifies
+skill sources against the checked-out commit.
 
 ```bash
 python -m venv .venv
@@ -13,6 +14,16 @@ python -m pip install .
 inferrsi --help
 inferrsi doctor --repo . --repo-type vllm_omni --backend cpu
 ```
+
+With older Git or offline, replace `.` with the path to a
+[release wheel](https://github.com/InferMatrixLab/InferRSI/releases). Installing
+a wheel needs no Git. Stage dependencies locally for offline use. For offline
+`find`, use a wheel with a knowledge snapshot or a full checkout.
+
+To rebuild without Git, replace `.` with a sealed setuptools sdist built with
+`python -m build --sdist` from a clean checkout. The build verifies the skill
+library digest in the sdist. GitHub's automatic source archives lack this
+digest and can omit skill files.
 
 The base install supports `read --task <task-id>`, `find`, Case reads and
 package-only knowledge operations. PyYAML is a core dependency, so it also supports

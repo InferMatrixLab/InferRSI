@@ -7,7 +7,8 @@ All packages live directly under
 
 For a complete optimization benchmark driven by the current Agent, use the
 [iterative session workflow](optimization-benchmarks.md) with
-`qwen21-denoise-npu`, `vllm-omni-qwen-image-npu` or `moe-forward-npu`. It binds knowledge delivery, candidate
+`qwen21-denoise-npu`, `vllm-omni-qwen-image-npu`, `moe-forward-npu`,
+`qwen4-35b-ttft-npu`, or `qwen4-35b-pd-decode-npu`. It binds knowledge delivery, candidate
 snapshots, round feedback, selection, independent final evaluation and cumulative
 usage exports.
 The entries in the table below are the individual task measurement operations.
@@ -93,19 +94,19 @@ inputs and supplies the executor to entries that use it.
   It retains real model weights, text and voice inputs, PCM audio and request
   timing. Independent ASR and speaker scores supply the quality evidence.
 - [Qwen4-35B-A3B 1P1D Decode throughput](qwen4-35b-pd-decode-benchmark.md)
-  provides `prepare / serve / collect / assess` targeting direct edits to a
-  `vllm-ascend` source directory in 1P1D Prefill/Decode separation (Prefill +
-  Decode + PD Proxy with `MooncakeConnectorV2`). It enforces 3-process live
-  readiness and session continuity, measures concurrent Decode output
-  throughput with gated TPOT and TTFT P95, verifies genuine P/D execution via
-  Prometheus `/metrics` deltas, and runs a deterministic Needle quality probe
-  plus n-gram repetition guard.
+  provides `prepare / serve / collect / assess / verify-baseline / evaluate` and an
+  iterative `optimization.py` protocol targeting cumulative `vllm_ascend/` Git patches in
+  1P1D Prefill/Decode separation (Prefill + Decode + PD Proxy with `MooncakeConnectorV2`).
+  It enforces 3-process live readiness and session continuity, measures concurrent Decode
+  output throughput with gated TPOT and TTFT P95, verifies genuine P/D execution and phase
+  counter continuity via Prometheus `/metrics`, and runs a deterministic Needle quality
+  probe plus n-gram repetition guard.
 - [Qwen4-35B-A3B 128K TTFT](qwen4-35b-ttft-benchmark.md) provides
-  `prepare / serve / collect / assess` targeting direct edits to a
-  `vllm-ascend` source directory. It calibrates deterministic 128K prompts with
-  unique leading prefix nonces, measures C1 cold-prefill SSE TTFT and gated
-  decode TPOT, enforces mandatory prefix-cache accounting and service-identity
-  parity, and verifies early/middle/late Needle recall.
+  `prepare / serve / collect / assess / verify-baseline / evaluate` and an iterative
+  `optimization.py` protocol targeting cumulative `vllm_ascend/` Git patches. It calibrates
+  deterministic 128K prompts with unique leading prefix nonces, measures C1 cold-prefill
+  SSE TTFT and gated decode TPOT, enforces mandatory prefix-cache accounting and
+  service-identity parity, and verifies early/middle/late Needle recall.
 
 ## Use the result in RSI
 

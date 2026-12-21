@@ -171,7 +171,11 @@ def test_cli_lists_packaged_workloads(capsys):
 def test_cli_lists_packaged_iterative_workloads(capsys):
     assert main(["benchmarks", "list", "--iterative"]) == 0
     assert json.loads(capsys.readouterr().out) == [
-        "moe-forward-npu", "qwen21-denoise-npu", "vllm-omni-qwen-image-npu",
+        "moe-forward-npu",
+        "qwen21-denoise-npu",
+        "qwen4-35b-pd-decode-npu",
+        "qwen4-35b-ttft-npu",
+        "vllm-omni-qwen-image-npu",
     ]
 
 
@@ -240,8 +244,12 @@ def test_packaged_task_entry_help_needs_no_npu(name):
         "omni-http-e2e": ("measure-snapshot", "validate-snapshot", "profile-snapshot"),
         "qwen21-denoise-npu": ("--candidate", "--check-only"),
         "qwen3-tts-npu": ("prepare", "serve", "collect", "assess"),
-        "qwen4-35b-pd-decode-npu": ("prepare", "serve", "collect", "assess"),
-        "qwen4-35b-ttft-npu": ("prepare", "serve", "collect", "assess"),
+        "qwen4-35b-pd-decode-npu": (
+            "prepare", "serve", "collect", "assess", "verify-baseline", "evaluate",
+        ),
+        "qwen4-35b-ttft-npu": (
+            "prepare", "serve", "collect", "assess", "verify-baseline", "evaluate",
+        ),
         "vllm-omni-qwen-image-npu": ("--candidate", "--reference"),
     }
     assert all(marker in result.stdout for marker in markers[name])
