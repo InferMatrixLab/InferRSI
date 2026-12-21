@@ -1644,9 +1644,17 @@ def delivered_file(session, capsys, recovery_corpus):
     return f"{view['id']}/{item['file']}"
 
 
+@pytest.mark.parametrize(("window", "citation"), [
+    (None, False), ("before_state", False), ("after_state", False),
+    ("before_state", True), ("after_state", True),
+])
 def test_pending_round_rejects_directory_and_citation_without_writes(
-    session, capsys, monkeypatch, delivered_file,
+    session, capsys, monkeypatch, delivered_file, recovery_corpus, window, citation,
 ):
+    if window:
+        options = ["--cite", delivered_file] if citation else []
+        _exit_during_directory(session, recovery_corpus, window, *options)
+
     def stop(*args):
         raise KeyboardInterrupt
 

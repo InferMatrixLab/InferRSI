@@ -136,10 +136,12 @@ Knowledge-off sessions, pending attempts and all service sessions (including
 attempt-scoped services) cannot use this entry and receive no directory hint.
 The session lock protects registration of both references. Files
 become visible at the returned path after registration. If the process exits,
-the next directory command reconciles the pending capture with the registered
-path and digest before cleaning up or finishing publication. Recovery checks
-every inventory entry even if the directory has already been renamed. Missing,
-modified or linked files leave the pending marker and registration intact.
+the next eligible directory or citation request reconciles the pending capture
+with the registered path and digest before cleaning up or finishing publication.
+While an evaluation is pending, both requests leave the recovery marker and
+files untouched. Recovery checks every inventory entry even if the directory
+has already been renamed. Missing, modified or linked files leave the pending
+marker and registration intact.
 Status does not perform this recovery. Existing Find and Read commands retain
 their own rules.
 

@@ -131,7 +131,6 @@ def session_directory(root: Path, *, cite, catalog, ranking_policy_for, assemble
         plan, state = _state._load(root)
         if service_io.is_service_record(plan):
             raise ValueError("A knowledge directory requires an eligible optimization session")
-        recovered = _recover(root)
         number = _state._knowledge_round(plan, state)
         if plan.get("knowledge_allowed") is not True or number is None:
             raise ValueError("No remaining knowledge round")
@@ -139,6 +138,7 @@ def session_directory(root: Path, *, cite, catalog, ranking_policy_for, assemble
         if plan["runtime_identity"] != session_runtime_identity():
             raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
         ranking.resolve_frozen_ranking(plan, ranking_policy_for)
+        recovered = _recover(root)
 
         def registered(location, kind):
             return _state._registered_knowledge_search(state, ticket, location, kind)
