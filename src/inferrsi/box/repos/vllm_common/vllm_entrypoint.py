@@ -228,7 +228,7 @@ def attach_box_collective_rpc(app: Any, *, token: str | None = None) -> Any:
                 args=args,
                 kwargs=kwargs,
             )
-        except TimeoutError as exc:
+        except (TimeoutError, asyncio.TimeoutError) as exc:
             raise HTTPException(
                 status_code=HTTPStatus.GATEWAY_TIMEOUT.value,
                 detail=f"Box collective_rpc ({method}) timed out",
@@ -267,9 +267,9 @@ def _wrap_module_build_app(module: Any, expected_token: str) -> bool:
     return True
 
 
-def _try_import(module_name: str) -> Any | None:
+def _try_import_launcher(loader: Callable[[], Any], module_name: str) -> Any | None:
     try:
-        return importlib.import_module(module_name)
+        return loader()
     except ModuleNotFoundError as exc:
         missing = exc.name or ""
         if missing and (module_name == missing or module_name.startswith(f"{missing}.")):
@@ -281,18 +281,29 @@ def install_build_app_hook(*, token: str | None = None) -> tuple[str, ...]:
     """Wrap vLLM's ``build_app`` entrypoint(s) to register ``POST /_box/collective_rpc``."""
     expected_token = _resolve_token(token)
     hooked: list[str] = []
-    for mod_name in (
-        "vllm.entrypoints.launchers.app",
-        "vllm.entrypoints.launchers.api_server.entry",
-    ):
-        module = _try_import(mod_name)
+    primary_loaders: tuple[tuple[str, Callable[[], Any]], ...] = (
+        (
+            "vllm.entrypoints.launchers.app",
+            lambda: importlib.import_module("vllm.entrypoints.launchers.app"),
+        ),
+        (
+            "vllm.entrypoints.launchers.api_server.entry",
+            lambda: importlib.import_module("vllm.entrypoints.launchers.api_server.entry"),
+        ),
+    )
+    for mod_name, loader in primary_loaders:
+        module = _try_import_launcher(loader, mod_name)
         if module is not None and _wrap_module_build_app(module, expected_token):
             hooked.append(mod_name)
 
     if not hooked:
-        legacy = _try_import("vllm.entrypoints.openai.api_server")
+        legacy_name = "vllm.entrypoints.openai.api_server"
+        legacy = _try_import_launcher(
+            lambda: importlib.import_module("vllm.entrypoints.openai.api_server"),
+            legacy_name,
+        )
         if legacy is not None and _wrap_module_build_app(legacy, expected_token):
-            hooked.append("vllm.entrypoints.openai.api_server")
+            hooked.append(legacy_name)
 
     if not hooked:
         raise RuntimeError(

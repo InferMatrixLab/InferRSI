@@ -284,7 +284,8 @@ def test_attach_box_collective_rpc_gathers_all_dp_engines_and_validates(
     with pytest.raises(RuntimeError, match="different control token"):
         attach_box_collective_rpc(app, token="different-token")
 
-    # Timeout maps to HTTP 504.
+    # Timeout (both raised TimeoutError and real asyncio.wait_for expiry, including
+    # Python 3.10's distinct asyncio.TimeoutError class) maps to HTTP 504 on both paths.
     async def slow_rpc(*_args, **_kwargs):
         raise TimeoutError("wedged")
 
@@ -294,6 +295,29 @@ def test_attach_box_collective_rpc_gathers_all_dp_engines_and_validates(
     with pytest.raises(_FakeHTTPException) as exc_504:
         asyncio.run(handler(_FakeRequest(app, b'{"method":"m","timeout":1.0}', headers=auth)))
     assert exc_504.value.status_code == 504
+
+    monkeypatch.setattr(vllm_entrypoint, "_TIMEOUT_GRACE_SECONDS", 0.0)
+
+    async def hanging_rpc(*_args, **_kwargs):
+        await asyncio.sleep(5.0)
+
+    app.state.engine_client = SimpleNamespace(
+        engine_core=SimpleNamespace(call_utility_all_async=hanging_rpc)
+    )
+    with pytest.raises(_FakeHTTPException) as exc_wait_all_dp:
+        asyncio.run(handler(_FakeRequest(app, b'{"method":"m","timeout":0.01}', headers=auth)))
+    assert exc_wait_all_dp.value.status_code == 504
+
+    app.state.engine_client = SimpleNamespace(collective_rpc=hanging_rpc)
+    with pytest.raises(_FakeHTTPException) as exc_wait_fallback:
+        asyncio.run(handler(_FakeRequest(app, b'{"method":"m","timeout":0.01}', headers=auth)))
+    assert exc_wait_fallback.value.status_code == 504
+
+    # Verify session_runtime_identity() accepts vllm_entrypoint's literal-module imports.
+    from inferrsi.harness.manager._runtime import session_runtime_identity
+
+    identity = session_runtime_identity()
+    assert "box/repos/vllm_common/vllm_entrypoint.py" in identity
 
 
 def test_install_build_app_hook_and_entrypoint_main(monkeypatch: pytest.MonkeyPatch) -> None:
