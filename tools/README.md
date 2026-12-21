@@ -151,6 +151,11 @@ Run `python -m pytest tests/repository -k doc_navigation` to include the Ready j
 
 ## Governance
 
+Ready CI uses the [pytest partition helper](../tests/repository/ready_shards.py)
+inside the test suite. It writes finished node IDs under `RUNNER_TEMP` and
+checks downloaded reports against the checkout. Exercise it with
+`python -m pytest tests/repository/test_ready_shards.py tests/repository/test_ci_pytest_reports.py`.
+
 Repository maintainers · maintained. Read Git, event payloads, policy and optionally GitHub
 metadata. The trusted runner may fetch revisions and report checks with CI permissions.
 Never use a proposed checkout to decide its own policy. Stop on missing inputs or uncertain
