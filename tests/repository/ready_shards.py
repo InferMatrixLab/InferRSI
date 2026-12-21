@@ -1,0 +1,101 @@
+"""Opt-in Ready partitioning and independent verification of finished pytest node IDs."""
+
+import json
+import os
+import sys
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+SHARDS = ("apps", "runtime", "other")
+ANCHOR = (
+    "tests/repository/test_architecture_anchors.py"
+    "::test_architecture_anchors_resolve_to_existing_sources_and_checks"
+)
+
+
+def shard_for(nodeid):
+    # Keep modules together. These expensive suites balance the smaller directories.
+    path = nodeid.partition("::")[0]
+    if path.startswith("tests/apps/test_indexer_") or path in (
+        "tests/apps/test_project_service_reuse.py",
+        "tests/benchmark/test_benchmark_compare.py",
+    ):
+        return "other"
+    if path.startswith(("tests/apps/", "tests/repository/")):
+        return "apps"
+    if path.startswith(("tests/harness/", "tests/benchmark/")):
+        return "runtime"
+    # New directories and top-level tests are always assigned.
+    return "other"
+
+
+def pytest_addoption(parser):
+    parser.addoption("--ready-shard", choices=SHARDS, required=True)
+
+
+def pytest_configure(config):
+    config.pluginmanager.register(Partition(config.getoption("ready_shard")))
+
+
+class Partition:
+    def __init__(self, shard):
+        self.shard = shard
+        self.finished = []
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_collection_modifyitems(self, config, items):
+        selected, excluded = [], []
+        for item in items:
+            (selected if shard_for(item.nodeid) == self.shard else excluded).append(item)
+        config.hook.pytest_deselected(items=excluded)
+        items[:] = selected
+
+    def pytest_runtest_logreport(self, report):
+        # One teardown per item, including skips and xfails. Subtests share the parent.
+        if report.when == "teardown":
+            self.finished.append(report.nodeid)
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        # Only the xdist controller sees the reports from every worker.
+        if exitstatus or hasattr(session.config, "workerinput"):
+            return
+        path = Path(os.environ["RUNNER_TEMP"]) / "pytest-nodes.json"
+        path.write_text(json.dumps(self.finished), encoding="utf-8")
+
+
+def verify(directory, python, expected):
+    """Compare the three reports to a fresh, unsharded collection on this interpreter."""
+    counts = Counter(expected)
+    if not counts or any(n != 1 for n in counts.values()):
+        raise ValueError("Empty or duplicate reference collection")
+    for shard in SHARDS:
+        folder = directory / f"ready-pytest-{python}-parallel-{shard}"
+        actual = json.loads((folder / "pytest-nodes.json").read_text(encoding="utf-8"))
+        if not isinstance(actual, list) or not actual:
+            raise ValueError(f"Missing or empty test list for {shard}")
+        wanted = Counter(node for node in counts if shard_for(node) == shard)
+        observed = Counter(actual)
+        if observed != wanted:
+            missing = sum((wanted - observed).values())
+            extra = sum((observed - wanted).values())
+            raise ValueError(f"{shard}: {missing} missing, {extra} unexpected or repeated items")
+        print(f"{shard}: {len(actual)} finished")
+    print(f"Verified {len(counts)} parallel items exactly once on Python {python}")
+
+
+class Reference:
+    def pytest_collection_finish(self, session):
+        self.nodes = [item.nodeid for item in session.items]
+
+
+if __name__ == "__main__":
+    reference = Reference()
+    status = pytest.main(
+        ["--collect-only", "-qq", "-m", "not serial", "--deselect", ANCHOR],
+        plugins=[reference],
+    )
+    if status:
+        raise SystemExit(status)
+    verify(Path(sys.argv[1]), f"{sys.version_info.major}.{sys.version_info.minor}", reference.nodes)
