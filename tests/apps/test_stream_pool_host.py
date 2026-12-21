@@ -13,11 +13,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from examples.stream_pool_cpu import replay, task
 from inferrsi.apps.integrations.stream_pool import host
 from inferrsi.harness.executor.stream_pool import observer
 from inferrsi.harness.manager.stream_pool.admission import MissingEvidence
 from inferrsi.harness.records.artifact_primitives import sha256
+from workloads.stream_pool_cpu import replay, task
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = task.HERE / "profile.json"

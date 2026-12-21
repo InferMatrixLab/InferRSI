@@ -1,12 +1,6 @@
 """CPU checks for the Inkling 2 Mini MLX round scorer; no MLX import needed."""
 
-import importlib.util
-from pathlib import Path
-
-path = Path(__file__).resolve().parents[2] / "examples/inkling2_mini_mlx/rsi_mlx.py"
-spec = importlib.util.spec_from_file_location("inkling2_rsi_mlx", path)
-rsi = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(rsi)
+from workloads.inkling2_mini_mlx import rsi_mlx as rsi
 
 REF = [[1, 2, 3], [4, 5]]
 

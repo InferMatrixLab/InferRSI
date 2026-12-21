@@ -263,7 +263,7 @@ request/record adapter. Any further adapter is warranted only if a concrete
 interface gap is demonstrated on the target — for example, a response schema that
 does not expose PCM headers the client expects, or a validator record field the
 target cannot emit. If that occurs, follow the
-[`qwen21_turbo_validation_adapter`](../../examples/qwen21_turbo_validation_adapter.py)
+[`qwen21_turbo_validation_adapter`](../../workloads/qwen21_turbo_validation_adapter.py)
 precedent: real inputs/outputs, explicit unsupported modes, focused positive/
 negative tests, no manufactured success data.
 

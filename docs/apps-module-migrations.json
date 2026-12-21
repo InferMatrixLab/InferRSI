@@ -619,8 +619,8 @@
     ],
     "consumers": [
       "docs/guides/skill-evaluation/local-skill-evaluation.md",
-      "examples/qwen21_turbo_b300.py",
-      "examples/qwen21_turbo_quality.py",
+      "workloads/qwen21_turbo_b300.py",
+      "workloads/qwen21_turbo_quality.py",
       "src/inferrsi/apps/cli/campaign_intake.py",
       "src/inferrsi/apps/cli/task_intake.py",
       "src/inferrsi/apps/delivery/__init__.py",

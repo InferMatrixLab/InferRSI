@@ -10,12 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
-sys.path.insert(0, str(EXAMPLES))
-import qwen21_turbo_b300 as campaign  # noqa: E402 - standalone campaign helpers require the examples path
-import qwen21_turbo_quality as quality  # noqa: E402 - standalone campaign helpers require the examples path
-
-from inferrsi.apps.views.dashboard_workflow import validation_progress  # noqa: E402
+from inferrsi.apps.views.dashboard_workflow import validation_progress
+from workloads import qwen21_turbo_b300 as campaign
+from workloads import qwen21_turbo_quality as quality
 
 
 class QwenTurboTests(unittest.TestCase):

@@ -21,6 +21,13 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
+# The first path is authoritative. Only historical Git snapshots may use the other two.
+INVENTORIES = (
+    "trace/inventory.json",
+    "tools/evidence/evidence_inventory.json",
+    "tools/evidence_inventory.json",
+)
+
 
 class VerificationError(ValueError):
     def __init__(self, code, message):

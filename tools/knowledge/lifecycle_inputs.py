@@ -8,7 +8,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Iterable
 
-from tools.evidence.evidence_archives import parse_json, safe_name
+from tools.evidence.evidence_archives import INVENTORIES, parse_json, safe_name
 from tools.knowledge.git_read import GIT_READ, check_git_version
 
 KNOWLEDGE = "src/inferrsi/knowledge/"
@@ -17,7 +17,6 @@ RECORDS = DATA + "skill_library/records/"
 GRANT = ".github/release-knowledge/grant.json"
 # The fixed #1393 baseline and historical PR heads predate the #1402 layout.
 TOOLS_CUTOVER = "1a5cf62c0f05cf580e6e4bc4c789b14755248f74"
-INVENTORIES = ("tools/evidence/evidence_inventory.json", "tools/evidence_inventory.json")
 FIXTURES = tuple("tests/fixtures/" + name + "/" for name in ("atomic-reader", "find", "indexer"))
 _FULL_OID = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
 
@@ -161,7 +160,12 @@ def _archive_refs(tree: Tree) -> dict[str, str | None]:
     if len(matches) != 1:
         raise ValueError("ambiguous evidence inventory")
     name, = matches
-    if name == INVENTORIES[1]:
+    current, previous, flat = INVENTORIES
+    if name == previous and _git(
+        "rev-list", "--full-history", "--max-count=1", tree.revision, "--", current,
+    ).strip():
+        raise ValueError("retired inventory path after the trace migration")
+    if name == flat:
         if _git("rev-parse", "--is-shallow-repository").strip() != b"false":
             raise Incomplete("shallow history cannot verify the historical inventory")
         roots = _git("merge-base", "--all", tree.revision, TOOLS_CUTOVER).decode().split()

@@ -29,8 +29,10 @@ details, inject credentials securely at runtime and review artifacts for leaks.
 
 `image` is optional for the control CLI and required to run PNG quality tests.
 Synthetic benchmark scripts belong in `tests/fixtures/`; historical validator
-snapshots in `tests/fixtures/legacy/` remain byte-for-byte frozen. Current model examples are the three Qwen scripts under `examples/`. The
-[CPU external-service walkthrough](../examples/external_service_cpu/README.md)
+snapshots in `tests/fixtures/legacy/` remain byte-for-byte frozen. The
+[`workloads/`](../workloads/) directory contains runnable protocols and examples,
+including the Qwen B300 runner and validators. The
+[CPU external-service walkthrough](../workloads/external_service_cpu/README.md)
 is a runnable integration example, with its verifier under `tests/repository/`;
 it does not qualify a model or measure an accelerator.
 
@@ -259,7 +261,7 @@ a retained warmup image cannot substitute for the measured workload.
 ## Validation levels
 
 Run `python tools/evidence/validate_evidence.py` for a read-only check of every committed
-evidence bundle. [The inventory](../tools/evidence/evidence_inventory.json) declares
+evidence bundle. [The inventory](../trace/inventory.json) declares
 campaign, template, source-import, review-summary and external-archive layouts;
 new directories and recognizable manifests require an explicit classification.
 The nightly lane runs this CPU-only check. It verifies available bytes using

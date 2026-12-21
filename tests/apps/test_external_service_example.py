@@ -22,7 +22,7 @@ def functional_calibration(root, protocol):
 
 
 def test_external_service_walkthrough(tmp_path):
-    example = Path(__file__).resolve().parents[2] / "examples/external_service_cpu"
+    example = Path(__file__).resolve().parents[2] / "workloads/external_service_cpu"
     result = checker.verify(tmp_path, example, calibrate=functional_calibration)
     assert result["cancelled_owned_cleanup_verified"] is True
 
@@ -44,7 +44,7 @@ def test_precheck_crash_does_not_pass_as_functional_rejection(tmp_path, monkeypa
             )
 
     monkeypatch.setattr(checker, "commit", break_precheck)
-    example = Path(__file__).resolve().parents[2] / "examples/external_service_cpu"
+    example = Path(__file__).resolve().parents[2] / "workloads/external_service_cpu"
     with pytest.raises(AssertionError):
         checker.verify(tmp_path, example, calibrate=functional_calibration)
     session = tmp_path / "rejected/session"

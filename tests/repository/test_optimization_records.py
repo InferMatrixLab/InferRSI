@@ -400,7 +400,7 @@ def test_record_inventory_and_campaign_checks_coexist(tmp_path, damage):
     campaign = repo / "evidence/synthetic-campaign"
     for name in ("plan", "results", "patch", "validator"):
         (campaign / name).mkdir(parents=True)
-    inventory = repo / "tools/evidence/evidence_inventory.json"
+    inventory = repo / "trace/inventory.json"
     inventory.parent.mkdir(parents=True)
     inventory.write_bytes(records.json_bytes({"version": 1, "bundles": {
         "records": {"kind": "optimization-records", "manifests": []},
@@ -673,7 +673,7 @@ def test_campaign_trace_record_loads_and_coexists_with_native_records(tmp_path):
     records_root = repo / "evidence/records"
     records_root.mkdir(parents=True)
     (records_root / "README.md").write_text("Layout\n", encoding="utf-8")
-    inventory = repo / "tools/evidence/evidence_inventory.json"
+    inventory = repo / "trace/inventory.json"
     inventory.parent.mkdir(parents=True)
     inventory.write_bytes(records.json_bytes({"version": 1, "bundles": {
         "records": {"kind": "optimization-records", "manifests": []},
@@ -903,7 +903,7 @@ def test_validate_inventory_reports_non_object_campaign_trace_as_invalid_record(
     records_root = repo / "evidence/records"
     records_root.mkdir(parents=True)
     (records_root / "README.md").write_text("Layout\n", encoding="utf-8")
-    inventory = repo / "tools/evidence/evidence_inventory.json"
+    inventory = repo / "trace/inventory.json"
     inventory.parent.mkdir(parents=True)
     inventory.write_bytes(records.json_bytes({"version": 1, "bundles": {
         "records": {"kind": "optimization-records", "manifests": []},

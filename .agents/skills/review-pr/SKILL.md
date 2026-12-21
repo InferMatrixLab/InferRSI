@@ -44,7 +44,7 @@ evidence comes from the measured workload or its frozen quality protocol.
 Use `python tools/evidence/validate_evidence.py` to check committed bundle structure and
 available hashes. For a campaign claim, the reviewed revision carries
 `evidence/<campaign-id>/` with `plan/`, `results/`, `patch/` and `validator/`,
-plus an entry in `tools/evidence/evidence_inventory.json`; frozen `validator/`
+plus an entry in `trace/inventory.json`; frozen `validator/`
 code and inputs must resolve from the reviewed revision alone, without host
 paths, while raw media, logs and original outputs live in the versioned external
 archive named by `results/artifacts.json`. The validator owns file-level hashes:

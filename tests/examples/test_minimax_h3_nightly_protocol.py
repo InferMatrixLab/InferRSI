@@ -1,4 +1,4 @@
-"""CPU checks for the MiniMax-H3 nightly protocol under examples/minimax_h3_nightly.
+"""CPU checks for the MiniMax-H3 nightly protocol under workloads/minimax_h3_nightly.
 
 These exercise the measurement, gating and quality result paths with stubbed server and
 client calls, and the real project freeze. No GPU, model, ffmpeg or device is used.
@@ -18,7 +18,7 @@ from inferrsi.harness.evaluator.project import assess_project_baseline, assess_p
 from tests.fixtures.campaign_intake import approved_start
 
 REPOSITORY = Path(__file__).resolve().parents[2]
-PROTOCOL = REPOSITORY / "examples" / "minimax_h3_nightly" / "protocol"
+PROTOCOL = REPOSITORY / "workloads" / "minimax_h3_nightly" / "protocol"
 sys.path.insert(0, str(PROTOCOL))
 
 h3bench = importlib.import_module("h3bench")
@@ -262,7 +262,7 @@ def test_reference_provenance_requires_every_field():
     assert failure.value.code == 1
 
 
-DRIVER = REPOSITORY / "examples" / "minimax_h3_nightly" / "nightly.sh"
+DRIVER = REPOSITORY / "workloads" / "minimax_h3_nightly" / "nightly.sh"
 SCOPE = "4 GPU, every scenario in workload.json, client e2e"
 
 

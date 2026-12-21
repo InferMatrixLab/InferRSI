@@ -537,7 +537,7 @@ def test_inventory_rejects_duplicate_archive_authority(bundle, tmp_path):
             }
         ],
     }
-    inventory = tmp_path / "tools/evidence/evidence_inventory.json"
+    inventory = tmp_path / "trace/inventory.json"
     inventory.parent.mkdir(parents=True)
     inventory.write_text(json.dumps({"version": 1, "bundles": {"synthetic": entry}}))
     assert not validate_inventory(tmp_path)["errors"]

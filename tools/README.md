@@ -209,7 +209,7 @@ Run `python tools/evidence/validate_evidence.py` and `python -m pytest tests/rep
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
 | [evidence/validate_evidence.py](evidence/validate_evidence.py) | file | Check local inventory, layout and content hashes | `validate_evidence.py` |
-| [evidence/evidence_inventory.json](evidence/evidence_inventory.json) | input | Registered evidence for inventory validation | `evidence_inventory.json` |
+| [../trace/inventory.json](../trace/inventory.json) | input | Registered evidence for inventory validation | `evidence_inventory.json` |
 | [evidence/verify_evidence_archive.py](evidence/verify_evidence_archive.py) | file | Inspect metadata or verify selected archive bytes | `verify_evidence_archive.py` |
 | [evidence/evidence_archives.py](evidence/evidence_archives.py) | support | Normalize and bound archive reads for verification | `evidence_archives.py` |
 | [evidence/optimization_records.py](evidence/optimization_records.py) | support | Validate and prepare redacted optimization records | `optimization_records.py` |

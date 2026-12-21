@@ -24,7 +24,7 @@ step needs network access.
 
 ```bash
 set -eu
-example=examples/stream_pool_cpu
+example=workloads/stream_pool_cpu
 inputs=$(mktemp -d)
 profile=$example/profile.json
 revision=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["revision"])' "$profile")

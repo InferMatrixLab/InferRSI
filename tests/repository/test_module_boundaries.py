@@ -123,7 +123,7 @@ def test_shared_layers_do_not_import_campaigns_or_reverse_dependencies():
                 else:
                     continue
                 for name in names:
-                    assert "examples" not in name.split("."), (path, name)
+                    assert {"examples", "workloads"}.isdisjoint(name.split(".")), (path, name)
                     assert "ltx25" not in name and "qwen21" not in name, (path, name)
                     if plane == "apps/host":
                         assert not name.startswith(

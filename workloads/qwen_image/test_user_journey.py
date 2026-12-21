@@ -116,14 +116,17 @@ def optimize(project, checkpoint, output, timeout):
     prompt += (
         f"\n模型目录：{checkpoint}。冻结的测量程序：{CASE / 'measure.py'}，"
         "依次传入源码目录、模型目录、新输出目录。"
-        f"在 {agent_runs} 下依次创建 loop-01 到 loop-{OPTIMIZATION_ROUNDS:02d}。"
-        "每次以当前项目的累计源码为起点，用 InferRSI campaign start "
-        "（--rounds 1 --round-mode exact --include vllm_omni）冻结本轮基线。"
-        "随后诊断、改进源码并用 campaign round 测量当前候选与本轮基线。"
+        f"在 {agent_runs} 下依次启动 loop-01 到 loop-{OPTIMIZATION_ROUNDS:02d}，每轮一个独立会话。"
+        "每次以当前项目的累计源码为起点，完成本轮目标评审和任务确认。"
+        "用 `inferrsi session start project --comparison abba --rounds 1 --round-mode exact "
+        "--include vllm_omni`，补齐 --session、--target-review、--intake 和其余项目参数。"
+        "先加 --prepare-intake 准备本轮方案，只有该方案已获批准才可正式启动。"
+        "若缺少评审证据或需要用户确认，停止并在最终回复中记录阻塞。"
+        "启动后先用 `inferrsi session diagnose` 记录实测瓶颈，再改进源码，"
+        "用 `inferrsi session round` 提交假设并测量当前候选与本轮基线。"
         "计时以毫秒为单位，保留 Harness 的逐步计时、画质回执和运行记录。"
         "使用本轮像素一致的候选源码和实测反馈继续下一轮。"
         "第三轮的累计实现留在当前项目的 vllm_omni/ 下，供测试端与原始基线独立复测。"
-        "如果运行时需要用户确认启动计划，停止并在最终回复中记录阻塞。"
     )
     (output / "request.txt").write_text(prompt + "\n", encoding="utf-8")
     command = ["codex", "--ask-for-approval", "never", "exec", "--sandbox", "workspace-write",
@@ -139,8 +142,9 @@ def optimize(project, checkpoint, output, timeout):
     seen = {starting_sha}
     for number in range(1, OPTIMIZATION_ROUNDS + 1):
         campaign = agent_runs / f"loop-{number:02d}"
+        launch_plan = campaign / "plan.json"
         try:
-            plan_bytes = (campaign / "plan.json").read_bytes()
+            plan_bytes = launch_plan.read_bytes()
             plan = json.loads(plan_bytes)
             state = json.loads((campaign / "state.json").read_bytes())
         except FileNotFoundError as error:
@@ -148,6 +152,10 @@ def optimize(project, checkpoint, output, timeout):
                 f"Loop {number} did not produce campaign receipts; inspect final-reply.txt "
                 "and codex.jsonl for a launch approval or another execution blocker"
             ) from error
+        # Older plans lack this field. All plans must still pass the two-sided receipt checks.
+        comparison = plan.get("comparison", {"protocol": "abba"})
+        if not isinstance(comparison, dict) or comparison.get("protocol") != "abba":
+            raise ValueError(f"Loop {number} requires AB/BA measurement receipts")
         if (plan["task_source"] != "project" or Path(plan["working_candidate"]) != project
                 or plan["round_mode"] != "exact" or plan["round_limit"] != 1
                 or plan["candidate_includes"] != sources
@@ -176,7 +184,7 @@ def optimize(project, checkpoint, output, timeout):
         loops.append({
             "number": number, "starting_source_sha256": starting_sha, "candidate_sha256": end_sha,
             "starting_ms": metrics["baseline"], "candidate_ms": metrics["candidate"],
-            "launch_plan": (campaign / "plan.json").relative_to(output).as_posix(),
+            "launch_plan": launch_plan.relative_to(output).as_posix(),
             "launch_plan_sha256": hashlib.sha256(plan_bytes).hexdigest(),
             "attempt": attempt.relative_to(output.resolve()).as_posix(),
             "execution_sha256": execution_sha, "original_evidence_sha256": evidence,

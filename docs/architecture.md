@@ -71,7 +71,7 @@ keeps Knowledge, Harness and Benchmark as sibling cores and Apps as the only
 assembler, so the [import gate](guides/module-layout.md#import-gate) restricts
 cross-core imports and admits the exact `python -m inferrsi` CLI delegation,
 while [shared layers](#module-responsibilities-and-dependencies) stay
-independent of campaigns in `examples/`.
+independent of campaigns in `workloads/`.
 
 **Checked by** `tests/repository/test_target_module_import_gate.py` and
 `tests/repository/test_module_boundaries.py::test_shared_layers_do_not_import_campaigns_or_reverse_dependencies`.
@@ -209,7 +209,7 @@ interfaces; existing CLI commands remain supported.
 
 Dependencies flow from entrypoints to Harness. #498 removed the Infra and Model
 packages, so Harness reaches neither. None
-of these shared packages imports a campaign from `examples/`.
+of these shared packages imports a campaign from `workloads/`.
 
 Environment inspection follows that direction. `apps/host/inspection.py` is the
 facts API: it takes the command probe and the repository snapshot as ports.
@@ -435,7 +435,7 @@ operations or the control CLI to Linux.
   not all retained: #451 and #412 R1 retired the root modules listed in
   [CHANGELOG.md](../CHANGELOG.md) with no forwarding shell or alias. That file
   maps each old path to its replacement and states the pickle impact.
-- `examples/qwen21_turbo_b300.py` retains its command interface and campaign
+- `workloads/qwen21_turbo_b300.py` retains its command interface and campaign
   settings while delegating lifecycle, requests and sampling to shared modules.
 - The LTX helper and quality script, plus the pre-cleanup Qwen quality script,
   are preserved byte-for-byte under `tests/fixtures/legacy/` for historical
