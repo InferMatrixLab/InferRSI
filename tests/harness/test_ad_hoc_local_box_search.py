@@ -469,6 +469,7 @@ def _native_campaign(
     tmp_path,
     *,
     compound=False,
+    pd=False,
     release_old=False,
     resident=False,
     control_plane=None,
@@ -559,6 +560,14 @@ class RuntimeExtension(CudaExtension):
         self.box_service.group_rollback = rollback_fault
         return reply
 """
+    if pd:
+        package = repo / "vllm_ascend"
+        package.mkdir()
+        (package / "__init__.py").touch()
+        for name in ("shared", "prefill", "decode"):
+            (package / f"{name}.py").write_text(
+                f"def render(value):\n    return value + {int(name == 'shared')}\n"
+            )
     baseline = _commit(repo, "native_fixture.py", fixture_src)
     candidate = tmp_path / "cand-native"
     _git(repo, "worktree", "add", "--quiet", "--detach", str(candidate), baseline)
@@ -574,7 +583,10 @@ class RuntimeExtension(CudaExtension):
         edited_src = fixture_src
     elif not runtime_adapter:
         assert edited_src != fixture_src
-    if runtime_adapter:
+    if pd:
+        cand_rev = _commit(candidate, "vllm_ascend/shared.py",
+                           "def render(value):\n    return value + 6\n")
+    elif runtime_adapter:
         changed_worker = worker_source.replace("return value", "return value + 5")
         cand_rev = _commit(candidate, "native_worker.py", changed_worker)
     else:
@@ -706,6 +718,26 @@ class RuntimeExtension(CudaExtension):
         local.pop("rebuild")
         local.pop("sizes")
         local["native_serve"]["engine_args"].update(tensor_parallel_size=1, enforce_eager=True)
+    if pd:
+        local = configuration["box_local_spec"]
+        for key in ("module", "module_path", "targets", "rebuild", "sizes"):
+            local.pop(key)
+        local.update(
+            participant="pd", reset_items=["requests", "prefix_cache", "connector"],
+            modules=[{"module": "vllm_ascend." + name,
+                      "module_path": "vllm_ascend/" + name + ".py", "targets": ["render"]}
+                     for name in ("prefill", "decode", "shared")],
+        )
+        local["workload_input"].update(
+            sampling_params={"max_tokens": 2, "temperature": 0}, witness_policy="all_ranks",
+        )
+        local["native_serve"].update(
+            backend="vllm_ascend", engine_args={"enforce_eager": True},
+            pd={"prefill": {"devices": [0, 1], "kv_port": 9301},
+                "decode": {"devices": [2, 3], "kv_port": 9302, "prefix_caching": False},
+                "kv_lease_duration": 20},
+        )
+        include.append("vllm_ascend")
     if formal_ranks:
         assert not compound
         local = configuration.pop("box_local_spec")
@@ -2141,3 +2173,144 @@ def test_formal_round_binds_previously_unregistered_modules(
         )
     finally:
         retire_resident_box(root)
+
+
+def _pd_campaign(tmp_path, monkeypatch):
+    from inferrsi.harness.executor.serving import pd_search
+
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1,2,3")
+    monkeypatch.setattr(pd_search, "discover_ascend_container_devices", lambda: None)
+    monkeypatch.setattr(pd_search, "probe_ascend_hbm_mb",
+                        lambda devices, **kw: {str(i): 0 for i in devices})
+    monkeypatch.setattr(pd_search, "_port_free", lambda port: True)
+    return _native_campaign(tmp_path, pd=True)
+
+
+def test_pd_cli_screen(tmp_path, monkeypatch, capsys):
+    root, baseline, (candidate, _), lease = _pd_campaign(tmp_path, monkeypatch)
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease.directory))
+    others = []
+    for name in ("prefill", "decode"):
+        checkout = tmp_path / name
+        _git(candidate, "worktree", "add", "--quiet", "--detach", str(checkout), baseline)
+        _commit(checkout, f"vllm_ascend/{name}.py", "def render(value):\n    return value + 7\n")
+        others.append(checkout)
+    capsys.readouterr()
+    code = cli_main([
+        "session", "screen-candidates", "--session", str(root),
+        *[arg for path in (candidate, *others) for arg in ("--candidate", str(path))],
+        "--box-lease-dir", str(lease.directory),
+    ])
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    result = json.loads(captured.out)
+    assert result["status"] == "completed", json.dumps(result)[:1500]
+    assert result["source"] == "box_hot_search"
+    assert result["qualification"] == "search_only"
+    assert result["cleanup_verified"] and result["pd_cleanup"]["domain_empty"]
+    parent, *trials = [row["execution"]["box"] for row in result["attempts"]]
+    assert len(trials) == 3
+    for trial, changed in zip(trials, ({"prefill", "decode"}, {"prefill"}, {"decode"})):
+        assert parent["pd_processes"] == trial["pd_processes"]
+        assert trial["parent_restored"]
+        install = trial["install"]["details"]
+        ranks = list(install["participants"].values())
+        assert {(r["side"], r["dp_rank"], r["tp_rank"]) for r in ranks} == {
+            (side, 0, rank) for side in ("prefill", "decode") for rank in range(2)
+        }
+        assert {r["side"] for r in ranks if not r["abstain"]} == changed
+        for key in ("check", "parent_check", "reset_check"):
+            details = trial[key]["details"]
+            assert len(details["kv_handoff_witness"]) == 2
+            assert details["drain"]["prefill"]["clean"]
+            assert details["drain"]["decode"]["clean"]
+            generation = details["pd_group"]["group_generation"]
+            assert generation == details["transfer"]["group_generation"]
+
+
+@pytest.mark.parametrize("fault", [
+    "prepare", "decode_commit", "lost_reply", "recompute", "restore", "startup",
+])
+def test_pd_managed_failure_has_no_score(tmp_path, monkeypatch, fault):
+    from inferrsi.box.protocol import BoxError
+    from inferrsi.box.repos.vllm_ascend.pd import PDHttpSide
+    from inferrsi.box.repos.vllm_common.participants import Participants
+
+    root, _, (candidate, _), lease = _pd_campaign(tmp_path, monkeypatch)
+    events = []
+    prepare, call = Participants.prepare, Participants.call
+    workers, start = PDHttpSide.workers, PDHttpSide.start
+
+    def launch(side, deadline):
+        if fault == "startup" and side.config.pd_role == "kv_consumer":
+            raise BoxError("restart_required", "decode boot rejected")
+        return start(side, deadline)
+
+    def vote(participants, command):
+        result = prepare(participants, command)
+        if (fault == "prepare" and command.operation == "install"
+                and participants.workers.lab.config.pd_role == "kv_consumer"):
+            # The role owner vetoes after worker preparation. Every rank must cancel.
+            return b"role refusal", result[1]
+        return result
+
+    def rpc(participants, action, command, *args, **kwargs):
+        side = participants.workers.lab
+        role, op = side.config.pd_role, command.operation
+        events.append((role, action, op))
+        if role == "kv_consumer" and action == "commit":
+            assert not side.config.prefix_caching_enabled
+            if (fault == "decode_commit" and op == "install") or (
+                fault == "restore" and op == "uninstall"
+            ):
+                raise BoxError("in_doubt", "decode commit failed")
+        frames = call(participants, action, command, *args, **kwargs)
+        if (fault == "lost_reply" and role == "kv_consumer"
+                and action == "commit" and op == "install"):
+            raise TimeoutError("decode committed but the response was lost")
+        return frames
+
+    def transfer(side, deadline, action="status", prefix=None):
+        rows = workers(side, deadline, action, prefix)
+        if fault == "recompute" and action == "finish" and (
+            ("kv_consumer", "finalize", "install") in events
+            and ("kv_consumer", "commit", "uninstall") not in events
+        ):
+            # Preserve the HTTP completion, token IDs and worker code hits.
+            rows[1]["kv_handoff_witness"][0]["bytes_transferred"] = 0
+        return rows
+
+    monkeypatch.setattr(PDHttpSide, "start", launch)
+    monkeypatch.setattr(PDHttpSide, "workers", transfer)
+    monkeypatch.setattr(Participants, "prepare", vote)
+    monkeypatch.setattr(Participants, "call", rpc)
+    result = _op(
+        ScreenServiceCandidates(session=root, candidates=(candidate,)),
+        box_search_profiles=None, box_search_lease=lease,
+    )
+    assert result["status"] == "inconclusive"
+    assert not any(action == "rollback" for _, action, _ in events)
+    if fault == "startup":
+        assert result["pd_cleanup"]["prefill"]["domain_empty"]
+        assert len(result["attempts"]) <= 1
+        return
+    execution = result["attempts"][-1]["execution"]
+    assert execution["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert not execution["assessment"]["eligible"]
+    box = execution["box"]
+    if fault in {"decode_commit", "lost_reply"}:
+        assert box["install"]["code"] == "in_doubt"
+        assert ("kv_producer", "commit", "install") in events
+        assert not any(action == "finalize" and op == "install" for _, action, op in events)
+    elif fault == "restore":
+        assert box["uninstall"]["code"] == "in_doubt"
+        assert not box.get("parent_restored")
+    elif fault == "prepare":
+        assert not any(action == "commit" and op == "install" for _, action, op in events)
+        assert sum(action == "cancel_prepare" for _, action, _ in events) == 2
+        assert box["parent_restored"]
+    else:
+        assert box["check"]["code"] == "workload_error"
+        assert box["check"]["details"]["kv_handoff_witness"] is None
+        assert box["parent_restored"] and box["candidate_rejected"]
+    assert result["pd_cleanup"]["domain_empty"]

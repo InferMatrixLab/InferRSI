@@ -29,7 +29,7 @@ from tests.fixtures.diagnosis import diagnosis_steps
 from tests.fixtures.service_reuse import begin, call, commit, diagnose, rejected, settings, submit
 from tests.fixtures.service_reuse import campaign as campaign
 from tests.fixtures.service_reuse import no_fingerprints as no_fingerprints
-from tests.fixtures.target_review import calibrated_start
+from tests.fixtures.target_review import calibrated_start, parse_project_start
 
 
 def read_first_hit(campaign, question):
@@ -997,9 +997,31 @@ def test_missing_performance_evidence_blocks_without_quality_or_profile(campaign
 
 def test_service_mode_cli_does_not_require_legacy_metric_arguments(campaign):
     args = parser().parse_args(campaign["start"])
+    assert parse_project_start(campaign["start"]) == args
     assert args.evaluation_mode == "service_reuse" and args.metric_key is None
     with pytest.raises(SystemExit):
         parser().parse_args(["benchmarks", "session", "baseline", "--session", "unused"])
+
+
+def test_project_start_fixture_rebuilds_parser_and_preserves_other_commands(monkeypatch):
+    from tests.fixtures import target_review
+
+    argv = [
+        "session", "start", "project", "--repo", "repo", "--include", "engine.py",
+        "--protocol", "protocol", "--instructions", "TASK.md", "--session", "session",
+        "--rounds", "2", "--max-minutes", "3", "--evaluation-timeout-seconds", "4",
+    ]
+    with monkeypatch.context() as patch:
+        patch.setattr(target_review, "parser", lambda: pytest.fail("built full grammar"))
+        first = parse_project_start(argv)
+        first.include.append("extra")
+        patch.setattr(sys, "executable", "another-python")
+        second = parse_project_start(tuple(argv))
+        assert second.python == "another-python"
+        assert second.include == ["engine.py"]
+    with pytest.raises(SystemExit) as exit_info:
+        parse_project_start(["task", "intake", "--help"])
+    assert exit_info.value.code == 0
 
 
 def test_service_knowledge_uses_find_without_file_fingerprints(campaign):
@@ -1295,10 +1317,19 @@ def test_optional_profile_command_and_timeout_configuration(campaign):
     assert failure["profiling_error"]["message"]
 
 
+def _record_recovery_peak(request, when):
+    if sys.platform == "linux":
+        import resource
+
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        request.node.user_properties.append((f"worker_maxrss_{when}_recovery_kib", peak))
+
+
 @pytest.mark.parametrize("damage", [None, "missing", "empty", "receipt", "binding", "artifacts"])
 def test_recover_commits_existing_observation_once_without_remeasurement(
-    campaign, monkeypatch, damage
+    campaign, monkeypatch, damage, request
 ):
+    _record_recovery_peak(request, "before")
     begin(campaign)
     selected = submit(campaign, version="previous-selection", a=95)["best"]
     previous = service_io.read(
@@ -1371,6 +1402,7 @@ def test_recover_commits_existing_observation_once_without_remeasurement(
     again = call(campaign, "recover")
     assert again["latest_observation"] == attempt
     assert len(events(campaign, attempt)) == len(log)
+    _record_recovery_peak(request, "after")
 
 
 def check_frozen_service_recovery(campaign, monkeypatch):
@@ -1830,6 +1862,9 @@ def test_final_rebuilds_changed_retained_code_from_recorded_commit(campaign, rol
     result = submit(campaign, version="accepted", a=90 if role == "candidate" else 100)
     selected = result["best"]
     saved = campaign["root"] / selected["path"] / "engine.py"
+    assert not saved.stat().st_mode & stat.S_IWUSR
+    if os.name == "nt":
+        saved.chmod(stat.S_IWRITE)
     saved.unlink()
     saved.write_text("raise RuntimeError('changed retained source must never run')\n")
     # The current checkout and file set are not the authority for an older commit.
@@ -1845,10 +1880,18 @@ def test_final_rebuilds_changed_retained_code_from_recorded_commit(campaign, rol
     ).read_text()
 
 
-def test_missing_authoritative_repository_cannot_run_retained_selection(campaign):
+def test_missing_authoritative_repository_cannot_run_retained_selection(campaign, monkeypatch):
     begin(campaign)
     selected = submit(campaign, version="selected", a=90)["best"]
-    shutil.rmtree(campaign["repo"] / ".git")
+    repo = campaign["repo"]
+    # Don't let Git discover an enclosing checkout once the fixture metadata is gone.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(repo.parent.resolve()))
+    git = ["git", "-C", str(repo)]
+    probe = [*git, "cat-file", "-e", f"{selected['revision']}^{{commit}}"]
+    subprocess.run(probe, check=True)
+    (repo / ".git").rename(repo.with_name("unavailable.git"))
+    assert subprocess.run([*git, "rev-parse", "--git-dir"], capture_output=True).returncode
+    assert subprocess.run(probe, capture_output=True).returncode
     result = call(campaign, "final", "--reason", "Source commit unavailable", expected=2)
     final = result["final"]
     assert final["assessment"]["verdict"] == "INCONCLUSIVE"
@@ -2113,6 +2156,14 @@ def test_large_blob_restore_discards_failed_output(campaign, monkeypatch, failur
     assert list(destination.iterdir()) == []
 
 
+def _assert_committed_blob(repo, revision, path, mode, content):
+    git = ["git", "-C", str(repo)]
+    oid = subprocess.check_output([*git, "hash-object", "--stdin"], input=content).decode().strip()
+    entry = subprocess.check_output([*git, "ls-tree", "-z", revision, "--", path])
+    assert entry == f"{mode} blob {oid}\t{path}\0".encode()
+    assert subprocess.check_output([*git, "cat-file", "blob", oid]) == content
+
+
 @pytest.mark.parametrize("attribute", ["export-ignore", "export-subst"])
 def test_execution_preserves_tree_inputs_despite_export_attributes(campaign, attribute):
     repo = campaign["repo"]
@@ -2122,17 +2173,27 @@ def test_execution_preserves_tree_inputs_despite_export_attributes(campaign, att
     payload.write_bytes(content)
     payload.chmod(0o755)
     (repo / ".gitattributes").write_text(f"inputs/payload.txt {attribute}\n")
-    subprocess.run(["git", "-C", str(repo), "add", ".gitattributes", "inputs"], check=True)
+    git = ["git", "-C", str(repo)]
+    subprocess.run([*git, "add", ".gitattributes"], check=True)
+    subprocess.run([*git, "add", "--chmod=+x", "--", "inputs/payload.txt"], check=True)
     commit(repo)
     campaign["start"] += ["--include", "inputs"]
     baseline = begin(campaign)["latest_observation"]
     candidate = submit(campaign, version="accepted", a=90)["latest_observation"]
     final = call(campaign, "final", "--reason", "Verify exact committed inputs")["final"]
     assert final["assessment"]["verdict"] == "PASS"
+    assert baseline["revision"] != candidate["revision"] == final["revision"]
+    for revision in (baseline["revision"], candidate["revision"]):
+        _assert_committed_blob(repo, revision, "inputs/payload.txt", "100755", content)
+    copies = [campaign["root"] / "frozen/baseline/inputs/payload.txt"]
     for attempt in (baseline, candidate, final):
         for directory in ("candidate", "workspace"):
-            retained = campaign["root"] / attempt["path"] / directory / "inputs/payload.txt"
-            assert retained.read_bytes() == content
+            copies.append(campaign["root"] / attempt["path"] / directory / "inputs/payload.txt")
+    for retained in copies:
+        assert retained.read_bytes() == content
+        if os.name == "nt":
+            assert retained.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+        else:
             assert retained.stat().st_mode & 0o777 == 0o555
 
 
@@ -2142,18 +2203,29 @@ def test_tree_snapshot_rejects_missing_or_special_declared_input(campaign, inval
     repo = campaign["repo"]
     (repo / "included").mkdir()
     (repo / "included/keep").write_bytes(b"included")
-    subprocess.run(["git", "-C", str(repo), "add", "included"], check=True)
+    git = ["git", "-C", str(repo)]
+    subprocess.run([*git, "add", "included"], check=True)
     if invalid == "symlink":
-        (repo / invalid).symlink_to("engine.py")
-        subprocess.run(["git", "-C", str(repo), "add", invalid], check=True)
+        # The snapshot reads the committed tree, even on hosts without filesystem links.
+        oid = subprocess.check_output(
+            [*git, "hash-object", "-w", "--stdin"], input=b"engine.py"
+        ).decode().strip()
+        subprocess.run(
+            [*git, "update-index", "--add", "--cacheinfo", f"120000,{oid},{invalid}"],
+            check=True,
+        )
     commit(repo)
-    revision = subprocess.check_output(
-        ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
-    ).strip()
+    revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    if invalid == "symlink":
+        _assert_committed_blob(repo, revision, invalid, "120000", b"engine.py")
+        error = "symbolic or special files"
+    else:
+        assert not subprocess.check_output([*git, "ls-tree", revision, "--", invalid])
+        error = "missing from the retained commit"
     destination = repo.parent / "snapshot"
-    with pytest.raises(ValueError, match="missing|symbolic"):
+    with pytest.raises(ValueError, match=error):
         executor.retain_service_revision(repo, destination, [valid, invalid], revision)
-    assert not destination.exists()
+    assert not os.path.lexists(destination)
 
 
 @pytest.mark.parametrize("staged", [False, True])
@@ -2465,7 +2537,7 @@ def test_project_start_copies_approved_readonly_inputs_across_filesystems(campai
     assert not (root / "frozen/baseline/engine.py").stat().st_mode & stat.S_IWUSR
 
 
-def test_damaged_optional_evidence_falls_back_and_allows_final(campaign):
+def test_damaged_optional_evidence_falls_back_and_allows_final(campaign, request):
     from inferrsi.apps.views.dashboard import dashboard_snapshot
 
     begin(campaign)
@@ -2482,7 +2554,18 @@ def test_damaged_optional_evidence_falls_back_and_allows_final(campaign):
 
     artifact = root / inline["artifacts"][0]
     artifact.unlink()
-    artifact.symlink_to(artifact.name)
+    try:
+        artifact.symlink_to(artifact.name)
+    except OSError as exc:
+        if os.name != "nt" or getattr(exc, "winerror", None) != 1314:
+            raise
+        artifact.mkdir()
+        assert artifact.is_dir() and not artifact.is_symlink()
+        fixture = "non-file directory (Windows error 1314)"
+    else:
+        assert artifact.is_symlink() and os.readlink(artifact) == artifact.name
+        fixture = "self-link"
+    request.node.user_properties.append(("profile_artifact_fixture", fixture))
     status = call(campaign, "status")
     assert status["rounds"][0]["profiling"] == {"available": False}
     assert status["can_finalize"]

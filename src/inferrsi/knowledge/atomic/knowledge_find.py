@@ -55,7 +55,7 @@ from ._skill_selection import (
 )
 from .ranking_policy import DEFAULT_RANKING_POLICY, RankingPolicy
 from .read_contract import MissingSkillsExtra
-from .source_catalog import BACKENDS, packaged_skill_id
+from .source_catalog import BACKENDS, _is_installed_library, _package_files, packaged_skill_id
 
 # Ties break towards stronger evidence rather than alphabetical identity.
 STATE_RANK = {
@@ -766,7 +766,8 @@ def installed_skill_projection(
     """Find the generated record for this registered installed Skill identity."""
     if (
         document.kind != "skill" or document.source_location != "installed"
-        or document.backend is None or document.root != installed_skill_root()
+        or document.backend is None
+        or not _is_installed_library(document.root, installed_skill_root())
     ):
         return None
     lookup = records.get if isinstance(records, Mapping) else records
@@ -790,15 +791,17 @@ def load_documents(
 
         installed = installed_skill_root()
         root = installed if skill_root is None else Path(skill_root).resolve()
-        if not root.is_dir():
+        is_installed = _is_installed_library(root, installed)
+        library = _package_files(installed) if is_installed else root
+        if not library.is_dir():
             raise ValueError(f"Skill root is not a directory: {root}")
-        source_location = "installed" if root == installed else "checkout"
+        source_location = "installed" if is_installed else "checkout"
         # Cases and skills share the same validated registrations. A skill-only
         # SearchSpace query already has its sources pinned by the index.
         registrations = {}
         if "case" in kinds or _searchspace_index is None:
             try:
-                registrations = skill_registrations(root)
+                registrations = skill_registrations(library)
             except (OSError, ValueError) as exc:
                 if source_location != "installed":
                     raise
@@ -810,13 +813,19 @@ def load_documents(
         if "case" in kinds:
             directories = {name: directory for name, (directory, _) in registrations.items()}
             documents.extend(_case_documents(
-                root, directories, source_location=source_location, capture_sources=capture_sources,
+                library, directories, source_location=source_location,
+                capture_sources=capture_sources,
             ))
         if "skill" in kinds:
             documents.extend(_skill_documents(
-                root, registrations, source_location=source_location,
+                root if _searchspace_index is not None else library, registrations,
+                source_location=source_location,
                 searchspace_index=_searchspace_index, capture_sources=capture_sources,
             ))
+        # The physical path must not change the source identity used by projection and Read.
+        if library != root:
+            for document in documents:
+                document.root = root
     if "record" in kinds:
         from .source_catalog import knowledge_records
 
@@ -854,7 +863,9 @@ def load_corpus(
     catalog_scope = any(value is not None for value in (repo, tier, scenario))
     if catalog_scope and not include_package:
         raise ValueError("Package catalog filters require the installed legacy catalog")
-    custom = skill_root is not None and Path(skill_root).resolve() != installed_skill_root()
+    custom = skill_root is not None and not _is_installed_library(
+        Path(skill_root).resolve(), installed_skill_root()
+    )
     supplement = (
         include_package and custom and not catalog_scope and searchspace_index is None
         and "skill" in kinds and "record" in kinds
@@ -947,7 +958,9 @@ def _aliases() -> tuple[tuple[str, tuple[str, ...]], ...]:
     differently -- a caller asking about "startup" should reach a finding that
     says "initialization". Both expand one way, at query time only.
     """
-    path = files("inferrsi.knowledge").joinpath("data", "ranking", "query_aliases.json")
+    path = _package_files(files("inferrsi.knowledge")).joinpath(
+        "data", "ranking", "query_aliases.json"
+    )
     record = json.loads(path.read_text(encoding="utf-8"))
     if record.get("schema_version") != 1:
         raise ValueError("Query alias map requires schema_version 1")
@@ -1072,7 +1085,10 @@ def _read_preview(
         ref = f"package:{record['id']}"
         bundle = package_reader.read(ref)
         view = bundle.view()
-        core, _, _ = indexed_skill(record, {**view, "authority": "package"}, bundle.content)
+        core, _, _ = indexed_skill(
+            record, {**view, "authority": "package"}, bundle.content,
+            snapshot=bundle._skill_snapshot,
+        )
         data = bundle.content[core]
         if package_skills:
             data, _ = skill_procedure(core, data)
@@ -1114,7 +1130,7 @@ def _ranked_source_mismatch(document: Document, preview: _ReadPreview) -> str | 
 
 def _decision_links(
     hit: dict, document: Document, preview: _ReadPreview | None, tokens: list[str],
-    query_backend: str | None,
+    query_backend: str | None, reader,
 ) -> str | None:
     """Attach verified links, or return a public reason for withholding them."""
     from .decision_cards import DecisionSource
@@ -1127,8 +1143,12 @@ def _decision_links(
         return "Source changed after ranking; repeat Find"
 
     if query_backend and source.kind == "skill" and source.ref.startswith("checkout:"):
-        registration = skill_registrations(document.root).get(document.identity)
-        if registration is None or registration[0] / "SKILL.md" != document.root / document.path:
+        root = document.root
+        if _is_installed_library(root, installed_skill_root()):
+            root = _package_files(root)
+        registrations = reader._checkout_registrations if reader else skill_registrations
+        registration = registrations(root).get(document.identity)
+        if registration is None or registration[0] / "SKILL.md" != root / document.path:
             return "Skill registration changed after ranking; repeat Find"
         backend = registration[1]
         if backend is None:
@@ -1317,6 +1337,7 @@ def _project_hits(
                 try:
                     reason = mismatch or _decision_links(
                         view, document, preview, query_tokens, query_backend,
+                        readers.get(document.root),
                     )
                 except (ValueError, KeyError, OSError, TypeError):
                     reason = _DECISION_SOURCE_UNAVAILABLE

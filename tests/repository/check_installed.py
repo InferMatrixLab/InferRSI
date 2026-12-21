@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -159,8 +160,14 @@ def bundle_key(logical):
     return logical
 
 
+def skill_sections(raw):
+    # A description can contain "---" in the middle of a line.
+    _, header, body = re.split(r"^---[ \t]*(?=\r?$)", raw, maxsplit=2, flags=re.MULTILINE)
+    return header, body
+
+
 def owner_fields(skill_bytes):
-    _, fields = _split_skill_metadata(skill_bytes.decode("utf-8").split("---", 2)[1])
+    _, fields = _split_skill_metadata(skill_sections(skill_bytes.decode("utf-8"))[0])
     assert isinstance(fields, dict)
     return fields
 
@@ -206,20 +213,34 @@ def _inventory(root, prefix):
     return found
 
 
-def check_skill_membership(library, checkout):
-    # CI supplies the full source tree. Count neither the wheel's own index nor
-    # its compiled views as evidence that a source owner made it into the wheel.
-    source = Path(checkout) / "knowledge/data/skill_library" if checkout else library
+def local_skill_paths(source):
+    """Fallback for manual checks without a frozen checkout."""
     expected = {}
     for entry in source.rglob("SKILL.md"):
         relative = entry.parent.relative_to(source)
         if "sub-skills" in relative.parts:
             continue
-        header = entry.read_text(encoding="utf-8").split("---", 2)[1]
+        header, _ = skill_sections(entry.read_text(encoding="utf-8"))
         if _split_skill_metadata(header)[1] is None:  # imported research routers
             continue
         assert entry.parent.name not in expected, relative
         expected[entry.parent.name] = relative.as_posix()
+    return expected
+
+
+def catalog_hash(data):
+    raw = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def check_skill_membership(library, checkout):
+    source = Path(checkout) / "knowledge/data/skill_library" if checkout else library
+    inventory = os.environ.get("INFERRSI_SKILL_INVENTORY")
+    if inventory:
+        frozen = json.loads(Path(inventory).read_bytes())
+        expected = {name: row["registration"]["path"] for name, row in frozen.items()}
+    else:
+        expected = local_skill_paths(source)
     registry = json.loads(library.joinpath("skill-index.json").read_bytes())["skills"]
     compiled = json.loads(library.joinpath("_compiled", "inputs.json").read_bytes())
     for kind, actual in (("registry", registry), ("compiled inputs", compiled)):
@@ -228,19 +249,63 @@ def check_skill_membership(library, checkout):
         assert expected and not (missing or extra), f"{kind}: {missing=} {extra=}"
     for name, relative in expected.items():
         assert registry[name]["path"] == relative, name
-        assert library.joinpath(*relative.split("/"), "SKILL.md").is_file(), name
+        directory = library.joinpath(*relative.split("/"))
+        assert directory.joinpath("SKILL.md").is_file(), name
+        if inventory:
+            row = frozen[name]
+            assert registry[name] == row["registration"], name
+            assert compiled[name] == row["inputs"], name
+            for path, digest in row["inputs"]["files"].items():
+                resource = directory.joinpath(*path.split("/"))
+                assert resource.is_file(), (name, path)
+                assert hashlib.sha256(resource.read_bytes()).hexdigest() == digest, (name, path)
+    generated = {}
     if checkout:
-        assert registry == json.loads((source / "skill-index.json").read_bytes())["skills"]
+        revision = subprocess.check_output(
+            ["git", "-C", str(Path(checkout).parents[1]), "rev-parse", "HEAD"], text=True,
+        ).strip()
+        reviewed = json.loads((source / "skill-index.json").read_bytes())["skills"]
+        for name, row in reviewed.items():
+            assert registry.get(name) == row, name
+        expected_registry, inputs = registry, compiled
+        if inventory:
+            expected_registry = {name: row["registration"] for name, row in frozen.items()}
+            inputs = {name: row["inputs"] for name, row in frozen.items()}
+            for item in inputs.values():
+                item["files"] = dict(sorted(item["files"].items()))
+        digest = catalog_hash({"schema_version": 1, "skills": expected_registry})
+        manifest = {
+            "schema_version": 2,
+            "repository": "https://github.com/InferMatrixLab/InferRSI",
+            "source_revision": revision,
+            "registry": {
+                "path": f"{LIBRARY}/skill-index.json",
+                "sha256": hashlib.sha256((source / "skill-index.json").read_bytes()).hexdigest(),
+            },
+            "derived_registry_sha256": digest,
+        }
+        generated = {
+            "skill-index.json": digest,
+            "_compiled/inputs.json": catalog_hash(inputs),
+            "_compiled/_provenance.json": catalog_hash(manifest),
+        }
+        for path, fingerprint in generated.items():
+            raw = library.joinpath(*path.split("/")).read_bytes()
+            assert hashlib.sha256(raw).hexdigest() == fingerprint, path
     records = search_knowledge(repo="inferrsi", limit=len(expected) + 1)
     assert sorted((r["title"], r["backend"]) for r in records) == sorted(
         (name, row["backend"]) for name, row in registry.items()
     ), "Installed skill abstracts differ from the registry"
-    return registry, records
+    if inventory:
+        for record in records:
+            name = record["title"]
+            assert record["skill_metadata"]["status"] == frozen[name]["status"], name
+    return registry, records, generated
 
 
 def check_legacy_knowledge(checkout):
     library = resource("data/skill_library")
-    registry, skill_index = check_skill_membership(library, checkout)
+    registry, skill_index, generated = check_skill_membership(library, checkout)
     # A development wheel carries the author files. It has no release grant
     # that would allow whole-Record reads or unscoped recommendations.
     records = authored_records(library)
@@ -494,7 +559,15 @@ def check_legacy_knowledge(checkout):
     assert all(not record["verification"]["locally_verified"] for record in qwen_tts)
     for record in skill_index:
         for relative, expected_hash in record["source_files"].items():
-            pinned = resource(relative)
+            if relative == f"{LIBRARY}/skill-index.json":
+                if checkout:
+                    pinned = Path(checkout) / "knowledge/data/skill_library/skill-index.json"
+                else:
+                    raw = library.joinpath("_compiled", "_provenance.json").read_bytes()
+                    assert expected_hash == json.loads(raw)["registry"]["sha256"]
+                    continue
+            else:
+                pinned = resource(relative)
             assert pinned.is_file(), relative
             data = pinned.read_bytes()
             digest = hashlib.sha256(data).hexdigest()
@@ -512,10 +585,10 @@ def check_legacy_knowledge(checkout):
         entered = json.loads(stdout.getvalue())
         assert entered["name"] == name
         owner = library.joinpath(*registry[name]["path"].split("/"), "SKILL.md")
-        raw = owner.read_text(encoding="utf-8")
-        native, fields = _split_skill_metadata(raw.split("---", 2)[1])
+        header, body = skill_sections(owner.read_text(encoding="utf-8"))
+        native, fields = _split_skill_metadata(header)
         assert fields["discovery_role"] == "task-entry"
-        assert entered["instructions"] == "---" + native + "---" + raw.split("---", 2)[2]
+        assert entered["instructions"] == "---" + native + "---" + body
 
     for framework, backend in (("pytorch", "common"), ("torch-npu", "ascend")):
         identity = f"inferrsi.{backend}.skills.{framework.replace('-', '_')}"
@@ -957,6 +1030,8 @@ def check_legacy_knowledge(checkout):
         expected.update(
             _inventory(Path(checkout) / "resources" / "repo_packs", "resources/repo_packs")
         )
+        for path, digest in generated.items():
+            expected[f"knowledge/data/skill_library/{path}"] = digest
         only_installed = sorted(set(inventory) - set(expected))[:8]
         only_checkout = sorted(set(expected) - set(inventory))[:8]
         changed = sorted(

@@ -179,6 +179,10 @@ class _DeadlineHandler(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
         return super().do_open(connection, request, **kwargs)
 
 
+def _natural_completion(event):
+    return event.get("finish_reason") == "stop"
+
+
 def _request(endpoint, payload, output, request_id, timeout):
     """One attempt, including failed partial audio. SSE chunks may split PCM samples."""
     started = time.perf_counter()
@@ -222,7 +226,7 @@ def _request(endpoint, payload, output, request_id, timeout):
                         record["ttfa_seconds"] = elapsed
                     record["chunks"].append({"seconds": elapsed, "bytes": len(block)})
                 elif kind == "speech.audio.done":
-                    if event.get("finish_reason") in {"length", "abort", "error", "cancelled"}:
+                    if not _natural_completion(event):
                         raise ValueError("Unsuccessful generation termination")
                     record["terminal"] = event
                 else:
@@ -424,8 +428,7 @@ def _verify_trial(directory, policy, workload, policy_hash, *, side):
                     or len(pcm) / 48000 != row["audio_seconds"]
                     or not isinstance(row["terminal"], dict)
                     or row["terminal"].get("type") != "speech.audio.done"
-                    or row["terminal"].get("finish_reason")
-                    in {"length", "abort", "error", "cancelled"}
+                    or not _natural_completion(row["terminal"])
                 ):
                     raise ValueError("Missing or inconsistent retained audio/timing evidence")
                 samples = array.array("h", pcm)

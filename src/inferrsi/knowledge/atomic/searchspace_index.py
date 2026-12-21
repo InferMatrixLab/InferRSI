@@ -34,7 +34,7 @@ LAYERS = {
     "5": "OS / System",
 }
 HEADING = re.compile(r"^## ([1-5]) · (.+)$")
-LINK = re.compile(r"\(([^()\s]*/skill_library/[^()\s]+/SKILL\.md)\)")
+LINK = re.compile(r"(?:\[[^\[\]]*\])?\(([^()\s]*/skill_library/[^()\s]+/SKILL\.md)\)")
 BOLD = re.compile(r"\*\*(.+?)\*\*")
 CANDIDATE_LINK = r"\[(?P<label>[^\[\]\n]+)\]\((?P<target>[^()\s]+)\)"
 CANDIDATE_TOKEN = re.compile(rf"{CANDIDATE_LINK}|`[^`\n]+`|[^\s]")
@@ -119,24 +119,16 @@ def _coordinate_inputs(
     registry_bytes = catalog.read_bytes()
     sources["catalog_sha256"] = hashlib.sha256(registry_bytes).hexdigest()
     registrations = skill_registrations(root / LIBRARY)
-    registry_record = json.loads(registry_bytes)
-    registry = registry_record.get("skills") if isinstance(registry_record, dict) else None
-    if not isinstance(registry, dict) or registrations.keys() != registry.keys():
+    # The reviewed catalog is one input. Newly discovered owners are covered
+    # by the path-sensitive metadata digest below, even before matrix review.
+    if catalog.read_bytes() != registry_bytes:
         raise StaleSearchspaceIndex("SearchSpace registry changed during reading")
     paths = {}
     hashes = {}
     skills = {}
     for name, (directory, backend) in registrations.items():
-        entry = registry[name]
-        if (
-            not isinstance(entry, dict)
-            or not isinstance(entry.get("path"), str)
-            or (root / LIBRARY / entry["path"]).resolve() != directory
-            or entry.get("backend") != backend
-        ):
-            raise StaleSearchspaceIndex("SearchSpace registry changed during reading")
-        paths[name] = f"{entry['path']}/SKILL.md"
-        entrypoint = root / LIBRARY / paths[name]
+        entrypoint = directory / "SKILL.md"
+        paths[name] = entrypoint.relative_to(root / LIBRARY).as_posix()
         sidecar = entrypoint.with_name("metadata.json")
         if captured is not None:
             captured[entrypoint] = _file_version(entrypoint)
@@ -155,18 +147,18 @@ def _coordinate_inputs(
     return sources, paths, skills
 
 
-def references(root, path, registered, *, canonical_paths=None):
+def references(root, path, paths, *, check_links=False):
     """Skill ids a document mentions, plus links whose target does not exist.
 
     Each mention keeps the heading, the first cell and, when the heading is a
     supplementary ``| Resource | Stage |`` table, the resource cell as well.
-    Pass canonical paths when mentions must come from the registered source.
+    Match links by full owner path. Only the offline audit probes the targets.
     """
     found, dead = {}, []
     headers, heading = {}, None
-    linked_skills = None if canonical_paths is None else {
+    linked_skills = {
         f"../{LIBRARY.as_posix()}/{canonical_path}": name
-        for name, canonical_path in canonical_paths.items()
+        for name, canonical_path in paths.items()
     }
     for line in (root / path).read_text(encoding="utf-8").splitlines():
         if line.startswith("## "):
@@ -181,17 +173,14 @@ def references(root, path, registered, *, canonical_paths=None):
             headers[heading] = parts[0] == "Resource"
             continue
         joined = " | ".join(parts)
-        mentions = {name for name in registered if f"`{name}`" in joined}
+        # A SKILL.md link with a code-formatted label still identifies only its target.
+        text = LINK.sub(" ", joined)
+        mentions = {name for name in paths if f"`{name}`" in text}
         for target in LINK.findall(joined):
-            if linked_skills is not None:
-                if target in linked_skills:
-                    mentions.add(linked_skills[target])
-                continue
-            resolved = (root / "docs" / target).resolve()
-            if not resolved.is_file():
+            if check_links and not (root / "docs" / target).resolve().is_file():
                 dead.append((str(path), target))
-                continue
-            mentions.add(resolved.parent.name)
+            elif target in linked_skills:
+                mentions.add(linked_skills[target])
         resource = parts[0] if headers.get(heading) else None
         for name in mentions:
             found.setdefault(name, []).append((heading, parts[0], resource))
@@ -334,7 +323,7 @@ def layer_state(row):
 def project_coordinate_entries(root: Path, paths: Mapping[str, str]) -> dict[str, dict]:
     """Project canonical rows for generation and verification."""
     pairs = _coordinate_pairs(root, paths)
-    mentions, _ = references(root, MATRIX, paths, canonical_paths=paths)
+    mentions, _ = references(root, MATRIX, paths)
     rows = {}
     for name, path in paths.items():
         guidance = [ref for ref in mentions.get(name, []) if not HEADING.match(ref[0])]
@@ -410,8 +399,11 @@ class SearchspaceIndex:
                 self.matrix_sha256 == _sha256(self._checkout / MATRIX)
                 and self._source["catalog_sha256"] == _sha256(self._checkout / CATALOG)
                 and all(_file_version(path) == version for path, version in self._versions.items())
+                and skill_registrations(self._skill_root) == {
+                    name: (item.directory, item.backend) for name, item in self._inputs.items()
+                }
             )
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             raise StaleSearchspaceIndex(
                 f"SearchSpace sources became unavailable during Find. {regenerate}"
             ) from exc

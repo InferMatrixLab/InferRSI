@@ -4,6 +4,7 @@ import sys
 from difflib import unified_diff
 from pathlib import Path
 
+from inferrsi.knowledge.atomic._skill_owners import discover
 from inferrsi.knowledge.atomic.searchspace_index import (
     BOLD,
     HEADING,
@@ -21,7 +22,6 @@ from inferrsi.knowledge.atomic.searchspace_index import CATALOG as INDEX
 from inferrsi.knowledge.atomic.searchspace_index import INDEX as COORDINATE_INDEX
 from inferrsi.knowledge.atomic.searchspace_index import MATRIX as SEARCHSPACE
 from inferrsi.knowledge.atomic.searchspace_index import RESOURCES as SHORT
-from inferrsi.knowledge.atomic.skill_catalog import _effective, skill_directories
 
 OUTPUT = Path("docs/skill-coverage.generated.md")
 REFERENCE = Path("docs/reference-matrix.md")
@@ -87,32 +87,25 @@ def render_coordinate_index(root):
 
 
 def collect(root):
-    registry = json.loads((root / INDEX).read_text(encoding="utf-8"))["skills"]
-    directories = skill_directories(root / LIBRARY)
-    if set(directories) != set(registry):
-        raise ValueError("Registry and resolvable skill directories disagree")
+    owners = discover(root / LIBRARY)
+    registry = owners.entries
+    documents = {path.parent.as_posix() for path in owners.dependencies if path.name == "SKILL.md"}
+    unregistered = sorted(documents - {row["path"] for row in registry.values()})
 
-    documents = sorted((root / LIBRARY).rglob("SKILL.md"))
-    unregistered = sorted(
-        path.parent.relative_to(root / LIBRARY).as_posix()
-        for path in documents
-        if path.parent.name not in registry
-    )
-
-    registered = set(registry)
-    ss, ss_dead = references(root, SEARCHSPACE, registered)
-    rm, rm_dead = references(root, REFERENCE, registered)
+    paths = {name: f"{row['path']}/SKILL.md" for name, row in registry.items()}
+    ss, ss_dead = references(root, SEARCHSPACE, paths, check_links=True)
+    rm, rm_dead = references(root, REFERENCE, paths, check_links=True)
     plans = eval_campaigns(root)
 
     inputs = [root / INDEX, root / SEARCHSPACE, root / REFERENCE]
+    inputs += [root / LIBRARY / path for path in owners.dependencies]
     inputs += sorted((root / EVIDENCE).glob("*/plan/protocol-*.json"))
 
     rows = []
     for name in sorted(registry):
-        metadata = _effective(directories[name])
+        metadata = owners.metadata[name]
         relative = registry[name]["path"]
         directory = root / LIBRARY / relative
-        inputs.append(directory / "SKILL.md")
         if (directory / "metadata.json").is_file():  # Legacy custom checkout.
             inputs.append(directory / "metadata.json")
         declared = metadata.get("applicability")
@@ -214,9 +207,9 @@ def render(rows, unregistered, documents, dead, digest):
     out = [
         "# Skill coverage view",
         "",
-        "Generated from the registry, SKILL.md frontmatter and the two maintained",
-        "matrices. **Do not edit by hand**; regenerate after any registry, skill,",
-        "matrix or frozen-plan change.",
+        "Generated from checkout owners, reviewed assignments and both matrices.",
+        "Regenerate after changing a skill, its resources, the registry, a matrix",
+        "or a frozen plan.",
         "",
         f"- Input digest: `sha256:{digest}`",
         "- Regenerate: `python tools/knowledge/build_skill_coverage.py`",
@@ -234,8 +227,9 @@ def render(rows, unregistered, documents, dead, digest):
         "",
         "| Field | Owner of the fact |",
         "|---|---|",
-        "| Skill id, canonical path, backend | "
-        "[`skill-index.json`](../src/inferrsi/knowledge/data/skill_library/skill-index.json) |",
+        "| Skill id, canonical path, backend | Reviewed entries in "
+        "[`skill-index.json`](../src/inferrsi/knowledge/data/skill_library/skill-index.json) "
+        "plus [candidate discovery](guides/knowledge/knowledge-contribution-workflow.md) |",
         "| Declared task, status, validation state, provenance readsets | "
         "the skill's `SKILL.md` frontmatter |",
         "| Declared applicability conditions, workflow input/output/failure/refusal | "

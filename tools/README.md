@@ -47,6 +47,23 @@ write generated files only in generation mode. Use check mode for validation. In
 anchor checks and indexer evaluation inspect private source snapshots, search inputs and selection
 to detect drift. Keep these probes local. Run `python -m pytest tests/knowledge`.
 
+To inspect the next catalog, use Git 2.45 or newer and the skills extra. Run
+`python tools/knowledge/build_skill_index.py --source-revision HEAD --catalog-dir <scratch>`
+with a fresh path outside the library. The command writes and verifies the registry
+and both compiled inputs privately, then renames the directory in one step. Repeating
+an identical build does nothing. Use a new path for a new generation. Add `--check`
+to compare without writing. The v2 manifest distinguishes the reviewed registry's Git
+digest from the generated digest.
+The default command reproduces a v1 snapshot only when the existing registry is complete.
+
+For a new local candidate, the CUDA and Ascend platform directories fix the backend.
+Host and playbooks are shared. Elsewhere declare `backend` inside `metadata.inferrsi`.
+Keep provenance files in their owner and all references, including third-party notices,
+inside the library. Use regular tracked files. The build rejects links in the library
+and checks local bytes against Git even when the index hides edits. Nested `sub-skills`
+require a parent skill or dispatcher and remain resources. Staging alone does not
+install a skill or grant access to it.
+
 With `PYTHONPATH=src`, run `python -m tools.knowledge.check_knowledge_lifecycle --help` for the
 [offline lifecycle checks](../docs/guides/knowledge/knowledge-contribution-workflow.md#check-a-snapshot-or-a-proposed-change).
 Use full Git revisions and a UTC review time. The command reads committed inputs
@@ -133,6 +150,11 @@ Run `python -m pytest tests/repository -k doc_navigation` to include the Ready j
 | [doc_navigation/snapshot.py](doc_navigation/snapshot.py) | support | Read navigation inputs from immutable Git objects | — |
 
 ## Governance
+
+Ready CI uses the [pytest partition helper](../tests/repository/ready_shards.py)
+inside the test suite. It writes finished node IDs under `RUNNER_TEMP` and
+checks downloaded reports against the checkout. Exercise it with
+`python -m pytest tests/repository/test_ready_shards.py tests/repository/test_ci_pytest_reports.py`.
 
 Repository maintainers · maintained. Read Git, event payloads, policy and optionally GitHub
 metadata. The trusted runner may fetch revisions and report checks with CI permissions.
@@ -244,6 +266,7 @@ benchmark session. Results are copied out before cleanup. Run
 
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
+| [experiments/continuous_lane.py](experiments/continuous_lane.py) | file | Coordinate Continuous Lane open/claim/serve/drain offline | — |
 | [experiments/direction_alpha_replay.py](experiments/direction_alpha_replay.py) | file | Replay UCB choices on synthetic rewards and print JSON offline | — |
 | [experiments/indexer_replay.py](experiments/indexer_replay.py) | module | Replay the [fixed inference queries](../tests/fixtures/indexer/inference/README.md) on local Harness Find | — |
 | [experiments/measurement_simulation.py](experiments/measurement_simulation.py) | file | Simulate paired measurement statistics on CPU | `measurement_simulation.py` |

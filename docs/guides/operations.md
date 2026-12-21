@@ -83,7 +83,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 
 | Intent | Entry | Effect class | Boundary |
 | --- | --- | --- | --- |
-| Verify whether RSI knowledge, Indexer or Analyzer policy improves optimization efficiency | CLI `benchmarks compare [--focus knowledge\|indexer\|analyzer]`; [comparison workflow](../benchmarks/benchmark-comparison.md); [rule slots](rule-slots.md) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (knowledge on/off, Indexer `--candidate-ranking-policy-file`, or Analyzer `--candidate-analysis-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and frozen policy receipts, and reports Benchmark comparisons; no hidden Agent launch |
+| Compare the same agent with and without InferRSI, or vary knowledge, Indexer or Analyzer policy | CLI `benchmarks compare [--focus knowledge\|inferrsi\|indexer\|analyzer]`; [comparison workflow](../benchmarks/benchmark-comparison.md); [rule slots](rule-slots.md) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (InferRSI vs plain agent with host scoring via `--action grade`, knowledge on/off, Indexer `--candidate-ranking-policy-file`, or Analyzer `--candidate-analysis-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and frozen policy receipts, and reports Benchmark comparisons; no hidden Agent launch |
 | Compare two Indexer ranking rules on CPU | CLI `benchmarks indexer-compare`; Python `apps.workflows.indexer_comparison.compare_indexer_policies`; [Indexer guide](indexer-evolution.md#offline-cpu-comparison-benchmarks-indexer-compare) | Read-only (optional new JSON report via `--output`) | Deterministic CPU retrieval and byte-budgeted delivery comparison over a pinned corpus and frozen query suite; enforces split isolation and optional `RankingSpace` checks; descriptive offline retrieval only, never a task or service `PASS` |
 | Compare two Analyzer paired ranking rules on CPU | CLI `benchmarks analyzer-compare`; Python `apps.workflows.analyzer_comparison.compare_analyzer_policies`; [rule slots](rule-slots.md) | Read-only (optional new JSON report via `--output`) | Deterministic CPU paired stage-hotspot comparison over a frozen paired-Profile suite using `compare_manifest`; scores `top_k_hit_rate` plus hard `unavailable_preservation_rate == 1.0` and `exact_replay_consistent == True` gates; descriptive offline feedback only, never a task or service `PASS` |
 | Run a bounded P2 Analyzer evolution loop on CPU | CLI `benchmarks analyzer-evolve`; Python `apps.workflows.analyzer_evolution.run_analyzer_evolution`; [rule slots](rule-slots.md) | Local evolution records (`--output` directory) | Evolves only the four paired `AnalysisPolicy` parameters inside a frozen `AnalysisSpace` using deterministic coordinate search or an external provider routed through Harness `_agent_sessions.py`; enforces disjoint dev/held-out suites, verified delivery-boundary citations, budget reservation on interrupted calls, equal-budget repeated H0 control, mandatory rerun, and single-use held-out gate; offline CPU paired-Profile feedback only, never a task or service `PASS` |
@@ -93,10 +93,15 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Contribute a verified project optimization to GitHub | CLI `upstream review --session` / `upstream publish --session` | Local preview / explicitly approved GitHub write | Reuses a saved review to open a draft PR from the host account's fork. See [result delivery](result-delivery.md#contribute-a-verified-project-optimization-upstream) |
 | Run an evaluation with a per-attempt service instance | CLI `session start project --evaluation-config <json>`, then `baseline/round/profile/status/recover/final` | Experiment-executing / local records | The evaluation config contains the explicit reference guard and service commands. `refresh-references --drift` resets stale references after verified cleanup. See the [service instance protocol](service-reuse-campaigns.md) |
 | Screen an ordered batch of committed service candidates | CLI `session screen-candidates` or Python `ScreenServiceCandidates` | Experiment-executing / diagnostic records | Run independent attempts or use one Executor-owned parent service with an enrolled Box profile. See [managed candidate search](service-reuse-campaigns.md#managed-candidate-search) |
+| Replay a two-slot CPU fixture | CLI [`stream-pool`](#replay-a-two-slot-cpu-fixture) | Local control records | Explicit synthetic replay only. No candidate execution, device access or native session writes |
+| Inspect settled service attempts | CLI [`stream-pool collect`](#collect-settled-service-records) | JSON on stdout | Quiescent single-stage service roots only. No locks, recovery, execution or promotion |
+| Inspect an offline archive | CLI [`stream-pool archive`](#replay-an-offline-archive) | JSON on stdout | Historical index or synthetic MAP-Elites replay. No session access or dispatch |
+| Check a scheduler change on CPU | [Host replay example](../../examples/stream_pool_cpu/README.md) | Temporary isolated package trees and JSON on stdout | Explicit Linux CPU task with synthetic feedback. No device, service submission or promotion |
 | Prepare and record a fresh native Agent | CLI `agents prepare/dispatch/bind/record/status` | Local records / explicit host handoff | The initiating Agent calls native host tools. Records prevent repeated dispatch; exported host observations do not establish task acceptance. See [native sessions](native-agent-sessions.md) |
 | Discover packaged tasks | CLI `benchmarks list [--iterative]` / `benchmarks show`; Python `benchmark.registry.builtin_tasks` / `describe_task` | Read-only | Reads the installed registry and [task manifests](../benchmarks/engineering-benchmarks.md). The optional filter selects task packages with an `optimization.py` file at their root |
 | Execute one packaged task | CLI `benchmarks run`; Python `apps.workflows.benchmark_operations.run_task` | Experiment-executing | Application launches the task entry, supplies the execution callback and preserves arguments and exit status. The task owns its device, measurement and assessment protocol |
 | Run and grade a public-suite task | CLI `benchmarks external list` / `run` / `selfcheck`; Python `apps.workflows.external_benchmark` | Experiment-executing / local records | Lands a reference control, candidate patch or agent command in a [Φ-Bench task](../benchmarks/public-benchmarks.md) and scores it with the suite's own grader. Docker delegates to the suite runner; `rootless` replays the image layout under proot and records its fidelity. `--suite openrsi` delegates [OpenRSI oracle and agent runs](../benchmarks/public-benchmarks.md#openrsi-ai-infra-bench) to RSI-Harness |
+| Inspect [RSIBench-Infra Lite](../benchmarks/public-benchmarks.md#rsibench-infra-lite) | `benchmarks external list` / `run --print-config` with `--suite rsibench-infra`; Python `benchmark.external.rsibench_infra.read_result` | Local read / preview file | List a pinned checkout, compile a config in a network namespace, or inspect an existing trial. No cloud job or formal score. |
 | Find relevant cases, skills and records | CLI `find` | Read-only standalone / local records with `--session` | Find returns hits with read commands. A scoped read records a delivery for the round |
 | Browse the L0 Knowledge directory | CLI `knowledge navigation` | Read-only | Lists the seven Task entries and supporting material grouped on the installed generation |
 | Inspect catalog records | CLI `knowledge list` / `knowledge show`; catalog API | Read-only | Filtered inventory and ID lookup in the current checkout or installed snapshot |
@@ -591,6 +596,299 @@ for the retired Apps imports and their canonical storage paths.
 delivery and generation handoff. The API still exports the one canonical
 `CandidateProvider`; `EvaluationPort` remains defined in `apps.api`.
 
+### Replay a two-slot CPU fixture
+
+**Synthetic contract data, not a hardware result.** This opt-in command runs
+one ordered script synchronously. The two slots can hold independent attempts
+on the same revision. Create two empty directories beside the fixture.
+
+```bash
+demo=$(mktemp -d)
+mkdir "$demo/a" "$demo/b"
+cat > "$demo/fixture.json" <<'JSON'
+{
+  "notice": "Synthetic contract data, not a hardware result",
+  "pool_id": "demo",
+  "slots": [
+    {"slot_id": "A", "slot_generation": 7, "root": "a"},
+    {"slot_id": "B", "slot_generation": 3, "root": "b"}
+  ],
+  "events": [
+    {"event_kind": "reserve", "slot_id": "A", "slot_generation": 7,
+     "operation_id": "a", "attempt_id": "try-a", "source_revision": "src"},
+    {"event_kind": "reserve", "slot_id": "B", "slot_generation": 3,
+     "operation_id": "b", "attempt_id": "try-b", "source_revision": "src"},
+    {"event_kind": "quality", "slot_id": "A", "slot_generation": 7,
+     "operation_id": "a", "attempt_id": "try-a", "source_revision": "src",
+     "event_id": "q", "stage_seq": 1, "assessment": {"verdict": "PASS", "eligible": true}},
+    {"event_kind": "cleanup", "slot_id": "A", "slot_generation": 7,
+     "operation_id": "a", "attempt_id": "try-a", "source_revision": "src",
+     "event_id": "c", "stage_seq": 1, "cleanup_verified": true}
+  ]
+}
+JSON
+inferrsi stream-pool --pool-root "$demo/pool" --fixture "$demo/fixture.json"
+```
+
+The output lists one outcome per input event. Only `a` settles. Slot B
+remains occupied until its own quality and verified cleanup receipts arrive.
+Exit code 0 means replay completed, including any scripted conflicts.
+The command writes the script and report to `pool/control/replay.json`.
+Append events and rerun the same command to extend the history.
+
+Changing only `event_id` cannot make a premature receipt valid. Use a fresh
+`stage_seq` after reservation or a fresh Final attempt after selection.
+While an attempt is pending, the highest cleanup sequence determines its
+cleanup status. Conflicting confirmations at that sequence require a newer
+verified cleanup receipt before the slot can be reused.
+
+To reassign an idle slot, send `release` for its current generation, then
+`bind` with a larger generation and a fresh directory. Only admitted roots
+require a directory check. Physical aliases of the control directory and
+previously admitted roots are rejected. Replaying a rejected binding does
+not require its directory to exist.
+
+To test Final identity, send `select_final` with a unique `selection_id`
+and `final_protocol`.
+The `final` receipt also carries the actual `candidate_revision`, `event_id`
+and a fresh `attempt_id`. A change to the target requires reselection.
+Even a match establishes only identity. See the
+[interleaving tests](../../tests/harness/test_stream_pool.py) for negative cases.
+
+Identifiers, including revisions and protocol references, are limited to
+256 UTF-8 bytes each. Directory paths are separate. Each Final selection
+references the original reservation by operation and attempt ID. The entire
+replay file, including native line endings, must fit within 4 MiB.
+
+### Collect settled service records
+
+Stop all writers or use an offline copy of each single-stage service
+session. The collector checks the root, directory entries, JSON contents,
+pending state and search cleanup before and after observation. These checks
+detect drift but cannot provide a consistent view of a live writer. Duplicate
+JSON members in the session state, Zygote owner or Zygote cleanup receipt
+quarantine the root regardless of member order. On each pass the native
+lookup for each of these files must match the exact spelling and file
+identity in the inventory, even on a case-insensitive volume. Any symbolic
+link, special file or JSON file larger than 4 MiB prevents a snapshot.
+JSON size limits apply regardless of the extension's capitalization.
+For diagnostic search batches, a case variant is indexed only when the
+native batch path resolves to the same file.
+The collector limits each root to 65,536 entries and 64 MiB of JSON in total.
+It compares the second pass one file at a time. A limit violation quarantines
+that root and leaves the other requests available for inspection.
+The command writes only to stdout. Keep any redirected output outside all
+session roots.
+
+```bash
+inferrsi stream-pool collect --session "$session"
+inferrsi stream-pool collect --session "$session" --session "$another_session"
+inferrsi stream-pool collect --request requests.json
+```
+
+Use `--session` to audit committed attempts, unrun attempts and retained
+`search/batch-*/search.json` batches without assigning operations or slots.
+Each search child must match its execution and request receipts. These
+diagnostics have no independently bound reference epoch. They carry a null
+epoch and a gap and cannot qualify for a formal round. Use `--request` for a specific
+reservation. Relative roots resolve against the request file. The following
+v1 example uses synthetic identities. Substitute the trusted reservation and
+the expected native run, independently of the payload under review.
+
+```json
+{
+  "version": 1,
+  "requests": [
+    {
+      "root": "session-a",
+      "pool_id": "demo",
+      "slot_id": "A",
+      "slot_generation": 1,
+      "session_id": "10:42",
+      "operation_id": "op-a",
+      "attempt_id": "attempt-a",
+      "source_revision": "reserved-source",
+      "revision": "native-candidate",
+      "protocol_id": "synthetic-service-control",
+      "reference_epoch": 0,
+      "run_id": "run-a"
+    }
+  ]
+}
+```
+
+The caller supplies the mapping from `source_revision` to `revision`.
+The collector verifies the latter against the committed attempt. The local
+`session_id` is the directory's `st_dev:st_ino` pair. An offline copy needs
+its own binding. Identifiers are nonempty strings up to 256 UTF-8 bytes.
+The generation is a positive integer and the epoch a nonnegative integer.
+Omit `run_id` for unrun attempts, confirmed pre-launch rejections and
+top-level refreshes. Child run identities stay in `execution.runs[]`.
+Use an explicit null `revision` only for a record without an evaluated
+revision because execution never started. The request document must fit
+within 4 MiB. Unknown versions fail before observation.
+
+The frozen v1 index has an integer `version` and a `sessions` array.
+Each session has a string `status`, a `records` array and a `gaps` array.
+An observed session includes the following fields.
+
+| Fields | Source and type | Interpretation |
+| --- | --- | --- |
+| `session_id`, `campaign_id`, `protocol_id`, `reference_epoch`, optional `binding` | Local identity, native header and state, verified request | Three strings and an integer. The optional object retains the reservation separately from the native records. |
+| `initial_reference`, `comparison_parent`, `best`, `accepted_attempt_ids` | Native state, nullable reference objects and an array of strings | Acceptance in this epoch, selection at settlement and current best are separate facts. |
+| `rounds[]` | Native settled rounds | Each object carries the round number, member IDs and native `comparable`, `search_only` and `promoted` flags. Current acceptance requires unique membership in a terminal round with a matching epoch. A missing membership list is null with a gap. |
+| `records[]` | Control entries matched to retained observations | Each object retains kind, attempt identity, available revision, epoch, protocol path, references and assessment. Optional `assessment_before_settlement` is diagnostic. |
+| `scenarios`, record `sampling` and `execution` | Protocol array, role settings and retained execution object when applicable | Step results, per-objective samples, aggregates and checkpoint paths remain distinct. A checkpoint path alone supplies no sample. |
+| Record `cleanup` and execution cleanup flags | Owner, stop and recovery receipts, where applicable | A confirmed skipped launch has `service: "not_performed"`. Domain evidence and inspection references remain separate from the native and client cleanup flags. |
+| Record `current_eligible` | Boolean check of current native evidence | Requires a completed ordinary candidate with a literal eligible PASS, current acceptance and verified evidence. Search-only, interrupted, unrun, baseline, final and refresh records cannot qualify. |
+| `gaps[]`, record `gaps[]`, `pool_gaps[]` | Collector diagnostics with string `field`, `source`, `reason_kind` and `reason` | Missing required fields are null with a reason. Optional fields such as `qualification` remain absent when inapplicable. Unavailable contexts affect only attempts that reference them. Native sessions alone cannot establish S0, S2 or same-window canary evidence. No archive decision is made. |
+
+Baseline, round and Final attempts require a receipt for each executed
+precheck, even when functional rejection prevents measurement. A rejection
+before execution has no such obligation. An empty service domain cannot
+establish completion if the service step or its retained result reports
+failure or an operation still in progress.
+A stop receipt supports cleanup only if both the stop step and
+its matching result completed and the result confirms cleanup. Missing or
+contradictory evidence leaves the native assessment intact and prevents
+current eligibility.
+
+Identical deliveries collapse within one invocation. Each physical root
+binds to a single pool, slot and generation, and each such tuple has a
+single root. An operation within a pool identifies one attempt. Conflicting
+bindings quarantine all participants. Failed batch entries retain zero-based
+`request_indices`, including all duplicate positions.
+Exit 0 means every requested snapshot was observed, even with a failed
+candidate or evidence gaps. Exit 2 indicates invalid input or at least one
+`pending` or `quarantined` result. These entries have no records. Check
+the other entries for independently observed sessions.
+
+**Synthetic contract data, not a hardware result.** The
+[v1 request](../../tests/fixtures/stream_pool/v1-request.json) and
+[expected report](../../tests/fixtures/stream_pool/v1-report.json) cover
+an observed candidate, a pending attempt and a rejected Boolean generation.
+The [CLI test](../../tests/apps/test_stream_pool_collect.py) replaces the
+example identities, paths and process ID with native CPU fixture values
+and compares every output field and JSON type. Run it from the checkout with
+`python -m pytest tests/apps/test_stream_pool_collect.py -k v1_examples`.
+
+### Replay an offline archive
+
+Choose exactly one input. The command reads only the supplied JSON file and
+prints the result to stdout. Paths in the input are inert identifiers.
+
+```bash
+inferrsi stream-pool archive --report tests/fixtures/stream_pool/v1-report.json
+inferrsi stream-pool archive --synthetic tests/fixtures/stream_pool/archive-log.json
+```
+
+**Historical index.** Use `--report` with the frozen v1 output of
+[`collect`](#collect-settled-service-records). The index preserves native
+eligibility, gaps and failed requests, including `root`, `request_indices`
+and `conflict_key` when present. Every session is excluded as
+`history_only`, even when an attempt is currently eligible. The archive stays
+empty. A v1 report supplies neither a global commit order nor same-window
+canary evidence.
+
+**Synthetic contract data, not a hardware result.** The [example log](../../tests/fixtures/stream_pool/archive-log.json)
+and [expected archive](../../tests/fixtures/stream_pool/archive-result.json)
+exercise the Benchmark fixture through `--synthetic`. Each event and the log
+must carry the example's synthetic label. Rules use the independent
+`map-elites/1` schema. The log contains all snapshots, with each
+`rule_version` naming one definition. No default policy or external protocol
+is loaded. Replay the complete log, including withdrawals.
+
+**Identity and order.** Only the log's nonnegative integer `commit_seq`
+orders events. Identical deliveries collapse by `event_id`. A committed
+round identifies one settlement by `binding.pool_id`, `binding.slot_id`,
+positive integer `binding.slot_generation`, `binding.session_id` and
+`attempt_id`. A new event ID or sequence number cannot change its evidence.
+Identical aliases count once. Conflicting settlements prevent publication.
+Use `accepted_event_ids` to distinguish attempts with the same local name
+in different sessions. Each receipt must match the binding, source revision,
+candidate revision, rule version, attempt, round and reference epoch.
+
+**Admission.** Only committed ordinary rounds with completed receipts,
+an eligible `PASS`, the reason `fixed_checks_satisfied` and a corresponding
+acceptance record can enter. Reference measurements and search-only results
+are excluded. A failed check explains the exclusion in `events`.
+
+- Match the entire execution domain to its snapshot. Freeze task, protocol ID
+  and path, benchmark reference, sampling and all `conditions`, including ID,
+  workload, model, hardware, topology, precision, runtime, timing scope and
+  effective configuration. Each scenario specifies a workload, request count
+  and minimum successes. Every repetition must report the same workload and
+  request count, with successes between the minimum and the request count.
+- The synthetic canary shares the measurement window and matches the frozen
+  manifest, mask and epoch. For every scenario, `valid_positions` repeats the
+  frozen list of distinct zero-based request positions once per repetition.
+  `coverage` counts the verified positions across these repetitions.
+- Verify cleanup in both the cleanup receipt and the execution, including
+  external and any reported client cleanup. S0 is required for classification.
+  A waiver for S2, precheck or quality requires `not_performed` and the exact
+  frozen reason.
+
+**Grid and comparison.** The grid maps the S0 mechanism to an aspect.
+Both S0 and the execution features must agree with that mapping. Ordinary
+prefill share at or below `decode_max` or at or above `prefill_min` enters
+the corresponding outer bin. For a hot switch, relative peak growth up to
+`compact_max` is compact. Other supported launch modes require a restart.
+Coverage uses only reachable `aspect/workload/resource` cells and is null
+with a reason when none are reachable.
+
+Every metric, including a guard outside `ranking`, requires its declared
+scenario, unit, full sample count, in-range samples and matching mean or
+median. Verify the reported signed changes against the receipt's
+`parent_value` and the snapshot's `initial_value`. All regression limits
+must hold. At least one gain objective must improve by a positive amount
+meeting its threshold. These checks only restrict synthetic admission.
+Only the ordered subset in `ranking` can break ties within one domain,
+epoch and cell. Exact equality advances to the next metric. For the first
+unequal metric, a win must exceed the absolute neutral band in that metric's
+units. Otherwise the incumbent stays.
+
+**Refresh and withdrawal.** A `refresh` names its source `rule_version`
+and the proposed **next** `reference_epoch`. Optional `previous_epoch`
+must match the current epoch. A committed, completed `PASS` clears the
+old acceptance list. A failed or incomplete refresh retains it and records
+the reason and resulting state. For a changed domain, provide a distinct
+`target_rule_version` whose snapshot starts at the proposed epoch.
+A stage switch also binds `switch_target` to the target domain's `stage_id`.
+The target waits for a successful refresh, which retires the source domain.
+
+To exercise withdrawal, append the following event to the example's
+`events` array and replay the full log. The output should have no active
+cells and exactly one revocation for `a`.
+
+```json
+{
+  "label": "Synthetic contract data, not a hardware result",
+  "event_id": "withdraw-a",
+  "kind": "withdraw",
+  "target_event_id": "a",
+  "commit_seq": 2,
+  "rule_version": "fixture-a",
+  "reference_epoch": 0,
+  "source_revision": "audit-a",
+  "committed": true,
+  "reason": "sample_retracted"
+}
+```
+
+A `withdraw` targets a known event or alias within its domain.
+`invalidate_reference` retires all survivors in the current epoch.
+Both require `committed: true` and, if supplied, `status: completed`.
+Later withdrawals of inactive entries preserve the reason and source
+revision without revoking twice. Replay rebuilds cells and stagnation
+counts from the surviving observations in commit order.
+
+Exit 0 reports a completed projection, including exclusions. Invalid input,
+unknown or conflicting rules, duplicate JSON members, unknown withdrawal
+targets, conflicting settlements, event IDs or commit positions exit 2
+without printing a partial archive.
+This operation never writes session state, promotes a candidate or starts
+a measurement.
+
 ### Validate/preview a task file — `task validate`, `task preview`
 
 - **Inputs:** one YAML task file (schema v1: `optimization`, `environment`, `acceptance`); `preview` alternatively accepts `--stdin --base-dir <absolute-directory>` and also takes the mapped `plan`/`run` flags as explicit overrides. `task schema` and `task template` print the packaged schema and template.
@@ -685,7 +983,8 @@ snapshot pinned at startup. The campaign Dashboard remains available through
 
 - **Measure the value of knowledge.** Start with `inferrsi benchmarks compare --help`
   and follow `next_action`. The default comparison uses Qwen denoising and MoE
-  forward in independent on/off sessions. See the [comparison workflow](../benchmarks/benchmark-comparison.md).
+  forward in independent on/off sessions. For plain Codex vs Codex with InferRSI,
+  use `--focus inferrsi`. See the [comparison workflow](../benchmarks/benchmark-comparison.md).
 - **Optimize your project.** Use `inferrsi session` in the current Agent
   conversation. Collect the quantitative performance target, benchmark, accuracy
   bound, scripts and budget through [task intake](task-intake.md). Read back

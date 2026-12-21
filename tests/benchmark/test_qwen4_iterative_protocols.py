@@ -12,21 +12,60 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import Mock, call
 
 import pytest
 
 from inferrsi.apps.cli import main as cli_main
+from inferrsi.apps.cli.arguments import _session_parser, parser
 from inferrsi.benchmark import registry
 from inferrsi.harness.executor import run_task_protocol
 from inferrsi.harness.executor._ordinary import execute_ordinary
 from tests.benchmark.engineering_task_support import load_task_module
+from tests.benchmark.test_qwen4_pd_decode_benchmark import _set_trial_timings
 from tests.fixtures.diagnosis import diagnosis_args
 
 ROOT = Path(__file__).resolve().parents[2]
 TTFT_TASK_DIR = ROOT / "src/inferrsi/benchmark/tasks/qwen4-35b-ttft-npu"
 PD_TASK_DIR = ROOT / "src/inferrsi/benchmark/tasks/qwen4-35b-pd-decode-npu"
 TEST_IMAGE_DIGEST = "sha256:" + "a" * 64
+
+
+def _benchmark_start_block(path: Path) -> str:
+    text = path.read_bytes().decode("utf-8")
+    match = re.search(r"^(inferrsi session start benchmark .*?)\r?\n```", text, re.M | re.S)
+    assert match, path
+    return match.group(1)
+
+
+@pytest.mark.parametrize("task_dir", [TTFT_TASK_DIR, PD_TASK_DIR], ids=lambda path: path.name)
+@pytest.mark.parametrize("guide", [False, True], ids=["task", "guide"])
+def test_qwen4_documented_benchmark_start(task_dir, guide):
+    task = task_dir / "TASK.md"
+    block = _benchmark_start_block(task)
+    if guide:
+        slug = task_dir.name.removesuffix("-npu")
+        published = _benchmark_start_block(ROOT / "docs/benchmarks" / f"{slug}-benchmark.md")
+        assert published == block
+        block = published
+
+    numbers = {"<N>": "2", "<M>": "60", "<T>": "600"}
+    argv = shlex.split(block.replace("\r\n", "\n").replace("\\\n", ""))[1:]
+    argv = [numbers.get(arg, arg) for arg in argv]
+    expected = (
+        "--prepared <prepared-dir> --repo <vllm-ascend-repo> --model-path <local-qwen4-w4a8-dir> "
+        "--reference-trial <baseline-dir> --reference-identity <baseline-identity.json>"
+    )
+    if task_dir == PD_TASK_DIR:
+        expected += " --local-ip <host-service-ip> --nic-name <service-network-interface>"
+
+    for build_parser in (parser, _session_parser):
+        args = build_parser().parse_args(argv)
+        assert args.task == task_dir.name
+        assert args.condition == "current-agent-with-rsi"
+        assert args.evaluation_args == expected
 
 
 def _sha256(path: Path) -> str:
@@ -357,7 +396,9 @@ server.server_close()
 
 
 _FAKE_PD_PROXY = """
+import errno
 import json
+import os
 import re
 import signal
 import sys
@@ -503,6 +544,16 @@ class Handler(BaseHTTPRequestHandler):
 class ReusableServer(ThreadingHTTPServer):
     allow_reuse_address = True
     request_queue_size = 64
+
+    def server_bind(self):
+        try:
+            super().server_bind()
+        except OSError as exc:
+            attempt = os.environ.get("INFERRSI_TEST_PD_BIND_ATTEMPT")
+            if exc.errno != errno.EADDRINUSE or not attempt:
+                raise
+            print(f"PD proxy EADDRINUSE attempt={attempt} port={port}", file=sys.stderr, flush=True)
+            raise SystemExit(73) from exc
 
 
 server = ReusableServer((host, port), Handler)
@@ -664,7 +715,11 @@ def _build_ttft_fixture(
 
 
 def _build_pd_fixture(
-    tmp_path: Path, monkeypatch, *, extra_repo_files: dict[str, str] | None = None
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    extra_repo_files: dict[str, str] | None = None,
+    max_latency_regression_pct: int = 400,
 ) -> dict:
     model, manifest = _make_local_model(tmp_path)
     task_dir = _stage_task_copy(PD_TASK_DIR, tmp_path / "task-pd", manifest)
@@ -724,9 +779,9 @@ def _build_pd_fixture(
             "--min-improvement-pct",
             "25",
             "--max-tpot-regression-pct",
-            "400",
+            str(max_latency_regression_pct),
             "--max-ttft-regression-pct",
-            "400",
+            str(max_latency_regression_pct),
             "--min-needle-recall",
             "1.0",
             "--max-repetition-ratio",
@@ -739,13 +794,9 @@ def _build_pd_fixture(
     )
     assert "policy_sha256" in json.loads(prep.stdout)
 
-    ports = [_free_port() for _ in range(5)]
-    while len(set(ports)) != 5:
-        ports = [_free_port() for _ in range(5)]
-    proxy_p, pref_p, dec_p, pref_kv, dec_kv = ports
     base_ident = tmp_path / "base-pd-identity.json"
     base_trial = tmp_path / "base-pd-trial"
-    srv = subprocess.Popen(
+    with _pd_reference(
         [
             sys.executable,
             str(prepared / "baseline.py"),
@@ -753,16 +804,6 @@ def _build_pd_fixture(
             str(model),
             "--host",
             "127.0.0.1",
-            "--proxy-port",
-            str(proxy_p),
-            "--prefill-port",
-            str(pref_p),
-            "--decode-port",
-            str(dec_p),
-            "--prefill-kv-port",
-            str(pref_kv),
-            "--decode-kv-port",
-            str(dec_kv),
             "--proxy-workers",
             "2",
             "--local-ip",
@@ -780,15 +821,8 @@ def _build_pd_fixture(
             "--ready-timeout-seconds",
             "30",
         ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    try:
-        deadline = time.monotonic() + 20.0
-        while not base_ident.is_file() and time.monotonic() < deadline:
-            assert srv.poll() is None, srv.stdout.read().decode("utf-8", "replace")
-            time.sleep(0.05)
-        assert base_ident.is_file()
+        base_ident,
+    ) as proxy_p:
         col = subprocess.run(
             [
                 sys.executable,
@@ -816,9 +850,6 @@ def _build_pd_fixture(
         )
         assert col.returncode == 0, (col.stdout, col.stderr)
         assert json.loads(col.stdout)["status"] == "collected"
-    finally:
-        srv.terminate()
-        srv.wait(timeout=15)
 
     return {
         "task_dir": task_dir,
@@ -829,6 +860,295 @@ def _build_pd_fixture(
         "base_trial": base_trial,
         "base_ident": base_ident,
     }
+
+
+def _stop_pd_reference(srv):
+    # Match the benchmark's grace period for the launcher's three child sessions.
+    # Only the launcher belongs to this fixture.
+    try:
+        srv.terminate()
+    finally:
+        try:
+            code = srv.wait(timeout=75)
+        except subprocess.TimeoutExpired:
+            try:
+                if srv.poll() is None:
+                    srv.kill()
+            finally:
+                srv.wait(timeout=5)
+            raise
+    return code
+
+
+def _pd_reference_conflict(code, text, attempt, ports):
+    if code == 73 and f"PD proxy EADDRINUSE attempt={attempt} port={ports[0]}" in text.splitlines():
+        return ports[0]
+    if code == 1:
+        # The launcher rejects a live listener before creating any services.
+        last = text.rstrip("\n").rpartition("\n")[2]
+        for port in ports:
+            if last == (
+                f"RuntimeError: Port {port} on 127.0.0.1 is already accepting connections before "
+                "launch; refusing to attach a live 1P1D launch receipt to a pre-existing server"
+            ):
+                return port
+    return None
+
+
+@contextmanager
+def _pd_reference(command, base_ident):
+    deadline = time.monotonic() + 20.0
+    ports = _distinct_free_ports(5)
+    for attempt in (1, 2):
+        assert time.monotonic() < deadline, "PD reference startup timed out"
+        proxy_p, pref_p, dec_p, pref_kv, dec_kv = ports
+        log = base_ident.with_name(f"base-pd-launch-{attempt}.log")
+        with log.open("wb") as output:
+            srv = subprocess.Popen(
+                [
+                    *command,
+                    "--proxy-port", str(proxy_p),
+                    "--prefill-port", str(pref_p),
+                    "--decode-port", str(dec_p),
+                    "--prefill-kv-port", str(pref_kv),
+                    "--decode-kv-port", str(dec_kv),
+                ],
+                env={**os.environ, "INFERRSI_TEST_PD_BIND_ATTEMPT": str(attempt)},
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            )
+        code = None
+        primary = None
+        try:
+            while time.monotonic() < deadline:
+                published = base_ident.is_file()
+                code = srv.poll()
+                if code is None:
+                    if published:
+                        yield proxy_p
+                        return
+                    time.sleep(0.05)
+                    continue
+                srv.wait(timeout=15)
+                # Poll can race identity publication. Cleanup failure (86)
+                # overrides the proxy exit and must never trigger a retry.
+                text = log.read_text(encoding="utf-8", errors="replace")
+                conflict = _pd_reference_conflict(code, text, attempt, ports)
+                assert (
+                    attempt == 1
+                    and conflict is not None
+                    and not published
+                    and not base_ident.is_file()
+                ), f"PD reference exited {code}: {text}"
+                print(text, file=sys.stderr)
+                # Draw one spare so even a released port stays out of every role.
+                ports = [p for p in _distinct_free_ports(6) if p != conflict][:5]
+                break
+            else:
+                raise AssertionError("PD reference startup timed out")
+        except BaseException as exc:
+            primary = exc
+            raise
+        finally:
+            if code is None:
+                try:
+                    code = _stop_pd_reference(srv)
+                    if code != 0:
+                        text = log.read_text(encoding="utf-8", errors="replace")
+                        raise AssertionError(f"PD reference exited {code}: {text}")
+                except Exception as cleanup:
+                    if primary is None:
+                        raise
+                    while cleanup is not None and cleanup is not primary:
+                        detail = f"PD reference cleanup failed: {cleanup}"
+                        if hasattr(primary, "add_note"):
+                            primary.add_note(detail)
+                        else:  # Python 3.10
+                            print(detail, file=sys.stderr)
+                        cleanup = cleanup.__context__
+
+
+_PD_BIND_LOG = "PD proxy EADDRINUSE attempt={attempt} port={port}"
+_PD_PREFLIGHT_LOG = (
+    "RuntimeError: Port {port} on 127.0.0.1 is already accepting connections before launch; "
+    "refusing to attach a live 1P1D launch receipt to a pre-existing server"
+)
+
+
+@pytest.mark.parametrize(
+    ("role", "first", "second"),
+    [
+        *((role, 1, None) for role in ("proxy", "prefill", "decode", "prefill-kv", "decode-kv")),
+        ("decode-kv", 1, 1),
+        ("prefill", 1, 73),
+        ("proxy", 73, 1),
+    ],
+)
+def test_pd_reference_preflight_collision(tmp_path, monkeypatch, role, first, second):
+    identity = tmp_path / "identity.json"
+    launches = []
+    # Even if the listener goes away before the redraw, don't reuse its port.
+    monkeypatch.setattr(
+        sys.modules[__name__], "_distinct_free_ports", lambda n: list(range(50000, 50000 + n))
+    )
+
+    def launch(argv, *, stdout, env, **kwargs):
+        attempt = int(env["INFERRSI_TEST_PD_BIND_ATTEMPT"])
+        assert attempt == len(launches) + 1 <= 2
+        code = (first, second)[attempt - 1]
+        if launches:
+            assert launches[0] not in argv[1::2]
+        port = argv[argv.index(f"--{role if code == 1 else 'proxy'}-port") + 1]
+        launches.append(port)
+        if code is None:
+            identity.touch()
+        else:
+            message = _PD_PREFLIGHT_LOG if code == 1 else _PD_BIND_LOG
+            stdout.write(f"trace\n{message.format(attempt=attempt, port=port)}\n\n".encode())
+        process = Mock()
+        process.poll.return_value = code
+        process.wait.return_value = code or 0
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    if second is None:
+        with _pd_reference([], identity) as proxy:
+            assert str(proxy) == launches[1]
+    else:
+        with (
+            pytest.raises(AssertionError, match=f"PD reference exited {second}"),
+            _pd_reference([], identity),
+        ):
+            pytest.fail("second collision reached collection")
+        assert not identity.exists()
+    assert len(launches) == 2
+    for attempt, port in enumerate(launches, 1):
+        log = tmp_path / f"base-pd-launch-{attempt}.log"
+        assert log.is_file()
+        if attempt == 1 or second is not None:
+            assert port in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("code", "message", "published"),
+    [
+        (86, _PD_BIND_LOG, None),
+        (1, _PD_BIND_LOG, None),
+        (73, _PD_BIND_LOG + " other", None),
+        (73, _PD_BIND_LOG, "before-poll"),
+        (73, _PD_BIND_LOG, "during-poll"),
+        (73, _PD_BIND_LOG, "during-wait"),
+        (86, _PD_PREFLIGHT_LOG, None),
+        (73, _PD_PREFLIGHT_LOG, None),
+        (1, _PD_PREFLIGHT_LOG + " other", None),
+        (1, _PD_PREFLIGHT_LOG + "\nRuntimeError: unrelated", None),
+        (1, _PD_PREFLIGHT_LOG.replace("{port}", "1"), None),
+        (1, _PD_PREFLIGHT_LOG.removeprefix("RuntimeError: "), None),
+        (1, _PD_PREFLIGHT_LOG, "before-poll"),
+        (1, _PD_PREFLIGHT_LOG, "during-poll"),
+        (1, _PD_PREFLIGHT_LOG, "during-wait"),
+    ],
+)
+def test_pd_reference_does_not_retry_other_exits(tmp_path, monkeypatch, code, message, published):
+    identity = tmp_path / "identity.json"
+    process = Mock()
+
+    def poll():
+        if published == "during-poll":
+            identity.touch()
+        return code
+
+    def launch(argv, *, stdout, **kwargs):
+        if published == "before-poll":
+            identity.touch()
+        port = argv[argv.index("--proxy-port") + 1]
+        stdout.write((message.format(attempt=1, port=port) + "\n").encode())
+        process.poll.side_effect = poll
+        if published == "during-wait":
+            process.wait.side_effect = lambda timeout: identity.touch()
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    with (
+        pytest.raises(AssertionError, match=f"PD reference exited {code}"),
+        _pd_reference([], identity),
+    ):
+        pytest.fail("failed launch reached collection")
+    process.poll.assert_called_once()
+    process.wait.assert_called_once()
+
+
+@pytest.mark.parametrize("collection_failed", [False, True])
+@pytest.mark.parametrize(
+    ("fault", "error", "message"),
+    [
+        ("exit86", AssertionError, "exited 86: 1P1D cleanup failed"),
+        ("terminate", PermissionError, "termination denied"),
+        ("timeout", subprocess.TimeoutExpired, "timed out"),
+    ],
+)
+def test_pd_reference_cleanup_failure_after_identity(
+    tmp_path, monkeypatch, capsys, collection_failed, fault, error, message,
+):
+    identity = tmp_path / "identity.json"
+    process = Mock()
+    process.poll.return_value = None
+    process.wait.return_value = 86 if fault == "exit86" else 0
+    if fault == "terminate":
+        process.terminate.side_effect = PermissionError(message)
+    if fault == "timeout":
+        process.wait.side_effect = [subprocess.TimeoutExpired("pd-reference", 75), -9]
+
+    def launch(argv, *, stdout, **kwargs):
+        identity.touch()
+        stdout.write(b"1P1D cleanup failed\n")
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    failure = RuntimeError("collection failed")
+    with (
+        pytest.raises(RuntimeError if collection_failed else error) as caught,
+        _pd_reference([], identity),
+    ):
+        if collection_failed:
+            raise failure
+    if collection_failed:
+        assert caught.value is failure
+        assert message in "\n".join(getattr(failure, "__notes__", ())) + capsys.readouterr().err
+    else:
+        assert message in str(caught.value)
+    expected = [call.poll(), call.terminate(), call.wait(timeout=75)]
+    if fault == "timeout":
+        expected.extend([call.poll(), call.kill(), call.wait(timeout=5)])
+    assert process.method_calls == expected
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX PD launcher and bind semantics")
+@pytest.mark.parametrize("persistent", [False, True], ids=["once", "persistent"])
+def test_pd_reference_proxy_bind_collision(tmp_path, monkeypatch, persistent):
+    ports = tmp_path / "proxy-ports"
+    # Occupy the port inside the reference proxy, after the launcher's preflight.
+    inject = f"""
+import socket
+with open({str(ports)!r}, "a") as log:
+    if not log.tell() or {persistent!r}:
+        held = socket.socket()
+        held.bind((host, port))
+        held.listen(1)
+    print(port, file=log)
+"""
+    anchor = "class ReusableServer("
+    proxy = _FAKE_PD_PROXY.replace(anchor, inject + anchor, 1)
+    files = {"examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py": proxy}
+    if persistent:
+        with pytest.raises(AssertionError, match="PD proxy EADDRINUSE attempt=2"):
+            _build_pd_fixture(tmp_path, monkeypatch, extra_repo_files=files)
+        assert not (tmp_path / "base-pd-identity.json").exists()
+    else:
+        fx = _build_pd_fixture(tmp_path, monkeypatch, extra_repo_files=files)
+        assert fx["base_ident"].is_file()
+    first, second = ports.read_text(encoding="utf-8").splitlines()
+    assert first != second
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process-group semantics")
@@ -1450,6 +1770,92 @@ def test_pd_decode_iterative_static_rejections_and_tamper_guards(tmp_path, monke
         assert assessment["reason"] == expected_reason
         assert assessment["score"] is None
         assert assessment["eligible"] is False
+
+
+@pytest.mark.parametrize(
+    ("ttft_ms", "tpot_ms", "span_s", "reason"),
+    [
+        (115.0, 13.8, 0.45, "target_reached"),
+        (115.0, 13.8, 0.55, "target_not_reached"),
+        (115.000001, 13.8, 0.45, "quality_or_guardrail_rejected"),
+        (115.0, 13.800001, 0.45, "quality_or_guardrail_rejected"),
+    ],
+)
+def test_pd_latency_boundary_survives_isolated_replay(
+    tmp_path, monkeypatch, ttft_ms, tpot_ms, span_s, reason
+):
+    fx = _build_pd_fixture(tmp_path, monkeypatch, max_latency_regression_pct=15)
+    _set_trial_timings(fx["base_trial"], ttft_ms=100, tpot_ms=12, decode_span_s=0.6)
+    task = fx["task_dir"]
+    protocol = runpy.run_path(str(task / "optimization.py"))
+    settings = protocol["validate_arguments"](
+        [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+            "--local-ip",
+            "127.0.0.1",
+        ]
+    )
+    patch = _make_patch_from_repo(
+        fx["repo"],
+        fx["commit"],
+        {"vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 0.03\n"},
+    )
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text(repr(patch), encoding="utf-8")
+    measurement = tmp_path / "measurement"
+    benchmark = load_task_module("qwen4-35b-pd-decode-npu", "benchmark")
+    collect = benchmark.collect
+
+    def collect_at_boundary(prepared, output, **kwargs):
+        # Keep the launch, identities, counters and cleanup from the loopback
+        # stack. Set deterministic timestamps before evaluate calls assess.
+        collected = collect(prepared, output, **kwargs)
+        _set_trial_timings(output, ttft_ms=ttft_ms, tpot_ms=tpot_ms, decode_span_s=span_s)
+        return collected
+
+    monkeypatch.setattr(benchmark, "collect", collect_at_boundary)
+    rc, recorded = benchmark.evaluate(
+        candidate=candidate,
+        output=measurement,
+        prepared=fx["prepared"],
+        repo=fx["repo"],
+        model_path=fx["model"],
+        reference_trial=fx["base_trial"],
+        reference_identity=fx["base_ident"],
+        ready_timeout_seconds=30,
+        collect_timeout_seconds=30,
+    )
+    assert rc == 0
+    quality_ok = reason != "quality_or_guardrail_rejected"
+    assert recorded["quality_passed"] is quality_ok
+    assert recorded["target_met"] is (reason == "target_reached")
+    assert recorded["raw_speedup"] == pytest.approx(0.6 / span_s)
+
+    replay = run_task_protocol(
+        task,
+        _sha256(task / "optimization.py"),
+        "assess",
+        directory=tmp_path,
+        settings=settings,
+        execution={"status": "completed", "returncode": rc},
+    )
+    assert replay["reason"] == reason
+    assert replay["status"] == ("completed" if quality_ok else "candidate_failure")
+    assert replay["eligible"] is quality_ok
+    assert replay["score"] == (recorded["speedup"] if quality_ok else None)
+    assert replay["assess_reasons"] == recorded["assess_reasons"]
+    assert replay["evidence_files"]["measurement/result.json"] == _sha256(
+        measurement / "result.json"
+    )
 
 
 def test_pd_decode_full_managed_iterative_session_and_final(tmp_path, monkeypatch, capsys):
