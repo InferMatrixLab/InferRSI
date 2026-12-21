@@ -1,6 +1,18 @@
-"""Render the same offline search view in the installed app and checkout."""
+"""Publish a replaceable, local view of committed evidence, separate from delivery."""
 import json
+import os
+import sys
+import time
+from collections import Counter
 from importlib.resources import files
+from pathlib import Path
+
+from ..storage._staging import staged
+from ..storage.artifacts import file_lock
+
+PRODUCER = "inferrsi.session-trace.v1"
+MARKER = '<meta name="generator" content="InferRSI session trace">'
+MAX_BYTES = 16 * 1024 * 1024
 
 
 def render_trace(data):
@@ -11,3 +23,144 @@ def render_trace(data):
     search = assets.joinpath("search_path.html").read_text(encoding="utf-8")
     template = template.replace("<!--SEARCH_PATH_VIEW-->", search)
     return payload, template.replace("<!--TRACE_DATA-->", payload.replace("<", r"\u003c"))
+
+
+def _hit_counts(rows, steps):
+    # One search hit can be read or cited many times. Never pool by title or
+    # borrow the delivery of the same skill from a different query or revision.
+    hits = {(r["context_id"], i["ref"], i["revision"])
+            for r in rows if r.get("entrypoint") == "find" and r["state"] == "verified"
+            for i in r.get("items", ()) if i.get("ref") and i.get("revision")
+            and "[redacted]" not in (i["ref"], i["revision"])}
+    deliveries = {}
+    for row in rows:
+        if (row.get("entrypoint") != "read" or row["state"] != "verified"
+                or row.get("prepared_not_consumed")):
+            continue
+        for item in row.get("items", ()):
+            key = (row.get("search_context_id"), row.get("selection_ref", item["ref"]),
+                   row.get("selection_revision", item["revision"]))
+            if key in hits and item["delivered"]:
+                deliveries[row["context_id"], item["ref"]] = key
+    cited, adopted = set(), set()
+    for step in steps:
+        for context in step.get("context_ids", ()):
+            for ref in step["knowledge_refs"]:
+                if key := deliveries.get((context, ref)):
+                    cited.add(key)
+                    if step["decision"]["outcome"] == "adopted":
+                        adopted.add(key)
+    return {"hits": len(hits), "delivered_hits": len(set(deliveries.values())),
+            "cited_hits": len(cited), "adopted_hits": len(adopted)}
+
+
+def counters(path):
+    """A feedback candidate with counts only. Never copy session labels or free text."""
+    rows = path["retrievals"]
+    steps = path["iterations"]
+    outcomes = Counter(s["decision"]["outcome"] for s in steps)
+    return {
+        "schema_version": 1, "kind": "search_counts", "allowed_use": "review_only",
+        "eligible_for_evolver": False, "generator": PRODUCER,
+        **_hit_counts(rows, steps),
+        "finds": sum(r.get("entrypoint") == "find" for r in rows),
+        "reads": sum(r.get("entrypoint") == "read" for r in rows),
+        "unavailable_captures": sum(r["state"] != "verified" for r in rows),
+        "attempts": len(steps),
+        "attempts_with_citations": sum(bool(s["knowledge_refs"]) for s in steps),
+        "unresolved_citations": sum(s.get("unresolved_citations", 0) for s in steps),
+        "outcomes": dict(outcomes),
+        "final_recorded": bool(path.get("final")),
+    }
+
+
+def _owned(path):
+    """Refuse symlinks, special files, or unrelated user data at all destinations."""
+    if path.is_symlink():
+        raise ValueError("Unsafe trace output")
+    if not path.exists():
+        return {}
+    if not path.is_file() or path.stat().st_size > MAX_BYTES * 2:
+        raise ValueError("Invalid trace output")
+    if path.suffix == ".html":
+        with path.open("rb") as stream:
+            if MARKER.encode() not in stream.read(1024):
+                raise ValueError("Unowned HTML")
+        return {}
+    doc = json.loads(path.read_bytes())
+    if not isinstance(doc, dict) or doc.get("generator") != PRODUCER:
+        raise ValueError("Unowned JSON")
+    return doc
+
+
+def _publish(root, action, start_ns, end_ns):
+    from .managed_search_path import managed_path
+    from .task_profile import append_operation, project
+
+    dest = root / "trace"
+    marker = dest / ".owner"
+    if dest.is_symlink() or dest.resolve().parent != root:
+        raise ValueError("Unsafe output directory")
+    if not dest.exists():
+        dest.mkdir(mode=0o700)
+        with marker.open("x", encoding="ascii") as stream:
+            stream.write(PRODUCER)
+    if (marker.is_symlink() or not marker.is_file() or marker.stat().st_size != len(PRODUCER)
+            or marker.read_bytes() != PRODUCER.encode()):
+        raise ValueError("Unowned trace directory")
+    # Never acquire the execution lock or hold it while rendering a view.
+    with file_lock(marker):
+        trace = dest / "trace.json"
+        dashboard = dest / "dashboard.html"
+        feedback = dest / "feedback.json"
+        previous = _owned(trace)
+        _owned(dashboard)
+        _owned(feedback)
+        path = managed_path(root)
+        if previous and previous.get("campaign_id") != path["campaign_id"]:
+            raise ValueError("Trace belongs to a different session")
+        raw = append_operation(previous.get("history"), action=action,
+                               start_ns=start_ns, end_ns=end_ns)
+        counts = counters(path)
+        data = {
+            "schema_version": 1, "kind": "trace_review", "allowed_use": "review_only",
+            "eligible_for_evolver": False, "generator": PRODUCER,
+            "campaign_id": path["campaign_id"],
+            "checkout_head": "local", "sources": [], "traces": [], "search_paths": [path],
+            "history": raw["history"], "profiles": [project(raw)], "feedback": counts,
+        }
+        payload, html = render_trace(data)
+        if len(payload.encode()) > MAX_BYTES:
+            raise ValueError("Trace too large")
+        for output, text in ((trace, payload), (feedback, json.dumps(counts, indent=2)),
+                             (dashboard, html)):
+            with staged(output, ".publish-", "w", encoding="utf-8") as stream:
+                stream.write(text + "\n")
+        return dashboard
+
+
+def refresh(session: Path, action: str, start_ns: int, end_ns: int):
+    """Best effort after a CLI mutation. A diagnostic must not change its result."""
+    if os.environ.get("INFERRSI_AUTO_TRACE") == "0" or action in {"status", "wait"}:
+        return
+    try:
+        root = Path(session).resolve()
+        if not (root / "state.json").is_file() or not (root / "campaign.json").is_file():
+            return
+        try:
+            dashboard = _publish(root, action, start_ns, end_ns)
+        except BlockingIOError:
+            if action != "final":
+                raise
+            # Give a concurrent refresh a bounded opportunity to release the view.
+            time.sleep(0.05)
+            dashboard = _publish(root, action, start_ns, end_ns)
+        if action in {"start", "final"}:
+            print(f"InferRSI · Local Search Path Dashboard: {session / 'trace' / dashboard.name}",
+                  file=sys.stderr)
+            if action == "final":
+                print("Local only. Review trace/feedback.json before sharing counts.",
+                      file=sys.stderr)
+    except Exception:
+        print("InferRSI: local trace update skipped. Snapshot may be stale. Check retained "
+              "records. Session outcome preserved.", file=sys.stderr)

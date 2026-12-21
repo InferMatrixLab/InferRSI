@@ -622,6 +622,8 @@
       "write_json"
     ],
     "consumers": [
+      "src/inferrsi/apps/views/trace_review.py",
+      "tests/apps/test_session_trace_artifacts.py",
       "docs/guides/skill-evaluation/local-skill-evaluation.md",
       "workloads/qwen21_turbo_b300.py",
       "workloads/qwen21_turbo_quality.py",

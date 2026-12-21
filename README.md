@@ -77,9 +77,11 @@ campaigns.
 result views.
 [Module responsibilities](docs/architecture.md#module-responsibilities-and-dependencies) · [Workflow diagram](docs/guides/optimization-workflow-unification.md#时序图) · [Architecture decision #362](https://github.com/InferMatrixLab/InferRSI/issues/362#issuecomment-6722325612) · [Apps migration #371](https://github.com/InferMatrixLab/InferRSI/issues/371)
 
-**[Explore optimization traces](trace/README.md).** Compare task time across Harness,
-Knowledge, setup and benchmark stages. Inspect individual request latencies and
-trace decisions to their recorded sources in a single offline dashboard.
+**[Follow an optimization search](trace/README.md#default-session-artifacts).**
+A managed CLI session writes `<session>/trace/dashboard.html` locally by default.
+Follow Skill hits, delivered knowledge, alternatives, candidate choices and
+rollbacks. Open the separate Task Profile for recorded durations. Nothing is
+uploaded automatically. Set `INFERRSI_AUTO_TRACE=0` to opt out of these local views.
 
 **Review a run in the dashboard.** Compare baseline and candidate profiles and
 trace each experiment back to its evidence. From the recorded run directory,

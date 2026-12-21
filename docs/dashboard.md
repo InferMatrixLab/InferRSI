@@ -9,6 +9,15 @@ campaign as a single HTML file. It needs no web service or external assets.
 It is a read-only view of recorded data; generating it does not run an
 experiment, capture an agent, validate performance, or accept a campaign.
 
+## Automatic Search Path
+
+During a managed CLI session, open `<session>/trace/dashboard.html` from the
+start or final reminder. Reload after a round to follow the path from Find and
+Read receipts through candidate choices. It also records the observed command
+intervals in a separate tab. See [default artifacts and privacy](../trace/README.md#default-session-artifacts)
+and the [interactive example instructions](../trace/README.md#follow-a-search-path).
+The explicit report below remains available for a detailed run or campaign review.
+
 ## Generate and open
 
 Install InferRSI as described in [quickstart](quickstart.md), then run:
