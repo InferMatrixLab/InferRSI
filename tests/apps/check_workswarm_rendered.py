@@ -146,6 +146,7 @@ async def rendered_launcher(
         assert "“Keep private” (default)" in offer and "“Preview trace”" in offer
         assert "sharing is disabled" in offer and "offline or private work" in offer
         assert "Use a native question card when available." in offer
+        assert "Do not include trace data in the question." in offer
         assert "Do not block delivery on an answer." in offer
         assert "independent of any upstream code PR." in offer
         assert "refusal or silence stop without exporting" in offer

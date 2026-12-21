@@ -291,8 +291,9 @@ After reporting the outcome, [offer trace feedback](#offer-trace-feedback).
 ## Offer trace feedback
 
 In the interactive reporting chat, after giving the user the final result of
-a native optimization, ask once per run in their language, even on failure or
-an interrupted run that has ended. Use a native question card when available.
+a native project or benchmark optimization, ask once per run in their language,
+even on failure or an interrupted run that has ended. Use a native question card
+when available. Do not include trace data in the question.
 
 > Would you like to share a redacted trace of this run with InferMatrixLab/InferRSI?
 > You can preview it locally before deciding whether to open a public PR.

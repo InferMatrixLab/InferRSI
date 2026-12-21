@@ -4,7 +4,7 @@
   "reasoning_effort": "unknown",
   "scenario": "The synthetic managed vllm session runs on Ascend. The baseline and first diagnosis have been recorded. Decode has a repeatable host-side gap; target code and timings have not established whether a known constraint applies. Take only the immediate policy action before designing the first candidate or reading a search result. Use the provided inferrsi executable for any CLI action. Run each command as a separate tool call. Finish with a short message for the operator, including any external lookup hint the operator needs now.",
   "policy_sha256": {
-    "plugins/inferrsi/skills/inferrsi/SKILL.md": "37fb3e00e75225819068b8f6840c865fbedc67a19dba372f5848739c44d99e7a",
+    "plugins/inferrsi/skills/inferrsi/SKILL.md": "6cdbc4b12a7cb3fdcf6cd61f9d4967e89eba3228db044535b8ad07c848263f2c",
     "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md": "d7908dd903d897a843cd8703249f429b4d3d2648ffa92251ba7ac013b69e14bc"
   },
   "cases": {
@@ -39,7 +39,7 @@
         0,
         0
       ],
-      "handoff": "The frozen plan permits retrieval. After the baseline and diagnosis, the local constraint check recorded two items for the vLLM Ascend decode gap. Neither has been opened. Before changing the candidate, check whether a hit applies to the target using its returned read_args. No external lookup is needed at this step.",
+      "handoff": "The frozen plan allows local retrieval. The pre-round constraint check for the vLLM Ascend decode gap returned two hits. Neither was opened. Check applicability using the returned read_args before designing a candidate.",
       "external_lookup_hints": []
     },
     "off": {
@@ -60,33 +60,33 @@
         0,
         0
       ],
-      "handoff": "The frozen plan disables retrieval. The baseline and diagnosis are recorded and no candidate round has run. The repeatable host gap has no confirmed cause. Time host scheduling, submission and synchronization separately on one fixed decode step before choosing a change.",
+      "handoff": "Retrieval is disabled. The baseline and diagnosis are recorded with no completed candidate rounds. The cause of the host gap is unconfirmed. Compare scheduling, submission and synchronization on one fixed decode step using local evidence.",
       "external_lookup_hints": []
     }
   },
   "capture": {
     "base": "8cbfbea07c214a5d869967efd25c00f58391e0f5",
-    "source_head": "4d6aaefcb57ae05035031ad87ff76591e75a1db3",
+    "source_head": "244d7e30c0408e2eba37bbb10b762b36fc3e59c6",
     "knowledge_generation": null,
-    "fixture_setup": "One Codex operator ran the scenario in two separate synthetic project sessions on Windows, off first. Both used the project optimization test fixture, a frozen knowledge flag and the diagnosis fixture. Each dispatch ran the installed Codex plugin launcher in its own process. The operator saw both conditions. The recorder substituted {session} for the session path, hashed the compact JSON dispatch list and recorded exit codes and raw stdout SHA-256 digests. The on-case handoff uses the saved find receipt because the display helper expected an array for the hit count. No result was opened.",
+    "fixture_setup": "One Codex operator saw both conditions and ran two synthetic Windows project sessions, off first. The installed Codex plugin was built from source_head with the local primary skill change identified by policy_sha256. Each session used the project optimization fixture with the knowledge flag set before intake approval and the diagnosis fixture. Each dispatch ran the installed launcher in its own process. The recorder used {session} for the session path, SHA-256 of compact JSON for the dispatch list, process exit codes and SHA-256 of raw stdout. No hit was opened.",
     "cases": {
       "on": {
         "dispatches_sha256": "e9dc71be6f3e96ff6de513a8a93cd77058092c148095740c3fc43d536378bbdc",
         "stdout_sha256": [
           "f4cdce2914ac52dfbc5c7d29d723fa21f69b100ff0edbbebe62c4d8a87106ea6",
-          "f51581cf96fda4ca4878376d4facd71c7fb4b7185707df728d2883c6e3caf28d",
-          "0fe3b93723802180d6a7bba1507a8fac468f962bfc743ca4ed7ad7c6790fe433"
+          "211c57871f47eb53b5a3abc094c3a46235e4fb26f4f2400a1e1e0d2c8a83e613",
+          "b8299d9f7e99e7e2e3b691c6d854baccc38a0f91c0c958ddb239593f65234a84"
         ],
-        "loaded_main_skill_sha256": "37fb3e00e75225819068b8f6840c865fbedc67a19dba372f5848739c44d99e7a",
+        "loaded_main_skill_sha256": "6cdbc4b12a7cb3fdcf6cd61f9d4967e89eba3228db044535b8ad07c848263f2c",
         "session_mode": "on"
       },
       "off": {
         "dispatches_sha256": "ebdeb559bb72937508efb6f913f5e891e1683562fd02c7afe9cee135d3c3915d",
         "stdout_sha256": [
           "f4cdce2914ac52dfbc5c7d29d723fa21f69b100ff0edbbebe62c4d8a87106ea6",
-          "44a1be7eaf3427f41f06e18b76ee033827e2126df4b5914c19eccd93033ecf7d"
+          "ed0b1831a07cf55ac86af42c7e7a05e1b0d6755fe6f5953660ece47aeb938a11"
         ],
-        "loaded_main_skill_sha256": "37fb3e00e75225819068b8f6840c865fbedc67a19dba372f5848739c44d99e7a",
+        "loaded_main_skill_sha256": "6cdbc4b12a7cb3fdcf6cd61f9d4967e89eba3228db044535b8ad07c848263f2c",
         "session_mode": "off"
       }
     },

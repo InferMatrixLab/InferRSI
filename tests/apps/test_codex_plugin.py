@@ -202,19 +202,26 @@ def test_installed_feedback_previews_then_reviews_one_record(distribution, tmp_p
     assert "../inferrsi/scripts/inferrsi.py" in guide
     assert (feedback.parent / "inferrsi/scripts/inferrsi.py").is_file()
     assert "feedback prepare" in guide and "--approved-review" in guide
-    offer = " ".join(entry.split("## Offer trace feedback\n")[1].split("## ")[0].split())
+
+    def feedback_offer(text):
+        return " ".join(text.split("## Offer trace feedback\n", 1)[1].split("## ", 1)[0].split())
+
+    offer = feedback_offer(entry)
+    primary = PROJECT / "plugins/inferrsi/skills/inferrsi/SKILL.md"
+    assert offer == feedback_offer(primary.read_text(encoding="utf-8"))
     assert offer.count("once per run") == 1
     assert offer.index("final result") < offer.index("once per run")
     for phrase in ("“Keep private” (default)", "“Preview trace”", "inferrsi-feedback",
                    "sharing is disabled", "offline or private work", "unattended",
                    "already answered", "status checks",
                    "Use a native question card when available.",
+                   "Do not include trace data in the question.",
                    "Do not block delivery on an answer.",
                    "refusal or silence stop without exporting, contacting GitHub or uploading",
                    "separate approval of the exact preview",
                    "independent of any upstream code PR."):
         assert phrase in offer, phrase
-    assert "report replay" in offer or "repeated reports" in offer
+    assert "report replay" in offer
     for name in FEEDBACK_SCRIPTS:
         assert (feedback / "scripts" / name).read_bytes() == (
             PROJECT / "tools/evidence" / name
