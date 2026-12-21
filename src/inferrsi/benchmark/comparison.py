@@ -1,4 +1,4 @@
-"""Knowledge-comparison rules over normalized retained facts; no execution or I/O."""
+"""Paired comparison rules over normalized retained facts; no execution or I/O."""
 
 import math
 import statistics
@@ -83,7 +83,9 @@ def _kind(signs, complete=True):
 
 
 def _conclusion(kind, tasks, repeats, metrics, *, arms=("on", "off"), focus=None):
-    if focus == "analyzer":
+    if focus == "inferrsi":
+        subject, area = "The agent with InferRSI", "optimization"
+    elif focus == "analyzer":
         subject, area = "Candidate analysis policy", "analysis"
     elif arms == ("candidate", "baseline"):
         subject, area = "Candidate ranking policy", "ranking"
@@ -202,7 +204,7 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
               *, arms: tuple[str, str] = ("on", "off"), focus: str | None = None) -> dict:
     """Assess every planned pair, retaining failures and missing matrix cells.
 
-    Benefit factors above one favor the treatment arm (``on`` or ``candidate``).
+    Benefit factors above one favor the first (treatment) arm.
     Speedup is treatment/reference; wall time and tokens are reference/treatment.
     Only complete, comparable pairs contribute to paired aggregates. A missing
     declared pair cannot disappear from the conclusion.
