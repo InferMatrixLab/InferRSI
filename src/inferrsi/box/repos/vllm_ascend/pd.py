@@ -1,4 +1,4 @@
-"""Private, eager Ascend role endpoint and the Mooncake pull barrier."""
+"""Private Ascend PD role endpoint and the Mooncake pull barrier."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from time import sleep
 
 from ...protocol import BoxError
 from ..vllm_common.http_lab import NativeHttpVllmLab, _remaining
+from ..vllm_common.pd_lab import valid_decode_compilation_config
 from ..vllm_common.pd_proxy import require
 from .config import VllmAscendConfig
 from .worker import AscendWorkerExtension
@@ -38,6 +39,37 @@ class PDConfig(VllmAscendConfig):
 class PDWorkerExtension(AscendWorkerExtension):
     box_config_cls = PDConfig
 
+    def box_verify_boot(
+        self, identity, config_values, native_http=False, create_root=None
+    ):
+        config = self.box_config_cls.from_dict(config_values)
+        effective = config.effective_engine_args()
+        wants_graph = effective["enforce_eager"] is False
+        kv_transfer = effective.get("kv_transfer_config")
+        pd_role = kv_transfer.get("kv_role") if isinstance(kv_transfer, dict) else None
+        if wants_graph and (
+            pd_role != "kv_consumer"
+            or not valid_decode_compilation_config(effective.get("compilation_config"))
+        ):
+            raise BoxError(
+                "restart_required",
+                "PD non-eager mode requires kv_consumer with mode=NONE and FULL_DECODE_ONLY",
+            )
+        reply = super().box_verify_boot(
+            identity, config_values, native_http=native_http, create_root=create_root
+        )
+        has_graphs = self.box_service.graphs is not None
+        if wants_graph != has_graphs or (has_graphs and config.pd_role != "kv_consumer"):
+            for managed in self.box_service.endpoint.log.modules.values():
+                managed.deactivate()
+            self.box_service.endpoint._isolated = True
+            del self.box_service
+            raise BoxError(
+                "restart_required",
+                "PD worker graph recapture state differs from configured role",
+            )
+        return {**reply, "graphs_enabled": has_graphs}
+
     def box_pd_status(self, action="status", prefix=None):
         from vllm.distributed.kv_transfer import get_kv_transfer_group
 
@@ -45,6 +77,11 @@ class PDWorkerExtension(AscendWorkerExtension):
         service.verify_runtime()
         connector = get_kv_transfer_group()
         config = service.config
+        require(
+            (service.graphs is not None)
+            == (config.effective_engine_args()["enforce_eager"] is False),
+            "PD worker graph recapture state drifted",
+        )
         loaded = sorted(name for name in config.allowed_modules if name in sys.modules)
         require(loaded == sorted(service.endpoint.log.modules), "PD loaded module set changed")
         require(

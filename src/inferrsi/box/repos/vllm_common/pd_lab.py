@@ -7,7 +7,13 @@ from dataclasses import asdict, replace
 from time import monotonic
 from uuid import uuid4
 
-from ...patch import CompoundPatchSpec, install_specs, install_summary
+from ...patch import (
+    CompoundPatchSpec,
+    install_rebuild,
+    install_specs,
+    install_summary,
+    uninstall_rebuild,
+)
 from ...protocol import BoxError, Command, Identity, decode, encode, receipt, source_hash
 from .config import parse_workload
 from .http_lab import _remaining
@@ -15,6 +21,71 @@ from .participants import _fingerprints, _identity_next
 from .pd_proxy import COMPLETION, PDProxy, matches, native_id, require
 
 P, D = "prefill", "decode"
+
+
+def _is_none_compilation_mode(value) -> bool:
+    if type(value) is int:
+        return value == 0
+    return isinstance(value, str) and value.strip().upper() == "NONE"
+
+
+def valid_decode_compilation_config(compilation) -> bool:
+    if isinstance(compilation, str):
+        try:
+            compilation = json.loads(compilation)
+        except json.JSONDecodeError:
+            return False
+    if not isinstance(compilation, dict) or any(
+        not isinstance(key, str) or not key for key in compilation
+    ):
+        return False
+    if "mode" not in compilation or not _is_none_compilation_mode(compilation["mode"]):
+        return False
+    if compilation.get("cudagraph_mode") != "FULL_DECODE_ONLY":
+        return False
+    level = compilation.get("level")
+    if level is not None and not (type(level) is int and level == 0):
+        return False
+    if "use_cudagraph" in compilation and compilation["use_cudagraph"] is not True:
+        return False
+    return True
+
+
+def _side_engine_args(side) -> dict:
+    config = getattr(side, "config", None)
+    effective = getattr(config, "effective_engine_args", None)
+    args = effective() if callable(effective) else getattr(config, "engine_args", None)
+    return args if isinstance(args, dict) else {}
+
+
+def _side_graph_enabled(name: str, side) -> bool:
+    args = _side_engine_args(side)
+    if args.get("enforce_eager", True) is not False:
+        return False
+    return name == D and valid_decode_compilation_config(args.get("compilation_config"))
+
+
+def _validate_side_graph_mode(name: str, side) -> bool:
+    args = _side_engine_args(side)
+    enforce_eager = args.get("enforce_eager", True)
+    require(type(enforce_eager) is bool, "PD enforce_eager must be a boolean")
+    if enforce_eager:
+        return False
+    require(name == D, "PD prefill must remain eager")
+    require(
+        valid_decode_compilation_config(args.get("compilation_config")),
+        "PD decode non-eager requires mode=NONE and FULL_DECODE_ONLY",
+    )
+    return True
+
+
+def _has_positive_replays(row) -> bool:
+    buckets = row.get("replay_buckets")
+    return (
+        isinstance(buckets, dict)
+        and bool(buckets)
+        and all(type(count) is int and count > 0 for count in buckets.values())
+    )
 
 
 def _ranks(side, details, *, abstain=False):
@@ -97,6 +168,9 @@ class DisaggregatedPDLab:
         self._isolated = False
         self._process = self._owner = None
         self.targets = set(prefill.config.allowed_targets or ())
+        self.graph_sides = frozenset(
+            name for name, side in self.sides.items() if _side_graph_enabled(name, side)
+        )
         self.attempted = set()
         self.loaded = {}
         self.active = {}
@@ -124,15 +198,32 @@ class DisaggregatedPDLab:
         if self.attempted:
             raise BoxError("restart_required", "PD restart needs fresh leases and domains")
         try:
+            self.graph_sides = frozenset(
+                name
+                for name, side in self.sides.items()
+                if _validate_side_graph_mode(name, side)
+            )
             for name, side in self.sides.items():
                 self.attempted.add(name)
                 side.start(deadline)
+                require(
+                    _validate_side_graph_mode(name, side) == (name in self.graph_sides),
+                    "PD side graph mode changed during start",
+                )
                 ranks = side.startup["workers"]
                 modules = frozenset(ranks[0]["managed_modules"])
                 require(
                     modules and all(set(w["managed_modules"]) == modules for w in ranks),
                     "PD ranks disagree on loaded bindings",
                 )
+                if name in self.graph_sides or any("graphs_enabled" in w for w in ranks):
+                    require(
+                        all(
+                            w.get("graphs_enabled") is (name in self.graph_sides)
+                            for w in ranks
+                        ),
+                        "PD workers disagree with configured graph mode",
+                    )
                 self.loaded[name] = modules
             prefill, decode_side = self.sides.values()
             require(
@@ -289,7 +380,9 @@ class DisaggregatedPDLab:
 
     def _commands(self, command):
         if command.operation == "install":
+            rebuild, sizes, release_old = install_rebuild(command.payload)
             patch_id, edits = install_specs(command.payload)
+            has_rebuild_opts = bool(set(command.payload) & {"rebuild", "sizes", "release_old"})
             if (
                 self.active
                 or self._parent_output is None
@@ -308,7 +401,7 @@ class DisaggregatedPDLab:
                     for name in self.sides
                     for mod in self.loaded[name]
                 )
-                or set(command.payload) & {"rebuild", "sizes", "release_old"}
+                or (not self.graph_sides and has_rebuild_opts)
             ):
                 return {}
             result = {}
@@ -320,19 +413,56 @@ class DisaggregatedPDLab:
                     if edit.module in self.loaded[name]
                 )
                 if local:
+                    if name in self.graph_sides and not rebuild:
+                        raise BoxError(
+                            "restart_required",
+                            "PD decode graph edits require rebuild=['recapture']",
+                        )
+                    payload = CompoundPatchSpec(patch_id, local).payload()
+                    if name in self.graph_sides:
+                        payload["rebuild"] = ["recapture"]
+                        if sizes is not None:
+                            payload["sizes"] = list(sizes)
+                        if release_old:
+                            payload["release_old"] = True
                     result[name] = replace(
                         command,
                         expected=identity,
-                        payload=CompoundPatchSpec(patch_id, local).payload(),
+                        payload=payload,
                     )
             return result
         if command.operation == "uninstall":
-            if not self.active or command.payload["patch_id"] not in (None, *self.active):
+            rebuild, sizes = uninstall_rebuild(command.payload)
+            has_rebuild_opts = bool(set(command.payload) & {"rebuild", "sizes"})
+            if (
+                not self.active
+                or command.payload["patch_id"] not in (None, *self.active)
+                or (not self.graph_sides and has_rebuild_opts)
+            ):
                 return {}
             names = next(iter(self.active.values()))
-        else:
-            names = self.sides
-        return {name: replace(command, expected=self.sides[name]._identity) for name in names}
+            if rebuild and not (set(names) & self.graph_sides):
+                raise BoxError(
+                    "invalid_request",
+                    "uninstall rebuild requires a graph-bearing patch",
+                )
+            patch_id = command.payload["patch_id"]
+            result = {}
+            for name in names:
+                payload = {"patch_id": patch_id}
+                if name in self.graph_sides and rebuild:
+                    payload["rebuild"] = ["recapture"]
+                    if sizes is not None:
+                        payload["sizes"] = list(sizes)
+                result[name] = replace(
+                    command,
+                    expected=self.sides[name]._identity,
+                    payload=payload,
+                )
+            return result
+        return {
+            name: replace(command, expected=self.sides[name]._identity) for name in self.sides
+        }
 
     def _budget(self, deadline, cancellation):
         _remaining(deadline, cancellation)
@@ -341,7 +471,14 @@ class DisaggregatedPDLab:
             side.phase_deadline = deadline
 
     def _mutation(self, command, cancellation):
-        commands = self._commands(command)
+        try:
+            commands = self._commands(command)
+        except BoxError as error:
+            if error.code in ("invalid_request", "restart_required"):
+                return receipt(
+                    command, self._identity, error.code, details={"reason": str(error)}
+                )
+            raise
         if not commands:
             return receipt(command, self._identity, "restart_required")
         start = monotonic()
@@ -425,6 +562,42 @@ class DisaggregatedPDLab:
                         item["bindings"][module],
                     )
                 ranks.update(_ranks(name, item))
+                if name in self.graph_sides and command.operation in ("install", "uninstall"):
+                    graphs = item.get("graphs")
+                    require(
+                        isinstance(graphs, dict)
+                        and isinstance(graphs.get("captured_sizes"), list)
+                        and isinstance(graphs.get("eager_sizes"), list)
+                        and all(
+                            type(size) is int and size > 0 for size in graphs["captured_sizes"]
+                        )
+                        and all(
+                            type(size) is int and size > 0 for size in graphs["eager_sizes"]
+                        ),
+                        "PD graph side did not prove graph state",
+                    )
+                    side_payload = commands[name].payload
+                    if side_payload.get("rebuild"):
+                        require(
+                            bool(graphs["captured_sizes"]),
+                            "PD graph side did not capture any sizes",
+                        )
+                    if side_payload.get("sizes") is not None:
+                        require(
+                            graphs["captured_sizes"] == sorted(side_payload["sizes"]),
+                            "PD graph side captured unexpected sizes",
+                        )
+                    if command.operation == "install" and side_payload.get("release_old"):
+                        require(
+                            graphs.get("release_old") is True,
+                            "PD graph side did not prove release_old",
+                        )
+                    details["graphs"] = graphs
+                elif name not in self.graph_sides:
+                    require(
+                        item.get("graphs") is None,
+                        "unexpected eager PD graph receipt",
+                    )
             else:
                 # Re-observe the actual unchanged worker group while admission is closed.
                 for module in self.loaded[name]:
@@ -555,8 +728,14 @@ class DisaggregatedPDLab:
             for mod, digest in item["source_hashes"].items():
                 require(digest == self._sources[name, mod][0], "PD probe source mismatch")
                 hashes[mod] = digest
+            graph_replayed = (
+                name in self.graph_sides
+                and not self.active
+                and bool(item["participants"])
+                and all(_has_positive_replays(row) for row in item["participants"].values())
+            )
             for target, sample in item["witnesses"].items():
-                if target in self.targets:
+                if target in self.targets and not graph_replayed:
                     accepted &= sample["policy_satisfied"] is True
                 previous = witnesses.get(target)
                 if previous:
@@ -564,13 +743,24 @@ class DisaggregatedPDLab:
                         previous["code_hash"] == sample["code_hash"], "PD witness binding drift"
                     )
                     calls = previous["calls"] + sample["calls"]
-                    sample = dict(
+                    merged = dict(
                         sample,
                         calls=calls,
                         hit=calls > 0,
                         policy_satisfied=previous["policy_satisfied"]
                         and sample["policy_satisfied"],
                     )
+                    if "replay_calls" in sample or "replay_calls" in previous:
+                        merged["eager_calls"] = previous.get(
+                            "eager_calls", previous["calls"]
+                        ) + sample.get("eager_calls", sample["calls"])
+                        merged["replay_calls"] = previous.get("replay_calls", 0) + sample.get(
+                            "replay_calls", 0
+                        )
+                        merged["capture_calls"] = previous.get("capture_calls", 0) + sample.get(
+                            "capture_calls", 0
+                        )
+                    sample = merged
                 witnesses[target] = sample
             for target in self.targets:
                 if target.partition(":")[0] in self.loaded[name]:
