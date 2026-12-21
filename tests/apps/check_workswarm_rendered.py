@@ -141,8 +141,14 @@ async def rendered_launcher(
         skill = await model_text("skill_tool", {"skill_name": "inferrsi"})
         assert all(name in skill for name in tools)
         assert str(plugin) not in skill
+        offer = " ".join(skill.split("## Offer trace feedback", 1)[1].split("## ", 1)[0].split())
+        assert offer.index("final result") < offer.index("ask once per run")
+        assert "“Keep private” (default)" in offer and "“Preview trace”" in offer
+        assert "sharing is disabled" in offer and "offline or private work" in offer
+        assert "refusal or silence stop without exporting" in offer
         feedback = await model_text("skill_tool", {"skill_name": "inferrsi-feedback"})
         assert "feedback prepare" in feedback and "inferrsi_runtime_info" in feedback
+        assert "--withhold-prompt" in feedback and "--approved-review" in feedback
         visible_location = await model_text("inferrsi_runtime_info", {})
         location = json.loads(visible_location)
         assert location["success"] is True

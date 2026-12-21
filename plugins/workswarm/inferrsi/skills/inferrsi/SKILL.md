@@ -138,6 +138,7 @@ Use `up_to` for a limit or `exact` for fixed rounds. Reserve time for independen
 `session final`. For early stop, supply `--reason <why>` to retest the retained
 best candidate. `session recover` only collects existing work. Keep managed
 receipts in the session. Import observed usage and leave missing values unknown.
+Report the project result, then follow [Offer trace feedback](#offer-trace-feedback).
 
 ## Complete an optimization task benchmark
 
@@ -157,15 +158,17 @@ In that chat, use `session start benchmark` with the frozen controls and read
 the returned `TASK.md`. If the benchmark requires a frozen Find request and card,
 complete that delivery before the first round. Use the managed round procedure
 above, complete the frozen budget and run `session final`. Report `summary.json`,
-round data and observed usage.
+round data and observed usage. Then follow [Offer trace feedback](#offer-trace-feedback).
 
 ## Offer trace feedback
 
 After reporting the final result of a native project or benchmark optimization,
 ask once per run in the user's language, including failures and ended interruptions.
-Offer “Keep private” (default) or “Preview trace” for an optional redacted public
-PR to InferMatrixLab/InferRSI. Skip unattended, private or offline runs, repeated
-reports, status checks and questions already answered. Never delay delivery.
+Skip the question if sharing is disabled, the user requested offline or private
+work, the run is unattended or the user already answered. Never ask during setup,
+search rounds, status checks or repeated reports. Never delay delivery.
+Offer “Keep private” (default) or “Preview trace” locally before deciding on a
+public PR to InferMatrixLab/InferRSI. Do not include trace data in the question.
 On refusal or silence stop without exporting, contacting GitHub or uploading.
 Only on opt-in, open the installed `inferrsi-feedback` skill for this session.
 Public submission requires separate approval of the exact preview.

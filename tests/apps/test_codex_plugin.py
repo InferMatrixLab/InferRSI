@@ -206,10 +206,11 @@ def test_installed_feedback_previews_then_reviews_one_record(distribution, tmp_p
     assert offer.count("once per run") == 1
     assert offer.index("final result") < offer.index("once per run")
     for phrase in ("“Keep private” (default)", "“Preview trace”", "inferrsi-feedback",
-                   "unattended", "offline", "private", "already answered", "status checks",
+                   "sharing is disabled", "offline or private work", "unattended",
+                   "already answered", "status checks",
                    "refusal or silence stop without exporting, contacting GitHub or uploading",
                    "separate approval of the exact preview"):
-        assert phrase in offer
+        assert phrase in offer, phrase
     assert "report replay" in offer or "repeated reports" in offer
     for name in FEEDBACK_SCRIPTS:
         assert (feedback / "scripts" / name).read_bytes() == (
