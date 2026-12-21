@@ -76,6 +76,32 @@ def _runtime_uid():
     return os.geteuid()
 
 
+def _catalog(grant):
+    """Expose only reviewed public locators and limits in the launch plan."""
+    entries = grant["sources"]
+    if ("source" in grant or grant.get("allow_snapshot_cache") is not True
+            or not isinstance(entries, list) or not 1 <= len(entries) <= 8):
+        raise ValueError("Invalid authorized source list")
+    seen = set()
+    for entry in entries:
+        if (not isinstance(entry, dict)
+                or set(entry) != {"source", "license_path", "max_files", "max_bytes"}
+                or not _safe_path(entry["license_path"])
+                or any(type(entry[k]) is not int or entry[k] <= 0
+                       for k in ("max_files", "max_bytes"))):
+            raise ValueError("Invalid public source")
+        repo, pin = repository_spec(entry["source"]).split("@")
+        # GitHub repository names are case-insensitive, tree paths are not.
+        key = (repo.lower(), pin)
+        if key in seen:
+            raise ValueError("Repeated public source")
+        seen.add(key)
+    if (sum(e["max_files"] for e in entries) > 64
+            or sum(e["max_bytes"] for e in entries) > 4 * 1024 * 1024):
+        raise ValueError("Approved public sources exceed the snapshot budget")
+    return {"sources": entries, "grant_sha256": grant_digest(grant)}
+
+
 def _approved_grant(project_id, spec):
     """A public lookup requires a live administrator grant for this non-root UID."""
     uid = _runtime_uid()
@@ -87,17 +113,35 @@ def _approved_grant(project_id, spec):
         if (type(grant["uid"]) is not int or grant["uid"] != uid
                 or not root.is_absolute()
                 or hashlib.sha256(os.fsencode(root)).hexdigest() != project_id
-                or grant["source"] != spec or grant["allow_model_previews"] is not True
+                or grant["allow_model_previews"] is not True
                 or type(grant.get("allow_path_ranking", False)) is not bool
-                or not _safe_path(grant["license_path"])
                 or not matches_checkout(root, grant["checkout"])):
             return None
+        if isinstance(spec, str):
+            if ("sources" in grant or grant["source"] != spec
+                    or not _safe_path(grant["license_path"])):
+                return None
+        else:
+            catalog = _catalog(grant)
+            if spec is not None and catalog != spec:
+                return None
         return grant
     except (KeyError, TypeError, OSError, ValueError, RecursionError):
         return None
 
 
+def approved_sources(root):
+    """Resolve a project policy at intake without making a network request."""
+    key = hashlib.sha256(os.fsencode(root.resolve(strict=True))).hexdigest()
+    grant = _approved_grant(key, None)
+    if grant is None:
+        raise ValueError("--public-sources requires a valid administrator source list")
+    return _catalog(grant)
+
+
 def approval(project_id, spec):
+    if not isinstance(spec, (str, dict)):
+        return None
     grant = _approved_grant(project_id, spec)
     return grant_digest(grant) if grant is not None else None
 
@@ -139,18 +183,28 @@ def _window(candidates, terms):
     if not score(ranked[0])[1]:
         return paths[:_MAX_FILES], "fixed"
     selected = set(ranked[:_MAX_FILES])
+    if selected == set(paths[:_MAX_FILES]):
+        return paths[:_MAX_FILES], "fixed"
     # GitHub can observe the subset, but should not learn the relevance order.
     return [path for path in paths if path in selected], "path_terms"
 
 
-def _snapshot(spec, project_id, expected, path_terms=()):
+def _snapshot(spec, project_id, expected, path_terms=(), catalog=None):
     """Check the same grant before each request, including individual file downloads."""
     def fetch(url, limit):
-        if not expected or approval(project_id, spec) != expected:
+        if not expected or approval(project_id, policy) != expected:
             raise _Revoked
         return _get(url, limit)
 
-    if path_terms:
+    policy = spec if catalog is None else catalog
+    if catalog is not None:
+        if (path_terms or not isinstance(catalog, dict)
+                or not expected or approval(project_id, catalog) != expected):
+            raise _Revoked
+        entry = next((e for e in catalog["sources"] if e["source"] == spec), None)
+        if entry is None:
+            raise _Revoked
+    elif path_terms:
         grant = _approved_grant(project_id, spec)
         if not grant or grant_digest(grant) != expected or not grant.get("allow_path_ranking"):
             raise _Revoked
@@ -163,6 +217,11 @@ def _snapshot(spec, project_id, expected, path_terms=()):
     listing = json.loads(fetch(f"{api}/trees/{tree}?recursive=1", _MAX_TREE_BYTES))
     if listing["sha"] != tree or listing["truncated"] is not False:
         raise ValueError("Incomplete public tree")
+    if catalog is not None and not any(
+        row["path"] == entry["license_path"] and row["type"] == "blob"
+        and row["mode"] in ("100644", "100755") for row in listing["tree"]
+    ):
+        raise ValueError("Reviewed licence path missing from pinned tree")
     candidates = {}
     truncated = False
     for row in listing["tree"]:
@@ -176,23 +235,35 @@ def _snapshot(spec, project_id, expected, path_terms=()):
             directory or name == "SKILL.md" or path == "README.md" or path.startswith("docs/")
         ):
             continue
-        if not _safe_path(path) or not 0 < row["size"] <= _MAX_FILE_BYTES:
+        if (not _safe_path(path) or type(row["size"]) is not int
+                or not 0 < row["size"] <= _MAX_FILE_BYTES):
             truncated = True
             continue
         candidates[path] = row
-    paths, method = _window(candidates, path_terms)
+    if catalog is None:
+        paths, method = _window(candidates, path_terms)
+    else:
+        # A snapshot's file list never depends on a search phrase.
+        paths, method = [], "snapshot"
+        remaining = entry["max_bytes"]
+        for path in sorted(candidates):
+            if len(paths) == entry["max_files"]:
+                break
+            if candidates[path]["size"] <= remaining:
+                paths.append(path)
+                remaining -= candidates[path]["size"]
     documents = []
     for path in paths:
         row = candidates[path]
         raw = fetch(f"https://raw.githubusercontent.com/{repo}/{revision}/{quote(path)}",
-                   _MAX_FILE_BYTES)
+                    row["size"])
         blob = b"blob %d\0" % len(raw) + raw
         if (len(raw) != row["size"] or b"\0" in raw
                 or hashlib.sha1(blob, usedforsecurity=False).hexdigest() != row["sha"]):
             raise ValueError("Unexpected public document content")
         documents.append({"path": path, "sha256": hashlib.sha256(raw).hexdigest(),
                           "body": raw.decode("utf-8")})
-    return {"documents": documents, "truncated": truncated or len(candidates) > _MAX_FILES,
+    return {"documents": documents, "truncated": truncated or len(candidates) > len(paths),
             "selection": {"method": method, "eligible": len(candidates), "fetched": len(paths)}}
 
 
@@ -215,42 +286,81 @@ def _snippet(body, literal, deadline):
     return (line[:offset].decode()[-80:] + line[offset:].decode().rstrip("\r\n"))[:240]
 
 
-def search_public(spec, literal, *, project_id, deadline):
+def public_searcher():
+    """Share one in-memory snapshot per source and one I/O budget per consultation."""
+    cache = {}
+    remaining = 20.0
+
+    def search(spec, literal, *, project_id, deadline, catalog=None):
+        nonlocal remaining
+        if catalog is None:
+            return search_public(spec, literal, project_id=project_id, deadline=deadline)
+        start = time.monotonic()
+        try:
+            return search_public(spec, literal, project_id=project_id, deadline=deadline,
+                                 catalog=catalog, cache=cache, remaining=remaining)
+        finally:
+            remaining -= time.monotonic() - start
+
+    return search
+
+
+def search_public(spec, literal, *, project_id, deadline, catalog=None, cache=None, remaining=20):
     """Keep the deadline even if DNS, response headers or a response body stalls."""
     repo, revision, _ = _SPEC.fullmatch(repository_spec(spec)).groups()
-    grant = _approved_grant(project_id, spec)
+    policy = spec if catalog is None else catalog
+    grant = _approved_grant(project_id, policy)
     if grant is None:
         return {"state": "not_enabled", "items": []}
-    deadline = min(time.monotonic() + 20, deadline - 1)
+    deadline = min(time.monotonic() + remaining, deadline - 1)
     if not shutil.which("rg") or deadline <= time.monotonic():
         return {"state": "unavailable", "items": []}
     expected = grant_digest(grant)
     request = {"spec": spec, "project_id": project_id, "expected": expected}
-    if grant.get("allow_path_ranking"):
-        request["path_terms"] = _terms(literal)
+    if catalog is not None:
+        if not isinstance(catalog, dict) or spec not in {e["source"] for e in grant["sources"]}:
+            return {"state": "not_enabled", "items": []}
+        request["catalog"] = catalog
+    else:
+        cache = None
+        if grant.get("allow_path_ranking"):
+            request["path_terms"] = _terms(literal)
+    key = project_id, expected, spec
+    cached = cache is not None and key in cache
     try:
-        output = _run_until(
-            [sys.executable, "-m", __name__], stage="public snapshot",
-            data=json.dumps(request),
-            cwd=Path(__file__).resolve().parents[3], deadline=deadline,
-        )
-        snapshot = json.loads(output)
+        if cached:
+            snapshot = cache[key]
+            if snapshot is None:
+                return {"state": "unavailable", "items": []}
+        else:
+            # Count even failed fetches against this source's one download attempt.
+            if cache is not None:
+                cache[key] = None
+            output = _run_until(
+                [sys.executable, "-m", __name__], stage="public snapshot",
+                data=json.dumps(request),
+                cwd=Path(__file__).resolve().parents[3], deadline=deadline,
+            )
+            snapshot = json.loads(output)
         if snapshot is None:
             return {"state": "not_enabled", "items": []}
         items, files = [], []
-        for document in snapshot["documents"]:
-            body = document.pop("body")
+        for raw in snapshot["documents"]:
+            document = {"path": raw["path"], "sha256": raw["sha256"]}
             files.append(document)
-            snippet = _snippet(body, literal, deadline)
+            snippet = _snippet(raw["body"], literal, deadline)
             if snippet is not None:
                 path = document["path"]
                 items.append({**document, "kind": "public_document", "locally_verified": False,
                               "title": path, "repository": repo, "revision": revision,
                               "url": f"https://github.com/{repo}/blob/{revision}/{quote(path)}",
                               "snippet": snippet})
-        if approval(project_id, spec) != expected:
+        if approval(project_id, policy) != expected:
             return {"state": "not_enabled", "items": []}
+        if cache is not None:
+            cache[key] = snapshot
         return {"state": "ok", "grant_sha256": expected,
+                "cache_hit": cached,
                 "files": files, "truncated": snapshot["truncated"],
                 "selection": snapshot["selection"],
                 "matched": len(items), "items": items}

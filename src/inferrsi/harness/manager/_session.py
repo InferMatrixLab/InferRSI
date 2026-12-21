@@ -225,7 +225,8 @@ def run_session(
         evaluation_prefix = shlex.split(request.evaluation_prefix)
         if project and request.public_repo is not None:
             if request.knowledge != "on" or lifetime == "attempt" or external_knowledge:
-                raise ValueError("--public-repo requires a one-shot project with --knowledge on "
+                raise ValueError("--public-repo or --public-sources requires a one-shot project "
+                                 "with --knowledge on "
                                  "and no other external channel")
         if external_knowledge and request.knowledge != "on":
             raise ValueError("External knowledge requires --knowledge on")

@@ -154,6 +154,7 @@ def test_ranking_prefers_phrases_and_uses_parent_names():
     assert method == "path_terms" and window == [skill, *paths[:10], phrase]
     assert public._window(paths + [phrase], public._terms("--")) == (paths, "fixed")
     assert public._window(paths + [phrase], ["unrelated"]) == (paths, "fixed")
+    assert public._window(paths + [phrase], ["docs"]) == (paths, "fixed")
     assert public._window(paths[:2], ["kv"]) == (paths[:2], "all")
 
 
@@ -531,7 +532,7 @@ def test_record_precedes_ranking_even_on_failure(project, capsys, monkeypatch, f
 
     def search(*args, **kwargs):
         return {"state": "ok", "matched": 1, "grant_sha256": public.approval(grant.stem, _SPEC),
-                "items": [{"repository": "example/engine", "title": "README.md",
+                "items": [{"repository": "example/engine", "title": "README.md", "revision": _SHA,
                            "snippet": "transient excerpt", "path": "README.md"}]}
 
     def provider(stage, payload, *, deadline):
@@ -562,3 +563,274 @@ def test_record_precedes_ranking_even_on_failure(project, capsys, monkeypatch, f
             cli.main(_assist(project, "--search-public"))
         assert len(records) == 1
         assert len(list((project[3] / "knowledge").glob("public_search-*.json"))) == 1
+
+
+_OTHER = f"example/runtime@{'c' * 40}:manual"
+
+
+def _catalog_grant(monkeypatch, root):
+    path = _grant(monkeypatch, root)
+    grant = json.loads(path.read_text())
+    del grant["source"], grant["license_path"]
+    grant["allow_snapshot_cache"] = True
+    grant["sources"] = [
+        {"source": pin, "license_path": "LICENSE", "max_files": 16, "max_bytes": 65536}
+        for pin in (_OTHER, _SPEC)
+    ]
+    path.write_text(json.dumps(grant))
+    return path
+
+
+@pytest.mark.parametrize("problem", [
+    "duplicate", "case", "url", "unknown", "no_consent", "mixed", "too_many", "too_large", "bool",
+])
+def test_reject_bad_catalog_before_fetch(monkeypatch, tmp_path, problem):
+    path = _catalog_grant(monkeypatch, tmp_path)
+    grant = json.loads(path.read_text())
+    source = grant["sources"][0]
+    if problem == "no_consent":
+        grant["allow_snapshot_cache"] = False
+    elif problem == "mixed":
+        grant["source"] = _SPEC
+    else:
+        source.update({
+            "duplicate": {"source": _SPEC}, "url": {"source": "https://example.invalid"},
+            "case": {"source": _SPEC.replace("example/", "EXAMPLE/")},
+            "unknown": {"secret": "not public"}, "too_many": {"max_files": 64},
+            "too_large": {"max_bytes": 4 * 1024 * 1024}, "bool": {"max_files": True},
+        }[problem])
+    path.write_text(json.dumps(grant))
+    monkeypatch.setattr(public, "_get", _no_network)
+    with pytest.raises(ValueError, match="administrator"):
+        public.approved_sources(tmp_path)
+
+
+def test_intake_freezes_sources_and_limits(project, monkeypatch, capsys):
+    path = _catalog_grant(monkeypatch, project[0])
+    monkeypatch.setattr(public, "_get", _no_network)
+    args = approved_start(start_arguments(project, extra=["--public-sources"]))
+    grant = json.loads(path.read_text())
+    grant["sources"][0]["max_bytes"] += 1
+    path.write_text(json.dumps(grant))
+    assert cli.main(args) == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "launch_changed"
+    assert not project[3].exists()
+
+
+def _inline_snapshot(*args, data, **kwargs):
+    request = json.loads(data)
+    assert "path_terms" not in request and "literal" not in request
+    return json.dumps(public._snapshot(**request))
+
+
+def test_assistant_switches_sources_and_refines_on_cached_body(project, capsys, monkeypatch):
+    _catalog_grant(monkeypatch, project[0])
+    start(project, capsys, extra=["--public-sources"])
+    first = {f"docs/{i:02}.md": b"other" for i in range(12)}
+    first["docs/overview.md"] = (b"wait_for_transfer invokes runtime_sync\n"
+                                 b"buffer release calls wait_for_transfer")
+    first["docs/usage.md"] = b"also see wait_for_transfer"
+    rows = [_blob(p, v) for p, v in first.items()] + [_blob("LICENSE", b"terms")]
+    requests = _source(monkeypatch, rows, first)
+    calls = []
+    second = b"runtime_sync completes the transfer"
+    original = public._get
+
+    def fetch(url, limit):
+        calls.append(url)
+        if "example/engine/" in url:
+            return original(url, limit)
+        revision = "c" * 40
+        api = "https://api.github.com/repos/example/runtime/git"
+        return {
+            f"{api}/commits/{revision}": json.dumps({
+                "sha": revision, "tree": {"sha": _TREE}}).encode(),
+            f"{api}/trees/{_TREE}?recursive=1": json.dumps({
+                "sha": _TREE, "truncated": False,
+                "tree": [_blob("manual/intro.md", second), _blob("LICENSE", b"terms")]}).encode(),
+            f"https://raw.githubusercontent.com/example/runtime/{revision}/manual/intro.md": second,
+        }[url]
+
+    def provider(stage, payload, *, deadline):
+        if stage == "plan":
+            return ["inference", "cache", "kernel"]
+        if stage == "public_step":
+            assert payload["sources"] == [_OTHER, _SPEC]
+            previous = payload["previous"]
+            if not previous:
+                assert payload["hits"] and not calls
+                return {"source_index": 1, "literal": "buffer release"}
+            if len(previous) == 1:
+                assert previous[0]["matches"][0]["path"] == "docs/overview.md"
+                assert "wait_for_transfer" in previous[0]["matches"][0]["snippet"]
+                return {"source_index": 1, "literal": "wait_for_transfer"}
+            assert len(previous) == 2 and "runtime_sync" in json.dumps(previous[-1])
+            return {"source_index": 0, "literal": "runtime_sync"}
+        assert stage == "public_shortlist"
+        public_hits = [h for h in payload["hits"] if "unverified_public_source" in h]
+        assert len(public_hits) == 3 and public_hits[-1]["revision"] == "c" * 40
+        assert public_hits[0]["snippet"] == "wait_for_transfer invokes runtime_sync"
+        return [public_hits[-1]["index"], public_hits[0]["index"], 0]
+
+    monkeypatch.setattr(public, "_get", fetch)
+    monkeypatch.setattr(public, "_run_until", _inline_snapshot)
+    # Keep the whole workflow test runnable on CI hosts without ripgrep.
+    if not shutil.which("rg"):
+        monkeypatch.setattr(shutil, "which", lambda _: "rg")
+        monkeypatch.setattr(public, "_snippet", lambda body, term, deadline: next(
+            (line for line in body.splitlines() if term in line), None))
+    monkeypatch.setattr(session_assist, "make_provider", lambda **_: provider)
+    assert cli.main(_assist(project, "--search-public")) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert len(calls) == 19 and len(requests) == 16
+    assert all("wait_for_transfer" not in url and "runtime_sync" not in url for url in calls)
+    assert [i["revision"] for i in result["public_leads"]] == ["c" * 40, _SHA]
+    assert result["items"][0]["read_args"]
+    assert result["public_search"]["state"] == "ok"
+    steps = result["public_search"]["steps"]
+    assert [s["source"] for s in steps] == [_SPEC, _SPEC, _OTHER]
+    assert [s["cache_hit"] for s in steps] == [False, True, False]
+    assert [s["matched"] for s in steps] == [1, 2, 1]
+    assert steps[0]["selection"] == {"method": "snapshot", "eligible": 14, "fetched": 14}
+    for step in steps:
+        receipt = read_retained(project[3], step["reference"])
+        assert receipt["source"] == step["source"] and receipt["files"]
+        assert receipt["local_searches"] == result["references"]
+        assert "runtime_sync" not in json.dumps(receipt) and "snippet" not in json.dumps(receipt)
+
+
+def test_catalog_worker_enforces_scope_and_both_limits(monkeypatch, tmp_path):
+    path = _catalog_grant(monkeypatch, tmp_path)
+    grant = json.loads(path.read_text())
+    grant["sources"][1].update(max_bytes=6, max_files=2)
+    path.write_text(json.dumps(grant))
+    policy = public.approved_sources(tmp_path)
+    expected = policy["grant_sha256"]
+    files = {"docs/large.md": b"a" * 10, "docs/m.md": b"one", "docs/n.md": b"two",
+             "docs/o.md": b"x", "other/secret.md": b"x", "docs/zero.py": b"x"}
+    rows = [_blob(p, v) for p, v in files.items()]
+    calls = _source(monkeypatch, rows, files)
+    with pytest.raises(public._Revoked):
+        public._snapshot(_SPEC + "/unlisted", path.stem, expected, catalog=policy)
+    with pytest.raises(public._Revoked):
+        public._snapshot(_SPEC, path.stem, expected, ["private"], catalog=policy)
+    assert not calls
+    with pytest.raises(ValueError, match="licence"):
+        public._snapshot(_SPEC, path.stem, expected, catalog=policy)
+    assert len(calls) == 2
+    calls = _source(monkeypatch, rows + [_blob("LICENSE", b"terms")], files)
+    snapshot = public._snapshot(_SPEC, path.stem, expected, catalog=policy)
+    assert snapshot["truncated"] and len(calls) == 4
+    assert [d["path"] for d in snapshot["documents"]] == ["docs/m.md", "docs/n.md"]
+    assert snapshot["selection"] == {"method": "snapshot", "eligible": 4, "fetched": 2}
+
+
+def test_cache_scoped_to_one_consultation_and_revoked_between_reads(monkeypatch, tmp_path):
+    path = _catalog_grant(monkeypatch, tmp_path)
+    catalog = public.approved_sources(tmp_path)
+    options = {"project_id": path.stem, "deadline": time.monotonic() + 20, "catalog": catalog}
+    rows = [_blob("docs/a.md", b"cached"), _blob("LICENSE", b"terms")]
+    calls = _source(monkeypatch, rows, {"docs/a.md": b"cached"})
+    monkeypatch.setattr(public, "_run_until", _inline_snapshot)
+    monkeypatch.setattr(shutil, "which", lambda _: "rg")
+    monkeypatch.setattr(public, "_snippet", lambda body, term, deadline: body)
+    search = public.public_searcher()
+    assert not search(_SPEC, "cache", **options)["cache_hit"]
+    assert search(_SPEC, "cached", **options)["cache_hit"] and len(calls) == 3
+    assert not public.public_searcher()(_SPEC, "cache", **options)["cache_hit"]
+    assert len(calls) == 6
+    path.unlink()
+    monkeypatch.setattr(public, "_snippet", _no_network)
+    assert search(_SPEC, "cache", **options) == {"state": "not_enabled", "items": []}
+    assert len(calls) == 6
+
+
+def test_failed_snapshot_is_not_downloaded_twice(monkeypatch, tmp_path):
+    path = _catalog_grant(monkeypatch, tmp_path)
+    catalog = public.approved_sources(tmp_path)
+    options = {"project_id": path.stem, "deadline": time.monotonic() + 20, "catalog": catalog}
+    monkeypatch.setattr(shutil, "which", lambda _: "rg")
+    calls = _source(monkeypatch, [], {}, truncated=True)
+    monkeypatch.setattr(public, "_run_until", _inline_snapshot)
+    search = public.public_searcher()
+    for term in ("first", "second"):
+        assert search(_SPEC, term, **options)["state"] == "unavailable"
+    assert len(calls) == 2
+
+
+def test_cache_hit_cannot_reset_the_shared_time_budget(monkeypatch, tmp_path):
+    path = _catalog_grant(monkeypatch, tmp_path)
+    catalog = public.approved_sources(tmp_path)
+    options = {"project_id": path.stem, "deadline": 500, "catalog": catalog}
+    now = 100
+    monkeypatch.setattr(public.time, "monotonic", lambda: now)
+    monkeypatch.setattr(shutil, "which", lambda _: "rg")
+    rows = [_blob("docs/a.md", b"cached"), _blob("LICENSE", b"terms")]
+    calls = _source(monkeypatch, rows, {"docs/a.md": b"cached"})
+    monkeypatch.setattr(public, "_run_until", _inline_snapshot)
+
+    def match(body, term, deadline):
+        nonlocal now
+        assert deadline == 120
+        now = 120
+        return body
+
+    monkeypatch.setattr(public, "_snippet", match)
+    search = public.public_searcher()
+    assert search(_SPEC, "cache", **options)["state"] == "ok"
+    monkeypatch.setattr(public, "_snippet", _no_network)
+    assert search(_SPEC, "cached", **options)["state"] == "unavailable"
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("action", [
+    None, {"source_index": -1, "literal": "bogus"}, {"source_index": True, "literal": "x"},
+    {"source_index": 1, "literal": "no"}, {"source_index": 0, "literal": "two\nlines"},
+    {"source_index": 0, "literal": "x", "url": "https://example.invalid"},
+])
+def test_bad_or_declined_catalog_actions_never_fetch(action):
+    from inferrsi.harness.manager._session_assist import _search_sources
+
+    catalog = {"sources": [{"source": _SPEC}], "grant_sha256": "frozen"}
+    result, items = _search_sources(
+        "why?", [], lambda *_: action, _no_network, lambda: None,
+        {"public_repo": catalog}, 100, lambda: "frozen", lambda r: {**r, "reference": "saved"},
+    )
+    assert not items
+    if action is None:
+        assert result["state"] == "skipped"
+    else:
+        assert result["state"] == "unavailable"
+        assert result["steps"][0]["reason"] == "invalid_action"
+
+
+@pytest.mark.parametrize("stop", ["repeat", "revoked", "early"])
+def test_catalog_rechecks_before_next_turn_and_preserves_earlier_work(stop):
+    from inferrsi.harness.manager._session_assist import _search_sources
+
+    catalog = {"sources": [{"source": _SPEC}], "grant_sha256": "frozen"}
+    calls, saved = [], []
+
+    def provider(stage, payload):
+        if saved:
+            assert stop != "revoked" and "temporary" in json.dumps(payload["previous"])
+            if stop == "early":
+                return None
+        return {"source_index": 0, "literal": "first" if not saved else "FIRST"}
+
+    def search(*args, **kwargs):
+        calls.append(args)
+        return {"state": "ok", "grant_sha256": "frozen",
+                "items": [{"path": "a.md", "url": "link", "snippet": "temporary"}]}
+
+    def retain(report):
+        saved.append(report)
+        return {"state": report["state"], "reference": "saved"}
+
+    result, items = _search_sources(
+        "why?", [], provider, search, lambda: None, {"public_repo": catalog, "project_id": "p"},
+        100, lambda: None if saved and stop == "revoked" else "frozen", retain,
+    )
+    assert len(calls) == 1 and saved[0]["source"] == _SPEC
+    assert bool(items) == (stop != "revoked")
+    assert result["state"] == {"repeat": "partial", "revoked": "not_enabled", "early": "ok"}[stop]

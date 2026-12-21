@@ -230,9 +230,12 @@ def _optimization_start(start, *, project):
         from ..integrations.public_repository import repository_spec
 
         start.add_argument("--repo", type=Path, required=True)
-        start.add_argument("--public-repo", type=repository_spec, metavar="OWNER/REPO@SHA[:DIR]",
-                           help="Pin one individually approved GitHub source for explicit "
-                                "knowledge assistant lookups")
+        sources = start.add_mutually_exclusive_group()
+        sources.add_argument("--public-repo", type=repository_spec, metavar="OWNER/REPO@SHA[:DIR]",
+                             help="Pin one GitHub source for explicit knowledge assistant lookups")
+        sources.add_argument("--public-sources", action="store_true",
+                             help="Freeze the administrator's approved GitHub sources so the "
+                                  "knowledge assistant can choose among them")
         start.add_argument("--include", action="append", required=True,
                            help="Project-relative input file/directory; repeat for dependencies")
         start.add_argument("--protocol", type=Path, required=True)

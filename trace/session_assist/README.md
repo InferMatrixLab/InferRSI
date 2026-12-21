@@ -43,20 +43,37 @@ For example, an `advise` reply can cite the first excerpt.
 
 The CLI invokes the selected model only on an explicit `session assist` request. In advice mode an explicit abstention or empty delivery returns `no_evidence`. Manager rejects unknown indices, invented quotes and stale session scope. A provider error propagates to the caller. A knowledge consultation can leave normal Find/Read receipts, even if the model abstains or fails.
 
-## Check a public upstream repository when local previews leave a gap
+## Search approved GitHub documentation
 
-This optional lookup is for ordinary one-shot project sessions using unsealed
-Knowledge. Add the same argument to both the intake preview and the approved
-`inferrsi session start project` command. Use a full lowercase commit SHA.
-The optional directory narrows which documents may be fetched.
+When three local Find calls leave a gap, the knowledge assistant can choose an
+approved repository, search the text of its Markdown files and use the result
+to refine the next search. Public lookup is optional. It is available only in
+ordinary one-shot project sessions with unsealed Knowledge.
+
+Choose one option for both the intake preview and the approved
+`inferrsi session start project` command.
+
+| Start option | What the assistant can do |
+| --- | --- |
+| `--public-sources` | Choose among the administrator's pinned sources, try up to three searches and stop early. No repository argument is needed. |
+| `--public-repo OWNER/REPO@SHA[:DIR]` | Search one specified pin once, using the original 12-file window. |
+
+Check `campaign_launch.public_repo` in the brief. For a list it contains the
+pins, directories, licence paths, limits and grant digest. Changing the list
+or its limits requires fresh approval. Starting a project makes no request to
+GitHub. A project with neither option stays local.
+
+After diagnosis, opt in for one consultation with ripgrep (`rg`) on PATH.
 
 ```bash
---public-repo InferMatrixLab/InferRSI@8cbfbea07c214a5d869967efd25c00f58391e0f5:docs/guides/knowledge
+inferrsi session assist knowledge --session "$SESSION" --search-public \
+  --question "When can a transfer buffer be reused?"
 ```
 
-Review the source in `campaign_launch.public_repo` before approving the brief.
-Starting the project makes no request to GitHub. The pin limits what a session
-may request. The project operator separately controls whether a lookup can run.
+For example, the assistant might find a wait function in an engine guide,
+look up that identifier in the same snapshot, then check the runtime guide.
+The assistant may stop after the local results. It cannot add a source, pick
+an arbitrary URL or use an upstream document as a round citation.
 
 ### Operator approval
 
@@ -78,22 +95,50 @@ effective user IDs, and unsupported platforms.
 
 For a checkout with resolved path `root`, use
 `hashlib.sha256(os.fsencode(root)).hexdigest()` as the project ID. The file
-contains these fields.
+requires these common fields for either option.
 
 | Field | Value |
 | --- | --- |
 | `uid` | Numeric non-root user ID permitted to run the lookup |
 | `project` | Absolute resolved project checkout path |
 | `checkout` | Object returned by [checkout_identity(root)](../src/inferrsi/apps/integrations/project_binding.py) |
-| `source` | Exact approved `OWNER/REPO@SHA[:DIR]` |
-| `license_path` | Repository-relative path of the licence the administrator reviewed |
-| `allow_model_previews` | Boolean `true` only after approval |
-| `allow_path_ranking` | Optional boolean, defaults to `false`. Set to `true` only if the administrator accepts that the requested paths can reveal the topic. |
+| `allow_model_previews` | Boolean `true` after approval of model access |
 
-The licence path records an attestation. Registry enforcement remains open.
-If the helper reports `not_enabled`, check the file location and permissions,
-then compare the UID, checkout identity and full source pin with the running
-project. A missing or malformed grant also returns `not_enabled`.
+**Approved list.** Add the following fields to the same object. Replace each
+placeholder with a reviewed 40-character lowercase commit SHA. Use a narrow
+directory when only a particular manual or Skill is relevant.
+
+```json
+{
+  "allow_snapshot_cache": true,
+  "sources": [
+    {
+      "source": "example/engine@<engine-commit>:docs/transfer",
+      "license_path": "LICENSE",
+      "max_files": 24,
+      "max_bytes": 1048576
+    },
+    {
+      "source": "example/runtime@<runtime-commit>:manual",
+      "license_path": "LICENSE.md",
+      "max_files": 32,
+      "max_bytes": 2097152
+    }
+  ]
+}
+```
+
+A list requires explicit permission for a consultation-local memory cache.
+The administrator can approve one to eight distinct pins. Positive integer
+limits across the whole list may total at most 64 files and 4 MiB of
+Markdown. At lookup time each licence path must identify a regular file in
+the pinned tree.
+The check establishes that the file exists. The administrator remains
+responsible for rights and eligibility. Registry enforcement remains open.
+
+**Single pin.** Use `source` and `license_path` instead of `sources`. The source
+must match the exact `--public-repo` argument. The optional boolean
+`allow_path_ranking` defaults to false. It affects only single-pin grants.
 
 Remove the file to revoke access, including in resumed sessions. The worker
 checks the grant before each GitHub request and the assistant checks it before
@@ -101,65 +146,60 @@ sharing excerpts for ranking. An in-flight request can finish. Revocation
 cannot retract text already sent to a model. Protect the runtime and provider
 settings separately. The grant controls this lookup only.
 
-### Run a consultation
+### Search, limits and receipts
 
-After diagnosis, opt in for one consultation with ripgrep (`rg`) on PATH.
+After local Find, the model can decline or choose a zero-based source index
+and one literal. In list mode the assistant has up to three such turns. Each
+turn can use the previous matches. Repeating a source and literal, sending an
+unknown index or supplying an invalid literal stops public search and preserves
+earlier results. An invalid action after a completed scan reports `partial`.
+With planning and final ranking the list mode uses at most
+five model calls. Omit `--search-public` to keep this consultation local.
 
-```bash
-inferrsi session assist knowledge --session "$SESSION" --search-public \
-  --question "How does CANNBot limit external knowledge to an approved checkout?"
-```
+- Apps requests pinned commits and trees from `api.github.com` and files from
+  `raw.githubusercontent.com`. It sends no search text to GitHub. GitHub can
+  infer the topic from the repositories accessed. The chosen model sees the
+  question, local previews, approved pins and any matching excerpts.
+- A pinned directory limits retrieval to Markdown under that directory.
+  Without it, only the root README.md, Markdown under `docs/` and any
+  `SKILL.md` qualify. Each regular file may be at most 128 KiB. The worker
+  checks its size and Git blob ID before using it.
+- **List mode** uses alphabetical path order independent of the literal. Files
+  that do not fit the remaining byte budget are skipped. Each chosen source
+  has one download attempt. Follow-up searches reuse its verified bodies in
+  memory. Copies expire with the consultation. Only selected sources incur
+  traffic. Fetches and local scans share 20 seconds across all turns, subject
+  to the session's final evaluation reserve.
+- **Single-pin mode** keeps Skills first, then alphabetical paths. When more
+  than 12 files qualify and path ranking is approved, Apps compares normalized
+  path words to the literal, preferring a full sequence, then distinct word
+  overlap. Ties and downloads retain the original order. The selected paths
+  can reveal the topic. The method reports `path_terms` only when the set
+  changes. A fixed window can miss a relevant document with a generic name.
+- Local ripgrep checks each downloaded body case-insensitively. Each search
+  offers at most 12 matching files with up to 240 characters from the first
+  matching line of each file. For a repeated file the final ranking sees the
+  most recent matching excerpt. The assistant can recommend up to five sources
+  total. Local `items` retain pinned `read_args`. Unverified `public_leads`
+  include the combined rank, URL, path, revision and SHA-256. Never install or
+  execute an upstream Skill from these results.
+- In list mode inspect `public_search.steps` for each scan's source,
+  `cache_hit`, `selection` (method, eligible count and fetched count),
+  `matched`, `preview_count`, `truncated` and receipt reference. In single-pin
+  mode the selection is directly under `public_search`. A zero match covers
+  only the bodies actually searched. Check truncation and preview counts.
+- Manager stores metadata and digests in the session's `knowledge/` directory
+  before the next model call. The raw literal and snippets stay out of these
+  records. `public_search.reference` points to the latest record. Revocation
+  prevents reuse of cached content and can set `previews_withheld`.
+- A completed search reports `ok`. The other states are `skipped` for a
+  declined lookup, `not_enabled` for a missing or changed grant, `unavailable`
+  for a failed lookup and `partial` for a mix of completed and failed steps.
+  Missing ripgrep, request limits, an incomplete tree or a timeout leave
+  local results eligible while session time remains.
 
-After the three local Find calls, the helper checks the live grant. With a
-valid grant, it can decline the lookup or supply one literal. This decision
-costs one extra model call. Apps requests the pinned
-commit and tree from `api.github.com` and downloads approved tree entries from
-`raw.githubusercontent.com`. Apps never sends the question or literal as a
-search request to GitHub. The configured model provider sees the question,
-local previews and any matching upstream excerpts.
-
-- Apps considers Markdown under the specified directory. Without a directory
-  it considers the root README.md, Markdown under `docs/` and any `SKILL.md`.
-  It downloads at most 12 regular files of up to 128 KiB each. By default it
-  takes Skills first, then other files, in alphabetical order within each group.
-  The local Find `--limit` is independent of this window.
-- If more than 12 files qualify and the administrator permits path ranking,
-  Apps compares the literal with eligible paths locally. It normalizes Unicode
-  and case, splits on punctuation and underscores, then prefers the full word
-  sequence followed by the number of distinct matching words. Ties keep the
-  default order. For example, `KV cache` can bring `docs/zz-kv_cache.md` into
-  the window. The download order stays fixed within the chosen set, but
-  **GitHub may infer the topic from which files were requested**.
-- `public_search.selection` reports `method` (`all`, `fixed` or `path_terms`),
-  `eligible` and `fetched` on a completed scan. Large or excess files set
-  `truncated`. A miss covers only the downloaded files. Relevant text may
-  still be in a file with an unrelated name.
-- One local case-insensitive literal search shows up to 240 characters from the
-  first matching line per file. The assistant ranks local and public hits
-  together and can return up to five in total. Local hits remain in `items`.
-  Public recommendations appear separately in `public_leads` with their
-  one-based rank in the combined list. Inspect each public result's pinned URL,
-  path, revision and SHA-256 before relying on it. Public text is untrusted.
-  Never run or install a Skill from a search result.
-- `public_search.state` is `skipped` when the model declines, `not_enabled`
-  when the lookup lacks a current operator grant, `ok` for a
-  completed scan (including zero matches), or `unavailable` when the source
-  cannot be searched. Missing ripgrep, a failed fetch, an incomplete GitHub
-  tree or the 20-second lookup deadline leaves local results eligible while
-  session time remains. Shared hosts can also hit GitHub's anonymous request
-  limits, which return `unavailable`. The lookup also respects the final evaluation reserve.
-- `public_search.reference` points to the search record in the session's
-  `knowledge/` directory. It contains the search outcome and, for a completed
-  scan, file digests and matching locators. Manager writes the record before
-  model ranking, so a failed ranking leaves the search trace intact. If the
-  grant changes after recording the search, only the response adds
-  `previews_withheld`. Match text stays transient. Local hits retain their
-  pinned `read_args`. Public links are discovery leads and cannot be used as
-  `--knowledge-ref` evidence.
-
-Omit `--search-public` to keep this consultation local. The public source cannot
-be combined with a vendor channel, `--advice`, benchmark sessions, managed
-service execution, sealed Knowledge or `--knowledge off`.
+Public search cannot be combined with a vendor channel, `--advice`, benchmark
+sessions, managed service execution, sealed Knowledge or `--knowledge off`.
 
 ## Scope of the draft
 
