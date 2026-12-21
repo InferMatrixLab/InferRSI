@@ -321,8 +321,9 @@ in the signed build claims. Pytest verifies the signature using Buildkite's
 public keys, checks the job identity, and reads the step and its task from
 that commit. Only trusted jobs on the infermatrixlab/inferrsi pipeline should
 have access to the required secrets. The job must reach
-`https://agent.buildkite.com/.well-known/jwks` and start before the one-hour
-token expires. Missing or invalid identity stops automatic launch.
+`https://agent.buildkite.com/.well-known/jwks` and start the InferRSI session
+before the two-hour token expires. Image pulls and model downloads count
+toward this window. Missing or invalid identity stops automatic launch.
 
 The driver prepares the intake and creates a temporary launch rule for that
 job and scope. InferRSI checks the clean upstream main checkout, frozen

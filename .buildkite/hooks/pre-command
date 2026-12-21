@@ -60,7 +60,7 @@ fi
 # Only project jobs need an identity. Never mount the agent token in the container.
 if [[ -n ${INFERRSI_TEST_AGENT_TASK:-} && ${BUILDKITE_STEP_KEY:-} == *-agent-a2 ]]; then
   case $- in *x*) set +x; restore_trace=1 ;; esac
-  INFERRSI_JOB_OIDC=$(buildkite-agent oidc request-token --audience inferrsi-omni --lifetime 3600) || exit 1
+  INFERRSI_JOB_OIDC=$(buildkite-agent oidc request-token --audience inferrsi-omni --lifetime 7200) || exit 1
   export INFERRSI_JOB_OIDC
   if [[ ${restore_trace:-} == 1 ]]; then unset restore_trace; set -x; fi
 fi
