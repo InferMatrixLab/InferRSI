@@ -95,7 +95,6 @@ def export(root: Path, catalog, campaign, plan, ticket):
                 reason = "duplicate_resource" if prior["sha256"] == digest else "path_collision"
                 omissions.append(_omission(ref, resource["path"], reason))
                 continue
-            # Different catalog entries can use the same location as a file and a folder.
             parents = [parent.as_posix() for parent in PurePosixPath(key).parents]
             if key in directories or any(parent in files for parent in parents):
                 omissions.append(_omission(ref, resource["path"], "path_collision"))

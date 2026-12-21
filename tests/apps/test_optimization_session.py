@@ -1223,7 +1223,6 @@ def test_component_view_is_limited_to_live_status(session, capsys, monkeypatch):
     assert not list(session.glob("directory-*"))
     monkeypatch.setattr(optimization, "time", time)
 
-    # Stop at the synchronous executor boundary, after admission but before round returns.
     execute = executor.execute_ordinary
     pending = []
 
@@ -1556,7 +1555,6 @@ def test_directory_retains_omission_reasons_without_skipped_content(session, cap
     def entry(ref, path, text):
         return {"ref": ref, "revision": "v1", "resources": [{"path": path, "content": text}]}
 
-    # A real file can occupy the variant location before a case-folded conflict arrives.
     variant = hashlib.sha256(b"three").hexdigest()[:16]
     contexts = [
         entry("first", "docs/a.md", "one"), entry("alias", "docs/A.md", "one"),
@@ -1568,7 +1566,6 @@ def test_directory_retains_omission_reasons_without_skipped_content(session, cap
     ]
     contexts[-1]["resources"][0]["content_encoding"] = "base64"
     contexts[0]["omissions"] = [{"path": "docs/extra.txt", "reason": "context_limit"}]
-    # The installed AtomicReader returns a composition route, not a file name.
     contexts[2]["omissions"] = [{"path": ["acceptance", "evidence"], "reason": "over_budget"}]
     result = {"contexts": contexts, "omissions": [
         {"ref": "absent", "reason": "unreadable", "detail": "internal detail"},
@@ -1596,7 +1593,6 @@ def test_directory_retains_omission_reasons_without_skipped_content(session, cap
     }
     assert next(item for item in skipped if item["ref"] == "first")["path"] == "docs/extra.txt"
     assert {"ref": "second", "reason": "over_budget"} in skipped
-    # Preserve the source path without case folding or a variant prefix.
     assert {"ref": "alias", "path": "docs/A.md", "reason": "duplicate_resource"} in skipped
     assert {"ref": "conflict", "path": "docs/A.md", "reason": "path_collision"} in skipped
     assert {"ref": "unsafe", "reason": "unsupported_path"} in skipped
