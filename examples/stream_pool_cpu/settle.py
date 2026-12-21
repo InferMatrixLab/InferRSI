@@ -20,7 +20,7 @@ from inferrsi.harness.manager import (
 from inferrsi.harness.manager.stream_pool.synchronous import run_one
 from inferrsi.harness.records.artifact_primitives import sha256
 from inferrsi.harness.records.stream_pool.candidates import root_chains
-from inferrsi.knowledge.ranking_policy import managed_ranking_policy
+from inferrsi.knowledge.atomic.ranking_policy import managed_ranking_policy
 
 if __package__:
     from . import task

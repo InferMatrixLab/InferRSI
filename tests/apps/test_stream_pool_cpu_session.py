@@ -73,9 +73,11 @@ def test_public_cpu_round_and_cli_evidence(tmp_path, case):
     assert "Unknown attempt_id" in report["negative_control"]["wait"]
 
 
-def test_status_timeout_reconciles_real_cpu_submission_once(tmp_path, monkeypatch):
-    """Lose the first post-submission query while retaining the real synchronous reply."""
+@pytest.mark.parametrize("fault", ["status_timeout", "truncated_cli"])
+def test_explicit_reconciliation_of_real_cpu_submission(tmp_path, monkeypatch, fault):
+    """Lose one public response before or after charging the same native attempt."""
     original = settle.run_session
+    run_process = subprocess.run
     queries = 0
 
     def interrupt(request, **kwargs):
@@ -86,8 +88,19 @@ def test_status_timeout_reconciles_real_cpu_submission_once(tmp_path, monkeypatc
                 raise TimeoutError
         return original(request, **kwargs)
 
-    monkeypatch.setattr(settle, "run_session", interrupt)
-    root = tmp_path / "timeout"
+    def truncate(args, *rest, **kwargs):
+        response = run_process(args, *rest, **kwargs)
+        if (isinstance(args, list) and args[1:5] == ["-m", "inferrsi", "stream-pool", "collect"]
+                and Path(args[-1]).name == "bound.request.json"):
+            assert response.returncode == 0 and json.loads(response.stdout)["version"] == 1
+            response.stdout = response.stdout[:1]
+        return response
+
+    if fault == "status_timeout":
+        monkeypatch.setattr(settle, "run_session", interrupt)
+    else:
+        monkeypatch.setattr(subprocess, "run", truncate)
+    root = tmp_path / fault
     with pytest.raises(RuntimeError, match="Unexpected settlement"):
         settle.execute(root)
     report = json.loads((root / "report.json").read_bytes())
@@ -96,9 +109,15 @@ def test_status_timeout_reconciles_real_cpu_submission_once(tmp_path, monkeypatc
     submitted = json.loads((evidence / "EvaluateSessionRound-1.json").read_bytes())
     row = submitted["latest_observation"]
     assert report["calls"]["EvaluateSessionRound"] == 1 and report["replay_identical"]
-    assert pending["reconcilable"] and pending["charge_pending"] and pending["slot"] == "isolated"
+    assert pending["reconcilable"] and pending["slot"] == "isolated"
     assert pending["known_seconds"] == row["elapsed_seconds"] > 0
-    assert "collect" not in report["calls"] and "WaitSession" not in report["calls"]
+    if fault == "status_timeout":
+        assert pending["charge_pending"]
+        assert "collect" not in report["calls"] and "WaitSession" not in report["calls"]
+    else:
+        assert pending["reason"] == "unreadable_collection" and not pending["charge_pending"]
+        assert pending["charge_attempt"] == row["attempt_id"]
+        assert report["calls"]["collect"] == report["calls"]["WaitSession"] == 1
     calls = []
 
     def run(request):
@@ -123,6 +142,12 @@ def test_status_timeout_reconciles_real_cpu_submission_once(tmp_path, monkeypatc
     assert result["known_seconds"] == pending["known_seconds"] and not result["charge_pending"]
     assert result["cleanup_verified"] and result["slot"] == "released"
     assert calls == ["SessionStatus", "WaitSession", "SessionStatus", "collect"]
+    if fault == "truncated_cli":
+        assert (evidence / "bound.stdout.json").read_bytes() == b"{"
+        assert (evidence / "bound.request.json").read_bytes() == (
+            evidence / "reconciled.request.json"
+        ).read_bytes()
+        assert json.loads((evidence / "reconciled.process.json").read_bytes())["exit_code"] == 0
 
 
 def test_interrupt_after_service_start_never_resubmits(tmp_path, monkeypatch):

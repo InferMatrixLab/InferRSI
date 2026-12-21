@@ -155,6 +155,18 @@ def test_one_execution_full_accounting_and_duplicate(cpu):
     assert cpu.calls == {SessionStatus: 3, EvaluateSessionRound: 1, WaitSession: 1, "collect": 1}
 
 
+def test_native_best_with_unverified_pool_gates_cannot_be_promoted(cpu):
+    best = deepcopy(cpu.status["best"])
+    result = cpu.deliver()
+    assert result["verdict"] == "PASS" and result["native_selected"]
+    assert result["charge_attempt"] == best["attempt_id"] and not result["promotion_allowed"]
+    assert cpu.status["best"] == best and cpu.status["accepted_attempt_ids"] == [best["attempt_id"]]
+    assert {gap["field"] for gap in result["pool_gaps"]} == {"S0", "S2", "same_window_canary"}
+    assert all(gap["reason"] == "no_pool_evidence" for gap in result["pool_gaps"])
+    assert result == cpu.deliver(reconcile_only=True)
+    assert cpu.calls == {SessionStatus: 3, EvaluateSessionRound: 1, WaitSession: 1, "collect": 1}
+
+
 @pytest.mark.parametrize(("phase", "path", "value"), [
     ("submitted", "latest_observation.round_number", 0),
     ("submitted", "latest_observation.attempt_id", "another"),
@@ -236,7 +248,8 @@ def test_collection_cannot_change_native_outcome(cpu, field, value):
     assert first["status"] == "quarantined" and first["native_selected"] is False
     assert first["verdict"] == "PASS" and first["charge_attempt"] == "attempt"
     assert first["slot"] == "isolated" and cpu.status["best"]["attempt_id"] == "attempt"
-    assert first == cpu.deliver() and cpu.calls["collect"] == 1
+    assert first == cpu.deliver() == cpu.deliver(reconcile_only=True)
+    assert cpu.calls[EvaluateSessionRound] == cpu.calls[WaitSession] == cpu.calls["collect"] == 1
     if field == "gaps":
         assert first["gaps"] == value
 
@@ -304,6 +317,7 @@ def test_refuse_concurrent_delivery_and_changed_generation(cpu):
     cpu.fault = duplicate
     result = cpu.deliver()
     assert result["status"] == "settled"
+    counts = cpu.calls.copy()
     for changed in ({"slot_generation": 2}, {"revision": "C"}, {"operation_id": "new"}):
         original = cpu.identity
         cpu.identity = {**original, **changed}
@@ -312,7 +326,12 @@ def test_refuse_concurrent_delivery_and_changed_generation(cpu):
         cpu.identity = original
     saved = json.loads(cpu.journal.read_bytes())
     assert len(saved["conflicts"]) == 3
+    assert saved["job"]["slot_generation"] == 3
+    assert saved["conflicts"][0]["slot_generation"] == 2
+    assert saved["conflicts"][1]["operation_id"] == saved["job"]["operation_id"]
+    assert saved["conflicts"][1]["revision"] == "C" != saved["job"]["revision"]
     assert saved["result"] == result == cpu.deliver()
+    assert result["charge_attempt"] == "attempt" and cpu.calls == counts
     assert cpu.calls[EvaluateSessionRound] == cpu.calls["collect"] == 1
 
 
@@ -330,6 +349,34 @@ def test_crash_after_reservation_cannot_relaunch(cpu):
     result = cpu.deliver()
     assert result["charge_pending"] and result["status"] == "unresolved"
     assert not cpu.calls[EvaluateSessionRound] and not cpu.calls["collect"]
+
+
+def test_submission_exception_without_a_visible_round_requires_inspection(cpu):
+    def reject(name, view):
+        if name == "submitted":
+            raise ValueError("Private rejection detail")
+        if name == "status":
+            view.update(cpu.before)
+
+    cpu.fault = reject
+    first = cpu.deliver()
+    assert first["reason"] == "round_not_visible" and first["reconcilable"]
+    assert first["operator_action"] == "inspect_submission" and first["reply_lost"]
+    assert first["slot"] == "isolated" and first["charge_pending"]
+    assert first["verdict"] == "INCONCLUSIVE" and "charge_attempt" not in first
+    assert json.loads(cpu.journal.read_bytes())["submission_error"] == "ValueError"
+    assert "Private rejection detail" not in cpu.journal.read_text(encoding="utf-8")
+    calls = cpu.calls.copy()
+    assert cpu.deliver() == first and cpu.calls == calls
+    assert cpu.deliver(reconcile_only=True) == first
+    assert cpu.calls == calls + Counter({SessionStatus: 1})
+
+    # Even a rejection-shaped error may precede a late public receipt.
+    cpu.fault = lambda name, view: None
+    result = cpu.deliver(reconcile_only=True)
+    assert result["status"] == "settled" and "operator_action" not in result
+    assert result["charge_attempt"] == "attempt" and cpu.calls[EvaluateSessionRound] == 1
+    assert cpu.calls[WaitSession] == cpu.calls["collect"] == 1
 
 
 def test_restart_after_native_completion_reconciles_without_resubmission(cpu):
@@ -484,6 +531,79 @@ def _pending_view(cpu, view):
                 next_action="recover_existing_attempt_without_relaunch")
 
 
+@pytest.mark.parametrize("source_bound", [False, True])
+@pytest.mark.parametrize("lost", [False, True])
+def test_pending_without_revision_only_pins_the_attempt(cpu, source_bound, lost):
+    def provisional(name, view):
+        if name == "submitted" and lost:
+            raise ConnectionError
+        if name in ("submitted", "status"):
+            _pending_view(cpu, view)
+            view["pending"]["revision"] = None
+            if not source_bound:
+                view["pending"]["source_repo"] = None
+                view["next_action"] = "recover_static_candidate_attempt"
+
+    cpu.fault = provisional
+    first = cpu.deliver(cleanup_receipt=cpu.work / "proof")
+    assert first["attempt_id"] == "attempt" and first["reply_lost"] is lost
+    assert first["reason"] == "awaiting_revision" and first["reconcilable"]
+    assert first["charge_pending"] and first["slot"] == "isolated"
+    assert "binding" not in json.loads(cpu.journal.read_bytes())
+    assert cpu.deliver() == first
+    assert cpu.calls == {EvaluateSessionRound: 1, SessionStatus: 2}
+
+    cpu.fault = lambda name, view: None
+    result = cpu.deliver(reconcile_only=True)
+    assert result["status"] == "settled" and result["charge_attempt"] == first["attempt_id"]
+    assert cpu.calls[EvaluateSessionRound] == cpu.calls[WaitSession] == cpu.calls["collect"] == 1
+    assert not cpu.calls[RecoverSession]
+
+
+@pytest.mark.parametrize("field", [
+    "attempt_id", "revision", "source_repo", "diagnosis_id", "hypothesis", "candidate_id",
+])
+def test_provisional_attempt_cannot_be_replaced_on_reconciliation(cpu, field):
+    def provisional(name, view):
+        if name in ("submitted", "status"):
+            _pending_view(cpu, view)
+            view["pending"].update(revision=None, source_repo=None)
+
+    cpu.fault = provisional
+    assert cpu.deliver()["reason"] == "awaiting_revision"
+    cpu.fault = lambda name, view: None
+    cpu.row[field] = "foreign"
+    result = cpu.deliver(reconcile_only=True)
+    assert not result["reconcilable"] and result["slot"] == "isolated"
+    assert result["charge_pending"] and result["attempt_id"] == "attempt"
+    assert not cpu.calls[RecoverSession] and not cpu.calls[WaitSession] and not cpu.calls["collect"]
+
+
+@pytest.mark.parametrize("fault", ["foreign_source", "binding", "async", "settled"])
+def test_null_revision_does_not_relax_other_identity_checks(cpu, fault):
+    def conflict(name, view):
+        if name != "submitted":
+            return
+        if fault == "settled":
+            view["latest_observation"]["revision"] = None
+            return
+        _pending_view(cpu, view)
+        pending = view["pending"]
+        pending["revision"] = None
+        if fault == "foreign_source":
+            pending["source_repo"] = "foreign"
+        elif fault == "binding":
+            pending["execution"] = cpu.row["execution"]
+        else:
+            pending["async_round"] = True
+
+    cpu.fault = conflict
+    result = cpu.deliver()
+    assert result["slot"] == "isolated" and not result["reconcilable"]
+    assert result == cpu.deliver(reconcile_only=True)
+    assert cpu.calls == {EvaluateSessionRound: 1, SessionStatus: 1}
+
+
 @pytest.mark.parametrize("blocked", [False, True])
 def test_pending_sync_reply_binds_candidate_and_retains_recovery_facts(cpu, tmp_path, blocked):
     proof = tmp_path / "inspection.json"
@@ -593,6 +713,41 @@ def test_reconciliation_never_starts_a_new_operation(cpu):
     with pytest.raises(ValueError, match="missing_reservation"):
         cpu.deliver(reconcile_only=True)
     assert not cpu.calls and not cpu.journal.exists()
+
+
+@pytest.mark.parametrize("payload", [b"", b'{"sessions":', b"\xff"])
+def test_unreadable_collection_preserves_the_same_debit_until_explicit_retry(cpu, payload):
+    def broken(name, view):
+        if name == "collect":
+            json.loads(payload)
+
+    cpu.fault = broken
+    failed = cpu.deliver()
+    assert failed["reason"] == "unreadable_collection" and failed["reconcilable"]
+    assert failed["slot"] == "isolated" and failed["status"] == "quarantined"
+    assert failed["charge_attempt"] == "attempt" and not failed["charge_pending"]
+    assert failed["verdict"] == "PASS" and not failed["promotion_allowed"]
+    assert failed["native_cleanup_verified"] and not failed["cleanup_verified"]
+    calls = cpu.calls.copy()
+    assert failed == cpu.deliver() and cpu.calls == calls
+    cpu.fault = lambda name, view: None
+    result = cpu.deliver(reconcile_only=True)
+    assert result["status"] == "settled" and result["slot"] == "released"
+    assert result["charge_attempt"] == failed["charge_attempt"]
+    assert result["known_seconds"] == failed["known_seconds"] == 5
+    assert result == cpu.deliver(reconcile_only=True)
+    assert cpu.calls[EvaluateSessionRound] == 1 and cpu.calls["collect"] == 2
+
+
+def test_manager_decode_error_is_not_misclassified_as_a_lost_cli_reply(cpu):
+    def broken(name, view):
+        if name == "wait":
+            json.loads(b"")
+
+    cpu.fault = broken
+    result = cpu.deliver()
+    assert result["reason"] == "JSONDecodeError" and not result["reconcilable"]
+    assert result["slot"] == "isolated" and not cpu.calls["collect"]
 
 
 def test_submitted_facts_survive_process_loss_before_status(cpu):

@@ -116,8 +116,30 @@ still describe the baseline at that point. After a process interruption,
 only the published `operation.json` determines ownership. Temporary files
 left by the atomic writer never participate in settlement or accounting.
 
+### Decide when to reconcile
+
+- **`awaiting_revision`**. A pending row may identify an attempt before
+  native checks bind its source. Keep the slot isolated. The driver pins the
+  attempt and neither waits nor requests recovery until the public revision
+  and repository match the reservation. This example leaves static checks
+  disabled and cannot attest a different repository sealed by a worker.
+- **`unreadable_collection`**. Keep the original CLI request, raw stdout,
+  stderr and exit code. Use a fresh capture name for the explicit retry,
+  such as `reconciled`. The original charge remains attached to the attempt.
+  A decoded v1 record with conflicting evidence remains isolated.
+- **`round_not_visible`**. When `operator_action` is `inspect_submission`,
+  stop polling. Compare the registered operation, hypothesis and diagnosis
+  with the adapter's delivery log and the public `SessionStatus`. The
+  journal records the submission exception class when available. A rejection
+  exception and an empty round list alone cannot prove zero execution.
+  If a matching attempt becomes visible, reconcile the original operation.
+  Otherwise end the exercise as `INCONCLUSIVE`, retain the reservation and
+  evidence for manual accounting, and leave the slot isolated. Never delete
+  the journal, resubmit the candidate or refund the budget on that basis.
+
 The [fault tests](../../tests/harness/test_stream_pool_synchronous.py)
 exercise mismatched attempts, uncertain delivery, stale generations,
 recovery and missing cleanup. The [integration tests](../../tests/apps/test_stream_pool_cpu_session.py)
-also interrupt the real candidate between measurement and quality checks.
+also interrupt the real candidate between measurement and quality checks
+and truncate a successful CLI response before decoding.
 The pool must neither resubmit nor invoke collection on a blocked result.
