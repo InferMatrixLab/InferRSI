@@ -1,10 +1,11 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
+<meta name="generator" content="InferRSI session trace">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>InferRSI · Task Profile</title>
+<title>InferRSI · Trace Dashboard</title>
 <style>
 *{box-sizing:border-box}
 :root{--ink:#192839;--secondary:#55677c;--muted:#627488;--line:#dfe5e9;--paper:#fff;--teal:#076e66;--blue:#335ba9;--pale:#e0f4ef;--red:#a13e3d;--gold:#926012}
@@ -136,11 +137,12 @@ main:has(.profile){max-width:1500px;padding:22px 32px 26px}
 <body>
 <header><div class="bar">
 <div class="brand"><svg width="34" height="31" viewBox="0 0 34 31" fill="none" aria-hidden="true"><path d="M2 16H8L13 4L20 27L25 16H32" stroke="#6ed6be" stroke-width="3" stroke-linejoin="round"/><circle cx="25" cy="16" r="3" fill="#fff"/></svg>InferRSI <span>/ Trace</span></div>
-<nav aria-label="导航"><button data-page="profile">任务 Profile</button><button data-page="requests">请求明细</button><button data-page="review">优化回溯</button><button data-page="sources">来源目录</button><button data-page="learning">学习准入</button></nav>
+<nav aria-label="导航"><button data-page="search">搜索路径</button><button data-page="profile">任务 Profile</button><button data-page="requests">请求明细</button><button data-page="review">优化回溯</button><button data-page="sources">来源目录</button><button data-page="learning">学习准入</button></nav>
 <div class="rev"><i></i> 离线快照 <span id="rev"></span></div>
 </div></header>
 <main><div id="view"></div><footer>只读快照 · 结论沿用来源记录。文件校验不代表独立复测。学习与发布需单独审核。</footer></main>
 <dialog id="spanDetails" class="pdetail"></dialog><div id="ptip" hidden></div>
+<!--SEARCH_PATH_VIEW-->
 <script type="application/json" id="trace-data"><!--TRACE_DATA--></script>
 <script>
 'use strict';
@@ -610,6 +612,11 @@ function pHeader() {
     w = win(),
     wall = dur(w),
     phase = w.phase_ms;
+  if(p.task_id==='session-commands'){
+    return pMetrics([['观测窗口',time(wall),'包含命令间隔'],['CLI 调用',p.spans.length,'已记录的命令','Harness'],
+      ['执行区间',time(w.groups_ms.Other),'仅 CLI 调用','Other'],['未覆盖',time(w.allocation_ms.unknown||0),'命令之间','unknown']]) +
+      '<section class="panel pframe"><p class="pnote">此视图记录本机 CLI 调用。命令之间的空白可能包含 Agent 操作或等待，不能归为计算时间。</p>';
+  }
   const metrics = [['任务总耗时', time(wall), wi ? w.round : '从开始到结束']];
   for (const k of ['startup', 'warmup', 'quality', 'performance', 'request']) {
     const n = p.spans.filter((s) => inside(s) && s.kind === k).length;
@@ -744,8 +751,8 @@ function profile() {
     pHeader() +
     `<div class="line" style="margin:1px 0 8px"><div class="flex"><h2>Task Profile</h2><small>点击色块查看父子调用</small></div><div class="filters">${opts}</div></div>
  ${pTimeline()}<div class="pmini">覆盖耗时按同一行的区间并集计算。自身耗时扣除子调用。不同泳道可嵌套或并行，各行占比不相加。小于 2 像素的区间按最小宽度显示。</div></section>
- <section class="panel pnext"><div class="line"><h2>请求延迟分布</h2><button class="checklink" data-page="requests">查看逐个请求 →</button></div>
- ${reqTable(w)}<div class="pnote"><b>如何读图</b><span>${top ? '当前窗口内，Harness 和 Knowledge 中自身耗时最长的是 ' + esc(top.group) + '.' + esc(top.component) + '（' + time(top.self_ms) + '）。' : ''} 请求统计按父级阶段分组，P99 使用最近秩法。样本少于 100 时通常等于最大值。</span></div></section>`;
+ ${w.requests.all.count ? `<section class="panel pnext"><div class="line"><h2>请求延迟分布</h2><button class="checklink" data-page="requests">查看逐个请求 →</button></div>
+ ${reqTable(w)}<div class="pnote"><b>如何读图</b><span>${top ? '当前窗口内，Harness 和 Knowledge 中自身耗时最长的是 ' + esc(top.group) + '.' + esc(top.component) + '（' + time(top.self_ms) + '）。' : ''} 请求统计按父级阶段分组，P99 使用最近秩法。样本少于 100 时通常等于最大值。</span></div></section>` : ''}`;
 }
 function reqTable(w) {
   return table(
@@ -950,12 +957,13 @@ function choose(i) {
 }
 function show(p) {
   page = p;
+  view.classList.toggle('searchpath', p === 'search');
   el('ptip').hidden = true;
   view.classList.toggle('profile', p === 'requests' || p === 'profile');
   document
     .querySelectorAll('nav button')
     .forEach((b) => b.classList.toggle('on', b.dataset.page === page));
-  ({ review, sources, learning, profile, requests })[page]();
+  ({ review, sources, learning, profile, requests, search: renderSearchPath })[page]();
 }
 document.addEventListener('click', (e) => {
   const n = e.target.closest('[data-page],[data-mode],[data-index],[data-open]');
@@ -971,10 +979,12 @@ document.addEventListener('click', (e) => {
     if (innerWidth <= 920) el('detail').scrollIntoView({ block: 'nearest' });
   } else if (d.open !== undefined) choose(Number(d.open));
 });
-if (!PF.length)
-  document
-    .querySelectorAll('[data-page="profile"],[data-page="requests"]')
-    .forEach((b) => (b.hidden = true));
-show(PF.length ? 'profile' : 'review');
+const pathCount = data.search_paths?.length || 0;
+const visiblePages = {search:pathCount, profile:PF.length, requests:PF.some(p=>p.spans.some(s=>s.kind==='request')),
+  review:cases.length, sources:data.sources.length, learning:cases.length};
+document.querySelectorAll('nav button').forEach(b=>b.hidden=!visiblePages[b.dataset.page]);
+if (data.generator) document.querySelector('footer').textContent='本地快照 · 运行下一条优化命令后刷新页面即可查看更新。请先审阅再分享 feedback.json，完整 trace.json 和 HTML 仅留本地。';
+show(pathCount && (data.prefer_search || !PF.length || !cases.length || location.hash==='#search')
+  ? 'search' : PF.length ? 'profile' : 'review');
 </script>
 </body></html>

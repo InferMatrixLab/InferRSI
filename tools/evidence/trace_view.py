@@ -10,6 +10,7 @@ from statistics import median
 
 from . import evidence_archives as archive
 from . import optimization_records as records
+from .search_path import from_campaign, from_log
 from .task_profile import read_profile
 from .validate_evidence import safe_path, validate_inventory
 
@@ -75,7 +76,7 @@ def _execution_row(raw, *, control):
     return row
 
 
-def campaign(directory):
+def campaign(directory, *, search_paths=None):
     try:
         meta, files = records.load_record(directory)
     except (KeyError, TypeError, RecursionError, OSError) as exc:
@@ -87,6 +88,10 @@ def campaign(directory):
         json.loads(files[paths[k]]) for k in ("execution", "result", "optimization_log",
                                               "model_config")
     )
+    if log["campaign_id"] != meta["campaign_id"]:
+        raise ValueError("Campaign and search path identity mismatch")
+    if search_paths is not None:
+        search_paths.append(from_log(log))
     # The owner loader validates positional binding only for this record format.
     attempts = [_execution_row(r, control=False) for r in execution["attempts"]]
     controls = [_execution_row(r, control=True) for r in execution["baseline_and_control_runs"]]
@@ -246,7 +251,21 @@ def qwen(path=None):
     return view
 
 
-def build(repo, *, record=None, trials=None, result=None, profiles=()):
+def _search_path(root):
+    # A managed search can exist before any human-authored optimization log.
+    from inferrsi.apps.views.managed_search_path import managed_path
+    from inferrsi.harness.records.evidence import bounded_record_bytes
+
+    raw, _ = bounded_record_bytes(root, "campaign.json", 2 * 1024 * 1024)
+    manifest = archive.parse_json(raw) if raw else None
+    if not isinstance(manifest, dict):
+        raise ValueError("Invalid campaign manifest")
+    if manifest.get("managed_optimization") is True:
+        return managed_path(root)
+    return from_campaign(root)
+
+
+def build(repo, *, record=None, trials=None, result=None, profiles=(), searches=()):
     audit = validate_inventory(repo)
     if audit["errors"]:
         raise ValueError("Inventory failed. Run tools/evidence/validate_evidence.py")
@@ -264,10 +283,11 @@ def build(repo, *, record=None, trials=None, result=None, profiles=()):
                                                   "results/artifacts.json")
                                       if prefix + "/" + f in tracked]})
     views = []
+    paths = [_search_path(path) for path in searches]
     if record:
         if not re.fullmatch(records.RECORD_ID, record):
             raise ValueError("Expected one public record ID")
-        views.append(campaign(safe_path(repo / "evidence/records", record)))
+        views.append(campaign(safe_path(repo / "evidence/records", record), search_paths=paths))
     if trials:
         if not any(b["name"] == trials and b["kind"] == "campaign" for b in audit["bundles"]):
             raise ValueError("Select a registered campaign")
@@ -278,6 +298,7 @@ def build(repo, *, record=None, trials=None, result=None, profiles=()):
                 ["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
             "audit": {"checked_hashes": audit["checked_hashes"],
                       "unavailable_messages": len(audit["unavailable"])},
+            "search_paths": paths, "prefer_search": bool(searches),
             "sources": sources, "traces": views, "profiles": [read_profile(p) for p in profiles]}
 
 
@@ -286,9 +307,9 @@ def export(data, output, *, repo=None):
     target = output.resolve()
     if any(target.is_relative_to((root / p).resolve()) for p in ("evidence", "trace", "workloads")):
         raise ValueError("Keep generated views outside source directories")
-    payload = json.dumps(data, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2)
-    template = (ROOT / "trace/dashboard.template.html").read_text(encoding="utf-8")
-    html = template.replace("<!--TRACE_DATA-->", payload.replace("<", r"\u003c"))
+    from inferrsi.apps.views.trace_review import render_trace
+
+    payload, html = render_trace(data)
     target.mkdir(parents=True, exist_ok=False)
     (target / "trace.json").write_text(payload + "\n", encoding="utf-8")
     (target / "index.html").write_text(html, encoding="utf-8")
@@ -299,13 +320,15 @@ if __name__ == "__main__":
     parser.add_argument("--record", help="Reviewed multi-session record ID")
     parser.add_argument("--vats", help="Registered VATS diagnostic bundle name")
     parser.add_argument("--qwen-result", type=Path, help="Optional local A2 result.json")
+    parser.add_argument("--search-campaign", action="append", type=Path, default=[],
+                        help="Local managed session or reviewed optimization log (repeatable)")
     parser.add_argument("--task-profile", action="append", type=Path, default=[],
                         help="Attach a reviewed task-relative profile (repeatable)")
     parser.add_argument("--output", type=Path, required=True, help="New local directory")
     args = parser.parse_args()
     try:
         data = build(ROOT, record=args.record, trials=args.vats, result=args.qwen_result,
-                     profiles=args.task_profile)
+                     profiles=args.task_profile, searches=args.search_campaign)
         export(data, args.output, repo=ROOT)
     except ValueError as exc:
         parser.error(str(exc))

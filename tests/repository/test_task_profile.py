@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from inferrsi.apps.views.task_profile import MAX_OPERATIONS, append_operation
 from tools.evidence.task_profile import project, read_profile
 
 
@@ -133,3 +134,73 @@ def test_simulation_keeps_rounds_and_tail_separate_from_measured_inputs():
     assert second["requests"]["performance"]["max"] > max(
         w["requests"]["performance"]["max"] for w in (first, third)
     )
+
+
+def test_session_history_round_trip_is_relative_and_never_counts_requests():
+    t0 = 2**54 + 11  # Subtract integer timestamps before converting to milliseconds.
+    first = append_operation(None, action="start", start_ns=t0, end_ns=t0 + 1)
+    history = json.loads(json.dumps(first["history"]))
+    second = append_operation(history, action="round", start_ns=t0 + 1_000_001,
+                              end_ns=t0 + 3_000_001)
+    assert history == first["history"] and len(history["operations"]) == 1
+    assert second["history"]["gap"] is None
+    result = project(second)
+    assert result["duration_ms"] == 3.000001
+    assert result["task_id"] == "session-commands" and result["source"] == "measured"
+    assert "history" not in result and str(t0) not in json.dumps(result)
+    for doc in (second, result):
+        assert doc["allowed_use"] == "review_only" and doc["eligible_for_evolver"] is False
+    assert [s["component"] for s in result["spans"]] == ["start", "round"]
+    assert result["spans"][0]["end_ms"] == 0.000001
+    assert all(s["parent"] is None and s["group"] == "Other" and s["kind"] == "other"
+               for s in result["spans"])
+    window = result["windows"][0]
+    assert window["allocation_ms"] == pytest.approx({"Other": 2.000001, "unknown": 1})
+    assert window["requests"]["all"]["count"] == 0
+
+
+@pytest.mark.parametrize("change", [
+    {"action": "unsafe private-sentinel"}, {"action": []}, {"start_ns": -1},
+    {"start_ns": False}, {"end_ns": 1.5}, {"end_ns": 2**63}, {"start_ns": 2},
+])
+def test_new_command_rejects_bad_intervals_and_history_is_never_echoed(change):
+    invalid = {"action": "find", "start_ns": 1, "end_ns": 2, **change}
+    with pytest.raises(ValueError, match="Invalid CLI action"):
+        append_operation(None, **invalid)
+    current = append_operation({"operations": [invalid], "gap": None},
+                               action="read", start_ns=3, end_ns=4)
+    assert current["history"]["gap"] == "invalid_history"
+    assert len(current["spans"]) == 1 and "private-sentinel" not in json.dumps(current)
+
+
+@pytest.mark.parametrize("bad", [
+    {"operations": [], "gap": None},
+    {"operations": [{"action": "find", "start_ns": 1, "end_ns": 2}], "gap": "private-sentinel"},
+    {"operations": [{"action": "find", "start_ns": 1, "end_ns": 2, "label": "private-sentinel"}],
+     "gap": None},
+    {"operations": [], "gap": [], "source": "private-sentinel"},
+])
+def test_command_history_rejects_text_extensions(bad):
+    current = append_operation(bad, action="assist", start_ns=3, end_ns=4)
+    assert current["history"]["gap"] == "invalid_history"
+    assert "private-sentinel" not in json.dumps(current)
+
+
+@pytest.mark.parametrize(("start", "end"), [(1, 2), (15, 25), (2**62, 2**62 + 1)])
+def test_command_clock_discontinuity_keeps_only_new_interval(start, end):
+    first = append_operation(None, action="baseline", start_ns=10, end_ns=20)
+    current = append_operation(first["history"], action="diagnose", start_ns=start, end_ns=end)
+    assert current["history"]["gap"] == "clock_discontinuity"
+    assert project(current)["duration_ms"] == (end - start) / 1e6
+    assert len(current["spans"]) == 1 and current["spans"][0]["start_ms"] == 0
+
+
+def test_bound_command_history_preserves_a_gap_and_rebases_the_window():
+    rows = [{"action": "round", "start_ns": i, "end_ns": i + 1}
+            for i in range(MAX_OPERATIONS)]
+    current = append_operation({"operations": rows, "gap": None}, action="final",
+                               start_ns=MAX_OPERATIONS, end_ns=MAX_OPERATIONS + 1)
+    assert len(current["spans"]) == MAX_OPERATIONS
+    assert current["history"]["operations"][0] == rows[1]
+    assert current["history"]["gap"] == "history_limit"
+    assert project(current)["duration_ms"] == MAX_OPERATIONS / 1e6
