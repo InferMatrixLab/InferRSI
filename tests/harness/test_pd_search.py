@@ -442,3 +442,165 @@ def test_build_lab_propagates_decode_aclgraph_and_speculative_config(tmp_path, m
     )
     with pytest.raises(BoxError, match="prefill must remain eager"):
         bad_owner2._build_lab(tmp_path, {}, {"role": "parent"}, lambda: None)
+
+
+def test_xpyd_plan_normalization_validation_and_resources(monkeypatch):
+    from inferrsi.harness.executor.serving import pd_search
+    from inferrsi.harness.executor.serving.pd_search import (
+        normalize_pd_plan,
+        pd_devices_map,
+        pd_lease_devices,
+    )
+
+    plan_2p1d = {
+        "prefill": [
+            {"devices": [0], "kv_port": 4096, "prefix_caching": True},
+            {"devices": [1], "kv_port": 4097, "prefix_caching": True},
+        ],
+        "decode": {"devices": [2, 3], "kv_port": 4098, "prefix_caching": False},
+        "kv_lease_duration": 30,
+        "idle_hbm_mb": {"0": 10, "1": 10, "2": 10, "3": 10},
+    }
+    assert [name for name, _, _ in normalize_pd_plan(plan_2p1d)] == [
+        "prefill-0",
+        "prefill-1",
+        "decode",
+    ]
+    assert pd_devices_map(plan_2p1d) == {"prefill-0": [0], "prefill-1": [1], "decode": [2, 3]}
+    assert pd_lease_devices(plan_2p1d) == ("npu-0", "npu-1", "npu-2", "npu-3")
+
+    monkeypatch.setattr(pd_search, "_port_free", lambda port: port != 4097)
+    monkeypatch.setattr(
+        pd_search, "probe_ascend_hbm_mb", lambda *a, **kw: {"0": 5, "1": 5, "2": 5, "3": 5}
+    )
+    res = verify_resources(plan_2p1d, {"0": 5, "1": 5, "2": 5, "3": 5}, 0)
+    assert res["prefill-0"]["hbm_released"] and res["prefill-0"]["transport_closed"]
+    assert res["prefill-1"]["hbm_released"] and not res["prefill-1"]["transport_closed"]
+    assert res["decode"]["hbm_released"] and res["decode"]["transport_closed"]
+
+    # Validate 2P1D eager and 1P2D/2P2D Decode ACLGraph + MTP specs.
+    eager_2p1d = _decode_graph_spec()
+    eager_2p1d.native_serve["pd"] = deepcopy(plan_2p1d)
+    eager_2p1d.rebuild = ()
+    eager_2p1d.sizes = None
+    eager_2p1d.release_old = False
+    validate_pd(eager_2p1d)
+
+    graph_1p2d = _decode_graph_spec()
+    comp = {
+        "mode": 0,
+        "cudagraph_mode": "FULL_DECODE_ONLY",
+        "decode_cudagraph_capture_request_sizes": [1, 2],
+    }
+    graph_1p2d.native_serve["pd"] = {
+        "prefill": {"devices": [0, 1], "kv_port": 4096, "prefix_caching": True},
+        "decode": [
+            {
+                "devices": [2],
+                "kv_port": 4097,
+                "prefix_caching": False,
+                "enforce_eager": False,
+                "compilation_config": deepcopy(comp),
+            },
+            {
+                "devices": [3],
+                "kv_port": 4098,
+                "prefix_caching": False,
+                "enforce_eager": False,
+                "compilation_config": deepcopy(comp),
+            },
+        ],
+        "kv_lease_duration": 30,
+        "idle_hbm_mb": {"0": 10, "1": 10, "2": 10, "3": 10},
+    }
+    validate_pd(graph_1p2d)
+
+    # Reject invalid xPyD shapes and intra-role mismatches.
+    for mut in (
+        lambda s: s.native_serve["pd"].update({"decode": []}),
+        lambda s: s.native_serve["pd"].update({"decode": ["not-a-dict"]}),
+        lambda s: s.native_serve["pd"]["decode"][1].update({"devices": [3, 4]}),
+        lambda s: s.native_serve["pd"]["decode"][1].update({"prefix_caching": True}),
+        lambda s: s.native_serve["pd"]["decode"][1].update({"enforce_eager": True}),
+        lambda s: s.native_serve["pd"]["decode"][1].update(
+            {"compilation_config": {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"}}
+        ),
+        lambda s: s.native_serve["pd"]["decode"][1].update({"devices": [2]}),
+        lambda s: s.native_serve["pd"]["decode"][1].update({"kv_port": 4097}),
+        lambda s: s.native_serve["pd"]["idle_hbm_mb"].pop("3"),
+    ):
+        bad = deepcopy(graph_1p2d)
+        mut(bad)
+        with pytest.raises(ValueError):
+            validate_pd(bad)
+
+    # Reject mismatched per-side speculative_config within a role.
+    spec_mismatch = deepcopy(graph_1p2d)
+    del spec_mismatch.native_serve["engine_args"]["speculative_config"]
+    spec_mismatch.native_serve["pd"]["decode"][0]["speculative_config"] = {
+        "method": "mtp",
+        "num_speculative_tokens": 3,
+    }
+    spec_mismatch.native_serve["pd"]["decode"][1]["speculative_config"] = {
+        "method": "mtp",
+        "num_speculative_tokens": 2,
+    }
+    with pytest.raises(ValueError, match="speculative_config"):
+        validate_pd(spec_mismatch)
+
+
+def test_build_lab_xpyd_assigns_distinct_devices_ports_and_graph_sides(tmp_path, monkeypatch):
+    from inferrsi.harness.executor.serving import pd_search
+    from inferrsi.harness.executor.serving.pd_search import ManagedPDSearch
+
+    profile = _decode_graph_spec()
+    comp = {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"}
+    profile.native_serve["pd"] = {
+        "prefill": [
+            {"devices": [0], "kv_port": 4100, "prefix_caching": True},
+            {"devices": [1], "kv_port": 4101, "prefix_caching": True},
+        ],
+        "decode": [
+            {
+                "devices": [2],
+                "kv_port": 4102,
+                "prefix_caching": False,
+                "enforce_eager": False,
+                "compilation_config": deepcopy(comp),
+            },
+            {
+                "devices": [3],
+                "kv_port": 4103,
+                "prefix_caching": False,
+                "enforce_eager": False,
+                "compilation_config": deepcopy(comp),
+            },
+        ],
+        "kv_lease_duration": 30,
+    }
+    owner = ManagedPDSearch(tmp_path, profile, {"sampling": {"stage_timeout_seconds": 30}}, None)
+    monkeypatch.setattr(pd_search, "discover_ascend_container_devices", lambda: None)
+    monkeypatch.setattr(
+        pd_search, "probe_ascend_hbm_mb", lambda devices, **kw: {str(i): 0 for i in devices}
+    )
+    monkeypatch.setattr(pd_search, "_port_free", lambda _port: True)
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1,2,3")
+
+    lab = owner._build_lab(tmp_path, {}, {"role": "parent"}, lambda: None)
+    assert lab.prefill_names == ("prefill-0", "prefill-1")
+    assert lab.decode_names == ("decode-0", "decode-1")
+    assert lab.graph_sides == frozenset({"decode-0", "decode-1"})
+    for name, dev, port, eager in (
+        ("prefill-0", "0", 4100, True),
+        ("prefill-1", "1", 4101, True),
+        ("decode-0", "2", 4102, False),
+        ("decode-1", "3", 4103, False),
+    ):
+        side = lab.sides[name]
+        assert side.config.env["ASCEND_RT_VISIBLE_DEVICES"] == dev
+        eff = side.config.effective_engine_args()
+        assert eff["enforce_eager"] is eager
+        assert eff["tensor_parallel_size"] == 1
+        assert eff["kv_transfer_config"]["kv_port"] == port
+        assert eff["kv_transfer_config"]["kv_connector_extra_config"]["prefill"]["tp_size"] == 1
+        assert eff["kv_transfer_config"]["kv_connector_extra_config"]["decode"]["tp_size"] == 1

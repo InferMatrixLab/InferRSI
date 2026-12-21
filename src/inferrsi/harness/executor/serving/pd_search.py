@@ -1,4 +1,4 @@
-"""Admission, leases and process ownership for a single Mooncake PD pair."""
+"""Admission, leases and process ownership for an xPyD Mooncake serving group."""
 
 from __future__ import annotations
 
@@ -40,6 +40,33 @@ _PREFILL_KEYS = {
 _DECODE_KEYS = _PREFILL_KEYS | {"compilation_config"}
 
 
+def normalize_pd_plan(plan, *, error_cls=ValueError) -> tuple[tuple[str, str, dict], ...]:
+    """Normalize a 1P1D or xPyD plan into ordered ``(instance_name, role, row)`` tuples."""
+    if not isinstance(plan, dict) or P not in plan or D not in plan:
+        raise error_cls("invalid PD device or transport declaration")
+    instances: list[tuple[str, str, dict]] = []
+    for role in (P, D):
+        entry = plan[role]
+        if isinstance(entry, dict):
+            instances.append((role, role, entry))
+        elif isinstance(entry, list) and entry and all(isinstance(item, dict) for item in entry):
+            for idx, item in enumerate(entry):
+                instances.append((f"{role}-{idx}", role, item))
+        else:
+            raise error_cls("invalid PD device or transport declaration")
+    return tuple(instances)
+
+
+def pd_devices_map(plan) -> dict[str, list[int]]:
+    """Return ``instance_name -> devices`` preserving 1P1D ``prefill``/``decode`` keys."""
+    return {name: list(row["devices"]) for name, _, row in normalize_pd_plan(plan)}
+
+
+def pd_lease_devices(plan) -> tuple[str, ...]:
+    """Return ordered ``npu-<id>`` lease keys for every device across all xPyD instances."""
+    return tuple(f"npu-{i}" for _, _, row in normalize_pd_plan(plan) for i in row["devices"])
+
+
 def _valid_speculative_config(cfg, *, eager):
     if (
         not isinstance(cfg, dict)
@@ -61,10 +88,15 @@ def _valid_speculative_config(cfg, *, eager):
     return True
 
 
-def _validate_pd_sides(plan, args, *, error_cls):
-    for side in (P, D):
-        row = plan[side]
-        allowed_keys = _PREFILL_KEYS if side == P else _DECODE_KEYS
+def _validate_pd_sides(plan, args, *, error_cls) -> tuple[tuple[tuple[str, str, dict], ...], bool]:
+    instances = normalize_pd_plan(plan, error_cls=error_cls)
+    tp_by_role: dict[str, int] = {}
+    prefix_caching_by_role: dict[str, bool] = {}
+    spec_by_role: dict[str, dict | None] = {}
+    decode_comp_configs: list[dict | None] = []
+    decode_eager_modes: set[bool] = set()
+    for _, role, row in instances:
+        allowed_keys = _PREFILL_KEYS if role == P else _DECODE_KEYS
         if (
             not isinstance(row, dict)
             or set(row) - allowed_keys
@@ -83,10 +115,17 @@ def _validate_pd_sides(plan, args, *, error_cls):
             )
         ):
             raise error_cls("invalid PD device or transport declaration")
+        tp_size = len(row["devices"])
+        if tp_by_role.setdefault(role, tp_size) != tp_size:
+            raise error_cls("PD instances of the same role must share one tensor_parallel_size")
+        caching = row.get("prefix_caching", True)
+        if prefix_caching_by_role.setdefault(role, caching) is not caching:
+            raise error_cls("PD instances of the same role must agree on prefix_caching")
         side_eager = row.get("enforce_eager", True)
-        if type(side_eager) is not bool or (side == P and side_eager is not True):
+        if type(side_eager) is not bool or (role == P and side_eager is not True):
             raise error_cls("PD prefill must remain eager and enforce_eager must be a boolean")
-        if side == D:
+        if role == D:
+            decode_eager_modes.add(side_eager)
             if side_eager and "compilation_config" in row:
                 raise error_cls("eager PD decode cannot declare compilation_config")
             if not side_eager and (
@@ -97,6 +136,7 @@ def _validate_pd_sides(plan, args, *, error_cls):
                     "non-eager PD decode requires compilation_config "
                     "with mode=NONE and FULL_DECODE_ONLY"
                 )
+            decode_comp_configs.append(row.get("compilation_config"))
         if "speculative_config" in args and "speculative_config" in row:
             raise error_cls(
                 "speculative_config cannot be set in both engine_args and side pd plan"
@@ -104,9 +144,26 @@ def _validate_pd_sides(plan, args, *, error_cls):
         if "speculative_config" in row:
             if not _valid_speculative_config(row["speculative_config"], eager=side_eager):
                 raise error_cls("invalid PD speculative_config")
+            effective_spec = row["speculative_config"]
         elif "speculative_config" in args:
             if not _valid_speculative_config(args["speculative_config"], eager=side_eager):
                 raise error_cls("invalid PD speculative_config")
+            effective_spec = args["speculative_config"]
+        else:
+            effective_spec = None
+        if role not in spec_by_role:
+            spec_by_role[role] = effective_spec
+        elif spec_by_role[role] != effective_spec:
+            raise error_cls("PD instances of the same role must agree on speculative_config")
+    if len(decode_eager_modes) != 1:
+        raise error_cls("PD decode instances must agree on enforce_eager mode")
+    if any(cfg != decode_comp_configs[0] for cfg in decode_comp_configs[1:]):
+        raise error_cls("PD decode instances must agree on compilation_config")
+    devices = [device for _, _, row in instances for device in row["devices"]]
+    ports = [row["kv_port"] for _, _, row in instances]
+    if len(devices) != len(set(devices)) or len(ports) != len(set(ports)):
+        raise error_cls("PD requires disjoint devices and KV ports")
+    return instances, (False in decode_eager_modes)
 
 
 def _validate_pd_rebuild(spec, *, decode_graph, error_cls):
@@ -201,13 +258,9 @@ def validate_pd(spec):
         or {**native["default_sampling_params"], **opts["sampling_params"]}.get("temperature") != 0
     ):
         raise ValueError("PD requires one deterministic all-rank generation probe")
-    _validate_pd_sides(plan, args, error_cls=ValueError)
-    _validate_pd_rebuild(
-        spec, decode_graph=plan[D].get("enforce_eager", True) is False, error_cls=ValueError
-    )
-    devices = plan[P]["devices"] + plan[D]["devices"]
-    if len(devices) != len(set(devices)) or plan[P]["kv_port"] == plan[D]["kv_port"]:
-        raise ValueError("PD requires disjoint devices and KV ports")
+    instances, decode_graph = _validate_pd_sides(plan, args, error_cls=ValueError)
+    _validate_pd_rebuild(spec, decode_graph=decode_graph, error_cls=ValueError)
+    devices = [device for _, _, row in instances for device in row["devices"]]
     if "idle_hbm_mb" in plan:
         limits = plan["idle_hbm_mb"]
         if (
@@ -240,6 +293,7 @@ def verify_resources(plan, baseline, deadline):
     limits = plan.get("idle_hbm_mb", baseline)
     require_idle = "idle_hbm_mb" in plan
     devices = tuple(int(i) for i in baseline)
+    instances = normalize_pd_plan(plan)
     last = None
     while True:
         now = probe_ascend_hbm_mb(
@@ -250,8 +304,7 @@ def verify_resources(plan, baseline, deadline):
         if now is not None:
             last = now
         result = {}
-        for name in (P, D):
-            row = plan[name]
+        for name, _, row in instances:
             keys = [str(i) for i in row["devices"]]
             result[name] = {
                 "hbm_released": now is not None
@@ -279,19 +332,19 @@ class ManagedPDSearch(NativeVllmBoxSearch):
         args = native["engine_args"]
         if args.get("enforce_eager", True) is not True or "compilation_config" in args:
             raise BoxError("restart_required", "PD shared engine_args must remain eager")
-        _validate_pd_sides(
+        instances, decode_graph = _validate_pd_sides(
             plan,
             args,
             error_cls=lambda msg: BoxError("restart_required", msg),
         )
         _validate_pd_rebuild(
             self.profile,
-            decode_graph=plan[D].get("enforce_eager", True) is False,
+            decode_graph=decode_graph,
             error_cls=lambda msg: BoxError("restart_required", msg),
         )
         mapped = discover_ascend_container_devices()
         visible, error = parse_visible_device_env(os.environ, container_devices=mapped)
-        devices = tuple(plan[P]["devices"] + plan[D]["devices"])
+        devices = tuple(device for _, _, row in instances for device in row["devices"])
         if error or not visible or set(visible) != set(devices):
             raise BoxError("restart_required", "PD devices differ from the assigned set")
         raw_visible = [
@@ -303,18 +356,22 @@ class ManagedPDSearch(NativeVllmBoxSearch):
         if len(logical) != len(devices):
             raise BoxError("restart_required", "PD needs explicit runtime-visible devices")
         baseline = _baseline(plan, devices)
-        if not baseline or not all(_port_free(plan[s]["kv_port"]) for s in (P, D)):
+        if not baseline or not all(_port_free(row["kv_port"]) for _, _, row in instances):
             raise BoxError("restart_required", "PD resource baseline is unavailable")
+        role_tp = {
+            role: next(len(row["devices"]) for _, r, row in instances if r == role)
+            for role in (P, D)
+        }
+        primary_prefill = next(name for name, role, _ in instances if role == P)
 
-        def build(name, role):
-            row = plan[name]
+        def build(name, role_name, kv_role, row):
             extra = {
-                s: {"dp_size": 1, "pp_size": 1, "tp_size": len(plan[s]["devices"])} for s in (P, D)
+                s: {"dp_size": 1, "pp_size": 1, "tp_size": role_tp[s]} for s in (P, D)
             }
             extra.update(kv_lease_duration=plan["kv_lease_duration"], pull_transfer_mode="request")
             transfer = dict(
                 kv_connector="MooncakeConnectorV2",
-                kv_role=role,
+                kv_role=kv_role,
                 kv_port=row["kv_port"],
                 kv_load_failure_policy="fail",
                 kv_connector_extra_config=extra,
@@ -334,7 +391,7 @@ class ManagedPDSearch(NativeVllmBoxSearch):
                 ),
                 "ASCEND_RT_VISIBLE_DEVICES": ",".join(logical[i] for i in row["devices"]),
             }
-            side_eager = True if name == P else row.get("enforce_eager", True)
+            side_eager = True if role_name == P else row.get("enforce_eager", True)
             engine_args = {
                 **deepcopy(args),
                 "enforce_eager": side_eager,
@@ -342,7 +399,7 @@ class ManagedPDSearch(NativeVllmBoxSearch):
                 "enable_prefix_caching": row.get("prefix_caching", True),
                 "kv_transfer_config": transfer,
             }
-            if name == D and not side_eager:
+            if role_name == D and not side_eager:
                 engine_args["compilation_config"] = deepcopy(row["compilation_config"])
             if "speculative_config" in row:
                 engine_args["speculative_config"] = deepcopy(row["speculative_config"])
@@ -362,7 +419,9 @@ class ManagedPDSearch(NativeVllmBoxSearch):
             @contextmanager
             def domain(argv, number):
                 self._launch_unconfirmed = True
-                directory = self.directory / ("service" if name == P else "service-decode")
+                directory = self.directory / (
+                    "service" if name == primary_prefill else f"service-{name}"
+                )
                 with supervised_service(
                     argv,
                     workspace,
@@ -391,9 +450,19 @@ class ManagedPDSearch(NativeVllmBoxSearch):
                 wait_timeout=self._timeout,
             )
 
+        prefill_sides = {
+            name: build(name, P, "kv_producer", row)
+            for name, role_name, row in instances
+            if role_name == P
+        }
+        decode_sides = {
+            name: build(name, D, "kv_consumer", row)
+            for name, role_name, row in instances
+            if role_name == D
+        }
         return DisaggregatedPDLab(
-            build(P, "kv_producer"),
-            build(D, "kv_consumer"),
+            prefill_sides,
+            decode_sides,
             self.start_identity.lease_id,
             timeout=self._timeout,
             cleanup_resources=lambda end: verify_resources(plan, baseline, end),
@@ -437,7 +506,7 @@ class ManagedPDSearch(NativeVllmBoxSearch):
         evidence["parent_restored"] = True
 
     def _check(self, evidence, key, groups):
-        if not self._lab.active and D in self._lab.graph_sides:
+        if not self._lab.active and self._lab.graph_sides:
             check = self.box.check(
                 self.profile.workload, self.profile.workload_input, cancellation=self.cancellation
             )
@@ -445,32 +514,37 @@ class ManagedPDSearch(NativeVllmBoxSearch):
             if not self.box.accept_evidence(check):
                 raise BoxSearchError("Box check did not prove the current workload and target")
             participants = details.get("participants") or {}
-            p_ranks = [row for row in participants.values() if row.get("side") == P]
-            d_ranks = [row for row in participants.values() if row.get("side") == D]
-            if not p_ranks or not d_ranks:
+            by_side = {
+                name: [row for row in participants.values() if row.get("side") == name]
+                for name in self._lab.sides
+            }
+            if any(not rows for rows in by_side.values()):
                 raise BoxSearchError("PD probe missed an enrolled rank")
-            d_replayed = all(_has_positive_replays(row) for row in d_ranks)
+            replayed_by_side = {
+                name: (
+                    name in self._lab.graph_sides
+                    and all(_has_positive_replays(row) for row in rows)
+                )
+                for name, rows in by_side.items()
+            }
             for group in groups:
-                p_targets = [
-                    t for t in group if t.partition(":")[0] in self._lab.loaded.get(P, ())
-                ]
-                d_targets = [
-                    t for t in group if t.partition(":")[0] in self._lab.loaded.get(D, ())
-                ]
-                if not p_targets and not d_targets:
-                    raise BoxSearchError("PD probe missed an enrolled rank")
-                if p_targets and not all(
-                    any(row.get("witnesses", {}).get(t, 0) > 0 for t in p_targets)
-                    for row in p_ranks
-                ):
-                    raise BoxSearchError("PD probe missed an enrolled rank")
-                if d_targets and not (
-                    d_replayed
-                    or all(
-                        any(row.get("witnesses", {}).get(t, 0) > 0 for t in d_targets)
-                        for row in d_ranks
-                    )
-                ):
+                matched_any = False
+                for name, rows in by_side.items():
+                    side_targets = [
+                        t for t in group if t.partition(":")[0] in self._lab.loaded.get(name, ())
+                    ]
+                    if not side_targets:
+                        continue
+                    matched_any = True
+                    if not (
+                        replayed_by_side[name]
+                        or all(
+                            any(row.get("witnesses", {}).get(t, 0) > 0 for t in side_targets)
+                            for row in rows
+                        )
+                    ):
+                        raise BoxSearchError("PD probe missed an enrolled rank")
+                if not matched_any:
                     raise BoxSearchError("PD probe missed an enrolled rank")
             return details
         details = super()._check(evidence, key, groups)
