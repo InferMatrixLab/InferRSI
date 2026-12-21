@@ -23,9 +23,12 @@ def candidate_feedback(diagnostic):
         hint = "Check the installed module path and exported names before retrying. "
     elif diagnostic.startswith("KeyError at "):
         hint = "Check that the key exists on first use during warm-up and empty-cache paths. "
-    elif diagnostic == "tensor device mismatch" or diagnostic.startswith("RuntimeError at "):
+    elif diagnostic == "tensor device mismatch":
         hint = ("Tensor device mismatch. Check that inputs, caches and temporary tensors "
                 "use the same device after CPU offload and during warm-up. ")
+    elif diagnostic.startswith("RuntimeError at "):
+        hint = ("Trace the inputs at the reported call site back to the changed producer. "
+                "Check shapes, dtypes and devices against the retained implementation. ")
     return (f"Candidate rejected: {diagnostic}. This measurement used one round. {hint}"
             "Investigate the failed change and correct it from the retained source. "
             "Do not resubmit the same failing edit or rerun the baseline.")

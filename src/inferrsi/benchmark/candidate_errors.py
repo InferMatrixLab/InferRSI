@@ -1,14 +1,30 @@
-"""Attribute a failed candidate run to an edited Python line without forwarding raw logs."""
+"""Attribute candidate failures to a patch without forwarding raw tracebacks."""
 
+import builtins
 import hashlib
 import re
 from pathlib import Path
 
 _ERROR = re.compile(r"\b(\w+Error):")
-_CODE_ERRORS = {"NameError", "UnboundLocalError", "AttributeError", "TypeError", "KeyError"}
+_FRAME = re.compile(r'File "([^"]+)", line (\d+)')
+_CODE_ERRORS = (ArithmeticError, AssertionError, AttributeError, LookupError, NameError,
+                NotImplementedError, RecursionError, SyntaxError, TypeError, ValueError)
 _MISSING_MODULE = re.compile(r"ModuleNotFoundError: No module named '([\w.]+)'")
 _MISSING_SYMBOL = re.compile(r"ImportError: cannot import name '(\w+)' from '([\w.]+)'")
 _MISMATCH = re.compile(r"RuntimeError: Expected all tensors to be on the same device\b")
+# RuntimeError also covers driver and resource failures. Require evidence of an
+# operator input contract, even if two startups fail in the same place.
+_TENSOR_INPUT = re.compile(
+    r"\b(?:shapes?|size of tensor|tensor sizes?|dimensions?|dims?|dtypes?|scalar type|"
+    r"strides?|indices|"
+    r"broadcast\w*|channels?|mat[12]|axis)\b", re.I,
+)
+_ENVIRONMENT = re.compile(
+    r"out of memory|\bOOM\b|allocat\w* (?:failed|failure)|failed to allocate|driver|"
+    r"device unavailable|cannot allocate memory|"
+    r"timed? out|timeout|connection|permission denied|no space left|shared object|"
+    r"\b(?:HCCL|NCCL|ACL_ERROR\w*)\b", re.I,
+)
 
 
 def _failed_import(source, error):
@@ -22,39 +38,63 @@ def _failed_import(source, error):
     return False
 
 
+def _code_failure(kind, message):
+    if _ENVIRONMENT.search(message):
+        return False
+    if kind == "RuntimeError":
+        return bool(_MISMATCH.match(message) or _TENSOR_INPUT.search(message))
+    error = getattr(builtins, kind, None)
+    return isinstance(error, type) and issubclass(error, _CODE_ERRORS)
+
+
 def candidate_diagnostic(log, scope, added_line, *, allow_device_mismatch=False,
-                         device_frames=None):
-    """Match edited lines and collect device failures for cross-checking across launches."""
+                         observations=None):
+    """Find an edited call site, or retain comparable failures for a second launch."""
     if not log.is_file() or log.resolve() != log.absolute():
         return None
-    location = re.compile(rf'File "(?:[^"]*/)?({re.escape(scope)}[\w./-]+\.py)", line (\d+)')
-    frame = None
+    location = re.compile(rf'(?:.*/)?({re.escape(scope)}[\w./-]+\.py)')
+    site = leaf = None
     with log.open(encoding="utf-8", errors="replace") as stream:
         for index, line in enumerate(stream):
-            if allow_device_mismatch and _MISMATCH.search(line):
+            if allow_device_mismatch and _MISMATCH.search(line) and not _ENVIRONMENT.search(line):
                 return "tensor device mismatch"
             if "Traceback (most recent call last)" in line:
-                frame = None
+                site = leaf = None
             if 'File "' in line:
-                frame = location.search(line)
+                frame = _FRAME.search(line)
                 frame_line = index
+                if not frame or len(frame[2]) > 8:
+                    site = leaf = None
+                    continue
+                path, row = frame.groups()
+                if match := location.fullmatch(path):
+                    site = (match[1], int(row))
+                    leaf = site
+                elif "/torch/nn/" in path:
+                    # LayerNorm and other operators report inside PyTorch. Retain
+                    # the nearest model caller, never cross an unrelated library.
+                    leaf = ("torch/nn/" + path.rsplit("/torch/nn/", 1)[1], int(row))
+                else:
+                    site = leaf = None
                 continue
-            if not frame or not (error := _ERROR.search(line)):
+            if not site or not (error := _ERROR.search(line)):
                 continue
-            path, row = frame.groups()
-            frame = None
+            path, row = site
+            direct = leaf == site
+            site = None
             if (index - frame_line > 5 or ".." in Path(path).parts
-                    or len(path) > 256 or len(row) > 8):
+                    or len(path) > 256 or not row):
                 continue
-            source = added_line(path, int(row))
-            if _MISMATCH.match(line, error.start()):
-                if source:
-                    return f"RuntimeError at {path}:{row}"
-                if device_frames is not None:
-                    device_frames.add((path, row))
-            if source and (error[1] in _CODE_ERRORS
-                           or _failed_import(source, line[error.start():])):
-                return f"{error[1]} at {path}:{row}"
+            kind, message = error[1], line[error.start():].strip()
+            source = added_line(path, row)
+            if not (_code_failure(kind, message)
+                    or (direct and source and _failed_import(source, message))):
+                continue
+            if source:
+                return f"{kind} at {path}:{row}"
+            if observations is not None:
+                fingerprint = hashlib.sha256(message.encode()).digest()
+                observations.add((path, row, kind, leaf, fingerprint))
     return None
 
 
@@ -83,18 +123,18 @@ def startup_failure(output, patch, scope, logs):
         log = output / name
         frames = set()
         diagnostic = candidate_diagnostic(log, scope, lambda path, row: added.get((path, row)),
-                                          device_frames=frames)
+                                          observations=frames)
         extra = {}
         if not diagnostic:
-            # An edited producer can pass a misplaced tensor to an unchanged consumer.
-            # Require the same frame in two distinct launches in a patched module.
+            # An edited producer can break an unchanged consumer. Match the
+            # model caller, leaf and exception in two distinct launches.
             for frame in sorted(frames):
-                path, row = frame
+                path, row, kind, _, _ = frame
                 if path not in changed:
                     continue
                 first = previous.setdefault(frame, log)
                 if first != log and not first.samefile(log):
-                    diagnostic = f"RuntimeError at {path}:{row}"
+                    diagnostic = f"{kind} at {path}:{row}"
                     digest = hashlib.sha256(first.read_bytes()).hexdigest()
                     extra["corroborating_log_sha256"] = digest
                     break

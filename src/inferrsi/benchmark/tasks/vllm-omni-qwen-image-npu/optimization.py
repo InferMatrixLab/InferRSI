@@ -220,7 +220,6 @@ def assess(directory, settings, execution):
             other = "ci/performance/server.log"
             first = output / other
             if (log != "ci/accuracy/native/server.log"
-                    or not recorded["diagnostic"].startswith("RuntimeError at ")
                     or not first.is_file() or first.resolve() != first.absolute()
                     or first.samefile(output / log)
                     or sha(first) != recorded["corroborating_log_sha256"]):

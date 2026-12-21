@@ -115,18 +115,22 @@ Omni can reuse the current profile for these corrections. The packaged
 driver gives each retry a fresh workspace containing the retained edits.
 
 The drivers share traceback attribution and feedback. A measured candidate
-failure uses one round and cannot replace the retained version. Packaged
-tasks bind the startup diagnostic to the patch and log digests. Python errors
-such as `KeyError` during warm-up qualify only when the innermost frame
-points to a line added by the patch.
-For a missing module or symbol, the failing import must name it on that
-edited line. An unrelated missing dependency or native library load error
-still blocks the run.
-For a tensor device mismatch, an edited line in the innermost frame qualifies.
-If the line itself is unchanged, the Qwen-Image task requires the same
-device mismatch at the same location in a patched Python file during both
-performance and accuracy startup. Both server logs are bound to the attempt.
-Omni also recognizes tensor device mismatches. Its relay requires the agent
+failure uses one round and cannot replace the retained version. A Python
+programming error or tensor input error must trace back to an edited line.
+For failures inside `torch.nn`, the drivers track the nearest model call
+site across PyTorch frames. A missing module or symbol must be named by the
+failing import on the edited line.
+
+An edit can also break an unchanged consumer in the same file. Qwen-Image
+HTTP requires the same caller, failing frame, exception type and message
+in both performance and accuracy startup logs for this case. It compares
+message hashes locally and returns only the error type and source location.
+The task binds both logs and the patch to the attempt. A single failed
+launch at an unchanged line cannot establish this attribution.
+
+Unrelated dependencies, out-of-memory errors and ambiguous runtime failures
+still block the run. Omni also recognizes tensor device mismatches.
+Its relay requires the agent
 to restore the exact comparison parent and record a reason before resuming.
 The next round profiles the retained version again. Missing evidence alone,
 timeouts, unconfirmed cleanup and reference drift never authorize a retry.

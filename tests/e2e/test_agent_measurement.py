@@ -913,8 +913,18 @@ def test_only_one_recovery_turn_for_same_failed_attempt(tmp_path, monkeypatch):
     assert "session blocked" in summary
 
 
+def test_diagnostic_feedback_does_not_assume_all_runtime_errors_are_device_failures():
+    feedback = agent_measurement.candidate_feedback("RuntimeError at vllm_omni/model.py:2")
+    assert "shapes" in feedback and "Tensor device mismatch" not in feedback
+    assert "retained source" in feedback
+
+
 @pytest.mark.parametrize(("edit", "error"), [
     ("broken()", "TypeError: private details"),
+    ("bad_index()", "IndexError: private details"),
+    ("bad_input()", "ValueError: private details"),
+    ("bad_tensor()", '  File "/lib/torch/nn/functional.py", line 3\n'
+                      "RuntimeError: expected scalar type Float but found Long"),
     ('cached_key = branch_cache["key"]', "KeyError: 'key'"),
     ("from vllm.attention import AttentionMetadata",
      "ModuleNotFoundError: No module named 'vllm.attention'"),
@@ -942,6 +952,8 @@ def test_omni_recovery_requires_failure_in_current_candidate_edit(tmp_path, edit
         (root / path).write_text("common()\n" + code)
     for row, unrelated in [
         (1, error), (2, "OutOfMemoryError: details"), (2, "TimeoutError: details"),
+        (2, "RuntimeError: failed to allocate tensor of shape [64, 4096]"),
+        (2, "RuntimeError: device unavailable"),
         (2, "ModuleNotFoundError: No module named 'driver'"),
         (2, "ImportError: cannot import name 'Other' from 'vllm'"),
         (2, "ImportError: shared library failed to load"),
@@ -950,7 +962,8 @@ def test_omni_recovery_requires_failure_in_current_candidate_edit(tmp_path, edit
         assert not agent_measurement._recoverable_attempt(status, tmp_path)
     log.write_text(f'  File "/work/{path}", line 2, in call\n{error}')
     assert agent_measurement._recoverable_attempt(status, tmp_path) == {
-        "attempt_id": "test", "diagnostic": f"{error.split(':')[0]} at vllm_omni/model.py:2",
+        "attempt_id": "test",
+        "diagnostic": f"{error.splitlines()[-1].split(':')[0]} at vllm_omni/model.py:2",
     }
     for guard in ("pending", "cleanup_unconfirmed", "reference_block_reason", "read_only"):
         assert not agent_measurement._recoverable_attempt({**status, guard: True}, tmp_path)

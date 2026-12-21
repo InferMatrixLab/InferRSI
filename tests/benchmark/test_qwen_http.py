@@ -320,8 +320,11 @@ def test_broken_engine_requires_matching_startup_evidence(tmp_path, protocol, mo
         mod["assess"](tmp_path, settings, execution)
 
 
-@pytest.mark.parametrize("case", ["both", "one", "different", "untouched", "external"])
-def test_device_mismatch_in_unchanged_consumer_needs_two_launches(
+@pytest.mark.parametrize("case", [
+    "both", "one", "different", "untouched", "external", "operator", "index",
+    "different_error", "different_leaf", "external_library", "out_of_memory", "timeout",
+])
+def test_unchanged_consumer_needs_same_failure_in_two_launches(
     tmp_path, protocol, monkeypatch, case,
 ):
     mod, args = protocol
@@ -344,16 +347,33 @@ def test_device_mismatch_in_unchanged_consumer_needs_two_launches(
                 break
             line = 3 if index and case == "different" else 2
             log.parent.mkdir(parents=True)
-            log.write_text(f'File "/engine/{source}", line {line}, in forward\n'
-                           '    out = x * cos\n'
-                           'RuntimeError: Expected all tensors to be on the same device. '
-                           'Expected NPU tensor, private details\n')
+            stack = f'File "/engine/{source}", line {line}, in forward\n'
+            message = "RuntimeError: Expected all tensors to be on the same device. private"
+            if case == "index":
+                message = "IndexError: private"
+            elif case in ("operator", "different_error", "different_leaf", "external_library",
+                          "out_of_memory", "timeout"):
+                leaf = 40 if index and case == "different_leaf" else 39
+                library = "unrelated" if case == "external_library" else "torch/nn"
+                stack += ('    return self.img_norm1(x)\n'
+                          'File "/lib/torch/nn/modules/module.py", line 9, in _call_impl\n'
+                          f'File "/lib/{library}/functional.py", line {leaf}, in layer_norm\n'
+                          '    return torch.layer_norm(x)\n')
+                width = 32 if index and case == "different_error" else 64
+                message = (f"RuntimeError: Given normalized_shape=[4096], expected input "
+                           f"with shape [*, 4096], but got input of size[1, 1024, {width}]")
+                if case == "out_of_memory":
+                    message = "RuntimeError: NPU out of memory for tensor of size 8192"
+                if case == "timeout":
+                    message = "TimeoutError: private"
+            prefix = f"(DiffusionWorker pid={index + 1}) ERROR "
+            log.write_text("".join(prefix + text + "\n" for text in (stack + message).splitlines()))
         return subprocess.CompletedProcess([], 1)
 
     monkeypatch.setitem(bench["run"].__globals__, "measure", measure)
     parsed = mod["parser"]().parse_args(args)
     parsed.output_dir, parsed.candidate = output, candidate
-    if case != "both":
+    if case not in ("both", "operator", "index"):
         with pytest.raises(RuntimeError, match="before producing a receipt"):
             bench["run"](parsed)
         return
@@ -364,7 +384,9 @@ def test_device_mismatch_in_unchanged_consumer_needs_two_launches(
     assessment = run_task_protocol(TASK, digest(TASK / "optimization.py"), "assess",
                                    directory=tmp_path, settings=settings, execution=execution)
     assert assessment["status"] == "candidate_failure" and assessment["score"] is None
-    assert assessment["diagnostic"] == "RuntimeError at vllm_omni/a.py:2"
+    kind = "IndexError" if case == "index" else "RuntimeError"
+    assert assessment["diagnostic"] == f"{kind} at vllm_omni/a.py:2"
+    assert "private" not in json.dumps(assessment)
     for log in logs:
         assert assessment["evidence_files"][log.relative_to(tmp_path).as_posix()] == digest(log)
     logs[0].write_text("tampered")
