@@ -68,8 +68,6 @@ def main(*, launcher_path: Path | None = None) -> int:
     os.environ["INFERRSI_LAUNCHER"] = json.dumps([sys.executable, "-X", "utf8", str(launcher)])
 
     if args[:1] == ["feedback"]:
-        # In compact packages the launcher runs from a private runtime cache.
-        # The companion skill lives beside the installed entry, never in cwd.
         scripts = launcher.parents[2] / "inferrsi-feedback" / "scripts"
         names = {"submit_optimization_record.py", "optimization_records.py", "evidence_archives.py"}
         try:

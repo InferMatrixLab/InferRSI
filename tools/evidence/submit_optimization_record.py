@@ -301,7 +301,6 @@ def main(argv=None, *, standalone=False):
     try:
         if args.action == "prepare":
             scratch = args.scratch.resolve()
-            # An installed skill can prepare a private preview before Git is available.
             if standalone:
                 in_worktree = any((p / ".git").exists() for p in (scratch, *scratch.parents))
             else:
