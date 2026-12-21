@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
+from .kernel.syntax import check_unstarted_edit as check_unstarted_edit
 from .protocol import MAX_SOURCE_BYTES, BoxError, fields, identifier
 
 

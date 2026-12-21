@@ -13,7 +13,10 @@ def test_ready_grades_each_python_after_the_isolated_wheel_smoke():
     full = jobs["full-check"]
     matrix = package["strategy"]["matrix"]
     assert matrix == full["strategy"]["matrix"] == {"python": ["3.10", "3.11"]}
-    assert not package.get("needs") and not full.get("needs")
+    assert full["needs"] == "pytest-shards"
+    assert not package.get("needs")
+    assert package["timeout-minutes"] == 40
+    assert package["permissions"] == {"contents": "read"}
     assert not package.get("if") and not package.get("continue-on-error")
     assert not package["strategy"]["fail-fast"]
     assert not any("test_phibench_cpu_integration.py" in s.get("run", "") for s in full["steps"])
@@ -42,3 +45,7 @@ def test_ready_grades_each_python_after_the_isolated_wheel_smoke():
     assert upload["with"]["name"] == "phibench-cpu-results-${{ matrix.python }}"
     for artifact in ("phibench-cpu-junit.xml", "result.json", "reward.json", "runner.log"):
         assert artifact in upload["with"]["path"]
+    sample = steps[steps.index(upload) + 1]
+    assert sample["if"] == "${{ !cancelled() }}"
+    assert sample["continue-on-error"] is True
+    assert sample["run"].startswith("df -B1 ")

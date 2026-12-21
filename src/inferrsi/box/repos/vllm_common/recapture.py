@@ -206,14 +206,19 @@ class Recapture:
             for entry in managed
             if entry.name != "target" and getattr(entry, "rebuild_with_target", False)
         )
+        full_rebuild = set(descriptors) == set(self.descriptors)
         extra_descriptors: dict[str, tuple[Any, ...]] = {}
         for entry in rebuild_entries:
-            extra_descriptors[entry.name] = tuple(
-                sorted(
-                    (desc for desc in entry.descriptors if desc.num_tokens in sizes),
-                    key=lambda desc: (-desc.num_tokens, repr(desc)),
+            selector = getattr(entry, "select_descriptors", None)
+            if callable(selector):
+                extra_descriptors[entry.name] = tuple(selector(descriptors, full_rebuild))
+            else:
+                extra_descriptors[entry.name] = tuple(
+                    sorted(
+                        (desc for desc in entry.descriptors if desc.num_tokens in sizes),
+                        key=lambda desc: (-desc.num_tokens, repr(desc)),
+                    )
                 )
-            )
         if extra_descriptors:
             self.engine.start(descriptors, sizes, extra_descriptors=extra_descriptors)
         else:

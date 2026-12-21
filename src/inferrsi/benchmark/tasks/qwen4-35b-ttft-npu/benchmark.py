@@ -1565,6 +1565,11 @@ def _normalize_paths(value: Path | list[Path] | None) -> list[Path]:
     return [Path(value)] if isinstance(value, (str, Path)) else [Path(p) for p in value]
 
 
+def _exceeds_tpot_limit(value: float, limit: float) -> bool:
+    # Multiplying by the allowed regression can round the inclusive limit down.
+    return value > limit and not math.isclose(value, limit, rel_tol=1e-12)
+
+
 def assess(
     prepared: Path,
     baseline: Path | list[Path],
@@ -1797,10 +1802,21 @@ def assess(
                     f"Candidate Needle recall gate failed at concurrency {conc}: "
                     f"{cm['needle_recall']:.3f} < {gates['min_needle_recall']:.3f}"
                 )
-            if gain_pct <= 0 or gain_pct < gates["min_improvement_pct"]:
+            # Cancellation near a speedup of 1 affects the gain in percentage points.
+            # Apply the tolerance only to the target. Zero gain must still fail.
+            minimum = gates["min_improvement_pct"]
+            if gain_pct <= 0:
                 failed.append(
                     f"TTFT gain gate failed at concurrency {conc}: "
-                    f"{gain_pct:.2f}% < {gates['min_improvement_pct']:.2f}%"
+                    f"TTFT did not improve (gain {gain_pct:.12g}%, minimum {minimum:.15g}%)"
+                )
+            elif gain_pct < minimum and not math.isclose(
+                gain_pct, minimum, rel_tol=0.0, abs_tol=1e-12
+            ):
+                failed.append(
+                    f"TTFT gain gate failed at concurrency {conc}: "
+                    f"{gain_pct:.12g}% gain, {minimum:.15g}% required "
+                    f"(short by {minimum - gain_pct:.3g} percentage points)"
                 )
             tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
             if not positive(cm["tpot_median_ms"]):
@@ -1808,10 +1824,11 @@ def assess(
                     f"Candidate decode TPOT must be positive at concurrency {conc} "
                     "to verify decode latency"
                 )
-            elif cm["tpot_median_ms"] > tpot_limit:
+            elif _exceeds_tpot_limit(cm["tpot_median_ms"], tpot_limit):
                 failed.append(
                     f"Decode TPOT regression gate failed at concurrency {conc}: "
-                    f"{cm['tpot_median_ms']:.2f} ms > {tpot_limit:.2f} ms"
+                    f"{cm['tpot_median_ms']:.12g} ms, limit {tpot_limit:.12g} ms "
+                    f"(above the limit by {cm['tpot_median_ms'] - tpot_limit:.3g} ms)"
                 )
 
         result.update(verdict="FAIL" if failed else "PASS", reasons=failed)
@@ -2329,7 +2346,8 @@ def _iterative_quality_passed(assess_report: dict, policy: dict) -> bool:
         if cm["needle_recall"] < gates["min_needle_recall"]:
             return False
         tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
-        if not positive(cm["tpot_median_ms"]) or cm["tpot_median_ms"] > tpot_limit:
+        tpot = cm["tpot_median_ms"]
+        if not positive(tpot) or _exceeds_tpot_limit(tpot, tpot_limit):
             return False
     return True
 

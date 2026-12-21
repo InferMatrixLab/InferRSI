@@ -1409,3 +1409,570 @@ def test_flash_dfly_speculator_draft_workspace_lane_context_and_fail_closed(monk
     worker.model_runner._draft_workspace_lane = 0
     receipt = graphs.rebuild((d6,), (), monotonic() + 5)
     assert receipt["managed_graphs"]["speculator"]["captured_sizes"] == [6]
+
+
+def _make_mtp_speculator_class(
+    *,
+    name: str = "AscendMTPSpeculator",
+    module: str = "vllm_ascend.worker.v2.spec_decode.mtp.speculator",
+    capture_override=None,
+):
+    class _MTPSpeculator:
+        def __init__(
+            self,
+            prefill_mgr,
+            decode_mgr,
+            *,
+            num_speculative_steps: int = 3,
+            attn_backend=object,
+            on_prefill=None,
+            on_decode=None,
+        ):
+            self.prefill_cudagraph_manager = prefill_mgr
+            self.decode_cudagraph_manager = decode_mgr
+            self.num_speculative_steps = num_speculative_steps
+            self.attn_backend = attn_backend
+            self.on_prefill = on_prefill
+            self.on_decode = on_decode
+            self.prefill_value = 300
+            self.decode_value = 400
+            self.capture_calls = 0
+            if prefill_mgr is not None:
+                for desc in prefill_mgr._decode_descs.values():
+                    prefill_mgr.graphs[desc] = _RecordedSpecGraph(self.prefill_value, ())
+                prefill_mgr._graphs_captured = bool(prefill_mgr.graphs)
+            if decode_mgr is not None and num_speculative_steps > 1:
+                for desc in decode_mgr._decode_descs.values():
+                    decode_mgr.graphs[desc] = _RecordedSpecGraph(self.decode_value, ())
+                decode_mgr._graphs_captured = bool(decode_mgr.graphs)
+
+        def capture(self):
+            self.capture_calls += 1
+            self._eplb_dummy_run = True
+            if self.prefill_cudagraph_manager is not None:
+
+                def prep_prefill(desc, _warmup):
+                    def forward(_mode):
+                        if self.on_prefill is not None:
+                            self.on_prefill(desc)
+                        return _RecordedSpecGraph(self.prefill_value, ())
+
+                    return forward
+
+                self.prefill_cudagraph_manager.capture(
+                    prep_prefill, progress_bar_desc="Capturing prefill CUDA graphs"
+                )
+            if self.num_speculative_steps == 1:
+                return
+            if self.decode_cudagraph_manager is not None:
+
+                def prep_decode(desc, _warmup):
+                    def forward(_mode):
+                        if self.on_decode is not None:
+                            self.on_decode(desc)
+                        return _RecordedSpecGraph(self.decode_value, ())
+
+                    return forward
+
+                self.decode_cudagraph_manager.capture(
+                    prep_decode, progress_bar_desc="Capturing decode CUDA graphs"
+                )
+
+    if capture_override is not None:
+        _MTPSpeculator.capture = capture_override
+    _MTPSpeculator.__name__ = name
+    _MTPSpeculator.__qualname__ = name
+    _MTPSpeculator.__module__ = module
+    return _MTPSpeculator
+
+
+def _make_mtp_setup(
+    monkeypatch,
+    *,
+    target_reqs: tuple[int, ...] = (1, 2),
+    num_speculative_steps: int = 3,
+    use_updatable: bool = True,
+    on_empty_cache=None,
+    on_prefill=None,
+    on_decode=None,
+    spec_enforce_eager: bool = False,
+):
+    _install_vllm_stubs(monkeypatch)
+    sys.modules["vllm.v1.worker.gpu.cudagraph_utils"].CudaGraphManager = (
+        _FakeBaseCudaGraphManager
+    )
+    monkeypatch.setattr(
+        sys.modules["vllm_ascend.utils"],
+        "use_updatable_graph",
+        lambda _cls: use_updatable,
+    )
+    query_len = num_speculative_steps + 1
+    target_descs = {
+        r * query_len: _MultiDesc(_FakeCUDAGraphMode.FULL, r * query_len, r)
+        for r in target_reqs
+    }
+    prefill_descs = {
+        r * query_len: _MultiDesc(_FakeCUDAGraphMode.FULL, r * query_len, r)
+        for r in target_reqs
+    }
+    decode_descs = {
+        r: _MultiDesc(_FakeCUDAGraphMode.FULL, r, r) for r in target_reqs
+    }
+
+    target_mgr = _MultiFakeManager("target", tuple(target_descs), value=10)
+    target_mgr._decode_descs = dict(target_descs)
+    target_mgr._capture_descs = {_FakeCUDAGraphMode.FULL: list(target_descs.values())}
+    target_mgr.graphs = {d: _FakeGraph("target", 10) for d in target_descs.values()}
+
+    prefill_mgr = _FakeBaseCudaGraphManager(tuple(prefill_descs))
+    prefill_mgr._decode_descs = dict(prefill_descs)
+    prefill_mgr._capture_descs = {_FakeCUDAGraphMode.FULL: list(prefill_descs.values())}
+
+    decode_mgr = _FakeBaseCudaGraphManager(tuple(decode_descs))
+    decode_mgr._decode_descs = dict(decode_descs)
+    decode_mgr._capture_descs = {_FakeCUDAGraphMode.FULL: list(decode_descs.values())}
+    if num_speculative_steps == 1:
+        decode_mgr.graphs = {}
+        decode_mgr._graphs_captured = False
+
+    prefill_params = SimpleNamespace(
+        events={s: ["p0"] for s in prefill_descs},
+        workspaces={s: "wp0" for s in prefill_descs},
+        handles={s: ["hp0"] for s in prefill_descs},
+        attn_params={s: ["ap0"] for s in prefill_descs},
+    )
+    decode_params = SimpleNamespace(
+        events={s: ["d0"] for s in decode_descs},
+        workspaces={s: "wd0" for s in decode_descs},
+        handles={s: ["hd0"] for s in decode_descs},
+        attn_params={s: ["ad0"] for s in decode_descs},
+    )
+    acl_graph = sys.modules["vllm_ascend.compilation.acl_graph"]
+    acl_graph.get_draft_graph_prefill_params = lambda: prefill_params
+    acl_graph.get_draft_graph_params = lambda: decode_params
+
+    spec_cls = _make_mtp_speculator_class()
+    speculator = spec_cls(
+        prefill_mgr,
+        decode_mgr,
+        num_speculative_steps=num_speculative_steps,
+        on_prefill=on_prefill,
+        on_decode=on_decode,
+    )
+    speculator._eplb_dummy_run = False
+    state = _FakeModelState()
+    state.encoder_runner = None
+    runner = SimpleNamespace(
+        cudagraph_manager=target_mgr,
+        model_state=state,
+        lora_config=None,
+        attn_groups=(),
+        speculator=speculator,
+        model=object(),
+        input_buffers=object(),
+        intermediate_tensors=None,
+        block_tables=object(),
+        kv_cache_config=object(),
+        use_aux_hidden_state_outputs=False,
+    )
+    worker = SimpleNamespace(
+        device=SimpleNamespace(type="npu", index=0),
+        model_runner=runner,
+        vllm_config=SimpleNamespace(
+            compilation_config=SimpleNamespace(
+                mode="NONE", cudagraph_mode=_FakeCUDAGraphMode.FULL_DECODE_ONLY
+            ),
+            speculative_config=SimpleNamespace(
+                enforce_eager=spec_enforce_eager,
+                num_speculative_tokens=num_speculative_steps,
+            ),
+        ),
+    )
+    backend = _MultiFakeBackend(on_empty_cache=on_empty_cache)
+    engine = AscendGraphEngine(backend, worker, SimpleNamespace())
+    graphs = Recapture(engine)
+    return (
+        backend,
+        worker,
+        engine,
+        graphs,
+        target_mgr,
+        prefill_mgr,
+        decode_mgr,
+        speculator,
+        prefill_params,
+        decode_params,
+    )
+
+
+@pytest.mark.parametrize(
+    "attr",
+    ["prefill_cudagraph_manager", "decode_cudagraph_manager", "query_cudagraph_manager"],
+)
+def test_rejects_unmanaged_non_default_speculator_graph_managers(monkeypatch, attr):
+    _install_vllm_stubs(monkeypatch)
+    unmanaged = SimpleNamespace(graphs={_FakeDesc(_FakeCUDAGraphMode.FULL, 1): object()})
+    worker = _make_worker(speculator=SimpleNamespace(**{attr: unmanaged}))
+    with pytest.raises(
+        BoxError, match="unmanaged speculator graph manager requires restart"
+    ) as exc:
+        AscendGraphEngine(_FakeBackend(), worker, SimpleNamespace())
+    assert exc.value.code == "restart_required"
+
+
+def test_ascend_mtp_dual_manager_enrollment_rebuild_selective_undo_and_release_old(monkeypatch):
+    from inferrsi.box.kernel.witness import WitnessWindow, record_hit
+
+    mtp_target = "vllm_ascend.models.qwen4_exp.mtp:forward"
+    recording = False
+
+    def hit_mtp(_desc):
+        nonlocal recording
+        recording = True
+        try:
+            record_hit(mtp_target)
+        finally:
+            recording = False
+
+    (
+        backend,
+        _worker,
+        engine,
+        graphs,
+        target_mgr,
+        prefill_mgr,
+        decode_mgr,
+        speculator,
+        prefill_params,
+        decode_params,
+    ) = _make_mtp_setup(
+        monkeypatch,
+        target_reqs=(1, 2),
+        num_speculative_steps=3,
+        use_updatable=False,
+        on_prefill=hit_mtp,
+        on_decode=hit_mtp,
+    )
+    backend.is_stream_capturing = lambda: recording
+
+    assert engine.managed_names == ("target", "speculator_prefill", "speculator_decode")
+    assert engine.entry("speculator_prefill").params is prefill_params
+    assert engine.entry("speculator_decode").params is decode_params
+
+    d4 = _MultiDesc(_FakeCUDAGraphMode.FULL, 4, 1)
+    d8 = _MultiDesc(_FakeCUDAGraphMode.FULL, 8, 2)
+    dd1 = _MultiDesc(_FakeCUDAGraphMode.FULL, 1, 1)
+    dd2 = _MultiDesc(_FakeCUDAGraphMode.FULL, 2, 2)
+
+    orig_pools = {
+        name: engine.entry(name).pool
+        for name in ("target", "speculator_prefill", "speculator_decode")
+    }
+    assert len({id(p) for p in orig_pools.values()}) == 3
+
+    # Full rebuild preserves speculator_decode buckets (1, 2) even though target sizes are (4, 8).
+    snap0 = graphs.snapshot()
+    target_mgr.next_value = 11
+    speculator.prefill_value = 301
+    speculator.decode_value = 401
+    receipt = graphs.rebuild((d8, d4), (mtp_target,), monotonic() + 5)
+
+    assert receipt["captured_sizes"] == [4, 8]
+    assert receipt["recorded_capture_calls"][mtp_target] == 4
+    assert receipt["managed_graphs"]["speculator_prefill"]["captured_sizes"] == [4, 8]
+    assert receipt["managed_graphs"]["speculator_prefill"]["eager_sizes"] == []
+    assert receipt["managed_graphs"]["speculator_decode"]["captured_sizes"] == [1, 2]
+    assert receipt["managed_graphs"]["speculator_decode"]["eager_sizes"] == []
+    assert prefill_mgr.capture_invocations == [(d8,), (d4,)]
+    assert decode_mgr.capture_invocations == [(dd2,), (dd1,)]
+    assert speculator._eplb_dummy_run is False
+    assert len({id(engine.entry(n).pool) for n in orig_pools}) == 3
+    for name, old_pool in orig_pools.items():
+        assert engine.entry(name).pool is not old_pool
+
+    window = WitnessWindow((mtp_target,), track_graphs=True)
+    assert target_mgr.run_fullgraph(d4) == ("target", 11)
+    assert prefill_mgr.run_fullgraph(d4) == (301, ())
+    assert decode_mgr.run_fullgraph(dd1) == (401, ())
+    _, counts = window.finish()
+    assert counts[mtp_target]["hit"] is True
+    assert counts[mtp_target]["calls"] == 2
+    assert graphs.guard.replay_buckets == {"4": 1}
+    assert graphs.guard.manager_replay_buckets["speculator_prefill"] == {"4": 1}
+    assert graphs.guard.manager_replay_buckets["speculator_decode"] == {"1": 1}
+
+    # Zero-recapture restore restores all 3 managers, pools, and global draft param tables.
+    graphs.restore(snap0)
+    for name, old_pool in orig_pools.items():
+        assert engine.entry(name).pool is old_pool
+    assert prefill_params.events[4] == ["p0"]
+    assert decode_params.events[1] == ["d0"]
+    assert prefill_mgr.run_fullgraph(d4) == (300, ())
+    assert decode_mgr.run_fullgraph(dd1) == (400, ())
+
+    # Selective rebuild on target d4 (num_reqs=1) rebuilds prefill {4} and decode {1}, omitting 8/2.
+    old_decode_g2 = decode_mgr.graphs[dd2]
+    target_mgr.next_value = 12
+    speculator.prefill_value = 302
+    speculator.decode_value = 402
+    sel_receipt = graphs.rebuild((d4,), (), monotonic() + 5)
+    assert sel_receipt["managed_graphs"]["speculator_prefill"]["captured_sizes"] == [4]
+    assert sel_receipt["managed_graphs"]["speculator_prefill"]["eager_sizes"] == [8]
+    assert sel_receipt["managed_graphs"]["speculator_decode"]["captured_sizes"] == [1]
+    assert sel_receipt["managed_graphs"]["speculator_decode"]["eager_sizes"] == [2]
+    assert decode_mgr.dispatch(2, 2).cg_mode == _FakeCUDAGraphMode.NONE
+    decode_mgr.graphs[dd2] = old_decode_g2
+    with pytest.raises(StaleGraphReplayError):
+        decode_mgr.run_fullgraph(dd2)
+    del decode_mgr.graphs[dd2]
+
+    # release_old=True frees all 3 managers' graphs before npu.empty_cache().
+    tracked: dict[str, weakref.ref] = {}
+    alive_at_empty: list[dict[str, bool]] = []
+    (
+        _b2,
+        _w2,
+        eng_ro,
+        graphs_ro,
+        target_ro,
+        prefill_ro,
+        decode_ro,
+        spec_ro,
+        _pp2,
+        _dp2,
+    ) = _make_mtp_setup(
+        monkeypatch,
+        target_reqs=(1, 2),
+        num_speculative_steps=3,
+        on_empty_cache=lambda: alive_at_empty.append(
+            {k: r() is not None for k, r in tracked.items()}
+        ),
+    )
+    tracked["target_4"] = weakref.ref(target_ro.graphs[d4])
+    tracked["prefill_4"] = weakref.ref(prefill_ro.graphs[d4])
+    tracked["decode_1"] = weakref.ref(decode_ro.graphs[dd1])
+    ro_receipt = graphs_ro.rebuild((d8, d4), (), monotonic() + 5, release_old=True)
+    assert alive_at_empty == [{"target_4": False, "prefill_4": False, "decode_1": False}]
+    assert ro_receipt["release_old"] is True
+    assert decode_ro.run_fullgraph(dd1) == (400, ())
+
+    # Mid-decode-capture failure restores BOTH managers' capture/_capture_descs and allows undo.
+    snap_f = graphs_ro.snapshot()
+    orig_p_cap, orig_p_descs = prefill_ro.capture, prefill_ro._capture_descs
+    orig_d_cap, orig_d_descs = decode_ro.capture, decode_ro._capture_descs
+    spec_ro.on_decode = lambda _d: (_ for _ in ()).throw(RuntimeError("decode capture boom"))
+    with pytest.raises(BoxError) as exc:
+        graphs_ro.rebuild((d8, d4), (), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    assert prefill_ro.capture == orig_p_cap
+    assert prefill_ro._capture_descs == orig_p_descs
+    assert decode_ro.capture == orig_d_cap
+    assert decode_ro._capture_descs == orig_d_descs
+    graphs_ro.restore(snap_f)
+    assert decode_ro.run_fullgraph(dd1) == (400, ())
+
+
+def test_ascend_mtp_single_step_enrolls_prefill_only_and_rejects_drift(monkeypatch):
+    # num_speculative_steps=1 enrolls only target + speculator_prefill.
+    _b, _w, eng1, graphs1, _t, prefill_mgr, _d, _s, _pp, _dp = _make_mtp_setup(
+        monkeypatch, target_reqs=(1,), num_speculative_steps=1
+    )
+    assert eng1.managed_names == ("target", "speculator_prefill")
+    d2 = _MultiDesc(_FakeCUDAGraphMode.FULL, 2, 1)
+    receipt = graphs1.rebuild((d2,), (), monotonic() + 5)
+    assert list(receipt["managed_graphs"]) == ["speculator_prefill"]
+    assert prefill_mgr.run_fullgraph(d2) == (300, ())
+
+    # Fail closed if post-enrollment manager swaps on either prefill or decode.
+    _b2, _w2, eng2, _g2, _t2, _p2, _d2, spec2, _pp2, _dp2 = _make_mtp_setup(
+        monkeypatch, target_reqs=(1,), num_speculative_steps=3
+    )
+    eng2.verify()
+    spec2.decode_cudagraph_manager = _FakeBaseCudaGraphManager((1,))
+    with pytest.raises(BoxError, match="speculator_decode") as exc:
+        eng2.verify()
+    assert exc.value.code == "in_doubt"
+
+    # Fail closed if runner.speculator is swapped to a new instance retaining the same managers.
+    _b3, w3, eng3, graphs3, _t3, p3, d3, spec3, _pp3, _dp3 = _make_mtp_setup(
+        monkeypatch, target_reqs=(1,), num_speculative_steps=3
+    )
+    eng3.verify()
+    w3.model_runner.speculator = type(spec3)(p3, d3, num_speculative_steps=3)
+    with pytest.raises(BoxError, match="speculator_prefill") as exc_owner:
+        eng3.verify()
+    assert exc_owner.value.code == "in_doubt"
+    calls_before = spec3.capture_calls
+    d4_owner = _MultiDesc(_FakeCUDAGraphMode.FULL, 4, 1)
+    with pytest.raises(BoxError, match="enrolled speculator instance changed") as exc_rebuild:
+        graphs3.rebuild((d4_owner,), (), monotonic() + 5)
+    assert exc_rebuild.value.code == "in_doubt"
+    assert spec3.capture_calls == calls_before
+
+    # Upstream CudaGraphManager initializes target/prefill/decode on the shared global graph pool.
+    # Verify auto-enrollment succeeds when all 3 start on one pool, rebuild allocates 3 distinct
+    # fresh pools, zero-recapture restore returns all 3 to the shared initial pool, and
+    # release_old=True tears down all 3 together.
+    _install_vllm_stubs(monkeypatch)
+    sys.modules["vllm.v1.worker.gpu.cudagraph_utils"].CudaGraphManager = (
+        _FakeBaseCudaGraphManager
+    )
+    monkeypatch.setattr(sys.modules["vllm_ascend.utils"], "use_updatable_graph", lambda _c: True)
+    shared_pool = _PoolHandle()
+    target_shared = _MultiFakeManager("target", (4,), value=10)
+    target_shared._decode_descs = {4: _MultiDesc(_FakeCUDAGraphMode.FULL, 4, 1)}
+    target_shared._capture_descs = {
+        _FakeCUDAGraphMode.FULL: [_MultiDesc(_FakeCUDAGraphMode.FULL, 4, 1)]
+    }
+    target_shared.graphs = {
+        _MultiDesc(_FakeCUDAGraphMode.FULL, 4, 1): _FakeGraph("target", 10)
+    }
+    target_shared.pool = shared_pool
+    prefill_shared = _FakeBaseCudaGraphManager((4,))
+    prefill_shared._decode_descs = {4: _MultiDesc(_FakeCUDAGraphMode.FULL, 4, 1)}
+    prefill_shared._capture_descs = {
+        _FakeCUDAGraphMode.FULL: [_MultiDesc(_FakeCUDAGraphMode.FULL, 4, 1)]
+    }
+    prefill_shared.graphs = {
+        _MultiDesc(_FakeCUDAGraphMode.FULL, 4, 1): _RecordedSpecGraph(300, ())
+    }
+    prefill_shared.pool = shared_pool
+    decode_shared = _FakeBaseCudaGraphManager((1,))
+    decode_shared._decode_descs = {1: _MultiDesc(_FakeCUDAGraphMode.FULL, 1, 1)}
+    decode_shared._capture_descs = {
+        _FakeCUDAGraphMode.FULL: [_MultiDesc(_FakeCUDAGraphMode.FULL, 1, 1)]
+    }
+    decode_shared.graphs = {
+        _MultiDesc(_FakeCUDAGraphMode.FULL, 1, 1): _RecordedSpecGraph(400, ())
+    }
+    decode_shared.pool = shared_pool
+    spec_cls = _make_mtp_speculator_class()
+    spec_shared = spec_cls(prefill_shared, decode_shared, num_speculative_steps=3)
+    state_shared = _FakeModelState()
+    state_shared.encoder_runner = None
+    worker_shared = SimpleNamespace(
+        device=SimpleNamespace(type="npu", index=0),
+        model_runner=SimpleNamespace(
+            cudagraph_manager=target_shared,
+            model_state=state_shared,
+            lora_config=None,
+            attn_groups=(),
+            speculator=spec_shared,
+            model=object(),
+            input_buffers=object(),
+            intermediate_tensors=None,
+            block_tables=object(),
+            kv_cache_config=object(),
+            use_aux_hidden_state_outputs=False,
+        ),
+        vllm_config=SimpleNamespace(
+            compilation_config=SimpleNamespace(
+                mode="NONE", cudagraph_mode=_FakeCUDAGraphMode.FULL_DECODE_ONLY
+            ),
+            speculative_config=SimpleNamespace(enforce_eager=False, num_speculative_tokens=3),
+        ),
+    )
+    eng_shared = AscendGraphEngine(_MultiFakeBackend(), worker_shared, SimpleNamespace())
+    graphs_shared = Recapture(eng_shared)
+    assert eng_shared.managed_names == ("target", "speculator_prefill", "speculator_decode")
+    assert (
+        eng_shared.entry("target").pool
+        is eng_shared.entry("speculator_prefill").pool
+        is eng_shared.entry("speculator_decode").pool
+        is shared_pool
+    )
+    snap_shared = graphs_shared.snapshot()
+    d4_shared = _MultiDesc(_FakeCUDAGraphMode.FULL, 4, 1)
+    dd1_shared = _MultiDesc(_FakeCUDAGraphMode.FULL, 1, 1)
+    graphs_shared.rebuild((d4_shared,), (), monotonic() + 5)
+    rebuilt_pools = [
+        eng_shared.entry(n).pool
+        for n in ("target", "speculator_prefill", "speculator_decode")
+    ]
+    assert len({id(p) for p in rebuilt_pools}) == 3
+    assert all(p is not shared_pool for p in rebuilt_pools)
+    graphs_shared.restore(snap_shared)
+    assert (
+        eng_shared.entry("target").pool
+        is eng_shared.entry("speculator_prefill").pool
+        is eng_shared.entry("speculator_decode").pool
+        is shared_pool
+    )
+    graphs_shared.rebuild((d4_shared,), (), monotonic() + 5, release_old=True)
+    assert decode_shared.run_fullgraph(dd1_shared) == (400, ())
+
+    # Fail closed if a non-joint target (rebuild_with_target=False) tries to share a pool even
+    # with allow_shared_initial_pool=True, or if global draft params are missing.
+    _install_vllm_stubs(monkeypatch)
+    sys.modules["vllm.v1.worker.gpu.cudagraph_utils"].CudaGraphManager = (
+        _FakeBaseCudaGraphManager
+    )
+    monkeypatch.setattr(sys.modules["vllm_ascend.utils"], "use_updatable_graph", lambda _c: False)
+    target_bad = _MultiFakeManager("target", (4,), value=10)
+    extra_bad = _FakeBaseCudaGraphManager((4,))
+    extra_bad.graphs = {_MultiDesc(_FakeCUDAGraphMode.FULL, 4, 1): _RecordedSpecGraph(1, ())}
+    extra_bad.pool = target_bad.pool
+    state_bad = _FakeModelState()
+    state_bad.encoder_runner = None
+    worker_bad_extra = SimpleNamespace(
+        device=SimpleNamespace(type="npu", index=0),
+        model_runner=SimpleNamespace(
+            cudagraph_manager=target_bad,
+            model_state=state_bad,
+            lora_config=None,
+            attn_groups=(),
+            speculator=None,
+        ),
+        vllm_config=SimpleNamespace(
+            compilation_config=SimpleNamespace(
+                mode="NONE", cudagraph_mode=_FakeCUDAGraphMode.FULL_DECODE_ONLY
+            ),
+        ),
+    )
+    with pytest.raises(BoxError, match="shares a graph pool") as exc_non_joint:
+        AscendGraphEngine(
+            _MultiFakeBackend(),
+            worker_bad_extra,
+            SimpleNamespace(),
+            extra_targets=(
+                _ManagedGraphTarget(
+                    name="non_joint_shared",
+                    manager=extra_bad,
+                    capture_fn=lambda _d: None,
+                    descriptors=frozenset(extra_bad.graphs),
+                    omitted=frozenset(),
+                    pool=extra_bad.pool,
+                    rebuild_with_target=False,
+                    allow_shared_initial_pool=True,
+                ),
+            ),
+        )
+    assert exc_non_joint.value.code == "invalid_request"
+
+    prefill_missing_params = _FakeBaseCudaGraphManager((4,))
+    decode_missing_params = _FakeBaseCudaGraphManager((1,))
+    spec_bad = spec_cls(prefill_missing_params, decode_missing_params, num_speculative_steps=3)
+    worker_bad = SimpleNamespace(
+        device=SimpleNamespace(type="npu", index=0),
+        model_runner=SimpleNamespace(
+            cudagraph_manager=target_bad,
+            model_state=state_bad,
+            lora_config=None,
+            attn_groups=(),
+            speculator=spec_bad,
+        ),
+        vllm_config=SimpleNamespace(
+            compilation_config=SimpleNamespace(
+                mode="NONE", cudagraph_mode=_FakeCUDAGraphMode.FULL_DECODE_ONLY
+            ),
+            speculative_config=SimpleNamespace(enforce_eager=False, num_speculative_tokens=3),
+        ),
+    )
+    acl_graph = sys.modules["vllm_ascend.compilation.acl_graph"]
+    acl_graph.get_draft_graph_prefill_params = lambda: None
+    acl_graph.get_draft_graph_params = lambda: None
+    with pytest.raises(
+        BoxError, match="unmanaged speculator graph manager requires restart"
+    ) as exc_params:
+        AscendGraphEngine(_MultiFakeBackend(), worker_bad, SimpleNamespace())
+    assert exc_params.value.code == "restart_required"
