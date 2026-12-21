@@ -80,9 +80,13 @@ def _retained_for(records: list[dict]) -> dict[str, str]:
         for role, meta in (rec.get("artifacts") or {}).items():
             if role == "metamorphic":
                 for rule_name, rule_meta in meta.items():
-                    retained[f"tensors/{sid}_meta_{rule_name}.pt"] = rule_meta["sha256"]
+                    rel = rule_meta.get("retained_path") or f"tensors/{sid}_meta_{rule_name}.pt"
+                    rule_meta["retained_path"] = rel
+                    retained[rel] = rule_meta["sha256"]
             else:
-                retained[f"tensors/{sid}_{role}.pt"] = meta["sha256"]
+                rel = meta.get("retained_path") or f"tensors/{sid}_{role}.pt"
+                meta["retained_path"] = rel
+                retained[rel] = meta["sha256"]
     return retained
 
 
@@ -545,9 +549,24 @@ def test_retained_evidence_validation_and_step_tamper_detection_without_torch(tm
     rec = {
         **_measured_record("s0", ratio=0.4),
         "artifacts": {
-            "ruler": {"dtype": "float64", "shape": [4, 8], "sha256": r_sha},
-            "precision_ref": {"dtype": "bfloat16", "shape": [4, 8], "sha256": p_sha},
-            "candidate": {"dtype": "bfloat16", "shape": [4, 8], "sha256": c_sha},
+            "ruler": {
+                "dtype": "float64",
+                "shape": [4, 8],
+                "sha256": r_sha,
+                "retained_path": "tensors/ruler.pt",
+            },
+            "precision_ref": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": p_sha,
+                "retained_path": "tensors/ref.pt",
+            },
+            "candidate": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": c_sha,
+                "retained_path": "tensors/cand.pt",
+            },
         },
     }
     retained = {
@@ -607,6 +626,109 @@ def test_retained_evidence_validation_and_step_tamper_detection_without_torch(tm
     )
     assert tampered["status"] == "infrastructure_failure"
     assert tampered["reason"] == "retained_quality_evidence_changed"
+
+
+def test_identical_digest_roles_still_require_distinct_retained_files_without_torch():
+    r_sha = "1" * 64
+    same_sha = "2" * 64
+    rec = {
+        **_measured_record("identical_ref_cand", ratio=0.0),
+        "artifacts": {
+            "ruler": {
+                "dtype": "float64",
+                "shape": [4, 8],
+                "sha256": r_sha,
+                "retained_path": "tensors/ruler.pt",
+            },
+            "precision_ref": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": same_sha,
+                "retained_path": "tensors/ref.pt",
+            },
+            "candidate": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": same_sha,
+                "retained_path": "tensors/cand.pt",
+            },
+        },
+    }
+
+    missing_cand = summarize(
+        [rec],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+        retained_evidence={"tensors/ruler.pt": r_sha, "tensors/ref.pt": same_sha},
+    )
+    assert missing_cand["verdict"] == "INCONCLUSIVE" and missing_cand["passed"] is None
+    assert missing_cand["reasons"] == ["missing_or_incomplete_retained_evidence"]
+
+    full_rep = summarize(
+        [rec],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+        retained_evidence={
+            "tensors/ruler.pt": r_sha,
+            "tensors/ref.pt": same_sha,
+            "tensors/cand.pt": same_sha,
+        },
+    )
+    assert full_rep["verdict"] == "PASS" and full_rep["passed"] is True
+
+    aliased_rec = {
+        **rec,
+        "artifacts": {
+            **rec["artifacts"],
+            "candidate": {**rec["artifacts"]["candidate"], "retained_path": "tensors/ref.pt"},
+        },
+    }
+    with pytest.raises(ValueError, match="distinct \\(retained_path, key\\)"):
+        summarize(
+            [aliased_rec],
+            CONTRACT,
+            GATE,
+            dataset=DATASET,
+            retained_evidence={"tensors/ruler.pt": r_sha, "tensors/ref.pt": same_sha},
+        )
+
+    packed_sha = "3" * 64
+    cand_sha = "4" * 64
+    packed_rec = {
+        **_measured_record("packed_refs", ratio=0.1),
+        "artifacts": {
+            "ruler": {
+                "dtype": "float64",
+                "shape": [4, 8],
+                "sha256": packed_sha,
+                "retained_path": "tensors/refs.pt",
+                "key": "ruler",
+            },
+            "precision_ref": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": packed_sha,
+                "retained_path": "tensors/refs.pt",
+                "key": "precision_ref",
+            },
+            "candidate": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": cand_sha,
+                "retained_path": "tensors/cand.pt",
+            },
+        },
+    }
+    packed_rep = summarize(
+        [packed_rec],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+        retained_evidence={"tensors/refs.pt": packed_sha, "tensors/cand.pt": cand_sha},
+    )
+    assert packed_rep["verdict"] == "PASS" and packed_rep["passed"] is True
 
 
 def test_compare_tensors_verifies_file_hashes_and_weights_only_loading(tmp_path):
@@ -733,6 +855,22 @@ def test_compare_tensors_verifies_file_hashes_and_weights_only_loading(tmp_path)
     )
     assert corrupt_report["verdict"] == "INCONCLUSIVE"
     assert corrupt_report["samples"][0]["reasons"][0].startswith("candidate_undecodable:")
+
+    oversized_report = compare_tensors(
+        [step_entry], CONTRACT, GATE, dataset=DATASET, step_dir=step_dir, max_bytes=16
+    )
+    assert oversized_report["verdict"] == "INCONCLUSIVE"
+    assert oversized_report["samples"][0]["reasons"][0].startswith("ruler_undecodable:")
+
+    aliased_step_entry = {
+        **step_entry,
+        "candidate": {"path": step_paths["ref"], "control": CONTROL},
+    }
+    aliased_report = compare_tensors(
+        [aliased_step_entry], CONTRACT, GATE, dataset=DATASET, step_dir=step_dir
+    )
+    assert aliased_report["verdict"] == "INCONCLUSIVE"
+    assert aliased_report["samples"][0]["reasons"] == ["duplicate_role_locator: candidate"]
 
     with pytest.raises(ValueError, match="inside step_dir"):
         compare_tensors(

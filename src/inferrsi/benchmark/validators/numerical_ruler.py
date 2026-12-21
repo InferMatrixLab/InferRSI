@@ -60,6 +60,7 @@ _MANTISSA_BITS = {
     "float8_e5m2fnuz": 2,
 }
 _QUANTILE_SUBSAMPLE_LIMIT = 1 << 22
+MAX_TENSOR_BYTES = 64 << 20
 _TINY = 1e-300
 
 DEFINITIONS = {
@@ -253,6 +254,21 @@ class NumericalRulerGate:
         }
 
 
+def _check_step_rel_path(rel_name: object, owner: str) -> str:
+    if (
+        not isinstance(rel_name, str)
+        or not rel_name
+        or "\x00" in rel_name
+        or "\\" in rel_name
+        or rel_name.startswith("/")
+    ):
+        raise ValueError(f"Invalid step-relative evidence path in {owner}: {rel_name!r}")
+    parts = PurePosixPath(rel_name).parts
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"Invalid step-relative evidence path in {owner}: {rel_name!r}")
+    return rel_name
+
+
 @dataclass(frozen=True, eq=False)
 class TensorArtifact:
     tensor: object
@@ -260,6 +276,8 @@ class TensorArtifact:
     sha256: str | None = None
     valid_tokens: int | None = None
     padding_dim: int = 0
+    retained_path: str | None = None
+    key: str | None = None
 
     def __post_init__(self):
         dtype_name = _canonical_dtype_name(getattr(self.tensor, "dtype", None))
@@ -281,6 +299,10 @@ class TensorArtifact:
                 or not 0 <= self.valid_tokens <= int(shape[self.padding_dim])
             ):
                 raise ValueError("valid_tokens must be an integer within shape[padding_dim]")
+        if self.retained_path is not None:
+            _check_step_rel_path(self.retained_path, "TensorArtifact.retained_path")
+        if self.key is not None and (not isinstance(self.key, str) or not self.key):
+            raise ValueError("TensorArtifact key must be None or a nonempty string")
         if self.sha256 is None:
             # In-memory digest over raw buffer bytes; file-backed step evidence uses load_tensor().
             cpu_t = self.tensor.detach().cpu().contiguous()
@@ -310,12 +332,19 @@ def load_tensor(
     key: str | None = None,
     valid_tokens: int | None = None,
     padding_dim: int = 0,
+    retained_path: str | None = None,
+    max_bytes: int = MAX_TENSOR_BYTES,
 ) -> TensorArtifact:
     import torch
 
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+        raise ValueError("max_bytes must be a positive integer")
     path = Path(path)
     if path.is_symlink():
         raise ValueError("Tensor path must not be a symbolic link")
+    size = path.stat().st_size
+    if size <= 0 or size > max_bytes:
+        raise ValueError(f"Tensor artifact size {size} is empty or exceeds max_bytes ({max_bytes})")
     digest = sha256(path)
     payload = torch.load(path, map_location="cpu", weights_only=True)
     if key is not None:
@@ -330,6 +359,8 @@ def load_tensor(
         sha256=digest,
         valid_tokens=valid_tokens,
         padding_dim=padding_dim,
+        retained_path=retained_path,
+        key=key,
     )
 
 
@@ -340,6 +371,8 @@ def _artifact_meta(artifact: TensorArtifact) -> dict:
         "shape": list(artifact.shape_tuple),
         "valid_tokens": artifact.valid_tokens,
         "padding_dim": artifact.padding_dim if artifact.valid_tokens is not None else None,
+        "retained_path": artifact.retained_path,
+        "key": artifact.key,
     }
 
 
@@ -766,7 +799,9 @@ def _aggregate_violations(median_metrics: Mapping, limit: float) -> list[str]:
     ]
 
 
-def _validate_sample_artifacts(sample: Mapping) -> set[str]:
+def _validate_sample_artifacts(
+    sample: Mapping,
+) -> tuple[set[str], list[tuple[str | None, str]]]:
     artifacts = sample.get("artifacts")
     required_roles = {"ruler", "precision_ref", "candidate"}
     if sample.get("status") == "MEASURED":
@@ -775,23 +810,43 @@ def _validate_sample_artifacts(sample: Mapping) -> set[str]:
                 f"measured sample {sample['id']} requires ruler, precision_ref, and candidate"
             )
     if artifacts is None:
-        return set()
+        return set(), []
     if not isinstance(artifacts, Mapping):
         raise ValueError("sample artifacts must be a mapping")
     digests: set[str] = set()
+    bindings: list[tuple[str | None, str]] = []
+    seen_locators: set[tuple[str, str | None]] = set()
     for role, meta in artifacts.items():
         if role == "metamorphic":
             if not isinstance(meta, Mapping):
                 raise ValueError("sample metamorphic artifacts must be a mapping")
-            entries = meta.values()
+            entries = [(f"metamorphic[{k}]", v) for k, v in meta.items()]
         else:
-            entries = (meta,)
-        for item in entries:
+            entries = [(role, meta)]
+        for role_label, item in entries:
             if not isinstance(item, Mapping) or item.get("dtype") not in SUPPORTED_DTYPES:
-                raise ValueError(f"sample {sample['id']} artifact {role} requires a valid dtype")
-            _check_digest(item.get("sha256"), f"sample[{sample['id']}].{role}", required=True)
+                raise ValueError(
+                    f"sample {sample['id']} artifact {role_label} requires a valid dtype"
+                )
+            _check_digest(item.get("sha256"), f"sample[{sample['id']}].{role_label}", required=True)
+            ret_path = item.get("retained_path")
+            item_key = item.get("key")
+            if item_key is not None and (not isinstance(item_key, str) or not item_key):
+                raise ValueError(
+                    f"sample {sample['id']} artifact {role_label} key must be None or nonempty str"
+                )
+            if ret_path is not None:
+                _check_step_rel_path(ret_path, f"sample[{sample['id']}].{role_label}.retained_path")
+                locator = (ret_path, item_key)
+                if locator in seen_locators:
+                    raise ValueError(
+                        f"sample {sample['id']} roles must use distinct (retained_path, key) "
+                        f"locators, duplicate {locator!r}"
+                    )
+                seen_locators.add(locator)
             digests.add(item["sha256"])
-    return digests
+            bindings.append((ret_path, item["sha256"]))
+    return digests, bindings
 
 
 def _validate_retained_evidence(
@@ -804,17 +859,7 @@ def _validate_retained_evidence(
         raise ValueError("retained_evidence must be a mapping of step-relative paths to sha256")
     checked: dict[str, str] = {}
     for rel_name, digest in retained_evidence.items():
-        if (
-            not isinstance(rel_name, str)
-            or not rel_name
-            or "\x00" in rel_name
-            or "\\" in rel_name
-            or rel_name.startswith("/")
-        ):
-            raise ValueError(f"Invalid step-relative evidence path: {rel_name!r}")
-        parts = PurePosixPath(rel_name).parts
-        if not parts or any(part in ("", ".", "..") for part in parts):
-            raise ValueError(f"Invalid step-relative evidence path: {rel_name!r}")
+        _check_step_rel_path(rel_name, "retained_evidence")
         _check_digest(digest, f"retained_evidence[{rel_name}]", required=True)
         if digest not in recorded_digests:
             raise ValueError(
@@ -832,6 +877,7 @@ def summarize(
     dataset: str,
     retained_evidence: Mapping | None = None,
 ) -> dict:
+    """Aggregate sample records in memory; only compare_tensors(..., step_dir=...) reads disk."""
     if not isinstance(dataset, str) or not dataset.strip():
         raise ValueError("A frozen dataset identity is required")
     if not isinstance(records, list) or not records:
@@ -846,8 +892,11 @@ def summarize(
 
     samples = []
     recorded_digests: set[str] = set()
+    all_bindings: list[tuple[str | None, str]] = []
     for record in records:
-        recorded_digests.update(_validate_sample_artifacts(record))
+        digests, bindings = _validate_sample_artifacts(record)
+        recorded_digests.update(digests)
+        all_bindings.extend(bindings)
         status = record.get("status")
         if status == "MEASURED":
             metrics = record.get("metrics")
@@ -897,7 +946,14 @@ def summarize(
         verdict = "FAIL"
     elif "INCONCLUSIVE" in statuses:
         verdict = "INCONCLUSIVE"
-    elif not checked_retained or not (recorded_digests <= set(checked_retained.values())):
+    elif (
+        not checked_retained
+        or not all_bindings
+        or any(
+            ret_path is None or checked_retained.get(ret_path) != digest
+            for ret_path, digest in all_bindings
+        )
+    ):
         verdict = "INCONCLUSIVE"
         reasons.append("missing_or_incomplete_retained_evidence")
     else:
@@ -966,7 +1022,10 @@ def compare_tensors(
     *,
     dataset: str,
     step_dir: Path | None = None,
+    max_bytes: int = MAX_TENSOR_BYTES,
 ) -> dict:
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+        raise ValueError("max_bytes must be a positive integer")
     if not isinstance(samples, list) or not samples:
         raise ValueError("At least one sample is required")
     step_resolved = None
@@ -1006,6 +1065,7 @@ def compare_tensors(
     for sample in samples:
         loaded = {}
         reasons = []
+        sample_locators: set[tuple[str, str | None]] = set()
         roles = [("ruler", sample["ruler"]), ("precision_ref", sample["precision_ref"]),
                  ("candidate", sample["candidate"])]
         if sample.get("scale") is not None:
@@ -1014,6 +1074,12 @@ def compare_tensors(
         for role, entry in roles:
             file_path = Path(entry["path"])
             rel_key = _step_relative_key(file_path, step_resolved) if step_resolved else None
+            if rel_key is not None:
+                locator = (rel_key, entry.get("key"))
+                if locator in sample_locators:
+                    reasons.append(f"duplicate_role_locator: {role}")
+                    continue
+                sample_locators.add(locator)
             if not file_path.is_file():
                 reasons.append(f"{role}_missing")
                 continue
@@ -1024,6 +1090,8 @@ def compare_tensors(
                     key=entry.get("key"),
                     valid_tokens=entry.get("valid_tokens"),
                     padding_dim=entry.get("padding_dim", 0),
+                    retained_path=rel_key,
+                    max_bytes=max_bytes,
                 )
             except _LOAD_ERRORS as error:
                 reasons.append(f"{role}_undecodable: {type(error).__name__}")
@@ -1045,6 +1113,12 @@ def compare_tensors(
             entry = meta_entries[rule.name]
             file_path = Path(entry["path"])
             rel_key = _step_relative_key(file_path, step_resolved) if step_resolved else None
+            if rel_key is not None:
+                locator = (rel_key, entry.get("key"))
+                if locator in sample_locators:
+                    reasons.append(f"duplicate_role_locator: metamorphic[{rule.name}]")
+                    continue
+                sample_locators.add(locator)
             if not file_path.is_file():
                 reasons.append(f"metamorphic[{rule.name}]_missing")
                 continue
@@ -1055,6 +1129,8 @@ def compare_tensors(
                     key=entry.get("key"),
                     valid_tokens=entry.get("valid_tokens"),
                     padding_dim=entry.get("padding_dim", 0),
+                    retained_path=rel_key,
+                    max_bytes=max_bytes,
                 )
             except _LOAD_ERRORS as error:
                 reasons.append(f"metamorphic[{rule.name}]_undecodable: {type(error).__name__}")
