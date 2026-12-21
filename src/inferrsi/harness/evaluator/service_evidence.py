@@ -215,6 +215,27 @@ def _box_ready(root, plan, record, execution, ready, receipt):
     windows = box["drain_window_verification"]
     stages = windows["stages"]
     native_ranks = plan["box_round"].get("native_tensor_parallel_size")
+    pd_ranks = plan["box_round"].get("pd_ranks")
+    valid_pd_ranks = (
+        isinstance(pd_ranks, dict)
+        and bool(pd_ranks)
+        and all(
+            isinstance(name, str)
+            and bool(name)
+            and isinstance(info, dict)
+            and set(info) == {"role", "ranks"}
+            and info["role"] in ("prefill", "decode")
+            and type(info["ranks"]) is int
+            and info["ranks"] > 0
+            for name, info in pd_ranks.items()
+        )
+        and any(info["role"] == "prefill" for info in pd_ranks.values())
+        and any(info["role"] == "decode" for info in pd_ranks.values())
+    )
+    if native_ranks is not None and pd_ranks is not None:
+        return False
+    if pd_ranks is not None and not valid_pd_ranks:
+        return False
     native_http = windows["mode"] == "native_vllm_pause"
     adapter = plan["box_round"].get("adapter")
     if adapter is not None:
@@ -224,7 +245,7 @@ def _box_ready(root, plan, record, execution, ready, receipt):
         witnesses = box["check"]["details"]["witnesses"]
         if (
             not native_http
-            or type(native_ranks) is not int
+            or (type(native_ranks) is not int and not valid_pd_ranks)
             or plan["evaluation_settings"]["box_adapter"].get("qualified_registration")
             != plan["box_round"]["registration"]
             or not isinstance(runtime_targets, dict)
@@ -237,12 +258,82 @@ def _box_ready(root, plan, record, execution, ready, receipt):
             or box.get("runtime_targets") != runtime_targets
             or not all(
                 witnesses.get(f"{module}:{target}", {}).get(
-                    "policy_satisfied" if native_ranks > 1 else "hit"
+                    "policy_satisfied" if (valid_pd_ranks or native_ranks > 1) else "hit"
                 ) is True
                 for module, targets in runtime_targets.items() for target in targets
             )
         ):
             return False
+    if pd_ranks is not None:
+        workers = box.get("workers")
+        check = box["check"]["details"]
+        pd_processes = box.get("pd_processes")
+        expected_slots = [
+            (side, rank)
+            for side, info in pd_ranks.items()
+            for rank in range(info["ranks"])
+        ]
+        if (
+            not native_http
+            or not isinstance(workers, list)
+            or len(workers) != len(expected_slots)
+            or [(w.get("side"), w.get("rank")) for w in workers] != expected_slots
+            or not isinstance(pd_processes, dict)
+            or set(pd_processes) != set(pd_ranks)
+            or any(
+                not isinstance(proc, dict)
+                or type(proc.get("pid")) is not int
+                or proc["pid"] <= 0
+                or type(proc.get("process_group_id")) is not int
+                or proc["process_group_id"] <= 0
+                or not isinstance(proc.get("workers"), list)
+                or [(w.get("rank"), w.get("pid")) for w in proc["workers"]]
+                != [(w.get("rank"), w.get("pid")) for w in workers if w.get("side") == side]
+                for side, proc in pd_processes.items()
+            )
+            or box["check"]["code"] != "ok"
+            or box["check"]["identity"] != identity
+            or windows["control_plane"] != "native_http"
+            or windows["check_transaction_id"] != box["check"]["transaction_id"]
+            or check.get("witness_policy") != "all_ranks"
+            or not check.get("kv_handoff_witness")
+        ):
+            return False
+        pids = {worker.get("pid") for worker in workers}
+        owner_pids = {proc["pid"] for proc in pd_processes.values()} | {owner["pid"]}
+        if (
+            len(pids) != len(expected_slots)
+            or any(type(pid) is not int or pid <= 0 or pid in owner_pids for pid in pids)
+            or any(
+                check["participants"]
+                .get(f"{worker['side']}/workers/rank0:{worker['rank']}", {})
+                .get("pid")
+                != worker["pid"]
+                for worker in workers
+            )
+        ):
+            return False
+        if adapter is not None:
+            switches = box.get("measurement_instrumentation")
+            reset_items = box["evaluation_reset"]["details"]["reset_items"]
+            if (
+                not isinstance(switches, list)
+                or len(switches) != len(workers)
+                or any(
+                    not isinstance(switch, dict)
+                    or switch.get("side") != worker["side"]
+                    or type(switch.get("rank")) is not int
+                    or type(switch.get("pid")) is not int
+                    or switch.get("enabled") is not False
+                    or switch.get("identity") != identity
+                    or type(switch["identity"]["generation"]) is not int
+                    or switch.get("rank") != worker["rank"]
+                    or switch.get("pid") != worker["pid"]
+                    or switch.get("reset_items") != reset_items
+                    for switch, worker in zip(switches, workers)
+                )
+            ):
+                return False
     if native_ranks is not None:
         workers = box["workers"]
         check = box["check"]["details"]

@@ -2613,3 +2613,652 @@ def test_pd_cli_screen_xpyd_2p1d_and_1p2d_decode_aclgraph(tmp_path, monkeypatch,
         assert len(check["kv_handoff_witness"]) == 2
         d_rows = [r for r in check["participants"].values() if r["side"].startswith("decode-")]
         assert len(d_rows) == 2 and all(r.get("replay_buckets") for r in d_rows)
+
+
+def _alloc_free_ports(count: int) -> list[int]:
+    sockets = []
+    ports = []
+    try:
+        for _ in range(count):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(("127.0.0.1", 0))
+            ports.append(sock.getsockname()[1])
+            sockets.append(sock)
+    finally:
+        for sock in sockets:
+            sock.close()
+    return ports
+
+
+def _install_fake_npu_smi(tmp_path: Path, monkeypatch, devices=(0, 1, 2, 3)) -> None:
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for dev in devices:
+        lines.append(f"| {dev} NPU | OK |")
+        lines.append("| 0 | 8 / 65536 |")
+    for dev in devices:
+        lines.append(f"| No running processes found in NPU {dev} |")
+    script = fake_bin / "npu-smi"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        f"print({chr(10).join(lines)!r})\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", str(fake_bin) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", ",".join(str(d) for d in devices))
+
+
+def _pd_formal_campaign(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    pd_plan: dict,
+    decode_graph: bool = False,
+    release_old: bool = False,
+):
+    from inferrsi.harness.executor.device_lease import BOX_LEASE_DIR_ENV
+
+    devices = sorted(
+        {
+            dev
+            for role in ("prefill", "decode")
+            for row in (pd_plan[role] if isinstance(pd_plan[role], list) else [pd_plan[role]])
+            for dev in row["devices"]
+        }
+    )
+    _install_fake_npu_smi(tmp_path, monkeypatch, devices=devices)
+    lease = DeviceLease(tmp_path / "leases")
+    monkeypatch.setenv(BOX_LEASE_DIR_ENV, str(lease.directory))
+
+    repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
+    repo.mkdir(parents=True)
+    protocol.mkdir(parents=True)
+    _git(repo, "init", "-q")
+    fixture_src = (NATIVE_FIXTURE_DIR / "native_fixture.py").read_text(encoding="utf-8")
+    (repo / "fake_jit.py").write_text(
+        (NATIVE_FIXTURE_DIR / "fake_jit.py").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    pkg = repo / "vllm_ascend"
+    pkg.mkdir()
+    (pkg / "__init__.py").touch()
+    for name in ("shared", "prefill", "decode"):
+        (pkg / f"{name}.py").write_text(
+            f"def render(value):\n    return value + {int(name == 'shared')}\n",
+            encoding="utf-8",
+        )
+    kv_pkg = pkg / "distributed" / "kv_transfer"
+    kv_pkg.mkdir(parents=True)
+    (pkg / "distributed" / "__init__.py").touch()
+    (kv_pkg / "__init__.py").touch()
+    (kv_pkg / "mooncake.py").write_text("def transfer_hook():\n    return 1\n", encoding="utf-8")
+    baseline = _commit(repo, "native_fixture.py", fixture_src)
+
+    http_cli = tmp_path / "vllm-http-cli"
+    http_cli.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        f"sys.path.append({str(NATIVE_FIXTURE_DIR)!r})\n"
+        "from test_native_http_lab import _serve_public_http\n"
+        "if __name__ == '__main__':\n"
+        "    _serve_public_http(sys.argv[1:])\n",
+        encoding="utf-8",
+    )
+    http_cli.chmod(0o700)
+    (protocol / "protocol.py").write_text(_NATIVE_PROTOCOL_SCRIPT, encoding="utf-8")
+    base_srv = protocol / "independent_srv.py"
+    base_srv.write_text(
+        "import json, os, sys\n"
+        "from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n"
+        "from pathlib import Path\n"
+        "import native_fixture\n"
+        "from inferrsi.harness.records.atomic_json import atomic_write_json\n"
+        "receipt_path = Path(sys.argv[1])\n"
+        "binding = json.loads(Path(os.environ['INFERRSI_ATTEMPT_REQUEST']).read_text())\n"
+        "loaded_root = str(Path(native_fixture.__file__).resolve().parent)\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *a): pass\n"
+        "    def do_GET(self):\n"
+        "        self.send_response(200); self.end_headers()\n"
+        "    def do_POST(self):\n"
+        "        n = int(self.headers.get('Content-Length', '0'))\n"
+        "        self.rfile.read(n)\n"
+        "        toks = [native_fixture.render_token(0), native_fixture.render_token(1)]\n"
+        "        body = json.dumps({'choices': [{'token_ids': toks}]}).encode()\n"
+        "        self.send_response(200); self.send_header('Content-Length', str(len(body)))\n"
+        "        self.end_headers(); self.wfile.write(body)\n"
+        "with ThreadingHTTPServer(('127.0.0.1', 0), H) as s:\n"
+        "    atomic_write_json(receipt_path, {'endpoint': f'http://127.0.0.1:{s.server_port}',\n"
+        "        'owner_pid': os.getpid(), 'loaded_root': loaded_root,\n"
+        "        'loaded_revision': binding['revision']})\n"
+        "    s.serve_forever()\n",
+        encoding="utf-8",
+    )
+
+    configuration = settings()
+    configuration["commands"] = {
+        "precheck": ["{python}", "{protocol}/protocol.py", "precheck",
+                     "{service_receipt}", "{result}"],
+        "service": ["{python}", "{protocol}/independent_srv.py", "{service_receipt}"],
+        "ready": ["{python}", "{protocol}/protocol.py", "ready",
+                  "{service_receipt}", "{result}"],
+        "warmup": ["{python}", "{protocol}/protocol.py", "warmup",
+                   "{service_receipt}", "{result}"],
+        "measure": ["{python}", "{protocol}/protocol.py", "measure",
+                    "{service_receipt}", "{result}"],
+        "quality": ["{python}", "{protocol}/protocol.py", "quality",
+                    "{service_receipt}", "{result}"],
+        "profile": ["{python}", "{protocol}/protocol.py", "profile",
+                    "{service_receipt}", "{result}"],
+        "stop": ["{python}", "{protocol}/protocol.py", "stop",
+                 "{service_receipt}", "{result}"],
+    }
+    configuration["conditions"]["effective_config"] = {"native": True, "pd": True}
+    configuration["reference_guard"] = {"disabled": True, "reason": "CPU PD fixture"}
+    configuration["sampling"]["baseline"]["repetitions"] = 1
+    configuration["sampling"]["candidate"]["repetitions"] = 1
+    configuration["sampling"]["stage_timeout_seconds"] = 20.0
+    configuration["scenarios"] = [
+        {"id": "a", "workload": "synthetic", "requests": 1, "required_successes": 1}
+    ]
+    configuration["quality"]["samples"] = 1
+    configuration["objectives"] = [{**configuration["objectives"][0], "id": "latency"}]
+    configuration["ranking"] = ["latency"]
+
+    shared_engine_args = {"enforce_eager": True}
+    if decode_graph:
+        shared_engine_args["speculative_config"] = {
+            "method": "mtp",
+            "num_speculative_tokens": 3,
+        }
+    adapter = {
+        "id": "cpu-pd-formal-runtime",
+        "qualification": "CPU PD HTTP fixture",
+        "round_qualification": "CPU managed PD rounds",
+        "device": f"npu-{devices[0]}",
+        "workload": "generate",
+        "workload_input": {
+            "prompt": "graph-narrow",
+            "sampling_params": {"max_tokens": 2, "temperature": 0},
+            "witness_policy": "all_ranks",
+        },
+        "reset_items": ["requests", "prefix_cache", "connector"],
+        "warmup_requests": 1,
+        "participant": "pd",
+        **(
+            {"rebuild": ["recapture"], "sizes": [1], "release_old": release_old}
+            if decode_graph
+            else {}
+        ),
+        "native_serve": {
+            "backend": "vllm_ascend",
+            "model": "fixture",
+            "executable": str(http_cli),
+            "drain": "quiesce",
+            "engine_args": shared_engine_args,
+            "env": {
+                "PYTHONPATH": str(SRC_DIR),
+                "BOX_HTTP_FIXTURE_FLAGS": json.dumps({"state_dir": str(tmp_path)}),
+            },
+            "source_roots": {"vllm_ascend": "{candidate}/vllm_ascend"},
+            "pd": pd_plan,
+        },
+    }
+    configuration["box_adapter"] = adapter
+    adapter["qualified_registration"] = runtime_box_round_adapter(
+        adapter,
+        conditions=conditions_digest(configuration["conditions"]),
+        protocol=protocol_digest(protocol, configuration, python=sys.executable, prefix=[]),
+    ).registration
+
+    config_path = tmp_path / "evaluation.json"
+    atomic_write_json(config_path, configuration)
+    instructions = tmp_path / "TASK.md"
+    instructions.write_text("CPU PD formal async Box fixture.\n", encoding="utf-8")
+    review = service_review(
+        root, configuration["conditions"], baseline, configuration, protocol,
+        python=sys.executable, evaluation_prefix=[],
+    )
+    include = ["native_fixture.py", "fake_jit.py", "vllm_ascend"]
+    args = [
+        "session", "start", "project", "--session", str(root), "--repo", str(repo),
+        *[arg for path in include for arg in ("--include", path)],
+        "--protocol", str(protocol),
+        "--instructions", str(instructions), "--evaluation-config", str(config_path),
+        "--target-review", str(review), "--rounds", "4", "--max-minutes", "4",
+        "--evaluation-timeout-seconds", "45", "--final-reserve-seconds", "30",
+        "--python", sys.executable,
+    ]
+    assert cli_main(approved_start(args, overrides={"protocol.hot_reload_box": "on"})) == 0
+    _op(BaselineSession(session=root))
+    _op(DiagnoseSession(
+        session=root, bottleneck="PD decode op", evidence=diagnosis_evidence(root),
+    ))
+    return root, repo, baseline, lease
+
+
+def test_pd_formal_box_round_async_1p1d_decode_aclgraph_and_xpyd_resident_reuse(
+    tmp_path, monkeypatch, capsys
+):
+    from inferrsi.harness.executor.device_lease import LeaseError
+
+    def run_cli(argv):
+        capsys.readouterr()
+        code = cli_main(argv)
+        out = capsys.readouterr()
+        assert code == 0, out.err
+        return json.loads(out.out)
+
+    # Part A: 1P1D Decode ACLGraph + MTP + release_old=True with --async + multi-round reuse.
+    dir_a = tmp_path / "formal_1p1d_graph"
+    dir_a.mkdir()
+    p_port, d_port = _alloc_free_ports(2)
+    plan_1p1d = {
+        "prefill": {"devices": [0, 1], "kv_port": p_port, "prefix_caching": True},
+        "decode": {
+            "devices": [2, 3],
+            "kv_port": d_port,
+            "prefix_caching": False,
+            "enforce_eager": False,
+            "compilation_config": {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
+        },
+        "kv_lease_duration": 20,
+        "idle_hbm_mb": {"0": 100, "1": 100, "2": 100, "3": 100},
+    }
+    root_a, repo_a, base_a, lease_a = _pd_formal_campaign(
+        dir_a, monkeypatch, pd_plan=plan_1p1d, decode_graph=True, release_old=True
+    )
+    try:
+        plan_doc_a = service_io.read(root_a / "plan.json")
+        assert plan_doc_a["box_round"]["pd_ranks"] == {
+            "prefill": {"role": "prefill", "ranks": 2},
+            "decode": {"role": "decode", "ranks": 2},
+        }
+        assert "native_tensor_parallel_size" not in plan_doc_a["box_round"]
+
+        # Round 1: shared edit (latency 80.0 < 100.0 -> PASS, selected=True).
+        cand1 = dir_a / "cand1"
+        _git(repo_a, "worktree", "add", "--quiet", "--detach", str(cand1), base_a)
+        rev1 = _commit(cand1, "vllm_ascend/shared.py", "def render(value):\n    return value + 6\n")
+        submit1 = run_cli([
+            "session", "round", "--session", str(root_a), "--candidate", str(cand1),
+            "--hypothesis", "Optimize shared op", "--async",
+        ])
+        assert (
+            submit1["status"] == "submitted"
+            and submit1["snapshot_committed"] is True
+            and submit1["attempt_id"]
+        )
+        measured1 = run_cli([
+            "session", "wait", "--session", str(root_a),
+            "--until", "measured", "--attempt", submit1["attempt_id"], "--timeout", "40",
+        ])
+        assert measured1["reached"] in ("measured", "quality", "settling", "settled")
+        settled1 = run_cli([
+            "session", "wait", "--session", str(root_a),
+            "--until", "settled", "--attempt", submit1["attempt_id"], "--timeout", "40",
+        ])
+        assert (
+            settled1["authoritative"] is True
+            and settled1["verdict"] == "PASS"
+            and settled1["observation"]["selected"] is True
+        )
+        state_a = service_io.read(root_a / "state.json")
+        r1 = state_a["attempts"][-1]
+        assert evaluation_reason(root_a, plan_doc_a, r1) is None
+        run1 = r1["execution"]
+        assert run1["evaluation_path"] == "box" and run1["cleanup_verified"] is True
+        assert run1["resident"]["reused"] is False
+        box1 = run1["box"]
+        assert box1["install"]["details"]["graphs"]["captured_sizes"] == [1]
+        assert box1["install"]["details"]["graphs"]["release_old"] is True
+        assert box1["install"]["details"]["first_bindings"] == ["vllm_ascend.shared"]
+        assert len(box1["measurement_instrumentation"]) == 4
+        assert all(s["enabled"] is False for s in box1["measurement_instrumentation"])
+        assert len(box1["check"]["details"]["kv_handoff_witness"]) == 2
+        owner1 = read_owner_record(root_a)
+        assert owner1["state"] == "idle_ready"
+        assert owner1["lease_devices"] == ["npu-0", "npu-1", "npu-2", "npu-3"]
+        assert owner1["pd_devices"] == {"prefill": [0, 1], "decode": [2, 3]}
+        assert owner1["patch_stack"] == [box1["patch_id"]]
+        for dev in ("npu-0", "npu-1", "npu-2", "npu-3"):
+            with pytest.raises(LeaseError, match="busy"):
+                with lease_a.acquire(dev):
+                    pytest.fail(f"expected {dev} to be leased by PD resident supervisor")
+
+        # Round 2: stacked decode-only edit (latency 60.0 < 80.0 -> PASS, selected=True, reused!).
+        cand2 = dir_a / "cand2"
+        _git(repo_a, "worktree", "add", "--quiet", "--detach", str(cand2), rev1)
+        rev2 = _commit(cand2, "vllm_ascend/decode.py", "def render(value):\n    return value + 2\n")
+        submit2 = run_cli([
+            "session", "round", "--session", str(root_a), "--candidate", str(cand2),
+            "--hypothesis", "Optimize decode op", "--async",
+        ])
+        settled2 = run_cli([
+            "session", "wait", "--session", str(root_a),
+            "--until", "settled", "--attempt", submit2["attempt_id"], "--timeout", "40",
+        ])
+        assert (
+            settled2["authoritative"] is True
+            and settled2["verdict"] == "PASS"
+            and settled2["observation"]["selected"] is True
+        )
+        r2 = service_io.read(root_a / "state.json")["attempts"][-1]
+        assert evaluation_reason(root_a, plan_doc_a, r2) is None
+        run2 = r2["execution"]
+        assert run2["evaluation_path"] == "box" and run2["resident"]["reused"] is True
+        box2 = run2["box"]
+        assert box2["pd_processes"] == box1["pd_processes"]
+        assert box2["workers"] == box1["workers"]
+        assert box2["install"]["details"]["first_bindings"] == ["vllm_ascend.decode"]
+        assert box2["install"]["details"]["runtime_targets"] == {"vllm_ascend.decode": ["render"]}
+        owner2 = read_owner_record(root_a)
+        assert owner2["patch_stack"] == [box1["patch_id"], box2["patch_id"]]
+
+        # Round 3: regressed decode-only edit (latency 100.0 -> FAIL, rolled back with recapture!).
+        cand3 = dir_a / "cand3"
+        _git(repo_a, "worktree", "add", "--quiet", "--detach", str(cand3), rev2)
+        _commit(cand3, "vllm_ascend/decode.py", "def render(value):\n    return value + 1\n")
+        submit3 = run_cli([
+            "session", "round", "--session", str(root_a), "--candidate", str(cand3),
+            "--hypothesis", "Regressed decode tweak", "--async",
+        ])
+        settled3 = run_cli([
+            "session", "wait", "--session", str(root_a),
+            "--until", "settled", "--attempt", submit3["attempt_id"], "--timeout", "40",
+        ])
+        assert (
+            settled3["authoritative"] is True
+            and settled3["verdict"] == "FAIL"
+            and settled3["observation"]["selected"] is False
+        )
+        r3 = service_io.read(root_a / "state.json")["attempts"][-1]
+        run3 = r3["execution"]
+        assert run3["evaluation_path"] == "box" and run3["resident"]["reused"] is True
+        box3 = run3["box"]
+        assert box3["uninstall"]["details"]["graphs"]["captured_sizes"] == [1]
+        assert box3["uninstall"]["details"]["graphs"]["release_old"] is True
+        assert len(box3["rollback_instrumentation"]) == 4
+        assert read_owner_record(root_a)["patch_stack"] == [box1["patch_id"], box2["patch_id"]]
+
+        assert retire_resident_box(root_a) is True
+        assert read_owner_record(root_a) is None
+        for dev in ("npu-0", "npu-1", "npu-2", "npu-3"):
+            with lease_a.acquire(dev):
+                pass
+    finally:
+        retire_resident_box(root_a)
+
+    # Part B: 2P1D xPyD formal box_round + --async + resident reuse + forbidden kv_transfer edit.
+    dir_b = tmp_path / "formal_2p1d_xpyd"
+    dir_b.mkdir()
+    p0_port, p1_port, d_port_b = _alloc_free_ports(3)
+    plan_2p1d = {
+        "prefill": [
+            {"devices": [0], "kv_port": p0_port, "prefix_caching": True},
+            {"devices": [1], "kv_port": p1_port, "prefix_caching": True},
+        ],
+        "decode": {"devices": [2, 3], "kv_port": d_port_b, "prefix_caching": False},
+        "kv_lease_duration": 20,
+    }
+    root_b, repo_b, base_b, lease_b = _pd_formal_campaign(
+        dir_b, monkeypatch, pd_plan=plan_2p1d, decode_graph=False
+    )
+    try:
+        plan_doc_b = service_io.read(root_b / "plan.json")
+        assert plan_doc_b["box_round"]["pd_ranks"] == {
+            "prefill-0": {"role": "prefill", "ranks": 1},
+            "prefill-1": {"role": "prefill", "ranks": 1},
+            "decode": {"role": "decode", "ranks": 2},
+        }
+        cand_b1 = dir_b / "cand_b1"
+        _git(repo_b, "worktree", "add", "--quiet", "--detach", str(cand_b1), base_b)
+        rev_b1 = _commit(
+            cand_b1, "vllm_ascend/shared.py", "def render(value):\n    return value + 6\n"
+        )
+        sub_b1 = run_cli([
+            "session", "round", "--session", str(root_b), "--candidate", str(cand_b1),
+            "--hypothesis", "2P1D shared optimization", "--async",
+        ])
+        set_b1 = run_cli([
+            "session", "wait", "--session", str(root_b),
+            "--until", "settled", "--attempt", sub_b1["attempt_id"], "--timeout", "40",
+        ])
+        assert (
+            set_b1["authoritative"] is True
+            and set_b1["verdict"] == "PASS"
+            and set_b1["observation"]["selected"] is True
+        )
+        rb1 = service_io.read(root_b / "state.json")["attempts"][-1]
+        assert evaluation_reason(root_b, plan_doc_b, rb1) is None
+        box_b1 = rb1["execution"]["box"]
+        assert set(box_b1["pd_processes"]) == {"prefill-0", "prefill-1", "decode"}
+        assert {
+            (t["prefill_name"], t["decode_name"]) for t in box_b1["check"]["details"]["transfers"]
+        } == {("prefill-0", "decode"), ("prefill-1", "decode")}
+        assert len(box_b1["measurement_instrumentation"]) == 4
+
+        # Round 2: prefill-only edit reuses 2P1D resident and updates both prefill-0 and prefill-1.
+        cand_b2 = dir_b / "cand_b2"
+        _git(repo_b, "worktree", "add", "--quiet", "--detach", str(cand_b2), rev_b1)
+        _commit(cand_b2, "vllm_ascend/prefill.py", "def render(value):\n    return value + 2\n")
+        sub_b2 = run_cli([
+            "session", "round", "--session", str(root_b), "--candidate", str(cand_b2),
+            "--hypothesis", "2P1D prefill tweak", "--async",
+        ])
+        set_b2 = run_cli([
+            "session", "wait", "--session", str(root_b),
+            "--until", "settled", "--attempt", sub_b2["attempt_id"], "--timeout", "40",
+        ])
+        assert (
+            set_b2["authoritative"] is True
+            and set_b2["verdict"] == "FAIL"
+            and set_b2["observation"]["selected"] is False
+        )
+        rb2 = service_io.read(root_b / "state.json")["attempts"][-1]
+        assert rb2["execution"]["evaluation_path"] == "box"
+        assert rb2["execution"]["resident"]["reused"] is True
+        assert rb2["execution"]["box"]["pd_processes"] == box_b1["pd_processes"]
+        assert rb2["execution"]["box"]["install"]["details"]["first_bindings"] == [
+            "vllm_ascend.prefill"
+        ]
+
+        # Round 3: editing forbidden vllm_ascend.distributed.kv_transfer retires resident -> cold.
+        cand_b3 = dir_b / "cand_b3"
+        _git(repo_b, "worktree", "add", "--quiet", "--detach", str(cand_b3), rev_b1)
+        _commit(
+            cand_b3,
+            "vllm_ascend/distributed/kv_transfer/mooncake.py",
+            "def transfer_hook():\n    return 2\n",
+        )
+        sub_b3 = run_cli([
+            "session", "round", "--session", str(root_b), "--candidate", str(cand_b3),
+            "--hypothesis", "Forbidden kv_transfer edit", "--async",
+        ])
+        run_cli([
+            "session", "wait", "--session", str(root_b),
+            "--until", "settled", "--attempt", sub_b3["attempt_id"], "--timeout", "40",
+        ])
+        rb3 = service_io.read(root_b / "state.json")["attempts"][-1]
+        assert rb3["execution"]["evaluation_path"] == "cold"
+        assert rb3["execution"]["box_fallback"]["reason"] == (
+            "candidate_delta_outside_box_source_scope"
+        )
+        assert rb3["execution"]["box_fallback"]["retirement"]["domain_empty"] is True
+        assert read_owner_record(root_b) is None
+        for dev in ("npu-0", "npu-1", "npu-2", "npu-3"):
+            with lease_b.acquire(dev):
+                pass
+    finally:
+        retire_resident_box(root_b)
+
+
+def test_pd_resident_screen_candidates_reuses_and_reconciles_multi_device_leases(
+    tmp_path, monkeypatch, capsys
+):
+    from inferrsi.harness.executor.serving.box_resident import (
+        OWNER_RECORD_NAME,
+        RESIDENT_MODE,
+        RESIDENT_SCHEMA_VERSION,
+        reconcile_resident_cleanup,
+        write_owner_record,
+    )
+
+    _install_fake_npu_smi(tmp_path, monkeypatch, devices=(0, 1, 2, 3))
+    p_port, d0_port, d1_port = _alloc_free_ports(3)
+    plan_1p2d = {
+        "prefill": {"devices": [0, 1], "kv_port": p_port},
+        "decode": [
+            {"devices": [2], "kv_port": d0_port, "prefix_caching": False},
+            {"devices": [3], "kv_port": d1_port, "prefix_caching": False},
+        ],
+        "kv_lease_duration": 20,
+    }
+    root, baseline, (candidate, _), lease = _native_campaign(
+        tmp_path, pd=True, pd_plan=plan_1p2d, resident=True
+    )
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease.directory))
+    cand2 = tmp_path / "cand-decode"
+    _git(candidate, "worktree", "add", "--quiet", "--detach", str(cand2), baseline)
+    _commit(cand2, "vllm_ascend/decode.py", "def render(value):\n    return value + 7\n")
+    try:
+        capsys.readouterr()
+        assert cli_main([
+            "session", "screen-candidates", "--session", str(root),
+            "--candidate", str(candidate), "--box-lease-dir", str(lease.directory),
+        ]) == 0
+        batch1 = json.loads(capsys.readouterr().out)
+        assert batch1["status"] == "completed"
+        assert batch1["resident_reused"] is False
+        assert batch1["pd_devices"] == {"prefill": [0, 1], "decode-0": [2], "decode-1": [3]}
+
+        assert cli_main([
+            "session", "screen-candidates", "--session", str(root),
+            "--candidate", str(cand2), "--box-lease-dir", str(lease.directory),
+        ]) == 0
+        batch2 = json.loads(capsys.readouterr().out)
+        assert batch2["status"] == "completed"
+        assert batch2["resident_reused"] is True
+        assert batch2["service_id"] == batch1["service_id"]
+        assert batch2["instance_id"] == batch1["instance_id"]
+        assert (
+            batch2["attempts"][0]["execution"]["box"]["pd_processes"]
+            == batch1["attempts"][0]["execution"]["box"]["pd_processes"]
+        )
+        assert retire_resident_box(root) is True
+        assert read_owner_record(root) is None
+    finally:
+        retire_resident_box(root)
+
+    # Multi-device reconcile_resident_cleanup verifies EVERY PD instance owner receipt fail-closed.
+    from inferrsi.harness.executor.device_lease import LeaseError
+
+    def _dead_pid() -> int:
+        proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+        proc.wait(timeout=5)
+        return proc.pid
+
+    rec_root = tmp_path / "reconcile_pd"
+    rec_root.mkdir()
+    rec_lease = DeviceLease(tmp_path / "reconcile_leases")
+    devs = ["npu-0", "npu-1", "npu-2", "npu-3"]
+    pd_devs = {"prefill": [0, 1], "decode-0": [2], "decode-1": [3]}
+    resident_rel = "search/resident-dead"
+    resident_dir = rec_root / resident_rel
+    for dev in devs:
+        rec_lease.quarantine(dev, "injected PD crash")
+    dead_p = _dead_pid()
+    dead_d0 = _dead_pid()
+    dead_d1 = _dead_pid()
+    (resident_dir / "service").mkdir(parents=True)
+    (resident_dir / "service-decode-0").mkdir(parents=True)
+    atomic_write_json(
+        resident_dir / "service/owner.json",
+        {"service_id": "svc-1", "pid": dead_p, "process_group_id": dead_p},
+    )
+    atomic_write_json(
+        resident_dir / "service-decode-0/owner.json",
+        {"service_id": "svc-1", "pid": dead_d0, "process_group_id": dead_d0},
+    )
+    owner_base = {
+        "schema_version": RESIDENT_SCHEMA_VERSION,
+        "mode": RESIDENT_MODE,
+        "state": "unverified_terminal",
+        "path": resident_rel,
+        "service_id": "svc-1",
+        "lease_id": "lease-1",
+        "instance_id": "inst-1",
+        "lease_dir": str(rec_lease.directory.resolve()),
+        "device": "npu-0",
+        "lease_devices": devs,
+        "pd_devices": pd_devs,
+    }
+    proof_base = {
+        "schema_version": 1,
+        "status": "completed",
+        "domain_empty": True,
+        "lease_id": "lease-1",
+        "service_id": "svc-1",
+        "instance_id": "inst-1",
+        "device": "npu-0",
+        "lease_dir": str(rec_lease.directory.resolve()),
+        "lease_devices": devs,
+        "pd_devices": pd_devs,
+    }
+
+    # 1. Started PD group missing decode-1 owner.json MUST keep owner + all quarantines.
+    write_owner_record(rec_root, {**owner_base, "service_pid": dead_p, "service_pgid": dead_p})
+    missing_proof = tmp_path / "missing-member-proof.json"
+    atomic_write_json(missing_proof, {**proof_base, "unstarted_pd_instances": ["decode-1"]})
+    with pytest.raises(ValueError, match="decode-1.*missing verified owner receipt"):
+        reconcile_resident_cleanup(rec_root, missing_proof)
+    assert (rec_root / OWNER_RECORD_NAME).is_file()
+    for dev in devs:
+        with pytest.raises(LeaseError, match="quarantined"):
+            rec_lease.acquire(dev)
+
+    # 2. Partial-startup crash with decode-1 launch marker but missing owner.json fails closed.
+    write_owner_record(rec_root, owner_base)
+    launch_marker = resident_dir / "pd-launch-decode-1.json"
+    atomic_write_json(
+        launch_marker,
+        {"instance": "decode-1", "service_id": "svc-1", "lease_id": "lease-1"},
+    )
+    with pytest.raises(ValueError, match="decode-1.*missing verified owner receipt"):
+        reconcile_resident_cleanup(rec_root, missing_proof)
+    assert (rec_root / OWNER_RECORD_NAME).is_file()
+    for dev in devs:
+        with pytest.raises(LeaseError, match="quarantined"):
+            rec_lease.acquire(dev)
+    launch_marker.unlink()
+
+    # 3. Partial-startup with unstarted decode-1 requires explicit unstarted_pd_instances proof.
+    plain_proof = tmp_path / "plain-proof.json"
+    atomic_write_json(plain_proof, proof_base)
+    with pytest.raises(ValueError, match="decode-1.*missing verified owner receipt"):
+        reconcile_resident_cleanup(rec_root, plain_proof)
+    partial_ok = reconcile_resident_cleanup(rec_root, missing_proof)
+    assert partial_ok["quarantine_cleared"] is True
+    assert not (rec_root / OWNER_RECORD_NAME).exists()
+
+    # 4. Full started PD group with all 3 instance owner receipts clears all 4 device quarantines.
+    for dev in devs:
+        rec_lease.quarantine(dev, "injected full PD crash")
+    write_owner_record(rec_root, {**owner_base, "service_pid": dead_p, "service_pgid": dead_p})
+    (resident_dir / "service-decode-1").mkdir(parents=True)
+    atomic_write_json(
+        resident_dir / "service-decode-1/owner.json",
+        {"service_id": "svc-1", "pid": dead_d1, "process_group_id": dead_d1},
+    )
+    bad_proof = tmp_path / "bad-proof.json"
+    atomic_write_json(bad_proof, {**proof_base, "lease_devices": ["npu-0"]})
+    with pytest.raises(ValueError, match="lease_devices"):
+        reconcile_resident_cleanup(rec_root, bad_proof)
+    reconciled = reconcile_resident_cleanup(rec_root, plain_proof)
+    assert reconciled["quarantine_cleared"] is True
+    assert reconciled["lease_devices"] == devs
+    assert not (rec_root / OWNER_RECORD_NAME).exists()
+    for dev in devs:
+        with rec_lease.acquire(dev):
+            pass

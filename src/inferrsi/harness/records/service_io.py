@@ -277,6 +277,15 @@ def read_verified_round_profile_data(root, registration: str) -> dict:
     payload = dict(data)
     if payload.get("native_serve") is None:
         payload.pop("native_serve", None)
+    if "modules" in payload:
+        if type(payload.get("rebuild")) in (list, tuple) and not payload["rebuild"]:
+            payload.pop("rebuild", None)
+        if payload.get("sizes") is None:
+            payload.pop("sizes", None)
+        if payload.get("release_old") is False:
+            payload.pop("release_old", None)
+        if payload.get("drain_seconds") is None:
+            payload.pop("drain_seconds", None)
     qualification = payload.get("round_qualification")
     if (
         not isinstance(qualification, str)
