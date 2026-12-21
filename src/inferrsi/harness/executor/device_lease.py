@@ -1,7 +1,7 @@
 """Host-local device leases. The key is the caller's device identity, not a CUDA probe."""
 
 import os
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path, PureWindowsPath
 
 from ..records.artifact_primitives import file_lock
@@ -119,14 +119,27 @@ class DeviceLease:
     @contextmanager
     def guard(self, device_id: str):
         """Keep a recovery marker until the owner can prove its resource domain is empty."""
-        with self.acquire(device_id):
-            self.quarantine(device_id, "managed service cleanup remains unverified")
+        with self.guard_many((device_id,)) as proof:
+            yield proof
+
+    @contextmanager
+    def guard_many(self, device_ids):
+        """Take the entire disjoint set before marking any member as in use."""
+        devices = tuple(device_ids)
+        if not devices or len(devices) != len(set(devices)):
+            raise LeaseError("empty or overlapping device lease")
+        with ExitStack() as locks:
+            for device_id in sorted(devices):
+                locks.enter_context(self.acquire(device_id))
+            for device_id in devices:
+                self.quarantine(device_id, "managed service cleanup remains unverified")
             proof = _CleanupProof()
             try:
                 yield proof
             finally:
                 if proof.verified:
-                    self._marker(device_id).unlink()
+                    for device_id in devices:
+                        self._marker(device_id).unlink()
 
     def quarantine(self, device_id: str, reason: str) -> None:
         """Refuse every later acquire of ``device_id`` until the marker file is removed.
