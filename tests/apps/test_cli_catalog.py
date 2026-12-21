@@ -16,8 +16,10 @@ import pytest
 from inferrsi.apps.cli import main
 from inferrsi.apps.cli.arguments import make_spec, parser
 from inferrsi.knowledge import catalog as knowledge_catalog
+from inferrsi.knowledge.atomic import _skill_build
 from inferrsi.knowledge.catalog import get_knowledge, knowledge_records, search_knowledge
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
+from tests.fixtures.skill_catalog import reuse_checkout_catalog
 from tests.fixtures.skill_yaml import reuse_navigation_yaml as reuse_navigation_yaml
 from tests.knowledge.skill_inventory import skill_owners
 
@@ -219,6 +221,27 @@ def test_records_still_reject_unrecognized_or_invalid_data(tmp_path, monkeypatch
         knowledge_records(include_skill_views=False)
 
 
+def test_navigation_catalog_is_scoped_and_rechecks_inputs(monkeypatch, tmp_path):
+    calls = []
+
+    def build(root):
+        calls.append(root)
+        if root != LIBRARY or len(calls) == 1:
+            return None
+        return {"entry": str(len(calls))}
+
+    monkeypatch.setattr(_skill_build, "checkout_catalog", build)
+    with pytest.raises(AssertionError, match="catalog changed during a read-only CLI operation"):
+        with reuse_checkout_catalog():
+            read = _skill_build.checkout_catalog
+            assert read(LIBRARY) is None
+            read(LIBRARY).clear()
+            assert read(tmp_path) is None
+            assert read(LIBRARY) == {"entry": "2"}
+    assert calls == [LIBRARY, LIBRARY, tmp_path, LIBRARY]
+    assert _skill_build.checkout_catalog is build
+
+
 @pytest.mark.usefixtures("reuse_navigation_yaml")
 def test_knowledge_has_one_canonical_record_and_complete_navigation():
     root = LIBRARY / "records"
@@ -239,13 +262,14 @@ def test_knowledge_has_one_canonical_record_and_complete_navigation():
         assert record["verification"]["evidence_level"] in ("guidance", "upstream_reported")
     packaged = [r["title"] for r in records if r.get("index_type") == "packaged-skill"]
     assert sorted(packaged) == sorted(owners)
-    for record in records:
-        assert "/pull/" not in json.dumps(record)
-        assert record["verification"]["evidence_level"] in ("guidance", "upstream_reported")
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            assert main(["knowledge", "show", record["id"]]) == 0
-        assert json.loads(output.getvalue()) == record
+    with reuse_checkout_catalog():
+        for record in records:
+            assert "/pull/" not in json.dumps(record)
+            assert record["verification"]["evidence_level"] in ("guidance", "upstream_reported")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                assert main(["knowledge", "show", record["id"]]) == 0
+            assert json.loads(output.getvalue()) == record
 
 
 @pytest.mark.parametrize(

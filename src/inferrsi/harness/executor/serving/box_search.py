@@ -662,7 +662,13 @@ def local_box_search_spec(root, plan, parent, candidates) -> LocalBoxSearchSpec 
         return None
     native_serve = None
     if adapter == "native_vllm_serve":
-        native_serve = _parse_native_serve(raw.get("native_serve"))
+        supplied = raw.get("native_serve")
+        if isinstance(supplied, dict) and "pd" in supplied:
+            native_serve = _parse_native_serve({k: v for k, v in supplied.items() if k != "pd"})
+            if native_serve is not None:
+                native_serve["pd"] = supplied["pd"]
+        else:
+            native_serve = _parse_native_serve(supplied)
         if native_serve is None:
             return None
     elif raw.get("native_serve") is not None:
@@ -696,6 +702,10 @@ def local_box_search_spec(root, plan, parent, candidates) -> LocalBoxSearchSpec 
             drain_seconds=drain_seconds,
             native_serve=native_serve,
         )
+        if native_serve and "pd" in native_serve:
+            from .pd_search import validate_pd
+
+            validate_pd(spec)
     except ValueError:
         return None
     return spec if spec.supports(root, plan, parent, candidates) else None
@@ -2876,6 +2886,15 @@ def execute_service_search(
                 admitted.append(job)
             else:
                 candidates = tuple(admitted)
+        local = settings.get("box_local_spec")
+        native = local.get("native_serve") if isinstance(local, dict) else None
+        pd_requested = isinstance(native, dict) and "pd" in native
+        if pd_requested and (
+            fallback_reason or resident_enabled or not isinstance(selected_spec, LocalBoxSearchSpec)
+            or (settings.get("box_zygote") or {}).get("enabled")
+        ):
+            result["fallback_reason"] = fallback_reason or "incompatible_pd_profile"
+            raise BoxSearchError("restart_required: PD search was not admitted")
         if fallback_reason is not None:
             from .box_resident import (
                 read_owner_record,
@@ -2967,7 +2986,16 @@ def execute_service_search(
             if read_owner_record(root) is not None and not retire_resident_box(root):
                 result["cleanup_verified"] = False
                 raise BoxSearchError("resident Box retirement is unverified")
-            if selected_spec.native_serve is not None:
+            if pd_requested:
+                from .pd_search import ManagedPDSearch
+
+                managed = ManagedPDSearch(directory, selected_spec, settings, cancellation)
+                pd = selected_spec.native_serve["pd"]
+                result["pd_devices"] = {s: pd[s]["devices"] for s in ("prefill", "decode")}
+                guard = lease.guard_many(
+                    f"npu-{i}" for devices in result["pd_devices"].values() for i in devices
+                )
+            elif selected_spec.native_serve is not None:
                 managed = NativeVllmBoxSearch(
                     directory,
                     selected_spec,
@@ -2981,7 +3009,9 @@ def execute_service_search(
                     directory, selected_spec, settings, cancellation,
                 )
             try:
-                with lease.guard(selected_spec.device) as reservation:
+                if not pd_requested:
+                    guard = lease.guard(selected_spec.device)
+                with guard as reservation:
                     result.update(
                         source="box_hot_search",
                         enrollment_mode=selected_spec.enrollment_mode,
@@ -3008,6 +3038,11 @@ def execute_service_search(
                         result["lease_id"] = managed.start_identity.lease_id
                         result["cleanup_verified"] = False
                         result["cleanup_verified"] = managed.close()
+                        if pd_requested and managed._lab is not None:
+                            result["pd_cleanup"] = managed._lab.cleanup_proof
+                            result["cleanup_verified"] &= bool(
+                                (result["pd_cleanup"] or {}).get("domain_empty")
+                            )
                         if isinstance(managed, NativeVllmBoxSearch):
                             zstate = getattr(managed, "_zygote_state", None)
                             if isinstance(zstate, dict) and zstate.get("active"):

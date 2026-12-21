@@ -1,0 +1,444 @@
+"""Local-only PD enrollment and device ownership rules."""
+
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+
+from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
+from inferrsi.harness.executor.serving.pd_search import validate_pd, verify_resources
+
+
+def test_lease_set_is_atomic_and_quarantined_across_interruption(tmp_path):
+    lease = DeviceLease(tmp_path)
+    with pytest.raises(LeaseError, match="overlapping"):
+        with lease.guard_many(["npu-1", "npu-1"]):
+            pytest.fail("overlap admitted")
+    with lease.acquire("npu-2"):
+        with pytest.raises(LeaseError, match="busy"):
+            with lease.guard_many(["npu-2", "npu-1"]):
+                pytest.fail("overlapping search admitted")
+        with lease.acquire("npu-1"):
+            pass
+    with pytest.raises(KeyboardInterrupt):
+        with lease.guard_many(["npu-1", "npu-2"]):
+            raise KeyboardInterrupt
+    for device in ("npu-1", "npu-2"):
+        with pytest.raises(LeaseError, match="quarantined"):
+            lease.acquire(device)
+
+
+def test_cleanup_requires_both_hbm_and_ports(monkeypatch):
+    from inferrsi.harness.executor.serving import pd_search
+
+    monkeypatch.setattr(pd_search, "_port_free", lambda port: port == 4568)
+    monkeypatch.setattr(pd_search, "probe_ascend_hbm_mb", lambda *a, **kw: {"1": 0, "2": 3})
+    plan = {
+        "prefill": {"devices": [1], "kv_port": 4567},
+        "decode": {"devices": [2], "kv_port": 4568},
+    }
+    result = verify_resources(plan, {"1": 0, "2": 0}, 0)
+    assert result["prefill"]["hbm_released"] and not result["prefill"]["transport_closed"]
+    assert result["decode"]["transport_closed"] and not result["decode"]["hbm_released"]
+    assert result["decode"]["last_hbm_mb"] == {"2": 3}
+    assert result["prefill"]["idle_verified"] is None
+    assert result["decode"]["idle_verified"] is None
+
+
+def test_idle_envelope_requires_positive_process_and_memory_evidence(monkeypatch):
+    from inferrsi.box.repos.vllm_ascend import zygote_campaign
+    from inferrsi.harness.executor.serving import pd_search
+
+    plan = {
+        "prefill": {"devices": [1], "kv_port": 4567},
+        "decode": {"devices": [2], "kv_port": 4568},
+        "idle_hbm_mb": {"1": 9, "2": 10},
+    }
+    monkeypatch.setattr(pd_search, "_port_free", lambda port: True)
+    info = SimpleNamespace(returncode=0)
+    monkeypatch.setattr(zygote_campaign.subprocess, "run", lambda *a, **kw: info)
+    table = "| 1 NPU | OK |\n| 0 | 8 / 64 |\n| 2 NPU | OK |\n| 0 | 9 / 64 |\n"
+    idle = "| No running processes found in NPU 1 |\n| No running processes found in NPU 2 |"
+    info.stdout = table + idle
+    baseline = pd_search._baseline(plan, (1, 2))
+    assert baseline == {"1": 8, "2": 9}
+    info.stdout = table.replace("9 /", "10 /") + idle
+    result = verify_resources(plan, baseline, 0)
+    assert result["decode"]["hbm_released"] and result["decode"]["require_idle"]
+    assert result["decode"]["idle_verified"] is True
+    assert result["decode"]["last_hbm_mb"] == result["decode"]["limit_hbm_mb"] == {"2": 10}
+    info.stdout = table.replace("9 /", "11 /") + idle
+    assert pd_search._baseline(plan, (1, 2)) is None
+    over_limit = verify_resources(plan, baseline, 0)
+    assert not over_limit["decode"]["hbm_released"]
+    assert over_limit["decode"]["idle_verified"] is True
+    for missing in ("", idle.replace("NPU 2", "NPU 20")):
+        info.stdout = table + missing
+        assert pd_search._baseline(plan, (1, 2)) is None
+        missing_res = verify_resources(plan, baseline, 0)
+        assert not missing_res["prefill"]["hbm_released"]
+        assert missing_res["prefill"]["idle_verified"] is False
+    info.returncode = 1
+    info.stdout = table + idle
+    failed_res = verify_resources(plan, baseline, 0)
+    assert not failed_res["decode"]["hbm_released"]
+    assert failed_res["decode"]["idle_verified"] is False
+
+
+def test_only_eager_local_worker_profiles_with_exclusive_devices_can_enroll():
+    spec = SimpleNamespace(
+        native_serve={
+            "backend": "vllm_ascend",
+            "serve_args": [],
+            "engine_args": {},
+            "env": {},
+            "default_sampling_params": {"temperature": 0},
+            "pd": {
+                "prefill": {"devices": [0, 1], "kv_port": 4096},
+                "decode": {"devices": [2, 3], "kv_port": 4097},
+                "kv_lease_duration": 30,
+            },
+        },
+        is_compound=True,
+        rebuild=(),
+        sizes=None,
+        create_module_roots=(),
+        companion_test_paths=(),
+        participant="pd",
+        reset_items=("requests", "prefix_cache", "connector"),
+        modules=[
+            SimpleNamespace(
+                module="vllm_ascend.layer",
+                module_path="vllm_ascend/layer.py",
+                role="worker",
+                targets=("forward",),
+            )
+        ],
+        workload="generate",
+        workload_input={"prompt": "hello", "witness_policy": "all_ranks"},
+    )
+    validate_pd(spec)
+    plan = spec.native_serve["pd"]
+    for caps in (
+        None, {}, {"0": 5}, {"0": True, "1": 5, "2": 5, "3": 5}, dict.fromkeys("0123", -1),
+    ):
+        plan["idle_hbm_mb"] = caps
+        with pytest.raises(ValueError, match="idle HBM"):
+            validate_pd(spec)
+    plan["idle_hbm_mb"] = dict.fromkeys("0123", 5)
+    validate_pd(spec)
+    for field, value in (
+        ("data_parallel_size", 2),
+        ("pipeline_parallel_size", 2),
+        ("decode_context_parallel_size", 2),
+        ("prefill_context_parallel_size", 2),
+        ("enforce_eager", False),
+        ("speculative_config", {}),
+        ("kv_transfer_config", {}),
+    ):
+        copy = deepcopy(spec)
+        copy.native_serve["engine_args"][field] = value
+        with pytest.raises(ValueError):
+            validate_pd(copy)
+    for change in ({"devices": [0, 3]}, {"kv_port": 4096}, {"env": {"NPU_VISIBLE_DEVICES": "0"}}):
+        copy = deepcopy(spec)
+        copy.native_serve["pd"]["decode"].update(change)
+        with pytest.raises(ValueError):
+            validate_pd(copy)
+    spec.modules[0].role = "core"
+    with pytest.raises(ValueError):
+        validate_pd(spec)
+
+
+def test_build_lab_trims_visible_device_whitespace_and_rejects_mismatched_tokens(
+    tmp_path, monkeypatch
+):
+    from inferrsi.box.protocol import BoxError
+    from inferrsi.harness.executor.serving import pd_search
+    from inferrsi.harness.executor.serving.pd_search import ManagedPDSearch
+
+    profile = SimpleNamespace(
+        participant="pd",
+        drain_seconds=10,
+        modules=(
+            SimpleNamespace(
+                module="vllm_ascend.layer",
+                module_path="vllm_ascend/layer.py",
+                role="worker",
+                targets=("forward",),
+            ),
+        ),
+        native_serve={
+            "backend": "vllm_ascend",
+            "model": "m",
+            "executable": "vllm",
+            "serve_args": [],
+            "engine_args": {},
+            "env": {},
+            "default_sampling_params": {"temperature": 0},
+            "pd": {
+                "prefill": {"devices": [0, 1], "kv_port": 4096},
+                "decode": {"devices": [2, 3], "kv_port": 4097},
+                "kv_lease_duration": 30,
+            },
+        },
+    )
+    owner = ManagedPDSearch(tmp_path, profile, {"sampling": {"stage_timeout_seconds": 30}}, None)
+    monkeypatch.setattr(pd_search, "discover_ascend_container_devices", lambda: None)
+    monkeypatch.setattr(
+        pd_search, "probe_ascend_hbm_mb", lambda devices, **kw: {str(i): 0 for i in devices}
+    )
+    monkeypatch.setattr(pd_search, "_port_free", lambda _port: True)
+
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", " 0 , 1 , 2 , 3 ")
+    lab = owner._build_lab(tmp_path, {}, {"role": "parent"}, lambda: None)
+    assert lab.sides["prefill"].config.env["ASCEND_RT_VISIBLE_DEVICES"] == "0,1"
+    assert lab.sides["decode"].config.env["ASCEND_RT_VISIBLE_DEVICES"] == "2,3"
+
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1,2")
+    with pytest.raises(BoxError, match="assigned set"):
+        owner._build_lab(tmp_path, {}, {"role": "parent"}, lambda: None)
+
+
+def _decode_graph_spec():
+    return SimpleNamespace(
+        native_serve={
+            "backend": "vllm_ascend",
+            "model": "m",
+            "executable": "vllm",
+            "serve_args": [],
+            "engine_args": {
+                "enforce_eager": True,
+                "enable_expert_parallel": True,
+                "speculative_config": {"method": "mtp", "num_speculative_tokens": 3},
+            },
+            "env": {"VLLM_USE_V2_MODEL_RUNNER": "1"},
+            "default_sampling_params": {"temperature": 0},
+            "pd": {
+                "prefill": {"devices": [0, 1], "kv_port": 4096, "prefix_caching": True},
+                "decode": {
+                    "devices": [2, 3],
+                    "kv_port": 4097,
+                    "prefix_caching": False,
+                    "enforce_eager": False,
+                    "compilation_config": {
+                        "mode": 0,
+                        "cudagraph_mode": "FULL_DECODE_ONLY",
+                        "decode_cudagraph_capture_request_sizes": [1, 2, 4, 8],
+                    },
+                },
+                "kv_lease_duration": 30,
+            },
+        },
+        is_compound=True,
+        rebuild=("recapture",),
+        sizes=(1, 2, 4),
+        release_old=True,
+        create_module_roots=(),
+        companion_test_paths=(),
+        participant="pd",
+        reset_items=("requests", "prefix_cache", "connector"),
+        drain_seconds=10,
+        modules=(
+            SimpleNamespace(
+                module="vllm_ascend.layer",
+                module_path="vllm_ascend/layer.py",
+                role="worker",
+                targets=("forward",),
+            ),
+        ),
+        workload="generate",
+        workload_input={"prompt": "hello", "witness_policy": "all_ranks"},
+    )
+
+
+def test_validate_pd_allows_decode_opt_in_aclgraph_and_speculative_config():
+    spec = _decode_graph_spec()
+    validate_pd(spec)
+
+    # Mode "NONE", omitted sizes, release_old=False, and explicit prefill enforce_eager=True.
+    alt = deepcopy(spec)
+    alt.sizes = None
+    alt.release_old = False
+    alt.native_serve["pd"]["prefill"]["enforce_eager"] = True
+    alt.native_serve["pd"]["decode"]["compilation_config"] = {
+        "mode": "NONE",
+        "cudagraph_mode": "FULL_DECODE_ONLY",
+    }
+    validate_pd(alt)
+
+    # Per-side speculative_config (when absent from shared engine_args).
+    per_side = deepcopy(spec)
+    del per_side.native_serve["engine_args"]["speculative_config"]
+    per_side.native_serve["pd"]["prefill"]["speculative_config"] = {
+        "method": "mtp",
+        "num_speculative_tokens": 3,
+    }
+    per_side.native_serve["pd"]["decode"]["speculative_config"] = {
+        "method": "mtp",
+        "num_speculative_tokens": 3,
+        "enforce_eager": False,
+    }
+    validate_pd(per_side)
+
+    # Eager PD with valid shared speculative_config works when rebuild/sizes/release_old are off.
+    eager_mtp = deepcopy(spec)
+    del eager_mtp.native_serve["pd"]["decode"]["enforce_eager"]
+    del eager_mtp.native_serve["pd"]["decode"]["compilation_config"]
+    eager_mtp.rebuild = ()
+    eager_mtp.sizes = None
+    eager_mtp.release_old = False
+    validate_pd(eager_mtp)
+
+
+def test_validate_pd_rejects_invalid_decode_graph_and_speculative_combinations():
+    base = _decode_graph_spec()
+
+    # Prefill cannot opt out of eager or declare compilation_config.
+    for mut in (
+        lambda s: s.native_serve["pd"]["prefill"].update({"enforce_eager": False}),
+        lambda s: s.native_serve["pd"]["prefill"].update({"enforce_eager": 1}),
+        lambda s: s.native_serve["pd"]["prefill"].update(
+            {"compilation_config": {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"}}
+        ),
+        lambda s: s.native_serve["engine_args"].update(
+            {"compilation_config": {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"}}
+        ),
+    ):
+        copy = deepcopy(base)
+        mut(copy)
+        with pytest.raises(ValueError):
+            validate_pd(copy)
+
+    # Decode graph compilation_config must be a dict with mode in {0, "NONE"} and FULL_DECODE_ONLY.
+    for bad_comp in (
+        None,
+        '{"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"}',
+        {},
+        {"cudagraph_mode": "FULL_DECODE_ONLY"},
+        {"mode": False, "cudagraph_mode": "FULL_DECODE_ONLY"},
+        {"mode": 3, "cudagraph_mode": "FULL_DECODE_ONLY"},
+        {"mode": "VLLM_COMPILE", "cudagraph_mode": "FULL_DECODE_ONLY"},
+        {"mode": 0, "cudagraph_mode": "NONE"},
+        {"mode": 0, "cudagraph_mode": "FULL"},
+        {"mode": 0, "cudagraph_mode": "PIECEWISE"},
+        {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "level": 3},
+        {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY", "use_cudagraph": False},
+    ):
+        copy = deepcopy(base)
+        if bad_comp is None:
+            copy.native_serve["pd"]["decode"].pop("compilation_config", None)
+        else:
+            copy.native_serve["pd"]["decode"]["compilation_config"] = bad_comp
+        with pytest.raises(ValueError):
+            validate_pd(copy)
+
+    # Eager decode cannot declare compilation_config or recapture options.
+    eager_with_comp = deepcopy(base)
+    eager_with_comp.native_serve["pd"]["decode"]["enforce_eager"] = True
+    eager_with_comp.rebuild = ()
+    eager_with_comp.sizes = None
+    eager_with_comp.release_old = False
+    with pytest.raises(ValueError):
+        validate_pd(eager_with_comp)
+
+    for rebuild_mut in (
+        lambda s: setattr(s, "rebuild", ("recapture",)),
+        lambda s: setattr(s, "sizes", (1,)),
+        lambda s: setattr(s, "release_old", True),
+    ):
+        eager = deepcopy(base)
+        eager.native_serve["pd"]["decode"].pop("enforce_eager")
+        eager.native_serve["pd"]["decode"].pop("compilation_config")
+        eager.rebuild = ()
+        eager.sizes = None
+        eager.release_old = False
+        rebuild_mut(eager)
+        with pytest.raises(ValueError):
+            validate_pd(eager)
+
+    # Non-eager decode requires rebuild=('recapture',) and valid distinct positive sizes.
+    for mut in (
+        lambda s: setattr(s, "rebuild", ()),
+        lambda s: setattr(s, "rebuild", ("other",)),
+        lambda s: setattr(s, "sizes", ()),
+        lambda s: setattr(s, "sizes", (0,)),
+        lambda s: setattr(s, "sizes", (True,)),
+        lambda s: setattr(s, "sizes", (2, 2)),
+        lambda s: setattr(s, "release_old", "yes"),
+    ):
+        copy = deepcopy(base)
+        mut(copy)
+        with pytest.raises(ValueError):
+            validate_pd(copy)
+
+    # Invalid or ambiguous speculative_config fails closed.
+    for mut in (
+        lambda s: s.native_serve["pd"]["decode"].update(
+            {"speculative_config": {"method": "mtp", "num_speculative_tokens": 3}}
+        ),
+        lambda s: s.native_serve["engine_args"].update({"speculative_config": None}),
+        lambda s: s.native_serve["engine_args"].update({"speculative_config": {}}),
+        lambda s: s.native_serve["engine_args"].update(
+            {"speculative_config": {"method": "mtp", "num_speculative_tokens": 0}}
+        ),
+        lambda s: s.native_serve["engine_args"].update(
+            {"speculative_config": {"method": "mtp", "num_speculative_tokens": True}}
+        ),
+        lambda s: s.native_serve["engine_args"].update(
+            {"speculative_config": {"method": "mtp", "enforce_eager": False}}
+        ),
+    ):
+        copy = deepcopy(base)
+        mut(copy)
+        with pytest.raises(ValueError):
+            validate_pd(copy)
+
+
+def test_build_lab_propagates_decode_aclgraph_and_speculative_config(tmp_path, monkeypatch):
+    from inferrsi.box.protocol import BoxError
+    from inferrsi.harness.executor.serving import pd_search
+    from inferrsi.harness.executor.serving.pd_search import ManagedPDSearch
+
+    profile = _decode_graph_spec()
+    owner = ManagedPDSearch(tmp_path, profile, {"sampling": {"stage_timeout_seconds": 30}}, None)
+    monkeypatch.setattr(pd_search, "discover_ascend_container_devices", lambda: None)
+    monkeypatch.setattr(
+        pd_search, "probe_ascend_hbm_mb", lambda devices, **kw: {str(i): 0 for i in devices}
+    )
+    monkeypatch.setattr(pd_search, "_port_free", lambda _port: True)
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1,2,3")
+
+    lab = owner._build_lab(tmp_path, {}, {"role": "parent"}, lambda: None)
+    assert lab.graph_sides == frozenset({"decode"})
+
+    p_args = lab.sides["prefill"].config.effective_engine_args()
+    d_args = lab.sides["decode"].config.effective_engine_args()
+    assert p_args["enforce_eager"] is True
+    assert p_args["compilation_config"] == {"mode": 0, "cudagraph_mode": "NONE"}
+    assert p_args["speculative_config"] == {"method": "mtp", "num_speculative_tokens": 3}
+    assert d_args["enforce_eager"] is False
+    assert d_args["compilation_config"] == {
+        "mode": 0,
+        "cudagraph_mode": "FULL_DECODE_ONLY",
+        "decode_cudagraph_capture_request_sizes": [1, 2, 4, 8],
+    }
+    assert d_args["speculative_config"] == {"method": "mtp", "num_speculative_tokens": 3}
+
+    # Direct _build_lab call without rebuild=['recapture'] fails closed at runtime.
+    bad_profile = deepcopy(profile)
+    bad_profile.rebuild = ()
+    bad_owner = ManagedPDSearch(
+        tmp_path, bad_profile, {"sampling": {"stage_timeout_seconds": 30}}, None
+    )
+    with pytest.raises(BoxError, match="rebuild"):
+        bad_owner._build_lab(tmp_path, {}, {"role": "parent"}, lambda: None)
+
+    # Direct _build_lab call with prefill enforce_eager=False fails closed at runtime.
+    bad_prefill = deepcopy(profile)
+    bad_prefill.native_serve["pd"]["prefill"]["enforce_eager"] = False
+    bad_owner2 = ManagedPDSearch(
+        tmp_path, bad_prefill, {"sampling": {"stage_timeout_seconds": 30}}, None
+    )
+    with pytest.raises(BoxError, match="prefill must remain eager"):
+        bad_owner2._build_lab(tmp_path, {}, {"role": "parent"}, lambda: None)

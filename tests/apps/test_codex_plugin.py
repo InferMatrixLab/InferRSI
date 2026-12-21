@@ -50,8 +50,8 @@ def distribution(tmp_path_factory, request):
     return extracted / "inferrsi"
 
 
-def invoke(distribution, cwd, *args, timeout=45):
-    launcher = distribution / "skills/inferrsi/scripts/inferrsi.py"
+def invoke(distribution, cwd, *args, skill="inferrsi", timeout=45):
+    launcher = distribution / "skills" / skill / "scripts/inferrsi.py"
     cache_base = distribution.parent / "runtime-cache"
     cache_base.mkdir(exist_ok=True)
     return subprocess.run(
@@ -188,7 +188,6 @@ def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_
 
 def test_installed_feedback_previews_then_reviews_one_record(distribution, tmp_path, monkeypatch):
     def run(cwd, *args):
-        # As in release validation, allow for the Windows runtime cache check.
         return invoke(distribution, cwd, *args, timeout=120 if os.name == "nt" else 45)
 
     entry = (distribution / "skills/inferrsi/SKILL.md").read_text(encoding="utf-8")
@@ -248,7 +247,6 @@ def test_installed_feedback_previews_then_reviews_one_record(distribution, tmp_p
     assert attempts[0]["verdict"] == "FAIL" and len(attempts) == 2
     assert not (workspace / ".git").exists()
 
-    # Only the isolated submission directory has Git. No network or host login.
     repo = scratch / "submission"
     (repo / "evidence/records").mkdir(parents=True)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
@@ -398,6 +396,40 @@ def test_isolated_runtime_and_exact_knowledge_reads(distribution, tmp_path):
 @pytest.mark.parametrize("distribution", ["codex"], indirect=True)
 def test_codex_bundle_includes_managed_round_evidence(distribution):
     assert_packaged_skill_references(distribution / "skills/inferrsi")
+
+
+def test_opt_in_guide_is_packaged_without_changing_task_text(distribution, tmp_path, monkeypatch):
+    def read(*args):
+        result = invoke(distribution, tmp_path, *args)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    task = ("read", "--task", "task-performance")
+    monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE", raising=False)
+    original = read(*task)
+    assert "skill_reference" not in original
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    reference = read("plugin", "capabilities", "--json")["skill_reference"]
+    assert read(*task) == original
+    guide = distribution / "skills/inferrsi" / reference
+    source = PROJECT / "plugins/inferrsi/skills/inferrsi" / reference
+    assert guide.read_bytes() == source.read_bytes()
+
+
+@pytest.mark.parametrize("distribution", ["codex"], indirect=True)
+def test_autonomous_launcher_scopes_mode_to_the_command(distribution, tmp_path, monkeypatch):
+    entry = distribution / "skills/inferrsi-autonomous"
+    assert "自主编排模式" in (entry / "SKILL.md").read_text(encoding="utf-8")
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "0")
+    args = ["plugin", "capabilities", "--json"]
+    result = invoke(distribution, tmp_path, *args, skill="inferrsi-autonomous")
+    assert result.returncode == 0, result.stderr
+    doc = json.loads(result.stdout)
+    assert doc["protocol_minor"] == 1
+    assert [a["id"] for a in doc["cli_actions"] if a["component"] == "Knowledge"] == [
+        "knowledge.directory",
+    ]
+    assert json.loads(invoke(distribution, tmp_path, *args).stdout)["protocol_minor"] == 0
 
 
 def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distribution, tmp_path):

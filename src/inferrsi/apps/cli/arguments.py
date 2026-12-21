@@ -27,6 +27,7 @@ from ...knowledge.atomic.source_catalog import (
     KNOWLEDGE_SCOPES,
     REPO_TYPES,
 )
+from .plugin import components_enabled
 from .task_input import FIELDS as TASK_FIELDS
 
 # Mirror benchmark.indexer_comparison.INDEXER_METRICS here so parser() stays free
@@ -364,7 +365,7 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             )
             stage.add_argument(
                 "--box-lease-dir", type=Path,
-                help="Shared host-local directory for exclusive Box DeviceLease locks "
+                help="Shared host-local Box locks, including every frozen PD device "
                      "(must match INFERRSI_BOX_LEASE_DIR when set)",
             )
         if name in ("round", "exclude-mechanism") and not (historical and project):
@@ -847,7 +848,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         help="List only tasks with a packaged optimization.py file for iterative sessions",
     )
     compare = actions.add_parser(
-        "compare", help="Compare complete RSI optimization sessions (default: knowledge on/off)",
+        "compare", help="Compare optimization runs (default: knowledge on/off)",
         description=("Apps coordinates paired fresh-Agent optimizations and reports. Knowledge "
                      "defaults to qwen21-denoise-npu and moe-forward-npu, each on/off. "
                      "CLI values override .inferrsi/benchmarks.json, then built-ins. "
@@ -861,15 +862,19 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
 
     compare.add_argument(
-        "--focus", choices=("knowledge", "indexer", "analyzer"), default="knowledge",
+        "--focus", choices=("knowledge", "inferrsi", "indexer", "analyzer"), default="knowledge",
         help=(
-            "Comparison focus: knowledge on/off (default), indexer candidate vs baseline "
+            "Comparison focus: knowledge on/off (default), inferrsi vs plain agent "
+            "(two rounds per arm by default), indexer candidate vs baseline "
             "policy, or analyzer candidate vs baseline policy"
         ),
     )
     compare.add_argument("--action", choices=("prepare", "status", "dispatch", "bind", "record",
-                                              "collect", "retry", "report"), default="prepare",
+                                              "grade", "collect", "retry", "report"),
+                         default="prepare",
                          help="Prepare a new experiment; use its --output for later operations")
+    compare.add_argument("--step", type=int, help="Next plain submission number for --action grade")
+    compare.add_argument("--description", help="Plain agent's change summary for --action grade")
     compare_base = compare.add_mutually_exclusive_group()
     compare_base.add_argument(
         "--baseline-ranking-policy", choices=tuple(MANAGED_RANKING_POLICIES),
@@ -1235,26 +1240,31 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     external = actions.add_parser(
         "external", help="Run a public suite's task and score it with that suite's grader",
         description=("Phi-Bench (default) uses Docker or proot. OpenRSI-AI-Infra-Bench "
-                     "uses the official rsi-harness for oracle and agent runs."),
+                     "uses the official rsi-harness for oracle and agent runs. "
+                     "RSIBench-Infra Lite supports list and run --print-config only."),
     )
     external_actions = external.add_subparsers(dest="external_action", required=True)
     for name in ("list", "run", "selfcheck"):
         action = external_actions.add_parser(name)
-        action.add_argument("--suite", choices=("phibench", "openrsi"), default="phibench")
+        action.add_argument("--suite", choices=("phibench", "openrsi", "rsibench-infra"),
+                            default="phibench")
         action.add_argument("--root", type=Path, required=True, help="Local clone of the suite")
         if name == "list":
             continue
         action.add_argument("--task", required=True, help="Suite task ID from external list")
         action.add_argument("--output", type=Path, required=True,
-                            help="New directory; each mode writes <output>/<mode>/result.json")
+                            help="New directory for per-mode results or preview.json")
         rsi = action.add_argument_group("OpenRSI (selfcheck runs the oracle)")
         rsi.add_argument("--gpus", help="One GPU selector for rsi-harness, e.g. 0")
         if name == "run":
-            rsi.add_argument("--agent", help="RSI-Harness agent name for --mode agent")
-            rsi.add_argument("--model", help="Agent model ID")
+            action.add_argument("--print-config", action="store_true",
+                                help="Required for RSIBench-Infra: offline preview only")
+            action.add_argument("--agent", help="OpenRSI or RSIBench-Infra agent name")
+            action.add_argument("--model", help="OpenRSI or RSIBench-Infra model ID")
             rsi.add_argument("--reasoning-effort", help="Effort accepted by the selected agent")
             rsi.add_argument("--agent-auth", choices=("local",), help="Use the host CLI login")
-        action.add_argument("--executor", choices=("rootless", "docker"), default="docker")
+        action.add_argument("--executor", choices=("rootless", "docker"),
+                            help="Defaults to docker for Phi-Bench and OpenRSI")
         action.add_argument("--proot", help="proot binary for the rootless executor")
         action.add_argument("--python", help="Interpreter for the runner or the task venv")
         action.add_argument("--python-env", type=Path,
@@ -1512,6 +1522,13 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         "knowledge", help="Browse installed Knowledge or inspect catalog records",
     )
     actions = knowledge.add_subparsers(dest="knowledge_action", required=True)
+    if not historical and components_enabled():
+        directory = actions.add_parser(
+            "directory", help="Browse a session's authorized local knowledge as read-only files",
+        )
+        directory.add_argument("--session", type=Path, required=True)
+        directory.add_argument("--cite", metavar="ID/FILE",
+                               help="Retain a used file for session round --knowledge-ref")
     actions.add_parser(
         "navigation", help="Show the installed L0 Task and reference directory as JSON",
     )

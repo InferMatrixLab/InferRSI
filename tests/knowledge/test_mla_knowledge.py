@@ -79,61 +79,40 @@ def test_mla_discovery_keeps_cuda_scope_and_unverified_candidate_state(request):
     assert any("ascend_kernels" in item for item in excluded)
 
 
-def test_mla_vs_dense_attention_and_siblings_retrieval_contrast():
+def test_mla_vs_dense_attention_and_siblings_retrieval_contrast(request):
     mla = get_knowledge(IDENTITY)
     attn = get_knowledge(ATTN_IDENTITY)
     moe = get_knowledge(MOE_IDENTITY)
     blackwell = get_knowledge(BLACKWELL_IDENTITY)
     hopper = get_knowledge(HOPPER_IDENTITY)
 
-    skip_lse_hits = find_package_records(
-        "Batch-MLA skip_softmax LSE",
-        repo="inferrsi",
-        backend="cuda",
-        limit=10,
-    )
+    _record_worker_peak(request, "before", "mla_contrast")
+    find_cuda_records = make_package_finder(repo="inferrsi", backend="cuda")
+    skip_lse_hits = find_cuda_records("Batch-MLA skip_softmax LSE", limit=10)
     assert skip_lse_hits and skip_lse_hits[0] == mla
 
-    mla_hits = find_package_records(
-        "FlashMLA sparse MLA DSA split-KV",
-        repo="inferrsi",
-        backend="cuda",
-        limit=10,
-    )
+    mla_hits = find_cuda_records("FlashMLA sparse MLA DSA split-KV", limit=10)
     assert mla_hits and mla_hits[0] == mla
 
-    dense_attn_hits = find_package_records(
+    dense_attn_hits = find_cuda_records(
         "online-softmax normalization attention bottleneck HBM traffic",
-        repo="inferrsi",
-        backend="cuda",
         limit=10,
     )
     assert dense_attn_hits and dense_attn_hits[0] == attn
 
-    io_recompute_hits = find_package_records(
+    io_recompute_hits = find_cuda_records(
         "attention-kernel bottleneck after IO reduction HBM traffic scalar work",
-        repo="inferrsi",
-        backend="cuda",
         limit=10,
     )
     assert io_recompute_hits and io_recompute_hits[0] == attn
 
-    moe_hits = find_package_records(
-        "MoE grouped GEMM",
-        repo="inferrsi",
-        backend="cuda",
-        limit=10,
-    )
+    moe_hits = find_cuda_records("MoE grouped GEMM", limit=10)
     assert moe_hits and moe_hits[0] == moe
 
-    dense_scaling_hits = find_package_records(
-        "dense block scaling",
-        repo="inferrsi",
-        backend="cuda",
-        limit=10,
-    )
+    dense_scaling_hits = find_cuda_records("dense block scaling", limit=10)
     assert dense_scaling_hits and dense_scaling_hits[0] == blackwell
 
+    _record_worker_peak(request, "after", "mla_contrast")
     for record in (mla, attn, moe, blackwell, hopper):
         assert record["skill_metadata"]["status"] == "candidate"
         assert record["skill_metadata"]["empirical_validation"] == "not_run"

@@ -385,7 +385,6 @@ def _check_remote_feedback(invoke_remote, target):
         }
         git("add", "-A")
         assert git("ls-files", "--", str(scratch)) == b""
-        # Simulate a permitted transfer to local scratch, then clean up only our temporary tree.
         shutil.copytree(delivery, local)
         for file in delivery.iterdir():
             assert file.read_bytes() == (local / file.name).read_bytes()
