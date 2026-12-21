@@ -101,7 +101,7 @@ A Round that only edits and writes `EDIT_ONLY` / `measured=no` does not count as
 
 ## Image gate: declare the sample count
 
-Each image comparison is the median of N end-to-end requests on the same process. Declare N before Round 1 and keep it for every lane and the joint. Default for a cheap 1024² gate is 30: one slow first request does not move that median. For an expensive 4096² gate, N=5 is an allowed cost trade: still better than 3, still the same N on both sides. Pass when the candidate median beats the incumbent median on the same devices and the percent improvement clears the frozen `min_improvement_pct`. Strictly faster alone is not a pass. Do not add a second boot, and do not reject a faster median because the slowest and fastest of the N are far apart.
+Each image comparison is the median of N end-to-end requests on the same process. N is part of the frozen gate: declare it before Round 1 and keep it for every lane and the joint. The examples (N=30 for a cheap 1024² gate, or N=5 for an expensive 4096² gate) are cost guidance only; the declared N is the requirement. Pass only when the candidate median beats the incumbent median on the same devices and the percent improvement clears the frozen `min_improvement_pct`; a strictly faster median below that floor does not pass. Do not add a second boot, and do not reject a faster median because the slowest and fastest of the N are far apart.
 
 ## One Round
 
@@ -110,7 +110,7 @@ Each image comparison is the median of N end-to-end requests on the same process
 3. Refuse a boot-breaking edit before submit. Send that Lane back once and tell it to restore the key and edit the named bottleneck. A second failure stays rejected.
 4. Boot the candidate once. Readiness is that same boot. When the server is ready, take the candidate samples on that process. Do not stop it and boot it again for a clean measure. If the candidate does not become ready, hand the error message (ready-probe reason and serve log tail) back to that Lane's editing agent, let it debug inside the same Round, then boot and measure again. Repeat up to 30 times. After 30 failures, reject the Lane with no candidate samples.
 5. Compare that Lane's candidate samples with the incumbent samples taken on the same devices.
-6. Close stacks only the Lanes that passed, in Lane order. Boot the stacked tree on every device group the Round can use in parallel (each group is one replica). On each replica, alternate incumbent and candidate trials on the same process against a frozen incumbent snapshot—do not reuse the mean of Lane incumbent samples as the joint incumbent. Pair samples by replica, workload, and repetition; drop incomplete pairs. If the stack is not ready, or no Lane passed, keep the incumbent and do not spend joint samples.
+6. Close stacks only the Lanes that passed, in Lane order. Boot the stacked tree on every device group the Round can use in parallel (each group is one replica). On each replica, alternate incumbent and candidate trials on the same process against a frozen incumbent snapshot—do not reuse the mean of Lane incumbent samples as the joint incumbent. Pair samples by replica, workload, and repetition; drop incomplete pairs. The joint verdict comes from the shared joint-close evidence across all eligible replicas, never from the lead or fastest replica alone; a failed replica can reduce the pair count and block promotion. If the stack is not ready, or no Lane passed, keep the incumbent and do not spend joint samples.
 7. An unsettled Lane is that Lane's negative result. Rewrite it to rejected and still close the Round. One unsettled Lane does not refuse the Round.
 8. Promote only when at least `minimum_pairs` complete pairs remain, the paired medians are strictly better on the gate metric, and the percent improvement clears `min_improvement_pct`. Any other joint result keeps the incumbent. Write the Round record either way. Stop when the closed count reaches the budget.
 
@@ -123,6 +123,7 @@ The incumbent tree is frozen when the Round opens. Lane edits do not change it, 
 - After Lane serves release devices, run joint close on every device group that fits, in parallel. Each replica boots the stacked tree once and measures incumbent and candidate together on that process.
 - Pair joint samples by replica, workload, and repetition. An unpaired arm does not count toward `minimum_pairs`. The joint gate is the median of paired incumbent values versus the median of paired candidate values, with the same `min_improvement_pct` frozen before Round 1.
 - Record how many complete pairs entered the gate, how many replicas contributed, and the paired medians. Lane incumbent samples on other devices are not substituted for joint incumbent arms.
+- The shared joint-close verdict aggregates complete same-replica pairs from all eligible replica groups; do not decide from only the lead server. A fast lead replica cannot authorize promotion on its own, and a failed replica can prevent promotion. One surviving replica is the legitimate single-group case only when it is the sole eligible group.
 - A Lane that never becomes ready has still spent its incumbent samples. That cost sits under the editing, and it is accepted. Do not measure the incumbent a second time after the failure.
 
 One sample is one full request that runs until the service finishes the reply. The gate metric may cover only the first tokens of each reply inside that request. Fix the input before Round 1 and use it for every incumbent sample, every Lane candidate, and the joint candidate. Do not repeat a long input just to enlarge the sample count.
@@ -147,6 +148,7 @@ Also keep the planner and Lane traces, the hypothesis, the ticket id, and the re
 - Do not wait until editing finishes to start the incumbent samples. Do not boot a tree, confirm that it is ready, stop it, and boot it again for the samples.
 - Do not measure the incumbent a second time for a Lane that never became ready. The samples started at Round open are the only incumbent measurement for that device pair.
 - Do not promote from unpaired joint samples or from fewer than `minimum_pairs` complete pairs.
+- Do not decide joint promotion from only the lead or fastest replica. The shared joint-close verdict aggregates complete same-replica pairs across all eligible replica groups; a failed replica can block promotion even when the lead replica is fast, and one surviving group is legitimate only when it is the sole eligible replica.
 - Do not treat a thin joint win as promote when improvement is below the frozen `min_improvement_pct`.
 - Do not substitute the mean of Lane incumbent samples for joint incumbent arms; the harness pairs AB trials per replica.
 - Do not change startup concurrency, batch shape, or device placement and assume the configured memory budget is the only thing that matters. Concurrent startup can exhaust memory even when the steady-state budget is unchanged. Leave the known-safe startup mode unless the user asks.
@@ -160,7 +162,7 @@ Also keep the planner and Lane traces, the hypothesis, the ticket id, and the re
 - Do not shrink globs to a single file by default. Prefer broad directory globs; keep directions specific.
 - Do not treat HTTP 429 and `401 Key is blocked` the same way. 429: wait about one minute and resume that call. Key blocked: stop hammering, poll `/v1/models` until that key is 200 again, then resume. Do not re-dispatch as if it were a normal edit failure.
 - Do not drop a Lane on the first boot failure during measure. Return the error to the editing agent and retry up to 30 times in the same Round.
-- Do not judge an image lane on 3 samples. Take the declared N (default 30 on a cheap gate; a smaller N only for an expensive large canvas) and use the median. Do not treat the max-min of those N as the pass bar.
+- Do not judge an image lane on 3 samples or an undeclared default. Take the N frozen in the gate inputs and use the median. Do not treat the max-min of those N as the pass bar.
 - Do not read one Lane's median as the campaign speed. Judge a Lane only against its own incumbent samples. Promotion is the paired joint gate across every fitting replica, not a single Lane pass.
 - Do not assign or keep an edit the author placed on a CUDA-only or CPU-only branch while the gate runs on NPU. Do not treat a cached boolean, a hoisted import, or a shorter idle timeout as a latency result.
 - The hypothesis file is `/traces/hypothesis.txt`. A note written under `/work/traces/` does not enter the round record.

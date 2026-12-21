@@ -104,15 +104,14 @@ on-path symbol inside the same glob, or stops.
 ## Declare the gate sample count N
 
 Each side of a comparison is N end-to-end samples on one process. The median is
-the gate. Freeze N before Round 1 and keep it for every lane and the joint. For
-a cheap short image request, N=30 is the default so one cold first request does
-not move the median. For an expensive large canvas (for example 4096²), N=5 is
-an allowed cost trade when declared up front. A lane passes when its median
-beats the incumbent median from the same devices and the percent improvement
-clears the frozen `min_improvement_pct`; strictly faster alone is not a pass.
-Do not spend a
-second boot to "confirm" a thin median, and do not treat the max-min of the N
-as the pass bar.
+the gate. Freeze N in the gate inputs before Round 1 and keep it for every lane
+and the joint. The common examples (N=30 for a cheap short image request; N=5
+for an expensive large canvas such as 4096²) are cost guidance, not a universal
+policy; the declared N is the requirement. A lane passes when its median beats
+the incumbent median from the same devices and the percent improvement clears
+the frozen `min_improvement_pct`; strictly faster alone is not a pass. Do not
+spend a second boot to "confirm" a thin median, and do not treat the max-min of
+the N as the pass bar.
 
 ## Init-once and never-hit caches are not the hot path
 
@@ -195,23 +194,28 @@ count one lane used. Three lanes that each took two devices, with six devices
 free, means three replicas in parallel. Each replica boots the stacked tree once
 and alternates incumbent and candidate trials on the same process against a
 frozen incumbent snapshot—not the mean of lane baselines measured on other
-devices. Collect every finished sample from replicas whose lane assess passed.
+devices. Every replica that becomes ready on the stacked tree is eligible
+regardless of which lane's device group it was; collect all its finished
+samples. The joint verdict aggregates complete same-replica pairs across all
+eligible replica groups; never decide from only the lead or fastest replica.
+A failed replica can reduce the pair count and prevent promotion.
 
 Enter the joint gate only through **complete pairs**: same replica, workload,
 and repetition must have both an incumbent arm and a candidate arm. Drop
 incomplete or conflicting pairs; an unpaired pool is not a verdict. Promote only
-when at least `minimum_pairs` complete pairs remain, the median of paired
-incumbent values is strictly worse than the median of paired candidate values
-on the gate metric (lower is better when the metric is latency), and the
-percent improvement clears `min_improvement_pct`. A replica that does not
-become ready, whose assess did not PASS, or that finishes with unreadable trials
-is left out of the promote pool. If every replica fails, pairing falls below
-`minimum_pairs`, or the threshold fails, retain the incumbent and do not invent
-a joint number. Write the round record either way. When the number of closed
-rounds reaches the budget, stop.
+when at least `minimum_pairs` complete pairs remain across the eligible replicas,
+the median of paired incumbent values is strictly worse than the median of
+paired candidate values on the gate metric (lower is better when the metric is
+latency), and the percent improvement clears `min_improvement_pct`. A replica
+that does not become ready on the stacked tree or finishes with unreadable
+trials is left out of the promote pool. If every replica fails, pairing falls
+below `minimum_pairs`, or the threshold fails, retain the incumbent and do not
+invent a joint number. Write the round record either way. When the number of
+closed rounds reaches the budget, stop.
 
-When only one device group fits, the close is that one replica. That is the
-same pairing rule with `minimum_pairs` often 1.
+When only one device group fits—or only one replica survives on the stacked
+tree—that is the legitimate single-group case; apply the same complete-pair and
+threshold rules to that one replica (`minimum_pairs` is often 1).
 
 ## Continuous Lane (#1333) is not this playbook
 
