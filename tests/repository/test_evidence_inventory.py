@@ -6,8 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.evidence.evidence_archives import INVENTORIES
-from tools.evidence.validate_evidence import SEGMENTS, budget_assets, validate_inventory
+from tools.evidence.validate_evidence import SEGMENTS, validate_inventory
 
 
 def write_json(path, value):
@@ -29,7 +28,7 @@ def bundle(tmp_path):
         "kind": "campaign",
         "manifests": [{"path": "plan/freeze.json", "schema": "bundle-sha256"}],
     }}}
-    write_json(tmp_path / "trace/inventory.json", inventory)
+    write_json(tmp_path / "tools/evidence/evidence_inventory.json", inventory)
     return tmp_path, root, inventory
 
 
@@ -41,32 +40,6 @@ def test_hash_validation_is_read_only(bundle):
     assert result["checked_hashes"] == 1
     assert "verdict" not in result
     assert before == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
-
-
-@pytest.mark.parametrize("retired", INVENTORIES[1:])
-def test_reject_second_inventory_and_no_checkout_fallback(bundle, retired):
-    repo, _, inventory = bundle
-    write_json(repo / retired, inventory)
-    for duplicate in (True, False):
-        if not duplicate:
-            (repo / "trace/inventory.json").unlink()
-        assert "retired" in str(validate_inventory(repo)["errors"])
-        with pytest.raises(ValueError, match="retired"):
-            budget_assets(repo)
-
-
-def test_inventory_cannot_be_redirected_to_another_file(bundle):
-    repo, _, _ = bundle
-    original = repo / "trace/inventory.json"
-    other = original.with_name("other.json")
-    original.rename(other)
-    try:
-        original.symlink_to(other)
-    except OSError:
-        pytest.skip("symlinks unavailable")
-    assert "without links" in str(validate_inventory(repo)["errors"])
-    with pytest.raises(ValueError, match="without links"):
-        budget_assets(repo)
 
 
 def test_missing_segment_fails(bundle):
@@ -135,13 +108,13 @@ def test_historical_mapping_uses_frozen_file_not_current_code(bundle):
             "external.py": {"external": "original source bundle required"},
         },
     }]
-    write_json(repo / "trace/inventory.json", inventory)
+    write_json(repo / "tools/evidence/evidence_inventory.json", inventory)
     result = validate_inventory(repo)
     assert result["errors"] == []
     assert result["checked_hashes"] == 1
     assert len(result["unavailable"]) == 1
     del inventory["bundles"]["synthetic"]["manifests"][0]["files"]["external.py"]
-    write_json(repo / "trace/inventory.json", inventory)
+    write_json(repo / "tools/evidence/evidence_inventory.json", inventory)
     assert validate_inventory(repo)["errors"]
 
 
@@ -155,7 +128,7 @@ def test_external_archive_is_explicit_then_verified_when_available(bundle):
         "path": "plan/freeze.json", "schema": "archive-sha256", "field": "archive",
         "artifact": "results/archive.tar.gz",
     }]
-    write_json(repo / "trace/inventory.json", inventory)
+    write_json(repo / "tools/evidence/evidence_inventory.json", inventory)
     result = validate_inventory(repo)
     assert not result["errors"] and len(result["unavailable"]) == 1
     assert result["checked_hashes"] == 0

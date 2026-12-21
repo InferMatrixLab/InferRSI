@@ -20,7 +20,8 @@ def review():
 
 
 def test_inventory_preserves_review_only_sources(review):
-    inventory = json.loads((view.ROOT / "trace/inventory.json").read_bytes())
+    path = view.ROOT / "tools/evidence/evidence_inventory.json"
+    inventory = json.loads(path.read_bytes())
     sources = {s["path"]: s["kind"] for s in review["sources"]}
     assert {k: v for k, v in sources.items() if k.startswith("evidence/")} == {
         f"evidence/{name}": entry["kind"] for name, entry in inventory["bundles"].items()

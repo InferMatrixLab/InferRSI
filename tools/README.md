@@ -214,7 +214,7 @@ Run `python tools/evidence/validate_evidence.py` and `python -m pytest tests/rep
 | [evidence/case_catalog.py](evidence/case_catalog.py) | support | Read declared trace cases and historical exploratory scores | — |
 | [evidence/trace_view.py](evidence/trace_view.py) | module | Build a [local trace review](../trace/README.md) in a new directory from checked records, Qwen HTTP baseline receipts and optional A2 summaries | — |
 | [evidence/validate_evidence.py](evidence/validate_evidence.py) | file | Check local inventory, layout and content hashes | `validate_evidence.py` |
-| [../trace/inventory.json](../trace/inventory.json) | input | Registered evidence for inventory validation | `evidence_inventory.json` |
+| [evidence/evidence_inventory.json](evidence/evidence_inventory.json) | input | Registered evidence for inventory validation | `evidence_inventory.json` |
 | [evidence/verify_evidence_archive.py](evidence/verify_evidence_archive.py) | file | Inspect metadata or verify selected archive bytes | `verify_evidence_archive.py` |
 | [evidence/evidence_archives.py](evidence/evidence_archives.py) | support | Normalize and bound archive reads for verification | `evidence_archives.py` |
 | [evidence/optimization_records.py](evidence/optimization_records.py) | support | Validate and prepare redacted optimization records | `optimization_records.py` |

@@ -52,15 +52,7 @@ def check_index(files, text):
     assert len(paths) == len({name.casefold() for name in paths})
     assert [name for name in paths if name.count("/") == 1] == [INDEX]
     rows = ROW.findall(text)
-    # The registered inventory left tools, but its former basename is still part of #1402.
-    inventory = "trace/inventory.json"
-    link = "../" + inventory
-    external = [row for row in rows if row[0] == link]
-    assert external == [(link, "input", "evidence_inventory.json")]
-    assert list(tracked(inventory)) == [(inventory, "100644")]
-    assert (ROOT / inventory).is_file()
-    owned = ["tools/" + name for name, _, _ in rows if name != link]
-    assert sorted(owned) == sorted(set(paths) - {INDEX})
+    assert sorted("tools/" + name for name, _, _ in rows) == sorted(set(paths) - {INDEX})
     previous = [old for _, _, old in rows if old]
     assert len(set(previous)) == len(previous) == 65
     for path, kind, _ in rows:
@@ -77,9 +69,7 @@ def test_index_matches_git():
     check_index(list(tracked("tools")), read(INDEX))
 
 
-@pytest.mark.parametrize("mutation", [
-    "root", "case", "symlink", "duplicate", "missing", "entry", "inventory",
-])
+@pytest.mark.parametrize("mutation", ["root", "case", "symlink", "duplicate", "missing", "entry"])
 def test_index_rejects_unowned_or_unusable_tools(mutation):
     files = list(tracked("tools"))
     text = read(INDEX)
@@ -93,8 +83,6 @@ def test_index_rejects_unowned_or_unusable_tools(mutation):
         text += "\n" + ROW.search(text)[0]
     elif mutation == "missing":
         files.pop()
-    elif mutation == "inventory":
-        text = text.replace("../trace/inventory.json", "../trace/retired.json")
     else:
         text = text.replace("| support |", "| module |")
     with pytest.raises(AssertionError):

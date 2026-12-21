@@ -8,11 +8,11 @@ from pathlib import Path
 
 if __package__:
     from . import optimization_records
-    from .evidence_archives import INVENTORIES, normalize_manifest
+    from .evidence_archives import normalize_manifest
     from .evidence_archives import read_json as read_archive_json
 else:
     import optimization_records
-    from evidence_archives import INVENTORIES, normalize_manifest
+    from evidence_archives import normalize_manifest
     from evidence_archives import read_json as read_archive_json
 
 SEGMENTS = ("plan", "results", "patch", "validator")
@@ -118,23 +118,12 @@ def validate_manifest(repo, bundle, entry, unavailable):
     return checked
 
 
-def current_inventory(repo):
-    """Use one authoritative checkout path. Historical paths are for Git snapshots only."""
-    current, *retired = INVENTORIES
-    if any((repo / name).exists() or (repo / name).is_symlink() for name in retired):
-        raise ValueError("retired or ambiguous evidence inventory")
-    path = safe_path(repo, current)
-    for parent in path.relative_to(repo).parents:
-        optimization_records.regular(repo / parent, directory=True)
-    return read_object(optimization_records.regular(path))
-
-
 def validate_inventory(repo, inventory=None):
     repo = Path(repo).resolve()
     report = {"errors": [], "unavailable": [], "bundles": [], "checked_hashes": 0}
     errors, unavailable = report["errors"], report["unavailable"]
     try:
-        inventory = read_object(inventory) if inventory is not None else current_inventory(repo)
+        inventory = read_object(inventory or repo / "tools/evidence/evidence_inventory.json")
         if inventory["version"] != 1 or not isinstance(inventory["bundles"], dict):
             raise ValueError("unsupported inventory version or bundle map")
         entries = inventory["bundles"]
@@ -227,7 +216,7 @@ def validate_inventory(repo, inventory=None):
 
 def budget_assets(repo):
     """Generate #328's legacy input shape from authority; do not persist a second index."""
-    inventory = current_inventory(repo)
+    inventory = read_object(repo / "tools/evidence/evidence_inventory.json")
     bundles = {}
     for name, entry in inventory["bundles"].items():
         assets = []

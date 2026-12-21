@@ -261,7 +261,7 @@ a retained warmup image cannot substitute for the measured workload.
 ## Validation levels
 
 Run `python tools/evidence/validate_evidence.py` for a read-only check of every committed
-evidence bundle. [The inventory](../trace/inventory.json) declares
+evidence bundle. [The inventory](../tools/evidence/evidence_inventory.json) declares
 campaign, template, source-import, review-summary and external-archive layouts;
 new directories and recognizable manifests require an explicit classification.
 The nightly lane runs this CPU-only check. It verifies available bytes using

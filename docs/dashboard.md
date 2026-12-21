@@ -94,7 +94,7 @@ matching directory ID in `case_id`, a display `name`, a `kind`, an
 `entrypoint` and a list of `artifacts`. File names are relative to the case
 directory. For example, [Qwen-Image A2](../trace/qwen_image/case.json)
 identifies a protocol with an empty artifact list. Listing the protocol
-does not run it or establish a result. The [inventory](../trace/inventory.json)
+does not run it or establish a result. The [inventory](../tools/evidence/evidence_inventory.json)
 continues to identify the original bundles under [evidence](../evidence/).
 
 ### Read the review data
@@ -110,6 +110,14 @@ format for managed sessions, native runs, campaigns and checkout exports.
 | `cases[].profile` | Measured or simulated spans and timing windows for this case. |
 | `cases[].feedback` | Review counts, including gaps and unresolved citations. |
 | `cases[].attempts` | One entry per recorded occurrence. Use `attempt_id` to distinguish retries of the same round or candidate. `controls` holds comparison records separately. |
+
+If a proposal matches multiple evaluations, a run is shared or its ID is
+missing, the dashboard keeps the recorded results as independent rows with
+`phase=evaluation` and `extensions.binding=ambiguous`. Their metrics and verdicts
+stay on those rows. The proposal keeps its decision and is the only destination
+of the corresponding Search Path link. The attempt count includes both the
+proposal and those evaluation rows. Use `coverage.measured_attempts` to count
+rows with measurements.
 
 Missing search, timing and feedback sections are `null`. Check `coverage`,
 `verification` and `verdict` independently. A missing verdict stays unknown.

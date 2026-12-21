@@ -17,7 +17,7 @@ owns that name.
 |---|---|
 | [qwen_image/case.json](qwen_image/case.json) | A checkout declaration. `case_id` matches the directory name. `name`, `kind`, `entrypoint` and `artifacts` describe the local files. |
 | [case_trace.schema.json](case_trace.schema.json) | JSON Schema for one **exported** Case Trace. A protocol with no run has empty attempts and no measured verdict. |
-| [inventory.json](inventory.json) | Validated references to the [immutable evidence](../evidence/) with the original review rules, relative paths and checksums. |
+| [Evidence inventory](../tools/evidence/evidence_inventory.json) | Validated references to the [immutable evidence](../evidence/) with the original review rules, relative paths and checksums. |
 
 Add a case by creating `trace/<case_id>/case.json` with `schema_version: 1`
 and tracked relative filenames. Use `protocol`, `example`, `diagnostic` or

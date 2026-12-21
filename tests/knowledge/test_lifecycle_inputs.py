@@ -146,7 +146,7 @@ def inventory(path, entries):
 
 
 def test_buckets_count_paths_but_managed_declarations_count_distinct_digests(repo, monkeypatch):
-    current, previous, historical = INVENTORIES
+    current, historical = INVENTORIES
     put(DATA + "skill_library/records/a.json", b"hello")
     put(DATA + "other", b"hello")
     put(DATA + "skill_library/_compiled/x", b"index")
@@ -161,15 +161,11 @@ def test_buckets_count_paths_but_managed_declarations_count_distinct_digests(rep
     put("evidence/legacy/old.json", {"bytes": 20, "sha256": "b" * 64})
     put("evidence/legacy/copy.json", {"archive": asset})
     baseline = commit()
-    Path(previous).parent.mkdir()
-    Path(historical).rename(previous)
+    Path(current).parent.mkdir()
+    Path(historical).rename(current)
     cutover = commit(baseline)
     monkeypatch.setattr(lifecycle_inputs, "TOOLS_CUTOVER", cutover)
-    Path(current).parent.mkdir(parents=True)
-    Path(previous).rename(current)
-    migrated = commit(cutover)
-    totals = accounting(Tree.load(migrated))
-    assert accounting(Tree.load(cutover)) == totals
+    totals = accounting(Tree.load(cutover))
     assert accounting(Tree.load(baseline)) == totals
     assert totals["source"] == {"files": 2, "bytes": 10}
     assert totals["derived"] == {"files": 3, "bytes": 15}
@@ -181,7 +177,7 @@ def test_buckets_count_paths_but_managed_declarations_count_distinct_digests(rep
     assert declared["assets"]["b" * 64]["paths"] == ["evidence/legacy/old.json"]
     put("evidence/legacy/copy.json", {"archive": {**asset, "bytes": 101}})
     with pytest.raises(ValueError, match="conflicting"):
-        accounting(Tree.load(commit(migrated)))
+        accounting(Tree.load(commit(cutover)))
     Path(current).rename(historical)
     with pytest.raises(ValueError, match="conflicting"):
         accounting(Tree.load(commit(baseline)))
@@ -190,14 +186,14 @@ def test_buckets_count_paths_but_managed_declarations_count_distinct_digests(rep
 def test_flat_inventory_only_for_verified_pre_cutover_snapshots(repo, monkeypatch):
     for key in ("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"):
         monkeypatch.setenv(key, "2000-01-01T00:00:00Z")
-    _, previous, historical = INVENTORIES
+    current, historical = INVENTORIES
     put(historical, {"version": 1, "bundles": {}})
     baseline = commit()
     branch = commit(baseline)
-    Path(previous).parent.mkdir()
-    Path(historical).rename(previous)
+    Path(current).parent.mkdir()
+    Path(historical).rename(current)
     cutover = commit(baseline)
-    Path(previous).rename(historical)
+    Path(current).rename(historical)
     regression = commit(cutover)
     monkeypatch.setattr(lifecycle_inputs, "TOOLS_CUTOVER", cutover)
     for revision in (baseline, branch, cutover):
@@ -219,18 +215,7 @@ def test_flat_inventory_only_for_verified_pre_cutover_snapshots(repo, monkeypatc
     assert accounting(Tree.load(cutover))["external"]["bytes"] == 0
 
 
-def test_retired_inventory_cannot_reappear_after_trace_migration(repo):
-    current, previous, _ = INVENTORIES
-    put(current, {"version": 1, "bundles": {}})
-    migrated = commit()
-    Path(previous).parent.mkdir(parents=True)
-    Path(current).rename(previous)
-    with pytest.raises(ValueError, match="retired"):
-        accounting(Tree.load(commit(migrated)))
-
-
-@pytest.mark.parametrize("other", INVENTORIES[1:])
-def test_missing_input_is_unknown_and_unsafe_or_ambiguous_pointers_fail_closed(repo, other):
+def test_missing_input_is_unknown_and_unsafe_or_ambiguous_pointers_fail_closed(repo):
     put("evidence/legacy/a", {})
     with pytest.raises(Incomplete):
         accounting(Tree.load(commit()))
@@ -240,7 +225,7 @@ def test_missing_input_is_unknown_and_unsafe_or_ambiguous_pointers_fail_closed(r
     inventory(INVENTORIES[0], [_manifest("../escape")])
     with pytest.raises(ValueError, match="path"):
         accounting(Tree.load(commit()))
-    inventory(other, [])
+    inventory(INVENTORIES[1], [])
     with pytest.raises(ValueError, match="ambiguous"):
         accounting(Tree.load(commit()))
 

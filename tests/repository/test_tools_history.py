@@ -75,8 +75,8 @@ FRAGMENTS = {
         "68706a7990792ebbbdca7deec0ae428596afa2eae4bb74ca161b07354fd72277",
     "tests/skill_eval/test_skill_eval_retained.py":
         "dc6ba6155ff4af6f5f68e1f83154c259b856637566bc9c69f51670c45f456e52",
-    "tools/evidence/evidence_archives.py":
-        "fe30fc9eec559ce5b9f4e5cf7ba216ee5c8c7565ad81142949173b7bb5b1ed61",
+    "tools/knowledge/lifecycle_inputs.py":
+        "7517e3940d6196b0453cc8c85faeb003cc8b0b84a36a2c758b035d97d1c99072",
     "tools/skill_eval/pr/core.py":
         "e751b2d55890e55bb72f81681e14fdaa36aff337d4f32df4d0276045d4423550",
     "tools/skill_eval/pr/retained.py":

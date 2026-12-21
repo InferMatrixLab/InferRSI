@@ -71,7 +71,7 @@ keeps Knowledge, Harness and Benchmark as sibling cores and Apps as the only
 assembler, so the [import gate](guides/module-layout.md#import-gate) restricts
 cross-core imports and admits the exact `python -m inferrsi` CLI delegation,
 while [shared layers](#module-responsibilities-and-dependencies) stay
-independent of campaigns in `trace/`.
+independent of campaigns in `examples/`.
 
 **Checked by** `tests/repository/test_target_module_import_gate.py` and
 `tests/repository/test_module_boundaries.py::test_shared_layers_do_not_import_campaigns_or_reverse_dependencies`.
@@ -208,8 +208,9 @@ interfaces; existing CLI commands remain supported.
 | `contracts/`, `resources/` | The immutable RunSpec, JSON, claim and evidence-path helpers, and the neutral repository-pack reader | Business DTOs or core initialization; neither package is a fourth core |
 
 Dependencies flow from entrypoints to Harness. #498 removed the Infra and Model
-packages, so Harness reaches neither. None
-of these shared packages imports a campaign from `trace/`.
+packages, so Harness reaches neither. The campaign examples referenced as
+`examples/` in [A1](#a1--core-imports-and-assembly) now live in
+[`trace/`](../trace/README.md). Shared packages remain independent of those cases.
 
 Environment inspection follows that direction. `apps/host/inspection.py` is the
 facts API: it takes the command probe and the repository snapshot as ports.
