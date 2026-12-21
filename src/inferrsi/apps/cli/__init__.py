@@ -291,6 +291,14 @@ def _session_assist(args, argument_parser):
     from ..integrations.external_channels import assistant_channels
     from ..integrations.session_assist import make_provider, preview_recipient
 
+    export_queries = tuple(args.allow_query_export or ())
+    if export_queries and not args.search_public:
+        raise ValueError("--allow-query-export requires --search-public")
+    if len(export_queries) > 3 or any(
+        not q or q != q.strip() or not q.isprintable() or len(q.encode()) > 256
+        for q in export_queries
+    ):
+        raise ValueError("Approve at most three exact public phrases of 1–256 UTF-8 bytes")
     if args.search_public:
         from .atomic_knowledge import AtomicKnowledgeCLI
 
@@ -318,8 +326,15 @@ def _session_assist(args, argument_parser):
     if args.search_public:
         recipient = preview_recipient(model=args.model, base_url=args.provider_base_url,
                                       api_key_env=args.api_key_env)
-        registry_for = partial(assistant_channels, recipient=recipient)
-    return consult_session(args.session, args.question, provider=provider, find=find, read=read,
+        registry_for = partial(assistant_channels, recipient=recipient,
+                               export_queries=export_queries)
+
+    def ask(stage, payload, *, deadline):
+        if stage == "plan" and export_queries:
+            payload = {**payload, "approved_public_phrases": list(export_queries)}
+        return provider(stage, payload, deadline=deadline)
+
+    return consult_session(args.session, args.question, provider=ask, find=find, read=read,
                            advice=args.advice,
                            public_registry_for=registry_for)
 

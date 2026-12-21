@@ -43,12 +43,25 @@ For example, an `advise` reply can cite the first excerpt.
 
 The CLI invokes the selected model only on an explicit `session assist` request. In advice mode an explicit abstention or empty delivery returns `no_evidence`. Manager rejects unknown indices, invented quotes and stale session scope. A provider error propagates to the caller. A knowledge consultation can leave normal Find/Read receipts, even if the model abstains or fails.
 
-## Search approved GitHub documentation
+## Search approved public sources
 
-When three local Find calls leave a gap, the knowledge assistant can choose an
-approved repository and search its Markdown once using one of the existing
-Find queries. Public lookup is optional. It is available only in
-ordinary one-shot project sessions with unsealed Knowledge.
+The knowledge assistant runs three local Find queries first. If the results
+leave a gap, it can reuse one of those queries on **one** approved source.
+It can also skip the lookup. This option is available in ordinary one-shot
+project sessions with unsealed Knowledge.
+
+| Source | What is searched | What the source receives |
+| --- | --- | --- |
+| Local Knowledge | The installed collection via Find | No external search request |
+| GitHub | Markdown at an approved commit | Repository, commit and file paths |
+| [GitLab](https://docs.gitlab.com/api/repositories/) or [Gitee](https://gitee.com/openeuler/go-gitee/blob/master/docs/GitDataApi.md) | Markdown at an approved commit on gitlab.com or gitee.com | Repository, commit and blob IDs |
+| Official documentation | Text extracted from approved HTML pages after SHA-256 verification | Exact page URLs |
+| [arXiv](https://info.arxiv.org/help/api/user-manual.html) | Paper metadata and abstracts, optionally by category | One approved phrase and the category |
+| Web Search | [Bing RSS](https://blogs.bing.com/search/2005/1/RSS-Feeds-for-Search-Results/) or an approved [SearXNG JSON](https://docs.searxng.org/dev/search_api.html) service | One approved phrase |
+
+Repository and documentation searches use local ripgrep (`rg`).
+arXiv and web searches use the service's ranking. The assistant does not
+download papers, visit result links or retry with a different service.
 
 Choose one option for both the intake preview and the approved
 `inferrsi session start project` command.
@@ -56,12 +69,12 @@ Choose one option for both the intake preview and the approved
 | Start option | What the assistant can do |
 | --- | --- |
 | `--public-sources` | Select one approved source and one of the three local queries, or skip the lookup. No repository argument is needed. |
-| `--public-repo OWNER/REPO@SHA[:DIR]` | Search one specified pin once, using the original 12-file window. |
+| `--public-repo OWNER/REPO@SHA[:DIR]` | Search one GitHub pin once, using the original 12-file window. |
 
 Check `campaign_launch.public_repo` in the brief. For a list it contains the
-pins, directories, licence paths, limits and grant digest. Changing the list
-or its limits requires fresh approval. Starting a project makes no request to
-GitHub. A project with neither option stays local.
+sources, limits and grant digest. Changing the list or its limits requires
+fresh approval. Starting a project makes no public search request.
+A project with neither option stays local.
 
 After diagnosis, opt in for one consultation with ripgrep (`rg`) on PATH.
 
@@ -75,6 +88,22 @@ Suppose the local queries are `KV transfer`, `buffer release` and
 the runtime manual and reuse `wait_for_transfer`. Only that manual's approved
 scope is fetched. The assistant cannot add a source or run a second search.
 
+To also allow an arXiv or web lookup, approve the exact public phrase for
+this consultation. The service must already be in the project grant.
+
+```bash
+inferrsi session assist knowledge --session "$SESSION" --search-public \
+  --allow-query-export "KV transfer" \
+  --question "When can a transfer buffer be reused?"
+```
+
+Repeat `--allow-query-export` for up to three phrases. The assistant sees
+them when planning. Only an exact match to one of the three local queries
+can leave the machine as a search term. Without this flag, repository and
+documentation lookup remain available. The model still sees the question,
+local previews, source names and any matching excerpts. Treat search terms
+as public, including when an engine forwards them to other search providers.
+
 ### Operator approval
 
 A human administrator reviews each source and provisions the grant outside
@@ -83,7 +112,8 @@ also names the permitted recipient of previews. For a Chat Completions service
 set `recipient` to the exact model and final endpoint including
 `/chat/completions`. For Codex set `{"adapter":"codex","model":"gpt-6.2-sol"}`
 only on a host where the administrator controls the CLI installation and its
-routing. This trusts the local Codex adapter, not a verified downstream URL.
+routing. The grant verifies the local Codex adapter and model. The CLI's
+downstream routing is outside that check.
 A missing or different recipient leaves local Find available and blocks
 public lookup. Changing a list grant requires renewed intake approval.
 
@@ -107,8 +137,10 @@ requires these common fields for either option.
 | `recipient` | For example `{"adapter":"chat","model":"my-model","endpoint":"https://models.example.org/v1/chat/completions"}` |
 | `allow_model_previews` | Boolean `true` after approval of model access |
 
-**Approved list.** Add the following fields to the same object. Replace each
-placeholder with a reviewed 40-character lowercase commit SHA. Use a narrow
+**Approved list.** Add the following fields to the same object. Keep only
+sources the operator has reviewed. Replace example project names, commit
+placeholders (40 lowercase hex digits), the page digest (64 lowercase hex
+digits over the raw response body) and example service host. Use a narrow
 directory when only a particular manual or Skill is relevant.
 
 ```json
@@ -118,34 +150,71 @@ directory when only a particular manual or Skill is relevant.
     {
       "source": "example/engine@<engine-commit>:docs/transfer",
       "license_path": "LICENSE",
-      "max_files": 24,
-      "max_bytes": 1048576
+      "max_files": 8,
+      "max_bytes": 524288
     },
     {
-      "source": "example/runtime@<runtime-commit>:manual",
+      "source": "gitlab:example/group/runtime@<runtime-commit>:manual",
       "license_path": "LICENSE.md",
-      "max_files": 32,
-      "max_bytes": 2097152
+      "max_files": 8,
+      "max_bytes": 524288
+    },
+    {
+      "source": "gitee:example/engine@<engine-commit>:docs",
+      "license_path": "LICENSE",
+      "max_files": 8,
+      "max_bytes": 524288
+    },
+    {
+      "source": "docs:docs.python.org",
+      "pages": {"https://docs.python.org/3/library/html.parser.html": "<page-sha256>"},
+      "terms_url": "https://docs.python.org/3/license.html",
+      "max_files": 1,
+      "max_bytes": 524288
+    },
+    {
+      "source": "arxiv:cs.LG",
+      "terms_url": "https://info.arxiv.org/help/api/tou.html",
+      "allow_query_export": true,
+      "max_files": 4,
+      "max_bytes": 524288
+    },
+    {
+      "source": "web:bing-rss",
+      "terms_url": "https://www.microsoft.com/servicesagreement",
+      "allow_query_export": true,
+      "max_files": 4,
+      "max_bytes": 262144
+    },
+    {
+      "source": "web:search.example.org",
+      "terms_url": "https://search.example.org/terms",
+      "allow_query_export": true,
+      "max_files": 4,
+      "max_bytes": 262144
     }
   ]
 }
 ```
 
 Set `allow_source_selection` only after approving disclosure of the listed
-pins to the model and letting it choose one. Existing experimental cache
+sources to the model and letting it choose one. Existing experimental cache
 grants do not authorize this action. Update the grant and repeat intake.
-The administrator can approve one to eight distinct pins. The positive file
+The administrator can approve one to eight distinct sources. The positive file
 and byte limits across the list may total at most 64 files and 4 MiB.
-At lookup the worker verifies that the selected licence path is a regular
-file in the pinned tree. The administrator reviews rights and eligibility.
-Enforcing a separate source-licensing registry remains open.
+For a repository the worker checks for a regular file at the licence path
+in the pinned tree. For documentation and query services, `terms_url` records
+the policy the administrator reviewed. The operator is responsible for
+rights, redistribution and provider rate limits. Use `arxiv:all` to search
+across categories. A SearXNG instance must allow JSON responses. Query
+services allow at most 12 results each. Their byte budget covers the feed.
 
 **Single pin.** Use `source` and `license_path` instead of `sources`. The source
 must match the exact `--public-repo` argument. The optional boolean
 `allow_path_ranking` defaults to false. It affects only single-pin grants.
 
 Remove the file to revoke access, including in resumed sessions. The worker
-checks the grant before each GitHub request and the assistant checks it before
+checks the grant before each public request and the assistant checks it before
 sharing excerpts for ranking. An in-flight request can finish. Revocation
 cannot retract text already sent to a model. Protect the runtime and provider
 settings separately. The grant controls this lookup only.
@@ -154,12 +223,12 @@ settings separately. The grant controls this lookup only.
 
 Only `--search-public` creates an assistant view of the existing
 [channel registry](../src/inferrsi/knowledge/atomic/channels.py). Apps
-registers one GitHub discovery source per approved pin. These sources are
+registers one discovery adapter per approved source. These sources are
 invisible to ordinary Find and cannot be opened by a managed Read.
 
 After local Find, the assistant can decline the lookup. In list mode it
 returns only `source_index` and `query_index`, both zero-based. Manager
-resolves them against the approved pins and the three queries already run.
+resolves them against the approved sources and the three queries already run.
 An unknown index or an extra field such as a new query or URL prevents the
 lookup. Single-pin mode keeps its existing choice of a single literal.
 Both use a single-line literal of at most 256 UTF-8 bytes. Manager provides
@@ -170,37 +239,41 @@ may have no exact match in upstream text.
 Including planning and final ranking, a public consultation uses at most
 three model calls. Omit `--search-public` to keep a consultation local.
 
-- Apps requests pinned commits and trees from `api.github.com` and files from
-  `raw.githubusercontent.com`. It sends no search text to GitHub. GitHub can
-  infer the topic from the repositories accessed. The chosen model sees the
-  question, local previews, approved pins and any matching excerpts.
+- A repository or documentation host can infer the topic from the requested
+  resources. Documentation pages must be exact HTTPS URLs on the named
+  host, without a query or fragment. Changed pages need a reviewed digest.
 - A pinned directory limits retrieval to Markdown under that directory.
   Without it, only the root README.md, Markdown under `docs/` and any
   `SKILL.md` qualify. Each regular file may be at most 128 KiB. The worker
   checks its size and Git blob ID before using it.
-- **List mode** uses alphabetical path order independent of the query.
-  Files that do not fit the remaining byte budget are skipped. The lookup
-  uses at most 20 seconds within the session's pre-final budget. Document
-  bodies are discarded after the scan.
+- **List mode** downloads repository files in alphabetical path order.
+  GitLab reads up to eight tree pages of 100 entries. Its tree omits file
+  sizes, so an oversized file uses one attempt and the reserved bytes.
+  A lookup uses at most 20 seconds within the session's pre-final budget.
+  Document bodies are discarded after the scan.
 - **Single-pin mode** keeps Skills first, then alphabetical paths. When more
   than 12 files qualify and path ranking is approved, Apps compares normalized
   path words to the literal, preferring a full sequence, then distinct word
   overlap. Ties and downloads retain the original order. The selected paths
   can reveal the topic. The method reports `path_terms` only when the set
   changes. A fixed window can miss a relevant document with a generic name.
-- Local ripgrep checks each downloaded body case-insensitively. Each search
-  offers at most 12 matching files with up to 240 characters from the first
-  matching line of each file. The assistant recommends at most five results
+- Local ripgrep checks each downloaded body case-insensitively. The assistant
+  receives up to 12 previews of 240 characters each from the first matching
+  line, paper abstract or search snippet. It recommends at most five results
   in total. Local `items` retain pinned `read_args`. Unverified `public_leads`
   include the combined rank, URL, path, revision and SHA-256. Never install or
   execute an upstream Skill from these results.
 - Inspect `public_search.selection` for the method and eligible and fetched
-  counts. In list mode `public_search.source` identifies the selected pin and
+  counts. In list mode `public_search.source` identifies the selected source and
   `query_index` identifies the local Find call. Compare `matched` with
-  `preview_count` and check `truncated`. A miss covers only the searched files.
+  `preview_count` and check `truncated`. A miss covers only the searched scope.
+  A successful `query_exported: true` lookup sent the phrase to the service.
+  A failed request may also have reached the service.
 - Manager writes one public lookup record in the session's `knowledge/`
   directory before ranking. It contains metadata, digests and links to the
   local Find receipts. The public record omits raw search text and snippets.
+  For query services the result list retains only fingerprints because
+  the returned titles and URLs may repeat the query.
   `public_search.reference` points to this record. Revocation before ranking
   can set `previews_withheld`.
 - A completed search reports `ok`. The other states are `skipped` when the

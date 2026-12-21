@@ -102,8 +102,17 @@ def _public_lookup(question, previews, provider, registry, check_scope, scope, d
                 continue
         if not eligible:
             return {"state": "unavailable", "reason": "invalid_literal", "items": []}, ()
+        allowed = {}
+        for i, name in enumerate(sources):
+            accepts = getattr(registry.discovery_named(name), "allows_query", None)
+            indices = [j for j, query in eligible.items() if accepts is None or accepts(query)]
+            if indices:
+                allowed[i] = indices
+        if not allowed:
+            return {"state": "not_enabled", "reason": "query_export_disabled", "items": []}, ()
         choice = provider("public_source", {
             **payload, "sources": list(sources), "queries": list(queries),
+            "eligible_source_indices": list(allowed), "queries_by_source": allowed,
             "eligible_query_indices": list(eligible),
         })
         check_scope()
@@ -111,13 +120,15 @@ def _public_lookup(question, previews, provider, registry, check_scope, scope, d
             return {"state": "skipped", "items": []}, ()
         if (not isinstance(choice, dict) or set(choice) != {"source_index", "query_index"}
                 or type(choice["source_index"]) is not int
-                or not 0 <= choice["source_index"] < len(sources)
+                or choice["source_index"] not in allowed
                 or type(choice["query_index"]) is not int
                 or not 0 <= choice["query_index"] < len(queries)):
             return {"state": "unavailable", "reason": "invalid_selection", "items": []}, ()
         index = choice["query_index"]
         if index not in eligible:
             return {"state": "unavailable", "reason": "invalid_literal", "items": []}, ()
+        if index not in allowed[choice["source_index"]]:
+            return {"state": "not_enabled", "reason": "query_export_disabled", "items": []}, ()
         spec, literal = sources[choice["source_index"]], eligible[index]
         selection = {"source": spec, "query_index": index}
     else:
@@ -140,8 +151,12 @@ def _retain_public(root, scope, cutoff, report, references):
         if _scope_locked(root, public=True) != (scope, cutoff):
             raise ValueError("Assistant session scope changed")
         record = {**report, "scope": scope, "local_searches": references}
+        if report.get("query_exported"):
+            # Remote titles and URLs can echo the query. Retain fingerprints only.
+            record["items"] = [{"sha256": item["sha256"]} for item in report["items"]]
         ref = _state._store_knowledge(root, "public_search", scope["round"], record)
     fields = ("state", "matched", "truncated", "selection", "source", "query_index",
+              "provider", "query_exported",
               "preview_count", "reason")
     return {"reference": ref, **{k: report[k] for k in fields if k in report}}
 

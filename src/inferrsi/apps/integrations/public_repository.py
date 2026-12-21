@@ -17,6 +17,7 @@ from urllib.parse import quote
 from urllib.request import Request
 
 from ...knowledge.atomic.channels import DiscoveryResult
+from . import discovery_sources as sources
 from .project_binding import grant_digest, matches_checkout
 from .provider_http import open_provider_request
 from .session_assist import _run_until
@@ -86,15 +87,18 @@ def _catalog(grant):
         raise ValueError("Invalid authorized source list")
     seen = set()
     for entry in entries:
-        if (not isinstance(entry, dict)
-                or set(entry) != {"source", "license_path", "max_files", "max_bytes"}
-                or not _safe_path(entry["license_path"])
+        if (not isinstance(entry, dict) or not isinstance(entry.get("source"), str)
                 or any(type(entry[k]) is not int or entry[k] <= 0
                        for k in ("max_files", "max_bytes"))):
             raise ValueError("Invalid public source")
-        repo, pin = repository_spec(entry["source"]).split("@")
-        # GitHub repository names are case-insensitive, tree paths are not.
-        key = (repo.lower(), pin)
+        if sources.kind(entry["source"]) == "github":
+            if (set(entry) != {"source", "license_path", "max_files", "max_bytes"}
+                    or not _safe_path(entry["license_path"])):
+                raise ValueError("Invalid GitHub source")
+            repo, pin = repository_spec(entry["source"]).split("@")
+            key = ("github", repo.lower(), pin)
+        else:
+            key = sources.validate_entry(entry, _safe_path)
         if key in seen:
             raise ValueError("Repeated public source")
         seen.add(key)
@@ -162,13 +166,19 @@ class _Revoked(Exception):
     """Stop scheduling new requests if the operator withdraws or changes the grant."""
 
 
+class _ResponseTooLarge(ValueError):
+    """A tree entry with unknown size did not fit the remaining download budget."""
+
+
 def _get(url, limit):
     # Anonymous requests to fixed origins only, with no redirects or environment proxies.
     request = Request(url, headers={"User-Agent": "InferRSI-public-docs"})
     with open_provider_request(request, timeout=5, direct_only=True) as response:
         raw = response.read(limit + 1)
-        if response.status != 200 or len(raw) > limit:
+        if response.status != 200:
             raise ValueError("Invalid public documentation response")
+        if len(raw) > limit:
+            raise _ResponseTooLarge
         return raw
 
 
@@ -201,13 +211,18 @@ def _window(candidates, terms):
     return [path for path in paths if path in selected], "path_terms"
 
 
-def _snapshot(spec, project_id, expected, path_terms=(), catalog=None):
+def _snapshot(spec, project_id, expected, path_terms=(), catalog=None, remote_query=None):
     """Check the same grant before each request, including individual file downloads."""
     def fetch(url, limit):
         if not expected or approval(project_id, policy) != expected:
             raise _Revoked
+        if channel in {"web", "docs"}:
+            return sources.public_https(url, limit)
         return _get(url, limit)
 
+    channel = sources.kind(spec)
+    if catalog is None and channel != "github":
+        raise _Revoked
     policy = spec if catalog is None else catalog
     if catalog is not None:
         if (path_terms or not isinstance(catalog, dict)
@@ -220,23 +235,36 @@ def _snapshot(spec, project_id, expected, path_terms=(), catalog=None):
         grant = _approved_grant(project_id, spec)
         if not grant or grant_digest(grant) != expected or not grant.get("allow_path_ranking"):
             raise _Revoked
-    repo, revision, directory = _SPEC.fullmatch(repository_spec(spec)).groups()
-    api = f"https://api.github.com/repos/{repo}/git"
-    commit = json.loads(fetch(f"{api}/commits/{revision}", 256 * 1024))
-    tree = commit["tree"]["sha"]
-    if commit["sha"] != revision or not re.fullmatch("[a-f0-9]{40}", tree):
-        raise ValueError("Wrong public commit")
-    listing = json.loads(fetch(f"{api}/trees/{tree}?recursive=1", _MAX_TREE_BYTES))
-    if listing["sha"] != tree or listing["truncated"] is not False:
-        raise ValueError("Incomplete public tree")
+    if channel in sources.QUERY_APIS:
+        return sources.query_service(entry, remote_query, fetch)
+    if channel == "docs":
+        return sources.documentation(entry, fetch)
+    if channel == "github":
+        repo, revision, directory = _SPEC.fullmatch(repository_spec(spec)).groups()
+        api = f"https://api.github.com/repos/{repo}/git"
+        commit = json.loads(fetch(f"{api}/commits/{revision}", 256 * 1024))
+        tree = commit["tree"]["sha"]
+        if commit["sha"] != revision or not re.fullmatch("[a-f0-9]{40}", tree):
+            raise ValueError("Wrong public commit")
+        listing = json.loads(fetch(f"{api}/trees/{tree}?recursive=1", _MAX_TREE_BYTES))
+        if listing["sha"] != tree or listing["truncated"] is not False:
+            raise ValueError("Incomplete public tree")
+        base = f"https://github.com/{repo}/blob/{revision}"
+        tree, truncated = listing["tree"], False
+
+        def read(row, limit):
+            url = f"https://raw.githubusercontent.com/{repo}/{revision}/{quote(row['path'])}"
+            return fetch(url, limit)
+    else:
+        tree, directory, read, base, truncated = sources.git_listing(spec, fetch)
+
     if catalog is not None and not any(
         row["path"] == entry["license_path"] and row["type"] == "blob"
-        and row["mode"] in ("100644", "100755") for row in listing["tree"]
+        and row["mode"] in ("100644", "100755") for row in tree
     ):
         raise ValueError("Reviewed licence path missing from pinned tree")
     candidates = {}
-    truncated = False
-    for row in listing["tree"]:
+    for row in tree:
         path = row["path"]
         if row["type"] != "blob" or row["mode"] not in ("100644", "100755"):
             continue
@@ -247,36 +275,51 @@ def _snapshot(spec, project_id, expected, path_terms=(), catalog=None):
             directory or name == "SKILL.md" or path == "README.md" or path.startswith("docs/")
         ):
             continue
-        if (not _safe_path(path) or type(row["size"]) is not int
-                or not 0 < row["size"] <= _MAX_FILE_BYTES):
+        size = row.get("size")
+        invalid_size = size is not None and (
+            type(size) is not int or not 0 < size <= _MAX_FILE_BYTES
+        )
+        if not _safe_path(path) or (size is None and channel == "github") or invalid_size:
             truncated = True
             continue
         candidates[path] = row
     if catalog is None:
         paths, method = _window(candidates, path_terms)
+        remaining, count = _MAX_FILES * _MAX_FILE_BYTES, _MAX_FILES
     else:
-        # A snapshot's file list never depends on a search phrase.
-        paths, method = [], "snapshot"
-        remaining = entry["max_bytes"]
-        for path in sorted(candidates):
-            if len(paths) == entry["max_files"]:
-                break
-            if candidates[path]["size"] <= remaining:
-                paths.append(path)
-                remaining -= candidates[path]["size"]
+        paths, method = sorted(candidates), "snapshot"
+        remaining, count = entry["max_bytes"], entry["max_files"]
     documents = []
     for path in paths:
+        if count <= 0 or remaining <= 0:
+            break
         row = candidates[path]
-        raw = fetch(f"https://raw.githubusercontent.com/{repo}/{revision}/{quote(path)}",
-                    row["size"])
+        size = row.get("size")
+        if size is not None and size > remaining:
+            continue
+        count -= 1
+        limit = size if size is not None else min(_MAX_FILE_BYTES, remaining)
+        try:
+            raw = read(row, limit)
+        except _ResponseTooLarge:
+            if size is not None or channel != "gitlab":
+                raise
+            # GitLab's tree omits sizes. Charge this attempt even when we skip the file.
+            remaining -= limit
+            truncated = True
+            continue
         blob = b"blob %d\0" % len(raw) + raw
-        if (len(raw) != row["size"] or b"\0" in raw
+        if ((size is not None and len(raw) != size) or len(raw) > min(_MAX_FILE_BYTES, remaining)
+                or b"\0" in raw
                 or hashlib.sha1(blob, usedforsecurity=False).hexdigest() != row["sha"]):
             raise ValueError("Unexpected public document content")
-        documents.append({"path": path, "sha256": hashlib.sha256(raw).hexdigest(),
+        remaining -= len(raw)
+        documents.append({"path": path, "url": f"{base}/{quote(path)}",
+                          "sha256": hashlib.sha256(raw).hexdigest(),
                           "body": raw.decode("utf-8")})
-    return {"documents": documents, "truncated": truncated or len(candidates) > len(paths),
-            "selection": {"method": method, "eligible": len(candidates), "fetched": len(paths)}}
+    return {"documents": documents, "truncated": truncated or len(candidates) > len(documents),
+            "selection": {"method": method, "eligible": len(candidates),
+                          "fetched": len(documents)}}
 
 
 def _snippet(body, literal, deadline):
@@ -299,36 +342,55 @@ def _snippet(body, literal, deadline):
 
 
 @dataclass(frozen=True)
-class GitHubSource:
-    """One pinned Markdown scope. Only the registry can select it for the assistant."""
+class PublicSource:
+    """One grant-bound source with separate per-consultation query-export consent."""
 
     name: str
     project_id: str
     policy: str | dict
     expected_grant: str
+    export_queries: tuple[str, ...] = ()
+
+    def allows_query(self, literal):
+        return sources.kind(self.name) not in sources.QUERY_APIS or literal in self.export_queries
 
     def approval(self) -> str | None:
+        if sources.kind(self.name) in sources.QUERY_APIS and not self.export_queries:
+            return None
         current = approval(self.project_id, self.policy)
         return current if current == self.expected_grant else None
 
     def lookup(self, query: str, *, deadline: float) -> DiscoveryResult:
         catalog = self.policy if isinstance(self.policy, dict) else None
         result = search_public(self.name, query, project_id=self.project_id, deadline=deadline,
-                               catalog=catalog, expected_grant=self.expected_grant)
+                               catalog=catalog, expected_grant=self.expected_grant,
+                               export_queries=self.export_queries)
         previews = tuple(item["snippet"] for item in result["items"])
         metadata = [{k: v for k, v in item.items() if k != "snippet"} for item in result["items"]]
         return DiscoveryResult({**result, "items": metadata}, previews)
 
 
-def search_public(spec, literal, *, project_id, deadline, catalog=None, expected_grant=None):
+def search_public(spec, literal, *, project_id, deadline, catalog=None, expected_grant=None,
+                  export_queries=()):
     """Keep the deadline even if DNS, response headers or a response body stalls."""
-    repo, revision, _ = _SPEC.fullmatch(repository_spec(spec)).groups()
+    channel = sources.kind(spec)
+    remote = channel in sources.QUERY_APIS
+    if remote and (not isinstance(export_queries, tuple) or literal not in export_queries
+                   or not isinstance(catalog, dict)):
+        return {"state": "not_enabled", "items": []}
+    if channel == "github":
+        repo, revision, _ = _SPEC.fullmatch(repository_spec(spec)).groups()
+    elif channel in ("gitlab", "gitee"):
+        repo, revision = spec.split("@", 1)
+        revision = revision.split(":", 1)[0]
+    else:
+        repo, revision = spec, ""
     policy = spec if catalog is None else catalog
     grant = _approved_grant(project_id, policy)
     if grant is None:
         return {"state": "not_enabled", "items": []}
     deadline = min(time.monotonic() + 20, deadline - 1)
-    if not shutil.which("rg") or deadline <= time.monotonic():
+    if (not remote and not shutil.which("rg")) or deadline <= time.monotonic():
         return {"state": "unavailable", "items": []}
     expected = grant_digest(grant)
     if expected_grant is not None and expected_grant != expected:
@@ -338,6 +400,8 @@ def search_public(spec, literal, *, project_id, deadline, catalog=None, expected
         if not isinstance(catalog, dict) or spec not in {e["source"] for e in grant["sources"]}:
             return {"state": "not_enabled", "items": []}
         request["catalog"] = catalog
+        if remote:
+            request["remote_query"] = literal
     elif grant.get("allow_path_ranking"):
         request["path_terms"] = _terms(literal)
     try:
@@ -353,16 +417,17 @@ def search_public(spec, literal, *, project_id, deadline, catalog=None, expected
         for raw in snapshot["documents"]:
             document = {"path": raw["path"], "sha256": raw["sha256"]}
             files.append(document)
-            snippet = _snippet(raw["body"], literal, deadline)
+            snippet = raw["preview"] if remote else _snippet(raw["body"], literal, deadline)
             if snippet is not None:
                 path = document["path"]
                 items.append({**document, "kind": "public_document", "locally_verified": False,
-                              "title": path, "repository": repo, "revision": revision,
-                              "url": f"https://github.com/{repo}/blob/{revision}/{quote(path)}",
+                              "title": raw.get("title", path), "repository": repo,
+                              "revision": raw.get("revision", revision), "url": raw["url"],
                               "snippet": snippet})
         if approval(project_id, policy) != expected:
             return {"state": "not_enabled", "items": []}
-        return {"state": "ok", "grant_sha256": expected,
+        return {"state": "ok", "grant_sha256": expected, "provider": channel,
+                "query_exported": remote,
                 "files": files, "truncated": snapshot["truncated"],
                 "selection": snapshot["selection"],
                 "matched": len(items), "items": items}

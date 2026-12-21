@@ -154,14 +154,18 @@ receipt. See [external knowledge in a session](../../benchmarks/optimization-ben
 ### Explicit discovery in the knowledge assistant
 
 `ChannelRegistry` also supports sources that can suggest documents without
-offering a managed Read. For example, an operator can approve a list of
-GitHub repositories at fixed commits. After checking its local results,
-the assistant can choose one source and reuse one of the local queries.
+offering a managed Read. An operator can approve GitHub, GitLab and Gitee
+repositories at fixed commits, documentation pages with pinned digests,
+arXiv or a web search service. After checking its local results, the
+assistant can choose one source and reuse one of the local queries.
+Repository and documentation text is searched locally. The caller must
+also opt in to sending an exact phrase to arXiv or a web search service
+with `--allow-query-export`.
 
 Only an explicit `session assist knowledge --search-public` consultation
 registers these sources. Ordinary Find, backend selection and the vendor
 Read commands never select them. A public result is an unverified lead,
-kept separate from citable local results. See [approved GitHub sources](../../../examples/session_assist.md#search-approved-github-documentation)
+kept separate from citable local results. See [approved public sources](../../../examples/session_assist.md#search-approved-public-sources)
 for setup, permissions and limits.
 
 ## Using it

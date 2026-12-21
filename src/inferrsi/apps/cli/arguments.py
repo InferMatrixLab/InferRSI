@@ -234,7 +234,7 @@ def _optimization_start(start, *, project):
         sources.add_argument("--public-repo", type=repository_spec, metavar="OWNER/REPO@SHA[:DIR]",
                              help="Pin one GitHub source for explicit knowledge assistant lookups")
         sources.add_argument("--public-sources", action="store_true",
-                             help="Freeze the administrator's approved GitHub sources so the "
+                             help="Freeze the administrator's approved public sources so the "
                                   "knowledge assistant can choose among them")
         start.add_argument("--include", action="append", required=True,
                            help="Project-relative input file/directory; repeat for dependencies")
@@ -1748,8 +1748,11 @@ def _session_arguments(commands) -> None:
     consult.add_argument("--limit", type=int, default=20,
                          help="Maximum Find hits per query (1 to 20, default 20)")
     consult.add_argument("--search-public", action="store_true",
-                         help="Let the assistant consult the project's pinned public docs "
+                         help="Let the assistant consult an approved public source "
                               "if local previews are insufficient (shortlist only)")
+    consult.add_argument("--allow-query-export", action="append", metavar="TEXT",
+                         help="Permit this exact public phrase for arXiv or web search. "
+                              "Repeat for up to three options (requires --search-public)")
     consult.add_argument("--advice", action="store_true",
                          help="Read one source and return a suggestion with a verified quote")
 
