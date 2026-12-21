@@ -228,6 +228,9 @@ Both use the same task evaluator. Neither publishes an upstream PR.
 Before measuring the baseline, both arms check that the read-only Codex shell
 can find Git, Python and basic system tools by name. Only the image's Python
 and system tool directories are added to the shell's search path.
+The RSI arm also runs an offline `inferrsi find` against the mounted checkout
+before loading the model. This checks Git 2.45+ and knowledge catalog access.
+The probe discards the results and runs outside the optimization session.
 Each round replays the retained source separately under Ascend msprof.
 The replay covers startup as well as inference. Its summed operator durations
 may overlap and are diagnostic only. The agent must cite the current evidence

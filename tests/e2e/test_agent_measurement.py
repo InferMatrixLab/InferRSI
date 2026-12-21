@@ -338,6 +338,31 @@ def test_proposal_rejects_unrelated_changes_and_baseline_reversion(patch_repo):
             propose(retained, "engine/file", data)
 
 
+def test_failed_knowledge_preflight_stops_before_baseline(tmp_path, monkeypatch):
+    monkeypatch.setenv("YIBU_API_KEY", "test")
+    monkeypatch.setenv("QWEN4_TTFT_REPO", str(tmp_path))
+    monkeypatch.setattr(packaged, "_check_sandbox", lambda *args: None)
+    monkeypatch.setattr(packaged, "prepare", lambda *args: pytest.fail("started baseline"))
+
+    def fail_find(argv, **kwargs):
+        assert argv[3:5] == ["find", "qwen4-35b-ttft-npu"]
+        assert "--no-external" in argv and "--session" not in argv
+        assert kwargs["check"] and kwargs["stdout"] == subprocess.DEVNULL
+        raise CalledProcessError(2, argv)
+
+    monkeypatch.setattr(subprocess, "run", fail_find)
+    report = {"status": "inconclusive"}
+    output = tmp_path / "metrics.json"
+    with pytest.raises(CalledProcessError), optimization_artifacts.record_metrics(
+        output, report
+    ) as stage:
+        packaged.search("qwen4-35b-ttft-npu", "rsi", tmp_path, report, stage,
+                        str(tmp_path), tmp_path, "test_")
+    saved = json.loads(output.read_text(encoding="utf-8"))
+    assert saved["stop_reason"] == "knowledge_preflight_failed"
+    assert saved["timing"]["baseline_seconds"] == 0
+
+
 @pytest.mark.parametrize("mode,edits", [("direct", True), ("rsi", True), ("direct", False)])
 def test_empty_proposals_replan_before_submitting_a_round(tmp_path, monkeypatch, patch_repo,
                                                         mode, edits):
@@ -357,6 +382,9 @@ def test_empty_proposals_replan_before_submitting_a_round(tmp_path, monkeypatch,
     real_run = subprocess.run
 
     def run(argv, **kwargs):
+        if argv[3:4] == ["find"]:
+            actions.append("preflight")
+            return CompletedProcess(argv, 0)
         if argv[3:5] == ["session", "final"]:
             actions.append("final")
             return CompletedProcess(argv, 0, b'{"state":"completed"}')
@@ -418,6 +446,7 @@ def test_empty_proposals_replan_before_submitting_a_round(tmp_path, monkeypatch,
         packaged.search("qwen4-35b-ttft-npu", mode, tmp_path, report, stage,
                         str(tmp_path), tmp_path, "test_")
     assert len(proposals) == (4 if edits else 9)
+    assert actions.count("preflight") == int(mode == "rsi")
     assert actions.count("diagnose") == (2 if edits else 3)
     assert actions.count("find") == actions.count("read") == (2 if mode == "rsi" else 0)
     assert actions.count("round") == actions.count("final") == int(edits)

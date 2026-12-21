@@ -335,6 +335,19 @@ def search(task, mode, root, report, stage, codex_home, artifacts, prefix):
     report["sandbox_verified"] = False
     _check_sandbox(repo, codex_home, root / "agent.jsonl")
     report["sandbox_verified"] = True
+    if mode == "rsi":
+        # Exercise the mounted checkout before model download or NPU work.
+        # Keep this offline probe outside the session and discard its results.
+        print(task, mode, "knowledge preflight", flush=True)
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "inferrsi", "find", task,
+                 "--no-external", "--limit", "1", "--json"],
+                stdout=subprocess.DEVNULL, check=True, timeout=120,
+            )
+        except (OSError, subprocess.SubprocessError):
+            report["stop_reason"] = "knowledge_preflight_failed"
+            raise
     with stage("baseline"):
         args, evidence, cwd = prepare(task, root, os.environ, report, repo)
     session = root / "session"
