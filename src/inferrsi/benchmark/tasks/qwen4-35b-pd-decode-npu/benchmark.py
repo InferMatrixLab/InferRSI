@@ -726,7 +726,7 @@ def _request(
     endpoint: str,
     payload: dict,
     *,
-    output: Path,
+    output: Path | None,
     request_id: str,
     case_row: dict,
     phase: str,
@@ -935,7 +935,8 @@ def _request(
         record["error"] = type(error).__name__
         record["error_detail"] = str(error)[:240]
 
-    write(output / (request_id + ".json"), record)
+    if output is not None:
+        write(output / (request_id + ".json"), record)
     return record
 
 
@@ -2554,6 +2555,8 @@ def collect(
     document: dict = {
         "schema_version": 1,
         "policy_sha256": policy_hash,
+        # A packaged collector can run against an older, self-consistent plan.
+        "collector_sha256": sha(Path(__file__).read_bytes()),
         "service_identity_sha256": verified_ident["identity_sha256"],
         "endpoint_readiness": endpoint_readiness,
         "session_continuity": {"before": session_before, "after": None},
@@ -2785,7 +2788,7 @@ def collect(
                         _request,
                         endpoint,
                         payload,
-                        output=output,
+                        output=None,  # Persist the cohort after the measurement window.
                         request_id=request_id,
                         case_row=row,
                         phase="throughput",
@@ -2803,8 +2806,14 @@ def collect(
             wall_seconds = time.perf_counter() - started
             if power_sampler is not None:
                 power_sampler.stop()
-        c_p_after = _scrape_role_metrics(prefill_metrics_url, timeout)
-        c_d_after = _scrape_role_metrics(decode_metrics_url, timeout)
+        try:
+            c_p_after = _scrape_role_metrics(prefill_metrics_url, timeout)
+            c_d_after = _scrape_role_metrics(decode_metrics_url, timeout)
+        finally:
+            # Keep completed requests even if the final scrape fails. Synchronous
+            # writes here propagate I/O errors before we report a successful trial.
+            for record in c_records:
+                write(output / (record["id"] + ".json"), record)
         c_pd_raw = {
             "prefill": {"before": c_p_before, "after": c_p_after},
             "decode": {"before": c_d_before, "after": c_d_after},
