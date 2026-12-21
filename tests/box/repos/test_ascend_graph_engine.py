@@ -1976,3 +1976,184 @@ def test_ascend_mtp_single_step_enrolls_prefill_only_and_rejects_drift(monkeypat
     ) as exc_params:
         AscendGraphEngine(_MultiFakeBackend(), worker_bad, SimpleNamespace())
     assert exc_params.value.code == "restart_required"
+
+
+def _install_updatable_graph_only_stubs(monkeypatch):
+    """Simulate UpdatableGraph-only vllm-ascend without legacy graph-param exports."""
+    _install_vllm_stubs(monkeypatch)
+    sys.modules["vllm.v1.worker.gpu.cudagraph_utils"].CudaGraphManager = (
+        _FakeBaseCudaGraphManager
+    )
+    va_utils = ModuleType("vllm_ascend.utils")
+    monkeypatch.setitem(sys.modules, "vllm_ascend.utils", va_utils)
+    monkeypatch.delitem(sys.modules, "vllm_ascend.compilation.acl_graph", raising=False)
+    monkeypatch.delitem(sys.modules, "vllm_ascend.worker.v2.aclgraph_utils", raising=False)
+
+    class _FakeUpdatableGraph(_FakeGraph):
+        pass
+
+    ug_mod = ModuleType("vllm_ascend.compilation.updatable_graph")
+    ug_mod.UpdatableGraph = _FakeUpdatableGraph
+    monkeypatch.setitem(sys.modules, "vllm_ascend.compilation.updatable_graph", ug_mod)
+    return _FakeUpdatableGraph
+
+
+def test_updatable_graph_only_build_admits_target_and_mtp_without_legacy_exports(monkeypatch):
+    updatable_cls = _install_updatable_graph_only_stubs(monkeypatch)
+    shared_pool = _PoolHandle()
+    desc_t = _MultiDesc(_FakeCUDAGraphMode.FULL, 4, 1)
+    desc_p = _MultiDesc(_FakeCUDAGraphMode.FULL, 4, 1)
+    desc_d = _MultiDesc(_FakeCUDAGraphMode.FULL, 1, 1)
+
+    target_mgr = _MultiFakeManager("target", (4,), value=10)
+    target_mgr._decode_descs = {4: desc_t}
+    target_mgr._capture_descs = {_FakeCUDAGraphMode.FULL: [desc_t]}
+    target_mgr.graphs = {desc_t: updatable_cls("target", 10)}
+    target_mgr.pool = shared_pool
+
+    prefill_mgr = _FakeBaseCudaGraphManager((4,))
+    prefill_mgr._decode_descs = {4: desc_p}
+    prefill_mgr._capture_descs = {_FakeCUDAGraphMode.FULL: [desc_p]}
+    prefill_mgr.graphs = {desc_p: updatable_cls("prefill", 300)}
+    prefill_mgr.pool = shared_pool
+
+    decode_mgr = _FakeBaseCudaGraphManager((1,))
+    decode_mgr._decode_descs = {1: desc_d}
+    decode_mgr._capture_descs = {_FakeCUDAGraphMode.FULL: [desc_d]}
+    decode_mgr.graphs = {desc_d: updatable_cls("decode", 400)}
+    decode_mgr.pool = shared_pool
+
+    spec_cls = _make_mtp_speculator_class()
+    spec = spec_cls(prefill_mgr, decode_mgr, num_speculative_steps=3)
+    prefill_mgr.graphs = {desc_p: updatable_cls("prefill", 300)}
+    decode_mgr.graphs = {desc_d: updatable_cls("decode", 400)}
+    state = _FakeModelState()
+    state.encoder_runner = None
+    worker = SimpleNamespace(
+        device=SimpleNamespace(type="npu", index=0),
+        model_runner=SimpleNamespace(
+            cudagraph_manager=target_mgr,
+            model_state=state,
+            lora_config=None,
+            attn_groups=(),
+            speculator=spec,
+            model=object(),
+            input_buffers=object(),
+            intermediate_tensors=None,
+            block_tables=object(),
+            kv_cache_config=object(),
+            use_aux_hidden_state_outputs=False,
+        ),
+        vllm_config=SimpleNamespace(
+            compilation_config=SimpleNamespace(
+                mode="NONE", cudagraph_mode=_FakeCUDAGraphMode.FULL_DECODE_ONLY
+            ),
+            speculative_config=SimpleNamespace(enforce_eager=False, num_speculative_tokens=3),
+        ),
+    )
+
+    engine = AscendGraphEngine(_MultiFakeBackend(), worker, SimpleNamespace())
+    assert engine.managed_names == ("target", "speculator_prefill", "speculator_decode")
+    assert all(entry.params is None for entry in engine.managed_entries)
+    engine.verify()
+
+    teardown_info = engine.teardown([], {1, 4})
+    assert teardown_info["freed_graphs_count"] == 3
+    assert target_mgr.graphs == {} and prefill_mgr.graphs == {} and decode_mgr.graphs == {}
+
+    # Non-UpdatableGraph inserted after admission is caught fail-closed by verify().
+    target_mgr.graphs = {desc_t: _FakeGraph("target", 99)}
+    with pytest.raises(BoxError, match="non-UpdatableGraph") as exc_verify:
+        engine.verify()
+    assert exc_verify.value.code == "in_doubt"
+
+
+def test_updatable_graph_only_build_rejects_non_updatable_target_or_speculator_graphs(monkeypatch):
+    updatable_cls = _install_updatable_graph_only_stubs(monkeypatch)
+    desc = _FakeDesc(cg_mode=_FakeCUDAGraphMode.FULL, num_tokens=1)
+
+    # Non-UpdatableGraph target fails closed.
+    worker_bad_target = _make_worker()
+    with pytest.raises(BoxError, match="UpdatableGraph") as exc_target:
+        AscendGraphEngine(_MultiFakeBackend(), worker_bad_target, SimpleNamespace())
+    assert exc_target.value.code == "restart_required"
+
+    # UpdatableGraph target + non-UpdatableGraph speculator fails closed.
+    shared_pool = _PoolHandle()
+    target_mgr = _MultiFakeManager("target", (4,), value=10)
+    target_mgr._decode_descs = {4: desc}
+    target_mgr._capture_descs = {_FakeCUDAGraphMode.FULL: [desc]}
+    target_mgr.graphs = {desc: updatable_cls("target", 10)}
+    target_mgr.pool = shared_pool
+
+    prefill_mgr = _FakeBaseCudaGraphManager((4,))
+    prefill_mgr._decode_descs = {4: desc}
+    prefill_mgr._capture_descs = {_FakeCUDAGraphMode.FULL: [desc]}
+    prefill_mgr.graphs = {desc: _RecordedSpecGraph(300, ())}
+    prefill_mgr.pool = shared_pool
+
+    spec_cls = _make_mtp_speculator_class()
+    spec = spec_cls(prefill_mgr, None, num_speculative_steps=1)
+    state = _FakeModelState()
+    state.encoder_runner = None
+    worker_bad_spec = SimpleNamespace(
+        device=SimpleNamespace(type="npu", index=0),
+        model_runner=SimpleNamespace(
+            cudagraph_manager=target_mgr,
+            model_state=state,
+            lora_config=None,
+            attn_groups=(),
+            speculator=spec,
+        ),
+        vllm_config=SimpleNamespace(
+            compilation_config=SimpleNamespace(
+                mode="NONE", cudagraph_mode=_FakeCUDAGraphMode.FULL_DECODE_ONLY
+            ),
+            speculative_config=SimpleNamespace(enforce_eager=False, num_speculative_tokens=1),
+        ),
+    )
+    with pytest.raises(
+        BoxError, match="unmanaged speculator graph manager requires restart"
+    ) as exc_spec:
+        AscendGraphEngine(_MultiFakeBackend(), worker_bad_spec, SimpleNamespace())
+    assert exc_spec.value.code == "restart_required"
+
+
+def test_missing_or_invalid_updatable_graph_exports_fail_closed(monkeypatch):
+    _install_vllm_stubs(monkeypatch)
+    worker = _make_worker()
+
+    # Non-callable use_updatable_graph fails closed.
+    monkeypatch.setattr(sys.modules["vllm_ascend.utils"], "use_updatable_graph", "not-callable")
+    with pytest.raises(BoxError, match="use_updatable_graph must be callable") as exc1:
+        AscendGraphEngine(_MultiFakeBackend(), worker, SimpleNamespace())
+    assert exc1.value.code == "restart_required"
+
+    # Neither use_updatable_graph nor UpdatableGraph fails closed.
+    monkeypatch.setitem(sys.modules, "vllm_ascend.utils", ModuleType("vllm_ascend.utils"))
+    monkeypatch.delitem(sys.modules, "vllm_ascend.compilation.updatable_graph", raising=False)
+    with pytest.raises(BoxError, match="neither use_updatable_graph nor UpdatableGraph") as exc2:
+        AscendGraphEngine(_MultiFakeBackend(), worker, SimpleNamespace())
+    assert exc2.value.code == "restart_required"
+
+    # Non-class UpdatableGraph fails closed.
+    bad_ug = ModuleType("vllm_ascend.compilation.updatable_graph")
+    bad_ug.UpdatableGraph = object()
+    monkeypatch.setitem(sys.modules, "vllm_ascend.compilation.updatable_graph", bad_ug)
+    with pytest.raises(BoxError, match="UpdatableGraph must be a class") as exc3:
+        AscendGraphEngine(_MultiFakeBackend(), worker, SimpleNamespace())
+    assert exc3.value.code == "restart_required"
+
+
+def test_legacy_global_params_mode_without_get_graph_params_fails_closed(monkeypatch):
+    _install_vllm_stubs(monkeypatch)
+    worker = _make_worker()
+    monkeypatch.setattr(sys.modules["vllm_ascend.utils"], "use_updatable_graph", lambda _c: False)
+    monkeypatch.setitem(
+        sys.modules,
+        "vllm_ascend.compilation.acl_graph",
+        ModuleType("vllm_ascend.compilation.acl_graph"),
+    )
+    with pytest.raises(BoxError, match="ACLGraph attention parameters are unavailable") as exc:
+        AscendGraphEngine(_MultiFakeBackend(), worker, SimpleNamespace())
+    assert exc.value.code == "restart_required"
