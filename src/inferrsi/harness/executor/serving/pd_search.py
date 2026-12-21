@@ -26,6 +26,7 @@ from inferrsi.box.repos.vllm_common.pd_lab import (
     valid_decode_compilation_config,
 )
 
+from ...records.atomic_json import durable_write_json
 from ..local_process import supervised_service
 from .box_search import (
     BoxSearchError,
@@ -489,6 +490,14 @@ class ManagedPDSearch(NativeVllmBoxSearch):
                 self._launch_unconfirmed = True
                 directory = self.directory / (
                     "service" if name == primary_prefill else f"service-{name}"
+                )
+                durable_write_json(
+                    self.directory / f"pd-launch-{name}.json",
+                    {
+                        "instance": name,
+                        "service_id": self.service_id,
+                        "lease_id": self.start_identity.lease_id,
+                    },
                 )
                 with supervised_service(
                     [*(launch["prefix"] if launch else ()), *argv],

@@ -3151,61 +3151,111 @@ def test_pd_resident_screen_candidates_reuses_and_reconciles_multi_device_leases
     finally:
         retire_resident_box(root)
 
-    # Multi-device reconcile_resident_cleanup validates lease_devices and clears all quarantines.
+    # Multi-device reconcile_resident_cleanup verifies EVERY PD instance owner receipt fail-closed.
+    from inferrsi.harness.executor.device_lease import LeaseError
+
+    def _dead_pid() -> int:
+        proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+        proc.wait(timeout=5)
+        return proc.pid
+
     rec_root = tmp_path / "reconcile_pd"
     rec_root.mkdir()
     rec_lease = DeviceLease(tmp_path / "reconcile_leases")
     devs = ["npu-0", "npu-1", "npu-2", "npu-3"]
+    pd_devs = {"prefill": [0, 1], "decode-0": [2], "decode-1": [3]}
+    resident_rel = "search/resident-dead"
+    resident_dir = rec_root / resident_rel
     for dev in devs:
         rec_lease.quarantine(dev, "injected PD crash")
-    write_owner_record(
-        rec_root,
-        {
-            "schema_version": RESIDENT_SCHEMA_VERSION,
-            "mode": RESIDENT_MODE,
-            "state": "unverified_terminal",
-            "path": "search/resident-dead",
-            "service_id": "svc-1",
-            "lease_id": "lease-1",
-            "instance_id": "inst-1",
-            "lease_dir": str(rec_lease.directory.resolve()),
-            "device": "npu-0",
-            "lease_devices": devs,
-        },
+    dead_p = _dead_pid()
+    dead_d0 = _dead_pid()
+    dead_d1 = _dead_pid()
+    (resident_dir / "service").mkdir(parents=True)
+    (resident_dir / "service-decode-0").mkdir(parents=True)
+    atomic_write_json(
+        resident_dir / "service/owner.json",
+        {"service_id": "svc-1", "pid": dead_p, "process_group_id": dead_p},
+    )
+    atomic_write_json(
+        resident_dir / "service-decode-0/owner.json",
+        {"service_id": "svc-1", "pid": dead_d0, "process_group_id": dead_d0},
+    )
+    owner_base = {
+        "schema_version": RESIDENT_SCHEMA_VERSION,
+        "mode": RESIDENT_MODE,
+        "state": "unverified_terminal",
+        "path": resident_rel,
+        "service_id": "svc-1",
+        "lease_id": "lease-1",
+        "instance_id": "inst-1",
+        "lease_dir": str(rec_lease.directory.resolve()),
+        "device": "npu-0",
+        "lease_devices": devs,
+        "pd_devices": pd_devs,
+    }
+    proof_base = {
+        "schema_version": 1,
+        "status": "completed",
+        "domain_empty": True,
+        "lease_id": "lease-1",
+        "service_id": "svc-1",
+        "instance_id": "inst-1",
+        "device": "npu-0",
+        "lease_dir": str(rec_lease.directory.resolve()),
+        "lease_devices": devs,
+        "pd_devices": pd_devs,
+    }
+
+    # 1. Started PD group missing decode-1 owner.json MUST keep owner + all quarantines.
+    write_owner_record(rec_root, {**owner_base, "service_pid": dead_p, "service_pgid": dead_p})
+    missing_proof = tmp_path / "missing-member-proof.json"
+    atomic_write_json(missing_proof, {**proof_base, "unstarted_pd_instances": ["decode-1"]})
+    with pytest.raises(ValueError, match="decode-1.*missing verified owner receipt"):
+        reconcile_resident_cleanup(rec_root, missing_proof)
+    assert (rec_root / OWNER_RECORD_NAME).is_file()
+    for dev in devs:
+        with pytest.raises(LeaseError, match="quarantined"):
+            rec_lease.acquire(dev)
+
+    # 2. Partial-startup crash with decode-1 launch marker but missing owner.json fails closed.
+    write_owner_record(rec_root, owner_base)
+    launch_marker = resident_dir / "pd-launch-decode-1.json"
+    atomic_write_json(
+        launch_marker,
+        {"instance": "decode-1", "service_id": "svc-1", "lease_id": "lease-1"},
+    )
+    with pytest.raises(ValueError, match="decode-1.*missing verified owner receipt"):
+        reconcile_resident_cleanup(rec_root, missing_proof)
+    assert (rec_root / OWNER_RECORD_NAME).is_file()
+    for dev in devs:
+        with pytest.raises(LeaseError, match="quarantined"):
+            rec_lease.acquire(dev)
+    launch_marker.unlink()
+
+    # 3. Partial-startup with unstarted decode-1 requires explicit unstarted_pd_instances proof.
+    plain_proof = tmp_path / "plain-proof.json"
+    atomic_write_json(plain_proof, proof_base)
+    with pytest.raises(ValueError, match="decode-1.*missing verified owner receipt"):
+        reconcile_resident_cleanup(rec_root, plain_proof)
+    partial_ok = reconcile_resident_cleanup(rec_root, missing_proof)
+    assert partial_ok["quarantine_cleared"] is True
+    assert not (rec_root / OWNER_RECORD_NAME).exists()
+
+    # 4. Full started PD group with all 3 instance owner receipts clears all 4 device quarantines.
+    for dev in devs:
+        rec_lease.quarantine(dev, "injected full PD crash")
+    write_owner_record(rec_root, {**owner_base, "service_pid": dead_p, "service_pgid": dead_p})
+    (resident_dir / "service-decode-1").mkdir(parents=True)
+    atomic_write_json(
+        resident_dir / "service-decode-1/owner.json",
+        {"service_id": "svc-1", "pid": dead_d1, "process_group_id": dead_d1},
     )
     bad_proof = tmp_path / "bad-proof.json"
-    atomic_write_json(
-        bad_proof,
-        {
-            "schema_version": 1,
-            "status": "completed",
-            "domain_empty": True,
-            "lease_id": "lease-1",
-            "service_id": "svc-1",
-            "instance_id": "inst-1",
-            "device": "npu-0",
-            "lease_dir": str(rec_lease.directory.resolve()),
-            "lease_devices": ["npu-0"],
-        },
-    )
+    atomic_write_json(bad_proof, {**proof_base, "lease_devices": ["npu-0"]})
     with pytest.raises(ValueError, match="lease_devices"):
         reconcile_resident_cleanup(rec_root, bad_proof)
-    good_proof = tmp_path / "good-proof.json"
-    atomic_write_json(
-        good_proof,
-        {
-            "schema_version": 1,
-            "status": "completed",
-            "domain_empty": True,
-            "lease_id": "lease-1",
-            "service_id": "svc-1",
-            "instance_id": "inst-1",
-            "device": "npu-0",
-            "lease_dir": str(rec_lease.directory.resolve()),
-            "lease_devices": devs,
-        },
-    )
-    reconciled = reconcile_resident_cleanup(rec_root, good_proof)
+    reconciled = reconcile_resident_cleanup(rec_root, plain_proof)
     assert reconciled["quarantine_cleared"] is True
     assert reconciled["lease_devices"] == devs
     assert not (rec_root / OWNER_RECORD_NAME).exists()

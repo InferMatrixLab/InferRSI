@@ -206,6 +206,123 @@ def _record_lease_devices(record: dict) -> tuple[str, ...] | None:
     return (device,) if device is not None else None
 
 
+def _record_pd_devices(
+    record: dict, lease_devices: tuple[str, ...]
+) -> dict[str, list[int]] | None:
+    raw = record.get("pd_devices")
+    if not isinstance(raw, dict) or not raw:
+        return None
+    parsed: dict[str, list[int]] = {}
+    seen: list[str] = []
+    for name, devs in raw.items():
+        if (
+            not _nonempty_str(name)
+            or not isinstance(devs, list)
+            or not devs
+            or any(type(d) is not int or d < 0 for d in devs)
+        ):
+            return None
+        parsed[name] = list(devs)
+        seen.extend(f"npu-{d}" for d in devs)
+    if len(seen) != len(set(seen)) or tuple(seen) != lease_devices:
+        return None
+    return parsed
+
+
+def _verify_pd_service_owners(
+    root: Path,
+    record: dict,
+    proof: dict,
+    pd_devices: dict[str, list[int]],
+) -> list[dict]:
+    try:
+        resident_dir = service_io.safe_path(root, record.get("path"))
+    except OSError as error:
+        raise ValueError("Recorded resident service owner receipt is unreadable") from error
+    raw_unstarted = proof.get("unstarted_pd_instances", [])
+    if (
+        not isinstance(raw_unstarted, list)
+        or any(not _nonempty_str(item) for item in raw_unstarted)
+        or len(raw_unstarted) != len(set(raw_unstarted))
+        or not set(raw_unstarted) <= set(pd_devices)
+    ):
+        raise ValueError("Resident cleanup receipt has invalid unstarted_pd_instances")
+    unstarted = set(raw_unstarted)
+    if "pd_devices" in proof and proof.get("pd_devices") != pd_devices:
+        raise ValueError("Resident cleanup receipt mismatch for pd_devices")
+    expected_dirs = {
+        name: ("service" if idx == 0 else f"service-{name}")
+        for idx, name in enumerate(pd_devices)
+    }
+    receipts: list[dict] = []
+    for name, rel_dir in expected_dirs.items():
+        try:
+            inst_dir = service_io.safe_path(resident_dir, rel_dir)
+            owner_path = service_io.safe_path(resident_dir, f"{rel_dir}/owner.json")
+            marker_path = service_io.safe_path(resident_dir, f"pd-launch-{name}.json")
+        except OSError as error:
+            raise ValueError(
+                f"Recorded PD instance path is unreadable ({name})"
+            ) from error
+        if inst_dir.is_symlink():
+            raise ValueError(
+                f"Recorded resident service owner directory is symbolic ({rel_dir})"
+            )
+        launch_marker = _read_bounded_json_object(
+            marker_path, f"Recorded PD launch marker ({name})"
+        )
+        owner_receipt = _read_bounded_json_object(
+            owner_path, f"Recorded PD instance owner receipt ({name})"
+        )
+        if owner_receipt is not None:
+            if owner_receipt.get("service_id") != record["service_id"]:
+                raise ValueError(
+                    f"Recorded PD instance owner receipt service_id mismatch ({name})"
+                )
+            if (
+                owner_receipt.get("launch_status") == "not_spawned"
+                and owner_receipt.get("domain_empty") is True
+                and owner_receipt.get("pid") is None
+                and owner_receipt.get("process_group_id") is None
+            ):
+                continue
+            if (
+                _positive_int(owner_receipt.get("pid")) is None
+                or _positive_int(owner_receipt.get("process_group_id")) is None
+            ):
+                raise ValueError(
+                    f"Recorded PD instance owner receipt is incomplete ({name})"
+                )
+            receipts.append(owner_receipt)
+            continue
+        if (
+            launch_marker is None
+            and not inst_dir.exists()
+            and record.get("service_pid") is None
+            and name in unstarted
+        ):
+            continue
+        raise ValueError(f"Recorded PD instance {name!r} is missing verified owner receipt")
+    if resident_dir.is_dir():
+        known_dirs = set(expected_dirs.values())
+        for entry in sorted(resident_dir.iterdir()):
+            if not entry.name.startswith("service-"):
+                continue
+            if entry.is_symlink():
+                raise ValueError(
+                    f"Recorded resident service owner directory is symbolic ({entry.name})"
+                )
+            if entry.name in known_dirs or not entry.is_dir():
+                continue
+            extra = _read_bounded_json_object(
+                service_io.safe_path(entry, "owner.json"),
+                f"Recorded resident service owner receipt ({entry.name})",
+            )
+            if extra is not None:
+                receipts.append(extra)
+    return receipts
+
+
 def _read_service_owner_receipt(root: Path, record: dict) -> dict | None:
     try:
         resident_dir = service_io.safe_path(root, record.get("path"))
@@ -2135,7 +2252,13 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
         raise ValueError("Recorded resident lease_devices is invalid")
     if "lease_devices" in record and proof.get("lease_devices") != list(lease_devices):
         raise ValueError("Resident cleanup receipt mismatch for lease_devices")
-    service_owners = _read_all_service_owner_receipts(root, record)
+    if "pd_devices" in record or len(lease_devices) > 1:
+        pd_devices = _record_pd_devices(record, lease_devices)
+        if pd_devices is None:
+            raise ValueError("Recorded resident pd_devices is invalid")
+        service_owners = _verify_pd_service_owners(root, record, proof, pd_devices)
+    else:
+        service_owners = _read_all_service_owner_receipts(root, record)
     pids: list[int] = []
     pgids: list[int] = []
     for source, pid_keys, pgid_keys in (
