@@ -12,6 +12,7 @@ from pathlib import Path
 MANIFEST = Path(__file__).with_name("task.json")
 SPEC = json.loads(MANIFEST.read_bytes())
 MEASURE = SPEC["measurement"]
+RUNTIME_PACKAGES = ("torch", "torch-npu", "vllm", "vllm-ascend", "transformers", "websockets")
 
 
 def sha(path):
@@ -127,12 +128,17 @@ def session_metrics(events, *, warmup=False):
 
 def inspect_run(path, patch):
     data = json.loads(path.read_bytes())
+    versions = data.get("versions")
+    if not isinstance(versions, dict) or any(
+        not isinstance(versions.get(name), str) or not versions[name].strip()
+        for name in RUNTIME_PACKAGES
+    ):
+        raise ValueError("Incomplete runtime versions")
     if (data["protocol"] != sha(MANIFEST)
             or data["patch_sha256"] != hashlib.sha256(patch).hexdigest()
             or not re.fullmatch("[0-9a-f]{40}", data["tree"])
             or (data["tree"] == SPEC["engine_tree"]) != (not patch)
-            or not data["device"].startswith("Ascend910")
-            or not data["versions"]):
+            or not data["device"].startswith("Ascend910")):
         raise ValueError("Unexpected model, engine, patch or environment")
     if len(data["sessions"]) != MEASURE["warmups"] + MEASURE["requests"]:
         raise ValueError("Missing or extra duplex sessions")

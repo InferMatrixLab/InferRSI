@@ -22,6 +22,8 @@ last input append and `response.output_audio.done` mark separate boundaries.
 For timed samples the first packet must precede both the actual and scheduled
 last append. Replay reports maximum input timing drift and rejects a slip of
 one chunk or more. Missing evidence is INCONCLUSIVE and earns no score.
+Both captures must identify the same device model and runtime package
+versions, including the vLLM core and vllm-ascend separately.
 
 Use the engine revision in task.json. Submit only cumulative Python source
 changes under vllm_omni/ as one Git diff encoded as a string literal in

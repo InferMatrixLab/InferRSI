@@ -17,7 +17,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from client import replay
-from optimization import SPEC, evaluate, inspect_run, parser, read_patch, sha
+from optimization import RUNTIME_PACKAGES, SPEC, evaluate, inspect_run, parser, read_patch, sha
 
 
 def checkout(repo, engine, patch):
@@ -99,6 +99,7 @@ def measure(repo, model, output, patch):
     for name, digest in SPEC["model_sha256"].items():
         if sha(model / name) != digest:
             raise ValueError(f"Incorrect model asset {name}")
+    versions = {name: version(name) for name in RUNTIME_PACKAGES}
     with tempfile.TemporaryDirectory(prefix="minicpm-") as tmp:
         engine = Path(tmp)
         tree = checkout(repo, engine, patch)
@@ -107,9 +108,7 @@ def measure(repo, model, output, patch):
         subprocess.run(["git", "diff", "--quiet"], cwd=engine, check=True)
     return {"protocol": sha(Path(__file__).with_name("task.json")), "tree": tree,
             "patch_sha256": hashlib.sha256(patch).hexdigest(), "sessions": sessions,
-            "device": torch.npu.get_device_name(),
-            "versions": {name: version(name) for name in
-                         ("torch", "torch-npu", "vllm-ascend", "transformers", "websockets")}}
+            "device": torch.npu.get_device_name(), "versions": versions}
 
 
 def run(args):

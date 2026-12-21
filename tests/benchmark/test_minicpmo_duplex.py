@@ -53,7 +53,8 @@ def put(path, data):
 def capture(path, latency=3000, patch=""):
     put(path, {"sessions": [session(1000), session(latency), session(latency - 100),
                             session(latency + 500)], "device": "Ascend910B2",
-               "protocol": PROTOCOL["sha"](TASK / "task.json"), "versions": {"torch": "test"},
+               "protocol": PROTOCOL["sha"](TASK / "task.json"),
+               "versions": dict.fromkeys(PROTOCOL["RUNTIME_PACKAGES"], "0.31.0"),
                "tree": "2" * 40 if patch else SPEC["engine_tree"],
                "patch_sha256": hashlib.sha256(patch.encode()).hexdigest()})
 
@@ -105,6 +106,28 @@ def test_control_does_not_score_noise_or_allow_reused_receipts(tmp_path):
     capture(tmp_path / "run.json")
     with pytest.raises(ValueError, match="fresh capture"):
         PROTOCOL["evaluate"](tmp_path, candidate)
+
+
+@pytest.mark.parametrize("core", [None, "", "0.32.0"])
+def test_vllm_core_is_required_and_must_match(tmp_path, core):
+    out = tmp_path / "measurement"
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text(repr(PATCH))
+    capture(out / "baseline.json")
+    capture(out / "run.json", latency=2000, patch=PATCH)
+    put(out / "result.json", PROTOCOL["evaluate"](out, candidate))
+    data = json.loads((out / "run.json").read_bytes())
+    if core is None:
+        del data["versions"]["vllm"]
+    else:
+        data["versions"]["vllm"] = core
+    put(out / "run.json", data)
+    with pytest.raises(ValueError, match="runtime"):
+        PROTOCOL["evaluate"](out, candidate)
+    settings = {"baseline_sha256": PROTOCOL["sha"](out / "baseline.json")}
+    result = PROTOCOL["assess"](tmp_path, settings, {"status": "completed", "returncode": 0})
+    assert result["verdict"] == "INCONCLUSIVE"
+    assert result["score"] is None and not result["eligible"]
 
 
 def test_invalid_candidate_and_worker_failure_are_distinct(tmp_path):
