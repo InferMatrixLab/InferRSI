@@ -66,6 +66,11 @@ control does not demonstrate a native staged-session timeout.
   as its acceptance parent. The exercise writes `holdout/receipts.json` after
   the native attempt becomes known. Standalone readback can only consume
   existing receipts. It never generates substitute holdout results.
+- The adapter reads the slot, generation, logical protocol, search ID and
+  source operation ID from the 2.2 input. It combines these fields with the
+  selected target and native execution binding to construct the simulated
+  L3, L4 and return receipts. Only the public native status and execution
+  records attest the actual CPU retest.
 - `settlement/` contains the complete source run. The example retains its
   S0, S2 and same-window canary gaps. Only the replay receives synthetic
   pool qualification. The native CPU candidate revision comes from the
@@ -94,6 +99,11 @@ control does not demonstrate a native staged-session timeout.
   `reserved_seconds`. A null count denotes uncertainty. A native session
   can also be blocked after an inconclusive execution. A unique settled
   attempt with service execution evidence incurs its charge in that state.
+- This unprofiled exercise has a fixed deadline. Each remaining budget must
+  be no greater than the previous observation. An increase blocks dispatch
+  before Final. After dispatch, `budget_increased` isolates the slot and
+  retains the reservation, known costs and `conflicting_remaining_seconds`
+  for inspection. A later read cannot clear the conflict or repeat Final.
 
 ## Recover an existing case
 

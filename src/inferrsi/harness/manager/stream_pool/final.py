@@ -91,14 +91,22 @@ def _blocked(state):
             and state["final"] is None and state["final_attempts"] == [])
 
 
+def _budget(record, state):
+    """The unprofiled CPU exercise has a fixed deadline across public readbacks."""
+    result = record["result"]
+    initial = record["before"]["remaining_seconds"]
+    remaining = seconds(state["remaining_seconds"])
+    if remaining > result.get("remaining_seconds", initial):
+        result.setdefault("conflicting_remaining_seconds", remaining)
+        raise Conflict("budget_increased")
+    result.update(remaining_seconds=remaining, budget_delta_seconds=initial - remaining)
+
+
 def _observe(record, state):
     """Track an ID through pending and settlement without charging its transitions."""
     result, before = record["result"], record["before"]
     require(state["session"] == before["session"]
             and state["working_candidate"] == before["working_candidate"], "wrong_session")
-    remaining = seconds(state["remaining_seconds"])
-    result.update(remaining_seconds=remaining,
-                  budget_delta_seconds=before["remaining_seconds"] - remaining)
     pending, settled, row = state["pending"], state["final_attempts"], state["final"]
     require(isinstance(settled, list), "invalid_final_list")
     ids = {identifier(entry, "attempt_id") for entry in settled}
@@ -176,7 +184,10 @@ def _observe(record, state):
 
 def _inspect(record, state):
     try:
-        return _observe(record, state)
+        # Bind native duration first so a clock inconsistency cannot erase a known cost.
+        stage = _observe(record, state)
+        _budget(record, state)
+        return stage
     except _INVALID as error:
         _conflict(record, str(error) if isinstance(error, Conflict) else "invalid_final_evidence")
         return "conflict"
@@ -283,7 +294,7 @@ def _reconcile(record, status, observe, save):
     try:
         after = status()
     except Exception:
-        result["reason"] = "status_unavailable"
+        result["reason"] = record.get("conflict", "status_unavailable")
         save(record)
         return
     record["after"] = after
@@ -357,6 +368,10 @@ def rehearse(pool: Path, search_id: str, *, round_pool: Path, session: Path, can
         try:
             reason = admission(latest, source, current_holder())
             check_target(latest, before)
+            if not reason:
+                _budget(record, latest)
+        except Conflict as error:
+            reason = str(error)
         except _INVALID:
             reason = "target_changed"
         if reason:

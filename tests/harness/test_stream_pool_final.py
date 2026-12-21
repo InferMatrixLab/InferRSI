@@ -200,6 +200,59 @@ def test_one_rehearsal_per_search(search):
     assert search.snapshot() == record
 
 
+def test_budget_increase_before_dispatch_blocks_final(search):
+    def increase(phase, state):
+        if phase == 2:
+            state["remaining_seconds"] = 22
+
+    search.change = increase
+    result = search.deliver()
+    assert result["reason"] == "budget_increased" and result["status"] == "not_performed"
+    assert result["conflicting_remaining_seconds"] == 22 and result["slot"] == "isolated"
+    assert result["request_count"] == result["execution_count"] == search.calls == 0
+    assert search.deliver(selection_id="changed") == result
+
+
+@pytest.mark.parametrize("mode,reply,after,recovered,last_valid,conflict", [
+    ("normal", 20.5, 18, None, 18, 20.5),
+    ("normal", 20.5, None, None, 20, 20.5),
+    ("normal", 19, 19.5, None, 19, 19.5),
+    ("pending", None, 20.5, None, 20, 20.5),
+    ("pending", None, 18, 18.5, 18, 18.5),
+    ("lost", None, 20.5, None, 20, 20.5),
+])
+def test_increased_budget_retains_charge(search, mode, reply, after, recovered, last_valid,
+                                        conflict):
+    # Each increase remains below the original reservation of 21 seconds.
+    search.mode = mode
+    times = {2: 20, "reply": reply, "after": after}
+
+    def adjust(step, state):
+        if step in times:
+            if times[step] is None:
+                raise TimeoutError
+            state["remaining_seconds"] = times[step]
+
+    search.change = adjust
+    result = search.deliver()
+    if recovered is not None:
+        assert result["status"] == "pending" and result["remaining_seconds"] == after
+        search.mode = "normal"
+        times["after"] = recovered
+        result = search.deliver(reconcile_only=True)
+    assert result["reason"] == "budget_increased" and result["verdict"] == "INCONCLUSIVE"
+    assert result["status"] == "unknown" and result["slot"] == "isolated"
+    assert result["charge_pending"] and result["reserved_seconds"] == 21
+    assert result["conflicting_remaining_seconds"] == conflict
+    assert result["remaining_seconds"] == last_valid
+    assert result["budget_delta_seconds"] == 21 - last_valid
+    if search.mode == "normal":
+        assert result["known_seconds"] == 2 and result["attempt_id"] == "last"
+    search.mode = "normal"
+    assert search.deliver(reconcile_only=True) == result
+    assert search.calls == 1 and search.observations == 0
+
+
 @pytest.mark.parametrize("point", ["write", "reserved", "pre_call", "crash"])
 def test_process_loss_does_not_grant_another_dispatch(search, monkeypatch, point):
     write = final.durable_write_json
