@@ -1401,8 +1401,8 @@ def _assert_registered_directory(session):
     assert len([f for f in folder.rglob("*") if f.is_file()]) == len(record["items"]) > 0
 
 
-def _exit_during_directory(session, recovery_corpus, window):
-    command = ["knowledge", "directory", "--session", str(session)]
+def _exit_during_directory(session, recovery_corpus, window, *options):
+    command = ["knowledge", "directory", *options, "--session", str(session)]
     program = """
 import os, sys
 from functools import partial
@@ -1531,9 +1531,13 @@ def test_no_browsing_when_knowledge_disabled(task, tmp_path, capsys, monkeypatch
     capsys.readouterr()
     diagnose(root, capsys)
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
-    with pytest.raises(SystemExit):
-        main(["knowledge", "directory", "--session", str(root)])
-    assert "disabled by the frozen condition" in capsys.readouterr().err
+    before = _session_hashes(root)
+    for options in ([], ["--cite", "other/source.md"]):
+        with pytest.raises(SystemExit) as error:
+            main(["knowledge", "directory", "--session", str(root), *options])
+        assert error.value.code == 2
+        assert "disabled by the frozen condition" in capsys.readouterr().err
+        assert _session_hashes(root) == before
     assert not list(root.glob("directory-*"))
     assert main(["session", "status", "--session", str(root)]) == 0
     assert "agent_guidance" not in json.loads(capsys.readouterr().out)
@@ -1634,6 +1638,61 @@ def test_directory_file_and_parent_collision(session, capsys, monkeypatch, first
     assert "Cite an exact file" in capsys.readouterr().err
     assert main([*command, "--cite", f"{view['id']}/{first}"]) == 0
     assert json.loads(capsys.readouterr().out)["reference"]["kind"] == "delivered_context"
+
+
+@pytest.fixture
+def delivered_file(session, capsys, recovery_corpus):
+    assert main(["knowledge", "directory", "--session", str(session)]) == 0
+    view = json.loads(capsys.readouterr().out)
+    item = optimization.knowledge_capture.read_retained(session, view["reference"])["items"][0]
+    return f"{view['id']}/{item['file']}"
+
+
+def test_pending_round_rejects_directory_and_citation_without_writes(
+    session, capsys, monkeypatch, delivered_file,
+):
+    def stop(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(executor, "execute_ordinary", stop)
+    with pytest.raises(KeyboardInterrupt):
+        submit(session, 2, capsys)
+    assert json.loads((session / "state.json").read_bytes())["pending"] is not None
+    before = _session_hashes(session)
+    for options in ([], ["--cite", delivered_file]):
+        with pytest.raises(SystemExit) as error:
+            main(["knowledge", "directory", "--session", str(session), *options])
+        assert error.value.code == 2
+        assert "unresolved attempt" in capsys.readouterr().err
+        assert _session_hashes(session) == before
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_citation_recovers_after_process_exit(
+    session, capsys, recovery_corpus, delivered_file, committed,
+):
+    command = _exit_during_directory(session, recovery_corpus,
+                                     "after_state" if committed else "before_state",
+                                     "--cite", delivered_file)
+    marker = session / ".directory.pending"
+    interrupted = json.loads(marker.read_bytes())
+    assert interrupted["kind"] == "delivered_context"
+    before = _session_hashes(session)
+    assert main(["session", "status", "--session", str(session)]) == 0
+    capsys.readouterr()
+    assert _session_hashes(session) == before
+
+    assert main(command) == 0
+    restored = json.loads(capsys.readouterr().out)
+    assert restored["file"] == delivered_file and not marker.exists()
+    ref = restored["reference"]
+    assert (ref == interrupted) is committed
+    assert (session / interrupted["path"]).exists() is committed
+    directory, citation = json.loads((session / "state.json").read_bytes())["contexts"]
+    assert citation["path"] == ref["path"] and citation["search_ref"] == directory["path"]
+    assert main([*round_arguments(session, 2)[1:], "--knowledge-ref", ref["path"]]) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["latest_observation"]["knowledge_refs"] == [ref["path"]]
 
 
 def test_knowledge_delivery_is_retained_and_bound_to_round(session, capsys):
