@@ -6,38 +6,50 @@ set -euo pipefail
 image="$INFERRSI_E2E_IMAGE_REPOSITORY:$BUILDKITE_BUILD_ID"
 cache_image="$INFERRSI_E2E_IMAGE_REPOSITORY:build-cache-arm64"
 export DOCKER_BUILDKIT=1
-dockerfile=tests/e2e/Dockerfile
 
-build_and_push() {
+# Forward an optional package mirror without writing its URL into image history.
+pip_options=()
+if [[ -n ${PIP_INDEX_URL:-} ]]; then
+    printf -v pip_config '[global]\nindex-url = %s\n' "$PIP_INDEX_URL"
+    export pip_config
+    pip_options=(--secret id=pipconf,env=pip_config)
+fi
+
+# Give each build its own local input. Only cache tags are shared between builds.
+build_cached() {
+    local target=$1 cache=$2
+    shift 2
     docker build --progress=plain --platform linux/arm64 \
-        --file "$dockerfile" "${args[@]}" \
-        --cache-from "type=registry,ref=$cache_image" --build-arg BUILDKIT_INLINE_CACHE=1 \
-        --tag "$image" --tag "$cache_image" tests/e2e
-    if [[ $dockerfile == tests/e2e/qwen4_ttft/Dockerfile ]]; then
-        local digest receipt
-        receipt=$(docker push "$image")
-        printf '%s\n' "$receipt"
-        digest=$(awk '$2 == "digest:" {print $3}' <<< "$receipt")
-        [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'No SWR digest' >&2; return 1; }
-        buildkite-agent meta-data set qwen4-ttft-image-digest "$digest"
-    else
-        docker push "$image"
-    fi
-    docker push "$cache_image"
+        --cache-from "type=registry,ref=$cache" --build-arg BUILDKIT_INLINE_CACHE=1 \
+        "${pip_options[@]}" --tag "$target" --tag "$cache" "$@"
+    docker push "$cache"
 }
 
+case ${1:-} in
+    --qwen4-ttft|--rsi-test)
+        suffix=${INFERRSI_E2E_IMAGE_SUFFIX:?Set a separate image suffix for RSI Test}
+        [[ $suffix =~ ^-[a-z0-9][a-z0-9._-]{0,90}$ ]] || exit 2
+        [[ $1 != --qwen4-ttft || $suffix == -qwen4-ttft ]] || exit 2
+        image+=$suffix
+        cache_image+=$suffix
+        intermediate="inferrsi-base:$BUILDKITE_BUILD_ID$suffix"
+        trap 'docker image rm --no-prune "$intermediate" >/dev/null 2>&1 || true' EXIT
+        ;;
+    "") ;;
+    *) echo "Unknown build target: $1" >&2; exit 2 ;;
+esac
+
 if [[ ${1:-} == --qwen4-ttft ]]; then
-    [[ ${INFERRSI_E2E_IMAGE_SUFFIX:-} == -qwen4-ttft ]] || exit 2
-    image+=$INFERRSI_E2E_IMAGE_SUFFIX
-    cache_image+=$INFERRSI_E2E_IMAGE_SUFFIX
-    base_image="inferrsi-qwen4-agent:$BUILDKITE_BUILD_ID"
-    trap 'docker image rm --no-prune "$base_image" >/dev/null 2>&1 || true' EXIT
-    docker build --platform linux/arm64 --progress=plain --target agent \
+    build_cached "$intermediate" "${cache_image}-base" --target agent \
         --build-arg "ASCEND_BASE_IMAGE=quay.io/ascend/vllm-ascend:qwen4-35b-a3b" \
-        --file tests/e2e/Dockerfile --tag "$base_image" tests/e2e
-    dockerfile=tests/e2e/qwen4_ttft/Dockerfile
-    args=(--build-arg "AGENT_IMAGE=$base_image")
-    build_and_push
+        --file tests/e2e/Dockerfile tests/e2e
+    build_cached "$image" "$cache_image" --build-arg "AGENT_IMAGE=$intermediate" \
+        --file tests/e2e/qwen4_ttft/Dockerfile tests/e2e
+    receipt=$(docker push "$image")
+    printf '%s\n' "$receipt"
+    digest=$(awk '$2 == "digest:" {print $3}' <<< "$receipt")
+    [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'No SWR digest' >&2; exit 1; }
+    buildkite-agent meta-data set qwen4-ttft-image-digest "$digest"
     exit 0
 fi
 
@@ -60,23 +72,9 @@ PYTHON
 IFS=$'\t' read -r qwen_revision accuracy_url <<< "$source_config"
 [[ $qwen_revision =~ ^[0-9a-f]{40}$ ]] || exit 2
 if [[ ${1:-} == --rsi-test ]]; then
-    suffix=${INFERRSI_E2E_IMAGE_SUFFIX:?Set a separate image suffix for RSI Test}
-    [[ $suffix =~ ^-[a-z0-9][a-z0-9._-]{0,90}$ ]] || exit 2
-    image="$image$suffix"
-    cache_image="$cache_image$suffix"
-    # Reuse the packaged offline runtime and its verified dependency set.
-    context=$(mktemp -d)
-    base_image="inferrsi-qwen-http:$BUILDKITE_BUILD_ID"
-    trap 'rm -rf -- "$context"; docker image rm --no-prune "$base_image" >/dev/null 2>&1 || true' EXIT
-    cp tests/e2e/qwen_http/{Dockerfile,SHA256SUMS} "$context/"
-    curl -fsSL --retry 3 -o "$context/vllm.tar.gz" \
-        https://codeload.github.com/vllm-project/vllm/tar.gz/db9527a46873454610df6dbedf79a36d6bf1a7f6
-    python3 -m pip download --no-deps --only-binary=:all: --python-version 312 \
-        --implementation cp --abi cp312 --platform manylinux_2_34_aarch64 \
-        -d "$context/wheels" vllm-ascend==0.31.0rc1 torchmetrics==1.8.2 \
-        lightning-utilities==0.15.2 pytest-asyncio==1.3.0
-    docker build --platform linux/arm64 --progress=plain --network=none -t "$base_image" "$context"
-    args=(--target qwen-http --build-arg "ASCEND_BASE_IMAGE=$base_image"
+    build_cached "$intermediate" "${cache_image}-base" --build-arg QWEN_INPUTS=download \
+        tests/e2e/qwen_http
+    args=(--target qwen-http --build-arg "ASCEND_BASE_IMAGE=$intermediate"
           --build-arg "QWEN_REPOSITORY=$accuracy_url")
 else
     omni_git_url=https://github.com/vllm-project/vllm-omni.git
@@ -102,10 +100,7 @@ else
       --build-arg "VLLM_OMNI_GIT_URL=$omni_git_url"
       --build-arg "TURBO_TEST_URL=$accuracy_url"
     )
-    if [[ -n ${PIP_INDEX_URL:-} ]]; then
-      args+=(--build-arg "PIP_INDEX_URL=$PIP_INDEX_URL")
-    fi
-
 fi
 args+=(--build-arg "QWEN_REVISION=$qwen_revision")
-build_and_push
+build_cached "$image" "$cache_image" --file tests/e2e/Dockerfile "${args[@]}" tests/e2e
+docker push "$image"

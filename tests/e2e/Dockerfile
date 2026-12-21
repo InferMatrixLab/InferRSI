@@ -27,28 +27,13 @@ RUN set -eu; \
     npm install --global --no-audit --no-fund "@openai/codex@${CODEX_VERSION}"; \
     npm cache clean --force
 
-ARG PIP_INDEX_URL
-RUN python3 -m pip install --no-cache-dir 'ruff>=0.11,<1' && ruff --version
-
-# Jammy's Git lacks --no-lazy-fetch, required for checkout knowledge reads.
-# Limit the additional signing key and apt source to this upgrade.
-RUN set -eu; \
-    key=F911AB184317630C59970973E363C90F8F1B6217; \
-    curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 \
-        "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$key" \
-        -o /tmp/git-core.asc; \
-    . /etc/os-release; \
-    echo "deb [signed-by=/tmp/git-core.asc,$key] https://ppa.launchpadcontent.net/git-core/ppa/ubuntu $VERSION_CODENAME main" \
-        > /tmp/git-core.list; \
-    set -- -o Dir::Etc::sourcelist=/tmp/git-core.list -o Dir::Etc::sourceparts=- -o Acquire::Retries=3; \
-    apt-get "$@" update -o APT::Update::Error-Mode=any; \
-    apt-get "$@" install -y --no-install-recommends git; \
-    rm -f /tmp/git-core.asc /tmp/git-core.list; \
-    rm -rf /var/lib/apt/lists/*; \
-    git --no-replace-objects --no-lazy-fetch --version; \
-    git config --system --add safe.directory /workspace/inferrsi
+RUN --mount=type=cache,id=inferrsi-pip-agent,target=/root/.cache/pip \
+    --mount=type=secret,id=pipconf,target=/etc/pip.conf \
+    python3 -m pip install 'ruff>=0.11,<1' && ruff --version
 
 FROM agent AS qwen-http
+RUN --mount=type=bind,source=install-git.sh,target=/tmp/install-git.sh \
+    sh /tmp/install-git.sh
 ARG QWEN_REPOSITORY
 ARG QWEN_REVISION
 ENV PYTHONPATH=/workspace/inferrsi/src:/opt/qwen/deps:/opt/qwen \
@@ -69,9 +54,10 @@ ENV PYTHONPATH=/workspace/inferrsi/src \
 WORKDIR /workspace/inferrsi
 # Upstream runtime fixtures import pytest_asyncio even with autoload disabled.
 # MiniCPM Code2Wav loads the speaker model with ONNX Runtime's CPU provider.
-RUN set -eu; \
+RUN --mount=type=cache,id=inferrsi-pip-omni,target=/root/.cache/pip \
+    --mount=type=secret,id=pipconf,target=/etc/pip.conf set -eu; \
     set -- diffusers==0.42.1 'accelerate>=1.13.0,<2' 'soundfile>=0.12,<1' scipy; \
-    python3 -m pip install --no-cache-dir "$@" \
+    python3 -m pip install "$@" \
         'pytest>=7.4' 'pytest-asyncio==1.4.0' 'PyYAML>=6.0' 'tomli>=2.0; python_version < "3.11"' \
         'aenum==3.1.16' 'omegaconf>=2.3.0' 'janus>=1.0.0' 'prettytable>=3.8.0' \
         'cache-dit==1.5.0' 'onnxruntime>=1.23.2' \
@@ -88,14 +74,21 @@ RUN set -eu; \
     dirname "$tbe" > "$site/inferrsi-cann.pth"
 
 # Keep the reference worker's required version out of the performance runtime.
-RUN python3 -m pip install --no-cache-dir --no-deps torchmetrics==1.8.2 lightning-utilities==0.15.2 \
-    && python3 -m pip install --no-cache-dir --no-deps --target /opt/inferrsi/turbo-reference diffusers==0.42.0
+RUN --mount=type=cache,id=inferrsi-pip-omni,target=/root/.cache/pip \
+    --mount=type=secret,id=pipconf,target=/etc/pip.conf \
+    python3 -m pip install --no-deps torchmetrics==1.8.2 lightning-utilities==0.15.2 \
+    && python3 -m pip install --no-deps --target /opt/inferrsi/turbo-reference diffusers==0.42.0
 
 # step-audio2 provides the cosyvoice2 classes referenced by MiniCPM's flow.yaml.
 # Keep the Ascend image's NumPy when resolving the audio and ONNX dependencies.
-RUN python3 -m pip install --no-cache-dir \
+RUN --mount=type=cache,id=inferrsi-pip-omni,target=/root/.cache/pip \
+    --mount=type=secret,id=pipconf,target=/etc/pip.conf \
+    python3 -m pip install \
     "numpy==$(python3 -c 'import numpy; print(numpy.__version__)')" \
     's3tokenizer==0.3.0' 'hyperpyyaml>=1.2.0' 'onnx>=1.16.0' 'step-audio2==1.0.0'
+
+RUN --mount=type=bind,source=install-git.sh,target=/tmp/install-git.sh \
+    sh /tmp/install-git.sh
 
 ARG TURBO_TEST_URL
 ARG QWEN_REVISION

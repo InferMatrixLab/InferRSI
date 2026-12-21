@@ -398,9 +398,23 @@ with the Buildkite build ID. The test step waits for that push and pulls the
 same tag through the Docker plugin and executes pytest directly.
 After the test container exits, the A2 job removes its local build tag if no
 container references the image. This leaves the registry tags and shared cache intact.
-The build also publishes an inline layer cache under the shared
-`build-cache-arm64` tag in the same repository. Subsequent CPU runners can
-reuse matching layers from that tag. Keep it available for future builds.
+Each build imports and publishes an inline layer cache in the same SWR
+repository. Keep the following tags available across builds.
+
+| Job | Runtime or toolchain cache | Final image cache |
+| --- | --- | --- |
+| Omni | Included in the final image | `build-cache-arm64` |
+| Qwen-Image HTTP | `build-cache-arm64-rsi-test-base` | `build-cache-arm64-rsi-test` |
+| Qwen4 TTFT | `build-cache-arm64-qwen4-ttft-base` | `build-cache-arm64-qwen4-ttft` |
+
+Each job uses its own intermediate image tag. The HTTP job caches verified
+downloads and installs them offline. The standalone HTTP Dockerfile still
+accepts pre-staged inputs by default. BuildKit also keeps pip downloads on
+each builder. These downloads stay local even when image layers are shared
+through SWR. A new builder can reuse published layers but needs to download
+packages for a changed layer. If configured, `PIP_INDEX_URL` is passed as a
+BuildKit secret. The Git upgrade runs after the expensive dependency steps.
+
 Configure registry authentication on the agents. For Huawei Cloud SWR, inject
 `SWR_USERNAME` and `SWR_PASSWORD` as host-side runner secrets. The `cpu`
 preset includes SWR login. All A2 queue presets include Docker, SWR login

@@ -55,6 +55,10 @@ Path("/opt/inferrsi").mkdir(exist_ok=True)
 Path("/opt/inferrsi/vllm-ascend.commit").write_text(revision + "\n")
 PY
 
+RUN --mount=type=cache,id=inferrsi-pip-qwen4,target=/root/.cache/pip \
+    --mount=type=secret,id=pipconf,target=/etc/pip.conf \
+    python3 -m pip install 'pytest>=7.4' 'PyYAML>=6'
+
 RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh set -eu; \
     VLLM_ASCEND_COMMIT=$(cat /opt/inferrsi/vllm-ascend.commit); \
     git init -q .; \
@@ -65,7 +69,8 @@ RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh set -eu; \
 
 # Keep the reference image's torch and torch-npu wheels, including nightly builds.
 # Install missing build tools in that same environment before the editable build.
-RUN python3 - <<'PY'
+RUN --mount=type=cache,id=inferrsi-pip-qwen4,target=/root/.cache/pip \
+    --mount=type=secret,id=pipconf,target=/etc/pip.conf python3 - <<'PY'
 import subprocess
 import sys
 import tomllib
@@ -94,7 +99,7 @@ for spec in requires:
         raise SystemExit(f"Reference image has {name} {installed}, source requires {spec}")
     missing.append(spec)
 if missing:
-    subprocess.run([sys.executable, "-m", "pip", "install", "--no-cache-dir", *missing], check=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", *missing], check=True)
     if any(version(name) != expected for name, expected in runtime.items()):
         raise SystemExit("Build dependencies changed the reference torch runtime")
 PY
@@ -102,7 +107,8 @@ PY
 # Non-interactive builds do not read the reference image's .bashrc.
 # Keep the HAL development library on the build path only, never at runtime.
 SHELL ["/bin/bash", "-c"]
-RUN set -e; \
+RUN --mount=type=cache,id=inferrsi-pip-qwen4,target=/root/.cache/pip \
+    --mount=type=secret,id=pipconf,target=/etc/pip.conf set -e; \
     source /usr/local/Ascend/ascend-toolkit/set_env.sh; \
     source /usr/local/Ascend/nnal/atb/set_env.sh; \
     export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/usr/local/lib"; \
@@ -112,10 +118,9 @@ RUN set -e; \
         export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$(dirname "$hal")"; \
         python3 -c 'import ctypes; ctypes.CDLL("libascend_hal.so")'; \
     fi; \
-    python3 -m pip install --no-cache-dir --no-deps --no-build-isolation -e .; \
+    python3 -m pip install --no-deps --no-build-isolation -e .; \
     test -n "$(find vllm_ascend -name '*.so' -print -quit)"; \
     test -z "$(git status --porcelain)"; \
-    python3 -m pip install --no-cache-dir 'pytest>=7.4' 'PyYAML>=6'; \
     TORCH_DEVICE_BACKEND_AUTOLOAD=0 VLLM_PLUGINS="" OMP_NUM_THREADS=1 python3 -c \
         'import yaml, transformers, vllm_ascend.patch.platform; \
 from vllm.reasoning import ReasoningParserManager; \
@@ -136,4 +141,6 @@ RUN --network=none set -eu; \
         python3 -I -c 'from acl.rt import memcpy; assert callable(memcpy)'
 
 WORKDIR /workspace/inferrsi
+RUN --mount=type=bind,source=install-git.sh,target=/tmp/install-git.sh \
+    sh /tmp/install-git.sh
 ENTRYPOINT []
