@@ -40,6 +40,7 @@ _PROM_LINE_RE = re.compile(
     r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+([0-9eE.+\-]+)$"
 )
 _REPETITION_UNIT_RE = re.compile(r"[\u4e00-\u9fff]|[a-z0-9]+")
+_MIN_PERIODIC_CHARS = 96
 
 TASK_FILES = (
     "task.json",
@@ -156,11 +157,32 @@ def percentile(values: list[float], pct: float) -> float:
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (rank - lo)
 
 
+def _periodic_repetition_ratio(text: str) -> float:
+    """Score the fraction after the first period, allowing a partial final copy."""
+    size = len(text)
+    if size < _MIN_PERIODIC_CHARS:
+        return 0.0
+
+    # The longest proper prefix that is also a suffix gives the shortest
+    # period. Compute the prefix function in linear time, even for long runs.
+    prefix = [0] * size
+    for i in range(1, size):
+        matched = prefix[i - 1]
+        while matched and text[i] != text[matched]:
+            matched = prefix[matched - 1]
+        if text[i] == text[matched]:
+            matched += 1
+        prefix[i] = matched
+
+    period = size - prefix[-1]
+    return prefix[-1] / size if 2 * period < size else 0.0
+
+
 def compute_repetition_ratio(text: str, ngram: int = 5) -> float:
-    """Return repeated n-gram fraction in [0.0, 1.0]; short outputs return 0.0."""
+    """Use character periodicity only when there are too few units for n-grams."""
     units = _REPETITION_UNIT_RE.findall(text.lower())
     if len(units) < ngram * 2:
-        return 0.0
+        return _periodic_repetition_ratio(text)
     total = len(units) - ngram + 1
     unique = len({tuple(units[i : i + ngram]) for i in range(total)})
     return max(0.0, min(1.0, 1.0 - (unique / total)))

@@ -4,6 +4,7 @@ Synthetic loopback HTTP SSE and Prometheus fixtures here verify task mechanics o
 they do not qualify real Ascend NPU execution or Qwen4 model accuracy.
 """
 
+import base64
 import contextlib
 import hashlib
 import json
@@ -309,6 +310,7 @@ def pd_stack_service(
     omit_usage=False,
     omit_decode_ext_hit_metric=False,
     decode_mtp_samples=None,
+    fixed_length_text=None,
     throughput_finish_reason="length",
     finish_sequence=None,
     finish_peers=(),
@@ -431,7 +433,9 @@ def pd_stack_service(
             if ignore_eos:
                 comp_tokens = completion_override if completion_override is not None else max_tokens
                 finish = throughput_finish_reason
-                if repetitive_output:
+                if fixed_length_text is not None:
+                    text = fixed_length_text
+                elif repetitive_output:
                     text = "repeat phrase loop forever " * 40
                 else:
                     text = _diverse_text(idx, comp_tokens)
@@ -1107,6 +1111,63 @@ def test_repetition_ratio_helper():
     assert qwen4_pd.compute_repetition_ratio("repeat token loop forever " * 30) > 0.85
 
 
+@pytest.mark.parametrize("unit", ["repeat", "123", "!!!", "重", "ab", "abcde"])
+def test_repetition_loops(unit):
+    score = qwen4_pd.compute_repetition_ratio
+    assert score((unit * 1024)[:1024]) > 0.99
+
+
+def test_character_period_boundaries():
+    score = qwen4_pd.compute_repetition_ratio
+    assert score("!" * 95) == 0.0
+    assert score("!" * 96) == pytest.approx(95 / 96)
+    assert score("123" * 32) == pytest.approx(93 / 96)
+    assert score("abcde" * 20 + "ab") == pytest.approx(97 / 102)
+    pair = "a" * 47 + "b"
+    assert score(pair * 2) == 0.0
+    assert score(pair * 2 + "a") == pytest.approx(49 / 97)
+    assert score("a" * 1023 + "b") == 0.0
+
+
+def test_repetition_preserves_nonperiodic_and_word_scores():
+    score = qwen4_pd.compute_repetition_ratio
+    digest = hashlib.sha512(b"diverse").hexdigest()
+    assert score(digest) == 0.0
+    assert score(base64.b64encode(digest.encode()).decode()) == 0.0
+    assert score("https://example.org/" + digest) == 0.0
+    assert score("PD" + digest + "END") == 0.0
+    assert score(_diverse_text(1, 1024)) == 0.0
+    assert score(" ".join(str(i) for i in range(1024))) == 0.0
+    assert score("确认码为 PDORBIT-4821-ALPHA。请保留 original code for later use.") == 0.0
+    assert score("repeat " * 32) == pytest.approx(27 / 28)
+
+
+@pytest.mark.parametrize("limit,verdict", [(0.99, "INCONCLUSIVE"), (1023 / 1024, "PASS")])
+def test_periodic_baseline_respects_frozen_limit(tmp_path, monkeypatch, limit, verdict):
+    # The mock reports 1,024 completion tokens. Keep warmup and quality responses intact.
+    diverse = _diverse_text
+
+    def render(index, count):
+        return "ab" * count if count == 1024 else diverse(index, count)
+
+    monkeypatch.setitem(globals(), "_diverse_text", render)
+    gates = {
+        "min_improvement_pct": 10.0,
+        "max_tpot_regression_pct": 10.0,
+        "max_tpot_p95_ms": None,
+        "max_ttft_regression_pct": 15.0,
+        "min_needle_recall": 1.0,
+        "max_repetition_ratio": limit,
+    }
+    plan, base, cand, bi, ci = _comparison(tmp_path, target_output_tokens=1024, gates=gates)
+    _set_trial_timings(base, decode_span_s=16.0, wall_s=16.2)
+    _set_trial_timings(cand, decode_span_s=12.0, wall_s=12.2)
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == verdict, report["reasons"]
+    if verdict == "INCONCLUSIVE":
+        assert any("Baseline failed repetition gate" in reason for reason in report["reasons"])
+
+
 @pytest.mark.parametrize(
     ("failure_case", "expected_reason"),
     [
@@ -1117,6 +1178,7 @@ def test_repetition_ratio_helper():
         ("needle_loss", "Candidate quality probe Needle recall gate failed"),
         ("quality_rep", "Candidate quality probe repetition gate failed"),
         ("throughput_rep", "Candidate output repetition gate failed"),
+        ("joined_loop", "Candidate output repetition gate failed"),
     ],
 )
 def test_candidate_gate_failures_return_fail_with_no_speedup(
@@ -1147,6 +1209,7 @@ def test_candidate_gate_failures_return_fail_with_no_speedup(
     with pd_stack_service(
         corrupt_needle=(failure_case == "needle_loss"),
         repetitive_output=(failure_case in {"quality_rep", "throughput_rep"}),
+        fixed_length_text="repeat" * 32 if failure_case == "joined_loop" else None,
     ) as stack:
         ci = _write_identity(
             plan, tmp_path, "ci.json",
@@ -1197,6 +1260,11 @@ def test_candidate_gate_failures_return_fail_with_no_speedup(
     assert report["verdict"] == "FAIL", report
     assert report["speedup"] is None
     assert any(expected_reason in r for r in report["reasons"])
+    if failure_case == "joined_loop":
+        policy, _, _ = qwen4_pd.load_prepared(plan)
+        opt = load_task_module("qwen4-35b-pd-decode-npu", "optimization")
+        assert not qwen4_pd._iterative_quality_passed(report, policy)
+        assert not opt._quality_passed(report, policy)
 
 
 @pytest.mark.parametrize(
