@@ -95,7 +95,7 @@ def estimate(state: dict, events: list[dict], attempt: str | None) -> dict:
     result = {"sample_count": len(samples), "typical_seconds": typical,
               "elapsed_seconds": elapsed, "remaining_seconds": None}
     if len(samples) == 1:
-        result["caution"] = "One sample only. Prefer work you can pause immediately."
+        result["caution"] = "One sample only."
     if typical is not None and elapsed is not None:
         if elapsed < typical:
             result["remaining_seconds"] = typical - elapsed

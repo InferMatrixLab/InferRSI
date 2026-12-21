@@ -208,8 +208,9 @@ interfaces; existing CLI commands remain supported.
 | `contracts/`, `resources/` | The immutable RunSpec, JSON, claim and evidence-path helpers, and the neutral repository-pack reader | Business DTOs or core initialization; neither package is a fourth core |
 
 Dependencies flow from entrypoints to Harness. #498 removed the Infra and Model
-packages, so Harness reaches neither. None
-of these shared packages imports a campaign from `examples/`.
+packages, so Harness reaches neither. The campaign examples referenced as
+`examples/` in [A1](#a1--core-imports-and-assembly) now live in
+[`trace/`](../trace/README.md). Shared packages remain independent of those cases.
 
 Environment inspection follows that direction. `apps/host/inspection.py` is the
 facts API: it takes the command probe and the repository snapshot as ports.
@@ -435,7 +436,7 @@ operations or the control CLI to Linux.
   not all retained: #451 and #412 R1 retired the root modules listed in
   [CHANGELOG.md](../CHANGELOG.md) with no forwarding shell or alias. That file
   maps each old path to its replacement and states the pickle impact.
-- `examples/qwen21_turbo_b300.py` retains its command interface and campaign
+- `trace/qwen_image_b300/qwen21_turbo_b300.py` retains its command interface and campaign
   settings while delegating lifecycle, requests and sampling to shared modules.
 - The LTX helper and quality script, plus the pre-cleanup Qwen quality script,
   are preserved byte-for-byte under `tests/fixtures/legacy/` for historical

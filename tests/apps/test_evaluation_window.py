@@ -51,16 +51,15 @@ def test_recent_median_ignores_shortcuts_invalid_times_and_other_phases(tmp_path
         "sample_count": 5, "typical_seconds": 520,
         "elapsed_seconds": None, "remaining_seconds": None,
     }
-    assert "reassess_after_work" in before["suggestions"]
-    assert "evaluation_started" in before["after_work"]["on"]
-    assert "helper_returned" not in before["after_work"]["on"]
+    assert set(before) == {"delegation_allowed", "while_evaluating", "evaluation_window"}
+    assert before["delegation_allowed"] is False
     assert "state.json" in hint["sources"]
     for plan, view in ((dict(_PLAN, changed=True), receipt),
                        (_PLAN, dict(receipt, completed_rounds=0))):
         assert "evaluation_window" not in guidance(tmp_path, "round", view, plan)["before_wait"]
     (tmp_path / "state.json").write_bytes(b"{")
     before = guidance(tmp_path, "round", receipt, _PLAN)["before_wait"]
-    assert "evaluation_window" not in before and "after_work" in before
+    assert set(before) == {"delegation_allowed", "while_evaluating"}
 
 
 def test_sequential_project_uses_current_reference_epoch(tmp_path):

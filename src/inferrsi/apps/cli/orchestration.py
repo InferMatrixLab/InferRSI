@@ -23,30 +23,14 @@ def _can_delegate(plan: dict) -> bool:
 
 
 def _before_wait(plan: dict) -> dict:
-    options = ["review_delivered_evidence", "prepare_isolated_draft", "reassess_after_work"]
-    triggers = ["evaluation_started", "work_finished"]
-    if _can_delegate(plan):
-        options.append("consider_independent_subtask")
-        triggers.append("helper_returned")
+    """Describe the execution boundary. The agent chooses whether to use the time."""
     return {
-        "suggestions": options,
+        "delegation_allowed": _can_delegate(plan),
         "while_evaluating": {
             "device_work": "blocked", "managed_find_read": "blocked",
             "new_indexer_ticket": "blocked", "submitted_files": "read_only",
             "materials": ("delivered_only" if plan.get("knowledge_allowed") is True
                           else "target_and_run_only"),
-        },
-        "question": "Which check or draft would still be useful if this candidate failed? "
-                    "Do independent low-CPU work away from the measurement. Otherwise wait.",
-        "after_work": {
-            "on": triggers,
-            "check": "Check the original handle first. Use the settled receipt if ready.",
-            "if_queued": "Revisit on execution start. Never subtract queue time.",
-            "remote": "Without shared records, subtract observed execution time on one "
-                      "clock from the previous typical_seconds, if known.",
-            "if_running": "Reconsider another useful independent task that fits the rough "
-                          "remaining time or can pause immediately. No quota or polling.",
-            "if_waiting": "Record why and wait on the original handle for completion.",
         },
     }
 
@@ -143,27 +127,14 @@ def _guidance(root: Path, action: str, receipt: dict, plan: dict,
         view["attempt_id"] = attempt
     if not search_available(receipt):
         return view if suggestions else None
-    if (receipt.get("evaluation_mode") == "service_reuse"
-            and not {"summarize_profile", "compare_profiles"}.intersection(suggestions)
-            and (plan.get("profiler") or plan.get("evaluation_settings", {})
-                 .get("commands", {}).get("profile"))
-            and latest.get("kind") == "round"
-            and (latest.get("assessment") or {}).get("verdict") in ("PASS", "FAIL")):
-        suggestions.append("check_capture_authorization_and_reproducibility")
     if (next_action == "edit_candidate_and_submit_round"
             and (receipt.get("diagnosis") or not plan.get("diagnosis_required"))):
-        if "knowledge" in view:
-            view["knowledge"].update(
-                researchers=["agent", "subagent"] if _can_delegate(plan) else ["agent"],
-                guidance="If useful, open the directory once and search it with your own "
-                         "tools. Cite used files with --cite ID/FILE. Respect frozen rules.",
-            )
         view["before_wait"] = _before_wait(plan)
         async_ok = (receipt.get("evaluation_mode") == "service_reuse" and plan.get("box_round")
                     and not plan.get("candidate_pre_check")
                     and not plan.get("candidate_static_check"))
         view["round"] = ("session round --async" if async_ok else
-                         "session round (retain original handle if run in background)")
+                         "session round")
     return view if suggestions or "before_wait" in view else None
 
 
@@ -179,7 +150,7 @@ def guidance(root: Path, action: str, receipt: dict, plan: dict,
 
 
 def present_work_end(root: Path, event: dict, receipt: dict) -> dict:
-    """Offer one checkpoint on a completed work span. Never wake a waiting span."""
+    """Return timing facts only for work paired with an active evaluation."""
     if not agent_trace.enabled():
         return receipt
     try:
@@ -194,7 +165,6 @@ def present_work_end(root: Path, event: dict, receipt: dict) -> dict:
         attempt, window = checkpoint
         hint = {"schema_version": 1, "device_availability": "unknown", "attempt_id": attempt,
                 "sources": ["plan", "state.json", agent_trace.FILENAME],
-                "suggestions": ["check_original_attempt"],
                 "before_wait": {**_before_wait(plan), "evaluation_window": window}}
         agent_trace.observe_guidance(root, "span_end", hint)
         return {"receipt": receipt, "agent_guidance": hint}

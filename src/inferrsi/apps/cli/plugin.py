@@ -132,7 +132,7 @@ _TRACE_ACTIONS = (
      "--session DIR --work-id ID --span-id ID --actor ACTOR", "Event ID and time"),
     ("Trace", "trace.end", "trace span-end", "trace_write", "Mark actual end", "span_id",
      "--session DIR --work-id ID --span-id ID --status STATUS [--attempt ID]",
-     "Event ID and time, optional guidance to reassess pending work"),
+     "Event ID and time, optional current evaluation timing"),
     ("Trace", "trace.artifact", "trace artifact", "trace_write",
      "Record use of an output", "work_id",
      "--session DIR --work-id ID --artifact-id ID --outcome OUTCOME --reason CODE",

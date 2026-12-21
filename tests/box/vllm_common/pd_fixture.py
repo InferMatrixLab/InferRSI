@@ -16,7 +16,12 @@ from inferrsi.box.repos.vllm_common.recapture import Recapture
 class PDService:
     def __init__(self, transfer):
         self.role = os.environ["BOX_PD_ROLE"] = transfer["kv_role"]
+        kv_port = transfer.get("kv_port")
+        self.engine_id = os.environ["BOX_PD_ENGINE_ID"] = (
+            f"{self.role}-{kv_port}" if kv_port is not None else self.role
+        )
         self.directory = Path(transfer["kv_connector_extra_config"]["pull_receipt_dir"])
+        os.environ["BOX_PD_RECEIPT_DIR"] = str(self.directory)
         self.producer = self.role == "kv_producer"
         self.requests = {}
 
@@ -28,7 +33,7 @@ class PDService:
                 dict(
                     version=1,
                     sequence=number,
-                    engine_id=self.role,
+                    engine_id=self.engine_id,
                     role=self.role,
                     failure=None,
                     pending=dict.fromkeys(fields, 0),
@@ -47,18 +52,27 @@ class PDService:
                 kv_transfer_params=dict(
                     remote_block_ids=[[1]],
                     remote_request_id=key,
-                    remote_engine_id=self.role,
+                    remote_engine_id=self.engine_id,
                     remote_host="localhost",
                     remote_port=12345,
                     do_remote_prefill=True,
                 )
             )
+        kv = request["kv_transfer_params"]
         self.requests[prefix + "-abcd0002"] = dict(
-            remote_request_id=request["kv_transfer_params"]["remote_request_id"],
+            remote_request_id=kv["remote_request_id"],
             failed=False,
             external_tokens=4,
             consumed=True,
             status="FINISHED_STOPPED",
+        )
+        (self.directory / f"handoff-{prefix}.json").write_text(
+            json.dumps(
+                {
+                    "remote_request_id": kv["remote_request_id"],
+                    "remote_engine_id": kv["remote_engine_id"],
+                }
+            )
         )
         return {}
 
@@ -106,6 +120,9 @@ class PDWorker(FakeWorker, PDWorkerExtension):
     def __init__(self, caching, rank):
         super().__init__(caching, rank)
         self.role = os.environ["BOX_PD_ROLE"]
+        self.engine_id = os.environ.get("BOX_PD_ENGINE_ID", self.role)
+        receipt_dir = os.environ.get("BOX_PD_RECEIPT_DIR")
+        self.receipt_dir = Path(receipt_dir) if receipt_dir else None
         self.shared = import_module("vllm_ascend.shared")
         side = "prefill" if self.role == "kv_producer" else "decode"
         self.local = import_module("vllm_ascend." + side)
@@ -150,12 +167,20 @@ class PDWorker(FakeWorker, PDWorkerExtension):
             invalid_block_ids=0,
         )
         if action == "finish":
+            remote_req_id = prefix + "-abcd0001"
+            remote_engine_id = "kv_producer"
+            if self.receipt_dir is not None:
+                handoff_path = self.receipt_dir / f"handoff-{prefix}.json"
+                if handoff_path.is_file():
+                    meta = json.loads(handoff_path.read_text())
+                    remote_req_id = meta["remote_request_id"]
+                    remote_engine_id = meta["remote_engine_id"]
             state["kv_handoff_witness"] = [
                 dict(
                     request_id=prefix + "-abcd0002",
-                    remote_request_id=prefix + "-abcd0001",
+                    remote_request_id=remote_req_id,
                     bytes_transferred=512,
-                    remote_engine_id="kv_producer",
+                    remote_engine_id=remote_engine_id,
                     failed=False,
                     tp_rank=self.rank,
                     num_blocks=1,
@@ -168,6 +193,6 @@ class PDWorker(FakeWorker, PDWorkerExtension):
             identity=asdict(service.endpoint.identity),
             modules=sorted(service.endpoint.log.modules),
             role=self.role,
-            engine_id=self.role,
+            engine_id=self.engine_id,
             state=state,
         )

@@ -106,9 +106,16 @@ def test_opted_in_cli_and_dashboard_share_report(session, capsys, monkeypatch):
     report = agent_trace_report(session)
     assert report["guidance"] and report["decisions"][0]["reason"] == "layout_check"
     snapshot = dashboard_snapshot(session)
-    assert snapshot["data"]["agent_trace"]["overlap"] == report["overlap"]
+    assert "agent_trace" not in snapshot["data"]
+    case = snapshot["case_review"]["cases"][0]
+    assert case["extensions"]["agent_trace"] == report
+    saved = json.loads((session / "trace/trace.json").read_bytes())["cases"][0]
+    assert saved["extensions"]["agent_trace"] == report
+    assert report["calls"][-1]["end"] and not report["issues"].get("unpaired_cli")
+    assert "layout_check" in (session / "trace/dashboard.html").read_text(encoding="utf8")
+    assert "layout_check" not in (session / "trace/feedback.json").read_text(encoding="utf8")
     html = render_dashboard(snapshot)
-    assert 'id="agent-observations"' in html and "__DASHBOARD_AGENT_TRACE__" not in html
+    assert 'data-page="activity"' in html and 'id="agent-observations"' not in html
     assert "layout_check" in html
     monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE")
     assert "layout_check" not in render_dashboard(snapshot)
@@ -117,10 +124,62 @@ def test_opted_in_cli_and_dashboard_share_report(session, capsys, monkeypatch):
     assert "agent_guidance" not in legacy and legacy["completed_rounds"] == 1
     original = dashboard_snapshot(session)
     assert "agent_trace" not in original["data"]
-    assert 'id="agent-observations"' not in render_dashboard(original)
+    assert "agent_trace" not in original["case_review"]["cases"][0]["extensions"]
+    assert "layout_check" not in render_dashboard(original)
     before_trace = (session / "agent_trace.jsonl").read_bytes()
     assert submit(session, 3, capsys)["completed_rounds"] == 2
     assert (session / "agent_trace.jsonl").read_bytes() == before_trace
+
+
+def test_activity_tab_in_saved_and_native_case(session, capsys, monkeypatch, browser):
+    from inferrsi.apps.views.dashboard import write_dashboard
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    args = ["--session", str(session), "--work-id", "check"]
+    assert main(["trace", "decision", *args, "--task", "analysis", "--action", "local",
+                 "--reason", "compare_layout"]) == 0
+    capsys.readouterr()
+    submit(session, 2, capsys)
+    page = browser.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        for output in (session / "trace/dashboard.html", write_dashboard(session)):
+            page.goto(output.as_uri())
+            page.locator('nav [data-page="activity"]').click()
+            assert "compare_layout" in page.locator("#view").inner_text()
+            assert page.locator(".agentlane").count() == 1
+            page.locator('nav [data-page="search"]').click()
+            assert page.locator(".agentlane").count() == 0
+        monkeypatch.setenv("INFERRSI_AGENT_TRACE", "0")
+        page.goto(write_dashboard(session).as_uri())
+        assert page.locator('nav [data-page="activity"]').is_hidden()
+        assert not errors
+    finally:
+        page.close()
+
+
+def test_optional_activity_failure_preserves_case_and_feedback(session, capsys, monkeypatch):
+    from inferrsi.apps.views import agent_trace, trace_review
+    from inferrsi.apps.views.dashboard import dashboard_snapshot
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+
+    def unavailable(root):
+        raise OSError("optional journal unavailable")
+
+    monkeypatch.setattr(agent_trace, "agent_trace_report", unavailable)
+    submit(session, 2, capsys)
+    case = dashboard_snapshot(session)["case_review"]["cases"][0]
+    assert case["coverage"]["attempts"] == 1 and "agent_trace" not in case["extensions"]
+    assert case["feedback"]["attempts"] == 1
+    monkeypatch.setattr(trace_review, "MAX_BYTES", 100_000)
+    monkeypatch.setattr(agent_trace, "agent_trace_report", lambda root: {"label": "a" * 110_000})
+    submit(session, 3, capsys)
+    saved = json.loads((session / "trace/trace.json").read_bytes())["cases"][0]
+    assert saved["coverage"]["attempts"] == 2 and "agent_trace" not in saved["extensions"]
 
 
 def test_reassess_inside_original_benchmark_call(session, capsys, monkeypatch):
@@ -152,7 +211,8 @@ def test_reassess_inside_original_benchmark_call(session, capsys, monkeypatch):
         hint = result["agent_guidance"]
         assert hint["attempt_id"] == second["agent_guidance"]["attempt_id"]
         assert hint["before_wait"]["evaluation_window"]["typical_seconds"] == expected
-        assert "consider_independent_subtask" not in hint["before_wait"]["suggestions"]
+        assert hint["before_wait"]["delegation_allowed"] is False
+        assert "suggestions" not in hint["before_wait"]
     events, invalid = agent_trace.read_events(session)
     assert not invalid and sum(e.get("action") == "span_end" for e in events) == 2
     assert (session / "calls.log").read_text().splitlines() == ["2", "3"]

@@ -11,18 +11,10 @@ formal decisions. If there is no envelope, use the result directly.
 
 ## Choose the next action
 
-In this mode you choose the order of independent work, the search strategy
-and when to wait. Treat the default procedure's search sequence, example
-queries and `retrieval_guidance` as suggestions. Preserve the approved scope,
-frozen task requirements, required evidence and citations, admission checks,
-budget, device restrictions, quality gates and independent final measurement.
-
-Before editing, ask which measurements could change your choice. If the only
-number is end-to-end latency, inspect existing logs or an earlier capture.
-Consider a separate profile when authorized and supported. Record a diagnosis
-from the evidence. If an operation speeds up but the request does not, check
-for extra conversion or synchronization costs and other work on the critical
-path. Keep the settled verdict while investigating the mechanism.
+Use [the component guide](optimization-components.md) for the available
+operations and evidence requirements. You choose the search strategy.
+Preserve the approved scope, frozen requirements, budget, device restrictions,
+quality gates, citations and independent final measurement.
 
 ## Knowledge as a library
 
@@ -54,55 +46,22 @@ target and this run's evidence. Never retrieve by proxy.
   access and session control with the owner. If the host cannot provide scoped
   access or retain the evidence, research locally.
 
-For example, the engine speeds up while HTTP latency stays about 0.7 s above
-engine time. You might inspect response code yourself. If another investigator
-can help, ask which cases explain such a gap under this output format. Let
-them choose how to search and return applicable conditions, evidence references
-and any mismatches. Check the explanation against your own timings before
-choosing the next candidate.
-
 ## Decide before waiting
 
-At the start, when the evidence changes and before blocking, check
-`before_wait` if available. Consider a substantial, independent question that
-will still matter if the candidate fails. Prefer authorized delegation when
-it frees you for useful work, such as analyzing a prior capture while another
-agent prepares a separate candidate. Wait when the next choice depends on
-the result or concurrent work would disturb measurement.
+Consider independent work only if it can change your next decision without
+disturbing the measurement. For example, while a kernel change is being
+measured, previously delivered logs may already show enough HTTP overhead
+to justify investigating response encoding. If the next choice depends on
+the result, wait. There is no quota or polling requirement.
 
-Keep the original completion notification active. If the host can notify
-you when the **same** queued job starts, subscribe before blocking. A
-blocking wait for settlement alone can hide the whole execution window.
-If the host only signals completion, do not start a polling loop.
-Revisit this choice on
-events, including a queued evaluation starting, finishing **each** check or
-draft, or getting a helper's result. Use `before_wait.after_work` even if your
-host can only return guidance before a long synchronous command.
+`agent_guidance.before_wait` reports limits, host delegation permission
+and, when available, an `evaluation_window` based on up to five comparable
+evaluations. Use estimates as context only. The first round may have no
+history. On split hosts, count time from an observed execution start on
+one clock. Exclude queue time. An unknown start or overrun leaves the
+remaining time unknown.
 
-1. Check the original handle first. When a result is ready, pause optional
-   work, collect the receipt and reconcile any draft with the actual parent.
-2. If still running, consider what the last check ruled out. Would another
-   independent check or draft change the next decision? Include setup and
-   handoff cost. Prefer work that fits or can stop immediately. Only use
-   permitted low-CPU resources and material already delivered.
-3. If only dependent, disruptive or speculative work remains, record the
-   reason (for example `needs_verdict`) and wait for completion. No work
-   count or overlap target applies. Avoid timer loops and repeated polling.
-
-`before_wait.evaluation_window` estimates evaluator execution only. For
-example, a typical run took 540 seconds. A draft finished while waiting
-for a device. Reconsider useful work when execution starts, even if the
-queue took 20 minutes. If reviewing a saved log then takes 150 seconds,
-about 390 seconds may remain. You might compare an earlier capture with
-that log. If choosing another change requires the new quality result, wait.
-
-Use the returned `remaining_seconds` when available. On a remote host without
-shared live records, keep the previous receipt's `typical_seconds`. Subtract
-only time observed since this handle's execution start on one clock. Never
-subtract time since submission or combine host timestamps. With no history,
-an uncertain start or an overrun, treat time left as unknown. A single
-sample can be misleading. Keep any work easy to pause. An estimate cannot
-establish device availability, a deadline or a completed round.
+## Record activity
 
 The session owner records compact facts. Keep codes short and non-sensitive.
 Do not copy prompts, private reasoning, commands, user data, paths or secrets
@@ -147,7 +106,7 @@ means the owner reused it, without changing the evaluator's verdict.
 ## Review
 
 Only calls made with both settings enable automatic observations
-and the Dashboard trace panel. A manual event records just that event. A prior
+and the Agent activity tab on the shared Case Trace Dashboard. A manual event records just that event. A prior
 trace never activates a new call. An invocation can pass `INFERRSI_TRACE_WORK_ID`
 to associate that call with a decision. Keep the evaluation call separate
 from concurrent work. The v1 host also records delivered guidance codes in `agent_trace.jsonl`
@@ -155,10 +114,13 @@ when present, including on status and wait. Trace reports are read-only.
 Supply the same optional `--attempt ID` on paired span endpoints if known.
 For async Box, pass that exact ID on both endpoints to receive a fresh
 estimate on `trace span-end`. A local synchronous work span can be matched
-when it began inside the running attempt. A wait or control span never
-requests more work. A missing estimate does not require another trace call.
+when it began inside the running attempt. Wait and control spans have no estimate.
 On status, use `--attempt ID` to bind progress hints to the original submission.
 Unknown progress never authorizes another submission.
-Use `inferrsi trace report --session "$S"` at the end. Report the sources and
+Use `inferrsi trace report --session "$S"` for the current journal.
+The next managed snapshot includes the same report under
+`cases[].extensions.agent_trace` in `trace/trace.json`. Manual events
+do not republish a snapshot. Use the opted-in `dashboard --input` command
+to view later events without rerunning an evaluation. Report the sources and
 any unobserved time. A process window can include setup or transport. Overlap
 alone cannot establish time saved. Preserve failures and incomplete evidence.

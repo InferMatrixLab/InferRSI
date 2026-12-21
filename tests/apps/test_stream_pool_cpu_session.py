@@ -6,8 +6,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from stream_pool_cpu import settle
 
-from examples.stream_pool_cpu import settle
 from inferrsi.harness.manager import SessionStatus
 
 

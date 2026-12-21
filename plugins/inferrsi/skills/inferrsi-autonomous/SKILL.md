@@ -22,10 +22,8 @@ Check `plugin capabilities --json` for protocol 1.1 and the recognized
 If unavailable, report the missing capability. For default runs, use the
 regular entry with the variable unset.
 
-When discovery also advertises `trace.report`, follow the
-[orchestration guide](../inferrsi/references/agent-trace.md) for independent
-work and observation. Keep the original completion handle. When a queued
-evaluation starts, a check or draft finishes, or a helper returns, apply
-`before_wait.after_work` again. Read a ready result first. Otherwise decide
-whether another independent task fits the estimated time. Wait on the
-original handle when the next decision depends on the result.
+If discovery advertises `trace.report`, use the
+[activity guide](../inferrsi/references/agent-trace.md) to record decisions,
+work, waits and outcomes. While an evaluation runs, is there an independent
+check or draft worth doing even if it fails? Choose whether to work or wait.
+Keep the original handle and follow the settled receipt.

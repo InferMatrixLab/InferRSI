@@ -178,10 +178,10 @@ original result is returned directly. The opt-in host can consume hints on
 start, status, diagnosis, baseline, round and wait. Only eligible resident Box
 sessions advertise async submission. Recheck admission on each call.
 
-For eligible rounds, `agent_guidance.before_wait.after_work` asks the host
-to reconsider useful, independent work when execution starts or a work item
-finishes. Keep a single observer of the original completion handle. The
-optional `before_wait.evaluation_window` has the following fields.
+For eligible rounds, `agent_guidance.before_wait` reports
+`while_evaluating` restrictions and `delegation_allowed`. The Skill raises
+the option of independent work once. The host decides how to use the time.
+The optional `before_wait.evaluation_window` has the following fields.
 
 | Field | Meaning |
 |---|---|
@@ -190,7 +190,7 @@ optional `before_wait.evaluation_window` has the following fields.
 | `elapsed_seconds` | Age since the attempt's local execution marker. Null before a matched start. |
 | `remaining_seconds` | Positive difference between typical and elapsed time, otherwise null. |
 | `past_estimate` | Present and true when execution has reached or exceeded the estimate. |
-| `caution` | A reminder to prefer interruptible work when there is only one sample. |
+| `caution` | Indicates that the estimate uses a single sample. |
 
 Only complete evaluations count. A speed target miss can count if the
 quality check passed. Ignore different stages, reference epochs and
@@ -204,11 +204,12 @@ Trace reports measure observed intervals only.
 
 In an ordinary project, the host can attest explicit assignment permission with
 `INFERRSI_AGENT_TASK_DELEGATION=1` and actual subtask isolation with
-`INFERRSI_AGENT_ISOLATED=1`. Both are required for a delegation suggestion.
+`INFERRSI_AGENT_ISOLATED=1`. Both are required for `delegation_allowed` to be true.
 These are advisory inputs only. They do not grant access, start processes or
-relax managed knowledge checks. Packaged tasks never receive that suggestion.
+relax managed knowledge checks. Packaged tasks always report false.
 Unset `INFERRSI_AGENT_GUIDANCE` or set it to `0` to return to the default
-procedure, responses and Dashboard without automatic tracing. Neither a
+procedure, responses and Dashboard without Agent activity. The ordinary
+Case Trace still follows `INFERRSI_AUTO_TRACE`. Neither a
 previous trace nor `INFERRSI_TRACE_WORK_ID` enables this mode. Explicit trace
 events and read-only `trace report` remain available in either mode. Never parse
 `agent_trace.jsonl` as a result, proof of permission, or publication criterion.

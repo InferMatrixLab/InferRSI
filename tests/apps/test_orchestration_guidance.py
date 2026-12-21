@@ -28,8 +28,8 @@ def test_only_authorized_projects_can_offer_subtasks(
     plan = {**_PLAN, "task_source": source, "knowledge_allowed": False}
     hint = guidance(tmp_path, "status", _ACTIVE, plan)
     before = hint["before_wait"]
-    assert ("consider_independent_subtask" in before["suggestions"]) is offer
-    assert ("helper_returned" in before["after_work"]["on"]) is offer
+    assert before["delegation_allowed"] is offer
+    assert set(before) == {"delegation_allowed", "while_evaluating"}
     assert before["while_evaluating"]["materials"] == "target_and_run_only"
     assert before["while_evaluating"]["managed_find_read"] == "blocked"
     assert before["while_evaluating"]["new_indexer_ticket"] == "blocked"
@@ -42,7 +42,7 @@ def test_only_authorized_projects_can_offer_subtasks(
     knowledge = view["knowledge"]
     assert knowledge["scope"] == "session"
     assert knowledge["actions"] == ["knowledge.directory"]
-    assert knowledge["researchers"] == (["agent", "subagent"] if offer else ["agent"])
+    assert set(knowledge) == {"scope", "actions"}
     assert "query" not in knowledge and "knowledge_available" in view["suggestions"]
     assert view["before_wait"]["while_evaluating"]["managed_find_read"] == "blocked"
 
@@ -93,7 +93,7 @@ def test_box_before_and_after_submission(tmp_path):
                "authoritative": False, "verdict": None}
     hint = guidance(tmp_path, "round", receipt, _PLAN)
     assert hint["wait"] == f"session wait --attempt {_B} --until settled"
-    assert "prepare_isolated_draft" in hint["before_wait"]["suggestions"]
+    assert hint["before_wait"]["while_evaluating"]["submitted_files"] == "read_only"
     assert "verdict" not in hint and "authoritative" not in hint
 
 

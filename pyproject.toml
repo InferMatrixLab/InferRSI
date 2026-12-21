@@ -71,7 +71,8 @@ image = ["numpy>=1.24", "Pillow>=10", "scikit-image>=0.21"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "."]
+# Import case directories directly in tests. The stdlib owns the name "trace".
+pythonpath = ["src", ".", "trace"]
 addopts = "-q"
 markers = [
     "serial: inspects every process of the current user, so CI runs it outside pytest-xdist workers",

@@ -58,20 +58,20 @@ def _side_engine_args(side) -> dict:
     return args if isinstance(args, dict) else {}
 
 
-def _side_graph_enabled(name: str, side) -> bool:
+def _side_graph_enabled(role: str, side) -> bool:
     args = _side_engine_args(side)
     if args.get("enforce_eager", True) is not False:
         return False
-    return name == D and valid_decode_compilation_config(args.get("compilation_config"))
+    return role == D and valid_decode_compilation_config(args.get("compilation_config"))
 
 
-def _validate_side_graph_mode(name: str, side) -> bool:
+def _validate_side_graph_mode(role: str, side) -> bool:
     args = _side_engine_args(side)
     enforce_eager = args.get("enforce_eager", True)
     require(type(enforce_eager) is bool, "PD enforce_eager must be a boolean")
     if enforce_eager:
         return False
-    require(name == D, "PD prefill must remain eager")
+    require(role == D, "PD prefill must remain eager")
     require(
         valid_decode_compilation_config(args.get("compilation_config")),
         "PD decode non-eager requires mode=NONE and FULL_DECODE_ONLY",
@@ -88,11 +88,12 @@ def _has_positive_replays(row) -> bool:
     )
 
 
-def _ranks(side, details, *, abstain=False):
+def _ranks(side, details, *, abstain=False, role=None):
     return {
         f"{side}/workers/rank0:{row['rank']}": {
             **row,
             "side": side,
+            **({"pd_role": role} if role is not None else {}),
             "dp_rank": 0,
             "tp_rank": row["rank"],
             "abstain": abstain,
@@ -101,26 +102,69 @@ def _ranks(side, details, *, abstain=False):
     }
 
 
-def _verify_transfers(records, receipts):
-    """Join independently generated engine IDs and native request IDs, including random suffixes."""
-    sent = dict(receipts[P]["requests"])
-    received = dict(receipts[D]["requests"])
-    require(len(records) == len(sent) == len(received), "unaccounted PD traffic")
-    by_producer = {row["remote_request_id"]: key for key, row in received.items()}
-    require(len(by_producer) == len(received), "duplicate PD remote_request_id")
+def _merge_witness_sample(previous, sample):
+    require(previous["code_hash"] == sample["code_hash"], "PD witness binding drift")
+    calls = previous["calls"] + sample["calls"]
+    merged = dict(
+        sample,
+        calls=calls,
+        hit=calls > 0,
+        policy_satisfied=previous["policy_satisfied"] and sample["policy_satisfied"],
+    )
+    if "replay_calls" in sample or "replay_calls" in previous:
+        merged["eager_calls"] = previous.get("eager_calls", previous["calls"]) + sample.get(
+            "eager_calls", sample["calls"]
+        )
+        merged["replay_calls"] = previous.get("replay_calls", 0) + sample.get("replay_calls", 0)
+        merged["capture_calls"] = previous.get("capture_calls", 0) + sample.get("capture_calls", 0)
+    return merged
+
+
+def _merge_participant_observation(previous, current):
+    merged = {**previous, **current}
+    if "witnesses" in previous or "witnesses" in current:
+        prev_w = previous.get("witnesses") or {}
+        cur_w = current.get("witnesses") or {}
+        merged["witnesses"] = {
+            k: prev_w.get(k, 0) + cur_w.get(k, 0) for k in dict.fromkeys((*prev_w, *cur_w))
+        }
+    if "replay_buckets" in previous or "replay_buckets" in current:
+        prev_b = previous.get("replay_buckets") or {}
+        cur_b = current.get("replay_buckets") or {}
+        merged["replay_buckets"] = {
+            k: prev_b.get(k, 0) + cur_b.get(k, 0) for k in dict.fromkeys((*prev_b, *cur_b))
+        }
+    return merged
+
+
+def _verify_transfers(records, receipts, *, prefill_names=(P,), decode_names=(D,)):
+    """Join independently generated engine IDs and native request IDs across xPyD instances."""
+    sent = {name: dict(receipts[name]["requests"]) for name in prefill_names}
+    received = {name: dict(receipts[name]["requests"]) for name in decode_names}
+    total_sent = sum(len(rows) for rows in sent.values())
+    total_received = sum(len(rows) for rows in received.values())
+    require(len(records) == total_sent == total_received, "unaccounted PD traffic")
+    by_producer = {}
+    for d_name, rows in received.items():
+        mapping = {row["remote_request_id"]: key for key, row in rows.items()}
+        require(len(mapping) == len(rows), "duplicate PD remote_request_id")
+        by_producer[d_name] = mapping
     for record in records:
+        p_name = record.get("prefill_name", prefill_names[0] if len(prefill_names) == 1 else None)
+        d_name = record.get("decode_name", decode_names[0] if len(decode_names) == 1 else None)
+        require(p_name in sent and d_name in received, "unknown PD transfer instance")
         p_id = record["p_req_id"]
-        d_id = by_producer.get(p_id)
-        offered = sent.pop(p_id, {})
+        d_id = by_producer[d_name].get(p_id)
+        offered = sent[p_name].pop(p_id, {})
         require(
-            record["remote_engine_id"] == receipts[P]["engine_id"]
+            record["remote_engine_id"] == receipts[p_name]["engine_id"]
             and offered.get("finished_sending") is True
             and offered.get("offered_blocks") == sum(map(len, record["remote_block_ids"]))
             and matches(d_id, record["d_prefix"])
             and record.get("d_req_id", d_id) == d_id,
             "stale PD transfer",
         )
-        row = received.pop(d_id)
+        row = received[d_name].pop(d_id)
         require(
             row["failed"] is False
             and row.get("external_tokens", 0) > 0
@@ -129,6 +173,10 @@ def _verify_transfers(records, receipts):
             "failed, cancelled or recomputed PD transfer",
         )
         record["d_req_id"] = d_id
+    require(
+        all(not rows for rows in sent.values()) and all(not rows for rows in received.values()),
+        "unaccounted PD traffic",
+    )
 
 
 def _handoff(record, workers):
@@ -156,25 +204,47 @@ def _handoff(record, workers):
 
 
 class DisaggregatedPDLab:
-    """A single, serialized search-only Box. The two Labs never self-resume."""
+    """A single, serialized xPyD Box coordinator. Managed sides never self-resume."""
 
     reset_items = ("requests", "prefix_cache", "connector")
 
     def __init__(self, prefill, decode_side, lease_id, *, timeout, cleanup_resources):
-        self.sides = {P: prefill, D: decode_side}
+        self.prefill_sides = dict(prefill) if isinstance(prefill, dict) else {P: prefill}
+        self.decode_sides = dict(decode_side) if isinstance(decode_side, dict) else {D: decode_side}
+        require(
+            bool(self.prefill_sides)
+            and bool(self.decode_sides)
+            and set(self.prefill_sides).isdisjoint(self.decode_sides),
+            "PD lab requires non-empty disjoint prefill and decode sides",
+        )
+        self.prefill_names = tuple(self.prefill_sides)
+        self.decode_names = tuple(self.decode_sides)
+        self._is_legacy_1p1d = self.prefill_names == (P,) and self.decode_names == (D,)
+        self.side_roles = {
+            **dict.fromkeys(self.prefill_names, P),
+            **dict.fromkeys(self.decode_names, D),
+        }
+        self.sides = {**self.prefill_sides, **self.decode_sides}
         self.lease_id, self.timeout = lease_id, timeout
         self.cleanup_resources = cleanup_resources
         self.cleanup_proof = self.proxy = self._identity = None
         self._isolated = False
         self._process = self._owner = None
-        self.targets = set(prefill.config.allowed_targets or ())
+        first_prefill = self.prefill_sides[self.prefill_names[0]]
+        self._auto_bind_modules = bool(getattr(first_prefill.config, "auto_bind_modules", False))
+        self._base_targets = set(first_prefill.config.allowed_targets or ())
+        self.targets = set(self._base_targets)
         self.graph_sides = frozenset(
-            name for name, side in self.sides.items() if _side_graph_enabled(name, side)
+            name
+            for name, side in self.sides.items()
+            if _side_graph_enabled(self.side_roles[name], side)
         )
         self.attempted = set()
         self.loaded = {}
         self.active = {}
+        self._active_meta = {}
         self._sources = {}
+        self._structure_hashes = {}
         self._parent_output = None
 
     @property
@@ -201,21 +271,42 @@ class DisaggregatedPDLab:
             self.graph_sides = frozenset(
                 name
                 for name, side in self.sides.items()
-                if _validate_side_graph_mode(name, side)
+                if _validate_side_graph_mode(self.side_roles[name], side)
+            )
+            require(
+                not self.graph_sides or self.graph_sides == frozenset(self.decode_names),
+                "PD decode instances disagree on graph mode",
+            )
+            require(
+                all(
+                    bool(getattr(side.config, "auto_bind_modules", False))
+                    == self._auto_bind_modules
+                    for side in self.sides.values()
+                ),
+                "PD instances disagree on auto_bind_modules mode",
             )
             for name, side in self.sides.items():
                 self.attempted.add(name)
                 side.start(deadline)
                 require(
-                    _validate_side_graph_mode(name, side) == (name in self.graph_sides),
+                    _validate_side_graph_mode(self.side_roles[name], side)
+                    == (name in self.graph_sides),
                     "PD side graph mode changed during start",
                 )
                 ranks = side.startup["workers"]
-                modules = frozenset(ranks[0]["managed_modules"])
-                require(
-                    modules and all(set(w["managed_modules"]) == modules for w in ranks),
-                    "PD ranks disagree on loaded bindings",
-                )
+                if self._auto_bind_modules:
+                    require(
+                        side.config.allowed_modules is None
+                        and all(w["managed_modules"] == [] for w in ranks),
+                        "PD auto-bind boot must start without managed modules",
+                    )
+                    modules = set()
+                else:
+                    modules = set(ranks[0]["managed_modules"])
+                    require(
+                        bool(modules) and all(set(w["managed_modules"]) == modules for w in ranks),
+                        "PD ranks disagree on loaded bindings",
+                    )
                 if name in self.graph_sides or any("graphs_enabled" in w for w in ranks):
                     require(
                         all(
@@ -225,22 +316,54 @@ class DisaggregatedPDLab:
                         "PD workers disagree with configured graph mode",
                     )
                 self.loaded[name] = modules
-            prefill, decode_side = self.sides.values()
-            require(
-                prefill.config.model == decode_side.config.model
-                and self.loaded[P] | self.loaded[D] == set(prefill.config.allowed_modules)
-                and prefill._identity.instance_id != decode_side._identity.instance_id,
-                "unresolved PD group binding",
-            )
-            self._process, self._owner = prefill._process, prefill._owner
+                if hasattr(side, "managed_modules"):
+                    side.managed_modules = set(modules)
+            first_prefill = self.prefill_sides[self.prefill_names[0]]
+            instance_ids = {side._identity.instance_id for side in self.sides.values()}
+            if self._auto_bind_modules:
+                require(
+                    all(
+                        side.config.model == first_prefill.config.model
+                        for side in self.sides.values()
+                    )
+                    and len(instance_ids) == len(self.sides),
+                    "unresolved PD group binding",
+                )
+            else:
+                all_loaded = set().union(*self.loaded.values())
+                require(
+                    all(
+                        side.config.model == first_prefill.config.model
+                        for side in self.sides.values()
+                    )
+                    and all(
+                        set(side.config.allowed_modules)
+                        == set(first_prefill.config.allowed_modules)
+                        for side in self.sides.values()
+                    )
+                    and all(
+                        self.loaded[n] == self.loaded[self.prefill_names[0]]
+                        for n in self.prefill_names
+                    )
+                    and all(
+                        self.loaded[n] == self.loaded[self.decode_names[0]]
+                        for n in self.decode_names
+                    )
+                    and all_loaded == set(first_prefill.config.allowed_modules)
+                    and len(instance_ids) == len(self.sides),
+                    "unresolved PD group binding",
+                )
+            self._process, self._owner = first_prefill._process, first_prefill._owner
             self._identity = Identity(uuid4().hex, self.lease_id, "pd", 0, uuid4().hex)
             self._drain(deadline)
             for side in self.sides.values():
                 side.workers(deadline)
-            require(prefill.engine_id != decode_side.engine_id, "ambiguous PD engine identity")
+            engine_ids = {side.engine_id for side in self.sides.values()}
+            require(len(engine_ids) == len(self.sides), "ambiguous PD engine identity")
             self._seed_sources(deadline)
+            producers = {name: self.prefill_sides[name].engine_id for name in self.prefill_names}
             self.proxy = PDProxy(
-                prefill, decode_side, prefill.engine_id, self.timeout, self.healthy
+                self.prefill_sides, self.decode_sides, producers, self.timeout, self.healthy
             )
             self.base_url = self.proxy.listen()
             self._resume(deadline)
@@ -260,7 +383,7 @@ class DisaggregatedPDLab:
             proof["proxy_closed"] = self.proxy is None or self.proxy.close(deadline)
         except Exception:
             proof["proxy_closed"] = False
-        for name in (D, P):
+        for name in (*self.decode_names, *self.prefill_names):
             side = self.sides[name]
             uds = side._uds_path
             try:
@@ -280,8 +403,8 @@ class DisaggregatedPDLab:
             proof[name].get("domain_empty") is True
             and proof[name].get("uds_closed") is True
             and proof["resources"].get(name, {}).get("hbm_released") is True
-            and proof["resources"][name].get("transport_closed") is True
-            for name in (P, D)
+            and proof["resources"].get(name, {}).get("transport_closed") is True
+            for name in self.sides
         )
         self.cleanup_proof = proof
         return proof["domain_empty"]
@@ -291,11 +414,16 @@ class DisaggregatedPDLab:
         if self.proxy:
             self.proxy.drain(deadline)
         proofs = {}
-        for name in (D, P):
+        for name in (*self.decode_names, *self.prefill_names):
             begin = monotonic()
             proofs[name] = self.sides[name].pause(deadline)
             proofs[name]["seconds"] = monotonic() - begin
-        _verify_transfers(self.proxy.records if self.proxy else [], proofs)
+        _verify_transfers(
+            self.proxy.records if self.proxy else [],
+            proofs,
+            prefill_names=self.prefill_names,
+            decode_names=self.decode_names,
+        )
         self.last_drain = {
             name: {**proof, "requests": len(proof["requests"])} for name, proof in proofs.items()
         }
@@ -308,6 +436,76 @@ class DisaggregatedPDLab:
 
     def is_paused(self, deadline):
         return any(side.is_paused(deadline) for side in self.sides.values())
+
+    def open_cold_serving(self, deadline):
+        """Transition a freshly booted cold PD lab from PROBING to SERVING with a cold stage."""
+        if self.isolated or self.proxy is None or self.active:
+            raise BoxError("in_doubt", "PD cold serving requires a clean booted lab")
+        self._drain(deadline)
+        self._resume(deadline, serving=True)
+        require(self.proxy.begin("cold"), "PD cold serving could not open admission stage")
+
+    def set_witness_instrumentation(self, enabled, identity, *, deadline, cancellation=None):
+        if (
+            type(enabled) is not bool
+            or not self._auto_bind_modules
+            or self.isolated
+            or self._identity != identity
+        ):
+            raise BoxError("in_doubt", "PD instrumentation switch does not match active service")
+        serving = self.proxy is not None and self.proxy.state == "SERVING"
+        group_activation = asdict(self._identity)
+        results = []
+        try:
+            self._budget(deadline, cancellation)
+            for side in self.sides.values():
+                side._active_cancellation = cancellation
+            self._drain(deadline)
+            for name, side in self.sides.items():
+                workers = side.startup["workers"]
+                expected = {worker["rank"]: worker["pid"] for worker in workers}
+                side_activation = asdict(side._identity)
+                replies = side._collective_rpc(
+                    "box_set_instrumentation_json",
+                    [json.dumps({"identity": side_activation, "enabled": enabled})],
+                    deadline=deadline,
+                    cancellation=cancellation,
+                )
+                require(
+                    len(replies) == len(expected)
+                    and all(
+                        isinstance(reply, dict)
+                        and type(reply.get("rank")) is int
+                        and type(reply.get("pid")) is int
+                        and reply.get("identity") == side_activation
+                        and type(reply["identity"]["generation"]) is int
+                        and reply.get("enabled") is enabled
+                        and reply.get("reset_items") == list(side.config.reset_items)
+                        for reply in replies
+                    )
+                    and {reply.get("rank"): reply.get("pid") for reply in replies} == expected,
+                    "PD instrumentation switch did not verify every worker",
+                )
+                for reply in sorted(replies, key=lambda item: item["rank"]):
+                    results.append(
+                        {
+                            "side": name,
+                            "rank": reply["rank"],
+                            "pid": reply["pid"],
+                            "enabled": reply["enabled"],
+                            "identity": group_activation,
+                            "side_identity": reply["identity"],
+                            "reset_items": list(self.reset_items),
+                        }
+                    )
+            self._resume(deadline, serving=serving)
+        except BaseException:
+            self.isolate()
+            raise
+        finally:
+            for side in self.sides.values():
+                side._active_cancellation = None
+        return results
 
     def begin_inference_stage(self, stage):
         return self.proxy.begin(stage)
@@ -350,11 +548,13 @@ class DisaggregatedPDLab:
             if previous is not None:
                 require(current == previous, "PD source drifted without a mutation")
             self._sources[name, module] = current
-            ranks.update(_ranks(name, item))
+            ranks.update(
+                _ranks(name, item, role=None if self._is_legacy_1p1d else self.side_roles[name])
+            )
         return details, ranks
 
     def _seed_sources(self, deadline):
-        for module in sorted(self.loaded[P] | self.loaded[D]):
+        for module in sorted(set().union(*self.loaded.values())):
             probe = Command(
                 "source", uuid4().hex, uuid4().hex, deadline, self._identity, {"module": module}
             )
@@ -378,22 +578,152 @@ class DisaggregatedPDLab:
             },
         )
 
+    def _uninstall_removed(self, patch_id) -> list[str]:
+        keys = list(self.active)
+        if not keys or patch_id not in (None, *keys):
+            return []
+        if patch_id is None:
+            return [keys[-1]]
+        return keys[keys.index(patch_id) :]
+
+    @staticmethod
+    def _is_valid_pd_auto_module(module: str) -> bool:
+        return (
+            module.startswith("vllm_ascend.")
+            and module != "vllm_ascend.distributed.kv_transfer"
+            and not module.startswith("vllm_ascend.distributed.kv_transfer.")
+        )
+
+    def _build_install_commands(
+        self, command, patch_id, edits, side_modules, rebuild, sizes, release_old
+    ):
+        result = {}
+        for name, side in self.sides.items():
+            identity = side._identity
+            allowed = side_modules[name]
+            local = tuple(
+                replace(edit, instance_id=identity.instance_id, generation=identity.generation)
+                for edit in edits
+                if edit.module in allowed
+            )
+            if local:
+                if name in self.graph_sides and not rebuild:
+                    raise BoxError(
+                        "restart_required",
+                        "PD decode graph edits require rebuild=['recapture']",
+                    )
+                payload = CompoundPatchSpec(patch_id, local).payload()
+                if name in self.graph_sides:
+                    payload["rebuild"] = ["recapture"]
+                    if sizes is not None:
+                        payload["sizes"] = list(sizes)
+                    if release_old:
+                        payload["release_old"] = True
+                result[name] = replace(
+                    command,
+                    expected=identity,
+                    payload=payload,
+                )
+        return result
+
+    def _discover_auto_install_commands(self, command, deadline):
+        rebuild, sizes, release_old = install_rebuild(command.payload)
+        patch_id, edits = install_specs(command.payload)
+        side_modules: dict[str, set[str]] = {name: set() for name in self.sides}
+        for edit in edits:
+            loaded_on: set[str] = set()
+            ref_hash = ref_bindings = None
+            for name, side in self.sides.items():
+                if edit.module in self.loaded[name]:
+                    src_hash, src_bindings = self._sources[name, edit.module]
+                    if ref_hash is None:
+                        ref_hash, ref_bindings = src_hash, src_bindings
+                    else:
+                        require(
+                            src_hash == ref_hash
+                            and _fingerprints(src_bindings) == _fingerprints(ref_bindings),
+                            "PD source differs across roles",
+                        )
+                    loaded_on.add(name)
+                    continue
+                probe = Command(
+                    "source",
+                    uuid4().hex,
+                    uuid4().hex,
+                    deadline,
+                    side._identity,
+                    {"module": edit.module},
+                )
+                raw, _ = side._participants.source(probe)
+                reply = decode(raw)
+                if reply["code"] == "ok":
+                    item = reply["details"]
+                    require(item.get("registered") is False, "PD unregistered module state drift")
+                    if ref_hash is None:
+                        ref_hash, ref_bindings = item["source_hash"], item["bindings"]
+                    else:
+                        require(
+                            item["source_hash"] == ref_hash
+                            and _fingerprints(item["bindings"]) == _fingerprints(ref_bindings),
+                            "PD source differs across roles",
+                        )
+                    loaded_on.add(name)
+                else:
+                    reason = (reply.get("details") or {}).get("reason", "")
+                    if (
+                        reply["code"] == "restart_required"
+                        and reply["phase"] == "rejected"
+                        and reason == f"module {edit.module!r} is not loaded in the worker"
+                    ):
+                        continue
+                    code = (
+                        reply["code"]
+                        if reply["phase"] == "rejected"
+                        and reply["code"]
+                        in ("invalid_request", "restart_required", "binding_mismatch")
+                        else "restart_required"
+                    )
+                    raise BoxError(code, reason or "PD module source rejected")
+            p_hits = loaded_on & set(self.prefill_names)
+            d_hits = loaded_on & set(self.decode_names)
+            if (p_hits and p_hits != set(self.prefill_names)) or (
+                d_hits and d_hits != set(self.decode_names)
+            ):
+                raise BoxError(
+                    "restart_required",
+                    "PD instances of the same role disagree on loaded module",
+                )
+            if not loaded_on:
+                raise BoxError(
+                    "restart_required",
+                    f"edited PD module {edit.module!r} is not loaded on any side",
+                )
+            for name in loaded_on:
+                side_modules[name].add(edit.module)
+        return self._build_install_commands(
+            command, patch_id, edits, side_modules, rebuild, sizes, release_old
+        )
+
     def _commands(self, command):
         if command.operation == "install":
             rebuild, sizes, release_old = install_rebuild(command.payload)
             patch_id, edits = install_specs(command.payload)
             has_rebuild_opts = bool(set(command.payload) & {"rebuild", "sizes", "release_old"})
+            all_loaded = set().union(*self.loaded.values()) if self.loaded else set()
             if (
-                self.active
-                or self._parent_output is None
+                patch_id in self.active
+                or (not self._auto_bind_modules and self._parent_output is None)
                 or any(
-                    not edit.targets
-                    or edit.action != "edit"
+                    edit.action != "edit"
                     or edit.role != "worker"
                     or edit.stage_id is not None
                     or edit.instance_id != self._identity.instance_id
                     or edit.generation != self._identity.generation
-                    or edit.module not in self.loaded[P] | self.loaded[D]
+                    or (
+                        not self._is_valid_pd_auto_module(edit.module)
+                        if self._auto_bind_modules
+                        else (not edit.targets or edit.module not in all_loaded)
+                    )
                     for edit in edits
                 )
                 or any(
@@ -404,52 +734,31 @@ class DisaggregatedPDLab:
                 or (not self.graph_sides and has_rebuild_opts)
             ):
                 return {}
-            result = {}
-            for name, side in self.sides.items():
-                identity = side._identity
-                local = tuple(
-                    replace(edit, instance_id=identity.instance_id, generation=identity.generation)
-                    for edit in edits
-                    if edit.module in self.loaded[name]
-                )
-                if local:
-                    if name in self.graph_sides and not rebuild:
-                        raise BoxError(
-                            "restart_required",
-                            "PD decode graph edits require rebuild=['recapture']",
-                        )
-                    payload = CompoundPatchSpec(patch_id, local).payload()
-                    if name in self.graph_sides:
-                        payload["rebuild"] = ["recapture"]
-                        if sizes is not None:
-                            payload["sizes"] = list(sizes)
-                        if release_old:
-                            payload["release_old"] = True
-                    result[name] = replace(
-                        command,
-                        expected=identity,
-                        payload=payload,
-                    )
-            return result
+            if self._auto_bind_modules:
+                return None
+            return self._build_install_commands(
+                command, patch_id, edits, self.loaded, rebuild, sizes, release_old
+            )
         if command.operation == "uninstall":
             rebuild, sizes = uninstall_rebuild(command.payload)
             has_rebuild_opts = bool(set(command.payload) & {"rebuild", "sizes"})
-            if (
-                not self.active
-                or command.payload["patch_id"] not in (None, *self.active)
-                or (not self.graph_sides and has_rebuild_opts)
-            ):
+            removed = self._uninstall_removed(command.payload["patch_id"])
+            if not removed or (not self.graph_sides and has_rebuild_opts):
                 return {}
-            names = next(iter(self.active.values()))
+            names = [
+                name
+                for name in self.sides
+                if any(name in self.active[pid] for pid in removed)
+            ]
             if rebuild and not (set(names) & self.graph_sides):
                 raise BoxError(
                     "invalid_request",
                     "uninstall rebuild requires a graph-bearing patch",
                 )
-            patch_id = command.payload["patch_id"]
             result = {}
             for name in names:
-                payload = {"patch_id": patch_id}
+                side_first = next(pid for pid in removed if name in self.active[pid])
+                payload = {"patch_id": side_first}
                 if name in self.graph_sides and rebuild:
                     payload["rebuild"] = ["recapture"]
                     if sizes is not None:
@@ -479,7 +788,7 @@ class DisaggregatedPDLab:
                     command, self._identity, error.code, details={"reason": str(error)}
                 )
             raise
-        if not commands:
+        if commands == {}:
             return receipt(command, self._identity, "restart_required")
         start = monotonic()
         budget = _remaining(command.deadline, cancellation)
@@ -487,6 +796,22 @@ class DisaggregatedPDLab:
         serving = self.proxy.state == "SERVING"
         self._drain(drain)
         self._budget(prepare, cancellation)
+        if commands is None:
+            try:
+                commands = self._discover_auto_install_commands(command, prepare)
+            except BoxError as error:
+                if error.code in ("invalid_request", "restart_required", "binding_mismatch"):
+                    self._resume(command.deadline, serving=serving)
+                    return receipt(
+                        command,
+                        self._identity,
+                        error.code,
+                        details={"reason": str(error), "pd_group": self._group()},
+                    )
+                raise
+            if not commands:
+                self._resume(command.deadline, serving=serving)
+                return receipt(command, self._identity, "restart_required")
         votes = {
             name: self.sides[name]._participants.prepare(cmd) for name, cmd in commands.items()
         }
@@ -536,32 +861,118 @@ class DisaggregatedPDLab:
         return receipt(command, self._identity, "ok", phase="committed", details=details)
 
     def _merge(self, command, commands, results):
-        bindings, hashes, ranks, details = {}, {}, {}, {}
+        bindings, hashes, structures, ranks, details = {}, {}, {}, {}, {}
+        graph_sig = None
+        removed = (
+            self._uninstall_removed(command.payload["patch_id"])
+            if command.operation == "uninstall"
+            else []
+        )
+        removed_set = set(removed)
+        runtime_targets: dict[str, list[str]] = {}
+        annotation_writes: dict[str, dict] = {}
+        first_bindings_by_side: dict[str, tuple[str, ...]] = {}
+        want_structures = self._auto_bind_modules or any(
+            isinstance(item.get("structure_hashes"), dict) for item in results.values()
+        )
         for name, side in self.sides.items():
             if name in results:
                 item = results[name]
-                expected = [k for k, roles in self.active.items() if name in roles]
+                current_stack = [k for k, roles in self.active.items() if name in roles]
+                expected_loaded = set(self.loaded[name])
+                removed_fb: set[str] = set()
                 if command.operation == "install":
-                    expected = [install_specs(command.payload)[0]]
+                    patch_id = install_specs(command.payload)[0]
+                    expected = [*current_stack, patch_id]
+                    if self._auto_bind_modules:
+                        side_fb = item.get("first_bindings") or []
+                        side_rt = item.get("runtime_targets") or {}
+                        side_aw = item.get("annotation_writes") or {}
+                        local_mods = {
+                            edit.module for edit in install_specs(commands[name].payload)[1]
+                        }
+                        require(
+                            isinstance(side_fb, list)
+                            and all(isinstance(m, str) for m in side_fb)
+                            and set(side_fb).isdisjoint(self.loaded[name])
+                            and set(side_fb) <= local_mods
+                            and isinstance(side_rt, dict)
+                            and set(side_rt) == local_mods
+                            and isinstance(side_aw, dict),
+                            "PD auto-bind install did not prove runtime targets",
+                        )
+                        for mod, targets in side_rt.items():
+                            if mod in runtime_targets:
+                                require(
+                                    runtime_targets[mod] == targets,
+                                    "PD runtime_targets disagree across sides",
+                                )
+                            else:
+                                runtime_targets[mod] = list(targets)
+                        for mod, writes in side_aw.items():
+                            if mod in annotation_writes:
+                                require(
+                                    annotation_writes[mod] == writes,
+                                    "PD annotation_writes disagree across sides",
+                                )
+                            else:
+                                annotation_writes[mod] = writes
+                        first_bindings_by_side[name] = tuple(sorted(side_fb))
+                        expected_loaded |= set(side_fb)
                 elif command.operation == "uninstall":
-                    require(item.get("removed_patch_ids") == expected, "unexpected PD uninstall")
-                    expected = []
+                    expected_removed = [
+                        pid for pid in reversed(removed) if name in self.active[pid]
+                    ]
+                    require(
+                        item.get("removed_patch_ids") == expected_removed,
+                        "unexpected PD uninstall",
+                    )
+                    expected = [pid for pid in current_stack if pid not in removed_set]
+                    removed_fb = {
+                        mod
+                        for pid in removed
+                        for mod in self._active_meta.get(pid, {})
+                        .get("first_bindings", {})
+                        .get(name, ())
+                    }
+                    expected_loaded -= removed_fb
+                else:
+                    expected = current_stack
                 require(
                     item.get("patch_stack") == expected
                     and item.get("reset_items") == list(side.config.reset_items),
                     "PD side did not prove its stack and reset",
                 )
                 require(
-                    set(item["source_hashes"]) == self.loaded[name]
-                    and set(item["bindings"]) == self.loaded[name],
+                    set(item["source_hashes"]) == expected_loaded
+                    and set(item["bindings"]) == expected_loaded,
                     "PD module set changed",
                 )
+                self.loaded[name] = set(expected_loaded)
+                if hasattr(side, "managed_modules"):
+                    side.managed_modules = set(expected_loaded)
+                for mod in removed_fb:
+                    self._sources.pop((name, mod), None)
+                    self._structure_hashes.pop((name, mod), None)
+                side_structures = item.get("structure_hashes")
+                if side_structures is not None:
+                    require(
+                        isinstance(side_structures, dict)
+                        and set(side_structures) == expected_loaded,
+                        "PD structure_hashes mismatch",
+                    )
                 for module in self.loaded[name]:
                     self._sources[name, module] = (
                         item["source_hashes"][module],
                         item["bindings"][module],
                     )
-                ranks.update(_ranks(name, item))
+                    if side_structures is not None:
+                        self._structure_hashes[name, module] = side_structures[module]
+                ranks.update(
+                    _ranks(
+                        name, item, role=None if self._is_legacy_1p1d else self.side_roles[name]
+                    )
+                )
                 if name in self.graph_sides and command.operation in ("install", "uninstall"):
                     graphs = item.get("graphs")
                     require(
@@ -592,44 +1003,94 @@ class DisaggregatedPDLab:
                             graphs.get("release_old") is True,
                             "PD graph side did not prove release_old",
                         )
-                    details["graphs"] = graphs
+                    sig = (
+                        tuple(graphs["captured_sizes"]),
+                        tuple(graphs["eager_sizes"]),
+                        bool(graphs.get("release_old", False)),
+                    )
+                    if graph_sig is None:
+                        graph_sig = sig
+                        details["graphs"] = graphs
+                    else:
+                        require(
+                            sig == graph_sig,
+                            "PD graph decode instances disagree on captured graph sizes",
+                        )
                 elif name not in self.graph_sides:
                     require(
                         item.get("graphs") is None,
                         "unexpected eager PD graph receipt",
                     )
             else:
+                expected_abstain_stack = [
+                    k for k, roles in self.active.items() if name in roles and k not in removed_set
+                ]
                 # Re-observe the actual unchanged worker group while admission is closed.
-                for module in self.loaded[name]:
-                    source = replace(
-                        command,
-                        operation="source",
-                        operation_id=uuid4().hex,
-                        transaction_id=uuid4().hex,
-                        expected=side._identity,
-                        payload={"module": module},
-                    )
-                    raw, _ = side._participants.source(source)
-                    reply = decode(raw)
-                    observed = reply["details"]
+                if self.loaded[name]:
+                    for module in self.loaded[name]:
+                        source = replace(
+                            command,
+                            operation="source",
+                            operation_id=uuid4().hex,
+                            transaction_id=uuid4().hex,
+                            expected=side._identity,
+                            payload={"module": module},
+                        )
+                        raw, _ = side._participants.source(source)
+                        reply = decode(raw)
+                        observed = reply["details"]
+                        require(
+                            reply["code"] == "ok"
+                            and observed.get("registered") is True
+                            and observed.get("patch_stack") == expected_abstain_stack,
+                            "unsettled abstention",
+                        )
+                        require(
+                            (observed["source_hash"], observed["bindings"])
+                            == self._sources[name, module],
+                            "PD abstaining binding drifted",
+                        )
+                        if "structure_hash" in observed:
+                            prev_sh = self._structure_hashes.get((name, module))
+                            if prev_sh is not None:
+                                require(
+                                    observed["structure_hash"] == prev_sh,
+                                    "PD abstaining structure hash drifted",
+                                )
+                            self._structure_hashes[name, module] = observed["structure_hash"]
+                        for key, value in _ranks(
+                            name,
+                            observed,
+                            abstain=True,
+                            role=None if self._is_legacy_1p1d else self.side_roles[name],
+                        ).items():
+                            row = ranks.setdefault(key, value)
+                            row.setdefault("source_hashes", {})[module] = observed["source_hash"]
+                            row.setdefault("bindings", {})[module] = observed["bindings"]
+                            row.setdefault("code_hashes", {})[module] = _fingerprints(
+                                observed["bindings"]
+                            )
+                else:
                     require(
-                        reply["code"] == "ok"
-                        and observed.get("registered") is True
-                        and observed.get("patch_stack") == [],
+                        self._auto_bind_modules and not expected_abstain_stack,
                         "unsettled abstention",
                     )
-                    require(
-                        (observed["source_hash"], observed["bindings"])
-                        == self._sources[name, module],
-                        "PD abstaining binding drifted",
-                    )
-                    for key, value in _ranks(name, observed, abstain=True).items():
-                        row = ranks.setdefault(key, value)
-                        row.setdefault("source_hashes", {})[module] = observed["source_hash"]
-                        row.setdefault("bindings", {})[module] = observed["bindings"]
-                        row.setdefault("code_hashes", {})[module] = _fingerprints(
-                            observed["bindings"]
-                        )
+                    for worker in side.startup["workers"]:
+                        ranks[f"{name}/workers/rank0:{worker['rank']}"] = {
+                            "rank": worker["rank"],
+                            "pid": worker["pid"],
+                            **({"device": worker["device"]} if "device" in worker else {}),
+                            "side": name,
+                            **(
+                                {"pd_role": self.side_roles[name]}
+                                if not self._is_legacy_1p1d
+                                else {}
+                            ),
+                            "dp_rank": 0,
+                            "tp_rank": worker["rank"],
+                            "abstain": True,
+                            "activation_id": side._identity.activation_id,
+                        }
             for module in self.loaded[name]:
                 digest, proof = self._sources[name, module]
                 require(
@@ -637,26 +1098,67 @@ class DisaggregatedPDLab:
                     and _fingerprints(bindings.setdefault(module, proof)) == _fingerprints(proof),
                     "PD commit disagrees across roles",
                 )
+                if want_structures and (name, module) in self._structure_hashes:
+                    sh = self._structure_hashes[name, module]
+                    require(
+                        structures.setdefault(module, sh) == sh,
+                        "PD structure hash disagrees across roles",
+                    )
         if command.operation == "install":
             patch_id, edits = install_specs(command.payload)
             require(
                 all(hashes[edit.module] == source_hash(edit.source) for edit in edits),
                 "PD candidate hash mismatch",
             )
+            if self._auto_bind_modules:
+                new_targets = {
+                    f"{mod}:{target}" for mod, ts in runtime_targets.items() for target in ts
+                }
+                details["runtime_targets"] = runtime_targets
+                details["first_bindings"] = sorted(
+                    {mod for mods in first_bindings_by_side.values() for mod in mods}
+                )
+                if annotation_writes:
+                    details["annotation_writes"] = annotation_writes
+            else:
+                new_targets = {
+                    f"{edit.module}:{target}" for edit in edits for target in edit.targets
+                }
             self.active[patch_id] = tuple(commands)
-            self.targets = {f"{edit.module}:{target}" for edit in edits for target in edit.targets}
+            self._active_meta[patch_id] = {
+                "targets": new_targets,
+                "first_bindings": first_bindings_by_side,
+            }
+            self.targets = set(new_targets)
             details.update(install_summary(command.payload))
         elif command.operation == "uninstall":
-            details["removed_patch_ids"] = list(self.active)
-            self.active.clear()
-            self.targets = set(self.sides[P].config.allowed_targets)
+            details["removed_patch_ids"] = list(reversed(removed))
+            for pid in removed:
+                self.active.pop(pid, None)
+                self._active_meta.pop(pid, None)
+            if self.active:
+                top_pid = next(reversed(self.active))
+                self.targets = set(self._active_meta[top_pid]["targets"])
+            else:
+                self.targets = set(self._base_targets)
         return dict(
             details,
             bindings=bindings,
             source_hashes=hashes,
+            **({"structure_hashes": structures} if want_structures and structures else {}),
             participants=ranks,
             patch_stack=list(self.active),
             reset_items=list(self.reset_items),
+        )
+
+    def _probe_pairs(self) -> tuple[tuple[str, str], ...]:
+        count = max(len(self.prefill_names), len(self.decode_names))
+        return tuple(
+            (
+                self.prefill_names[i % len(self.prefill_names)],
+                self.decode_names[i % len(self.decode_names)],
+            )
+            for i in range(count)
         )
 
     def _check(self, command):
@@ -671,102 +1173,155 @@ class DisaggregatedPDLab:
         deadline = command.deadline
         start = monotonic()
         self._drain(deadline)
-        key = self.proxy.arm()
-        prefix = native_id(COMPLETION, key)
-        commands = {
-            name: replace(command, expected=side._identity) for name, side in self.sides.items()
-        }
-        for name, side in self.sides.items():
-            require(side._participants.arm(commands[name], (key,)) is None, "PD arm refused")
-        decoder = self.sides[D]
-        decoder.workers(deadline, "arm", prefix)
-        self._resume(deadline)
-        payload = {
-            **decoder.config.default_sampling_params,
-            **options["sampling_params"],
-            "prompt": options["prompts"][0],
-            "stream": False,
-            "return_token_ids": True,
-            "n": 1,
-        }
-        delivered = []
-        record = self.proxy.forward(
-            COMPLETION,
-            payload,
-            deadline,
-            lambda raw, stream: delivered.append(json.loads(raw)),
-            probe=key,
-        )
-        self._drain(deadline)
-        (response,) = delivered
-        (choice,) = response["choices"]
-        output = dict(
-            external_id=key,
-            internal_id=response["id"],
-            token_ids=choice["token_ids"],
-            text=choice["text"],
-        )
-        require(
-            isinstance(output["token_ids"], list)
-            and output["token_ids"]
-            and all(type(i) is int and i >= 0 for i in output["token_ids"])
-            and isinstance(output["text"], str),
-            "missing PD output",
-        )
-        observed = decoder.workers(deadline, "finish", prefix)
-        proof = _handoff(record, observed)
-        ranks, witnesses, hashes = {}, {}, {}
-        accepted = proof is not None
-        for name, side in self.sides.items():
-            raw, _ = side._participants.finish(commands[name], output, "all_ranks")
-            item = decode(raw)["details"]
+        pairs = self._probe_pairs()
+        first_output = None
+        all_proofs = []
+        all_handoffs_ok = True
+        records = []
+        side_obs = {}
+        for idx, (p_name, d_name) in enumerate(pairs):
+            pair_cmd = (
+                command
+                if len(pairs) == 1
+                else replace(
+                    command,
+                    operation_id=f"{command.operation_id}-{idx}",
+                    transaction_id=f"{command.transaction_id}-{idx}",
+                )
+            )
+            p_side = self.sides[p_name]
+            d_side = self.sides[d_name]
+            key = self.proxy.arm(p_name, d_name)
+            prefix = native_id(COMPLETION, key)
+            pair_commands = {
+                p_name: replace(pair_cmd, expected=p_side._identity),
+                d_name: replace(pair_cmd, expected=d_side._identity),
+            }
+            for s_name, side in ((p_name, p_side), (d_name, d_side)):
+                require(
+                    side._participants.arm(
+                        pair_commands[s_name],
+                        (key,),
+                        allow_unobserved=self._auto_bind_modules and not self.loaded[s_name],
+                    )
+                    is None,
+                    "PD arm refused",
+                )
+            d_side.workers(deadline, "arm", prefix)
+            self._resume(deadline)
+            payload = {
+                **d_side.config.default_sampling_params,
+                **options["sampling_params"],
+                "prompt": options["prompts"][0],
+                "stream": False,
+                "return_token_ids": True,
+                "n": 1,
+            }
+            delivered = []
+            record = self.proxy.forward(
+                COMPLETION,
+                payload,
+                deadline,
+                lambda raw, stream: delivered.append(json.loads(raw)),
+                probe=key,
+            )
+            records.append(record)
+            self._drain(deadline)
+            (response,) = delivered
+            (choice,) = response["choices"]
+            output = dict(
+                external_id=key,
+                internal_id=response["id"],
+                token_ids=choice["token_ids"],
+                text=choice["text"],
+            )
             require(
-                item["output"] == output and set(item["source_hashes"]) == self.loaded[name],
-                "PD observation drift",
+                isinstance(output["token_ids"], list)
+                and output["token_ids"]
+                and all(type(i) is int and i >= 0 for i in output["token_ids"])
+                and isinstance(output["text"], str),
+                "missing PD output",
             )
-            ranks.update(_ranks(name, item))
+            if first_output is None:
+                first_output = output
+            else:
+                require(
+                    (output["text"], output["token_ids"])
+                    == (first_output["text"], first_output["token_ids"]),
+                    "PD probe output diverged across instances",
+                )
+            observed = d_side.workers(deadline, "finish", prefix)
+            pair_proof = _handoff(record, observed)
+            if pair_proof is None:
+                all_handoffs_ok = False
+            else:
+                all_proofs.extend(pair_proof)
+            for s_name, side in ((p_name, p_side), (d_name, d_side)):
+                raw, _ = side._participants.finish(pair_commands[s_name], output, "all_ranks")
+                item = decode(raw)["details"]
+                require(
+                    item["output"] == output and set(item["source_hashes"]) == self.loaded[s_name],
+                    "PD observation drift",
+                )
+                for mod, digest in item["source_hashes"].items():
+                    require(digest == self._sources[s_name, mod][0], "PD probe source mismatch")
+                graph_replayed = (
+                    s_name in self.graph_sides
+                    and not self.active
+                    and bool(item["participants"])
+                    and all(_has_positive_replays(row) for row in item["participants"].values())
+                )
+                if s_name not in side_obs:
+                    side_obs[s_name] = {
+                        "participants": dict(item["participants"]),
+                        "witnesses": dict(item["witnesses"]),
+                        "source_hashes": dict(item["source_hashes"]),
+                        "graph_replayed": graph_replayed,
+                    }
+                else:
+                    prev = side_obs[s_name]
+                    prev["graph_replayed"] = prev["graph_replayed"] and graph_replayed
+                    for p_key, p_row in item["participants"].items():
+                        if p_key in prev["participants"]:
+                            prev["participants"][p_key] = _merge_participant_observation(
+                                prev["participants"][p_key], p_row
+                            )
+                        else:
+                            prev["participants"][p_key] = p_row
+                    for target, sample in item["witnesses"].items():
+                        if target in prev["witnesses"]:
+                            prev["witnesses"][target] = _merge_witness_sample(
+                                prev["witnesses"][target], sample
+                            )
+                        else:
+                            prev["witnesses"][target] = sample
+        ranks, witnesses, hashes = {}, {}, {}
+        accepted = all_handoffs_ok and bool(all_proofs)
+        for s_name in self.sides:
+            require(s_name in side_obs, "PD probe missed an enrolled instance")
+            item = side_obs[s_name]
+            ranks.update(
+                _ranks(
+                    s_name,
+                    item,
+                    role=None if self._is_legacy_1p1d else self.side_roles[s_name],
+                )
+            )
             for mod, digest in item["source_hashes"].items():
-                require(digest == self._sources[name, mod][0], "PD probe source mismatch")
                 hashes[mod] = digest
-            graph_replayed = (
-                name in self.graph_sides
-                and not self.active
-                and bool(item["participants"])
-                and all(_has_positive_replays(row) for row in item["participants"].values())
-            )
+            graph_replayed = item["graph_replayed"]
             for target, sample in item["witnesses"].items():
                 if target in self.targets and not graph_replayed:
                     accepted &= sample["policy_satisfied"] is True
                 previous = witnesses.get(target)
-                if previous:
-                    require(
-                        previous["code_hash"] == sample["code_hash"], "PD witness binding drift"
-                    )
-                    calls = previous["calls"] + sample["calls"]
-                    merged = dict(
-                        sample,
-                        calls=calls,
-                        hit=calls > 0,
-                        policy_satisfied=previous["policy_satisfied"]
-                        and sample["policy_satisfied"],
-                    )
-                    if "replay_calls" in sample or "replay_calls" in previous:
-                        merged["eager_calls"] = previous.get(
-                            "eager_calls", previous["calls"]
-                        ) + sample.get("eager_calls", sample["calls"])
-                        merged["replay_calls"] = previous.get("replay_calls", 0) + sample.get(
-                            "replay_calls", 0
-                        )
-                        merged["capture_calls"] = previous.get("capture_calls", 0) + sample.get(
-                            "capture_calls", 0
-                        )
-                    sample = merged
-                witnesses[target] = sample
+                witnesses[target] = (
+                    _merge_witness_sample(previous, sample) if previous else sample
+                )
             for target in self.targets:
-                if target.partition(":")[0] in self.loaded[name]:
+                if target.partition(":")[0] in self.loaded[s_name]:
                     accepted &= target in item["witnesses"]
         if not self.active:
-            actual = output["text"], output["token_ids"]
+            actual = first_output["text"], first_output["token_ids"]
             if self._parent_output is None:
                 self._parent_output = actual
             require(
@@ -780,13 +1335,16 @@ class DisaggregatedPDLab:
             participants=ranks,
             witness_policy="all_ranks",
             source_hashes=hashes,
-            output=output,
+            output=first_output,
             completed=accepted,
-            token_count=len(output["token_ids"]),
-            token_ids_sha256=source_hash(json.dumps(output["token_ids"], separators=(",", ":"))),
-            text_sha256=source_hash(output["text"]),
-            kv_handoff_witness=proof,
-            transfer=record,
+            token_count=len(first_output["token_ids"]),
+            token_ids_sha256=source_hash(
+                json.dumps(first_output["token_ids"], separators=(",", ":"))
+            ),
+            text_sha256=source_hash(first_output["text"]),
+            kv_handoff_witness=all_proofs if all_handoffs_ok else None,
+            transfer=records[0],
+            **({"transfers": records} if len(records) > 1 else {}),
             pd_group=self._group(),
             drain=self.last_drain,
             elapsed_seconds=monotonic() - start,

@@ -10,6 +10,7 @@
 :root{color-scheme:dark;--bg:#0c121c;--panel:#121c29;--line:#304152;--sub:#adbdce;--text:#edf3f8;--accent:#69e5cd;--green:var(--accent);--red:#ff91a0;--violet:#aaaafa;--dim:#98a9bd;--muted:var(--sub)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+#native-evidence{width:min(1454px,calc(100% - clamp(24px,6vw,96px)));margin:auto;padding:24px 0 10px;font-size:20px}
 main,header>div{width:min(1454px,calc(100% - clamp(24px,6vw,96px)));margin:auto}
 header{border-bottom:1px solid var(--line);background:var(--panel)}
 header>div{display:flex;align-items:center;gap:14px;min-height:52px;flex-wrap:wrap;padding:8px 0}
@@ -108,6 +109,8 @@ pre{max-height:22rem;overflow:auto;white-space:pre-wrap;padding:9px 12px;backgro
 </style>
 </head>
 <body>
+<div data-no-translate>__DASHBOARD_PRIMARY__</div>
+<h2 id="native-evidence" lang="zh-CN" tabindex="-1" data-no-translate>实验与原始证据</h2>
 <header><div><span class="brand"><span class="logo" aria-hidden="true"></span>InferRSI</span><small id="mode"></small><small id="connection" role="status"></small><button id="language" type="button"></button></div></header>
 <main>
 <div class="review-banner hero" id="overview">
@@ -117,7 +120,7 @@ pre{max-height:22rem;overflow:auto;white-space:pre-wrap;padding:9px 12px;backgro
     <div class="campaign-line"><span id="campaign-label"></span><code id="campaign"></code></div>
   </div>
   __DASHBOARD_OVERVIEW__
-</div>__DASHBOARD_AGENT_TRACE__
+</div>
 <nav id="review-links" aria-label="实验记录">
   <a id="goal-link" href="#review-goal"></a>
   <a id="round-decisions-link" href="#round-decision-panel"></a>
@@ -805,7 +808,7 @@ function renderCaptures(opened){
 function render(){
   const opened=new Set([...document.querySelectorAll('details[open]')].map(f=>f.dataset.key));
   const previousFocus=document.activeElement?.closest('#round-decisions')?null:document.activeElement?.closest('details')?.dataset.key;
-  document.documentElement.lang=language==='zh'?'zh-CN':'en';/*__DASHBOARD_AGENT_RENDER__*/
+  document.documentElement.lang=language==='zh'?'zh-CN':'en';
   const reviewTitle=tr('实验复盘','Experiment review');
   document.title='InferRSI · '+reviewTitle;
   byId('review-title').textContent=reviewTitle;
@@ -963,7 +966,11 @@ async function poll(){
       if(!response.ok)throw Error('snapshot unavailable');
       const next=await response.json();
       if(next.data.review_layout!=='profile_first'){location.reload();return;}
-      data=next.data;chart=next.chart;render();etag=response.headers.get('ETag');
+      data=next.data;chart=next.chart;render();
+      if(next.case_review){
+        window.dispatchEvent(new CustomEvent('inferrsi:case-review',{detail:next.case_review}));
+      }
+      etag=response.headers.get('ETag');
     }
     connected=true;
   }catch{connected=false;}
