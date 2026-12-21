@@ -83,40 +83,55 @@ def _literal(literal):
     return literal.strip()
 
 
-def _public_lookup(question, previews, provider, search, check_scope, scope, deadline, *,
+def _public_lookup(question, previews, provider, registry, check_scope, scope, deadline, *,
                    queries=()):
     policy = scope["public_repo"]
+    sources = registry.discovery_names()
+    pins = (tuple(e["source"] for e in policy["sources"]) if isinstance(policy, dict)
+            else (policy,))
+    if not sources or sources != pins:
+        return {"state": "not_enabled", "items": []}, ()
     payload = {"question": question, "hits": previews}
+    selection = {}
     if isinstance(policy, dict):
-        sources = [entry["source"] for entry in policy["sources"]]
-        choice = provider("public_source", {**payload, "sources": sources, "queries": queries})
+        eligible = {}
+        for i, query in enumerate(queries):
+            try:
+                eligible[i] = _literal(query)
+            except ValueError:
+                continue
+        if not eligible:
+            return {"state": "unavailable", "reason": "invalid_literal", "items": []}, ()
+        choice = provider("public_source", {
+            **payload, "sources": list(sources), "queries": list(queries),
+            "eligible_query_indices": list(eligible),
+        })
         check_scope()
         if choice is None:
-            return {"state": "skipped", "items": []}
+            return {"state": "skipped", "items": []}, ()
         if (not isinstance(choice, dict) or set(choice) != {"source_index", "query_index"}
                 or type(choice["source_index"]) is not int
                 or not 0 <= choice["source_index"] < len(sources)
                 or type(choice["query_index"]) is not int
                 or not 0 <= choice["query_index"] < len(queries)):
-            return {"state": "unavailable", "reason": "invalid_selection", "items": []}
-        spec = sources[choice["source_index"]]
-        try:
-            literal = _literal(queries[choice["query_index"]])
-        except ValueError:
-            return {"state": "unavailable", "reason": "invalid_literal", "items": []}
-        options = {"catalog": policy}
-        selection = {"source": spec, "query_index": choice["query_index"]}
+            return {"state": "unavailable", "reason": "invalid_selection", "items": []}, ()
+        index = choice["query_index"]
+        if index not in eligible:
+            return {"state": "unavailable", "reason": "invalid_literal", "items": []}, ()
+        spec, literal = sources[choice["source_index"]], eligible[index]
+        selection = {"source": spec, "query_index": index}
     else:
-        spec = policy
+        spec, = sources
         literal = provider("public_query", {**payload, "source": spec})
         check_scope()
         if literal is None:
-            return {"state": "skipped", "items": []}
+            return {"state": "skipped", "items": []}, ()
         literal = _literal(literal)
-        options, selection = {}, {}
-    found = search(spec, literal, project_id=scope["project_id"], deadline=deadline, **options)
+    result = registry.discover(spec, literal, deadline=deadline, limit=12)
     check_scope()
-    return {**selection, "literal_sha256": hashlib.sha256(literal.encode()).hexdigest(), **found}
+    report = {**result.record, **selection,
+              "literal_sha256": hashlib.sha256(literal.encode()).hexdigest()}
+    return report, result.previews
 
 
 def _retain_public(root, scope, cutoff, report, references):
@@ -124,9 +139,7 @@ def _retain_public(root, scope, cutoff, report, references):
     with _state._locked(root):
         if _scope_locked(root, public=True) != (scope, cutoff):
             raise ValueError("Assistant session scope changed")
-        record = {**report, "scope": scope, "local_searches": references,
-                  "items": [{k: v for k, v in item.items() if k != "snippet"}
-                            for item in report["items"]]}
+        record = {**report, "scope": scope, "local_searches": references}
         ref = _state._store_knowledge(root, "public_search", scope["round"], record)
     fields = ("state", "matched", "truncated", "selection", "source", "query_index",
               "preview_count", "reason")
@@ -210,23 +223,21 @@ def _research(root, question, provider, find, read, check_scope):
 
 
 def consult_session(root, question, *, provider=None, find=None, read=None, advice=False,
-                    public_search=None, public_approval=None):
+                    public_registry_for=None):
     """Return ranked, readable Find hits, or explicit advice from a pinned Read."""
     if provider is None:
         return {"status": "disabled"}
     if find is None or (advice and read is None):
         raise ValueError("Missing session knowledge adapter")
-    if public_search is not None and advice:
+    if public_registry_for is not None and advice:
         raise ValueError("--search-public cannot be combined with --advice")
-    if public_search is not None and public_approval is None:
-        raise ValueError("Missing public repository authorization adapter")
     _text(question, 2048)
     root = Path(root).resolve()
-    scope, cutoff = _scope(root, public=public_search is not None)
+    scope, cutoff = _scope(root, public=public_registry_for is not None)
     deadline = time.monotonic() + (cutoff - time.time())
 
     def check_scope():
-        if _scope(root, public=public_search is not None) != (scope, cutoff):
+        if _scope(root, public=public_registry_for is not None) != (scope, cutoff):
             raise ValueError("Assistant session scope changed")
 
     def ask(stage, payload):
@@ -236,24 +247,22 @@ def consult_session(root, question, *, provider=None, find=None, read=None, advi
         sources = _research(root, question, ask, find, read, check_scope)
         check_scope()
         result = _consult(ask, question, sources)
-    elif public_search is not None:
-        def current_grant():
-            return public_approval(scope["project_id"], scope["public_repo"])
-
+    elif public_registry_for is not None:
         def lookup(previews, references, queries):
-            if current_grant() is None:
-                report = {"state": "not_enabled", "items": []}
-            else:
-                report = _public_lookup(question, previews, ask, public_search, check_scope,
-                                        scope, deadline, queries=queries)
-            leads = report["items"][:12]
+            registry = public_registry_for(scope["project_id"], scope["public_repo"])
+            report, excerpts = _public_lookup(question, previews, ask, registry, check_scope,
+                                               scope, deadline, queries=queries)
             if report["state"] == "ok":
-                report["preview_count"] = len(leads)
-            # Commit the search independently of the model's subsequent ranking.
+                report["preview_count"] = len(excerpts)
+            # Commit only metadata. Revalidate the pin before releasing any excerpt.
             receipt = _retain_public(root, scope, cutoff, report, references)
-            if report["items"] and current_grant() != report["grant_sha256"]:
+            if not excerpts:
+                return receipt, []
+            source = registry.discovery_named(report.get("source", scope["public_repo"]))
+            if source is None or source.approval() != report["grant_sha256"]:
                 return {**receipt, "previews_withheld": True}, []
-            return receipt, leads
+            return receipt, [dict(item, snippet=text)
+                             for item, text in zip(report["items"], excerpts, strict=True)]
 
         result = _shortlist(root, question, ask, find, check_scope, public_lookup=lookup)
     else:

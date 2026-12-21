@@ -73,6 +73,19 @@ def external_channels(
     )
 
 
+def assistant_channels(project_id: str, policy: str | dict) -> ChannelRegistry:
+    """Register the frozen public pins only for an explicit assistant consultation."""
+    from .public_repository import GitHubSource, approval
+
+    expected = approval(project_id, policy)
+    if expected is None:
+        return ChannelRegistry()
+    pins = [e["source"] for e in policy["sources"]] if isinstance(policy, dict) else [policy]
+    return ChannelRegistry(discovery=tuple(
+        GitHubSource(pin, project_id, policy, expected) for pin in pins
+    ))
+
+
 def freeze_project(start: Path | None = None, *, source: str) -> dict | None:
     from .mindie import project as mindie_project
 

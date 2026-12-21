@@ -11,10 +11,12 @@ import sys
 import time
 import unicodedata
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
 from urllib.request import Request
 
+from ...knowledge.atomic.channels import DiscoveryResult
 from .project_binding import grant_digest, matches_checkout
 from .provider_http import open_provider_request
 from .session_assist import _run_until
@@ -287,7 +289,29 @@ def _snippet(body, literal, deadline):
     return (line[:offset].decode()[-80:] + line[offset:].decode().rstrip("\r\n"))[:240]
 
 
-def search_public(spec, literal, *, project_id, deadline, catalog=None):
+@dataclass(frozen=True)
+class GitHubSource:
+    """One pinned Markdown scope. Only the registry can select it for the assistant."""
+
+    name: str
+    project_id: str
+    policy: str | dict
+    expected_grant: str
+
+    def approval(self) -> str | None:
+        current = approval(self.project_id, self.policy)
+        return current if current == self.expected_grant else None
+
+    def lookup(self, query: str, *, deadline: float) -> DiscoveryResult:
+        catalog = self.policy if isinstance(self.policy, dict) else None
+        result = search_public(self.name, query, project_id=self.project_id, deadline=deadline,
+                               catalog=catalog, expected_grant=self.expected_grant)
+        previews = tuple(item["snippet"] for item in result["items"])
+        metadata = [{k: v for k, v in item.items() if k != "snippet"} for item in result["items"]]
+        return DiscoveryResult({**result, "items": metadata}, previews)
+
+
+def search_public(spec, literal, *, project_id, deadline, catalog=None, expected_grant=None):
     """Keep the deadline even if DNS, response headers or a response body stalls."""
     repo, revision, _ = _SPEC.fullmatch(repository_spec(spec)).groups()
     policy = spec if catalog is None else catalog
@@ -298,6 +322,8 @@ def search_public(spec, literal, *, project_id, deadline, catalog=None):
     if not shutil.which("rg") or deadline <= time.monotonic():
         return {"state": "unavailable", "items": []}
     expected = grant_digest(grant)
+    if expected_grant is not None and expected_grant != expected:
+        return {"state": "not_enabled", "items": []}
     request = {"spec": spec, "project_id": project_id, "expected": expected}
     if catalog is not None:
         if not isinstance(catalog, dict) or spec not in {e["source"] for e in grant["sources"]}:

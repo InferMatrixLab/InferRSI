@@ -13,8 +13,10 @@ import pytest
 from inferrsi.apps import cli
 from inferrsi.apps.integrations import public_repository as public
 from inferrsi.apps.integrations import session_assist
+from inferrsi.apps.integrations.external_channels import assistant_channels, external_channels
 from inferrsi.apps.integrations.project_binding import checkout_identity
 from inferrsi.harness.records.knowledge_capture import read_retained
+from inferrsi.knowledge.atomic.channels import ChannelRegistry
 from tests.apps.test_project_optimization import project as project
 from tests.apps.test_project_optimization import start, start_arguments
 from tests.fixtures.campaign_intake import approved_start, preparation_arguments
@@ -44,6 +46,17 @@ def _grant(monkeypatch, root, spec=_SPEC):
 def _assist(project, *extra):
     return ["session", "assist", "knowledge", "--session", str(project[3]),
             "--question", "private task question", *extra]
+
+
+def _selection_only():
+    # Any call beyond selection is a test failure.
+    class Source:
+        name = _SPEC
+
+        def approval(self):
+            pytest.fail("unexpected discovery dispatch")
+
+    return ChannelRegistry(discovery=(Source(),))
 
 
 def _no_network(*args, **kwargs):
@@ -348,7 +361,7 @@ def test_bad_model_actions_cannot_fetch(term):
     from inferrsi.harness.manager._session_assist import _public_lookup
 
     with pytest.raises(ValueError):
-        _public_lookup("why?", [], lambda *_: term, _no_network, lambda: None,
+        _public_lookup("why?", [], lambda *_: term, _selection_only(), lambda: None,
                        {"public_repo": _SPEC}, 100)
 
 
@@ -359,7 +372,7 @@ def test_recheck_scope_after_the_model_requests_public_search():
         raise ValueError("scope changed")
 
     with pytest.raises(ValueError, match="scope changed"):
-        _public_lookup("why?", [], lambda *_: "transfer", _no_network, changed,
+        _public_lookup("why?", [], lambda *_: "transfer", _selection_only(), changed,
                        {"public_repo": _SPEC}, 100)
 
 
@@ -629,6 +642,17 @@ def _inline_snapshot(*args, data, **kwargs):
 
 def test_choose_one_source_and_existing_query_only(project, capsys, monkeypatch):
     _catalog_grant(monkeypatch, project[0])
+    dispatches = []
+    dispatch = ChannelRegistry.discover
+
+    def observe(registry, name, query, **options):
+        dispatches.append((name, query))
+        result = dispatch(registry, name, query, **options)
+        assert "snippet" not in json.dumps(result.record)
+        assert result.previews == ("buffer release calls wait_for_transfer",)
+        return result
+
+    monkeypatch.setattr(ChannelRegistry, "discover", observe)
     start(project, capsys, extra=["--public-sources"])
     files = {f"docs/{i:02}.md": b"other" for i in range(12)}
     files["docs/overview.md"] = b"buffer release calls wait_for_transfer"
@@ -661,6 +685,7 @@ def test_choose_one_source_and_existing_query_only(project, capsys, monkeypatch)
     assert cli.main(_assist(project, "--search-public")) == 0
     result = json.loads(capsys.readouterr().out)
     assert stages == ["plan", "public_source", "public_shortlist"]
+    assert dispatches == [(_SPEC, queries[2])]
     assert len(requests) == 15 and all("example/engine/" in url for url in requests)
     assert len(result["references"]) == 3 and result["items"][0]["read_args"]
     lead, = result["public_leads"]
@@ -713,8 +738,11 @@ def test_bad_or_declined_source_selection_never_fetches(choice):
     from inferrsi.harness.manager._session_assist import _public_lookup
 
     scope = {"public_repo": {"sources": [{"source": _SPEC}]}, "project_id": "test"}
-    report = _public_lookup("why?", [], lambda *_: choice, _no_network, lambda: None,
-                            scope, 100, queries=["one", "two", "three"])
+    report, previews = _public_lookup(
+        "why?", [], lambda *_: choice, _selection_only(), lambda: None, scope, 100,
+        queries=["one", "two", "three"],
+    )
+    assert not previews
     if choice is None:
         assert report == {"state": "skipped", "items": []}
     else:
@@ -725,12 +753,16 @@ def test_bad_or_declined_source_selection_never_fetches(choice):
 def test_cannot_reuse_a_query_outside_public_literal_limits(query):
     from inferrsi.harness.manager._session_assist import _public_lookup
 
-    def choose(*args):
+    def choose(stage, payload):
+        assert stage == "public_source" and payload["eligible_query_indices"] == [1, 2]
         return {"source_index": 0, "query_index": 0}
 
     scope = {"public_repo": {"sources": [{"source": _SPEC}]}, "project_id": "test"}
-    result = _public_lookup("why?", [], choose, _no_network, lambda: None, scope, 100,
-                            queries=[query, "second", "third"])
+    result, previews = _public_lookup(
+        "why?", [], choose, _selection_only(), lambda: None, scope, 100,
+        queries=[query, "second", "third"],
+    )
+    assert not previews
     assert result == {"state": "unavailable", "reason": "invalid_literal", "items": []}
 
 
@@ -764,3 +796,33 @@ def test_grant_changed_between_source_selection_and_fetch(project, capsys, monke
     result = json.loads(capsys.readouterr().out)
     assert result["public_search"]["state"] == "not_enabled"
     assert result["items"] and not result["public_leads"]
+
+
+def test_github_sources_are_confined_to_explicit_discovery(monkeypatch, tmp_path):
+    grant = _catalog_grant(monkeypatch, tmp_path)
+    monkeypatch.setattr(public, "_run_until", _no_network)
+    policy = public.approved_sources(tmp_path)
+    assert not external_channels(root=tmp_path).discovery_names()
+    registry = assistant_channels(grant.stem, policy)
+    assert registry.discovery_names() == (_OTHER, _SPEC)
+    assert not registry.for_backend("ascend") and not registry.ungated()
+    assert registry.named(_OTHER) is None
+    assert not hasattr(registry.discovery_named(_SPEC), "read")
+    # An arbitrary pin, even in the same repository, is not routable.
+    result = registry.discover(_SPEC + "/extra", "q", deadline=time.monotonic() + 2, limit=1)
+    assert result.record["state"] == "not_enabled"
+    grant.unlink()
+    assert not assistant_channels(grant.stem, policy).discovery_names()
+    result = registry.discover(_SPEC, "q", deadline=time.monotonic() + 2, limit=1)
+    assert result.record["state"] == "not_enabled"
+
+
+def test_no_eligible_query_skips_selection_and_discovery():
+    from inferrsi.harness.manager._session_assist import _public_lookup
+
+    scope = {"public_repo": {"sources": [{"source": _SPEC}]}}
+    report, previews = _public_lookup(
+        "why?", [], _no_network, _selection_only(), lambda: None, scope, 100,
+        queries=["a\nb", "中" * 86, "x" * 257],
+    )
+    assert not previews and report["reason"] == "invalid_literal"

@@ -151,6 +151,19 @@ search and read. Use `find QUERY --session DIR`, then execute the hit's
 `read_args` with `inferrsi`. The read returns the native response and a session
 receipt. See [external knowledge in a session](../../benchmarks/optimization-benchmarks.md#include-external-knowledge-in-a-session).
 
+### Explicit discovery in the knowledge assistant
+
+`ChannelRegistry` also supports sources that can suggest documents without
+offering a managed Read. For example, an operator can approve a list of
+GitHub repositories at fixed commits. After checking its local results,
+the assistant can choose one source and reuse one of the local queries.
+
+Only an explicit `session assist knowledge --search-public` consultation
+registers these sources. Ordinary Find, backend selection and the vendor
+Read commands never select them. A public result is an unverified lead,
+kept separate from citable local results. See [approved GitHub sources](../../../examples/session_assist.md#search-approved-github-documentation)
+for setup, permissions and limits.
+
 ## Using it
 
 Once approved, the default path searches automatically because the grant declares

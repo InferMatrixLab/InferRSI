@@ -135,7 +135,7 @@ The administrator can approve one to eight distinct pins. The positive file
 and byte limits across the list may total at most 64 files and 4 MiB.
 At lookup the worker verifies that the selected licence path is a regular
 file in the pinned tree. The administrator reviews rights and eligibility.
-Registry enforcement remains open.
+Enforcing a separate source-licensing registry remains open.
 
 **Single pin.** Use `source` and `license_path` instead of `sources`. The source
 must match the exact `--public-repo` argument. The optional boolean
@@ -149,13 +149,20 @@ settings separately. The grant controls this lookup only.
 
 ### Search, limits and receipts
 
+Only `--search-public` creates an assistant view of the existing
+[channel registry](../src/inferrsi/knowledge/atomic/channels.py). Apps
+registers one GitHub discovery source per approved pin. These sources are
+invisible to ordinary Find and cannot be opened by a managed Read.
+
 After local Find, the assistant can decline the lookup. In list mode it
 returns only `source_index` and `query_index`, both zero-based. Manager
 resolves them against the approved pins and the three queries already run.
 An unknown index or an extra field such as a new query or URL prevents the
 lookup. Single-pin mode keeps its existing choice of a single literal.
-Both use a single-line literal of at most 256 UTF-8 bytes. The local Find
-phrase may have no exact match in upstream text.
+Both use a single-line literal of at most 256 UTF-8 bytes. Manager provides
+the eligible query indices without renumbering them. If none qualify, it
+skips source selection and keeps the local results. A local Find phrase
+may have no exact match in upstream text.
 
 Including planning and final ranking, a public consultation uses at most
 three model calls. Omit `--search-public` to keep a consultation local.

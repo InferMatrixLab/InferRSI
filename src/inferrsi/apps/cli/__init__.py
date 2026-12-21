@@ -288,7 +288,7 @@ def _session_read(args):
 def _session_assist(args, argument_parser):
     from ...harness.manager import consult_session
     from ...knowledge.atomic.knowledge_find import require_find_limit
-    from ..integrations.public_repository import approval, search_public
+    from ..integrations.external_channels import assistant_channels
     from ..integrations.session_assist import make_provider
 
     if args.search_public:
@@ -316,8 +316,7 @@ def _session_assist(args, argument_parser):
 
     return consult_session(args.session, args.question, provider=provider, find=find, read=read,
                            advice=args.advice,
-                           public_search=search_public if args.search_public else None,
-                           public_approval=approval if args.search_public else None)
+                           public_registry_for=assistant_channels if args.search_public else None)
 
 
 def _session_request(args):
