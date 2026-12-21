@@ -189,6 +189,9 @@ archives, execute a validator from a bundle or change any recorded verdict.
   log and attempt alignment before projection. Native deliveries use their own schema.
 - `--vats` selects a registered VATS diagnostic with a pinned trial index and summary.
   It retains repetitions of the same source and separates root, training and online costs.
+- `--qwen-http DIR` validates a [1024×1024 HTTP baseline](qwen_image_http/README.md).
+  Its optional `--qwen-http-profile FILE` must match the task and receipt.
+  With no override, the catalog includes the reviewed 910B2 snapshot.
 - `--qwen-result <file>` selects one private A2 `result.json`. The exporter reads only
   that file, ignores paths to raw media and logs, and reports any broken chain or missing
   independent comparison. Completed quality failures retain their reported counts. A summary cannot certify original receipts.
@@ -234,6 +237,7 @@ for any performance claim.
 
 | Purpose | Entry |
 |---|---|
+| Qwen HTTP baseline | [Measured 910B2 Case Trace and receipt replay](qwen_image_http/README.md) |
 | Qwen A2 protocol | [Ascend A2 journey](../docs/e2e-qwen-image-codex.md) and [runner](qwen_image/test_user_journey.py) |
 | CPU timing | [Skill retrieval](skill_retrieval_cpu/capture_cpu.py) |
 | Qwen B300 HTTP campaign | [Runner](qwen_image_b300/qwen21_turbo_b300.py), [image gate](qwen_image_b300/qwen21_turbo_quality.py), [legacy adapter](qwen_image_b300/qwen21_turbo_validation_adapter.py). New campaigns need fresh frozen helpers. |

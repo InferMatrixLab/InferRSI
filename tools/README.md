@@ -212,7 +212,7 @@ Run `python tools/evidence/validate_evidence.py` and `python -m pytest tests/rep
 | [evidence/search_path.py](evidence/search_path.py) | support | Bind reviewed optimization logs to the selected search and read receipts | — |
 | [evidence/trace_feedback.py](evidence/trace_feedback.py) | module | Aggregate explicitly selected counts-only feedback locally | — |
 | [evidence/case_catalog.py](evidence/case_catalog.py) | support | Read declared trace cases and historical exploratory scores | — |
-| [evidence/trace_view.py](evidence/trace_view.py) | module | Build a [local trace review](../trace/README.md) in a new directory from checked records and optional A2 summary | — |
+| [evidence/trace_view.py](evidence/trace_view.py) | module | Build a [local trace review](../trace/README.md) in a new directory from checked records, Qwen HTTP baseline receipts and optional A2 summaries | — |
 | [evidence/validate_evidence.py](evidence/validate_evidence.py) | file | Check local inventory, layout and content hashes | `validate_evidence.py` |
 | [../trace/inventory.json](../trace/inventory.json) | input | Registered evidence for inventory validation | `evidence_inventory.json` |
 | [evidence/verify_evidence_archive.py](evidence/verify_evidence_archive.py) | file | Inspect metadata or verify selected archive bytes | `verify_evidence_archive.py` |

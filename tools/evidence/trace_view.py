@@ -323,7 +323,8 @@ def _session_case(directory):
     return ct.from_search(path)
 
 
-def build(repo, *, record=None, trials=None, result=None, profiles=(), searches=()):
+def build(repo, *, record=None, trials=None, result=None, profiles=(), searches=(),
+          qwen_http=None, http_profile=None):
     audit = validate_inventory(repo)
     if audit["errors"]:
         raise ValueError("Inventory failed. Run tools/evidence/validate_evidence.py")
@@ -349,11 +350,30 @@ def build(repo, *, record=None, trials=None, result=None, profiles=(), searches=
         if not any(b["name"] == trials and b["kind"] == "campaign" for b in audit["bundles"]):
             raise ValueError("Select a registered campaign")
         cases.append(_record_case(vats(repo, trials), "campaign:" + trials))
+    if http_profile is not None and qwen_http is None:
+        raise ValueError("An HTTP clock requires --qwen-http for the same run")
+    if qwen_http is not None:
+        from inferrsi.apps.views.qwen_http_trace import baseline_case
+
+        clock = None
+        if http_profile is not None:
+            with records.regular(http_profile).open("rb") as stream:
+                raw = stream.read(4 * 1024 * 1024 + 1)
+            if len(raw) > 4 * 1024 * 1024:
+                raise ValueError("Profile exceeds 4 MiB")
+            clock = archive.parse_json(raw)
+            if not isinstance(clock, dict):
+                raise ValueError("Expected an HTTP profile object")
+        cases.append(baseline_case(qwen_http, profile=clock))
     profile_cases = [ct.from_profile(read_profile(p)) for p in profiles]
     for entry in entries:
         key = entry["case_id"]
         if key == "qwen_image":
             case = _record_case(qwen(result), key)
+        elif key == "qwen_image_http":
+            if qwen_http is not None:
+                continue
+            case = case_catalog.http_snapshot(repo, entry)
         elif key == "inkling2_mini_mlx":
             case = _record_case(case_catalog.inkling(repo, entry), key)
         else:
@@ -362,7 +382,8 @@ def build(repo, *, record=None, trials=None, result=None, profiles=(), searches=
         case["extensions"]["entrypoint"] = entry["entrypoint"]
         cases.append(case)
     cases.extend(profile_cases)
-    return ct.review(cases, sources=sources, prefer_search=bool(searches),
+    prefer_search = bool(searches or (record and not profiles and qwen_http is None))
+    return ct.review(cases, sources=sources, prefer_search=prefer_search,
                      checkout_head=subprocess.check_output(
                          ["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
                      audit={"checked_hashes": audit["checked_hashes"],
@@ -387,6 +408,8 @@ if __name__ == "__main__":
     parser.add_argument("--record", help="Reviewed multi-session record ID")
     parser.add_argument("--vats", help="Registered VATS diagnostic bundle name")
     parser.add_argument("--qwen-result", type=Path, help="Optional local A2 result.json")
+    parser.add_argument("--qwen-http", type=Path, help="Clean Qwen HTTP baseline CI directory")
+    parser.add_argument("--qwen-http-profile", type=Path, help="Measured clock with receipt_sha256")
     parser.add_argument("--search-campaign", action="append", type=Path, default=[],
                         help="Local managed session or reviewed optimization log (repeatable)")
     parser.add_argument("--task-profile", action="append", type=Path, default=[],
@@ -395,7 +418,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         data = build(ROOT, record=args.record, trials=args.vats, result=args.qwen_result,
-                     profiles=args.task_profile, searches=args.search_campaign)
+                     profiles=args.task_profile, searches=args.search_campaign,
+                     qwen_http=args.qwen_http, http_profile=args.qwen_http_profile)
         export(data, args.output, repo=ROOT)
     except ValueError as exc:
         parser.error(str(exc))

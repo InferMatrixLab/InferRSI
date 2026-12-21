@@ -925,6 +925,7 @@ const reasons = {
   timing_only: '只有计时信息，无法独立验证优化结果',
   exploratory_only: '探索性观察，保留来源标记',
   split_not_independent: '样本集相互依赖，不能用于独立验证',
+  baseline_only: '仅有基线测量，尚未评估优化收益',
   review_only: '仅供回溯，未经学习准入审核',
   unverified_reconstruction: '事后重建，未经独立验证',
   no_split: '无冻结开发集绑定',
@@ -1012,11 +1013,24 @@ function details(r, i) {
     ${block('证据定位', `<code>${esc(r.ref || r.attempt_id)}</code>`)}
     ${extras('来源字段', r.extensions)}`;
 }
+function baselineStats(t) {
+  if (t.attempts.length || t.controls.length !== 1) return '';
+  const control = t.controls[0];
+  const values = Object.fromEntries(control.metrics.map((m) => [m.name, m.value]));
+  if (values.latency_median == null || values.ssim == null || !t.extensions.requests) return '';
+  const psnr = values.psnr == null ? control.extensions.psnr_db : dec(values.psnr, 3);
+  return stats([
+    ['HTTP 中位时延', dec(values.latency_median, 3) + ' s', t.extensions.requests + ' 次请求 · 不含预热'],
+    ['SSIM', dec(values.ssim, 6), '门槛 ≥ ' + t.extensions.min_ssim],
+    ['PSNR', psnr === 'inf' ? '∞' : psnr + ' dB', '门槛 ≥ ' + t.extensions.min_psnr_db + ' dB'],
+    ['基线精度', control.quality_verdict, '未评估优化收益'],
+  ]);
+}
 function review() {
   const t = currentCase(),
     rows = t[mode],
     c = t.coverage;
-  const switches = t.controls.length
+  const switches = t.controls.length && t.attempts.length
     ? ['attempts', 'controls']
         .map(
           (k) =>
@@ -1031,7 +1045,7 @@ function review() {
     ${extras('Case 来源字段', t.extensions)}</div>`;
   view.innerHTML = `<div class="headline line"><div><h1>优化回溯</h1>
     <p class="intro">按实际记录顺序展示。轮次可以重复，采纳与最终判定分别记录。</p></div>${badge(t.verification)}</div>
-    ${stats([
+    ${baselineStats(t) || stats([
       ['候选尝试', c.attempts, c.controls + ' 条对照独立统计'],
       ['有测量的尝试', c.measured_attempts, '仅统计有指标的记录'],
       ['采纳', count(t.attempts, (r) => r.decision === 'adopted'), '按明确决策计数'],
@@ -1380,6 +1394,7 @@ function profile() {
     .sort((a, b) => b.self_ms - a.self_ms)[0];
   view.innerHTML =
     hprofile('任务耗时全景') +
+    baselineStats(currentCase()) +
     pHeader() +
     `<div class="line" style="margin:1px 0 8px"><div class="flex"><h2>Task Profile</h2><small>点击色块查看父子调用</small></div><div class="filters">${opts}</div></div>
  ${pTimeline()}<div class="pmini">覆盖耗时按同一行的区间并集计算。自身耗时扣除子调用。不同泳道可嵌套或并行，各行占比不相加。小于 2 像素的区间按最小宽度显示。</div></section>
@@ -1611,6 +1626,7 @@ function loadCases(preferredId, desired) {
   const hash = location.hash.slice(1);
   if (i < 0 && hash) i = cases.findIndex((t) => t.case_id === hash || t.profile?.source === hash);
   if (i < 0 && (data.prefer_search || hash === 'search')) i = cases.findIndex((t) => t.search_path);
+  if (i < 0) i = cases.findIndex((t) => t.profile && t.source === 'profile');
   if (i < 0) i = cases.findIndex((t) => t.profile);
   if (i < 0) i = cases.findIndex((t) => t.search_path);
   if (i < 0) i = cases.findIndex((t) => t.attempts.length);

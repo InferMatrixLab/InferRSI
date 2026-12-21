@@ -195,3 +195,24 @@ def test_switching_cases_purges_unrelated_profile_requests_and_search(browser, t
         assert not errors
     finally:
         page.close()
+
+
+def test_http_baseline_opens_with_its_own_clock_and_single_control(browser, tmp_path):
+    out = tmp_path / "http"
+    export(build(ROOT), out)
+    page = browser.new_page()
+    try:
+        page.goto((out / "index.html").as_uri())
+        assert "Qwen-Image 2.1 Turbo" in page.locator("#caseChoice option:checked").inner_text()
+        assert page.locator("nav .on").inner_text() == "任务 Profile"
+        assert "0.997652" in page.locator(".stats").first.inner_text()
+        assert page.locator('nav [data-page="search"]').is_hidden()
+        page.locator('nav [data-page="requests"]').click()
+        assert page.locator(".rchart button").count() == 9
+        page.locator('[data-phase="performance"]').click()
+        assert page.locator(".rchart button").count() == 6
+        page.locator('nav [data-page="review"]').click()
+        assert "精度 PASS" in page.locator("#detail").inner_text()
+        assert "未评估优化收益" in page.locator(".stats").inner_text()
+    finally:
+        page.close()
