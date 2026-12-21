@@ -33,8 +33,8 @@ def _scope_locked(root, *, public):
         "diagnosis_id": diagnosis["id"] if diagnosis else None,
     }
     if public:
-        if plan.get("task_source") != "project" or not plan.get("public_repo"):
-            raise ValueError("Public search requires --public-repo or --public-sources at start")
+        if plan.get("task_source") != "project" or not isinstance(plan.get("public_repo"), dict):
+            raise ValueError("Public search requires --public-sources at start")
         scope["public_repo"] = plan["public_repo"]
         scope["project_id"] = hashlib.sha256(os.fsencode(plan["working_candidate"])).hexdigest()
     return scope, state["deadline"] - plan["final_reserve_seconds"]
@@ -85,59 +85,45 @@ def _literal(literal):
 
 def _public_lookup(question, previews, provider, registry, check_scope, scope, deadline, *,
                    queries=()):
-    policy = scope["public_repo"]
     sources = registry.discovery_names()
-    pins = (tuple(e["source"] for e in policy["sources"]) if isinstance(policy, dict)
-            else (policy,))
-    if not sources or sources != pins:
+    if not sources or sources != tuple(e["source"] for e in scope["public_repo"]["sources"]):
         return {"state": "not_enabled", "items": []}, ()
-    payload = {"question": question, "hits": previews}
-    selection = {}
-    if isinstance(policy, dict):
-        eligible = {}
-        for i, query in enumerate(queries):
-            try:
-                eligible[i] = _literal(query)
-            except ValueError:
-                continue
-        if not eligible:
-            return {"state": "unavailable", "reason": "invalid_literal", "items": []}, ()
-        allowed = {}
-        for i, name in enumerate(sources):
-            accepts = getattr(registry.discovery_named(name), "allows_query", None)
-            indices = [j for j, query in eligible.items() if accepts is None or accepts(query)]
-            if indices:
-                allowed[i] = indices
-        if not allowed:
-            return {"state": "not_enabled", "reason": "query_export_disabled", "items": []}, ()
-        choice = provider("public_source", {
-            **payload, "sources": list(sources), "queries": list(queries),
-            "eligible_source_indices": list(allowed), "queries_by_source": allowed,
-            "eligible_query_indices": list(eligible),
-        })
-        check_scope()
-        if choice is None:
-            return {"state": "skipped", "items": []}, ()
-        if (not isinstance(choice, dict) or set(choice) != {"source_index", "query_index"}
-                or type(choice["source_index"]) is not int
-                or choice["source_index"] not in allowed
-                or type(choice["query_index"]) is not int
-                or not 0 <= choice["query_index"] < len(queries)):
-            return {"state": "unavailable", "reason": "invalid_selection", "items": []}, ()
-        index = choice["query_index"]
-        if index not in eligible:
-            return {"state": "unavailable", "reason": "invalid_literal", "items": []}, ()
-        if index not in allowed[choice["source_index"]]:
-            return {"state": "not_enabled", "reason": "query_export_disabled", "items": []}, ()
-        spec, literal = sources[choice["source_index"]], eligible[index]
-        selection = {"source": spec, "query_index": index}
-    else:
-        spec, = sources
-        literal = provider("public_query", {**payload, "source": spec})
-        check_scope()
-        if literal is None:
-            return {"state": "skipped", "items": []}, ()
-        literal = _literal(literal)
+    eligible = {}
+    for i, query in enumerate(queries):
+        try:
+            eligible[i] = _literal(query)
+        except ValueError:
+            continue
+    if not eligible:
+        return {"state": "unavailable", "reason": "invalid_literal", "items": []}, ()
+    allowed = {}
+    for i, source in enumerate(registry.discovery):
+        indices = [j for j, query in eligible.items() if source.allows_query(query)]
+        if indices:
+            allowed[i] = indices
+    if not allowed:
+        return {"state": "not_enabled", "reason": "query_export_disabled", "items": []}, ()
+    choice = provider("public_source", {
+        "question": question, "hits": previews, "sources": list(sources), "queries": list(queries),
+        "eligible_source_indices": list(allowed), "queries_by_source": allowed,
+        "eligible_query_indices": list(eligible),
+    })
+    check_scope()
+    if choice is None:
+        return {"state": "skipped", "items": []}, ()
+    if (not isinstance(choice, dict) or set(choice) != {"source_index", "query_index"}
+            or type(choice["source_index"]) is not int
+            or choice["source_index"] not in allowed
+            or type(choice["query_index"]) is not int
+            or not 0 <= choice["query_index"] < len(queries)):
+        return {"state": "unavailable", "reason": "invalid_selection", "items": []}, ()
+    index = choice["query_index"]
+    if index not in eligible:
+        return {"state": "unavailable", "reason": "invalid_literal", "items": []}, ()
+    if index not in allowed[choice["source_index"]]:
+        return {"state": "not_enabled", "reason": "query_export_disabled", "items": []}, ()
+    spec, literal = sources[choice["source_index"]], eligible[index]
+    selection = {"source": spec, "query_index": index}
     result = registry.discover(spec, literal, deadline=deadline, limit=12)
     check_scope()
     report = {**result.record, **selection,
@@ -273,7 +259,7 @@ def consult_session(root, question, *, provider=None, find=None, read=None, advi
             receipt = _retain_public(root, scope, cutoff, report, references)
             if not excerpts:
                 return receipt, []
-            source = registry.discovery_named(report.get("source", scope["public_repo"]))
+            source = registry.discovery_named(report["source"])
             if source is None or source.approval() != report["grant_sha256"]:
                 return {**receipt, "previews_withheld": True}, []
             return receipt, [dict(item, snippet=text)

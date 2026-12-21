@@ -240,8 +240,7 @@ def test_gitlab_unknown_size_charges_a_skipped_download(monkeypatch, tmp_path):
         return _TEXT
 
     monkeypatch.setattr(public, "_get", fetch)
-    digest = public.approval(project, catalog)
-    snapshot = public._snapshot(_GITLAB, project, digest, catalog=catalog)
+    snapshot = public._snapshot(_GITLAB, project, catalog["grant_sha256"])
     assert attempts == [public._MAX_FILE_BYTES] * 2
     assert snapshot["truncated"]
     assert [d["path"] for d in snapshot["documents"]] == ["docs/b.md"]
@@ -288,7 +287,7 @@ def test_service_response_boundaries():
 
 def test_rss_results_are_bounded_and_external_links_never_fetched():
     entry = {**_entries()[5], "source": "web:bing-rss", "max_files": 1}
-    assert sources.validate_entry(entry, public._safe_path) == ("web", "bing-rss")
+    assert sources.validate_entry(entry) == ("web", "bing-rss")
     calls = []
 
     def fetch(url, limit):
@@ -351,9 +350,10 @@ def test_arxiv_never_rewrites_quoted_text(project, capsys, monkeypatch):
     assert cli.main(_assist(project, "--search-public", "--allow-query-export", phrase)) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["items"] and result["public_search"]["reason"] == "invalid_selection"
-    lookup = public.search_public(_SOURCES[4], phrase, project_id=grant.stem, catalog=policy,
-                                  deadline=time.monotonic() + 10, export_queries=(phrase,))
-    assert lookup["state"] == "not_enabled"
+    registry = assistant_channels(grant.stem, policy, recipient=_RECIPIENT,
+                                  export_queries=(phrase,))
+    source = registry.discovery_named(_SOURCES[4])
+    assert source.lookup(phrase, deadline=time.monotonic() + 10).record["state"] == "not_enabled"
     with pytest.raises(ValueError, match="verbatim"):
         sources.query_service(_entries()[4], phrase, _no_network)
     urls = []

@@ -12,8 +12,10 @@ from html.parser import HTMLParser
 from http.client import HTTPResponse
 from urllib.parse import quote, urlencode, urlsplit
 
-_GIT = re.compile(r"(gitlab|gitee):([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)"
+_MAX_TREE_BYTES = 8 * 1024 * 1024
+_GIT = re.compile(r"(?:(gitlab|gitee):)?([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)"
                   r"@([0-9a-f]{40})(?::([A-Za-z0-9_./-]+))?")
+_GITHUB_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
 _HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 _CATEGORY = re.compile(r"(?:all|[a-z][a-z0-9-]*(?:\.[A-Z]{2})?)")
 _ARXIV_ID = re.compile(r"(?:[a-zA-Z.-]+/\d{7}|\d{4}\.\d{4,5})v[1-9]\d*")
@@ -37,15 +39,23 @@ def _url(url, *, result=False):
     return parsed
 
 
-def validate_entry(entry, safe_path):
+def safe_path(path):
+    return (isinstance(path, str) and 0 < len(path) <= 512
+            and all(p not in ("", ".", "..") for p in path.split("/"))
+            and path.isprintable() and "\\" not in path)
+
+
+def validate_entry(entry):
     """Return a canonical key for duplicate detection. No resolver or I/O at intake."""
     name = entry["source"]
     channel = kind(name)
     target = name.partition(":")[2]
-    if channel in {"gitlab", "gitee"}:
+    if channel in {"github", "gitlab", "gitee"}:
         match = _GIT.fullmatch(name)
         if (set(entry) != _COMMON | {"license_path"} or not match
                 or not safe_path(match[2]) or (match[4] and not safe_path(match[4]))
+                or (channel == "github" and (not _GITHUB_REPO.fullmatch(match[2])
+                                             or len(match[4] or "") > 256))
                 or (channel == "gitee" and match[2].count("/") != 1)
                 or not safe_path(entry["license_path"])):
             raise ValueError("Invalid pinned Git source")
@@ -105,12 +115,29 @@ def public_https(url, limit):
 
 
 def git_listing(name, fetch):
-    """Normalize both forge APIs to regular Git entries and a hash-addressed blob reader."""
+    """Expose the three forge APIs through one tree and file reader."""
     host, repo, revision, directory = _GIT.fullmatch(name).groups()
+    if host is None:  # Unprefixed Git pins refer to GitHub.
+        api = f"https://api.github.com/repos/{repo}/git"
+        commit = json.loads(fetch(f"{api}/commits/{revision}", 256 * 1024))
+        tree = commit["tree"]["sha"]
+        if commit["sha"] != revision or not re.fullmatch("[a-f0-9]{40}", tree):
+            raise ValueError("Wrong public commit")
+        listing = json.loads(fetch(f"{api}/trees/{tree}?recursive=1", _MAX_TREE_BYTES))
+        if listing["sha"] != tree or listing["truncated"] is not False:
+            raise ValueError("Incomplete public tree")
+        base = f"https://github.com/{repo}/blob/{revision}"
+        tree, truncated = listing["tree"], False
+
+        def read(row, limit):
+            url = f"https://raw.githubusercontent.com/{repo}/{revision}/{quote(row['path'])}"
+            return fetch(url, limit)
+        return tree, directory, read, base, truncated
+
     if host == "gitlab":
         api = f"https://gitlab.com/api/v4/projects/{quote(repo, safe='')}/repository"
         tree = []
-        remaining = 8 * 1024 * 1024
+        remaining = _MAX_TREE_BYTES
         for page in range(1, 9):
             params = urlencode({"ref": revision, "recursive": "true",
                                 "per_page": 100, "page": page})
@@ -130,7 +157,7 @@ def git_listing(name, fetch):
         base = f"https://gitlab.com/{repo}/-/blob/{revision}"
     else:
         api = f"https://gitee.com/api/v5/repos/{repo}/git"
-        listing = json.loads(fetch(f"{api}/trees/{revision}?recursive=1", 8 * 1024 * 1024))
+        listing = json.loads(fetch(f"{api}/trees/{revision}?recursive=1", _MAX_TREE_BYTES))
         tree, truncated = listing["tree"], listing.get("truncated", False)
 
         def blob(sha, limit):

@@ -73,18 +73,13 @@ def external_channels(
     )
 
 
-def assistant_channels(project_id: str, policy: str | dict, *, recipient: dict,
+def assistant_channels(project_id: str, policy: dict, *, recipient: dict,
                        export_queries: tuple[str, ...] = ()) -> ChannelRegistry:
     """Register the frozen public pins only for an explicit assistant consultation."""
-    from .public_repository import PublicSource, recipient_approval
+    from .public_repository import approved_channels
 
-    expected = recipient_approval(project_id, policy, recipient)
-    if expected is None:
-        return ChannelRegistry()
-    pins = [e["source"] for e in policy["sources"]] if isinstance(policy, dict) else [policy]
-    return ChannelRegistry(discovery=tuple(
-        PublicSource(pin, project_id, policy, expected, export_queries) for pin in pins
-    ))
+    discovery = approved_channels(project_id, policy, recipient, export_queries)
+    return ChannelRegistry(discovery=discovery)
 
 
 def freeze_project(start: Path | None = None, *, source: str) -> dict | None:

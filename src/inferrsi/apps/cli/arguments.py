@@ -227,15 +227,9 @@ def _optimization_start(start, *, project):
                            help="Request a Box choice card during managed intake preparation")
         start.add_argument("--box-profile", type=Path,
                            help="Qualified registered profile for approved Box round reuse")
-        from ..integrations.public_repository import repository_spec
-
         start.add_argument("--repo", type=Path, required=True)
-        sources = start.add_mutually_exclusive_group()
-        sources.add_argument("--public-repo", type=repository_spec, metavar="OWNER/REPO@SHA[:DIR]",
-                             help="Pin one GitHub source for explicit knowledge assistant lookups")
-        sources.add_argument("--public-sources", action="store_true",
-                             help="Freeze the administrator's approved public sources so the "
-                                  "knowledge assistant can choose among them")
+        start.add_argument("--public-sources", action="store_true",
+                           help="Allow the assistant to choose one approved public source")
         start.add_argument("--include", action="append", required=True,
                            help="Project-relative input file/directory; repeat for dependencies")
         start.add_argument("--protocol", type=Path, required=True)

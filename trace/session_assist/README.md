@@ -63,18 +63,13 @@ Repository and documentation searches use local ripgrep (`rg`).
 arXiv and web searches use the service's ranking. The assistant does not
 download papers, visit result links or retry with a different service.
 
-Choose one option for both the intake preview and the approved
-`inferrsi session start project` command.
+Add `--public-sources` to both the intake preview and the approved
+`inferrsi session start project` command. Omit it to stay local. With one
+source, the assistant decides whether to search it. With several, it
+chooses at most one. Either way it reuses a query already run locally.
 
-| Start option | What the assistant can do |
-| --- | --- |
-| `--public-sources` | Select one approved source and one of the three local queries, or skip the lookup. No repository argument is needed. |
-| `--public-repo OWNER/REPO@SHA[:DIR]` | Search one GitHub pin once, using the original 12-file window. |
-
-Check `campaign_launch.public_repo` in the brief. For a list it contains the
-sources, limits and grant digest. Changing the list or its limits requires
-fresh approval. Starting a project makes no public search request.
-A project with neither option stays local.
+Check the sources, limits and grant digest under `campaign_launch.public_repo`.
+Changes require fresh approval. Intake makes no external request.
 
 After diagnosis, opt in for one consultation with ripgrep (`rg`) on PATH.
 
@@ -132,7 +127,7 @@ effective user IDs, and unsupported platforms.
 
 For a checkout with resolved path `root`, use
 `hashlib.sha256(os.fsencode(root)).hexdigest()` as the project ID. The file
-requires these common fields for either option.
+requires the following fields.
 
 | Field | Value |
 | --- | --- |
@@ -142,62 +137,31 @@ requires these common fields for either option.
 | `recipient` | For example `{"adapter":"chat","model":"my-model","endpoint":"https://models.example.org/v1/chat/completions"}` |
 | `allow_model_previews` | Boolean `true` after approval of model access |
 
-**Approved list.** Add the following fields to the same object. Keep only
-sources the operator has reviewed. Replace example project names, commit
-placeholders (40 lowercase hex digits), the page digest (64 lowercase hex
-digits over the raw response body) and example service host. Use a narrow
-directory when only a particular manual or Skill is relevant.
+**Source list.** Add the fields below to the same object. Keep only the
+reviewed entries. For a single GitHub repository keep only the first entry.
+Replace the sample names, commit placeholders (40 lowercase hex digits),
+page digest (64 lowercase hex digits over the raw body) and service host.
 
 ```json
 {
   "allow_source_selection": true,
   "sources": [
-    {
-      "source": "example/engine@<engine-commit>:docs/transfer",
-      "license_path": "LICENSE",
-      "max_files": 8,
-      "max_bytes": 524288
-    },
-    {
-      "source": "gitlab:example/group/runtime@<runtime-commit>:manual",
-      "license_path": "LICENSE.md",
-      "max_files": 8,
-      "max_bytes": 524288
-    },
-    {
-      "source": "gitee:example/engine@<engine-commit>:docs",
-      "license_path": "LICENSE",
-      "max_files": 8,
-      "max_bytes": 524288
-    },
-    {
-      "source": "docs:docs.python.org",
+    { "source": "example/engine@<engine-commit>:docs/transfer",
+      "license_path": "LICENSE", "max_files": 8, "max_bytes": 524288 },
+    { "source": "gitlab:example/group/runtime@<runtime-commit>:manual",
+      "license_path": "LICENSE.md", "max_files": 8, "max_bytes": 524288 },
+    { "source": "gitee:example/engine@<engine-commit>:docs",
+      "license_path": "LICENSE", "max_files": 8, "max_bytes": 524288 },
+    { "source": "docs:docs.python.org",
       "pages": {"https://docs.python.org/3/library/html.parser.html": "<page-sha256>"},
       "terms_url": "https://docs.python.org/3/license.html",
-      "max_files": 1,
-      "max_bytes": 524288
-    },
-    {
-      "source": "arxiv:cs.LG",
-      "terms_url": "https://info.arxiv.org/help/api/tou.html",
-      "allow_query_export": true,
-      "max_files": 4,
-      "max_bytes": 524288
-    },
-    {
-      "source": "web:bing-rss",
-      "terms_url": "https://www.microsoft.com/servicesagreement",
-      "allow_query_export": true,
-      "max_files": 4,
-      "max_bytes": 262144
-    },
-    {
-      "source": "web:search.example.org",
-      "terms_url": "https://search.example.org/terms",
-      "allow_query_export": true,
-      "max_files": 4,
-      "max_bytes": 262144
-    }
+      "max_files": 1, "max_bytes": 524288 },
+    { "source": "arxiv:cs.LG", "terms_url": "https://info.arxiv.org/help/api/tou.html",
+      "allow_query_export": true, "max_files": 4, "max_bytes": 524288 },
+    { "source": "web:bing-rss", "terms_url": "https://www.microsoft.com/servicesagreement",
+      "allow_query_export": true, "max_files": 4, "max_bytes": 262144 },
+    { "source": "web:search.example.org", "terms_url": "https://search.example.org/terms",
+      "allow_query_export": true, "max_files": 4, "max_bytes": 262144 }
   ]
 }
 ```
@@ -214,10 +178,6 @@ rights, redistribution and provider rate limits. Use `arxiv:all` to search
 across categories. A SearXNG instance must allow JSON responses. Query
 services allow at most 12 results each. Their byte budget covers the feed.
 
-**Single pin.** Use `source` and `license_path` instead of `sources`. The source
-must match the exact `--public-repo` argument. The optional boolean
-`allow_path_ranking` defaults to false. It affects only single-pin grants.
-
 Remove the file to revoke access, including in resumed sessions. The worker
 checks the grant before each public request and the assistant checks it before
 sharing excerpts for ranking. An in-flight request can finish. Revocation
@@ -231,15 +191,11 @@ Only `--search-public` creates an assistant view of the existing
 registers one discovery adapter per approved source. These sources are
 invisible to ordinary Find and cannot be opened by a managed Read.
 
-After local Find, the assistant can decline the lookup. In list mode it
-returns only `source_index` and `query_index`, both zero-based. Manager
-resolves them against the approved sources and the three queries already run.
-An unknown index or an extra field such as a new query or URL prevents the
-lookup. Single-pin mode keeps its existing choice of a single literal.
-Both use a single-line literal of at most 256 UTF-8 bytes. Manager provides
-the eligible query indices without renumbering them. If none qualify, it
-skips source selection and keeps the local results. A local Find phrase
-may have no exact match in upstream text.
+The assistant can decline or return two zero-based indices, `source_index`
+and `query_index`. Manager accepts only an eligible pair from the approved
+list and the three local Find queries. A new query, a URL or an extra field
+blocks dispatch. Only single-line phrases of up to 256 UTF-8 bytes qualify.
+If none qualify, the consultation continues with local results.
 
 Including planning and final ranking, a public consultation uses at most
 three model calls. Omit `--search-public` to keep a consultation local.
@@ -251,17 +207,11 @@ three model calls. Omit `--search-public` to keep a consultation local.
   Without it, only the root README.md, Markdown under `docs/` and any
   `SKILL.md` qualify. Each regular file may be at most 128 KiB. The worker
   checks its size and Git blob ID before using it.
-- **List mode** downloads repository files in alphabetical path order.
+- The worker downloads repository files in alphabetical path order.
   GitLab reads up to eight tree pages of 100 entries. Its tree omits file
   sizes, so an oversized file uses one attempt and the reserved bytes.
   A lookup uses at most 20 seconds within the session's pre-final budget.
   Document bodies are discarded after the scan.
-- **Single-pin mode** keeps Skills first, then alphabetical paths. When more
-  than 12 files qualify and path ranking is approved, Apps compares normalized
-  path words to the literal, preferring a full sequence, then distinct word
-  overlap. Ties and downloads retain the original order. The selected paths
-  can reveal the topic. The method reports `path_terms` only when the set
-  changes. A fixed window can miss a relevant document with a generic name.
 - Local ripgrep checks each downloaded body case-insensitively. The assistant
   receives up to 12 previews of 240 characters each from the first matching
   line, paper abstract or search snippet. It recommends at most five results
@@ -269,7 +219,7 @@ three model calls. Omit `--search-public` to keep a consultation local.
   include the combined rank, URL, path, revision and SHA-256. Never install or
   execute an upstream Skill from these results.
 - Inspect `public_search.selection` for the method and eligible and fetched
-  counts. In list mode `public_search.source` identifies the selected source and
+  counts. `public_search.source` identifies the selected source and
   `query_index` identifies the local Find call. Compare `matched` with
   `preview_count` and check `truncated`. A miss covers only the searched scope.
   A successful `query_exported: true` lookup sent the phrase to the service.
