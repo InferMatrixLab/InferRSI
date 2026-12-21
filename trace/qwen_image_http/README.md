@@ -17,6 +17,8 @@ Select **Qwen-Image 2.1 Turbo · HTTP baseline**. Task Profile shows the full CL
 invocation. In Request details choose the performance phase to exclude warmups
 and the independent accuracy call. Review shows the control and its metrics.
 
+![Single-device Task Profile from the measured baseline](../../docs/assets/qwen-image-http-910b2.png)
+
 ## What ran
 
 The [built-in task](../../src/inferrsi/benchmark/tasks/vllm-omni-qwen-image-npu/task.json)
@@ -39,7 +41,8 @@ Other runtime versions are in `extensions.versions`.
 | Image comparison | SSIM 0.997652 and PSNR 49.461 dB. The frozen minima are 0.99 and 40 dB |
 
 These intervals are nested. The HTTP clock includes receiving and parsing the JSON response.
-The first warmup took 78.317 s and is outside the reported median. A local CPython
+The first warmup took 78.317 s and is outside the reported median. The benchmark
+uses the mean of the two middle samples. Request details use nearest-rank P50. A local CPython
 `sys.monitoring` observer recorded client start times and durations from the original
 request return values and measured parent calls on the same host monotonic clock.
 This diagnostic can add overhead. Both server logs contained a multiprocessing

@@ -212,7 +212,8 @@ def test_http_baseline_opens_with_its_own_clock_and_single_control(browser, tmp_
         page.locator('[data-phase="performance"]').click()
         assert page.locator(".rchart button").count() == 6
         page.locator('nav [data-page="review"]').click()
-        assert "精度 PASS" in page.locator("#detail").inner_text()
+        result = page.locator("#detail .line.small")
+        assert "精度" in result.inner_text() and result.locator(".badge").inner_text() == "PASS"
         assert "未评估优化收益" in page.locator(".stats").inner_text()
     finally:
         page.close()
