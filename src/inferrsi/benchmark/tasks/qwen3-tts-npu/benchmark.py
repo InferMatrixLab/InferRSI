@@ -514,7 +514,12 @@ def assess(prepared, baseline, candidate, quality):
                 }
             )
             gain = (1 - cm["rtf"] / bm["rtf"]) * 100
-            if gain <= 0 or _exceeds(gates["min_improvement_pct"], gain):
+            minimum = gates["min_improvement_pct"]
+            # Subtracting a ratio near 1 can lose precision for small gains.
+            # Below a target of 1e-12 percentage points, any positive gain passes.
+            if gain <= 0 or (
+                gain < minimum and not math.isclose(gain, minimum, rel_tol=1e-12, abs_tol=1e-12)
+            ):
                 failed.append("RTF gain gate failed at concurrency " + str(bc["concurrency"]))
             max_ttfa = bm["ttfa_median_ms"] * (1 + gates["max_ttfa_regression_pct"] / 100)
             if _exceeds(cm["ttfa_median_ms"], max_ttfa):
