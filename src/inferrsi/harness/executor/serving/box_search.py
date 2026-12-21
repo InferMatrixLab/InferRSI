@@ -2891,7 +2891,7 @@ def execute_service_search(
         pd_requested = isinstance(native, dict) and "pd" in native
         if pd_requested and (
             fallback_reason or resident_enabled or not isinstance(selected_spec, LocalBoxSearchSpec)
-            or settings.get("box_zygote", {}).get("enabled")
+            or (settings.get("box_zygote") or {}).get("enabled")
         ):
             result["fallback_reason"] = fallback_reason or "incompatible_pd_profile"
             raise BoxSearchError("restart_required: PD search was not admitted")

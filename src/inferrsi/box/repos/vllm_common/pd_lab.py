@@ -36,6 +36,7 @@ def _verify_transfers(records, receipts):
     received = dict(receipts[D]["requests"])
     require(len(records) == len(sent) == len(received), "unaccounted PD traffic")
     by_producer = {row["remote_request_id"]: key for key, row in received.items()}
+    require(len(by_producer) == len(received), "duplicate PD remote_request_id")
     for record in records:
         p_id = record["p_req_id"]
         d_id = by_producer.get(p_id)
@@ -146,6 +147,7 @@ class DisaggregatedPDLab:
             for side in self.sides.values():
                 side.workers(deadline)
             require(prefill.engine_id != decode_side.engine_id, "ambiguous PD engine identity")
+            self._seed_sources(deadline)
             self.proxy = PDProxy(
                 prefill, decode_side, prefill.engine_id, self.timeout, self.healthy
             )
@@ -233,7 +235,7 @@ class DisaggregatedPDLab:
             **{name: asdict(side._identity) for name, side in self.sides.items()},
         )
 
-    def _source(self, command):
+    def _observe_module(self, command):
         module = command.payload["module"]
         details, ranks = None, {}
         for name, side in self.sides.items():
@@ -252,8 +254,24 @@ class DisaggregatedPDLab:
                 )
             else:
                 details = item
-            self._sources[name, module] = (item["source_hash"], item["bindings"])
+            previous = self._sources.get((name, module))
+            current = (item["source_hash"], item["bindings"])
+            if previous is not None:
+                require(current == previous, "PD source drifted without a mutation")
+            self._sources[name, module] = current
             ranks.update(_ranks(name, item))
+        return details, ranks
+
+    def _seed_sources(self, deadline):
+        for module in sorted(self.loaded[P] | self.loaded[D]):
+            probe = Command(
+                "source", uuid4().hex, uuid4().hex, deadline, self._identity, {"module": module}
+            )
+            details, _ = self._observe_module(probe)
+            require(details is not None, "unresolved PD module source")
+
+    def _source(self, command):
+        details, ranks = self._observe_module(command)
         if details is None:
             return receipt(command, self._identity, "restart_required")
         return receipt(
@@ -283,12 +301,12 @@ class DisaggregatedPDLab:
                     or edit.instance_id != self._identity.instance_id
                     or edit.generation != self._identity.generation
                     or edit.module not in self.loaded[P] | self.loaded[D]
-                    or any(
-                        (name, edit.module) not in self._sources
-                        for name in self.sides
-                        if edit.module in self.loaded[name]
-                    )
                     for edit in edits
+                )
+                or any(
+                    (name, mod) not in self._sources
+                    for name in self.sides
+                    for mod in self.loaded[name]
                 )
                 or set(command.payload) & {"rebuild", "sizes", "release_old"}
             ):

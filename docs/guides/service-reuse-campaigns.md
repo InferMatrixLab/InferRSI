@@ -372,7 +372,7 @@ integer bound in MB. In this mode, both before launch and after cleanup,
 each device must be within its bound and the same snapshot must explicitly
 report no running processes on it. A missing process table blocks reuse.
 Keep the bounds fixed across cold and hot runs. Inspect `baseline_hbm_mb`,
-`limit_hbm_mb` and `last_hbm_mb` in each role's resource receipt.
+`limit_hbm_mb`, `last_hbm_mb` and `idle_verified` in each role's resource receipt.
 
 After the independent baseline and diagnosis, run the
 `session screen-candidates` command above. Only the loopback proxy receives

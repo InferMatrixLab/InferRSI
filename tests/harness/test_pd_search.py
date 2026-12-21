@@ -41,6 +41,8 @@ def test_cleanup_requires_both_hbm_and_ports(monkeypatch):
     assert result["prefill"]["hbm_released"] and not result["prefill"]["transport_closed"]
     assert result["decode"]["transport_closed"] and not result["decode"]["hbm_released"]
     assert result["decode"]["last_hbm_mb"] == {"2": 3}
+    assert result["prefill"]["idle_verified"] is None
+    assert result["decode"]["idle_verified"] is None
 
 
 def test_idle_envelope_requires_positive_process_and_memory_evidence(monkeypatch):
@@ -63,17 +65,24 @@ def test_idle_envelope_requires_positive_process_and_memory_evidence(monkeypatch
     info.stdout = table.replace("9 /", "10 /") + idle
     result = verify_resources(plan, baseline, 0)
     assert result["decode"]["hbm_released"] and result["decode"]["require_idle"]
+    assert result["decode"]["idle_verified"] is True
     assert result["decode"]["last_hbm_mb"] == result["decode"]["limit_hbm_mb"] == {"2": 10}
     info.stdout = table.replace("9 /", "11 /") + idle
     assert pd_search._baseline(plan, (1, 2)) is None
-    assert not verify_resources(plan, baseline, 0)["decode"]["hbm_released"]
+    over_limit = verify_resources(plan, baseline, 0)
+    assert not over_limit["decode"]["hbm_released"]
+    assert over_limit["decode"]["idle_verified"] is True
     for missing in ("", idle.replace("NPU 2", "NPU 20")):
         info.stdout = table + missing
         assert pd_search._baseline(plan, (1, 2)) is None
-        assert not verify_resources(plan, baseline, 0)["prefill"]["hbm_released"]
+        missing_res = verify_resources(plan, baseline, 0)
+        assert not missing_res["prefill"]["hbm_released"]
+        assert missing_res["prefill"]["idle_verified"] is False
     info.returncode = 1
     info.stdout = table + idle
-    assert not verify_resources(plan, baseline, 0)["decode"]["hbm_released"]
+    failed_res = verify_resources(plan, baseline, 0)
+    assert not failed_res["decode"]["hbm_released"]
+    assert failed_res["decode"]["idle_verified"] is False
 
 
 def test_only_eager_local_worker_profiles_with_exclusive_devices_can_enroll():
@@ -139,3 +148,53 @@ def test_only_eager_local_worker_profiles_with_exclusive_devices_can_enroll():
     spec.modules[0].role = "core"
     with pytest.raises(ValueError):
         validate_pd(spec)
+
+
+def test_build_lab_trims_visible_device_whitespace_and_rejects_mismatched_tokens(
+    tmp_path, monkeypatch
+):
+    from inferrsi.box.protocol import BoxError
+    from inferrsi.harness.executor.serving import pd_search
+    from inferrsi.harness.executor.serving.pd_search import ManagedPDSearch
+
+    profile = SimpleNamespace(
+        participant="pd",
+        drain_seconds=10,
+        modules=(
+            SimpleNamespace(
+                module="vllm_ascend.layer",
+                module_path="vllm_ascend/layer.py",
+                role="worker",
+                targets=("forward",),
+            ),
+        ),
+        native_serve={
+            "backend": "vllm_ascend",
+            "model": "m",
+            "executable": "vllm",
+            "serve_args": [],
+            "engine_args": {},
+            "env": {},
+            "default_sampling_params": {"temperature": 0},
+            "pd": {
+                "prefill": {"devices": [0, 1], "kv_port": 4096},
+                "decode": {"devices": [2, 3], "kv_port": 4097},
+                "kv_lease_duration": 30,
+            },
+        },
+    )
+    owner = ManagedPDSearch(tmp_path, profile, {"sampling": {"stage_timeout_seconds": 30}}, None)
+    monkeypatch.setattr(pd_search, "discover_ascend_container_devices", lambda: None)
+    monkeypatch.setattr(
+        pd_search, "probe_ascend_hbm_mb", lambda devices, **kw: {str(i): 0 for i in devices}
+    )
+    monkeypatch.setattr(pd_search, "_port_free", lambda _port: True)
+
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", " 0 , 1 , 2 , 3 ")
+    lab = owner._build_lab(tmp_path, {}, {"role": "parent"}, lambda: None)
+    assert lab.sides["prefill"].config.env["ASCEND_RT_VISIBLE_DEVICES"] == "0,1"
+    assert lab.sides["decode"].config.env["ASCEND_RT_VISIBLE_DEVICES"] == "2,3"
+
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1,2")
+    with pytest.raises(BoxError, match="assigned set"):
+        owner._build_lab(tmp_path, {}, {"role": "parent"}, lambda: None)

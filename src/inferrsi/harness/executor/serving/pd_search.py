@@ -147,13 +147,14 @@ def _baseline(plan, devices):
 
 def verify_resources(plan, baseline, deadline):
     limits = plan.get("idle_hbm_mb", baseline)
+    require_idle = "idle_hbm_mb" in plan
     devices = tuple(int(i) for i in baseline)
     last = None
     while True:
         now = probe_ascend_hbm_mb(
             devices,
             timeout_seconds=max(0.01, deadline - monotonic()),
-            require_idle="idle_hbm_mb" in plan,
+            require_idle=require_idle,
         )
         if now is not None:
             last = now
@@ -168,7 +169,8 @@ def verify_resources(plan, baseline, deadline):
                 "baseline_hbm_mb": {k: baseline[k] for k in keys},
                 "limit_hbm_mb": {k: limits[k] for k in keys},
                 "last_hbm_mb": {k: last[k] for k in keys} if last else None,
-                "require_idle": "idle_hbm_mb" in plan,
+                "require_idle": require_idle,
+                "idle_verified": (now is not None) if require_idle else None,
             }
         if all(r["hbm_released"] and r["transport_closed"] for r in result.values()):
             return result
@@ -188,7 +190,12 @@ class ManagedPDSearch(NativeVllmBoxSearch):
         devices = tuple(plan[P]["devices"] + plan[D]["devices"])
         if error or not visible or set(visible) != set(devices):
             raise BoxError("restart_required", "PD devices differ from the assigned set")
-        logical = dict(zip(visible, os.environ.get("ASCEND_RT_VISIBLE_DEVICES", "").split(",")))
+        raw_visible = [
+            token.strip()
+            for token in os.environ.get("ASCEND_RT_VISIBLE_DEVICES", "").split(",")
+            if token.strip()
+        ]
+        logical = dict(zip(visible, raw_visible)) if len(raw_visible) == len(visible) else {}
         if len(logical) != len(devices):
             raise BoxError("restart_required", "PD needs explicit runtime-visible devices")
         baseline = _baseline(plan, devices)

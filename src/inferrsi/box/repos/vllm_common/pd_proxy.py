@@ -95,9 +95,13 @@ class PDProxy:
                 if proxy.state != "SERVING" or not proxy.healthy():
                     self.send_error(503)
                     return
-                status, data = proxy.decode._request_raw(
-                    "GET", self.path, deadline=monotonic() + proxy.timeout
-                )
+                try:
+                    status, data = proxy.decode._request_raw(
+                        "GET", self.path, deadline=monotonic() + proxy.timeout
+                    )
+                except (OSError, HTTPException, BoxError):
+                    self.send_error(503)
+                    return
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()

@@ -237,3 +237,144 @@ def test_one_failed_role_or_incomplete_cleanup_is_group_wide():
     assert not lab.cleanup(monotonic() + 1)
     assert lab.isolated and not lab.cleanup_proof["domain_empty"]
     assert lab.cleanup_proof[P]["domain_empty"]
+
+
+def test_verify_transfers_rejects_duplicate_remote_request_id():
+    records = [
+        dict(p_req_id="p1", d_prefix="d1", remote_engine_id="producer", remote_block_ids=[[1]]),
+        dict(p_req_id="p2", d_prefix="d2", remote_engine_id="producer", remote_block_ids=[[2]]),
+    ]
+    producer = dict(
+        engine_id="producer",
+        requests={
+            "p1": dict(finished_sending=True, offered_blocks=1),
+            "p2": dict(finished_sending=True, offered_blocks=1),
+        },
+    )
+    row = dict(
+        remote_request_id="p1",
+        consumed=True,
+        failed=False,
+        status="FINISHED_STOPPED",
+        external_tokens=4,
+    )
+    with pytest.raises(BoxError, match="duplicate"):
+        _verify_transfers(
+            records, {P: producer, D: {"requests": {"d1-00000001": row, "d2-00000002": row}}}
+        )
+
+
+def test_proxy_get_returns_503_when_decode_backend_drops():
+    class DroppingDecode:
+        def _request_raw(self, *args, **kwargs):
+            raise OSError("decode uds gone")
+
+    proxy = PDProxy(None, DroppingDecode(), "engine", 3, lambda: True)
+    deadline = monotonic() + 5
+    url = proxy.listen() + "/health"
+    proxy.resume(1, serving=True)
+    try:
+        with pytest.raises(HTTPError) as caught:
+            urlopen(url, timeout=4)
+        assert caught.value.code == 503
+    finally:
+        assert proxy.close(deadline)
+
+
+def test_start_seeds_sources_and_rejects_cross_role_divergence():
+    from inferrsi.box.protocol import Identity, encode, receipt
+
+    def make_side(role_name, engine_id, loaded, hashes):
+        identity = Identity(f"inst-{role_name}", "lease", "worker-0", 0, f"act-{role_name}")
+
+        class FakeParticipants:
+            def source(self, cmd):
+                mod = cmd.payload["module"]
+                doc = receipt(
+                    cmd,
+                    identity,
+                    "ok",
+                    phase="observed",
+                    details={
+                        "registered": True,
+                        "source_hash": hashes[mod],
+                        "bindings": {f"{mod}:f": {"code_hash": hashes[mod]}},
+                        "patch_stack": [],
+                        "participants": {
+                            "workers/rank0": {
+                                "rank": 0,
+                                "pid": 100,
+                                "activation_id": f"act-{role_name}",
+                            }
+                        },
+                    },
+                )
+                return encode(doc), identity
+
+        return SimpleNamespace(
+            config=SimpleNamespace(
+                model="m",
+                allowed_modules=("vllm_ascend.p", "vllm_ascend.d", "vllm_ascend.s"),
+                allowed_targets=("vllm_ascend.p:f", "vllm_ascend.d:f", "vllm_ascend.s:f"),
+            ),
+            _identity=identity,
+            _process=SimpleNamespace(pid=100),
+            _owner={"pid": 100},
+            _uds_path=None,
+            _participants=FakeParticipants(),
+            engine_id=engine_id,
+            startup={"workers": [{"rank": 0, "pid": 100, "managed_modules": list(loaded)}]},
+            start=lambda _deadline: identity,
+            pause=lambda _deadline: {"engine_id": engine_id, "requests": {}, "clean": True},
+            workers=lambda _deadline: {},
+            resume=lambda _deadline: None,
+            healthy=lambda: True,
+            cleanup=lambda _deadline: None,
+            cleanup_proof={"domain_empty": True},
+        )
+
+    resources = dict(hbm_released=True, transport_closed=True)
+    p_side = make_side(
+        P,
+        "eng-p",
+        ("vllm_ascend.p", "vllm_ascend.s"),
+        {"vllm_ascend.p": "hp", "vllm_ascend.s": "hs"},
+    )
+    d_side = make_side(
+        D,
+        "eng-d",
+        ("vllm_ascend.d", "vllm_ascend.s"),
+        {"vllm_ascend.d": "hd", "vllm_ascend.s": "hs"},
+    )
+    lab = DisaggregatedPDLab(
+        p_side, d_side, "lease", timeout=5, cleanup_resources=lambda _: {P: resources, D: resources}
+    )
+    deadline = monotonic() + 5
+    try:
+        lab.start(deadline)
+        assert (P, "vllm_ascend.p") in lab._sources
+        assert (D, "vllm_ascend.d") in lab._sources
+        assert (P, "vllm_ascend.s") in lab._sources
+        assert (D, "vllm_ascend.s") in lab._sources
+    finally:
+        assert lab.cleanup(deadline)
+
+    p_bad = make_side(
+        P,
+        "eng-p",
+        ("vllm_ascend.p", "vllm_ascend.s"),
+        {"vllm_ascend.p": "hp", "vllm_ascend.s": "hs-a"},
+    )
+    d_bad = make_side(
+        D,
+        "eng-d",
+        ("vllm_ascend.d", "vllm_ascend.s"),
+        {"vllm_ascend.d": "hd", "vllm_ascend.s": "hs-b"},
+    )
+    bad_lab = DisaggregatedPDLab(
+        p_bad, d_bad, "lease", timeout=5, cleanup_resources=lambda _: {P: resources, D: resources}
+    )
+    with pytest.raises(BoxError, match="PD preflight rejected"):
+        bad_lab.start(deadline)
+    assert bad_lab.isolated
+    assert bad_lab.cleanup(deadline)
