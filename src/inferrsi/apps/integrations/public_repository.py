@@ -142,6 +142,15 @@ def approved_sources(root):
     return _catalog(grant)
 
 
+def recipient_approval(project_id, policy, recipient):
+    """Bind the approval to the same file read that authorized this recipient."""
+    grant = _approved_grant(project_id, policy)
+    if (not grant or not isinstance(recipient, dict) or not recipient.get("model")
+            or grant.get("recipient") != recipient):
+        return None
+    return grant_digest(grant)
+
+
 def approval(project_id, spec):
     if not isinstance(spec, (str, dict)):
         return None

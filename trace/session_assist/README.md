@@ -77,13 +77,15 @@ scope is fetched. The assistant cannot add a source or run a second search.
 
 ### Operator approval
 
-A system administrator reviews the licence and decides whether short excerpts
-may be shared with the model chosen for each consultation. The grant binds
-the checkout, runtime user and source. It does not bind a model or endpoint.
-For example, a caller can switch from Codex to a compatible endpoint with
-`--provider-base-url` and `--model` without changing the grant. If only certain
-providers may receive excerpts, enforce that restriction on the host before
-enabling public lookup.
+A human administrator reviews each source and provisions the grant outside
+the agent workflow. The grant applies to one checkout and runtime user. It
+also names the permitted recipient of previews. For a Chat Completions service
+set `recipient` to the exact model and final endpoint including
+`/chat/completions`. For Codex set `{"adapter":"codex","model":"gpt-6.2-sol"}`
+only on a host where the administrator controls the CLI installation and its
+routing. This trusts the local Codex adapter, not a verified downstream URL.
+A missing or different recipient leaves local Find available and blocks
+public lookup. Changing a list grant requires renewed intake approval.
 
 On POSIX, provision a root-owned JSON file of at most 8 KiB under
 `/etc/inferrsi/public-repositories/<project-id>.json`. Use a mode such as
@@ -102,6 +104,7 @@ requires these common fields for either option.
 | `uid` | Numeric non-root user ID permitted to run the lookup |
 | `project` | Absolute resolved project checkout path |
 | `checkout` | Object returned by [checkout_identity(root)](../src/inferrsi/apps/integrations/project_binding.py) |
+| `recipient` | For example `{"adapter":"chat","model":"my-model","endpoint":"https://models.example.org/v1/chat/completions"}` |
 | `allow_model_previews` | Boolean `true` after approval of model access |
 
 **Approved list.** Add the following fields to the same object. Replace each

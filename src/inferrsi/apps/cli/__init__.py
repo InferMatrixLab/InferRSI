@@ -289,7 +289,7 @@ def _session_assist(args, argument_parser):
     from ...harness.manager import consult_session
     from ...knowledge.atomic.knowledge_find import require_find_limit
     from ..integrations.external_channels import assistant_channels
-    from ..integrations.session_assist import make_provider
+    from ..integrations.session_assist import make_provider, preview_recipient
 
     if args.search_public:
         from .atomic_knowledge import AtomicKnowledgeCLI
@@ -314,9 +314,14 @@ def _session_assist(args, argument_parser):
             raise ValueError("Expected a scoped Read from Find")
         return _session_read(argument_parser.parse_args(argv))
 
+    registry_for = None
+    if args.search_public:
+        recipient = preview_recipient(model=args.model, base_url=args.provider_base_url,
+                                      api_key_env=args.api_key_env)
+        registry_for = partial(assistant_channels, recipient=recipient)
     return consult_session(args.session, args.question, provider=provider, find=find, read=read,
                            advice=args.advice,
-                           public_registry_for=assistant_channels if args.search_public else None)
+                           public_registry_for=registry_for)
 
 
 def _session_request(args):

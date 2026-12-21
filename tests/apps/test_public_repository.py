@@ -25,6 +25,7 @@ _SHA = "a" * 40
 _TREE = "b" * 40
 _SPEC = f"example/engine@{_SHA}:docs"
 _ARGS = ["--public-repo", _SPEC]
+_RECIPIENT = {"adapter": "codex", "model": "gpt-6.2-sol"}
 
 
 def _grant(monkeypatch, root, spec=_SPEC):
@@ -38,6 +39,7 @@ def _grant(monkeypatch, root, spec=_SPEC):
     path.write_text(json.dumps({
         "uid": 1051, "project": str(root.resolve()), "checkout": checkout_identity(root),
         "source": spec, "license_path": "LICENSE", "allow_model_previews": True,
+        "recipient": _RECIPIENT,
     }))
     path.chmod(0o600)
     return path
@@ -803,7 +805,7 @@ def test_github_sources_are_confined_to_explicit_discovery(monkeypatch, tmp_path
     monkeypatch.setattr(public, "_run_until", _no_network)
     policy = public.approved_sources(tmp_path)
     assert not external_channels(root=tmp_path).discovery_names()
-    registry = assistant_channels(grant.stem, policy)
+    registry = assistant_channels(grant.stem, policy, recipient=_RECIPIENT)
     assert registry.discovery_names() == (_OTHER, _SPEC)
     assert not registry.for_backend("ascend") and not registry.ungated()
     assert registry.named(_OTHER) is None
@@ -812,7 +814,7 @@ def test_github_sources_are_confined_to_explicit_discovery(monkeypatch, tmp_path
     result = registry.discover(_SPEC + "/extra", "q", deadline=time.monotonic() + 2, limit=1)
     assert result.record["state"] == "not_enabled"
     grant.unlink()
-    assert not assistant_channels(grant.stem, policy).discovery_names()
+    assert not assistant_channels(grant.stem, policy, recipient=_RECIPIENT).discovery_names()
     result = registry.discover(_SPEC, "q", deadline=time.monotonic() + 2, limit=1)
     assert result.record["state"] == "not_enabled"
 
@@ -826,3 +828,65 @@ def test_no_eligible_query_skips_selection_and_discovery():
         queries=["a\nb", "中" * 86, "x" * 257],
     )
     assert not previews and report["reason"] == "invalid_literal"
+
+
+def test_recipient_binding_permits_only_approved_previews(project, capsys, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    calls = []
+    answers = iter([["inference", "cache", "kernel"], {"source_index": 1, "query_index": 1},
+                    [0], ["inference", "cache", "kernel"], [0, 1, 2, 3, 4],
+                    ["inference", "cache", "kernel"], [0, 1, 2, 3, 4]])
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((self.path, request))
+            message = {"content": json.dumps({"action": next(answers)})}
+            body = json.dumps({"choices": [{"message": message}]}).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Endpoint) as server:
+        root = f"http://127.0.0.1:{server.server_port}"
+        path = _catalog_grant(monkeypatch, project[0])
+        grant = json.loads(path.read_text())
+        grant["recipient"] = {"adapter": "chat", "model": "approved",
+                              "endpoint": root + "/allowed/chat/completions"}
+        path.write_text(json.dumps(grant))
+        start(project, capsys, extra=["--public-sources"])
+        monkeypatch.setattr(public, "_run_until", _inline_snapshot)
+        monkeypatch.setattr(shutil, "which", lambda _: "rg")
+        monkeypatch.setattr(public, "_snippet", lambda body, term, deadline: body)
+        data = {"docs/a.md": b"cache excerpt-marker"}
+        requests = _source(monkeypatch, [_blob("LICENSE", b"terms"),
+                                         _blob("docs/a.md", data["docs/a.md"])], data)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for endpoint, model, allowed in [
+                ("/allowed", "approved", True),
+                ("/denied", "approved", False),
+                ("/allowed", "other-model", False),
+            ]:
+                before = len(calls)
+                assert cli.main(_assist(project, "--search-public", "--provider-base-url",
+                                        root + endpoint, "--model", model)) == 0
+                result = json.loads(capsys.readouterr().out)
+                assert result["items"] and len(result["references"]) == 3
+                assert len(requests) == 3
+                exchange = calls[before:]
+                assert len(exchange) == (3 if allowed else 2)
+                assert all(url == endpoint + "/chat/completions" for url, _ in exchange)
+                assert ("excerpt-marker" in json.dumps(exchange)) == allowed
+                assert result["public_search"]["state"] == ("ok" if allowed else "not_enabled")
+                receipt = read_retained(project[3], result["public_search"]["reference"])
+                assert "excerpt-marker" not in json.dumps(receipt)
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)

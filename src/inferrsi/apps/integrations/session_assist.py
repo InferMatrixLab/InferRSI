@@ -174,6 +174,14 @@ def _chat(stage, payload, *, model, effort, endpoint, key_env, deadline):
     return reply["action"]
 
 
+def preview_recipient(*, model=None, base_url=None, api_key_env=None):
+    """Identify the transport and model without exposing a key or its environment."""
+    if base_url is None:
+        return {"adapter": "codex", "model": model or _DEFAULT_CODEX_MODEL}
+    endpoint, _ = chat_endpoint(base_url, api_key_env)
+    return {"adapter": "chat", "endpoint": endpoint, "model": model}
+
+
 def make_provider(*, model=None, effort=None, base_url=None, api_key_env=None):
     """Select a transport once; all stages in this consultation use the same model."""
     if model is not None and not model.strip():

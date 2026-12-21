@@ -73,11 +73,11 @@ def external_channels(
     )
 
 
-def assistant_channels(project_id: str, policy: str | dict) -> ChannelRegistry:
+def assistant_channels(project_id: str, policy: str | dict, *, recipient: dict) -> ChannelRegistry:
     """Register the frozen public pins only for an explicit assistant consultation."""
-    from .public_repository import GitHubSource, approval
+    from .public_repository import GitHubSource, recipient_approval
 
-    expected = approval(project_id, policy)
+    expected = recipient_approval(project_id, policy, recipient)
     if expected is None:
         return ChannelRegistry()
     pins = [e["source"] for e in policy["sources"]] if isinstance(policy, dict) else [policy]
