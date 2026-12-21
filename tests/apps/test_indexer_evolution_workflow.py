@@ -20,6 +20,7 @@ from inferrsi.knowledge.ranking_policy import (
 )
 from tests.fixtures.service_reuse import begin
 from tests.fixtures.service_reuse import campaign as campaign
+from tests.fixtures.skill_catalog import reuse_checkout_catalog
 from tests.fixtures.skill_yaml import reuse_skill_yaml as reuse_skill_yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -85,7 +86,7 @@ def test_cli_deterministic_evolution_runs_end_to_end_on_dev_fixture(tmp_path, ca
     )
     out_dir = tmp_path / "evo_out"
 
-    code = main([
+    args = [
         "benchmarks",
         "indexer-evolve",
         "--dev-queries", str(DEV_FIXTURE),
@@ -98,7 +99,9 @@ def test_cli_deterministic_evolution_runs_end_to_end_on_dev_fixture(tmp_path, ca
         "--call-reservation-units", "1",
         "--installed-library",
         "--output", str(out_dir),
-    ])
+    ]
+    with reuse_checkout_catalog():
+        code = main(args)
     assert code == 0
     stdout_doc = json.loads(capsys.readouterr().out)
     written_doc = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
