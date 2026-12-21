@@ -13,7 +13,9 @@ def test_box_depends_only_on_itself_and_the_standard_library():
         relative = source.relative_to(package).parts
         depth = len(relative)
         allowed = sys.stdlib_module_names
-        if relative[:2] == ("repos", "vllm_ascend"):
+        if relative == ("repos", "vllm_common", "vllm_entrypoint.py"):
+            allowed = allowed | {"fastapi", "vllm"}
+        elif relative[:2] == ("repos", "vllm_ascend"):
             allowed = allowed | {"torch", "vllm", "vllm_ascend"}
         elif relative[:2] == ("repos", "vllm_omni"):
             allowed = allowed | {"torch", "vllm", "vllm_ascend", "vllm_omni"}
@@ -44,6 +46,17 @@ def _run_import_probe(code: str) -> None:
         check=False,
     )
     assert result.returncode == 0, f"exit {result.returncode}: {result.stderr}"
+
+
+def test_vllm_common_entrypoint_imports_without_engine_dependencies():
+    _run_import_probe(
+        "import sys; "
+        "import inferrsi.box.repos.vllm_common as vc; "
+        "import inferrsi.box.repos.vllm_common.vllm_entrypoint as ve; "
+        "assert hasattr(vc, 'NativeHttpVllmLab'); "
+        "assert hasattr(ve, 'attach_box_collective_rpc'); "
+        "assert not {'fastapi', 'torch', 'vllm'}.intersection(sys.modules)"
+    )
 
 
 def test_vllm_ascend_adapter_imports_without_engine_dependencies():

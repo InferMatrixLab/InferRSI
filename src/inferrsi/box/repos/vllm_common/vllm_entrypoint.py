@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
-import importlib
 import json
 import math
 import os
@@ -277,19 +276,31 @@ def _try_import_launcher(loader: Callable[[], Any], module_name: str) -> Any | N
         raise
 
 
+def _load_launchers_app() -> Any:
+    import vllm.entrypoints.launchers.app as module
+
+    return module
+
+
+def _load_launchers_api_server_entry() -> Any:
+    import vllm.entrypoints.launchers.api_server.entry as module
+
+    return module
+
+
+def _load_legacy_api_server() -> Any:
+    import vllm.entrypoints.openai.api_server as module
+
+    return module
+
+
 def install_build_app_hook(*, token: str | None = None) -> tuple[str, ...]:
     """Wrap vLLM's ``build_app`` entrypoint(s) to register ``POST /_box/collective_rpc``."""
     expected_token = _resolve_token(token)
     hooked: list[str] = []
     primary_loaders: tuple[tuple[str, Callable[[], Any]], ...] = (
-        (
-            "vllm.entrypoints.launchers.app",
-            lambda: importlib.import_module("vllm.entrypoints.launchers.app"),
-        ),
-        (
-            "vllm.entrypoints.launchers.api_server.entry",
-            lambda: importlib.import_module("vllm.entrypoints.launchers.api_server.entry"),
-        ),
+        ("vllm.entrypoints.launchers.app", _load_launchers_app),
+        ("vllm.entrypoints.launchers.api_server.entry", _load_launchers_api_server_entry),
     )
     for mod_name, loader in primary_loaders:
         module = _try_import_launcher(loader, mod_name)
@@ -298,10 +309,7 @@ def install_build_app_hook(*, token: str | None = None) -> tuple[str, ...]:
 
     if not hooked:
         legacy_name = "vllm.entrypoints.openai.api_server"
-        legacy = _try_import_launcher(
-            lambda: importlib.import_module("vllm.entrypoints.openai.api_server"),
-            legacy_name,
-        )
+        legacy = _try_import_launcher(_load_legacy_api_server, legacy_name)
         if legacy is not None and _wrap_module_build_app(legacy, expected_token):
             hooked.append(legacy_name)
 
