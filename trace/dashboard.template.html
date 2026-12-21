@@ -1,0 +1,980 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>InferRSI · Task Profile</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#192839;--secondary:#55677c;--muted:#627488;--line:#dfe5e9;--paper:#fff;--teal:#076e66;--blue:#335ba9;--pale:#e0f4ef;--red:#a13e3d;--gold:#926012}
+body{margin:0;background:#f4f6f8;color:var(--ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+button,select,input{font:inherit;color:inherit;border:1px solid var(--line);background:var(--paper);border-radius:8px;padding:7px 12px;max-width:100%}
+button,select,summary{cursor:pointer}button:hover,select:hover{border-color:#86b4af;background:#f4faf9}
+button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #72b8ad;outline-offset:2px}
+header{background:#112437;color:#fff}.bar,main{max-width:1336px;padding:0 36px;margin:auto}
+.bar{display:flex;align-items:center;gap:36px;min-height:68px}.brand,nav,.line,.filters,.legend{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.brand{font-size:18px;letter-spacing:-.4px;font-weight:700}.brand span{color:#98adc2;font-weight:400}svg{flex-shrink:0}
+nav{gap:24px}nav button{background:none;border:0;border-bottom:3px solid transparent;color:#b9c9d8;border-radius:0;padding:22px 3px 19px;font-weight:500}
+nav button.on,nav button:hover{border-color:#60d2bb;background:none;color:white}
+.rev{margin-left:auto;display:flex;align-items:center;gap:8px;color:#bbcad6;font-size:12px}.rev i{height:7px;width:7px;border-radius:50%;background:#78d9be}
+main{padding-block:28px 45px}h1,h2,h3,p{margin:0}h1{font-size:26px;font-weight:650;letter-spacing:-.5px}h2{font-size:16px;font-weight:650}h3{font-size:14px}
+small,.small{font-size:12px;color:var(--muted)}.intro,.metric p{color:var(--secondary);font-size:13px}
+.line{justify-content:space-between}.headline{margin-bottom:20px}.headline select{font-weight:550;min-width:235px;padding:9px 16px}
+.panel,.stats{border:1px solid var(--line);background:var(--paper);border-radius:13px;min-width:0}
+.panel{padding:20px}.stats{display:grid;grid-template-columns:repeat(4,1fr);margin-bottom:18px}
+.metric{padding:17px 22px;min-width:0}.metric+.metric{border-left:1px solid var(--line)}
+.metric b{display:block;font:640 27px/1.45 -apple-system,BlinkMacSystemFont,sans-serif;letter-spacing:-.6px}
+.metric small{display:block;overflow-wrap:anywhere}.metric .word{font-size:19px;line-height:39px}
+code,.mono,.rounds button,.rev span{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;overflow-wrap:anywhere}
+.rounds{display:grid;grid-template-columns:repeat(auto-fit,minmax(49px,1fr));gap:7px;margin:17px 0}
+.rounds button{border:1px solid transparent;border-radius:6px;font-weight:650;padding:8px 2px}
+.rounds button[aria-pressed=true]{outline:2px solid #172a40;outline-offset:1px}
+.rounds button:hover{filter:brightness(.95)}.legend{gap:15px;font-size:12px;color:var(--secondary)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:baseline;background:currentColor}
+.badge{display:inline-block;font-size:12px;line-height:20px;padding:2px 8px;border-radius:6px;overflow-wrap:anywhere;font-weight:550}
+.teal{color:var(--teal);background:#d8efe9}.blue{color:var(--blue);background:#e5edfc}.red{color:var(--red);background:#fae5e2}
+.gold{color:var(--gold);background:#fcf0d6}.grey{color:var(--secondary);background:#e9edf2}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.06fr);gap:18px;margin:18px 0;align-items:start}
+.stack{display:grid;gap:16px;min-width:0}.filters{gap:6px}.filters button{border-color:transparent;background:none;font-size:13px;padding:5px 10px;color:var(--secondary)}
+.filters .on,.filters button:hover{background:var(--pale);color:var(--teal);font-weight:600}
+.tablebox{overflow:auto;margin-top:14px}.attempts{max-height:475px}table{border-collapse:separate;border-spacing:0;width:100%;font-size:13px;text-align:left}
+td,th{padding:11px 10px;border-bottom:1px solid #eef1f3;vertical-align:middle}
+th{font-weight:500;font-size:12px;background:#f5f7fa;color:var(--secondary);position:sticky;top:0;white-space:nowrap}
+tbody tr.active{background:#eff9f6}tbody tr.active td:first-child{box-shadow:inset 3px 0 var(--teal)}
+tbody tr[data-index]{cursor:pointer}tbody tr[data-index]:hover{background:#f1f7fa}
+td button{text-align:left;font-size:12px;border:0;padding:0;background:none;color:var(--blue);font-weight:500}
+td code{display:block;font-size:12px;line-height:1.5;min-width:105px}.wrap,.prose,td{overflow-wrap:anywhere}
+.prose{font-size:13px;color:#364a61;line-height:1.65;margin-top:5px}
+.hint{background:#f6f8fa;padding:11px 13px;border-radius:8px;font-size:13px;overflow-wrap:anywhere}
+.detail>section,details{border-top:1px solid var(--line);margin-top:14px;padding-top:13px}
+.detail .line{justify-content:flex-start}.detail .identity{font-size:15px;font-weight:600;margin:7px 0 12px}
+summary{font-size:13px;color:#2f526a;font-weight:550}
+a{color:var(--blue);text-decoration:none}a:hover{text-decoration:underline}
+.refs code{display:block;padding-top:8px}.legend span{white-space:nowrap}
+footer{font-size:12px;color:var(--muted);margin-top:22px}
+.gate{display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px}.gate .panel{display:grid;align-content:start;gap:10px}
+.empty{padding:29px 14px;text-align:center;color:var(--secondary)}.warn{background:#fff5df;color:#845819}
+@media(max-width:920px){.bar,main{padding-inline:18px}.bar{gap:20px}.rev{display:none}.split,.gate{grid-template-columns:1fr}.metric{padding:14px}.metric b{font-size:24px}.attempts{max-height:280px}.split .detail{grid-row:1}}
+@media(max-width:650px){.bar{flex-direction:column;align-items:start;gap:7px;padding-top:13px}nav{gap:20px}nav button{padding:8px 0 10px}main{padding-top:18px}.panel{padding:14px}
+.stats{grid-template-columns:1fr 1fr}.metric:nth-child(3){border-left:0}.metric:nth-child(n+3){border-top:1px solid var(--line)}
+h1{font-size:23px}.headline select{width:100%}.filters{gap:0}.headline .line{width:100%}.tablebox{max-width:100%}th,td{padding:9px 7px}.rounds{grid-template-columns:repeat(auto-fit,minmax(42px,1fr))}.rounds button{padding:10px 0}.legend{gap:9px}}
+
+/* Task-relative wall clock */
+#view.profile{--border:#e3e9ee;--ink:#142639;--small:#576b80;--mint:#0b776b;--axis:#d9e1e7}
+main:has(.profile){max-width:1500px;padding:22px 32px 26px}
+.profile h1{font-size:24px;font-weight:680;letter-spacing:-.5px}
+.profile .headline{margin-bottom:14px}
+#view .ptitle{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.pselect{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+.pselect select{min-width:205px;font-size:13px}
+.pselect button{font-size:13px}
+.flex{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pmetrics{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));margin:0 0 14px;overflow:hidden}
+.pm{padding:12px 16px;position:relative;min-width:0}
+.pm+.pm{border-left:1px solid var(--border)}
+.pm .small{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.dot{display:inline-block;width:8px;height:8px;border-radius:3px;background:var(--tone);flex-shrink:0}
+.pm strong{letter-spacing:-.6px;font-weight:630;display:block;font-size:clamp(18px,1.8vw,25px);line-height:1.52;margin:1px 0}
+.pm .sub{font-size:12px;color:var(--small)}
+.focuscard{background:#173249;color:white}.focuscard .sub,.focuscard .small{color:#c9dfec}
+.pframe{padding:15px 18px 12px;overflow:hidden}
+.profile .filters{gap:3px}.profile .filters button{padding:4px 10px;font-size:12px}
+.ptop{margin-bottom:12px}.pframe h2{font-size:16px}.pframe .filters{align-items:center}
+.palloc{height:12px;display:flex;overflow:hidden;border-radius:4px;background:#eaf0f3;margin:8px 0 7px}
+.palloc span{display:block;background:var(--tone)}
+.pkey{gap:8px 18px;padding-bottom:12px;font-size:12px;color:var(--small)}
+.pkey span{display:inline-flex;align-items:center;gap:6px}
+.pkey b{font-weight:600;color:var(--ink)}
+.pgrid{display:grid;grid-template-columns:195px 55px minmax(0,1fr) 92px 92px 70px;align-items:center}
+.pgrid>div{min-width:0}
+.phead{background:#f2f6f9;color:var(--small);padding:7px 0;font-size:12px}
+.phead>div:first-child{padding-left:9px}
+.pnum{text-align:right;font-size:12px;padding-right:9px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.pgrid .copies{padding-right:16px}
+.paxis{display:flex;justify-content:space-between;align-items:center;position:relative;height:17px;white-space:nowrap;font-size:11px;font-variant-numeric:tabular-nums}
+.paxis span{position:absolute;transform:translateX(-50%)}.paxis span:first-child{transform:none}.paxis span:last-child{transform:translateX(-100%)}
+.prow{font-size:12px;min-height:24px;border-top:1px solid #eef2f5;line-height:1.3}
+.prow:hover{background:#f4f8fb}
+.plabel{display:flex;align-items:center;gap:7px;padding:2px 4px 2px 11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plabel span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pgroup{background:#f7f9fb;border-top:1px solid var(--border);border-left:3px solid var(--tone);padding:4px 7px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.pgroup b{font-size:12px;letter-spacing:.3px}.pgroup small{font-size:11px}
+.ptrack{height:100%;min-height:23px;position:relative;border-right:1px solid var(--axis);background-image:linear-gradient(to right,var(--axis) 1px,transparent 1px);background-size:12.5% 100%}
+.phit{display:block;position:absolute;border:0;background:var(--tone);height:13px;top:50%;transform:translateY(-50%);min-width:2px;max-width:100%;padding:0;border-radius:2px}
+.phit:hover,.phit:focus-visible{background:var(--tone);box-shadow:0 0 0 1px var(--ink);filter:saturate(1.25);z-index:5}
+.pmini{font-size:12px;color:var(--small);margin-top:10px}
+.pctext{font-weight:550}.phead .pctext{font-weight:400}
+.pnote{display:flex;align-items:flex-start;gap:10px;background:#f2f6f9;color:#42566a;padding:10px 12px;border-radius:8px;font-size:12px;line-height:1.6}
+.pnote b{color:var(--ink);white-space:nowrap}
+.pdetail{width:min(530px,94vw);border:1px solid var(--border);border-radius:16px;padding:22px;max-height:86vh;overflow:auto;color:var(--ink);box-shadow:0 22px 85px #15283f28}
+.pdetail::backdrop{background:#11253748}.pdetail h2{font-size:19px}
+.pdetail button{font-size:12px}.pdetail code{display:block;margin:4px 0}
+.pdetail hr{border:0;border-bottom:1px solid var(--border);margin:17px 0}
+.pair{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:6px 0;font-size:13px}
+.pair b{font-weight:550;text-align:right}
+.pchild{width:100%;text-align:left;margin-top:5px;display:flex;justify-content:space-between;gap:6px}
+.pchild span:last-child{white-space:nowrap}
+#ptip{position:fixed;z-index:10;pointer-events:none;max-width:min(350px,92vw);font-size:12px;color:white;background:#112b3f;box-shadow:0 5px 14px #0001;border-radius:6px;padding:8px 11px;line-height:1.7}
+.pnext{margin-top:14px}.pbody td{font-size:12px}
+.rchart{height:145px;display:flex;gap:2px;align-items:flex-end;margin:12px 0 9px;border-bottom:1px solid var(--line);position:relative;background:repeating-linear-gradient(to bottom,#e6edf2 0 1px, transparent 1px 25%)}
+.rchart button{background:var(--tone);border:0;flex:1 1 0;border-radius:3px 3px 0 0;padding:0;min-height:2px}.rchart button:hover{filter:brightness(.84)}
+.rchart i{position:absolute;left:0;right:0;border-top:1px dashed #375a76;pointer-events:none}
+.checklink{font-weight:550;padding:0 2px;border:none;background:transparent;color:#006f66;font-size:12px}
+.checklink:hover{color:#00524f;text-decoration:underline;background:transparent}
+.pnav{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.pnav button{font-size:12px;padding:5px 9px}.phead .tight{display:none}
+.roundcuts{height:28px;display:flex;align-items:center;position:relative;margin:1px 0}
+.cut{border:1px solid white;padding:0 2px;position:absolute;overflow:hidden;font-size:11px;border-radius:4px;background:#e1edf5;color:#314f67;white-space:nowrap;height:24px}
+.cut:nth-child(even){background:#ebeff6}.cut:hover{background:#c3dbe9}
+@media(max-width:1020px){.pgrid{grid-template-columns:158px 43px minmax(0,1fr) 77px 77px 60px}main:has(.profile){padding:15px}.pm{padding:11px 13px}.pmetrics{grid-template-columns:repeat(3,minmax(0,1fr))}.pm:nth-child(n+4){border-top:1px solid var(--border)}.pnum{font-size:11px}.profile .pselect select{min-width:150px}.pframe{padding:12px}.pkey{gap:5px 13px}.profile .filters button{padding:4px 6px}}
+@media(max-width:720px){.bar{flex-wrap:wrap;gap:5px;min-height:0;padding:12px 14px 0}nav{gap:13px}nav button{font-size:12px;padding:7px 0 10px}main:has(.profile){padding:13px 9px}.profile h1{font-size:21px}.profile .headline{margin-bottom:11px}.pselect{width:100%}.pselect select{width:auto;flex:auto;max-width:100%}.pm{padding:10px 8px}.pm strong{font-size:16px}.pm .small,.pm .sub{font-size:11px;white-space:normal}.pframe{padding:11px 7px}.phead .tight{display:inline}.phead .long,.paxis span:nth-child(even),.plabel .dot,.pgrid .copies,.pgrid .pctext{display:none}.pgrid{grid-template-columns:102px minmax(0,1fr) 60px 60px}.pgrid .pnum{padding-right:2px;font-size:10px}.plabel{padding:0 2px 0 4px;font-size:11px}.phead{font-size:11px}.phead>div:first-child{padding-left:3px}.paxis{font-size:9px}.paxis span:nth-child(3),.paxis span:nth-child(7){display:none}.ptrack{background-size:25% 100%;min-height:27px}.pkey span{font-size:11px}.pgroup{gap:8px}.pgroup small{font-size:10px}.pnote{display:block}.pnote b{display:block}.rchart{gap:1px}.pdetail{padding:15px}.pnav{gap:4px}}
+@media(max-width:390px){.pgrid{grid-template-columns:90px minmax(0,1fr) 54px 54px}.pselect button{font-size:11px;padding:6px}.pframe .filters button{font-size:11px}.pm .small,.pm .sub{font-size:10px}.pm strong{font-size:15px}.pm .small{gap:4px}nav{gap:10px}.phead{font-size:10px}}
+
+</style>
+</head>
+<body>
+<header><div class="bar">
+<div class="brand"><svg width="34" height="31" viewBox="0 0 34 31" fill="none" aria-hidden="true"><path d="M2 16H8L13 4L20 27L25 16H32" stroke="#6ed6be" stroke-width="3" stroke-linejoin="round"/><circle cx="25" cy="16" r="3" fill="#fff"/></svg>InferRSI <span>/ Trace</span></div>
+<nav aria-label="导航"><button data-page="profile">任务 Profile</button><button data-page="requests">请求明细</button><button data-page="review">优化回溯</button><button data-page="sources">来源目录</button><button data-page="learning">学习准入</button></nav>
+<div class="rev"><i></i> 离线快照 <span id="rev"></span></div>
+</div></header>
+<main><div id="view"></div><footer>只读快照 · 结论沿用来源记录。文件校验不代表独立复测。学习与发布需单独审核。</footer></main>
+<dialog id="spanDetails" class="pdetail"></dialog><div id="ptip" hidden></div>
+<script type="application/json" id="trace-data"><!--TRACE_DATA--></script>
+<script>
+'use strict';
+
+const data = JSON.parse(document.getElementById('trace-data').textContent),
+  view = document.getElementById('view');
+const esc = (v) =>
+  String(v ?? '—').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]
+  );
+const labels = {
+  adopted: ['采纳', 'teal'],
+  rolled_back: ['回滚', 'red'],
+  no_gain: ['无收益', 'gold'],
+  rejected: ['拒绝', 'grey'],
+  root: ['起始', 'grey'],
+  verify: ['验证', 'blue'],
+  final: ['独立终验', 'teal'],
+  control: ['对照', 'blue'],
+  loop: ['单轮', 'blue'],
+  PASS: ['PASS', 'teal'],
+  FAIL: ['FAIL', 'red'],
+  INCONCLUSIVE: ['INCONCLUSIVE', 'gold'],
+  LOSSY_CAVEAT: ['有损限制', 'gold'],
+  NOT_RUN: ['未测', 'grey'],
+  MARGINAL_BAND: ['临界', 'gold'],
+};
+const badge = (v, tone) =>
+  `<span class="badge ${tone || labels[v]?.[1] || 'grey'}">${esc(labels[v]?.[0] || v)}</span>`;
+const reasons = {
+  unverified_reconstruction: '事后重建，未经独立验证',
+  no_split: '无冻结开发集绑定',
+  no_delivery_proof: '未保留知识交付凭证',
+  diagnostic_only: '随机权重的诊断实验',
+  no_transfer_test: '未做跨任务迁移验证',
+  protocol_only: '只有协议，未导入运行',
+  summary_only: '仅本地摘要，未查验原件',
+  broken_chain: '源码链断开或轮次无效',
+  interrupted: '未完成独立终验',
+  incomplete_retest: '复测、画质或最终绑定不完整',
+};
+const cases = data.traces,
+  count = (arr, f) => arr.filter(f).length,
+  el = (id) => document.getElementById(id);
+const names = {
+  'campaign-trace': '多会话重建',
+  vats: 'VATS / GVO 诊断',
+  'qwen-a2': '单卡 A2 · 离线生图',
+};
+const title = (t) =>
+  t.kind === 'vats'
+    ? 'Qwen · VATS / GVO'
+    : t.kind === 'qwen-a2'
+      ? 'Qwen-Image · A2'
+      : String(t.name || t.campaign_id)
+          .split('/')
+          .at(-1);
+const stats = (items) =>
+  '<div class="stats">' +
+  items
+    .map(
+      ([a, b, c]) =>
+        `<div class="metric"><p>${esc(a)}</p><b class="${String(b).length > 8 ? 'word' : ''}">${esc(b)}</b><small>${esc(c)}</small></div>`
+    )
+    .join('') +
+  '</div>';
+const table = (heads, rows, cls = '') =>
+  `<div class="tablebox ${cls}"><table><thead><tr>${heads.map((h) => '<th>' + esc(h) + '</th>').join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+const block = (a, b) => `<section><h3>${esc(a)}</h3><div class="prose">${b}</div></section>`;
+let page = 'review',
+  subject = 0,
+  mode = 'attempts',
+  focus = 0;
+el('rev').textContent = data.checkout_head.slice(0, 8);
+const idOf = (r) => r.candidate_id || r.selection || r.candidate_sha256;
+const step = (r) => r.round_decision || r.phase || (r.role ? 'control' : 'loop');
+const num = (r, i) =>
+  r.role
+    ? 'C' + (i + 1)
+    : r.campaign_round != null
+      ? 'R' + String(r.campaign_round).padStart(2, '0')
+      : r.number
+        ? 'L' + r.number
+        : '#' + (i + 1);
+const flag = (r) => r.performance_verdict || r.verdict;
+function refs(t, r) {
+  const paths = [r.ref, r.log_ref, ...(r.metrics || []).map((m) => m.ref)].filter(Boolean);
+  return `<details class="refs"><summary>原始证据 · ${paths.length} 个定位符</summary><code>${esc(t.root)}</code>${paths
+    .map((path) => {
+      const [file, loc] = path.split('#'),
+        link =
+          'https://github.com/InferMatrixLab/InferRSI/blob/' +
+          data.checkout_head +
+          '/' +
+          t.root +
+          '/' +
+          file +
+          (/^L\d+$/.test(loc) ? '#' + loc : '');
+      return (
+        '<code>' +
+        (t.kind === 'qwen-a2'
+          ? esc(path)
+          : `<a target="_blank" rel="noopener noreferrer" href="${esc(link)}">${esc(path)} ↗</a>`) +
+        '</code>'
+      );
+    })
+    .join(
+      ''
+    )}<p class="small">数组下标从 0 开始。JSON 链接打开原文件，# 后为文件内路径。</p></details>`;
+}
+function details(t, r, i) {
+  const h = t.kind === 'campaign-trace',
+    v = t.kind === 'vats';
+  const caption = r.role
+    ? '基线 / 对照 · R' + r.campaign_round
+    : h
+      ? '尝试 ' + r.ordinal
+      : v
+        ? '试次 ' + (i + 1)
+        : '累计优化第 ' + r.number + ' 段';
+  let body = `<div class="line"><h2>${esc(num(r, i))} · ${esc(caption)}</h2>${badge(step(r))}</div>
+ <div class="identity mono">${esc(idOf(r))}</div>`;
+  if (h) {
+    body += `<div class="line small">${r.role ? esc(r.role) : '性能 ' + badge(flag(r)) + ' 质量 ' + badge(r.quality_verdict)} · ${esc(r.session_alias)}</div>`;
+    if (r.role) {
+      body += block('对照用途', esc(r.purpose));
+      if (r.execution_metrics?.length)
+        body += block(
+          '执行记录 · 对照原值',
+          r.execution_metrics.map((m) => esc(m.id) + ' · ' + esc(m.mean_s) + ' s').join('<br>')
+        );
+    } else {
+      const note =
+        r.quality_verdict === 'LOSSY_CAVEAT'
+          ? '按有损路线保留，不能计作无损成功。'
+          : r.round_decision === 'adopted' && flag(r) === 'FAIL'
+            ? '保留用于后续探索，性能仍未达到验收目标。'
+            : r.status === 'failed'
+              ? '执行失败，不能据此推断性能退化。'
+              : '';
+      if (note) body += '<p class="prose hint warn">' + note + '</p>';
+      body +=
+        block('为什么尝试', esc(r.hypothesis)) +
+        `<details><summary>运行前依据与知识引用</summary><p class="prose">${esc(r.rationale)}</p><p class="small">${esc(r.knowledge_refs.join(' · ') || '没有交付引用记录')}</p></details>`;
+    }
+    body += block(
+      '结果表 · 场景与对照',
+      r.metrics.length
+        ? table(
+            ['场景', '记录均值', '参照'],
+            r.metrics.map(
+              (m) =>
+                `<tr><td>${esc(m.scenario)}</td><td>${esc(m.mean_s)} s</td><td>${m.reference_binding === 'bound_control' ? badge('已绑定', 'blue') : badge('历史值未核验', 'gold')}</td></tr>`
+            )
+          )
+        : '结果表未列出该候选的结构化指标。'
+    );
+    if (!r.role) body += block('运行后决定', esc(r.reason)) + block('下一步', esc(r.next_step));
+  } else if (v) {
+    body +=
+      `<div class="line">任务判定 ${badge(r.verdict)} · ${esc(r.owner)}</div>` +
+      block('记录分数', esc(r.score ?? '无有效分数') + ' · ' + esc(r.calls) + ' 次调用') +
+      block('源码 SHA-256', '<code>' + esc(r.candidate_sha256) + '</code>') +
+      block('结果 SHA-256', '<code>' + esc(r.result_sha256) + '</code>') +
+      block(
+        '同一份源码',
+        count(t.attempts, (x) => x.candidate_sha256 === r.candidate_sha256) +
+          ' 次独立记录。相同源码的不同测量分别保留。'
+      );
+  } else
+    body +=
+      block('上一版本 SHA-256', '<code>' + esc(r.starting_source_sha256) + '</code>') +
+      block('单轮耗时', esc(r.starting_ms) + ' → ' + esc(r.candidate_ms) + ' ms');
+  return body + refs(t, r);
+}
+function metrics(t, h, v) {
+  const rows = t.attempts,
+    adopted = rows.filter((r) => step(r) === 'adopted');
+  if (h)
+    return [
+      ['优化尝试', rows.length, t.sessions.length + ' 个会话 · ' + t.controls.length + ' 条对照'],
+      ['采纳', adopted.length, count(adopted, (r) => flag(r) === 'FAIL') + ' 次采纳仍未达性能目标'],
+      [
+        '有场景指标',
+        count(rows, (r) => r.metrics.length) + ' / ' + rows.length,
+        '仅计结果表中有对应行的尝试',
+      ],
+      ['整体判定', t.verdict, '未经独立核验'],
+    ];
+  if (v)
+    return [
+      [
+        '物理评测',
+        rows.length,
+        count(rows, (r) => r.phase === 'root') +
+          ' 次起始 · ' +
+          count(rows, (r) => r.phase === 'verify') +
+          ' 次验证',
+      ],
+      ['不同源码', new Set(rows.map((r) => r.candidate_sha256)).size, '按源码摘要统计'],
+      ['独立终验', count(rows, (r) => r.phase === 'final'), '保留每个重复测量'],
+      ['任务 PASS', count(rows, (r) => r.verdict === 'PASS'), '不代表搜索策略有效'],
+    ];
+  return [
+    ['已读取轮次', rows.length + ' / 3', '每段来自单独的会话'],
+    ['测量范围', 'A2 单卡', '1280 × 704 · RGBA'],
+    ['终验协议', 'AB / BA / AB', '初始基线与累计实现'],
+    ['执行阶段', t.stage || '未导入', '仅显示本地摘要'],
+  ];
+}
+// Render the selected record without inferring any missing measurements.
+function review() {
+  const t = cases[subject],
+    h = t.kind === 'campaign-trace',
+    v = t.kind === 'vats',
+    rows = t[mode];
+  const kinds = [...new Set(rows.map(step))],
+    choices = cases
+      .map(
+        (c, i) =>
+          `<option value="${i}" ${i === subject ? 'selected' : ''}>${esc(title(c))} · ${esc(names[c.kind])}</option>`
+      )
+      .join('');
+  const toggles = t.controls.length
+    ? ['attempts', 'controls']
+        .map(
+          (m, i) =>
+            `<button data-mode="${m}" class="${mode === m ? 'on' : ''}">${i ? '基线 / 对照' : '尝试'} ${t[m].length}</button>`
+        )
+        .join('')
+    : '';
+  let note = '';
+  if (v) {
+    const cost = t.costs,
+      seconds = (val) => Number(val).toFixed(1) + ' s';
+    note = `<div class="panel"><h2>时间开销</h2><p class="prose">起始评测 ${seconds(cost.root_seconds)}　·　训练 ${seconds(cost.training_seconds)}　·　在线各组总计 ${seconds(cost.online.reduce((s, b) => s + b.online_seconds, 0))}</p><p class="small">在线时间包含各组终验，不含起始评测、训练及环境准备。</p></div>`;
+  }
+  if (!h && !v) {
+    note = `<div class="panel stack"><h2>三轮源码链</h2><div class="hint ${t.exclusion_reasons.length > 1 ? 'warn' : ''}">${t.exclusion_reasons.map((x) => esc(reasons[x])).join(' · ')}</div>
+  ${t.reported_verdict ? `<p>摘要报告 · 未核验原件　${badge(t.reported_verdict, 'grey')}</p>` : ''}
+  ${t.reported_quality ? `<p>画质检查　${esc(t.reported_quality.passed)} / ${esc(t.reported_quality.total)} 通过</p>` : ''}
+  <div class="mono">计划路径 · B0 → loop-01 → B1 → loop-02 → B2 → loop-03 → B3</div><p>最终只比较原始 B0 和重建 B3。单轮收益不累加。</p>
+  ${t.reported_final ? '<p>摘要记录的独立复测　' + esc(t.reported_final.baseline_ms) + ' → ' + esc(t.reported_final.candidate_ms) + ' ms · 未核验原件</p>' : ''}
+  <p class="small">每轮只核对摘要记录的版本链，终验检查三组双侧中位数及六张图的质量计数。摘要无法独立证明像素相同。</p>
+  <p class="small">使用 --qwen-result 指定本地 result.json。原始会话、提示词与图像不进入页面。</p></div>`;
+  }
+  view.innerHTML = `<div class="line headline"><div><h1>优化回溯</h1><p class="intro">${esc(t.name)}　/　${esc(names[t.kind])}　·　仅供复盘</p></div><select id="choose" aria-label="选择数据源">${choices}</select></div>
+ ${stats(metrics(t, h, v))}${
+   rows.length
+     ? `<section class="panel"><div class="line"><h2>${h ? '轮次决策' : v ? '试次阶段' : '逐轮快照'}</h2><div class="filters">${toggles}</div></div>
+ <div class="rounds">${rows.map((r, i) => `<button class="${labels[step(r)]?.[1] || 'grey'}" data-index="${i}" aria-label="${esc(num(r, i))} ${esc(idOf(r))}">${esc(num(r, i))}</button>`).join('')}</div>
+ <div class="legend">${kinds.map((k) => `<span><i class="${labels[k]?.[1] || 'grey'}"></i>${esc(labels[k]?.[0] || k)} ${count(rows, (r) => step(r) === k)}</span>`).join('')}<small>${h ? (mode === 'controls' ? 'C 为对照序号，原始轮号见详情' : 'R 为记录轮号，尝试序号单列') : '按原文件顺序索引'}</small></div></section>
+ <div class="split"><div class="stack"><section class="panel"><div class="line"><h2>${mode === 'controls' ? '对照明细' : '尝试明细'}</h2><small>共 ${rows.length} 条</small></div>
+ ${table(
+   [
+     h && mode === 'attempts' ? '轮次' : '序号',
+     v ? '候选策略' : '候选标识',
+     h ? '决定' : '阶段',
+     h ? '性能' : '判定',
+   ],
+   rows.map(
+     (r, i) =>
+       `<tr data-index="${i}"><td><button data-index="${i}">${esc(num(r, i))}</button></td><td><code>${esc(idOf(r))}</code><small>${esc(r.owner || r.session_alias || 'A2')}</small></td><td>${badge(step(r))}</td><td>${flag(r) ? badge(flag(r)) : '—'}</td></tr>`
+   ),
+   'attempts'
+ )}</section>${note}</div><aside id="detail" class="panel detail wrap" aria-live="polite"></aside></div>`
+     : note
+ }`;
+  el('choose').onchange = (e) => choose(Number(e.target.value));
+  if (rows.length) selectRow(Math.min(focus, rows.length - 1));
+}
+function selectRow(i) {
+  focus = i;
+  const t = cases[subject],
+    r = t[mode][i];
+  view
+    .querySelectorAll('.rounds button')
+    .forEach((b, n) => b.setAttribute('aria-pressed', String(i === n)));
+  view.querySelectorAll('tr[data-index]').forEach((b, n) => b.classList.toggle('active', i === n));
+  const tr = view.querySelector('tr.active'),
+    scroller = view.querySelector('.attempts');
+  if (tr && scroller) scroller.scrollTop = Math.max(0, tr.offsetTop - scroller.clientHeight / 2);
+  el('detail').innerHTML = details(t, r, i);
+}
+function sources() {
+  const list = data.sources;
+  view.innerHTML = `<div class="headline"><h1>来源目录</h1><p class="intro">按用途找入口。文件数、归档数和尝试数分别统计。</p></div>
+ ${stats([
+   ['任务计时', data.profiles?.length || 0, '加载的独立时钟'],
+   ['工作负载', count(list, (r) => r.kind === 'workload'), '运行器、协议与示例'],
+   ['证据清单', count(list, (r) => r.path.startsWith('evidence/')), '包括模板和公开记录根目录'],
+   ['校验哈希', data.audit.checked_hashes, data.audit.unavailable_messages + ' 条不可用说明'],
+ ])}
+ <div class="panel"><div class="line"><div class="filters" id="types"><small>统一索引 · ${list.length} 项</small></div><input id="search" type="search" placeholder="按路径或类型查找" aria-label="按路径或类型查找"></div><div id="catalog"></div></div>`;
+
+  function refresh() {
+    const q = el('search').value.trim().toLowerCase();
+    const rows = list.filter((s) => (s.path + ' ' + s.kind).toLowerCase().includes(q));
+    el('catalog').innerHTML = rows.length
+      ? table(
+          ['来源', '类型', '文件数', '可见内容'],
+          rows.map((s) => {
+            const open = cases
+              .map((t, i) =>
+                t.root === s.path || t.root.startsWith(s.path + '/')
+                  ? `<button data-open="${i}">查看 ${esc(title(t))} ↗</button>`
+                  : ''
+              )
+              .join('');
+            return `<tr><td><code>${esc(s.path)}</code></td><td>${badge(s.kind)}</td><td>${s.files}</td><td>${open || esc(s.artifacts?.map((f) => f.split('/')[1]).join(' · ') || '目录级索引')}</td></tr>`;
+          })
+        )
+      : '<p class="empty">没有匹配的来源</p>';
+  }
+  el('search').oninput = refresh;
+  refresh();
+}
+function learning() {
+  view.innerHTML = `<div class="headline"><h1>Harness² 学习准入</h1><p class="intro">当前导出仅供回溯，任何条目都不会自动交给 Evolver。</p></div>
+ <div class="gate">${cases
+   .map(
+     (
+       t,
+       i
+     ) => `<section class="panel"><div class="line"><h2>${esc(title(t))}</h2>${badge('不准入', 'gold')}</div>
+ <p class="small">${t.attempts.length} 条尝试 · ${esc(t.verification)}</p>${t.exclusion_reasons.map((k) => `<div class="hint">${esc(reasons[k] || k)}</div>`).join('')}
+ <button data-open="${i}">查看来源与记录 →</button></section>`
+   )
+   .join('')}</div>
+ <div class="panel" style="margin-top:18px"><h2>独立开发视图的准入条件</h2>
+ ${table(
+   ['检查', '所需证据', '不满足时'],
+   [
+     ['开发集身份', '冻结的开发清单，核对同任务族与全部上游来源', '排除未知与已消耗的留出样本'],
+     ['候选与测量', '候选、轮次、运行及原件都可唯一绑定', '保留冲突，禁止自动贴标签'],
+     ['可见时点', '只提供当时已知的输入与允许的历史反馈', '隐藏终验、未来结果与混合摘要'],
+     ['知识交付', '已交付的检索与阅读回执，预算内的实际字节', '不得用未交付条目支持提案'],
+     ['策略效果', '开发集配对、强制复跑、冻结候选及独立判定', '保留原策略 H0'],
+   ].map((row) => '<tr>' + row.map((x) => '<td>' + x + '</td>').join('') + '</tr>')
+ )}
+ <div class="prose">该表是设计规则。此页不会触发实验、重新评判候选或修改默认策略。</div></div>`;
+}
+
+// Task-relative spans are prevalidated. Keep samples from different clocks separate.
+const PF = data.profiles || [],
+  colors = {
+    Harness: '#087f79',
+    Knowledge: '#5a5bcc',
+    Agent: '#9d61bd',
+    Other: '#64788e',
+    Experiment: '#d67b26',
+    overlap: '#bb5573',
+    unknown: '#aebcc8',
+    startup: '#c97422',
+    warmup: '#ba9423',
+    quality: '#3576bf',
+    performance: '#008a83',
+    request: '#d66257',
+    shutdown: '#687e96',
+  };
+const phaseName = {
+  startup: '服务启动',
+  warmup: '预热',
+  quality: '精度 Benchmark',
+  performance: '性能 Benchmark',
+  request: '请求 · Request',
+  shutdown: '停止服务',
+};
+const groupName = {
+  Harness: 'Harness',
+  Knowledge: 'Knowledge',
+  Experiment: '实验',
+  Agent: 'Agent',
+  Other: '其他',
+  overlap: '并行',
+  unknown: '未覆盖',
+};
+const shortName = {
+  Manager: '编排',
+  Indexer: '索引校验',
+  Executor: '执行',
+  Evaluator: '判定',
+  Profiler: '性能分析',
+  Analyzer: '诊断',
+  Records: '记录',
+  Find: '检索',
+  Read: '读取',
+  Ranking: '排序',
+  Delivery: '交付',
+  Catalog: '目录',
+  Corpus: '语料',
+  Runtime: '加载',
+  Task: '任务封装',
+  Trace: '转换',
+  Model: '模型调用',
+  Edit: '编辑',
+};
+let basis = 'stage',
+  pi = Math.max(
+    0,
+    PF.findIndex((p) => p.source === location.hash.slice(1))
+  ),
+  wi = 0,
+  scope = 'all',
+  reqPhase = 'all',
+  arm = 'all',
+  reqOrder = 'time';
+const pf = () => PF[pi],
+  win = () => pf().windows[wi],
+  dur = (s) => s.end_ms - s.start_ms;
+const inside = (s) => !wi || s.round === win().round;
+const dec = (n, d = 2) => Number(n.toFixed(d)).toString();
+const time = (n) =>
+  n == null
+    ? '—'
+    : n === 0
+      ? '0 ms'
+      : n < 1
+        ? dec(n * 1000, 1) + ' µs'
+        : n < 1000
+          ? dec(n, 2) + ' ms'
+          : n < 60000
+            ? dec(n / 1000, 2) + ' s'
+            : Math.floor(n / 60000) + 'm ' + dec((n % 60000) / 1000, 1) + 's';
+const pct = (n, d) => (!n ? '0%' : n / d < 0.001 ? '<0.1%' : dec((n * 100) / d, 1) + '%');
+const dot = (k) => `<i class="dot" style="--tone:${colors[k]}"></i>`;
+const tone = (s) =>
+  s.kind === 'request' ? colors[s.phase] || colors.request : colors[s.kind] || colors[s.group];
+const filterBtn = (k, i, curr, text) =>
+  `<button type="button" class="${i === curr ? 'on' : ''}" aria-pressed="${i === curr}" data-${k}="${i}">${esc(text)}</button>`;
+const pRow = (v, l) => `<div class="pair"><span>${esc(l)}</span><b>${esc(v)}</b></div>`;
+function hprofile(title) {
+  const p = pf(),
+    sim = p.source === 'simulated';
+  const choices = PF.map(
+    (pr, i) =>
+      `<option value="${i}" ${i === pi ? 'selected' : ''}>${esc(pr.label)}${pr.source === 'measured' ? ' · 实测' : ''}</option>`
+  ).join('');
+  return `<div class="line headline"><div><div class="ptitle"><h1>${title}</h1>${badge(sim ? '模拟时序 · 非实测' : '实测时序', sim ? 'gold' : 'teal')}</div>
+ <div class="intro">${esc(p.label)} · ${p.spans.length} 个区间 · ${sim ? '仅演示计时方式，不作为性能证据' : '实测调用耗时 · 不代表设备推理性能'}</div></div>
+ <div class="pselect"><select aria-label="选择计时任务" id="profileChoice">${choices}</select><button id="perfetto">导出 Chrome Trace ↓</button></div></div>`;
+}
+function pMetrics(items) {
+  return (
+    '<div class="panel pmetrics" style="padding:0">' +
+    items
+      .map(
+        ([name, value, extra, color], i) =>
+          `<div class="pm ${i === 0 ? 'focuscard' : ''}"><div class="small">${i ? dot(color) : ''}${esc(name)}</div><strong>${esc(value)}</strong><div class="sub">${esc(extra)}</div></div>`
+      )
+      .join('') +
+    '</div>'
+  );
+}
+function pRanges() {
+  return (
+    '<div class="filters">' +
+    pf()
+      .windows.map((x, i) => filterBtn('window', i, wi, x.round || '全任务'))
+      .join('') +
+    '</div>'
+  );
+}
+function pHeader() {
+  const p = pf(),
+    w = win(),
+    wall = dur(w),
+    phase = w.phase_ms;
+  const metrics = [['任务总耗时', time(wall), wi ? w.round : '从开始到结束']];
+  for (const k of ['startup', 'warmup', 'quality', 'performance', 'request']) {
+    const n = p.spans.filter((s) => inside(s) && s.kind === k).length;
+    metrics.push([
+      k === 'request' ? '请求覆盖' : phaseName[k],
+      time(phase[k]),
+      n
+        ? k === 'request'
+          ? n + ' 次 · 已含在各阶段'
+          : (k === 'startup' ? n + ' 次' : w.requests[k].count + ' 次请求') +
+            ' · ' +
+            pct(phase[k], wall)
+        : '未记录',
+      k,
+    ]);
+  }
+  const allocation = basis === 'stage' ? w.stage_ms : w.allocation_ms;
+  const alloc = ['Agent', 'Harness', 'Knowledge', 'Experiment', 'Other', 'overlap', 'unknown'].filter(
+    (k) => allocation[k] > 0
+  );
+  const strip = alloc
+    .map(
+      (k) =>
+        `<span style="width:${(100 * allocation[k]) / wall}%;--tone:${colors[k]}" title="${groupName[k]} · ${time(allocation[k])}"></span>`
+    )
+    .join('');
+  const legend = alloc
+    .map(
+      (k) =>
+        `<span>${dot(k)}${groupName[k]} <b>${time(allocation[k])}</b> ${pct(allocation[k], wall)}</span>`
+    )
+    .join('');
+  return (
+    pMetrics(metrics) +
+    `<section class="panel pframe"><div class="line ptop"><div class="flex"><h2>耗时分布</h2><div class="filters">${filterBtn('basis', 'stage', basis, '按环节')}${filterBtn('basis', 'owner', basis, '按组件')}</div><small>${basis === 'stage' ? '实验包含内部调用' : '归到最内层调用'} · 并行单列</small></div>${pRanges()}</div>
+ <div class="palloc">${strip}</div><div class="flex pkey">${legend}</div>`
+  );
+}
+function pAxis() {
+  const w = win(),
+    wall = dur(w);
+  return `<div class="pgrid phead"><div>组件 / 阶段</div><div class="pnum copies">次数</div><div class="paxis">${Array.from({ length: 9 }, (_, i) => `<span style="left:${i * 12.5}%">${i ? time((wall * i) / 8) : '0'}</span>`).join('')}</div>
+ <div class="pnum">覆盖<span class="long">耗时</span></div><div class="pnum">自身<span class="long">耗时</span></div><div class="pnum pctext">占窗口</div></div>`;
+}
+// Spans arrive in start order. Each simultaneous call needs a selectable row
+// in the viewer and its own thread in Chrome Trace, even on the same lane.
+function reserveTrack(tracks, span) {
+  let index = tracks.findIndex((end) => end <= span.start_ms);
+  if (index < 0) index = tracks.length;
+  tracks[index] = span.end_ms;
+  return index;
+}
+function pTrack(name, items, active, self, key) {
+  const w = win(), wall = dur(w), tracks = [];
+  const blocks = items.map((s) => {
+    const row = reserveTrack(tracks, s);
+    const left = (100 * (s.start_ms - w.start_ms)) / wall;
+    const width = (100 * dur(s)) / wall;
+    return `<button type="button" data-span="${esc(s.id)}" class="phit"
+      aria-label="${esc(s.label)} ${time(dur(s))}"
+      style="top:${12 + row * 18}px;left:min(calc(100% - 2px),${left}%);width:${width}%;--tone:${colors[key]}"></button>`;
+  }).join('');
+  return `<div class="pgrid prow"><div class="plabel" title="${esc(name)}">${dot(key)}<span>${esc(name)}</span></div>
+ <div class="pnum copies">${items.length}</div><div class="ptrack" style="height:${6 + tracks.length * 18}px">${blocks}</div><div class="pnum">${time(active)}</div><div class="pnum">${time(self)}</div><div class="pnum pctext">${pct(active, wall)}</div></div>`;
+}
+function pTimeline() {
+  const p = pf(),
+    w = win(),
+    spans = p.spans.filter(inside),
+    wall = dur(w);
+  let html = pAxis();
+  if (!wi && p.windows.length > 2) {
+    html += `<div class="pgrid prow"><div class="plabel">任务阶段</div><div class="pnum copies">${p.windows.length - 1}</div>
+  <div class="roundcuts">${p.windows
+    .slice(1)
+    .map(
+      (r, i) =>
+        `<button class="cut" data-window="${i + 1}" title="${esc(r.round)} · ${time(dur(r))}" style="left:${(100 * r.start_ms) / wall}%;width:${(100 * dur(r)) / wall}%">${esc(r.round)}</button>`
+    )
+    .join('')}</div></div>`;
+  }
+  const order = ['Experiment', 'Harness', 'Knowledge', 'Agent', 'Other'];
+  for (const g of order) {
+    if (scope !== 'all' && g !== scope) continue;
+    const members = spans.filter((s) => s.group === g);
+    if (!members.length && !(g === 'Experiment' && spans.some((s) => s.kind !== 'other'))) continue;
+    let rows = '';
+    if (g === 'Experiment') {
+      for (const [k, name] of Object.entries(phaseName)) {
+        const items = spans.filter((s) => s.kind === k);
+        if (items.length) rows += pTrack(name, items, w.phase_ms[k], w.phase_self_ms[k] || 0, k);
+      }
+    }
+    for (const l of w.lanes.filter((l) => l.group === g).sort((a, b) => b.active_ms - a.active_ms)) {
+      if (g === 'Experiment' && scope === 'all') continue;
+      const name = l.component + (shortName[l.component] ? ' · ' + shortName[l.component] : '');
+      rows += pTrack(
+        name,
+        members.filter((s) => s.component === l.component),
+        l.active_ms,
+        l.self_ms,
+        g
+      );
+    }
+    const msg =
+      g === 'Experiment'
+        ? '实验覆盖 ' + time(w.groups_ms[g]) + ' · 请求与所属阶段存在时间重叠'
+        : g === 'Other'
+          ? '任务封装与其余记录'
+          : '区间并集 ' + time(w.groups_ms[g]) + ' · ' + pct(w.groups_ms[g], wall);
+    html +=
+      `<div class="pgroup" style="--tone:${colors[g]}"><b>${g === 'Experiment' ? 'Experiment · 实验阶段' : g}</b><small>${msg}</small></div>` +
+      rows;
+  }
+  return html;
+}
+function profile() {
+  const p = pf(),
+    w = win();
+  const filters = ['all', 'Experiment', 'Harness', 'Knowledge', 'Agent', 'Other'].filter(
+    (g) => g === 'all' || w.lanes.some((l) => l.group === g)
+  );
+  if (!filters.includes(scope)) scope = 'all';
+  const opts = filters
+    .map((k) => filterBtn('group', k, scope, k === 'all' ? '全部组件' : groupName[k]))
+    .join('');
+  const top = w.lanes
+    .filter((l) => l.group === 'Knowledge' || l.group === 'Harness')
+    .sort((a, b) => b.self_ms - a.self_ms)[0];
+  view.innerHTML =
+    hprofile('任务耗时全景') +
+    pHeader() +
+    `<div class="line" style="margin:1px 0 8px"><div class="flex"><h2>Task Profile</h2><small>点击色块查看父子调用</small></div><div class="filters">${opts}</div></div>
+ ${pTimeline()}<div class="pmini">覆盖耗时按同一行的区间并集计算。自身耗时扣除子调用。不同泳道可嵌套或并行，各行占比不相加。小于 2 像素的区间按最小宽度显示。</div></section>
+ <section class="panel pnext"><div class="line"><h2>请求延迟分布</h2><button class="checklink" data-page="requests">查看逐个请求 →</button></div>
+ ${reqTable(w)}<div class="pnote"><b>如何读图</b><span>${top ? '当前窗口内，Harness 和 Knowledge 中自身耗时最长的是 ' + esc(top.group) + '.' + esc(top.component) + '（' + time(top.self_ms) + '）。' : ''} 请求统计按父级阶段分组，P99 使用最近秩法。样本少于 100 时通常等于最大值。</span></div></section>`;
+}
+function reqTable(w) {
+  return table(
+    ['所属阶段', '请求数', 'P50', 'P95', 'P99', '最大值'],
+    Object.entries(w.requests)
+      .filter(([k, v]) => k !== 'all' && v.count)
+      .map(
+        ([k, v]) =>
+          `<tr><td>${dot(k)} ${esc(phaseName[k] || '其他')}</td><td>${v.count}</td><td>${time(v.p50)}</td><td>${time(v.p95)}</td><td>${time(v.p99)}</td><td>${time(v.max)}</td></tr>`
+      )
+  );
+}
+function requests() {
+  const p = pf(),
+    all = p.spans.filter((s) => s.kind === 'request' && inside(s));
+  const phases = [...new Set(all.map((s) => s.phase))],
+    arms = [...new Set(all.map((s) => s.arm).filter(Boolean))];
+  if (!phases.includes(reqPhase)) reqPhase = 'all';
+  if (!arms.includes(arm)) arm = 'all';
+  const rows = all.filter(
+    (s) => (reqPhase === 'all' || s.phase === reqPhase) && (arm === 'all' || s.arm === arm)
+  );
+  if (reqOrder === 'slow') rows.sort((a, b) => dur(b) - dur(a));
+  const ds = rows.map(dur).sort((a, b) => a - b),
+    q = (n) => ds[Math.ceil(n * ds.length) - 1],
+    max = ds.at(-1);
+  const bars = rows
+    .map(
+      (s) =>
+        `<button data-span="${esc(s.id)}" aria-label="${esc(s.label)}" style="height:${(100 * dur(s)) / max}%;--tone:${tone(s)}"></button>`
+    )
+    .join('');
+  const opts = ['all', ...phases]
+    .map((k) => filterBtn('phase', k, reqPhase, k === 'all' ? '全部请求' : phaseName[k] || '其他'))
+    .join('');
+  const metrics = [
+    ['请求样本', rows.length, '每次调用均保留'],
+    ['P50', time(q(0.5)), '中位延迟', 'performance'],
+    ['P95', time(q(0.95)), '最近秩', 'quality'],
+    ['P99', time(q(0.99)), '最近秩', 'request'],
+    ['最慢请求', time(max), '含调用开销', 'startup'],
+    ['累计请求用时', time(ds.reduce((a, b) => a + b, 0)), '并发时含重叠', 'Other'],
+  ];
+  view.innerHTML =
+    hprofile('请求明细') +
+    `<section class="panel pframe"><div class="line ptop">${pRanges()}
+ <div class="flex"><select id="arm" aria-label="选择版本"><option value="all">全部版本</option>${arms.map((a) => `<option ${a === arm ? 'selected' : ''} value="${esc(a)}">${esc(a)}</option>`).join('')}</select>
+ <select id="reqSort" aria-label="排序"><option value="time">按开始时间</option><option value="slow" ${reqOrder === 'slow' ? 'selected' : ''}>按最慢优先</option></select></div></div>
+ <div class="filters" style="margin-bottom:12px">${opts}</div>${pMetrics(metrics)}
+ ${
+   rows.length
+     ? `<div class="line"><h2>单次请求延迟</h2><small>虚线 P95 · ${time(q(0.95))}</small></div><div class="rchart">${bars}<i style="bottom:${(100 * q(0.95)) / max}%"></i></div>
+ <div class="flex pkey">${phases.map((k) => `<span>${dot(k)} ${esc(phaseName[k] || '其他')}</span>`).join('')}<small>点击柱子查看子调用。样本较少时 P99 只作描述。</small></div>
+ ${table(
+   ['请求', '轮次', '所属阶段', '版本', '起点', '结束', '端到端', 'HTTP 往返'],
+   rows.map(
+     (s) =>
+       `<tr><td><button data-span="${esc(s.id)}">${esc(s.request_id || s.id)}</button></td><td>${esc(s.round)}</td><td>${esc(phaseName[s.phase] || '其他')}</td><td>${esc(s.arm)}</td><td>${time(s.start_ms)}</td><td>${time(s.end_ms)}</td><td>${time(dur(s))}</td><td>${time(s.transport_ms)}</td></tr>`
+   )
+ )}`
+     : '<p class="empty">当前选择没有记录到请求。</p>'
+ }</section>`;
+  el('arm').onchange = (e) => {
+    arm = e.target.value;
+    requests();
+  };
+  el('reqSort').onchange = (e) => {
+    reqOrder = e.target.value;
+    requests();
+  };
+}
+
+function detailsFor(id) {
+  const p = pf(),
+    s = p.spans.find((x) => x.id === id);
+  if (!s) return;
+  const parents = [],
+    kids = p.spans.filter((x) => x.parent === id);
+  let a = s;
+  while (a.parent) {
+    a = p.spans.find((x) => x.id === a.parent);
+    parents.unshift(a);
+  }
+  let prev = s.start_ms,
+    nested = 0;
+  for (const child of kids) {
+    nested += Math.max(0, child.end_ms - Math.max(prev, child.start_ms));
+    prev = Math.max(prev, child.end_ms);
+  }
+  const links = (items) =>
+    items
+      .map(
+        (x) =>
+          `<button class="pchild" data-span="${esc(x.id)}"><span>${esc(x.label)}</span><span>${time(dur(x))} ↗</span></button>`
+      )
+      .join('');
+  const box = el('spanDetails');
+  box.innerHTML = `<div class="line"><b>${esc(s.group)} / ${esc(s.component)}</b><button id="closeSpan" aria-label="关闭">关闭 ×</button></div><hr>
+ <h2 class="wrap">${esc(s.label)}</h2><code>${esc(s.api || s.id)}</code>
+ ${pRow(p.source === 'simulated' ? '模拟' : s.attribution === 'library_call' ? '实测 · 库调用' : '实测 · 脚本区间', '来源')}
+ ${pRow(s.round, '轮次')}${pRow(time(s.start_ms) + ' → ' + time(s.end_ms), '相对任务起点')}
+ ${pRow(time(dur(s)), '覆盖耗时')}${pRow(time(Math.max(0, dur(s) - nested)), '自身耗时')}
+ ${s.request_id ? pRow(s.request_id + ' · ' + (s.arm || '—'), '请求') : ''}
+ ${s.transport_ms != null ? pRow(time(s.transport_ms), 'HTTP 往返') : ''}
+ ${parents.length ? '<hr><h3>父调用链</h3>' + links(parents) : ''}
+ ${kids.length ? '<hr><h3>直接子调用 · ' + kids.length + '</h3>' + links(kids) : ''}`;
+  if (!box.open) box.showModal();
+  box.scrollTop = 0;
+  el('closeSpan').onclick = () => box.close();
+  el('ptip').hidden = true;
+}
+function chromeExport() {
+  const p = pf(),
+    tracks = new Map(),
+    events = [];
+  let nextTid = 1;
+  for (const s of p.spans) {
+    const lane = [s.group, s.component, s.lane, s.group === 'Experiment' ? s.kind : null]
+      .filter(Boolean)
+      .join(' / ');
+    if (!tracks.has(lane)) tracks.set(lane, { ends: [], ids: [] });
+    const group = tracks.get(lane);
+    const row = reserveTrack(group.ends, s);
+    if (!group.ids[row]) {
+      const name = row ? lane + ' #' + (row + 1) : lane;
+      group.ids[row] = nextTid++;
+      events.push({ ph: 'M', pid: 1, tid: group.ids[row], name: 'thread_name', args: { name } });
+    }
+    const { id, parent, round, request_id, arm } = s;
+    events.push({
+      name: s.label,
+      cat: s.group,
+      ph: 'X',
+      pid: 1,
+      tid: group.ids[row],
+      ts: s.start_ms * 1000,
+      dur: dur(s) * 1000,
+      args: { id, parent, round, request_id, arm, source: p.source },
+    });
+  }
+  events.unshift({
+    ph: 'M',
+    pid: 1,
+    tid: 0,
+    name: 'process_name',
+    args: { name: p.label + ' · ' + p.source },
+  });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(
+    new Blob([JSON.stringify({ traceEvents: events })], { type: 'application/json' })
+  );
+  link.download = 'InferRSI-' + p.source + '.chrome.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'profileChoice') {
+    pi = Number(e.target.value);
+    wi = 0;
+    scope = reqPhase = arm = 'all';
+    show(page);
+  }
+});
+document.addEventListener('click', (e) => {
+  const node = e.target.closest(
+    '[data-span],[data-group],[data-window],[data-phase],[data-basis],#perfetto'
+  );
+  if (!node) return;
+  const d = node.dataset;
+  if (d.span !== undefined) return detailsFor(d.span);
+  if (node.id === 'perfetto') return chromeExport();
+  if (d.window !== undefined) wi = Number(d.window);
+  if (d.basis) basis = d.basis;
+  if (d.group) scope = d.group;
+  if (d.phase) reqPhase = d.phase;
+  show(page);
+});
+view.addEventListener('pointermove', (e) => {
+  const n = e.target.closest('[data-span]'),
+    tip = el('ptip');
+  if (!n || e.pointerType === 'touch') {
+    tip.hidden = true;
+    return;
+  }
+  const s = pf().spans.find((s) => s.id === n.dataset.span);
+  if (!s) return;
+  tip.innerHTML = `<b>${esc(s.label)} · ${time(dur(s))}</b><br>${esc(s.round)} / ${esc(s.component)}　${time(s.start_ms)} – ${time(s.end_ms)}`;
+  tip.hidden = false;
+  tip.style.left = Math.max(4, Math.min(e.clientX + 10, innerWidth - tip.offsetWidth - 8)) + 'px';
+  tip.style.top =
+    (e.clientY + tip.offsetHeight + 20 < innerHeight
+      ? e.clientY + 12
+      : e.clientY - tip.offsetHeight - 10) + 'px';
+});
+view.addEventListener('pointerleave', () => (el('ptip').hidden = true));
+
+function choose(i) {
+  subject = i;
+  mode = 'attempts';
+  focus = 0;
+  show('review');
+}
+function show(p) {
+  page = p;
+  el('ptip').hidden = true;
+  view.classList.toggle('profile', p === 'requests' || p === 'profile');
+  document
+    .querySelectorAll('nav button')
+    .forEach((b) => b.classList.toggle('on', b.dataset.page === page));
+  ({ review, sources, learning, profile, requests })[page]();
+}
+document.addEventListener('click', (e) => {
+  const n = e.target.closest('[data-page],[data-mode],[data-index],[data-open]');
+  if (!n) return;
+  const d = n.dataset;
+  if (d.page) show(d.page);
+  else if (d.mode) {
+    mode = d.mode;
+    focus = 0;
+    review();
+  } else if (d.index !== undefined) {
+    selectRow(Number(d.index));
+    if (innerWidth <= 920) el('detail').scrollIntoView({ block: 'nearest' });
+  } else if (d.open !== undefined) choose(Number(d.open));
+});
+if (!PF.length)
+  document
+    .querySelectorAll('[data-page="profile"],[data-page="requests"]')
+    .forEach((b) => (b.hidden = true));
+show(PF.length ? 'profile' : 'review');
+</script>
+</body></html>

@@ -208,6 +208,8 @@ Run `python tools/evidence/validate_evidence.py` and `python -m pytest tests/rep
 
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
+| [evidence/task_profile.py](evidence/task_profile.py) | support | Check task spans and compute wall time and request percentiles for the trace view | — |
+| [evidence/trace_view.py](evidence/trace_view.py) | module | Build a [local trace review](../trace/README.md) in a new directory from checked records and optional A2 summary | — |
 | [evidence/validate_evidence.py](evidence/validate_evidence.py) | file | Check local inventory, layout and content hashes | `validate_evidence.py` |
 | [../trace/inventory.json](../trace/inventory.json) | input | Registered evidence for inventory validation | `evidence_inventory.json` |
 | [evidence/verify_evidence_archive.py](evidence/verify_evidence_archive.py) | file | Inspect metadata or verify selected archive bytes | `verify_evidence_archive.py` |

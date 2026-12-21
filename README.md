@@ -77,6 +77,10 @@ campaigns.
 result views.
 [Module responsibilities](docs/architecture.md#module-responsibilities-and-dependencies) · [Workflow diagram](docs/guides/optimization-workflow-unification.md#时序图) · [Architecture decision #362](https://github.com/InferMatrixLab/InferRSI/issues/362#issuecomment-6722325612) · [Apps migration #371](https://github.com/InferMatrixLab/InferRSI/issues/371)
 
+**[Explore optimization traces](trace/README.md).** Compare task time across Harness,
+Knowledge, setup and benchmark stages. Inspect individual request latencies and
+trace decisions to their recorded sources in a single offline dashboard.
+
 **Review a run in the dashboard.** Compare baseline and candidate profiles and
 trace each experiment back to its evidence. From the recorded run directory,
 run `inferrsi dashboard --input .` to generate `dashboard.html` in that
