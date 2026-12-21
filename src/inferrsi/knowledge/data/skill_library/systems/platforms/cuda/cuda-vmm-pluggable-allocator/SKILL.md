@@ -46,11 +46,12 @@ metadata:
           "commit": "010e007f61122d407d7b65a91e5018bde694ec51",
           "paths": [
             "LICENSE",
-            "torch/cuda/memory.py"
+            "torch/cuda/memory.py",
+            "torch/csrc/cuda/CUDAPluggableAllocator.cpp"
           ],
           "readset": "references/sources.md",
           "license": "BSD-3-Clause",
-          "scope": "PyTorch _set_allocator_settings, get_allocator_backend, CUDAPluggableAllocator C symbol contract, change_current_allocator pre-init requirement, and MemPool / MemPool.from_py_allocator contracts directly inspected; no GPU run executed."
+          "scope": "PyTorch _set_allocator_settings, get_allocator_backend, CUDAPluggableAllocator C++ 4-argument free_fn ABI (CUDAPluggableAllocator.cpp:28, 139), change_current_allocator pre-init requirement, and MemPool / MemPool.from_py_allocator contracts directly inspected; no GPU run executed."
         }
       ],
       "applicability": {
@@ -72,7 +73,7 @@ metadata:
       },
       "recommendations": [
         "Always read the full live allocator config before mutating any PYTORCH_ALLOC_CONF flag at runtime: PyTorch parseArgs resets every omitted option to its default, so toggling expandable_segments:False alone silently drops max_split_size_mb, garbage_collection_threshold, and roundup_power2_divisions for the rest of the process (vllm/device_allocator/alloc_conf.py:5-16, 81-90, 124-135).",
-        "Disable expandable_segments around pluggable-allocator MemPool contexts and trim unused segments explicitly on exit: expandable segments are incompatible with CuMemAllocator sleep-mode pools (pytorch/pytorch#147851), and torch.accelerator.empty_cache() does not release unused pluggable-allocator segments (pytorch/pytorch#145168), requiring explicit pool.snapshot() trimming.",
+        "Disable expandable_segments around pluggable-allocator MemPool contexts and release unused segments only through the allocator's own tracked trim path: expandable segments are incompatible with CuMemAllocator sleep-mode pools (pytorch/pytorch#147851), and torch.accelerator.empty_cache() does not release unused pluggable-allocator segments (pytorch/pytorch#145168); observe pool.snapshot() and invoke the allocator's own release entry point on retired pools (e.g., CuMemAllocator._trim, which verifies pointer_to_data ownership and awake state before invoking its free callback).",
         "Enforce strict two-phase teardown and pre-unmap synchronization for CUDAPluggableAllocator + MemPool: drain pending kernels with torch.accelerator.synchronize(device) before cuMemUnmap to prevent CUDA_ERROR_ILLEGAL_ADDRESS races, and drop MemPool references + gc.collect() BEFORE releasing the owning CUDAPluggableAllocator wrapper so ~MemPool never invokes a freed allocator vtable.",
         "Respect CUDA VMM granularity, singleton callback ownership, and sleep/wake policy boundaries: align cuMemAddressReserve/cuMemCreate sizes to CU_MEM_ALLOC_GRANULARITY_MINIMUM, keep CuMemAllocator as a process singleton (the C extension stores global callback pointers), note that NCCL buffers live outside CuMemBackend pools, and never expect sleep() or discard() to change the backup policy of already-asleep allocations."
       ],
@@ -141,9 +142,12 @@ and `vllm-project/vllm@94102728` (`vllm/device_allocator/cumem.py:220-257, 453-5
    - `change_current_allocator(allocator)` (`memory.py:1662-1673`) errors if the
      current CUDA allocator has already been initialized/used.
    - `CUDAPluggableAllocator(path_to_so_file, alloc_fn_name, free_fn_name)`
-     (`memory.py:1628-1660`, Unix-only) loads C symbols with signatures
-     `void* alloc_fn(ssize_t size, int device, cudaStream_t stream)` and
-     `void free_fn(void* ptr, size_t size, cudaStream_t stream)`.
+     (`memory.py:1628-1660`, Unix-only) loads C symbols dispatched by
+     `torch/csrc/cuda/CUDAPluggableAllocator.cpp:27-28, 139` with four-argument
+     free ABI: `void* alloc_fn(size_t size, int device, cudaStream_t stream)`
+     and `void free_fn(void* ptr, size_t size, int device, cudaStream_t stream)`
+     (matching vLLM `csrc/cumem_allocator.cpp:487`; note that the Python
+     docstring at `memory.py:1644` omits `device`).
    - `MemPool(allocator=..., use_on_oom=False, no_split=False)` (and
      `MemPool.from_py_allocator`, `memory.py:1685-1745`) scopes a custom
      allocator to the current device at creation time.
@@ -153,9 +157,14 @@ and `vllm-project/vllm@94102728` (`vllm/device_allocator/cumem.py:220-257, 453-5
    previous config on exit.
 3. **`empty_cache()` does not reclaim pluggable-allocator pools (`cumem.py:482-506`):**
    `torch.accelerator.empty_cache()` does not free unused segments held by a
-   pluggable-allocator `MemPool` (`pytorch/pytorch#145168`). Explicitly inspect
-   `pool.snapshot()` and unmap/release segments where `allocated_size == 0`
-   (e.g., transient high-precision tensors freed during online quantization).
+   pluggable-allocator `MemPool` (`pytorch/pytorch#145168`). Use
+   `pool.snapshot()` to observe unused segments (`allocated_size == 0`, e.g.,
+   transient high-precision tensors freed during online quantization), and
+   release them only through the allocator's own tracked entry point on pools
+   that will not be allocated from again (e.g., `CuMemAllocator._trim(pool)`,
+   which checks `self.pointer_to_data` and `not data.is_asleep` before calling
+   `self._unmap_and_release(self._python_free_callback(...))`) rather than
+   manually unmapping arbitrary snapshot rows.
 4. **Two-phase teardown to prevent pure-virtual-call aborts (`cumem.py:220-254`):**
    `MemPool` holds a non-owning pointer to the C++ allocator owned by Python's
    `CUDAPluggableAllocator`. During shutdown (`atexit`), drop `MemPool`

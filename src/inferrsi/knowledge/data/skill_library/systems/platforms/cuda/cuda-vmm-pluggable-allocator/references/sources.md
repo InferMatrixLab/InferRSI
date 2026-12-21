@@ -17,7 +17,8 @@ GPU allocation, sleep/wake, or `cuMem*` benchmark was executed
 2. **`pytorch/pytorch`** (`https://github.com/pytorch/pytorch`)
    - **Commit:** `010e007f61122d407d7b65a91e5018bde694ec51` (2026-12-21)
    - **License:** BSD-3-Clause (`LICENSE`)
-   - **Inspected paths:** `LICENSE`, `torch/cuda/memory.py`.
+   - **Inspected paths:** `LICENSE`, `torch/cuda/memory.py`,
+     `torch/csrc/cuda/CUDAPluggableAllocator.cpp`.
 
 ## Overlap and external boundaries
 
