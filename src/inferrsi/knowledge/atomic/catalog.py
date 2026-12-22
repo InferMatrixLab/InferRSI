@@ -216,8 +216,10 @@ def open_catalog_selection(
         if atomic is not None:
             return _InstalledCatalog(atomic, decision=decision)
 
-    if decision is not None:
-        raise ValueError("Record decisions require an installed generation")
+        if decision is not None:
+            raise ValueError("Record decisions require an installed generation or source checkout")
+    elif decision is not None:
+        raise ValueError("Record decisions cannot be combined with --skill-root or --store")
     store = (KnowledgeStore(store_root, skill_root=skill_root, read_only=True)
              if store_root is not None else None)
     return CatalogSelection(skill_root=skill_root, store=store)

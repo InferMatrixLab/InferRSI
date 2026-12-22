@@ -333,6 +333,15 @@ def test_catalog_fallback_pins_the_checkout(checkout, capsys, monkeypatch, tmp_p
     rejected(capsys, hit["read_args"])
 
 
+def test_catalog_checkout_explains_mixed_sources(checkout, capsys):
+    root, request, _ = checkout
+    for prefix in (["knowledge", "find", "--catalog"], ["catalog-select"]):
+        for other in ("--skill-root", "--store"):
+            error = rejected(capsys, [*prefix, "cache", *request[2:], "--checkout", str(root),
+                                      other, "."])
+            assert other in error and "cannot be combined" in error
+
+
 def test_checkout_cannot_be_mixed_or_silently_ignored(checkout, capsys):
     root, _, _ = checkout
     for argv in (
