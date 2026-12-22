@@ -1241,7 +1241,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         "external", help="Run a public suite's task and score it with that suite's grader",
         description=("Phi-Bench (default) uses Docker or proot. OpenRSI-AI-Infra-Bench "
                      "uses the official rsi-harness for oracle and agent runs. "
-                     "RSIBench-Infra Lite supports list and run --print-config only."),
+                     "RSIBench-Infra Lite supports list, isolated preview and authorized scoring."),
     )
     external_actions = external.add_subparsers(dest="external_action", required=True)
     for name in ("list", "run", "selfcheck"):
@@ -1257,8 +1257,12 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         rsi = action.add_argument_group("OpenRSI (selfcheck runs the oracle)")
         rsi.add_argument("--gpus", help="One GPU selector for rsi-harness, e.g. 0")
         if name == "run":
-            action.add_argument("--print-config", action="store_true",
-                                help="Required for RSIBench-Infra: offline preview only")
+            dispatch = action.add_mutually_exclusive_group()
+            dispatch.add_argument("--print-config", action="store_true",
+                                  help="RSIBench-Infra offline preview only")
+            dispatch.add_argument("--live", action="store_true",
+                                  help="RSIBench-Infra only. Run one authorized Codex trial "
+                                       "on Modal using a separate runner approval (billable)")
             action.add_argument("--agent", help="OpenRSI or RSIBench-Infra agent name")
             action.add_argument("--model", help="OpenRSI or RSIBench-Infra model ID")
             rsi.add_argument("--reasoning-effort", help="Effort accepted by the selected agent")
@@ -1282,9 +1286,8 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                                 help="Environment variable forwarded by name into the agent "
                                      "step, e.g. a model-provider key; repeatable")
             action.add_argument("--inferrsi-plugin", type=Path, metavar="DIR",
-                                help="Mode agent, rootless: put this built InferRSI Codex "
-                                     "plugin at /opt/inferrsi-plugin and tell the agent to "
-                                     "use InferRSI (directory + prompt)")
+                                help="Built InferRSI Codex plugin to stage in the agent "
+                                     "environment for rootless Phi-Bench or RSIBench-Infra --live")
         else:
             action.add_argument("--oracle-tolerance", type=float,
                                 help="Allowed relative deviation of the oracle speedup from "
@@ -1373,10 +1376,19 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         child.add_argument("--output-dir", default="runs")
         child.add_argument("--dry-run", action="store_true")
 
-    plugin = commands.add_parser("plugin", help="Discover read-only plugin runtime capabilities")
+    plugin = commands.add_parser("plugin", help="Discover capabilities or invoke a Knowledge mode")
     plugin_actions = plugin.add_subparsers(dest="plugin_action", required=True)
     capabilities = plugin_actions.add_parser("capabilities", help="Describe supported operations")
     capabilities.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+    capabilities.add_argument("--operation-modes", action="store_true",
+                              help="Describe local and session-bound Find/Read")
+    capabilities.add_argument("--session", type=Path,
+                              help="Show session-context modes without opening the session")
+    invoke = plugin_actions.add_parser("invoke", help="Negotiate and run one local Find or Read")
+    invoke.add_argument("--expect-runtime", nargs=2, metavar=("VERSION", "SHA256"),
+                        help="Require this exact installed runtime")
+    invoke.add_argument("mode", help="standalone_local or session_bound")
+    invoke.add_argument("arguments", nargs=argparse.REMAINDER, help="Find or pinned Read arguments")
 
     task = commands.add_parser(
         "task", help="Read a YAML task file, or keep an intake record; starts nothing"

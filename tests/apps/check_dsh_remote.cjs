@@ -412,10 +412,16 @@ async function main() {
     assert.equal(exported.exitCode, 0);
     assert.deepEqual(payloads.at(-1).args, exportArgs);
     const beforeUnsupported = commands.length;
-    for (const args of [['plugin', 'capabilities', '--json'], ['task', 'preview', '/remote/task.yaml', '--json'], ['evaluate'],
+    for (const args of [
+      ['plugin', 'capabilities', '--json'], ['plugin', 'capabilities', '--operation-modes'],
+      ['plugin', 'invoke', 'standalone_local', 'read', 'x', '--revision', 'r'],
+      ['plugin', 'invoke', 'session_bound', 'find', 'x', '--session', '/remote/s'],
+      ['task', 'preview', '/remote/task.yaml', '--json'], ['profile'], ['evaluate'],
       ['task', 'intake', 'evaluate', '--record', 'intake.json', '--json'],
-      ['task', 'input'], ['feedback', 'publish']]) {
-      await assert.rejects(manager.run(sessionId, id, { operation: 'cli', args }),
+      ['task', 'input'], ['feedback', 'publish'],
+    ]) {
+      const cached = { operation_modes: [{ id: 'profile' }, { id: 'task.preview' }] };
+      await assert.rejects(manager.run(sessionId, id, { operation: 'cli', args, cached }),
         error => error.code === 'invalid_cli');
     }
     assert.equal(commands.length, beforeUnsupported, 'unsupported remote operations opened a channel');

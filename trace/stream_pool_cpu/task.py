@@ -61,10 +61,10 @@ def scenarios(variant, spec):
     return rows
 
 
-def unpack(archive, root, profile):
+def extract(archive, root, revision, expected_archive):
     """Materialize regular package files only, excluding links and cached bytecode."""
-    require(sha256(archive) == profile["archive"], "archive mismatch")
-    prefix = "vllm-" + profile["revision"] + "/"
+    require(sha256(archive) == expected_archive, "archive mismatch")
+    prefix = "vllm-" + revision + "/"
     with tarfile.open(archive, "r:gz") as package:
         for item in package:
             if item.isfile() and item.name.startswith(prefix + "vllm/"):
@@ -74,6 +74,10 @@ def unpack(archive, root, profile):
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with package.extractfile(item) as source, dest.open("xb") as target:
                     shutil.copyfileobj(source, target)
+
+
+def unpack(archive, root, profile):
+    extract(archive, root, profile["revision"], profile["archive"])
     for name, expected in profile["sources"].items():
         require(sha256(root / name) == expected, "unexpected upstream file")
 
