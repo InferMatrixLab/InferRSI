@@ -56,7 +56,7 @@ def prepare(root, lease):
     root.mkdir(parents=True, exist_ok=False)
     for name in ("protocol", "project"):
         (root / name).mkdir()
-        shutil.copyfile(HERE / "relu.cl", root / name / "relu.cl")
+    shutil.copyfile(HERE / "relu.cl", root / "project" / "relu.cl")
     for name in ("protocol.py", "kernel.py"):
         shutil.copyfile(HERE / name, root / "protocol" / name)
     (root / "evaluation.json").write_text(json.dumps(settings(lease), indent=2), encoding="utf-8")

@@ -3,8 +3,8 @@
 import hashlib
 import json
 import os
+import re
 import time
-from pathlib import Path
 
 
 def digest(blob):
@@ -16,15 +16,19 @@ class IncorrectResult(ValueError):
 
 
 def source(workspace):
-    """Only reviewed one-file variants may execute inside the frozen task adapter."""
+    """Keep the build self-contained while leaving the implementation to the candidate."""
     path = workspace / "relu.cl"
-    if list(workspace.iterdir()) != [path] or path.is_symlink() or not path.is_file():
+    if (workspace.is_symlink() or list(workspace.iterdir()) != [path]
+            or path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1):
         raise ValueError("Unexpected candidate tree")
     actual = path.read_bytes()
-    reference = Path(__file__).with_name("relu.cl").read_bytes()
-    alternate = reference.replace(b"fmax(x[i], 0.0f)", b"x[i] > 0.0f ? x[i] : 0.0f")
-    if actual not in (reference, alternate):
-        raise ValueError("Unenrolled operator")
+    # Account for C line splicing and comments between the directive tokens.
+    code = re.sub(rb"\\[ \t]*(?:\r\n?|\n)", b"", actual.replace(b"??/", b"\\"))
+    code = re.sub(rb"""//[^\r\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'""",
+                  b" ", code, flags=re.S)
+    if (b"\x00" in actual or re.search(rb"(?:#|%:|\?\?=)\s*(?:include\w*|import|embed)\b"
+                                       rb"|\b__has_include\w*\b", code)):
+        raise ValueError("Expected self-contained OpenCL source")
     return actual
 
 
@@ -56,10 +60,26 @@ def context(lease):
 
 
 def compile_once(ctx, code):
-    """Obtain the executable once. Neither execution process recompiles the source."""
+    """Check the compiled entry point before binding any host buffers."""
     import pyopencl as cl
 
-    program = cl.Program(ctx, code.decode("utf-8")).build()
+    program = cl.Program(ctx, code.decode("utf-8")).build(options=["-cl-kernel-arg-info"])
+    if program.kernel_names != "relu":
+        raise ValueError("Expected a single relu kernel")
+    kernel = cl.Kernel(program, "relu")
+    address = cl.kernel_arg_address_qualifier
+    info = cl.kernel_arg_info
+    const = cl.kernel_arg_type_qualifier.CONST
+    expected = (("float*", address.GLOBAL, True), ("float*", address.GLOBAL, False),
+                ("int", address.PRIVATE, False))
+    if kernel.num_args != len(expected):
+        raise ValueError("Invalid ReLU argument count")
+    for i, (name, space, readonly) in enumerate(expected):
+        if ("".join(kernel.get_arg_info(i, info.TYPE_NAME).split()) != name
+                or kernel.get_arg_info(i, info.ADDRESS_QUALIFIER) != space
+                or (space == address.GLOBAL and
+                    bool(kernel.get_arg_info(i, info.TYPE_QUALIFIER) & const) != readonly)):
+            raise ValueError("Invalid ReLU argument type")
     binary, = program.binaries
     if not binary:
         raise ValueError("Missing OpenCL binary")

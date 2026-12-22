@@ -16,9 +16,9 @@ POCL_MAX_PTHREAD_COUNT=3 python -m pytest tests/harness/test_cold_operator_prech
 
 The integration tests use temporary leases and a real CPU OpenCL compiler.
 Each attempt starts a new precheck process. Only successful probes reach the
-foreground service. The controls exercise both enrolled variants, incorrect
-arithmetic, a write into the guard, a substituted executable with unchanged
-source, a replaced workspace and an unknown candidate. Driver evidence and
+foreground service. The controls exercise several independent implementations,
+incorrect arithmetic, a write into the guard, a substituted executable with
+unchanged source, a replaced workspace and incompatible arguments. Driver evidence and
 cleanup failures also have tests independent of an installed OpenCL driver.
 
 ## Prepare a frozen protocol
@@ -31,9 +31,18 @@ Use a new directory. Commit `project/relu.cl` in a dedicated Git repository.
 Follow the [service campaign guide](../../docs/guides/service-reuse-campaigns.md)
 with `project` as the repository, `relu.cl` as the complete include list,
 `protocol` as the retained protocol and `evaluation.json` as the evaluation
-configuration. Use a target review for those inputs. After the baseline,
-the one enrolled edit replaces `fmax(x[i], 0.0f)` with
-`x[i] > 0.0f ? x[i] : 0.0f`. The candidate cannot supply a loader or build script.
+configuration. Use a target review for those inputs. The initial source is a
+starting point. Candidates can rewrite the computation, introduce helper
+functions or macros and rename arguments without registering source hashes.
+Keep the file self-contained. External includes, additional project files and
+candidate-supplied build or launch scripts are outside the task.
+
+The adapter requests OpenCL kernel argument metadata at build time. The program
+must expose exactly one kernel named `relu` with a global pointer to constant
+FP32 input, a global pointer to writable FP32 output and a private `int` offset,
+in that order. Missing metadata or an incompatible interface stops the attempt
+before invocation. Use a host suitable for running candidate code. Interface
+and result checks do not sandbox native kernels.
 
 Set `INFERRSI_BOX_LEASE_DIR` to the host's existing shared absolute lease
 directory. Harness acquires the configured identity before the probe and

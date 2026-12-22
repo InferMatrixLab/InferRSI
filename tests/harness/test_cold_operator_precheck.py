@@ -94,16 +94,37 @@ def test_matching_submission_cannot_override_driver_evidence(monkeypatch, loaded
         kernel.load(SimpleNamespace(devices=[object()]), submitted, {})
 
 
-def test_only_enrolled_source_is_loaded(tmp_path):
+@pytest.mark.parametrize("directive", [
+    b'#include "other.h"', b'#/**/include <other.h>', b'#inc\\\nlude "other.h"',
+    b'%:include "other.h"', b'??=include "other.h"', b'\x00',
+])
+def test_candidate_cannot_import_sources(tmp_path, directive):
     path = tmp_path / "relu.cl"
-    path.write_text("unreviewed")
-    with pytest.raises(ValueError, match="Unenrolled"):
+    path.write_bytes(directive)
+    with pytest.raises(ValueError, match="self-contained"):
         kernel.source(tmp_path)
-    path.write_bytes((prepare.HERE / "relu.cl").read_bytes())
+
+
+def test_one_self_contained_source_file(tmp_path):
+    path = tmp_path / "relu.cl"
+    path.write_bytes(b"// No #include needed\n" + (prepare.HERE / "relu.cl").read_bytes())
     assert kernel.source(tmp_path) == path.read_bytes()
     (tmp_path / "other.cl").touch()
     with pytest.raises(ValueError, match="tree"):
         kernel.source(tmp_path)
+
+
+@LIVE
+@pytest.mark.parametrize("before,after", [
+    ("relu(", "other("), ("int offset", "long offset"),
+    ("const float *x", "float *x"), ("int offset", "int offset, int extra"),
+    ("__kernel", "__kernel void other(void) {}\n__kernel"),
+])
+def test_compiler_rejects_incompatible_entry_points(monkeypatch, before, after):
+    monkeypatch.setenv("INFERRSI_COLD_DEVICE", "pocl-cpu")
+    code = (prepare.HERE / "relu.cl").read_text().replace(before, after)
+    with pytest.raises(ValueError, match="single relu|ReLU argument"):
+        kernel.compile_once(kernel.context("pocl-cpu"), code.encode())
 
 
 def _git(project, *args):
@@ -125,22 +146,24 @@ def _alternate(path):
     return path.read_bytes().replace(b"fmax(x[i], 0.0f)", b"x[i] > 0.0f ? x[i] : 0.0f")
 
 
+def _branched(path):
+    return (b"// Independent implementation\n#define ZERO 0.0f\n" +
+            path.read_bytes().replace(b"float *x", b"float *restrict input")
+            .replace(b"fmax(x[i], 0.0f)", b"value")
+            .replace(b"y[i + offset]", b"float value = input[i];\n"
+                     b"    if (value < ZERO) value = ZERO;\n    y[i + offset]"))
+
+
 def _run(root, monkeypatch, fault):
     lease = "pocl-cpu"
     monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(root / "leases"))
     prepare.prepare(root / "frozen", lease)
     project = root / "frozen/project"
-    protocol = root / "frozen/protocol"
-    if fault in ("write", "value"):
-        # Corrupt a private test pair without changing production enrollment.
-        for base in (project, protocol):
-            path = base / "relu.cl"
-            data = path.read_text()
-            if fault == "write":
-                data = data.replace("i + offset", "i + offset + 1")
-            else:
-                data = data.replace("fmax", "fmin")
-            path.write_text(data)
+    path = project / "relu.cl"
+    if fault == "write":
+        path.write_text(path.read_text().replace("i + offset", "i + offset + 1"))
+    if fault == "value":
+        path.write_text(path.read_text().replace("fmax", "fmin"))
     if fault in ("old", "changed"):
         from inferrsi.harness.executor.trials import external
 
@@ -168,10 +191,11 @@ def _run(root, monkeypatch, fault):
 
         monkeypatch.setattr(external, "execute_trial", swap)
     if fault == "unclassified":
-        (project / "relu.cl").write_bytes(b"unregistered")
+        path.write_text(path.read_text().replace("int offset", "long offset"))
     if fault == "alternate":
-        path = project / "relu.cl"
         path.write_bytes(_alternate(path))
+    if fault == "branched":
+        path.write_bytes(_branched(path))
     revision = _freeze(project)
     settings = prepare.settings(lease)
     plan = {
@@ -192,7 +216,8 @@ def _run(root, monkeypatch, fault):
 
 @LIVE
 @pytest.mark.parametrize("fault,verdict", [
-    ("normal", "PASS"), ("alternate", "PASS"), ("write", "FAIL"), ("value", "FAIL"),
+    ("normal", "PASS"), ("alternate", "PASS"), ("branched", "PASS"),
+    ("write", "FAIL"), ("value", "FAIL"),
     ("unclassified", "INCONCLUSIVE"), ("old", "INCONCLUSIVE"), ("changed", "INCONCLUSIVE"),
 ])
 def test_compiled_operator_in_supervised_service(tmp_path, monkeypatch, fault, verdict):
@@ -223,6 +248,10 @@ def test_compiled_operator_in_supervised_service(tmp_path, monkeypatch, fault, v
             assert probe["verdict"] == verdict
             if fault == "write":
                 assert probe["reason"] == "Write outside output range"
+            if fault == "value":
+                assert probe["reason"] == "Incorrect ReLU output"
+            if fault == "unclassified":
+                assert "argument type" in probe["reason"]
     assert "loaded" not in record["steps"][0].get("result", {})
 
 
@@ -253,7 +282,7 @@ def test_session_counts_the_probe_and_service_as_one_round(tmp_path, monkeypatch
     assert run(BaselineSession(session=session))["state"] == "active"
     run(DiagnoseSession(session=session, bottleneck="ReLU arithmetic", evidence=instructions))
     path = project / "relu.cl"
-    path.write_bytes(_alternate(path))
+    path.write_bytes(_branched(path))
     _git(project, "commit", "-qm", "Equivalent ReLU", "--", "relu.cl")
     result = run(EvaluateSessionRound(session=session, candidate=project,
                                       hypothesis="Equivalent conditional ReLU", async_round=False))
