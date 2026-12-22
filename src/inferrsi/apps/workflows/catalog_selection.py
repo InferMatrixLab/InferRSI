@@ -28,7 +28,8 @@ and report missing evidence. Conditions and source verification are separate.
 
 def prepare_catalog_selection(catalog, query, *, token_budget, reserved_tokens=4096,
                               conditions=None, token_counter=None, tokenizer=None,
-                              projection="full", priority_questions=(), **scope):
+                              projection="full", priority_questions=(),
+                              knowledge_source=None, **scope):
     """Prepare a current-Agent selection turn, or explicitly fall back to Find.
 
     Pass None to use the installed catalog.
@@ -84,6 +85,8 @@ context content using path "decision_view" and report missing evidence.
               "prompt_version": version, "model_calls": 0,
               "elapsed_seconds": perf_counter() - started,
               "status": "selection_required", "prompt": prompt}
+    if knowledge_source is not None:
+        result["knowledge_source"] = knowledge_source
     # Count the exact CLI transport too; accounting's own digits can change the size.
     for _ in range(16):
         raw = encoded(result)

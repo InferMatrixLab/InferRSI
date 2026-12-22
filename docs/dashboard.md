@@ -858,7 +858,7 @@ unrecorded context or reasoning. The runtime does not intercept an unrelated
 agent or prove that a model received a prepared context.
 
 First save the exact assembled context that was prepared for the agent. For
-example, `inferrsi context ... --output <CONTEXT_FILE>` writes the text
+example, `inferrsi knowledge read --format markdown ... --output <CONTEXT_FILE>` writes the text
 produced by that operation; a host agent that combines other material must save
 its own final assembly. Inspect the complete file and the narrative for
 credentials, private values and unrelated material **before** recording. If a

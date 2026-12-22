@@ -186,7 +186,7 @@ flowchart TB
     R --> D["Observation triggers a supporting question"]
     D -->|Known owner| I["Explicit read / resource / capture by ID and revision"]
     D -->|Question| F["find QUERY · add --session DIR to record the hits for a round"]
-    D -->|Need inventory| B["knowledge list · filter catalog by repo, backend, scenario or tier"]
+    D -->|Need inventory| B["knowledge find --records · filter catalog by repo, backend, scenario or tier"]
     F --> A["Rank the existing searchable fields and procedure text<br/>Exclude 7 primary skills and legacy router before IDF and limits<br/>default 135 evidence owners · 80 skills + 48 findings + 7 cases"]
     I -->|Authored finding| E["Validate selected record and its dependencies<br/>retain linked-library bundle and pin checks when skill documents are declared"]
     I -->|Other exact owner| V["Check revision, device, model, flags and measurement against this run"]
@@ -263,15 +263,15 @@ LLM, Omni, TTS, Diffusion and RLT describe workload conditions. CUDA, ROCm, Asce
 ```bash
 inferrsi read --task task-accuracy
 inferrsi find "TTS quality regression after engine upgrade"
-inferrsi knowledge list --tier peer --repo-type qwen3_tts_engine --backend ascend --json
-inferrsi knowledge show flashinfer.cuda.llm.paged_decode_dispatch
+inferrsi knowledge find --records --tier peer --repo-type qwen3_tts_engine --backend ascend --json
+inferrsi knowledge read flashinfer.cuda.llm.paged_decode_dispatch --metadata
 ```
 
 For an inference task, run `inferrsi read --task <task-id>` and read its returned `instructions` before choosing the first supporting query. Its decision points specify the observation that warrants opening a supporting skill, the evidence to retrieve and the next action. A direct evidence lookup outside the main agent workflow can still use an exact ID or free text. The compatibility router retains its historical resource paths.
 
 For an exact read of an authored finding, the reader validates the selected record and the inputs of its bundle. A stale metadata edit in an unrelated skill cannot block a standalone finding such as FlashInfer paged decode. A record that declares linked skill documents retains its library dependencies and bundle revision checks. Changes to those dependencies can invalidate a pinned read.
 
-Find skips incidental system files such as `.DS_Store` beside the records and still validates record JSON. It ranks each eligible evidence owner once. `knowledge list` includes task entries in the inventory. A scoped Find records the ranked hits for the round. Execute the selected read to receive and retain its body. Exact IDs can still capture a task owner. Check revision, applicability and verification before using a result. Propose a reusable finding for human review with its source, scoped conclusion and retry condition.
+Find skips incidental system files such as `.DS_Store` beside the records and still validates record JSON. It ranks each eligible evidence owner once. `knowledge find --records` includes task entries in the inventory. A scoped Find records the ranked hits for the round. Execute the selected read to receive and retain its body. Exact IDs can still capture a task owner. Check revision, applicability and verification before using a result. Propose a reusable finding for human review with its source, scoped conclusion and retry condition.
 
 ## Design choices and benefits
 
