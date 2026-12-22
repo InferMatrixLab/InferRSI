@@ -27,9 +27,11 @@ For authoring, see [preview a local Knowledge contribution](knowledge/knowledge-
 
 ## Intent map
 
-Use `find "<question>"` to look up inference knowledge. Run the `read_args`
-from a relevant hit to read its body. A normal read brings back the selected
-body. Open any supporting file you need by its resource path and revision.
+Use `find "<question>"` to look up inference knowledge. If a relevant hit
+includes `read_args`, pass them unchanged to `inferrsi` to open the body.
+If they are absent, check the hit's limitations and any `unreadable` reason
+before choosing another entry. Open supporting files by resource path and
+revision.
 
 In a managed project or benchmark, run `find "<question>" --session <dir>`
 when the frozen plan permits knowledge. A manual campaign uses the same command.
@@ -204,7 +206,7 @@ The default plugin and session commands keep their original output.
 | Save exact bytes | `knowledge read ID --resource PATH --revision REV --output FILE` |
 | Browse a session's files and retain one citation | `knowledge directory --session S` then `knowledge directory --session S --cite ID/FILE` |
 
-Use the returned `read_args` and `next_read_args` arrays unchanged. The short
+When returned, use `read_args` and `next_read_args` unchanged. The short
 `find` and `read` forms remain stable. The [migration table](../../CHANGELOG.md)
 lists the compatibility spellings. Each mode uses the original output format.
 The optional directory command still requires Agent guidance. Pass its file
@@ -252,7 +254,8 @@ snapshot. `--tier`, `--repo-type`,
 number of rows, `--json` for the complete records, and `knowledge read ID --metadata` for
 one record. `--explain` reports the applied filters, counts and inventory
 selection state (`not_requested` for ranking). An empty list is a successful inventory result. An unknown ID or
-invalid filter exits with status 2.
+invalid filter exits with status 2. The following example assumes a release
+snapshot with vLLM Omni records for Ascend.
 
 ```sh
 inferrsi knowledge find --records --repo-type vllm_omni --backend ascend --json
@@ -502,14 +505,33 @@ before enabling default queries in a project. Existing grants still support
 
 ### Collect — `knowledge read --id` / `KnowledgeReader.collect`
 
-Use `knowledge read --id REF --revision REF=REV` to assemble known material in
-caller-specified order. `--context-bytes N` requests a complete context bundle
-within a UTF-8 resource budget and reports omissions. A standalone `read` of
-the primary body needs no such bundle. For an exact-ID manual capture, use
-`knowledge read --archive DIR --capture-id ID --installed-library --id REF --revision REF=REV`.
-For either exact-ID assembly, `--relevance WORDS` guides optional file selection
-inside the specified bundles.
-See the [assembly rules](../knowledge-operations.md#ranked-discovery-and-budgeted-context).
+With a sealed Knowledge generation, `inferrsi knowledge read --limit 2 --json`
+returns inventory by default. Filter with `--id`, `--revision REF=REV` or `--kind`
+and bound the result with `--limit` or `--max-bytes`. To open L0, pass the chosen
+item's `read_args` unchanged to `inferrsi`. This inventory does not accept
+`--context-bytes` or `--decision-card`. The separate `--purpose` path evaluates
+record applicability.
+
+For a local library, select `--skill-root PATH` even with a release wheel.
+Read the entry there first and reuse that source, qualified ref and revision
+for a manual capture in an initialized evidence directory. Set `REV` to the first
+command's returned `revision` before running the second.
+
+```sh
+inferrsi read "$REF" --skill-root "$LIB" --material
+inferrsi knowledge read --archive "$DIR" --capture-id case --skill-root "$LIB" \
+  --id "$REF" --revision "$REF=$REV"
+```
+
+For a Store entry, use `--store PATH` with its recorded skills root if configured.
+A sealed generation alone cannot supply a manual capture.
+
+With a local source or an unsealed build, use `knowledge read --id REF
+--revision REF=REV` to assemble known material in caller-specified order.
+`--context-bytes N` requests complete bundles within a UTF-8 resource budget
+and reports omissions. `--relevance WORDS` guides optional file selection
+inside the specified bundles. A standalone `read` of the primary body needs no
+bundle. See the [assembly rules](../knowledge-operations.md#ranked-discovery-and-budgeted-context).
 
 When bounded Collect assembles zero bytes, the CLI and verified archive view
 show the number of returned items and the empty delivery. The JSON response
@@ -521,6 +543,7 @@ required byte budget. Retry that item alone with its source flags and set
 
 #### Collect a pinned body and its L1 decision card
 
+The examples below use a source build without a sealed Knowledge generation.
 Keep the qualified ref, revision and source options from Find or a known read.
 Repeat `--decision-card` for each selected body that needs a full L1 card. For
 a Case, append one original finding selector, such as `id:trace-loss` or
@@ -587,7 +610,8 @@ received, even when the current search returns different results.
 
 ### Read exact material/resources — `read` / `knowledge read --resource ... --output` / `KnowledgeReader.read` / `.resource`
 
-- Use `read` with a qualified or unambiguous public ID and an optional `--revision`.
+- For a sealed generation, use the returned `read_args` including `--revision`.
+  For a local source, use `read` with a qualified or unambiguous ID and an optional `--revision`.
   Use `--material` for the entrypoint or `--resource` with an exact key or a Markdown link
   relative to the primary body.
   For exact bytes use `knowledge read ID --resource PATH --revision REV --output FILE`.
@@ -595,7 +619,7 @@ received, even when the current search returns different results.
 - **Output:** `read` returns the bundle view at the requested revision. With `--resource`, it identifies the returned text with `content_resource`. Adding `--output FILE` writes the raw bytes. Use the same source flag when following up with either command.
 - **Side effects:** raw export writes only the caller-chosen output file.
 - **Failure behavior:** ambiguous identity names the qualified choices; unavailable/stale revisions and missing/unsafe resources fail explicitly — no fallback to newer bytes.
-- **Example:** `inferrsi read checkout:case.qwen-ascend-rejected-directions --installed-library --material`
+- **Example (source build without a sealed generation):** `inferrsi read checkout:case.qwen-ascend-rejected-directions --installed-library --material`
 
 ## Store candidates (Python)
 

@@ -263,6 +263,13 @@ LLM, Omni, TTS, Diffusion and RLT describe workload conditions. CUDA, ROCm, Asce
 ```bash
 inferrsi read --task task-accuracy
 inferrsi find "TTS quality regression after engine upgrade"
+```
+
+The following examples use a release snapshot containing Ascend Qwen3 TTS
+records and a FlashInfer record. For a different catalog, list its records with
+`inferrsi knowledge find --records --json` and choose an ID from that list.
+
+```bash
 inferrsi knowledge find --records --tier peer --repo-type qwen3_tts_engine --backend ascend --json
 inferrsi knowledge read flashinfer.cuda.llm.paged_decode_dispatch --metadata
 ```
