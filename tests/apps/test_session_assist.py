@@ -164,6 +164,60 @@ def test_invalid_knowledge_limit_rejected_before_model_call(capsys, limit, messa
 
 
 @pytest.mark.skipif(not shutil.which("rg"), reason="requires ripgrep")
+@pytest.mark.parametrize("mapped", [False, True], ids=["preview-only", "three-reads"])
+def test_ripgrep_read_budget_from_receipts(session, monkeypatch, capsys, mapped):
+    from inferrsi.apps import cli
+    from inferrsi.knowledge.atomic import _ripgrep
+
+    queries = ["inference", "inferen", "infer"]
+    if not mapped:
+        # Exercise the real scan and session receipts, failing only the offset mapping.
+        def unmappable(*args):
+            raise ValueError("Invalid ripgrep match offset")
+
+        monkeypatch.setattr(_ripgrep, "match_read_start", unmappable)
+        monkeypatch.setattr(cli, "_session_read", lambda *_: pytest.fail("unexpected Read"))
+
+    def provider(stage, payload, *, deadline):
+        if stage == "literal":
+            return queries[len(payload["searches"])]
+        if stage == "open_hit":
+            assert mapped
+            return 0
+        assert stage == "shortlist"
+        if not mapped:
+            assert all("excerpt" not in m for h in payload["hits"] for m in h["matches"])
+        return list(range(payload["count"]))
+
+    monkeypatch.setattr(session_assist, "make_provider", lambda **_: provider)
+    assert main(["session", "assist", "knowledge", "--session", str(session), "--limit", "2",
+                 "--search-mode", "ripgrep", "--question", "Which sources?"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["items"] and len(result["references"]) == 3
+    for ref, query in zip(result["references"], queries, strict=True):
+        search = read_retained(session, ref)
+        assert search["request"]["query"] == query
+        assert search["request"]["search_mode"] == "ripgrep"
+        assert search["selection"]["method"] == "ripgrep-literal-v1"
+        assert search["items"] and search["context_bytes_used"] == 0
+        if not mapped:
+            assert all("match_read_start" not in hit for hit in search["items"])
+
+    reads = result["read_references"]
+    assert len(reads) == (3 if mapped else 0)
+    total = 0
+    for i, ref in enumerate(reads):
+        delivery = read_retained(session, ref)
+        assert delivery["request"]["search_ref"] == result["references"][i]["path"]
+        context, = delivery["contexts"]
+        resource, = context["resources"]
+        size = len(resource["content"].encode("utf-8"))
+        assert 0 < size == delivery["context_bytes_used"] <= 1024
+        total += size
+    assert total <= 3 * 1024
+
+
+@pytest.mark.skipif(not shutil.which("rg"), reason="requires ripgrep")
 def test_ripgrep_shortlist_records_unranked_searches_and_pinned_reads(session, monkeypatch, capsys):
     from inferrsi.knowledge.atomic import knowledge_find, ranking_replay
 

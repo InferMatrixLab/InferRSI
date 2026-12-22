@@ -81,7 +81,16 @@ and treats punctuation literally. For example, `staging_completion` skips
 
 Manager checks the frozen policy. Each search records `ripgrep-literal-v1`,
 counts, truncation and `ranking_applied: false`. Lexical ranking replay
-rejects these unranked searches. Exact literal replay remains unsupported.
+rejects these unranked searches. Keep the original request and search receipt
+together. Rebuilding a ranking request from the query and limit drops the
+search mode and cannot verify a literal search.
+
+To audit a consultation, check the mode and selection method on each original
+search. Follow each Read receipt's `request.search_ref` back to the search
+that supplied the pinned handle. Check the delivered UTF-8 bytes against
+`context_bytes_used` for each Read (at most 1,024), then sum them across the
+consultation (at most 3,072). If no hit has a verified offset, the shortlist
+can still contain hits while `read_references` is empty and zero bytes were read.
 
 Each scan has at most ten seconds within the remaining search budget. A NUL
 in a searchable body or more than 64 MiB of framed input aborts the scan.
