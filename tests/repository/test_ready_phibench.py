@@ -1,6 +1,7 @@
 """Keep both CPU grades required when they run alongside the full test matrix."""
 
 from pathlib import Path
+from textwrap import dedent
 
 import yaml
 
@@ -19,7 +20,6 @@ def test_ready_grades_each_python_after_the_isolated_wheel_smoke():
     assert package["permissions"] == {"contents": "read"}
     assert not package.get("if") and not package.get("continue-on-error")
     assert not package["strategy"]["fail-fast"]
-    assert not any("test_phibench_cpu_integration.py" in s.get("run", "") for s in full["steps"])
 
     steps = package["steps"]
     smoke = next(s for s in steps if "-I check_installed.py" in s.get("run", ""))
@@ -38,8 +38,27 @@ def test_ready_grades_each_python_after_the_isolated_wheel_smoke():
         "&& steps.phibench-checkout.outcome == 'success' }}"
     )
     test = "tests/benchmark/test_phibench_cpu_integration.py"
+    assert sum(
+        step.get("run", "").count("test_phibench_cpu_integration.py")
+        for job in jobs.values()
+        for step in job.get("steps", [])
+    ) == 1
     assert f'"$RUNNER_TEMP/phibench-env/bin/python" -m pytest {test}' in grade["run"]
-    assert "INFERRSI_TEST_PHIBENCH_CPU_ROOT" in grade["env"]
+    assert checkout["with"]["path"] == ".phibench"
+    assert grade["env"]["INFERRSI_TEST_PHIBENCH_CPU_ROOT"] == "${{ github.workspace }}/.phibench"
+    # Pytest exits zero for a skipped integration test. Pin the guard without
+    # executing code read from a proposed workflow in the test process.
+    assert grade["run"].rstrip().endswith(dedent("""\
+        --junitxml "$RUNNER_TEMP/phibench-cpu-junit.xml"
+        "$RUNNER_TEMP/phibench-env/bin/python" - "$RUNNER_TEMP/phibench-cpu-junit.xml" <<'PY'
+        import sys
+        from xml.etree import ElementTree
+
+        cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+        if len(cases) != 1 or any(cases[0].find(tag) is not None
+                                  for tag in ("skipped", "failure", "error")):
+            raise SystemExit("Expected one executed and passing Φ-Bench CPU test")
+        PY"""))
     assert upload["if"] == "always()"
     assert upload["uses"] == "actions/upload-artifact@v4"
     assert upload["with"]["name"] == "phibench-cpu-results-${{ matrix.python }}"
