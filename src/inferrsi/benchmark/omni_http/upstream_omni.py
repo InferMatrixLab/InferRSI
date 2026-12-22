@@ -52,9 +52,7 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
         not re.fullmatch(r"[A-Za-z0-9_]+", name) for name in names
     ):
         raise ValueError("Specify unique upstream pytest test_name values")
-    # The upstream image accuracy tests import these helpers outside tests/.
-    paths = ["tests", "vllm_omni", "pyproject.toml", "benchmarks/__init__.py",
-             "benchmarks/accuracy/__init__.py", "benchmarks/accuracy/common.py"]
+    paths = ["tests", "vllm_omni", "pyproject.toml"]
     changes = subprocess.check_output(
         ["git", "status", "--porcelain", "--", *paths], cwd=project,
     )
@@ -144,14 +142,6 @@ def _profiler_args(profile, traces):
     return ["--stage-overrides", json.dumps(overrides)]
 
 
-def stage_upstream_runner(snapshot, frozen, runner):
-    """Use frozen tests and record which engine the server actually imports."""
-    shutil.copytree(frozen / "tests", runner / "tests")
-    shutil.copyfile(frozen / "pyproject.toml", runner / "pyproject.toml")
-    (runner / "vllm_omni").symlink_to(snapshot / "vllm_omni", target_is_directory=True)
-    (runner / "sitecustomize.py").write_text(SOURCE_CHECK, encoding="utf-8")
-
-
 def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
                  profile_case=None):
     cases = json.loads((frozen / "cases.json").read_text(encoding="utf-8"))
@@ -165,7 +155,10 @@ def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
     runner = output / "upstream-runner"
     if profile_case is not None:
         runner = runner / profile_case
-    stage_upstream_runner(snapshot, frozen, runner)
+    shutil.copytree(frozen / "tests", runner / "tests")
+    shutil.copyfile(frozen / "pyproject.toml", runner / "pyproject.toml")
+    (runner / "vllm_omni").symlink_to(snapshot / "vllm_omni", target_is_directory=True)
+    (runner / "sitecustomize.py").write_text(SOURCE_CHECK, encoding="utf-8")
     shutil.copyfile(Path(__file__).with_name("omni_server_logs.py"), runner / "omni_server_logs.py")
     bin_dir = runner / "bin"
     bin_dir.mkdir()

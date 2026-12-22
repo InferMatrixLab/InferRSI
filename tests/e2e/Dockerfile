@@ -90,16 +90,6 @@ RUN --mount=type=cache,id=inferrsi-pip-omni,target=/root/.cache/pip \
 RUN --mount=type=bind,source=install-git.sh,target=/tmp/install-git.sh \
     sh /tmp/install-git.sh
 
-# HunyuanImage SP4 uses the NPU copy_engine backend. Keep the base image's torch-npu.
-RUN --mount=type=cache,id=inferrsi-pip-omni,target=/root/.cache/pip \
-    --mount=type=secret,id=pipconf,target=/etc/pip.conf \
-    python3 -m pip install --only-binary=:all: --no-deps 'cann-shmem==1.9.0.post20261214'
-
-# Match vLLM-Omni's NPU requirement for HunyuanImage INT8 experts without replacing torch-npu.
-RUN --mount=type=cache,id=inferrsi-pip-omni,target=/root/.cache/pip \
-    --mount=type=secret,id=pipconf,target=/etc/pip.conf \
-    python3 -m pip install --only-binary=:all: --no-deps 'mindiesd==3.3.4'
-
 ARG TURBO_TEST_URL
 ARG QWEN_REVISION
 ARG VLLM_OMNI_COMMIT
@@ -138,40 +128,11 @@ RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh set -eu; \
         fi; \
     fi
 
-# Check SHMEM, INT8 experts, Code2Wav and English Seed-TTS without an NPU or weights.
+# Check Code2Wav and English Seed-TTS without an NPU or weights.
 RUN --network=none <<'SH'
 set -e
 export TORCH_DEVICE_BACKEND_AUTOLOAD=0 VLLM_PLUGINS="" OMP_NUM_THREADS=1
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/usr/local/Ascend/cann/aarch64-linux/devlib"
-python3 - <<'PY'
-import ctypes
-import os
-from importlib.metadata import distribution
-
-# Match Omni's load order without calling torch.npu.get_device_name() during build.
-package = distribution("cann-shmem")
-backend = package.locate_file("shmem/backends/910")
-ctypes.CDLL("libascendcl.so", mode=os.RTLD_LOCAL)
-mode = os.RTLD_LOCAL | os.RTLD_DEEPBIND
-ctypes.CDLL(str(backend / "libshmem_utils.so"), mode=mode)
-shmem = ctypes.CDLL(str(backend / "libshmem.so"), mode=mode)
-if not hasattr(shmem, "aclshmemx_barrier_all_on_stream"):
-    raise RuntimeError("910 SHMEM runtime lacks aclshmemx_barrier_all_on_stream")
-print(f"HunyuanImage SP4 SHMEM check passed (cann-shmem {package.version})")
-PY
-
-python3 - <<'PY'
-from mindiesd import fused_moe
-from mindiesd.quantization.config import QuantConfig
-from mindiesd.quantization.mode import QuantAlgorithm
-from mindiesd.utils.get_platform import get_npu_device
-
-QuantConfig(quant_algo=QuantAlgorithm.W8A8_DYNAMIC)
-if not callable(fused_moe) or not callable(get_npu_device):
-    raise RuntimeError("MindIE-SD lacks NPU platform detection or fused MoE")
-print("HunyuanImage INT8 MindIE-SD import and quantization check passed")
-PY
-
 if [ -z "$VLLM_OMNI_COMMIT" ]; then exit 0; fi
 cd /workspace/vllm-omni
 python3 - <<'PY'

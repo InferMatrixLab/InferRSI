@@ -48,8 +48,3 @@ cpu:
   <<: *a2
   agents:
     queue: "910B2_2"
-
-910B2_4:
-  <<: *a2
-  agents:
-    queue: "910B2_4"

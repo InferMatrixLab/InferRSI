@@ -195,30 +195,6 @@ When `INFERRSI_E2E_PR_FORK`
 is set, `minicpmo-4-5-agent-a2-publish` downloads only this experiment's
 manifest and patch and publishes a draft independently of Qwen-Image.
 
-### HunyuanImage 3.0 Distil on four Ascend 910B2 devices
-
-With `NIGHTLY=1`, `hunyuan-image-3-agent-a2` runs the
-[HunyuanImage task](hunyuan-image-3-agent.json) on `910B2_4` using the shared
-Omni image. The queue must reserve four devices on one host. The task reuses
-the [upstream INT8 DiT SP4 case](https://github.com/vllm-project/vllm-omni/blob/main/tests/dfx/perf/tests/test_hunyuan_image3_dit_sp4.json)
-at C1 with two warmups and 16 random text-to-image requests, 1024×1024
-resolution and eight steps. The A3 suffix identifies the upstream case.
-Each run measures its own baseline on the allocated 910B2 devices.
-The independent retest requires at least 5% lower mean HTTP E2E latency
-and no throughput regression. Each round profiles two separate requests.
-
-After a verified candidate completes the retest, even if it misses the
-performance target, the driver runs
-[`test_hunyuan_image3_dit_tp4_it2i_online`](https://github.com/vllm-project/vllm-omni/blob/main/tests/e2e/accuracy/test_hunyuan_image3.py)
-from the frozen upstream checkout against that candidate. It compares a
-1280×720 BF16 TP4 edit with the upstream NPU reference using SSIM and PSNR.
-This checks a separate image editing path. It does not establish pixel
-equivalence for the timed INT8 generation workload. The runner needs access
-to the two input images referenced by the upstream `it2i.jsonl`.
-The prefixed `accuracy.json` records the scores, device profile, thresholds
-and verdict. Only successful performance and accuracy checks allow the
-optional CPU job `hunyuan-image-3-agent-a2-publish` to publish this patch.
-
 ### Packaged benchmarks in RSI Test
 
 Both groups run pytest. The rolling project entry is `test_agent_optimization.py`.
@@ -437,9 +413,8 @@ with permissions appropriate for each job. Existing runner registry logins
 also work when both secrets are unset. Set the image repository in the build
 environment so it is available when the pipeline is uploaded. Device and
 mount paths must match the assigned test agent.
-The agent hook reserves one device for `910B4_1`, two devices for
-`910B4_2` (Qwen4) or `910B2_2` (MiniCPM), and four devices for `910B2_4`
-(HunyuanImage). The repository pre-command hook
+The agent hook reserves one device for `910B4_1` and two devices for
+`910B4_2` (Qwen4) or `910B2_2` (MiniCPM). The repository pre-command hook
 exports the reserved IDs as `ASCEND_VISIBLE_DEVICES` so Ascend Docker Runtime
 mounts those devices. CANN enumerates them using container-local IDs.
 The hardware preset mounts the shared A2 model cache `/data/nvme1/models`
