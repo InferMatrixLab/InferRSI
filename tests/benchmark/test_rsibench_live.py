@@ -125,7 +125,7 @@ def test_single_use_grant_and_private_run(tmp_path, monkeypatch):
     monkeypatch.setattr(rsibench_live, "_supervise", timeout)
     record, code = external_benchmark.command(args)
     assert code == 1 and record["status"] == "runner_failed"
-    assert record["runner_status"] == "timeout" and not record["evidence_complete"]
+    assert record["runner_status"] == "timeout" and not record["trial_checks_passed"]
     assert "FAKE_" not in (args.output / "result.json").read_text()
     args.output = tmp_path / "retry"
     with pytest.raises(ValueError, match="already claimed"):
@@ -135,7 +135,7 @@ def test_single_use_grant_and_private_run(tmp_path, monkeypatch):
         external_benchmark.command(args)
 
 
-def make_trial(tmp, task, step):
+def make_trial(tmp, task, step, *, changed="engine.py"):
     trial = tmp / "trial"
     p = trial / "steps/optimize" if step else trial
     write(trial / "config.json", dict(job_id="job", task=dict(path="tasks/" + task),
@@ -147,18 +147,29 @@ def make_trial(tmp, task, step):
     tool = dict(function_name="exec_command", tool_call_id="call",
                 arguments=dict(cmd=evidence.ENTRY))
     observation = dict(results=[dict(source_call_id="call", content="SYNTHETIC_PRIVATE_TRACE")])
+    patch = ("*** Begin Patch\n*** Update File: /work/engine/engine.py\n@@\n"
+             "-batch_size = 1\n+batch_size = 2\n*** End Patch")
+    edit = dict(function_name="apply_patch", tool_call_id="edit", arguments=dict(input=patch))
+    edited = dict(source_call_id="edit", content=(
+        "Success. Updated the following files:\nM /work/engine/engine.py\n"))
     write(p / "agent/trajectory.json", dict(session_id="s", steps=[
-        dict(source="agent", tool_calls=[tool], observation=observation)]))
+        dict(source="agent", tool_calls=[tool], observation=observation),
+        dict(source="agent", tool_calls=[edit], observation=dict(results=[edited]),
+             extra=dict(tool_call_details={"edit": dict(status="completed",
+                                                        metadata=dict(exit_code=0))}))]))
     blob = io.BytesIO()
     with tarfile.open(fileobj=blob, mode="w") as tar:
-        for name in ("launch.sh", "engine.py"):
-            tar.addfile(tarfile.TarInfo("work/engine/" + name))
+        tar.addfile(tarfile.TarInfo("work/engine/launch.sh"))
+        member = tarfile.TarInfo("work/engine/" + changed)
+        content = b"Release notes\n" if changed == "README.md" else b"batch_size = 2\n"
+        member.size = len(content)
+        tar.addfile(member, io.BytesIO(content))
     layer = gzip.compress(blob.getvalue())
     digests = dict(layer_sha256="sha256:" + hashlib.sha256(layer).hexdigest(),
                    diff_id="sha256:" + hashlib.sha256(blob.getvalue()).hexdigest())
     write(p / "artifacts/patch-metadata.json", dict(
         **digests, base_commit="base", baseline_tree="clean", final_tree="modified",
-        changed_files=["engine.py"], layer_artifact="submit_oci.tar.gz"))
+        changed_files=[changed], layer_artifact="submit_oci.tar.gz"))
     (p / "artifacts/submit_oci.tar.gz").write_bytes(layer)
     write(p / "verifier/oci-layer-rank-0.json", dict(rank=0, **digests))
     write(p / "verifier/runtime-lifecycle.json", dict(runtime_spec_sha256="runtime",
@@ -193,23 +204,71 @@ def make_trial(tmp, task, step):
 def test_receipt_bound_to_one_trial(tmp_path, task, step):
     trial, p, receipt, calls = make_trial(tmp_path, task, step)
     result = evidence.inspect_trial(trial, receipt, calls)
-    assert result["evidence_complete"] and result["status"] == "graded" and not result["formal"]
+    assert result["trial_checks_passed"] and result["status"] == "graded" and not result["formal"]
+    assert result["optimization_attribution"] == "pending_review"
+    assert result["receipts_verified"] is True
+    assert result["change_location"] == dict(step_index=1, tool_index=0, changed_file_index=0)
+    assert result["call_location"] == dict(
+        trajectory_file=(p / "agent/trajectory.json").relative_to(trial).as_posix(),
+        step_index=0, tool_index=0)
     assert "SYNTHETIC_PRIVATE_TRACE" not in json.dumps(result)
-    # A copied same-task, valid gate veto is readable but does not match this receipt.
     reward = p / "verifier/reward.json"
     update(reward, reward=0, sol_score=0, accuracy_within_tolerance=0)
     wrong = evidence.inspect_trial(trial, receipt, calls)
     assert wrong["status"] == "graded" and wrong["evidence_error"] == "trial_mismatch"
-    # A genuine veto captured by the controller is still a recorded zero.
     receipt.update(files=evidence.fingerprints(trial))
-    assert not evidence.inspect_trial(trial, receipt, calls)["evidence_complete"]
+    assert not evidence.inspect_trial(trial, receipt, calls)["trial_checks_passed"]
     receipt["harbor_scores"].update(reward=0, sol_score=0)
     zero = evidence.inspect_trial(trial, receipt, calls)
-    assert zero["evidence_complete"] and zero["reward"] == 0
+    assert zero["trial_checks_passed"] and zero["reward"] == 0
     update(reward, grm_error="SYNTHETIC_JUDGE_ERROR")
     missing = evidence.inspect_trial(trial, receipt, calls)
-    assert missing["status"] == "ungraded" and not missing["evidence_complete"]
+    assert missing["status"] == "ungraded" and not missing["trial_checks_passed"]
     assert "SYNTHETIC_JUDGE_ERROR" not in json.dumps(missing)
+
+
+@pytest.mark.parametrize("case", [
+    "unrelated_submission", "read_only", "edit_before_read", "failed_patch",
+    "wrong_tool_id", "mentioned_only", "wrong_patch_path", "wrong_output_path",
+    "same_step", "failed_status",
+])
+def test_successful_read_does_not_establish_attribution(tmp_path, case):
+    changed = "README.md" if case == "unrelated_submission" else "engine.py"
+    trial, p, receipt, calls = make_trial(tmp_path, TASK, True, changed=changed)
+    trace = p / "agent/trajectory.json"
+    steps = json.loads(trace.read_bytes())["steps"]
+    steps[0]["observation"]["results"][0]["content"] = "Tune the engine's batching policy."
+    tool = steps[1]["tool_calls"][0]
+    observation = steps[1]["observation"]["results"][0]
+    if case == "read_only":
+        steps.pop()
+    elif case == "edit_before_read":
+        steps.reverse()
+    elif case == "failed_patch":
+        steps[1]["extra"]["tool_call_details"]["edit"]["metadata"]["exit_code"] = 1
+    elif case == "failed_status":
+        steps[1]["extra"]["tool_call_details"]["edit"]["status"] = "failed"
+    elif case == "same_step":
+        steps[0]["tool_calls"].append(tool)
+        steps[0]["observation"]["results"].append(observation)
+        steps.pop()
+    elif case == "wrong_tool_id":
+        observation["source_call_id"] = "other"
+    elif case == "mentioned_only":
+        steps[1] = dict(source="agent", message="I edited /work/engine/engine.py.")
+    elif case == "wrong_patch_path":
+        tool["arguments"]["input"] = tool["arguments"]["input"].replace("engine.py", "other.py")
+    elif case == "wrong_output_path":
+        observation["content"] = observation["content"].replace("engine.py", "other.py")
+    update(trace, steps=steps)
+    receipt["files"] = evidence.fingerprints(trial)
+    result = evidence.inspect_trial(trial, receipt, calls)
+    assert result["receipts_verified"] and result["status"] == "graded"
+    assert not result["trial_checks_passed"]
+    assert result["evidence_error"] == "no_matching_edit_after_call"
+    assert result["optimization_attribution"] == "unverified"
+    assert not result["formal"] and "evidence_complete" not in result
+    assert "batching policy" not in json.dumps(result)
 
 
 @pytest.mark.parametrize("change", [
@@ -279,7 +338,8 @@ def test_missing_or_contradictory_at_collection(tmp_path, change):
         update(p / "artifacts/patch-metadata.json", layer_sha256="sha256:" + evidence.digest(layer))
     receipt.update(files=evidence.fingerprints(trial), calls_sha256=evidence.digest(calls))
     result = evidence.inspect_trial(trial, receipt, calls)
-    assert not result["evidence_complete"] and result["formal"] is False
+    assert not result["trial_checks_passed"] and result["formal"] is False
+    assert result["optimization_attribution"] == "unverified"
     assert result["status"] == "graded" and result["evidence_error"]
 
 
@@ -301,13 +361,14 @@ def test_summary_isolates_failures_and_rejects_conflicting_replays(tmp_path):
     write(failed / "result.json", dict(status="runner_failed"))
     rows = evidence.summarize([invalid, out, failed, replay, out])
     assert [row["status"] for row in rows] == ["invalid_result", "graded", "runner_failed"]
-    assert rows[1]["evidence_complete"]
+    assert rows[1]["trial_checks_passed"]
+    assert rows[1]["optimization_attribution"] == "pending_review"
     update(replay / "private/receipt.json", plugin_sha256="another")
     conflict, = evidence.summarize([out, replay])
     assert conflict["reason"] == "conflicting_receipts" and "reward" not in conflict
     update(trial / "result.json", step_results=[{"exception_info": {"type": "timeout"}}])
     row = evidence.inspect_trial(trial, receipt, dest)
-    assert row["status"] == "runner_failed" and not row["evidence_complete"]
+    assert row["status"] == "runner_failed" and not row["trial_checks_passed"]
 
 
 def test_undefined_sol_with_zero_is_invalid(tmp_path):
@@ -316,4 +377,4 @@ def test_undefined_sol_with_zero_is_invalid(tmp_path):
            sol_score=None, sol_score_valid=0,
            sol_score_status="undefined_nonpositive_or_nonfinite_denominator")
     row = evidence.inspect_trial(trial, receipt, calls)
-    assert row["status"] == "invalid_result" and not row["evidence_complete"]
+    assert row["status"] == "invalid_result" and not row["trial_checks_passed"]

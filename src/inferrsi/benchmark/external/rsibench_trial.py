@@ -46,30 +46,28 @@ def fingerprints(trial: Path) -> dict[str, str]:
     return {name: digest(_file(trial, name)) for name in names if (trial / name).is_file()}
 
 
-def _verify_layer(trial: Path, record: dict, serve: dict, receipt: dict) -> bool:
-    """Hash the decompressed tar stream without extracting any submitted files."""
+def _deployed_changes(trial: Path, record: dict, serve: dict, receipt: dict) -> dict[str, int]:
     layer = _file(trial, record["layer_file"])
     meta = _object(trial, record["metadata_file"])
-    # Limits from verify/delivery/collect_oci_layer.py in the supported source revision.
     if layer.stat().st_size > 100 * 1024**2 or not meta["changed_files"]:
-        return False
+        return {}
     value = hashlib.sha256()
     size = 0
     with gzip.open(layer, "rb") as stream:
         for block in iter(lambda: stream.read(1 << 20), b""):
             size += len(block)
             if size > 1024**3:
-                return False
+                return {}
             value.update(block)
     if (record["diff_id"] != "sha256:" + value.hexdigest() or serve["rank"] != 0
             or any(serve[k] != record[k] for k in ("diff_id", "layer_sha256"))):
-        return False
+        return {}
     if not meta["base_commit"] or meta["baseline_tree"] == meta["final_tree"]:
-        return False
-    # The collector sees the injected launch.sh even if the agent changed nothing.
-    changed = set(meta["changed_files"])
+        return {}
+    changed = {name: i for i, name in enumerate(meta["changed_files"])}
     prefix = receipt["engine_repo"].strip("/") + "/"
-    has_launch = has_change = False
+    has_launch = False
+    deployed = {}
     with tarfile.open(layer, mode="r|gz") as archive:
         for member in archive:
             name = member.name.removeprefix("./")
@@ -78,18 +76,19 @@ def _verify_layer(trial: Path, record: dict, serve: dict, receipt: dict) -> bool
             relative = name.removeprefix(prefix)
             if relative == "launch.sh":
                 has_launch = True
-            if relative not in changed:
+            if relative not in changed or ".." in relative.split("/"):
                 continue
-            if relative != "launch.sh":
-                has_change = True
-                continue
-            launch = archive.extractfile(member)
-            if launch:
+            if relative == "launch.sh":
+                launch = archive.extractfile(member)
+                if not launch:
+                    continue
                 sha = hashlib.sha256()
                 for block in iter(lambda: launch.read(1 << 20), b""):
                     sha.update(block)
-                has_change |= sha.hexdigest() != receipt["launch_sha256"]
-    return has_launch and has_change
+                if sha.hexdigest() == receipt["launch_sha256"]:
+                    continue
+            deployed["/" + name] = changed[relative]
+    return deployed if has_launch else {}
 
 
 def _measurement(trial: Path, verifier: str, record: dict, receipt: dict) -> bool:
@@ -125,30 +124,65 @@ def _measurement(trial: Path, verifier: str, record: dict, receipt: dict) -> boo
             and perf["wall_time_sec"] > 0)
 
 
-def _called(trial: Path, receipt: dict, calls: Path) -> bool:
-    """Require a controller-observed successful command and a matching Codex tool step."""
+def _call_location(trajectory: dict, receipt: dict, calls: Path) -> dict | None:
     if calls.is_symlink() or digest(calls) != receipt["calls_sha256"]:
-        return False
-    trajectory = _object(trial, step_prefix(trial) + "agent/trajectory.json")
-    for line in calls.read_text(encoding="utf-8").splitlines():
-        call = json.loads(line)
-        if (not call["session_id"] or call["session_id"] != trajectory["session_id"]
-                or call["exit_code"] != 0 or not call["call_id"]
-                or any(receipt[key] != call[key] for key in (
-                    "job_id", "trial_id", "task_digest", "plugin_sha256", "plugin_version"
-                ))):
-            return False
-        for step in trajectory["steps"]:
-            if step["source"] != "agent":
-                continue
-            for tool in step.get("tool_calls") or []:
-                if (tool["function_name"] == "exec_command"
-                        and tool["tool_call_id"] == call["call_id"]
-                        and tool["arguments"]["cmd"] == ENTRY
-                        and any(r.get("source_call_id") == call["call_id"]
-                                for r in (step.get("observation") or {}).get("results", []))):
-                    return True
-    return False
+        return None
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    if len(lines) != 1:
+        return None
+    call = json.loads(lines[0])
+    if (not call["session_id"] or call["session_id"] != trajectory["session_id"]
+            or call["exit_code"] != 0 or not call["call_id"]
+            or any(receipt[key] != call[key] for key in (
+                "job_id", "trial_id", "task_digest", "plugin_sha256", "plugin_version"
+            ))):
+        return None
+    for index, step in enumerate(trajectory["steps"]):
+        if step["source"] != "agent":
+            continue
+        for number, tool in enumerate(step.get("tool_calls") or []):
+            if (tool["function_name"] == "exec_command"
+                    and tool["tool_call_id"] == call["call_id"]
+                    and tool["arguments"]["cmd"] == ENTRY
+                    and any(r.get("source_call_id") == call["call_id"]
+                            for r in (step.get("observation") or {}).get("results", []))):
+                return dict(step_index=index, tool_index=number)
+    return None
+
+
+def _patch_outputs(step: dict, tool: dict) -> list[str]:
+    call_id = tool.get("tool_call_id")
+    if tool["function_name"] != "apply_patch" or not call_id:
+        return []
+    extra = step.get("extra") or {}
+    detail = (extra.get("tool_call_details") or {}).get(call_id) or {}
+    status = detail.get("status", extra.get("status"))
+    metadata = detail.get("metadata") or extra.get("tool_metadata") or {}
+    if status not in (None, "completed") or metadata.get("exit_code", 0) != 0:
+        return []
+    for result in (step.get("observation") or {}).get("results") or []:
+        if result.get("source_call_id") == call_id:
+            output = (result.get("content") or "").splitlines()
+            if output and output[0] == "Success. Updated the following files:":
+                return output[1:]
+    return []
+
+
+def _change_location(steps: list, after: int, deployed: dict[str, int]) -> dict | None:
+    for index in range(after + 1, len(steps)):
+        step = steps[index]
+        if step["source"] != "agent":
+            continue
+        for number, tool in enumerate(step.get("tool_calls") or []):
+            for line in _patch_outputs(step, tool):
+                op, _, path = line.partition(" ")
+                action = {"A": "Add", "M": "Update"}.get(op)
+                header = f"*** {action} File: {path}"
+                if (action and path in deployed
+                        and header in tool["arguments"]["input"].splitlines()):
+                    return dict(step_index=index, tool_index=number,
+                                changed_file_index=deployed[path])
+    return None
 
 
 def inspect_trial(trial: Path, receipt: dict, calls: Path) -> dict:
@@ -156,7 +190,9 @@ def inspect_trial(trial: Path, receipt: dict, calls: Path) -> dict:
     trial = trial.resolve()
     record = read_result(trial, receipt["task"], upstream_revision=receipt["upstream_revision"],
                          returncode=receipt["returncode"])
-    record.update(evidence_complete=False, job_id=receipt["job_id"], trial_id=receipt["trial_id"])
+    record.update(receipts_verified=False, trial_checks_passed=False,
+                  optimization_attribution="unverified",
+                  job_id=receipt["job_id"], trial_id=receipt["trial_id"])
     if record["status"] == "runner_failed":
         return record
     try:
@@ -180,18 +216,27 @@ def inspect_trial(trial: Path, receipt: dict, calls: Path) -> dict:
         if lifecycle["runtime_spec_sha256"] != receipt["runtime_sha256"]:
             return dict(record, evidence_error="runtime_mismatch")
         record["serve_terminated"] = lifecycle.get("serve_terminal_status") is not None
-        if not _called(trial, receipt, calls):
+        trace = step_prefix(trial) + "agent/trajectory.json"
+        trajectory = _object(trial, trace)
+        location = _call_location(trajectory, receipt, calls)
+        if location is None:
             return dict(record, evidence_error="call_unverified")
         serve = _object(trial, verifier + "oci-layer-rank-0.json")
-        if not _verify_layer(trial, record, serve, receipt):
+        deployed = _deployed_changes(trial, record, serve, receipt)
+        if not deployed:
             return dict(record, evidence_error="deployment_unverified")
         if not _measurement(trial, verifier, record, receipt):
             return dict(record, evidence_error="measurement_unverified")
         if not record["serve_terminated"]:
             return dict(record, evidence_error="serve_cleanup_unverified")
+        record.update(receipts_verified=True, call_location=dict(trajectory_file=trace, **location))
+        edit = _change_location(trajectory["steps"], location["step_index"], deployed)
+        if edit is None:
+            return dict(record, evidence_error="no_matching_edit_after_call")
     except _ERRORS:
         return dict(record, evidence_error="missing_or_invalid_evidence")
-    return dict(record, evidence_complete=True)
+    return dict(record, trial_checks_passed=True, optimization_attribution="pending_review",
+                change_location=edit)
 
 
 def inspect_run(work: Path, request: dict, receipt: dict) -> dict:
@@ -207,6 +252,8 @@ def inspect_run(work: Path, request: dict, receipt: dict) -> dict:
 
 def summarize(outputs: Iterable[Path]) -> list[dict]:
     """Re-read trusted controller directories once per job/trial, including failed attempts."""
+    unverified = dict(formal=False, receipts_verified=False, trial_checks_passed=False,
+                      optimization_attribution="unverified")
     rows = []
     seen = {}
     for output in dict.fromkeys(path.resolve() for path in outputs):
@@ -218,7 +265,7 @@ def summarize(outputs: Iterable[Path]) -> list[dict]:
                 raise ValueError
             status = _object(output, "result.json")
             if status["status"] == "runner_failed":
-                rows.append(dict(task=task, status="runner_failed", evidence_complete=False))
+                rows.append(dict(unverified, task=task, status="runner_failed"))
                 continue
             receipt = _object(work, "receipt.json")
             key = (receipt["job_id"], receipt["trial_id"])
@@ -226,13 +273,12 @@ def summarize(outputs: Iterable[Path]) -> list[dict]:
                 original, row = seen[key]
                 if original != receipt:
                     row.clear()
-                    row.update(status="invalid_result", reason="conflicting_receipts",
-                               evidence_complete=False, job_id=key[0], trial_id=key[1])
+                    row.update(unverified, status="invalid_result", reason="conflicting_receipts",
+                               job_id=key[0], trial_id=key[1])
                 continue
             row = inspect_run(work, request, receipt)
             seen[key] = (receipt, row)
             rows.append(row)
         except _ERRORS:
-            rows.append(dict(status="invalid_result", reason="unreadable_run",
-                             evidence_complete=False))
+            rows.append(dict(unverified, status="invalid_result", reason="unreadable_run"))
     return rows

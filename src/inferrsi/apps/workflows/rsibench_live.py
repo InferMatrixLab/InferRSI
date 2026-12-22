@@ -46,7 +46,6 @@ def plugin_digest(plugin: Path) -> str:
 
 
 def _probe_entry(root: Path, work: Path) -> None:
-    """Exercise the exact staged task entry offline, before giving Harbor any credentials."""
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         directory = Path(tmp)
         binaries = root / ".venv/bin"
@@ -68,7 +67,6 @@ def _probe_entry(root: Path, work: Path) -> None:
 
 
 def _approval(args, plugin: Path) -> tuple[Path, dict]:
-    """The authorized runner provisions one non-secret grant per approved request."""
     path = os.environ.get("INFERRSI_RSIBENCH_APPROVAL")
     if not path:
         raise ValueError("--live needs a separate one-use runner approval")
@@ -131,7 +129,6 @@ def _dispatch(root: Path, work: Path, timeout: int, marker: Path) -> dict:
         PATH=f"{binaries}:/usr/bin:/bin", HARBOR_TELEMETRY="0", PYTHONDONTWRITEBYTECODE="1",
         PYTHONPATH=os.pathsep.join((str(work / "suite"), str(Path(__file__).resolve().parents[3]))),
     )
-    # The child uses Harbor's own dependencies. Raw console output may include service details.
     return _supervise([str(binaries / "python3"), "-m", _BRIDGE], work, env,
                       Path(os.devnull), Path(os.devnull), deadline)
 
@@ -165,7 +162,6 @@ def run(args, root: Path, output: Path, report: dict, compile_config) -> tuple[d
         _probe_entry(root, work)
     except (OSError, KeyError, TypeError, ValueError, IndexError):
         raise ValueError("Preflight failed. Check the suite and plugin task entry") from None
-    # Claim only after offline validation. Never release on an unknown dispatch outcome.
     (work / "request.json").write_text(json.dumps(request), encoding="utf-8")
     try:
         with marker.open("x", encoding="utf-8") as stream:
@@ -175,7 +171,9 @@ def run(args, root: Path, output: Path, report: dict, compile_config) -> tuple[d
     execution = _dispatch(root, work, request["timeout_sec"], marker)
     result = {"suite": lite.SUITE, "task": args.task, "formal": False, "status": "runner_failed",
               "request_id": request["request_id"], "cloud_cleanup": "check_provider",
-              "evidence_complete": False, "runner_status": execution["status"],
+              "receipts_verified": False, "trial_checks_passed": False,
+              "optimization_attribution": "unverified",
+              "runner_status": execution["status"],
               "returncode": execution["returncode"], "local_cleanup": execution["domain_empty"]}
     if execution["status"] == "completed" and execution["returncode"] == 0 \
             and execution["domain_empty"]:
@@ -185,4 +183,4 @@ def run(args, root: Path, output: Path, report: dict, compile_config) -> tuple[d
         except (ValueError, OSError, TypeError, KeyError):
             result["status"] = "invalid_result"
     (output / "result.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-    return result, 0 if result["evidence_complete"] else 1
+    return result, 0 if result["trial_checks_passed"] else 1

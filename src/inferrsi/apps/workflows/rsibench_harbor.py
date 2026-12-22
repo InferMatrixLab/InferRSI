@@ -39,7 +39,6 @@ class InferRSICodex(Codex):
         plugin = Path.cwd() / "plugin"
         hashes = plugin_hashes(plugin)
         await environment.upload_dir(plugin, "/opt/inferrsi-plugin")
-        # Only fixed allowlisted paths and local SHA-256 hex values enter the sandbox command.
         checks = "\n".join(f"{sha}  {name}" for name, sha in hashes.items())
         await self.exec_as_agent(
             environment, "cd /opt/inferrsi-plugin && sha256sum -c - <<'END'\n" + checks + "\nEND"
@@ -49,7 +48,10 @@ class InferRSICodex(Codex):
             "Read skills/inferrsi/SKILL.md there. Before editing, use exec_command to run "
             "the following exact standalone command and read its output:\n"
             f"{evidence.ENTRY}\n"
-            "Apply the guidance to this task and explain how it informs your engine changes. "
+            "After reading this guidance, use the native apply_patch tool with absolute "
+            "engine paths for the optimization. Include the edited files in the OCI layer. "
+            "In your final response, connect a specific recommendation from this call to a "
+            "measured bottleneck and the exact submitted file and change it led to. "
             "Use only local knowledge. Preserve the original task, workload and submission rules. "
             "Keep the plugin, session logs and credentials out of the submitted layer."
         )
@@ -104,7 +106,6 @@ def prepare(work: Path, request: dict) -> tuple[JobConfig, dict]:
 
 
 def _receipt(work: Path, trial: Path, receipt: dict) -> None:
-    """Join a controller-observed event with its original tool call, outside agent storage."""
     calls = work / "inferrsi/calls.jsonl"
     receipt["files"] = evidence.fingerprints(trial)
     trajectory = evidence.step_prefix(trial) + "agent/trajectory.json"
@@ -142,7 +143,6 @@ async def _main() -> None:
         raise ValueError("Refusing to resume an existing job")
     with (work / "job.json").open("x") as stream:
         json.dump({"job_id": str(job.id), **source}, stream)
-    # Allow Harbor to unwind sandboxes before the supervisor's hard deadline.
     remaining = deadline - time.monotonic() - min(180, request["timeout_sec"] / 10)
     if remaining <= 0:
         raise TimeoutError("Approval expired before dispatch")
@@ -164,6 +164,5 @@ async def _main() -> None:
 
 if __name__ == "__main__":
     os.umask(0o077)
-    # Harbor debug logging includes exec environment values.
     logging.disable(logging.DEBUG)
     asyncio.run(_main())

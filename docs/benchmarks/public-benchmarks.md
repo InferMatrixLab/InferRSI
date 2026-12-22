@@ -142,10 +142,12 @@ cloud cleanup. Record cleanup and costs for every attempt on the issue.
 
 ### Recheck the evidence
 
-Keep the entire output private. The controller writes a selected report in
-`result.json`. A zero exit means the automated checks found a complete evidence
-set. Human acceptance still requires reviewing the optimization and its connection
-to the recorded call. The control directory contains selected request fields in
+Keep the entire output private. Harbor debug logs may expose environment
+values, so the worker disables debug logging and discards raw console output.
+The controller writes a selected report in
+`result.json`. A zero exit means `trial_checks_passed=true` for one trial.
+The link between the call and the submitted change still needs human review.
+The control directory contains selected request fields in
 `private/request.json`, a compiled suite, the Harbor job, and a separate
 `private/receipt.json` and `private/inferrsi/calls.jsonl`. Preserve a trusted
 copy of the receipt outside the trial at collection time. Hash comparisons
@@ -160,15 +162,33 @@ rows = summarize([Path("private-output-a"), Path("private-output-b")])
 
 Read the original trial on the same filesystem. The summary de-duplicates
 job/trial IDs, rejects conflicting receipts and retains independent failures.
-Check the successful Codex execution against the trajectory and actual layer
-changes. The verifier must have applied the same compressed and uncompressed
+The controller sets `receipts_verified=true` after checking the same trial's
+call, submission, deployment and score records. In a later trajectory step,
+Codex must use `apply_patch` to add or update an absolute engine path listed in
+both the collected changes and the applied layer. A successful patch in the
+same step as the read cannot establish ordering. Shell-only edits or an unrelated
+patch leave `trial_checks_passed=false` and the raw grade intact.
+
+Even with a matching edit, `optimization_attribution` remains `pending_review`.
+Open `call_location.trajectory_file`. Use the zero-based `step_index` and
+`tool_index` in `call_location` and `change_location` to compare the guidance
+with the edit. Look up `change_location.changed_file_index` in `changed_files`
+in `metadata_file` and inspect the actual diff in `layer_file`. Record the call ID, the
+recommendation, the bottleneck and the specific change on the acceptance issue.
+A successful read followed by an unrelated edit cannot satisfy A3. An agent's
+explanation alone cannot establish attribution.
+
+An unchanged `launch.sh` supplied by the task does not count as an engine edit.
+The controller hashes the decompressed tar stream without extracting the layer
+and applies the size limits from the upstream collector. The verifier must
+have applied the same compressed and uncompressed
 digests. Only a completed measurement with an explicit accuracy, rollout or
 compliance veto can count as a valid zero for this integration. Both reward
 and computed SOL must be zero. Missing judge evidence, a service deployment
 failure or a shortened run cannot satisfy the acceptance criteria.
 
-Preserve the raw grade even if `evidence_complete` is false. The evidence
-verdict then remains `INCONCLUSIVE`. Never import raw outputs into Knowledge,
+Preserve the raw grade even if trial checks fail. The evidence verdict remains
+`INCONCLUSIVE` pending human acceptance. Never import raw outputs into Knowledge,
 wheel inputs or plugins. Publish only reviewed, redacted evidence. No live
 execution is part of default CI.
 
