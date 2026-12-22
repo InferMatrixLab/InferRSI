@@ -488,6 +488,10 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
 
     def fake_l1_compile_fail(root, pending, l1_deadline, eval_deadline):
         directory = root / pending["path"]
+        atomic_write_json(directory / _l1_worker.ACCEPTED, {
+            "attempt_id": pending["attempt_id"], "snapshot_id": pending["pre_check"]["snapshot_id"],
+            "accepted_at": time.time(),
+        })
         receipt = {
             "attempt_id": pending["attempt_id"],
             "snapshot_id": pending["pre_check"]["snapshot_id"],
@@ -600,7 +604,9 @@ def _setup_service_classified_r3(service):
     (repo / "models/layer.py").write_text(
         "CONFIG = {'version': 'baseline', 'a': 100, 'b': 100, 'quality': 1}\n", encoding="utf-8",
     )
-    (repo / "engine.py").write_text("from models.layer import CONFIG\n", encoding="utf-8")
+    (repo / "engine.py").write_text(
+        "from models.layer import CONFIG\n", encoding="utf-8", newline="\n"
+    )
     for args in (
         ("add", "engine.py", "models/layer.py"),
         (
@@ -1347,6 +1353,10 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
 
     def late_fail_dispatch(root, pending, l1_deadline, eval_deadline):
         directory = root / pending["path"]
+        atomic_write_json(directory / _l1_worker.ACCEPTED, {
+            "attempt_id": pending["attempt_id"], "snapshot_id": pending["pre_check"]["snapshot_id"],
+            "accepted_at": time.time(),
+        })
         receipt = {
             "attempt_id": pending["attempt_id"],
             "snapshot_id": pending["pre_check"]["snapshot_id"],
@@ -1429,6 +1439,11 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
         ]) == 0
         pending_cancel = json.loads(capsys.readouterr().out)["pending"]
     att_cancel = sess_cancel / pending_cancel["path"]
+    pc = json.loads((sess_cancel / "state.json").read_bytes())["pending"]["pre_check"]
+    atomic_write_json(att_cancel / _l1_worker.ACCEPTED, {
+        "attempt_id": pending_cancel["attempt_id"], "snapshot_id": pc["snapshot_id"],
+        "accepted_at": time.time(),
+    })
     with file_lock(att_cancel / _l1_worker.LOCK):
         assert main([
             "benchmarks", "session", "recover", "--session", str(sess_cancel),

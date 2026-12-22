@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -209,12 +210,22 @@ def sequential_screening(tmp_path: Path) -> SimpleNamespace:
     return _make_harness(tmp_path, sequential=True)
 
 
+def _accept_probe(directory, pending):
+    accepted_at = time.time()
+    durable_write_json(directory / l1_worker.ACCEPTED, {
+        "attempt_id": pending["attempt_id"], "snapshot_id": pending["pre_check"]["snapshot_id"],
+        "accepted_at": accepted_at,
+    }, exclusive=True)
+    return accepted_at
+
+
 def _install_device_probe_dispatch(
     monkeypatch: pytest.MonkeyPatch,
     evidence: dict,
     *,
     crashed_supervisor: bool = False,
     finished_at_offset: float = 0.05,
+    finish_at_deadline: bool = False,
     force_details_split: bool = False,
     status_override: str | None = None,
     cleanup_verified: bool = True,
@@ -223,8 +234,8 @@ def _install_device_probe_dispatch(
         directory = root / pending["path"]
         attempt_id = pending["attempt_id"]
         snapshot_id = pending["pre_check"]["snapshot_id"]
-        started_at = float(pending["started_at"])
-        finished_at = started_at + finished_at_offset
+        started_at = time.time()
+        finished_at = l1_deadline if finish_at_deadline else started_at + finished_at_offset
         accepted_path = directory / l1_worker.ACCEPTED
         if not accepted_path.exists():
             durable_write_json(
@@ -232,7 +243,7 @@ def _install_device_probe_dispatch(
                 {
                     "attempt_id": attempt_id,
                     "snapshot_id": snapshot_id,
-                    "accepted_at": started_at + 0.01,
+                    "accepted_at": started_at,
                 },
                 exclusive=True,
             )
@@ -264,7 +275,7 @@ def _install_device_probe_dispatch(
                         "snapshot_id": snapshot_id,
                         "status": status,
                         "cleanup_verified": cleanup_verified,
-                        "evidence": {"measurement_id": digest(result)},
+                        "evidence": {"measurement_id": digest(result), "measured_at": finished_at},
                         "finished_at": finished_at,
                     },
                     exclusive=True,
@@ -470,6 +481,8 @@ def test_l1_screening_live_vs_replay_parity(
         start_kwargs["l1_probe_manifest"] = _make_manifest(c.base)
     if scenario == "l0_timeout":
         start_kwargs["static_check_timeout_seconds"] = 1.0
+    if scenario == "l1_timeout":
+        start_kwargs["l1_probe_timeout_seconds"] = 5.0
     c.start(**start_kwargs)
     if session_kind == "sequential":
         c.run(manager.BaselineSession)
@@ -537,8 +550,8 @@ def test_l1_screening_live_vs_replay_parity(
                     "snapshot_id": pending["pre_check"]["snapshot_id"],
                     "status": l1_worker.TIMEOUT,
                     "cleanup_verified": True,
-                    "evidence": {"status": "timeout", "device_executed": False},
-                    "finished_at": float(pending["started_at"]) + 0.05,
+                    "evidence": {"status": "timeout", "cleanup_verified": True},
+                    "finished_at": l1_deadline,
                 },
                 exclusive=True,
             )
@@ -562,7 +575,7 @@ def test_l1_screening_live_vs_replay_parity(
 
         def cancel_during_l1(root, pending, l1_deadline, evaluation_deadline):
             directory = root / pending["path"]
-            started = float(pending["started_at"])
+            started = _accept_probe(directory, pending)
             durable_write_json(
                 directory / "static-cancellation.json",
                 {
@@ -633,7 +646,7 @@ def test_l1_screening_live_vs_replay_parity(
                     "status": l1_worker.SUCCEEDED,
                     "cleanup_verified": True,
                     "evidence": {"status": "passed", "device_executed": False},
-                    "finished_at": float(pending["started_at"]) + 0.05,
+                    "finished_at": _accept_probe(directory, pending) + 0.05,
                 },
                 exclusive=True,
             )
@@ -658,7 +671,7 @@ def test_l1_screening_live_vs_replay_parity(
                 {
                     "attempt_id": pending["attempt_id"],
                     "snapshot_id": pending["pre_check"]["snapshot_id"],
-                    "accepted_at": float(pending["started_at"]) + 0.01,
+                    "accepted_at": time.time(),
                 },
                 exclusive=True,
             )
@@ -779,7 +792,7 @@ def test_timely_hard_fail_beats_cancellation_in_l0_and_l1(
 
     def timely_fail_before_cancel(root, pending, l1_deadline, evaluation_deadline):
         directory = root / pending["path"]
-        started = float(pending["started_at"])
+        started = _accept_probe(directory, pending)
         work = root / f".private/l1-device-{pending['attempt_id']}"
         work.mkdir(parents=True, exist_ok=True)
         l1_device._publish(
@@ -805,7 +818,7 @@ def test_timely_hard_fail_beats_cancellation_in_l0_and_l1(
                 "snapshot_id": pending["pre_check"]["snapshot_id"],
                 "status": l1_worker.SUCCEEDED,
                 "cleanup_verified": True,
-                "evidence": {"measurement_id": digest(result)},
+                "evidence": {"measurement_id": digest(result), "measured_at": started + 0.05},
                 "finished_at": started + 0.05,
             },
             exclusive=True,
@@ -841,6 +854,7 @@ def test_timely_hard_fail_beats_cancellation_in_l0_and_l1(
 
 
 def test_historical_rules_version_replays_when_cross_artifact_consistent(
+    monkeypatch: pytest.MonkeyPatch,
     ordinary_screening: SimpleNamespace,
     sequential_screening: SimpleNamespace,
 ):
@@ -886,6 +900,14 @@ def test_historical_rules_version_replays_when_cross_artifact_consistent(
     assert "verdict" not in refused_l0
 
     c_l1 = sequential_screening
+    configure = static_round.configuration
+
+    def old_configuration(*args, **kwargs):
+        config = configure(*args, **kwargs)
+        config.pop("timing_version")
+        return config
+
+    monkeypatch.setattr(manager._session, "configuration", old_configuration)
     c_l1.start(candidate_pre_check="l1")
     c_l1.run(manager.BaselineSession)
     c_l1.diagnose()
@@ -897,6 +919,7 @@ def test_historical_rules_version_replays_when_cross_artifact_consistent(
     attempt_id = l1_attempt["attempt_id"]
 
     plan1 = json.loads((c_l1.root / "plan.json").read_text(encoding="utf-8"))
+    assert "timing_version" not in plan1["candidate_static_check"]
     plan1["candidate_static_check"]["rules_version"] = "historical-l0-v1"
     plan1["candidate_static_check"]["l1_rules_version"] = "historical-l1-v1"
     atomic_write_json(c_l1.root / "plan.json", plan1)
@@ -1345,7 +1368,9 @@ def _make_service_campaign(tmp_path: Path, capsys: pytest.CaptureFixture, name: 
         "CONFIG = {'version': 'baseline', 'a': 100, 'b': 100, 'quality': 1}\n",
         encoding="utf-8",
     )
-    (repo / "engine.py").write_text("from models.layer import CONFIG\n", encoding="utf-8")
+    (repo / "engine.py").write_text(
+        "from models.layer import CONFIG\n", encoding="utf-8", newline="\n"
+    )
     for args in (
         ("add", "engine.py", "models/layer.py"),
         (
@@ -1379,6 +1404,8 @@ def _make_service_campaign(tmp_path: Path, capsys: pytest.CaptureFixture, name: 
         "--evaluation-timeout-seconds", "25",
         "--final-reserve-seconds", "30",
     ]
+    if os.name == "nt":
+        args.extend(["--python", sys._base_executable])
     return {"repo": repo, "root": root, "start": args, "config": configuration, "capsys": capsys}
 
 
@@ -1609,7 +1636,7 @@ def test_l1_ordinary_recovery_confirmation_tamper_and_deletion_refused(
             {
                 "attempt_id": pending["attempt_id"],
                 "snapshot_id": pending["pre_check"]["snapshot_id"],
-                "accepted_at": float(pending["started_at"]) + 0.01,
+                "accepted_at": time.time(),
             },
             exclusive=True,
         )
@@ -1748,3 +1775,35 @@ def test_l1_timely_device_timeout_preserves_device_executed_and_hard_fail_preced
     assert refused_downgrade["status"] == "refused"
     assert "verdict" not in refused_downgrade
     assert "disagree" in refused_downgrade["reason"]
+
+
+def test_l1_cancel_at_deadline_replays_untouched_attempt(tmp_path, monkeypatch):
+    c = _make_harness(tmp_path, sequential=False)
+    c.start(candidate_pre_check="l1", l1_probe_timeout_seconds=1.0,
+            evaluation_timeout_seconds=120, l1_probe_manifest=_make_manifest(c.base))
+    c.diagnose()
+    c.write("kernels/op.py", "def kernel(x):\n    return x + 1\n")
+
+    def dispatch(root, pending, deadline, outer):
+        assert deadline < outer
+        _install_device_probe_dispatch(
+            monkeypatch, {"status": "failed", "device_executed": True, "precision_ok": False},
+            finish_at_deadline=True,
+        )
+        durable_write_json(
+            root / pending["path"] / "static-cancellation.json",
+            {"reason": "cancel", "attempt_id": pending["attempt_id"], "at": deadline},
+            exclusive=True,
+        )
+        return l1_worker.dispatch(root, pending, deadline, outer)
+
+    monkeypatch.setattr(l1_worker, "dispatch", dispatch)
+    c.submit("cancel at L1 deadline")
+    attempt = c.latest_attempt()
+    assert attempt["pre_check"]["verdict"] == "INCONCLUSIVE"
+    before = _snapshot(c.root)
+    result = replay_screening_attempt_evidence(c.root, attempt["path"])
+    assert _snapshot(c.root) == before
+    assert result["status"] == "verified", result
+    assert result["verdict"] == "INCONCLUSIVE"
+    assert result["basis"] == "cancelled" and not result["allow_downstream"]

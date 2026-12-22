@@ -77,6 +77,10 @@ def test_frozen_threshold_controls_the_managed_gate(tmp_path, capsys, monkeypatc
     candidate.write_text("FACTOR = 2\n")
 
     def finish(root, pending, *deadlines):
+        durable_write_json(root / pending["path"] / worker.ACCEPTED, {
+            "attempt_id": pending["attempt_id"], "snapshot_id": pending["pre_check"]["snapshot_id"],
+            "accepted_at": time.time(),
+        })
         durable_write_json(root / pending["path"] / worker.FINISHED, {
             "attempt_id": pending["attempt_id"], "snapshot_id": pending["pre_check"]["snapshot_id"],
             "status": worker.SUCCEEDED, "cleanup_verified": True, "finished_at": time.time(),
