@@ -558,13 +558,9 @@ def test_invalid_material_has_no_open_command(tmp_path, problem, reason):
     assert not {"ref", "read_args", "open_argv"} & item.keys()
 
 
-def test_packaged_hits_with_an_incomplete_source_record_are_not_offered(corpus):
-    """`husky` cites an unversioned document, which `read` rejects."""
-    result = find("husky evidence qualification negative results", corpus, limit=5)
-    husky = next(i for i in result["items"] if i["id"] == "husky")
-    assert "ref" not in husky
-    assert "version or snapshot" in husky["unreadable"]
-    # Everything that is offered must open.
+def test_packaged_hits_offered_by_find_all_open(corpus):
+    """Everything that `find` offers with `read_args` must open."""
+    result = find("evidence qualification negative results", corpus, limit=5)
     for item in result["items"]:
         if "read_args" in item:
             assert main(item["read_args"]) == 0

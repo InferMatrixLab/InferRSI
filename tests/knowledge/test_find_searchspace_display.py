@@ -72,12 +72,12 @@ def test_display_requires_a_verified_ranking_source():
         find(QUERY, Corpus([]), show_searchspace_coordinates=True)
 
 
-def test_display_distinguishes_unknown_coverage_and_other_sources(legacy_records, index, tmp_path):
+def test_display_distinguishes_noncovered_coverage_and_other_sources(legacy_records, index, tmp_path):
     verified_corpus = load_corpus(searchspace_index=index)
     display = {"show_searchspace_coordinates": True}
-    unknown = find("husky", verified_corpus, limit=1, **display)["items"][0]
-    assert unknown["id"] == "husky"
-    assert unknown["searchspace_coordinates"] == {"state": "unknown", "coordinates": []}
+    supp = find("reason-hopper-kernels", verified_corpus, limit=1, **display)["items"][0]
+    assert supp["id"] == "reason-hopper-kernels"
+    assert supp["searchspace_coordinates"] == {"state": "supplementary", "coordinates": []}
 
     graph = next(doc for doc in verified_corpus.documents if doc.identity == GRAPH)
     for document in (
