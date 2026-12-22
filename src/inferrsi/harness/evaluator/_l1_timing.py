@@ -101,6 +101,45 @@ def measurement_time(measurement, finished, *, legacy=False):
     return at
 
 
+def _unmeasured_exit(receipt, *, scheduled):
+    """Only the worker's control outcomes can stand alone without result.json."""
+    evidence = receipt["evidence"]
+    cleanup = receipt.get("cleanup_verified")
+    if not isinstance(cleanup, bool) or evidence.get("cleanup_verified") is not cleanup:
+        return False
+    status = receipt["status"]
+    reason = evidence.get("reason")
+    if not isinstance(reason, str):
+        return False
+    if reason.startswith("l1_probe_worker_error:"):
+        return (not cleanup and status == "finished" and reason.partition(":")[2].isidentifier()
+                and evidence == {"status": "inconclusive", "reason": reason,
+                                 "cleanup_verified": False})
+    if scheduled:
+        outcome = reason.removeprefix("device_scheduler_")
+        if outcome not in ("timeout", "cancelled", "completed", "failed", "error"):
+            return False
+        expected = outcome if outcome in ("timeout", "cancelled") else "inconclusive"
+        return (status == ("timeout" if outcome == "timeout" else "finished")
+                and evidence == {"status": expected, "reason": "device_scheduler_" + outcome,
+                                 "cleanup_verified": cleanup})
+    if status != "finished" or not cleanup or evidence.get("device_executed") is not False:
+        return False
+    # run_default_probes has no device backend. Never read assets again on replay.
+    if reason == "missing_frozen_l1_assets":
+        missing = evidence.get("missing_assets")
+        return (isinstance(missing, list) and bool(missing)
+                and all(isinstance(x, str) for x in missing)
+                and evidence == {"status": "missing_assets", "reason": reason,
+                                 "missing_assets": missing, "device_executed": False,
+                                 "cleanup_verified": True})
+    return evidence == {
+        "status": "inconclusive", "reason": "no_device_probe_backend",
+        "executed_probes": [], "probe_results": {}, "device_executed": False,
+        "cleanup_verified": True,
+    }
+
+
 @dataclass(frozen=True)
 class Receipts:
     accepted: dict | None
@@ -142,10 +181,13 @@ class Receipts:
         if end < start:
             raise Refusal("out_of_bounds_l1_finished_at")
         evidence = self.finished["evidence"]
-        if "measurement_id" in evidence or "measured_at" in evidence:
+        if any(key in source for source in (evidence, self.finished)
+               for key in ("measurement_id", "measured_at")):
             raise Refusal("missing_l1_measurement")
         if self.accepted is None:
             self._early_exit(record, end, manifest, entry, manifest_error)
+        elif not _unmeasured_exit(self.finished, scheduled=manifest is not None or manifest_error):
+            raise Refusal("missing_l1_measurement")
         return self.finished
 
     def _early_exit(self, record, end, manifest, entry, manifest_error):

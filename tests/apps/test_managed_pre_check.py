@@ -33,6 +33,7 @@ from inferrsi.harness.records.atomic_json import atomic_write_json
 from inferrsi.knowledge.ranking_policy import managed_ranking_policy
 from tests.fixtures.campaign_intake import approved_start
 from tests.fixtures.diagnosis import diagnosis_args
+from tests.fixtures.l1_probe import finish_measurement
 from tests.fixtures.service_reuse import begin, call, settings
 from tests.fixtures.service_reuse import campaign as campaign  # noqa: F401
 from tests.fixtures.target_review import calibrated_request
@@ -510,8 +511,7 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
                 "cleanup_verified": True,
             },
         }
-        atomic_write_json(directory / _l1_worker.FINISHED, receipt)
-        return "finished", receipt
+        return "finished", finish_measurement(root, directory, receipt)
 
     with monkeypatch.context() as hook:
         hook.setattr(_static_round, "scan_handoff", fake_handoff)
@@ -1118,8 +1118,7 @@ def test_service_cleanup_receipt_preserves_timely_finished_l1_fail(
                 "cleanup_verified": False,
             },
         }
-        atomic_write_json(directory / _l1_worker.FINISHED, receipt)
-        return "finished", receipt
+        return "finished", finish_measurement(root_dir, directory, receipt)
 
     downstream_called: list[str] = []
     with monkeypatch.context() as hook:
@@ -1370,8 +1369,7 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
                 "precision_ok": False,
             },
         }
-        atomic_write_json(directory / _l1_worker.FINISHED, receipt)
-        return "finished", receipt
+        return "finished", finish_measurement(root, directory, receipt)
 
     with monkeypatch.context() as hook:
         hook.setattr(_l1_worker, "dispatch", late_fail_dispatch)
@@ -1452,7 +1450,7 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
         capsys.readouterr()
         assert (att_cancel / "static-cancellation.json").is_file()
     # Probe finishes after cancellation -> MUST settle cancelled INCONCLUSIVE, 0 DS, 0 rounds!
-    atomic_write_json(att_cancel / _l1_worker.FINISHED, {
+    finish_measurement(sess_cancel, att_cancel, {
         "attempt_id": pending_cancel["attempt_id"],
         "snapshot_id": json.loads((sess_cancel / "state.json").read_bytes())[
             "pending"

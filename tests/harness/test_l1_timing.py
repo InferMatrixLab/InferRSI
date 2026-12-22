@@ -17,6 +17,7 @@ from inferrsi.harness.manager import _round_worker as downstream
 from inferrsi.harness.manager import _static_round as static
 from inferrsi.harness.records.artifact_primitives import digest
 from inferrsi.harness.records.atomic_json import durable_write_json
+from tests.fixtures.l1_probe import finish_measurement
 from tests.harness.test_screening_replay import (
     _install_device_probe_dispatch,
     _make_harness,
@@ -43,10 +44,11 @@ def _receipts(f=10, t=9):
     )
 
 
-def _resolve(raw, *, at=11, observed=None, cancel=None, proof=None, record=ADMISSION):
+def _resolve(raw, *, at=11, observed=None, cancel=None, proof=None, record=ADMISSION,
+             manifest=None):
     return timing.resolve(
         {"action": "run_probes", "l1_plan": PLAN}, record, raw, manager_at=at,
-        observed_at=observed, cancellation=cancel, cleanup=proof, manifest=None,
+        observed_at=observed, cancellation=cancel, cleanup=proof, manifest=manifest,
         entry=None, manifest_error=False, candidate_files=set(),
     )
 
@@ -114,12 +116,58 @@ def test_receipt_presence_cleanup_and_early_exit():
     with pytest.raises(timing.Refusal, match="cleanup"):
         _resolve(interrupted)
     assert _resolve(interrupted, proof="proof")[1]["basis"] == "missing_evidence"
-    plain = {**finished, "evidence": {"status": "timeout"}, "status": "timeout"}
-    assert _resolve(timing.Receipts(accepted, plain, None))[1]["basis"] == "l1_timeout"
+    plain = {**finished, "evidence": {"status": "timeout", "cleanup_verified": True,
+                                      "reason": "device_scheduler_timeout"}, "status": "timeout"}
+    assert _resolve(timing.Receipts(accepted, plain, None), manifest={})[1]["basis"] == "l1_timeout"
     with pytest.raises(timing.Refusal, match="early_exit"):
         _resolve(timing.Receipts(None, plain, None))
     plain.update(finished_at=10, evidence={"status": "timeout", "cleanup_verified": True})
     assert _resolve(timing.Receipts(None, plain, None))[1]["basis"] == "l1_timeout"
+
+
+@pytest.mark.parametrize("evidence", [
+    FAIL, {"precision_ok": False}, {"status": "passed", "device_executed": True},
+    {"status": "inconclusive", "reason": "device_scheduler_failed",
+     "cleanup_verified": True, "precision_ok": False},
+])
+def test_finished_is_not_a_measurement(evidence):
+    pair = _receipts(9.5)
+    receipt = {**pair.finished, "evidence": evidence}
+    raw = timing.Receipts(pair.accepted, receipt, None)
+    for manifest in (None, {}):
+        with pytest.raises(timing.Refusal, match="missing_l1_measurement"):
+            _resolve(raw, manifest=manifest)
+    assert legacy.project(raw) == ("finished", receipt)
+
+
+@pytest.mark.parametrize("outcome", ["failed", "error", "completed", "cancelled", "timeout"])
+def test_scheduler_exit_without_measurement(outcome):
+    pair = _receipts(9.5)
+    evidence = {"reason": "device_scheduler_" + outcome, "cleanup_verified": True,
+                "status": outcome if outcome in ("timeout", "cancelled") else "inconclusive"}
+    receipt = {**pair.finished, "evidence": evidence,
+               "status": "timeout" if outcome == "timeout" else "finished"}
+    raw = timing.Receipts(pair.accepted, receipt, None)
+    result = _resolve(raw, manifest={})[1]
+    assert result["verdict"] == ("timeout" if outcome == "timeout" else "INCONCLUSIVE")
+    assert not result["device_executed"]
+    with pytest.raises(timing.Refusal, match="missing_l1_measurement"):
+        _resolve(raw)
+    receipt["cleanup_verified"] = False
+    with pytest.raises(timing.Refusal, match="missing_l1_measurement"):
+        _resolve(raw, manifest={}, proof="proof")
+
+
+def test_worker_error_without_measurement_requires_cleanup():
+    pair = _receipts(9.5)
+    error = {"status": "inconclusive", "reason": "l1_probe_worker_error:OSError",
+             "cleanup_verified": False}
+    receipt = {**pair.finished, "evidence": error, "cleanup_verified": False}
+    raw = timing.Receipts(pair.accepted, receipt, None)
+    for manifest in (None, {}):
+        with pytest.raises(timing.Refusal, match="missing_l1_cleanup"):
+            _resolve(raw, manifest=manifest)
+        assert _resolve(raw, manifest=manifest, proof="proof")[1]["basis"] == "missing_evidence"
 
 
 def test_manager_and_locked_observation_are_independent():
@@ -336,6 +384,55 @@ def test_empty_receipts_keep_both_clocks_across_outer_deadline(tmp_path, monkeyp
     assert replay(c.root, pending["path"])["reason"] == "conflicting_l1_accepted_id"
 
 
+def test_worker_only_failure_is_not_settled(tmp_path, monkeypatch):
+    c = _campaign(tmp_path)
+
+    def fake(root, pending, deadline, outer):
+        directory = root / pending["path"]
+        identity = {"attempt_id": pending["attempt_id"],
+                    "snapshot_id": pending["pre_check"]["snapshot_id"]}
+        durable_write_json(directory / worker.ACCEPTED, {**identity, "accepted_at": time.time()})
+        receipt = {**identity, "status": "finished", "finished_at": time.time(),
+                   "cleanup_verified": True, "evidence": FAIL}
+        durable_write_json(directory / worker.FINISHED, receipt)
+        return "finished", receipt
+
+    monkeypatch.setattr(worker, "dispatch", fake)
+    monkeypatch.setattr(downstream, "dispatch", lambda *_: pytest.fail("unexpected evaluation"))
+    c.submit("worker-only failure")
+    pending = _read(c.root / "state.json")["pending"]
+    assert pending is not None
+    pc = pending["pre_check"]
+    assert pc["timing_refusal"] == "missing_l1_measurement"
+    assert pc["verdict"] is None and not pc["allow_downstream"]
+    assert not timing.evidence_path(c.root, pending["attempt_id"], "settlement").exists()
+
+
+def test_replay_requires_measurement_even_if_receipt_ids_match(tmp_path, monkeypatch):
+    c = _campaign(tmp_path)
+    _install_device_probe_dispatch(monkeypatch, FAIL)
+    c.submit("retained originals")
+    path = c.latest_attempt()["path"]
+    result = replay(c.root, path)
+    assert result["status"] == "verified" and result["verdict"] == "FAIL"
+    aid = result["attempt_id"]
+    (c.root / f".private/l1-device-{aid}/result.json").unlink()
+    finished = c.root / path / worker.FINISHED
+    receipt = {**_read(finished), "evidence": FAIL}
+    durable_write_json(finished, receipt)
+    settled = timing.evidence_path(c.root, aid, "settlement")
+    facts = {**_read(settled), "finished_id": digest(receipt), "measurement_id": None}
+    durable_write_json(settled, facts)
+    audit = static.private_audit_path(c.root, aid)
+    durable_write_json(audit, {**_read(audit), "settlement_id": digest(facts),
+                               "probe_receipt": receipt})
+    before = _snapshot(c.root)
+    actual = replay(c.root, path)
+    assert actual["status"] == "refused" and "verdict" not in actual
+    assert actual["reason"] == "missing_l1_measurement", actual
+    assert _snapshot(c.root) == before
+
+
 def test_replay_binds_originals_before_selecting_receipt_case(tmp_path, monkeypatch):
     c = _campaign(tmp_path)
     _install_device_probe_dispatch(monkeypatch, FAIL)
@@ -440,8 +537,7 @@ def test_service_recovers_admission_and_settlement(tmp_path, monkeypatch, capsys
             **identity, "status": "finished", "cleanup_verified": True, "finished_at": time.time(),
             "evidence": {**FAIL, "status": "completed", "executed_probes": ["L1_B"]},
         }
-        durable_write_json(directory / worker.FINISHED, receipt)
-        return "finished", receipt
+        return "finished", finish_measurement(root, directory, receipt)
 
     def submit(label):
         call_service_campaign(svc, "round", "--candidate", svc["repo"], "--hypothesis", label)

@@ -26,6 +26,7 @@ from inferrsi.harness.records import service_io
 from inferrsi.harness.records.artifact_primitives import digest, sha256
 from inferrsi.harness.records.atomic_json import atomic_write_json, durable_write_json
 from inferrsi.knowledge.ranking_policy import managed_ranking_policy
+from tests.fixtures.l1_probe import finish_measurement
 from tests.fixtures.service_reuse import (
     begin as begin_service_campaign,
 )
@@ -585,8 +586,8 @@ def test_l1_screening_live_vs_replay_parity(
                 },
                 exclusive=True,
             )
-            durable_write_json(
-                directory / l1_worker.FINISHED,
+            finish_measurement(
+                root, directory,
                 {
                     "attempt_id": pending["attempt_id"],
                     "snapshot_id": pending["pre_check"]["snapshot_id"],
@@ -600,7 +601,6 @@ def test_l1_screening_live_vs_replay_parity(
                     },
                     "finished_at": started + 0.05,
                 },
-                exclusive=True,
             )
             return l1_worker.probe_state(
                 directory,
@@ -638,8 +638,8 @@ def test_l1_screening_live_vs_replay_parity(
         def corrupt_manifest_and_finish(root, pending, l1_deadline, evaluation_deadline):
             (root / ".private/l1-probes/manifest.json").write_text("{}", encoding="utf-8")
             directory = root / pending["path"]
-            durable_write_json(
-                directory / l1_worker.FINISHED,
+            finish_measurement(
+                root, directory,
                 {
                     "attempt_id": pending["attempt_id"],
                     "snapshot_id": pending["pre_check"]["snapshot_id"],
@@ -648,7 +648,6 @@ def test_l1_screening_live_vs_replay_parity(
                     "evidence": {"status": "passed", "device_executed": False},
                     "finished_at": _accept_probe(directory, pending) + 0.05,
                 },
-                exclusive=True,
             )
             return l1_worker.probe_state(
                 directory,
@@ -1541,8 +1540,7 @@ def test_service_reuse_screening_live_vs_replay_and_refusals(
                 "cleanup_verified": False,
             },
         }
-        atomic_write_json(directory / l1_worker.FINISHED, receipt)
-        return "finished", receipt
+        return "finished", finish_measurement(root_dir, directory, receipt)
 
     with monkeypatch.context() as hook:
         hook.setattr(l1_worker, "dispatch", timely_fail_unverified_cleanup)

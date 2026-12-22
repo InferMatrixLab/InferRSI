@@ -17,6 +17,7 @@ from tests.apps.test_managed_pre_check import (
     _setup_service_classified_r3,
     _start_benchmark_cli,
 )
+from tests.fixtures.l1_probe import finish_measurement
 from tests.fixtures.service_reuse import begin, call, campaign  # noqa: F401
 
 
@@ -63,9 +64,10 @@ def test_cleanup_confirmation_preserves_gate_decision(
         capsys.readouterr()
     assert (directory / "static-cancellation.json").is_file() == (case != "outer_cutoff")
     if case != "cancelled_crash":
-        atomic_write_json(directory / worker.FINISHED, {
+        finish_measurement(root, directory, {
             "attempt_id": pending["attempt_id"], "snapshot_id": pending["pre_check"]["snapshot_id"],
-            "status": worker.SUCCEEDED, "evidence": {"precision_ok": False},
+            "status": worker.SUCCEEDED, "cleanup_verified": False,
+            "evidence": {"status": "failed", "precision_ok": False},
             "finished_at": finished_before if case == "failure_before_cancel" else time.time(),
         })
     for _ in range(2):
