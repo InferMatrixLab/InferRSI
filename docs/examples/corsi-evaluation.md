@@ -96,6 +96,10 @@ bindings could replace the evidence.
    Only then can the original request and a new output ID recover the receipt.
    A missing, running, uncertain or unreadable attempt stays unresolved.
    Keep its files for investigation. Do not start a new attempt to recover it.
+   If setup stopped before `execute.json` was saved, a retry reports the
+   missing file and never reconstructs the request. Exit 2 signals rejection:
+   inspect the arguments, configuration and references before acting. It
+   supplies no usable receipt, so the caller still withholds a score.
 3. `evaluate assess` reads that record. The caller checks the returned record
    and archived assessment references before consuming `p1/C`. A CLI exit 8
    or 9 below is the **assess** exit, independent of the outer example process.

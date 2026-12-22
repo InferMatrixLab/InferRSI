@@ -52,6 +52,21 @@ def test_recovery_never_blindly_redispatches(tmp_path, monkeypatch):
     assert request["attempt"]["attempt_id"]
 
 
+def test_rejected_request_and_interrupted_setup_preserve_workspace(tmp_path, monkeypatch):
+    calls = []
+
+    def reject(command, **kwargs):
+        calls.append(command)
+        return bridge.subprocess.CompletedProcess(command, 2)
+
+    monkeypatch.setattr(bridge.subprocess, "run", reject)
+    with pytest.raises(bridge.Unconfirmed, match="prepare exit 2: request rejected"):
+        bridge.evaluate(tmp_path, JOB, b"0\n")
+    with pytest.raises(bridge.Unconfirmed, match="execute.json"):
+        bridge.evaluate(tmp_path, JOB, b"0\n")
+    assert len(calls) == 1
+
+
 def test_lost_receipt_uses_only_original_committed_attempt(tmp_path, monkeypatch):
     original = bridge.subprocess.run
     receipts = []

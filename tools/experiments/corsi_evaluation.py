@@ -54,7 +54,9 @@ def invoke(root, operation, deadline):
     if remaining <= 0:
         raise TimeoutError(operation)
     process = subprocess.run(command, capture_output=True, timeout=remaining)
-    if process.returncode in (2, 4, 5, 6):
+    if process.returncode == 2:
+        raise Unconfirmed(f"{operation} exit 2: request rejected, check arguments, config and refs")
+    if process.returncode in (4, 5, 6):
         raise Unconfirmed(f"{operation} exit {process.returncode}, see {root}")
     # read_result checks the canonical publication, including artifact hashes.
     result = read_result(root, output).result
