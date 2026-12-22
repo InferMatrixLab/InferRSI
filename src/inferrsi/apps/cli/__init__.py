@@ -514,7 +514,7 @@ def _session_command(args) -> int:
     if args.session_action not in {"status", "wait"}:
         _refresh_trace(args, args.session_action, started)
     view = after_final(args, result)
-    with suppress(Exception):
+    try:
         if agent_trace.enabled():
             from .orchestration import present
 
@@ -527,6 +527,9 @@ def _session_command(args) -> int:
                 from .guidance import present
 
                 view = present(args.session, view)
+    except Exception:
+        with suppress(OSError, ValueError):
+            print("InferRSI: guidance unavailable. Session outcome preserved.", file=sys.stderr)
     _print(view)
     if args.command == "session" and "exit_code" in result:
         return result["exit_code"]

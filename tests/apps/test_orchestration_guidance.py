@@ -205,10 +205,14 @@ def test_observer_opt_in_failure_preserves_completed_receipt(tmp_path, monkeypat
     assert not (tmp_path / agent_trace.FILENAME).exists()
 
 
-@pytest.mark.parametrize("mode", ["default", "guidance_only", "trace_error", "guidance_error"])
-def test_cli_status_keeps_completed_result_on_opt_in_error(tmp_path, monkeypatch, capsys, mode):
+@pytest.mark.parametrize("mode", [
+    "default", "guidance_only", "trace_error", "guidance_error", "renderer_error", "closed_stderr",
+])
+def test_cli_status_keeps_completed_result_on_guidance_error(tmp_path, monkeypatch, capsys, mode):
+    from io import StringIO
+
     from inferrsi.apps import cli
-    from inferrsi.apps.cli import plugin
+    from inferrsi.apps.cli import guidance, plugin
 
     (tmp_path / "plan.json").write_text(json.dumps(_PLAN), encoding="utf-8")
     (tmp_path / "state.json").write_text("{}", encoding="utf-8")
@@ -217,8 +221,8 @@ def test_cli_status_keeps_completed_result_on_opt_in_error(tmp_path, monkeypatch
     receipt = {"state": "needs_baseline", "exit_code": 0}
     calls = []
 
-    def unavailable():
-        raise OSError("unavailable")
+    def unavailable(*args):
+        raise OSError("private error details")
 
     def complete(args):
         calls.append(args.session_action)
@@ -226,12 +230,22 @@ def test_cli_status_keeps_completed_result_on_opt_in_error(tmp_path, monkeypatch
             monkeypatch.setattr(agent_trace, "enabled", unavailable)
         elif mode == "guidance_error":
             monkeypatch.setattr(plugin, "components_enabled", unavailable)
+        elif mode in ("renderer_error", "closed_stderr"):
+            monkeypatch.setattr(guidance, "present", unavailable)
+            if mode == "closed_stderr":
+                stream = StringIO()
+                stream.close()
+                monkeypatch.setattr(cli.sys, "stderr", stream)
         return dict(receipt)
 
     monkeypatch.setattr(cli, "_optimization_session", complete)
     assert cli.main(["session", "status", "--session", str(tmp_path)]) == 0
     assert calls == ["status"]
-    output = capsys.readouterr().out
+    output, errors = capsys.readouterr()
+    if mode in ("trace_error", "guidance_error", "renderer_error"):
+        assert errors == "InferRSI: guidance unavailable. Session outcome preserved.\n"
+    else:
+        assert errors == ""
     if mode == "guidance_only":
         view = json.loads(output)
         assert view["receipt"] == receipt
