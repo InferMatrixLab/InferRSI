@@ -7,7 +7,7 @@ description: Use only when the user explicitly asks for InferRSI autonomous orch
 
 Use [InferRSI](../inferrsi/SKILL.md) for setup, intake, task selection,
 evidence requirements and final acceptance. Keep approvals, resource limits,
-required checks, benchmark isolation and delegation restrictions intact.
+required checks, benchmark isolation and task restrictions intact.
 
 For this assignment only, run each command with Python 3.10+ and `-X utf8`
 through this Skill's `scripts/inferrsi.py`. The launcher selects
@@ -17,11 +17,15 @@ Set `INFERRSI_AGENT_TRACE=0` to request only the original component view.
 Pass the selected mode to the fresh benchmark execution session. For source
 CLI calls set the corresponding variables on each invocation.
 
-If the user explicitly permits benchmark research helpers, check the
+Use the regular single-agent benchmark procedure by default. For an
+explicitly authorized research run, check the
 [research requirements](../inferrsi/references/agent-trace.md#benchmark-research)
-before preparing the execution prompt. Only an isolating host can offer
-`session start benchmark --research-subagents`. Otherwise keep a single
-execution agent and disclose that limitation.
+before preparing the execution prompt. If the task permits it and the host
+can isolate helpers, specify this autonomous entry and
+`session start benchmark --research-subagents` in the fresh assignment.
+Only in that assignment may the execution agent delegate a listed read-only
+check. It still owns all edits, citations, measurements and final reporting.
+If the requested isolation is unavailable, disclose it and work alone.
 
 Check `plugin capabilities --json` for protocol 1.1 and the recognized
 `cli_actions` before using the [component guide](../inferrsi/references/optimization-components.md).
