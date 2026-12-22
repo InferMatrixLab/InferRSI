@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { createHash, generateKeyPairSync } = require('node:crypto');
+const { readFileSync } = require('node:fs');
 const { copyFile, mkdtemp, mkdir, writeFile, realpath, rm } = require('node:fs/promises');
 const http = require('node:http');
 const { spawnSync } = require('node:child_process');
@@ -17,7 +18,9 @@ const userKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey
 const fingerprint = 'SHA256:' + createHash('sha256').update(utils.parseKey(hostKey).getPublicSSH())
   .digest('base64').replace(/=+$/u, '');
 const status = utils.sftp.STATUS_CODE;
-const root = '/workspace/repository';
+const feedback = process.argv[2] === '--feedback';
+const root = feedback ? process.argv[3] : '/workspace/repository';
+const transfers = { lists: 0, opens: 0 };
 const files = new Map([
   [root, { directory: true }],
   [root + '/bench.py', { content: Buffer.from('print("benchmark")\n') }],
@@ -116,7 +119,10 @@ function serveSftp(sftp) {
     if (!file) return sftp.status(id, status.NO_SUCH_FILE);
     sftp.attrs(id, attributes(file));
   });
-  sftp.on('OPENDIR', (id, filename) => handle(id, { directory: resolved(filename), done: false }));
+  sftp.on('OPENDIR', (id, filename) => {
+    transfers.lists++;
+    handle(id, { directory: resolved(filename), done: false });
+  });
   sftp.on('READDIR', (id, token) => {
     const value = handles.get(token.toString());
     if (value.done) return sftp.status(id, status.EOF);
@@ -126,6 +132,7 @@ function serveSftp(sftp) {
     sftp.name(id, entries);
   });
   sftp.on('OPEN', (id, filename, flags, attrs) => {
+    transfers.opens++;
     const real = resolved(filename);
     if ((flags & utils.sftp.OPEN_MODE.CREAT) !== 0) {
       if (files.has(real)) return sftp.status(id, status.FAILURE);
@@ -170,6 +177,52 @@ const dashboardServer = http.createServer((request, response) => {
   response.setHeader('Content-Type', 'application/json');
   response.end(JSON.stringify({ dashboard: true, path: request.url }));
 });
+
+async function checkFeedbackTransfer(options, sessionId) {
+  const [bundle, output, local, answer] = process.argv.slice(4);
+  assert.ok(['no', 'unanswered', 'yes'].includes(answer));
+  const { createRemoteManager } = require(path.join(bundle, 'remote.cjs'));
+  const manager = createRemoteManager({ runtimeDir: path.join(bundle, 'runtime'), Client });
+  try {
+    assert.deepEqual(await manager.test(options, { sessionId }), { status: 'verify_host', fingerprint });
+    const connection = await manager.test({ ...options, fingerprint }, { sessionId });
+    const run = request => manager.run(sessionId, connection.connectionId, request);
+    const args = ['export', '--input', 'campaign', '--output', output];
+    assert.equal((await run({ operation: 'cli', args })).exitCode, 0);
+
+    // The SSH fixture only echoes commands. Replay the verified request here, never
+    // execute a command supplied by a client connected to the test server.
+    const archive = readFileSync(path.join(bundle, 'remote-runtime.zip')).toString('base64');
+    const metadata = require(path.join(bundle, 'package.json')).inferrsiRemoteRuntime;
+    const request = { mode: 'cli', repository: root, args, archive,
+      entry_protocol: metadata.entryProtocol };
+    assert.deepEqual(payloads, [request]);
+    const source = readFileSync(path.join(bundle, 'remote.cjs'), 'utf8');
+    const bootstrap = source.split('const BOOTSTRAP = String.raw`')[1].split('`;')[0];
+    const result = spawnSync(process.env.INFERRSI_TEST_PYTHON, ['-I', '-S', '-u', '-c', bootstrap],
+      { cwd: root, input: JSON.stringify(request), encoding: 'utf8', timeout: 45000 });
+    assert.equal(result.status, 0, result.stderr);
+
+    // Consent belongs to the caller. Only an explicit yes permits SFTP access.
+    const names = ['artifacts.json', 'campaign-result.json', 'report.html', 'report.md'];
+    files.set(output, { directory: true });
+    for (const name of names) {
+      const file = path.join(output, name);
+      files.set(file, { content: readFileSync(file) });
+    }
+    if (answer === 'yes') {
+      const listing = await run({ operation: 'list', path: output });
+      assert.deepEqual(listing.entries.map(item => item.name).sort(), names);
+      for (const name of names) {
+        const file = await run({ operation: 'read', path: path.join(output, name) });
+        await writeFile(path.join(local, name), file.content, { flag: 'wx', mode: 0o600 });
+      }
+    }
+    assert.deepEqual(transfers, answer === 'yes' ? { lists: 1, opens: 4 } : { lists: 0, opens: 0 });
+  } finally {
+    manager.dispose();
+  }
+}
 
 async function main() {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'inferrsi-remote-check-'));
@@ -283,6 +336,10 @@ async function main() {
     benchmark: 'bench.py', quality: 'quality.sh' };
   const sessionId = 'synthetic-session';
   try {
+    if (feedback) {
+      await checkFeedbackTransfer(options, sessionId);
+      return;
+    }
     if (process.argv.includes('--serve')) {
       const keyFile = path.join(directory, 'synthetic-user-key.pem');
       await writeFile(keyFile, userKey, { mode: 0o600 });

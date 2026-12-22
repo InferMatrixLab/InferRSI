@@ -425,6 +425,57 @@ def _check_remote_feedback(invoke_remote, target):
     assert campaign.is_dir() and (local / "campaign-result.json").is_file()
 
 
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("node"), reason="Needs POSIX and Node")
+@pytest.mark.parametrize("answer", ["no", "unanswered", "yes"])
+def test_packaged_feedback_transfer(tmp_path, dsh_archive, answer):
+    with tarfile.open(dsh_archive) as bundle:
+        bundle.extractall(tmp_path)
+    package = tmp_path / "package"
+    remote = (tmp_path / "remote").resolve()
+    session = make_campaign(remote, scores=(12, 5), final_verdict="FAIL")
+    original = {p: p.read_bytes() for p in session.rglob("*") if p.is_file()}
+    subprocess.run(["git", "init", "-q"], cwd=remote, check=True)
+    local = tmp_path / "private"
+    local.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(dir=remote) as directory:
+        scratch = Path(directory)
+        (scratch / ".gitignore").write_text("*\n", encoding="utf-8")
+        delivery = scratch / "delivery"
+        subprocess.run(["git", "check-ignore", "-q", "--", delivery], cwd=remote, check=True)
+        checked = subprocess.run(
+            ["node", PROJECT / "tests/apps/check_dsh_remote.cjs", "--feedback",
+             remote, package, delivery, local, answer],
+            cwd=tmp_path, capture_output=True, text=True, timeout=75,
+            env={**os.environ, "INFERRSI_TEST_PYTHON": sys.executable},
+        )
+        assert checked.returncode == 0, checked.stderr or checked.stdout
+        assert {p.name for p in delivery.iterdir()} == {
+            "campaign-result.json", "artifacts.json", "report.md", "report.html",
+        }
+        if answer == "yes":
+            for file in delivery.iterdir():
+                assert (local / file.name).read_bytes() == file.read_bytes()
+        else:
+            assert not list(local.iterdir())
+    assert not scratch.exists()
+    assert {p: p.read_bytes() for p in session.rglob("*") if p.is_file()} == original
+    if answer == "yes":
+        private = tmp_path / "preview"
+        private.mkdir(mode=0o700)
+        preview = subprocess.run(
+            [sys.executable, "-I", "-S", package / "assets/inferrsi/scripts/inferrsi.py",
+             "feedback", "prepare", local, private, "--withhold-prompt"],
+            cwd=tmp_path, capture_output=True, text=True, timeout=45,
+        )
+        assert preview.returncode == 0, preview.stderr
+        record = private / json.loads(preview.stdout)["record_id"]
+        assert len([p for p in record.rglob("*") if p.is_file()]) == 4
+        assert not (record / "prompt.md").exists()
+        result = json.loads((record / "trace/02-result.json").read_bytes())
+        assert result["verdict"] == "FAIL" and result["metrics"] is None
+        assert len(json.loads((record / "trace/01-execution.json").read_bytes())["attempts"]) == 2
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is needed for native SSH checks")
 def test_remote_ssh_connection_and_scoped_operations():
     completed = subprocess.run(
