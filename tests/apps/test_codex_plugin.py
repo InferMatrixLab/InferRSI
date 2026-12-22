@@ -946,6 +946,24 @@ def test_release_requires_feedback_workflow(release_distribution, tmp_path, brok
         check_plugin(changed, "v0.2.0", result["host"])
 
 
+@pytest.mark.parametrize("release_distribution", ["codex"], indirect=True)
+@pytest.mark.parametrize("broken", ["missing", "stale"])
+def test_release_requires_codex_feedback_interface(release_distribution, tmp_path, broken):
+    interface = "inferrsi/skills/inferrsi-feedback/agents/openai.yaml"
+    changed = tmp_path / "broken-interface.zip"
+    with zipfile.ZipFile(release_distribution[2]["archive"]) as source:
+        files = {name: source.read(name) for name in source.namelist()}
+    if broken == "missing":
+        del files[interface]
+    else:
+        files[interface] = b"interface:\n  display_name: Old feedback entry\n"
+    with zipfile.ZipFile(changed, "w") as output:
+        for name, data in files.items():
+            output.writestr(name, data)
+    with pytest.raises(ValueError, match=r"inferrsi-feedback/agents/openai\.yaml"):
+        check_plugin(changed, "v0.2.0", "codex")
+
+
 @pytest.mark.parametrize("release_distribution", ["workswarm"], indirect=True)
 def test_release_requires_workswarm_feedback_registration(release_distribution, tmp_path):
     result = release_distribution[2]

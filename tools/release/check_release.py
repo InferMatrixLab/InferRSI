@@ -363,6 +363,10 @@ def _check_feedback(read, names, host: str) -> None:
         for name, source in (("inferrsi", primary), ("inferrsi-feedback", shared)):
             if read(f"{root}/{name}/SKILL.md") != (source / name / "SKILL.md").read_bytes():
                 raise ValueError(f"Stale or modified feedback instructions in {name}/SKILL.md")
+        if host == "codex":
+            interface = "inferrsi-feedback/agents/openai.yaml"
+            if read(f"{root}/{interface}") != (shared / interface).read_bytes():
+                raise ValueError(f"Stale Codex feedback interface: {interface}")
         launcher = "inferrsi/scripts/inferrsi.py"
         entry = shared / launcher
         if host in {"codex", "workswarm"} and f"{package}/runtime/payload.zip" in names:
