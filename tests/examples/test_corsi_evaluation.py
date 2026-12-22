@@ -1,5 +1,3 @@
-"""Exercise the real CPU boundary offline. The optional test also runs CO-RSI itself."""
-
 import os
 from hashlib import sha256
 
@@ -78,7 +76,6 @@ def test_lost_receipt_uses_only_original_committed_attempt(tmp_path, monkeypatch
             ids.append(command[command.index("--output-id") + 1])
             receipts.append(decode(result.stdout.strip()))
             if len(ids) == 1:
-                # Simulate a publication failure after the real attempt committed.
                 result.returncode = 6
                 result.stdout = b""
         return result
@@ -132,7 +129,6 @@ def test_two_snapshots_cannot_exchange_receipts_even_for_identical_bytes(tmp_pat
 ])
 def test_failed_terminal_recovery(tmp_path, monkeypatch, execute_exit, outcome):
     if execute_exit == 7:
-        # Test-only trusted worker fault. Never take a worker from the candidate.
         monkeypatch.setattr(bridge.cpu_smoke, "worker_source", lambda: b"raise SystemExit(17)\n")
     invoke = bridge.invoke
     refs = []
@@ -164,7 +160,6 @@ def test_failed_terminal_recovery(tmp_path, monkeypatch, execute_exit, outcome):
 
 
 def test_conflicting_proofs_at_the_adapter_boundary():
-    # Synthetic assessment input, not a claim that the fixture worker emits contradictions.
     binding = {"attempt_id": "a", "prepared_ref": {"prepared_id": "p"}, "candidate_sha256": "d"}
     record = {"bound_inputs": [{"role": "candidate", "expected_sha256": "d",
                                "actual_sha256": "d", "identity_status": "matched"}],
@@ -208,6 +203,27 @@ def test_in_flight_or_unverifiable_never_reissues(tmp_path, monkeypatch):
     assert reader.committed(original["attempt_id"]).record_ref == original["record_ref"]
 
 
+def changed_receipts(out):
+    for key, value in (
+        ("process_outcome", "timed_out"), ("execute_outcome", "execution_failed"),
+        ("execute_exit", 7), ("execute_exit", False), ("assess_exit", 8),
+        ("assess_exit", False), ("assess_outcome", "fail"),
+    ):
+        yield {**out, key: value}
+
+
+def test_consumer_reconstructs_execution_and_assessment(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.chdir(tmp_path)
+    answer = b"2921\n"
+    original = bridge.evaluate(tmp_path, JOB, answer)["output"]
+    for changed in changed_receipts(original):
+        with pytest.raises(ValueError):
+            bridge.verify(tmp_path, JOB, sha256(answer).hexdigest(), changed)
+        with pytest.raises(ValueError):
+            bridge.score(changed)
+
+
 @pytest.mark.skipif(os.environ.get("RUN_CORSI") != "1", reason="optional CO-RSI checkout")
 def test_real_evaluator_rejects_swaps_and_propagates_uncertainty(tmp_path, monkeypatch):
     from corsi.substrate.evaluation.evaluator import ExecutionUncertain
@@ -218,13 +234,18 @@ def test_real_evaluator_rejects_swaps_and_propagates_uncertainty(tmp_path, monke
     assert first["snapshot_id"] != second["snapshot_id"]
     assert first["candidate_sha256"] == second["candidate_sha256"]
     assert first["attempt_id"] != second["attempt_id"]
-    for context, other in [("a", second), ("b", first)]:
+    scored = []
+    monkeypatch.setattr(bridge, "score", lambda out: scored.append(out) or 1)
+    for context, other in [("a", second), ("b", first),
+                           *(("a", changed) for changed in changed_receipts(first))]:
         def swapped(*args, **kwargs):
             return {"output": other, "status": "completed"}
 
         monkeypatch.setattr(bridge, "evaluate", swapped)
         with pytest.raises(ValueError, match="did not consume"):
             bridge.run(tmp_path, answer, context=context)
+
+    assert not scored
 
     def uncertain(*args, **kwargs):
         raise bridge.Unconfirmed("attempt retained")

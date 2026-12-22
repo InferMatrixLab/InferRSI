@@ -10,6 +10,9 @@ provides no score. The score is only a check that the caller consumed the result
 ## Reproduce on Linux
 
 Use an isolated Python 3.11 environment from the root of this InferRSI checkout.
+The example starts each `python -m inferrsi` child from the checkout's `src/`
+directory. A child can therefore load the same CLI without inheriting pytest's
+import path.
 This example was exercised on Linux x86-64, Python 3.11.2, with InferRSI based on
 `b7d286cce89440395487bea5a7313c5337552a87` plus the
 [caller](../../tools/experiments/corsi_evaluation.py) and
@@ -100,9 +103,13 @@ bindings could replace the evidence.
    missing file and never reconstructs the request. Exit 2 signals rejection:
    inspect the arguments, configuration and references before acting. It
    supplies no usable receipt, so the caller still withholds a score.
-3. `evaluate assess` reads that record. The caller checks the returned record
-   and archived assessment references before consuming `p1/C`. A CLI exit 8
-   or 9 below is the **assess** exit, independent of the outer example process.
+3. `evaluate assess` reads that record. Before grading `p1/C` the caller
+   rebuilds the receipt from the committed record and archived assessment
+   with `execution_result` and `assessment_result`. The entire canonical
+   payload must match, including both exit codes and outcomes, process
+   outcome, reasons and eligibility. Reusing valid references with a changed
+   outcome or substituting `false` for zero cannot reach scoring. A CLI exit
+   8 or 9 below is the **assess** exit, independent of the outer process.
 
 The [offline tests](../../tests/examples/test_corsi_evaluation.py) retain these
 counterexamples. The last row is a synthetic adapter input. The worker fault

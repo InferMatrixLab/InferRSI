@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from inferrsi.apps.handoff.bridge import bind_execution
 from inferrsi.apps.storage.archive import read_assessment, read_prepared, read_result
+from inferrsi.apps.storage.result import assessment_result, execution_result
 from inferrsi.benchmark import cpu_smoke
 from inferrsi.contracts.json_v1 import CanonicalError, decode, encode
 from inferrsi.harness.api import PublicError
@@ -28,7 +29,7 @@ NAMESPACE = "cpu"
 
 
 class Unconfirmed(RuntimeError):
-    """Keep the original attempt. It is unsafe to submit a fresh one."""
+    pass
 
 
 def save(path, value):
@@ -53,12 +54,12 @@ def invoke(root, operation, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError(operation)
-    process = subprocess.run(command, capture_output=True, timeout=remaining)
+    process = subprocess.run(command, cwd=Path(__file__).resolve().parents[2] / "src",
+                             capture_output=True, timeout=remaining)
     if process.returncode == 2:
         raise Unconfirmed(f"{operation} exit 2: request rejected, check arguments, config and refs")
     if process.returncode in (4, 5, 6):
         raise Unconfirmed(f"{operation} exit {process.returncode}, see {root}")
-    # read_result checks the canonical publication, including artifact hashes.
     result = read_result(root, output).result
     if (result["operation"] != operation or result["exit_code"] != process.returncode
             or process.stdout.rstrip(b"\r\n") != encode(result)):
@@ -124,16 +125,15 @@ def prepare(root, identity, answer, deadline):
 
 
 def committed(root, binding):
-    """A running attempt can already have committed versions. Never replay those."""
     reader = RunStoreReader(root / "store", NAMESPACE)
-    record = reader.committed(binding["attempt_id"])
-    if record.payload["phase"] != "finished" or record.payload["side_effect_unknown"]:
+    record = reader.read(binding["attempt_id"])
+    if record["phase"] != "finished" or record["side_effect_unknown"]:
         raise Unconfirmed(binding["attempt_id"])
-    if (record.payload["attempt_id"] != binding["attempt_id"]
-            or record.payload["request_digest"] != binding["request_digest"]
-            or record.payload["prepared_ref"] != binding["prepared_ref"]):
+    if (record["attempt_id"] != binding["attempt_id"]
+            or record["request_digest"] != binding["request_digest"]
+            or record["prepared_ref"] != binding["prepared_ref"]):
         raise ValueError("original execution does not match the saved request")
-    return record.record_ref
+    return record
 
 
 def receipt(binding, executed, assessed):
@@ -166,12 +166,10 @@ def receipt(binding, executed, assessed):
 
 
 def workspace(directory, identity):
-    # Keep nested worker paths short. The full identity is checked before reuse.
     return Path(directory).resolve() / ("c-" + sha256(encode(identity)).hexdigest()[:24])
 
 
 def evaluate(directory, identity, answer, *, timeout=120):
-    """Create once per identity. Every subsequent call must first prove a terminal commit."""
     deadline = time.monotonic() + timeout
     root = workspace(directory, identity)
     try:
@@ -200,12 +198,12 @@ def evaluate(directory, identity, answer, *, timeout=120):
                     or (root / "storage.json").read_bytes() != encode(storage(root))
                     or (root / "execute.json").read_bytes() != encode(request)):
                 raise Unconfirmed("changed identity, bytes, store or request")
-            prior = committed(root, binding)
+            prior = committed(root, binding)["record_ref"]
         else:
             save(root / "execute.json", request)
             save(root / "binding.json", binding)
         executed = invoke(root, "execute", deadline)
-        ref = prior if resume else committed(root, binding)
+        ref = prior if resume else committed(root, binding)["record_ref"]
         if (executed["record_ref"] != ref
                 or executed["execution"]["request_digest"] != binding["request_digest"]):
             raise ValueError("wrong execution receipt")
@@ -224,29 +222,30 @@ def evaluate(directory, identity, answer, *, timeout=120):
 
 
 def verify(directory, identity, digest, out):
-    """Bind the received payload to the caller's job and both independent archives."""
     root = workspace(directory, identity)
     binding = decode((root / "binding.json").read_bytes())
     if (encode({k: binding[k] for k in identity}) != encode(identity)
-            or binding["candidate_sha256"] != digest
-            or encode({k: out.get(k) for k in binding}) != encode(binding)
-            or out["record_ref"] != committed(root, binding)):
+            or binding["candidate_sha256"] != digest):
         raise ValueError("receipt does not belong to this snapshot")
+    record = committed(root, binding)
     assessment = read_assessment(storage(root), out["assessment_ref"])
-    if (assessment["record_ref"] != out["record_ref"]
-            or assessment["prepared_ref"] != binding["prepared_ref"]
-            or assessment["attempt_id"] != binding["attempt_id"]
-            or assessment["candidate"]["candidate_id"] != sha256(encode(identity)).hexdigest()
-            or assessment["eligibility"] != out["eligibility"]
-            or out["claims"]["C"] not in assessment["claims"]):
-        raise ValueError("assessment disagrees with this execution")
+    if assessment["candidate"]["candidate_id"] != sha256(encode(identity)).hexdigest():
+        raise ValueError("wrong assessment candidate")
+    expected = receipt(
+        binding, execution_result(record=record),
+        assessment_result(primary=("C", "p1"), assessment=assessment,
+                          assessment_ref=out["assessment_ref"]),
+    )
+    if encode(out) != encode(expected["output"]):
+        raise ValueError("receipt disagrees with the committed execution or assessment")
 
 
 def score(out):
-    """Only a completed, conclusive p1/C can enter the example's local metric."""
     claim = out["claims"]["C"]
     verdict = claim["verdict"]
-    if (out["execute_exit"] != 0 or out["execute_outcome"] != "success"
+    if (type(out["execute_exit"]) is not int or type(out["assess_exit"]) is not int
+            or out["execute_exit"] != 0 or out["execute_outcome"] != "success"
+            or out["process_outcome"] != "exited"
             or (out["primary_scope"], out["primary_claim_id"]) != ("p1", "C")
             or (claim["validation_scope"], claim["claim_id"]) != ("p1", "C")
             or (verdict, out["assess_exit"], out["assess_outcome"])
@@ -256,7 +255,6 @@ def score(out):
 
 
 def run(directory, answer, *, context="first"):
-    """One local CO-RSI evaluation. No optimizer, model client or production grading."""
     from corsi.adapters.targets.base import SnapshotTarget
     from corsi.contracts.benchmark import Task, prepared_benchmark
     from corsi.kernel.execution.preflight import scope_self_check
