@@ -341,6 +341,13 @@ The ready test and installed-package jobs cover the declared minimum Python
 3.10 alongside Python 3.11. This matrix does not certify later Python releases
 or accelerator runtime compatibility.
 
+On draft PRs the Ready workflow defers parallel pytest and both downstream
+full checks. A skipped draft job uses a different name so it cannot satisfy
+either required `full-check` context. Wheel checks, PR references, knowledge
+checks and advisory hosts still run. Marking the PR ready starts a fresh run,
+including all pytest groups and both required full checks. The same gates run
+for new commits on reviewable PRs, reopened reviewable PRs and merge groups.
+
 Ready runs parallel pytest in three module groups per Python version. Each
 `ready-pytest-<python>-parallel-<group>` artifact contains JUnit and log output,
 plus the finished node IDs on success. The two required `full-check` jobs wait
