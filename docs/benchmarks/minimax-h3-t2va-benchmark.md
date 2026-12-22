@@ -5,56 +5,61 @@
 [请求配置](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/task.json)随会话冻结。
 8 步和 50 步的 HTTP 耗时中位数都不得超过各自的初始参考；音画校验通过后，取两个加速比中较小的一个。
 
-## 准备
+## 最短路径：Ascend A2 容器
 
-从 InferRSI 仓库根目录执行。仅使用可信引擎、镜像和补丁。模型适用
-[MiniMax H3 Community License](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/NOTICE.md)，不随题包分发。
-已有权重时，把 `H3_MODEL` 设为包含 `FL2VA/` 的根目录并跳过下载。测量前会逐文件检查
-[81 个 SHA-256](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/model-assets.json)。
-
-```bash
-work=$(mktemp -d)
-export H3_HOST_ID=host-a2-01  # 每台宿主使用唯一、稳定、非敏感的小写代号
-export H3_REPO="$work/source" H3_MODEL="$work/weights" H3_RUNTIME="$PWD/src"
-git clone https://github.com/vllm-project/vllm-omni.git "$H3_REPO"
-git -C "$H3_REPO" switch --detach ddb644a2d157af48fbddad33ca4e112cd8918763
-hf download MiniMaxAI/MiniMax-H3 --revision 12253298adb81e36757eabebb81d2ba1c0cc70cc \
-  --include 'FL2VA/**' --local-dir "$H3_MODEL"
-```
-
-选择下面一种方式。同一会话的宿主、运行环境和四张物理卡的顺序必须一致。由调度器分配设备，
-不要手改可见卡号。Ascend 通过 ACL 解析物理卡，不能只比较容器内的逻辑编号。
-
-## A. Ascend A2 容器
-
-需要 ARM64 宿主、驱动、Docker、canhazgpu 及其宿主 socket。
-[runner](../../tools/experiments/minimax_h3_container.sh) 离线运行，只读挂载引擎、权重、InferRSI 和已有参考。
-使用官方镜像的固定摘要，不需要单独发布镜像。镜像摘要不代表已验证容器启动。
+需要 ARM64 Linux、四张同机可调度的 Ascend 卡、驱动、Docker、canhazgpu 及宿主 socket、
+Bash、Git、Python 3、`flock` 和 `sha256sum`。从 InferRSI 仓库根目录运行，不需要在宿主安装
+InferRSI、PyTorch、CANN 工具包或 FFmpeg。将模型路径替换为**包含 `FL2VA/` 的目录**。
 
 ```bash
-export H3_IMAGE=quay.io/ascend/vllm-omni:v0.35.0rc1@sha256:cb5812d9363863473c7a78c7a9036d53c1306c8fc7614981cbdc18f004a3419a
+export H3_MODEL=/path/to/MiniMax-H3
 runner=tools/experiments/minimax_h3_container.sh
-bash "$runner" --check-image "$H3_IMAGE"
-bash "$runner" "$work/base"
-bash "$runner" "$work/run" --shell "$work/base/result"
+work=$(mktemp -d)
+bash "$runner" "$work/base"                                 # 生成初始参考
+bash "$runner" "$work/run" --session "$work/base/result"   # 进入已初始化的两轮会话
 ```
 
-基线默认请求四卡，也可用 `H3_GPU_IDS` 指定顺序。重测从参考读取物理卡序，运行环境绑定实际镜像 ID。
-仅在驱动确实要求且允许授予容器广泛宿主权限时才设置 `H3_PRIVILEGED=1`。交互 shell 本身不占卡。
-在容器内执行以下设置后跳到「会话」：
+第一条 `bash` 命令自动获取固定引擎、构建本地镜像、检查依赖、申请四卡并运行两组基线。
+已有模型且只需测量时，到这里即可。检查 `$work/base/exit-code`、`$work/base/runner.log` 和
+`$work/base/result/reference.json`。第二条把参考只读挂载，克隆可编辑的引擎并启动标准会话，
+**不自动执行候选**。进入容器后直接跳到[诊断与提交](#诊断与提交)。退出 shell 会导出结果并移除容器。
 
-```bash
-source=/opt/source model=/weights reference=/input/baseline
-work=/work/result engine=/work/engine eval_prefix="$H3_EVAL_PREFIX"
-```
+**权限：**默认非特权、使用宿主 UID。某些 A2 宿主在普通容器内会报 ACL 507899 或设备数不符。
+请先检查驱动和设备映射。仅在管理员允许且镜像与代码均可信时，对获准的命令显式设置
+`H3_PRIVILEGED=1`。它授予容器广泛宿主访问权限，不会自动开启。不要用它运行未经审查的补丁。
 
-## B. 原生 Ascend 或 CUDA
+### 准备、缓存和离线复用
+
+- 未准备模型时，请先阅读[许可](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/NOTICE.md)，
+  在有网络的机器用 `hf` 下载约 144 GB 的 FL2VA 分区。权重不打进镜像；每次测量前按
+  [清单](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/model-assets.json) 校验 81 个文件。
+
+  ```bash
+  hf download MiniMaxAI/MiniMax-H3 --revision 12253298adb81e36757eabebb81d2ba1c0cc70cc \
+    --include 'FL2VA/**' --local-dir "$H3_MODEL"
+  ```
+
+- 可选 `bash "$runner" --prepare` 无需模型或卡，只准备并检查引擎和镜像。首次需访问 GitHub
+  和 Quay，之后使用 `${XDG_CACHE_HOME:-$HOME/.cache}/inferrsi/minimax-h3/<revision>` 和
+  Docker 构建缓存。[Dockerfile](../../tests/e2e/minimax_h3/Dockerfile) 固定官方 Ascend 镜像摘要，
+  构建本地 `inferrsi-minimax-h3:local`，不向镜像仓库发布。运行阶段断网，使用实际镜像 ID。
+- 离线宿主可设 `H3_REPO` 指向固定提交的独立干净 Git 仓库，`H3_IMAGE` 设为准备阶段输出的
+  `sha256:…` 或带摘要的镜像名，跳过下载和构建。跨机转移时用 `docker save` / `docker load`
+  和包含 `.git` 的完整引擎目录；不要复制凭据。用 `bash "$runner" --check-image "$H3_IMAGE"` 检查依赖。
+- 保持同一宿主、镜像和物理卡序。默认宿主标识来自 Docker daemon；可用 `H3_HOST_ID` 覆盖为
+  唯一非敏感代号。可选 `H3_GPU_IDS` 只供调度器申请物理卡，不要手改可见卡号。会话按参考卡序复测。
+
+## 原生 Ascend 或 CUDA（可选）
 
 环境需能导入 InferRSI 和引擎依赖，并有 Git、curl、ffprobe 及支持 `psnr`、`ssim`、`pcm_f64le` 的 FFmpeg。
 以下是 canhazgpu 示例。CUDA 将 `npu` 换为 `gpu` 或等价调度器；官方参考镜像为
 `vllm/vllm-omni:v0.35.0rc1@sha256:96edb2085619e274ea1453e9b6b20ddbb728cee306fe1a49e510e20ba2aa4caf`。
 
 ```bash
+work=$(mktemp -d)
+export H3_MODEL=/path/to/MiniMax-H3 H3_REPO="$work/source"
+git clone https://github.com/vllm-project/vllm-omni.git "$H3_REPO"
+git -C "$H3_REPO" switch --detach ddb644a2d157af48fbddad33ca4e112cd8918763
 source="$H3_REPO" model="$H3_MODEL" reference="$work/base-native" engine="$work/engine"
 gpu_ids=0,1,2,3  # 替换为调度器允许申请的物理卡号
 lease=(npu run --gpus 4 --gpu-ids "$gpu_ids" --timeout 90m --wait 60m --)
@@ -63,7 +68,10 @@ eval_prefix="${lease[*]}"
   --repo "$source" --model "$model" --output-dir "$reference"
 ```
 
-## 会话
+## 手动初始化会话（原生或自定义预算）
+
+用过 `--session` 时跳过。需要自定义轮数或超时时，在宿主改用
+`bash "$runner" "$work/run" --shell "$work/base/result"`，进入容器后设 `eval_prefix="$H3_EVAL_PREFIX"`。
 
 每次评估单独申请四卡。以下两轮加 final 的预算按每次 60 分钟等待、90 分钟运行、5 分钟回收计算。
 修改 `H3_WAIT`、`H3_TIMEOUT` 或轮数时相应调整总预算，最多六轮。
@@ -81,6 +89,9 @@ git clone --quiet --no-local "$source" "$engine"
 git -C "$engine" switch --detach ddb644a2d157af48fbddad33ca4e112cd8918763
 ```
 
+## 诊断与提交
+
+`--session` 已设好 `$work`、`$engine`、`$reference`、`$session`；先在容器执行 `ir=(python3 -B -m inferrsi)`。
 阅读 `$session/frozen/TASK.md` 和只读参考中的 `reference.json`、`raw/*_measure.json`、
 `logs/measure_server.log`。按[诊断流程](optimization-benchmarks.md#diagnose-the-bottleneck-and-propose-a-change)
 把实测摘要写到 `$work/diagnosis.txt`，设置 `bottleneck` 后记录一次诊断：

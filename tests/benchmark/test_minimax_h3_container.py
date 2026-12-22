@@ -46,6 +46,56 @@ def test_image_check_without_allocation(bash):
     assert "pcm_f64le" in result.stdout and "npu run" not in result.stdout
 
 
+def test_prepare_builds_from_pinned_recipe_and_reuses_cached_engine(bash, tmp_path):
+    # Exercise the actual script from another cwd; no scheduler, model or network.
+    rev = json.loads((TASK / "task.json").read_bytes())["revision"]
+    recipe = (ROOT / "tests/e2e/minimax_h3/Dockerfile").read_text()
+    assert re.search(r"^FROM quay.io/ascend/vllm-omni:[^@]+@sha256:[a-f0-9]{64}$", recipe, re.M)
+    prelude = r'''
+    docker() {
+        echo "docker $*" >> calls
+        case $1 in
+            info) echo daemon ;;
+            build) cat > recipe; printf 'sha256:%064d\n' 7 ;;
+            run) return 0 ;;
+            *) return 1 ;;
+        esac
+    }
+    git() {
+        echo "git $*" >> calls
+        case "$*" in
+            'init -q '*) mkdir -p "$3/.git" ;;
+            *'rev-parse --verify -q HEAD') test -f "$2/.git/HEAD" ;;
+            *' fetch '*) return "${FETCH_RC:-0}" ;;
+            *' checkout -q --detach '*) touch "$2/.git/HEAD" ;;
+            *' rev-parse HEAD') echo "$REVISION" ;;
+            *' status --porcelain') return 0 ;;
+            *' config '*) return 1 ;;
+            *) return 2 ;;
+        esac
+    }
+    flock() { :; }
+    source "$1" --prepare
+    '''
+    env = {"PATH": str(Path(bash).parent) + ":/usr/bin:/bin", "REVISION": rev,
+           "HOME": str(tmp_path), "H3_HOST_ID": "test-host"}
+    for rc in (1, 0, 0):
+        result = subprocess.run([bash, "-c", prelude, "test", RUNNER], cwd=tmp_path,
+                                env={**env, "FETCH_RC": str(rc)}, capture_output=True, text=True)
+        if rc:
+            assert result.returncode == 2 and "H3_REPO" in result.stderr
+            assert not (tmp_path / "recipe").exists()
+        else:
+            assert result.returncode == 0, result.stderr
+            assert rev in result.stdout and "Image: sha256:" in result.stdout
+    calls = (tmp_path / "calls").read_text()
+    assert calls.count(" fetch --depth=1 --no-tags ") == 2
+    assert calls.count(f"checkout -q --detach {rev}") == 1
+    assert "docker build --network=none --quiet -t inferrsi-minimax-h3:local -" in calls
+    assert (tmp_path / "recipe").read_text() == recipe
+    assert "npu run" not in calls and "docker create" not in calls
+
+
 @pytest.fixture
 def run(bash, tmp_path):
     # Only host devices, the engine checkout and Docker are synthetic.
@@ -99,13 +149,16 @@ docker() {
 
 
 @pytest.mark.parametrize("mode,copy_rc", [
-    ("baseline", 0), ("candidate", 0), ("shell", 0), ("shell", 1)])
+    ("baseline", 0), ("candidate", 0), ("shell", 0), ("shell", 1), ("session", 0)])
 def test_disposable_container(run, tmp_path, mode, copy_rc):
-    args = {"baseline": [], "candidate": ["candidate.py", "base"], "shell": ["--shell", "base"]}
+    args = {"baseline": [], "candidate": ["candidate.py", "base"],
+            "shell": ["--shell", "base"], "session": ["--session", "base"]}
     result = run(*args[mode], COPY_RC=str(copy_rc))
     assert result.returncode == copy_rc, result.stderr
     calls = (tmp_path / "calls").read_text(encoding="utf-8")
-    assert "--privileged" not in calls and "--reuid=benchmark" in calls
+    assert "--privileged" not in calls and re.search(r"--reuid=[1-9][0-9]* --regid=123", calls)
+    assert "--bounding-set=-all" in calls and "ASCEND_CACHE_PATH=/work/ascend-cache" in calls
+    assert calls.index("test -w \"$ASCEND_CACHE_PATH\"") < calls.index("npu run")
     assert "--network=none" in calls and "--shm-size=32g" in calls
     assert "--hostname host-a" in calls and "-e H3_HOST_ID=host-a" in calls
     assert "--gpus 4" in calls and "--timeout 90m --wait 60m" in calls
@@ -117,7 +170,11 @@ def test_disposable_container(run, tmp_path, mode, copy_rc):
         assert f"dst=/{mount},readonly" in calls
     assert ("dst=/input/baseline,readonly" in calls) == (mode != "baseline")
     assert ("dst=/input/candidate.py,readonly" in calls) == (mode == "candidate")
-    assert ("H3_EVAL_PREFIX=npu run --gpus 4" in calls) == (mode == "shell")
+    assert ("H3_EVAL_PREFIX=npu run --gpus 4" in calls) == (mode in {"shell", "session"})
+    if mode == "session":
+        assert "session start benchmark minimax-h3-t2va" in calls
+        assert "--reference $reference" in calls and "bash session " in calls
+        assert "session round" not in calls and "session final" not in calls
     image_id = (tmp_path / "run/image-id").read_text().strip()
     assert image_id == "sha256:" + "0" * 63 + "2" and f"H3_RUNTIME_ID={image_id}" in calls
     cid = (tmp_path / "run/container-id").read_text().strip()
