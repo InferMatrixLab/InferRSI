@@ -378,6 +378,61 @@
       "SKILL.md": "7f2613a1fc8e9fc58c3058c4946b85e8d7d49359143d650f711b88b448307ab6"
     }
   },
+  "cuda-cudagraph-pool-lifecycle": {
+    "header": {
+      "name": "cuda-cudagraph-pool-lifecycle",
+      "description": "Diagnose, configure, optimize, and verify PyTorch CUDACachingAllocator PrivatePool sharing/reclamation and vLLM CUDAGraphWrapper pool/stream lifecycle for NVIDIA serving engines: beginAllocateToPool/endAllocateToPool/releasePool vs cudaMallocAsync, cuBLAS workspace cleanup, weak_ref_tensors output retention, CuMemAllocator sleep-mode cudagraph pools, offloader stream join/sync, and BatchDescriptor replay pointer validation. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "0183d15ff938c8f9f080d2460883ceccb9d4ac04f3e824347be607e7632e3e97",
+      "references/cuda-graph-pool-contracts.md": "58da00876aa265ef642029d8a34cb0270425d21753cce23f2b956498e1a04839",
+      "references/sources.md": "ad87793ec893442e7ed5277fc3d47c287999536b2cb47350c4eb80f47c2c2369"
+    }
+  },
+  "cuda-green-contexts-mps-mig": {
+    "header": {
+      "name": "cuda-green-contexts-mps-mig",
+      "description": "Configure, diagnose, and verify CUDA Green Context SM partitioning (PyTorch SMPartition and GreenContext APIs, workqueue scope, locality domains) alongside Kubernetes NVIDIA GPU sharing boundaries (MIG strategies, CUDA MPS space partitioning, and time-slicing). Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "9f5c0a5278765565829484609397349edd8cd3a4ccd3b09ff0ef33654a4432dd",
+      "references/green-contexts-mps-mig-contracts.md": "2f7bbabe2b0ee25cd868d9dca8f3541dabf913595c60d18b5ec1e5ec057db6cb",
+      "references/sources.md": "858bd6e6a12e694037d9c4730c3f5c16817d903603c0d87fe671fc1595c5d8a0"
+    }
+  },
+  "cuda-kernel-system-profiling": {
+    "header": {
+      "name": "cuda-kernel-system-profiling",
+      "description": "Configure and run scoped GPU kernel and serving profiler collection across Nsight Systems (nsys), PyTorch Kineto (torch.profiler), Triton Proton, and NVTX / cudaProfilerApi hooks in vLLM and TensorRT-LLM: ProfilerConfig (torch/cuda/proton) wait/warmup/active schedules and delay/max iteration windows, ignore_frontend overhead guard, Proton CUPTI shadow/python context and node attribution (Triton >= 3.7), TLLM_PROFILE_START_STOP / TLLM_TORCH_PROFILE_TRACE / TLLM_PROFILE_CUSTOM_REGIONS, and NVTX start/end handle contracts. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "d2df34f576a5ca5346ddbbc7386523b78ab094c3a04c42c46b62d51081590c47",
+      "references/cuda-profiling-contracts.md": "dddb6bb4fb6ffe1d11eb0c4a7b8db51210680fcbd64141f8f9de159d21d681db",
+      "references/sources.md": "a0825d6bec6945a270e373b38827c0cf2842bb6cf760b34515755cf8d4bd8598"
+    }
+  },
+  "cuda-uvm-hmm-cxl-memory": {
+    "header": {
+      "name": "cuda-uvm-hmm-cxl-memory",
+      "description": "Configure, diagnose, and verify NVIDIA UVM/HMM kernel module parameters (uvm_disable_hmm, thrashing detection/pinning/nap/epoch tunables) and Linux CXL.mem HDM decoder topology and interleaving (cxl list, SPA-to-DPA decode). Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "353f86bd9abc1193573103c801caf6e172e98dbcb2ff5290ff7cd805406a2aa2",
+      "references/sources.md": "d39b7e55cebfe72af14f29e872bbf88e2c67ae083465cc512e3ea719a33bec1e",
+      "references/uvm-hmm-cxl-contracts.md": "55216cc8e86c210a130db52c63036fbbdc3e5a668e2114969dc8cdcc9ac90930"
+    }
+  },
+  "cuda-vmm-pluggable-allocator": {
+    "header": {
+      "name": "cuda-vmm-pluggable-allocator",
+      "description": "Configure, diagnose, and verify CUDA Virtual Memory Management (cuMemAddressReserve/cuMemCreate/cuMemMap/cuMemSetAccess), PyTorch CUDAPluggableAllocator and MemPool lifecycles, PYTORCH_ALLOC_CONF whole-string mutation rules, and vLLM CuMemAllocator sleep/wake/discard offload contracts. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "65d92950207f5770ded9bc2a64516062899688a230728964def7a2056fd01bce",
+      "references/cuda-vmm-contracts.md": "96e016ad7f288d841cbdd6c728ce55a150676620348382eef63faaf57b19500f",
+      "references/sources.md": "233269e117104893c7277d8f4f389921bdbfded91f3084e3ef579a57f795ae5e"
+    }
+  },
   "dcp-async-save-performance": {
     "header": {
       "name": "dcp-async-save-performance",
@@ -460,6 +515,17 @@
       "references/validation.md": "5a0b854b87d091d7d505b0bdd5c03330052507a851ab6edf35b93a6675f2d4f7"
     }
   },
+  "distributed-fs-3fs": {
+    "header": {
+      "name": "distributed-fs-3fs",
+      "description": "Observe, configure, and verify DeepSeek Fire-Flyer File System (3FS) FUSE and USRBIO (user-space ring I/O) clients for AI training, checkpointing, and KVCache storage: hf3fs_fuse_main.toml cache/readahead/RDMA defaults, register_fd/deregister_fd, make_owner_iovec vs make_iovec /dev/shm symlinks, make_ioring io_depth semantics (0, >0, <0), and storage/test io_uring prerequisites. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "106367105fa453a94a63e2909161db629a4e80bdc1dcbe46dc6950ac8f820c99",
+      "references/3fs-contracts.md": "fb75a1b932ead1f3e5574c9c9be5db45f95df2f47f1f0047f92bfdda89b4cd58",
+      "references/sources.md": "ed83c74b9026f104e501d54890f74d73bf5cb18343157ccc3d7d62a19eb29ae8"
+    }
+  },
   "draft-acceptance-issue": {
     "header": {
       "name": "draft-acceptance-issue",
@@ -469,32 +535,15 @@
       "SKILL.md": "2c14533c067c51b9763f80a9df0bf5eb5acd398f4265790c57039fed96d4c497"
     }
   },
-  "dwarfstar": {
+  "ep-alltoall-dispatch-combine": {
     "header": {
-      "name": "dwarfstar",
-      "description": "Investigate DwarfStar model fit, expert SSD streaming, session and vision cache correctness, speculative sampling and distributed execution using pinned source contracts and explicit native verification boundaries.",
-      "license": "NO_LICENSE",
-      "disable-model-invocation": true,
-      "metadata": {
-        "disco-role": "operating"
-      }
+      "name": "ep-alltoall-dispatch-combine",
+      "description": "Diagnose, configure, optimize, and verify MoE Expert Parallelism (EP) All-to-All dispatch and combine transport on CUDA NVLink and RDMA fabrics using DeepEP V2.6 (NCCL Gin device API): physical/logical scale-out and scale-up domains, direct vs hybrid NVLink/RDMA forwarding kernels, split strict-ordering signal and data NCCL windows, QP-to-warp allocation, RDMA SL traffic isolation, and EventOverlap/PDL compute overlap. Source-derived candidate guidance with empirical_validation not_run."
     },
     "files": {
-      "LICENSE": "4a8a1358f5b048627d71e4988de0bafd386f4988991929629e6cb9e29b7b9b2f",
-      "SKILL.md": "1f0aa283e08ded546a7fa7505f8772c44be48715e61e9e6edb841af49c6d8da0",
-      "references/repo-provenance.md": "7d72f9c85ee60fe003f5f5a585b52e9989ebcedca625b584fa39a976d4433998",
-      "references/repo-routing-metadata.json": "8e195b420b67151932af5f435c284f49677cc7863e650c83cfa9e762fd00db0b",
-      "references/source-identity.json": "a38fe07d003accd83b7626d7e189f7b49b4b73e7a223e4d441b0e33add5d9c91",
-      "scripts/request_template.py": "62e4cde002f2aebeaddd63e6e1f04fc727c271d2cbdaa00856158baadee5340b",
-      "sub-skills/qualification/SKILL.md": "3b8eb25f6b8e4729b48cce5619daa24422bee251f119ea7f9cc1faf0097ec6bb",
-      "sub-skills/qualification/references/troubleshooting.md": "cd832ab2a420490524251a042c0c83c2f75bbfdc12e914b91da8f91edf6860e9",
-      "sub-skills/qualification/references/verification-contract.md": "2801f6683c2974d1cfa5b86c6268fd33f175f1cbcc9ed85c932e9b3504fac3e1",
-      "sub-skills/runtime-memory/SKILL.md": "ad1d34d429baaa41fb72c94ff4e554b26b2f5b701cc4deed03f1d066c7d3fc52",
-      "sub-skills/runtime-memory/references/memory-ledger.md": "765915ecd3a318cc7908658d5a79bbdff615fc24409501febcb7ff8af65a1050",
-      "sub-skills/runtime-memory/references/troubleshooting.md": "42e4785b7d3c1375efa324583897327f28ef76c0b7788092da92095bddeb1440",
-      "sub-skills/serving-state/SKILL.md": "71c27212847146376d72e6cc6d22abe2f7eed56402c5917cd7dfcda0b2aa5982",
-      "sub-skills/serving-state/references/state-contracts.md": "8f74a07c947021e3069468268f6b5aa2548a17db518c5c0505b84dde73a1f31c",
-      "sub-skills/serving-state/references/troubleshooting.md": "c9eebe4109d418c4dfb9bb2425c145ebc1a52da9b665e0556149bc31a442e2fc"
+      "SKILL.md": "f9373354ca0a33a670943b97b6a97ce042712e58eb51dd0cfc40079cfafdc55a",
+      "references/sources.md": "2d890e1eefc38e11071b45d2342ec8f1a80d15a7f7b4ee993fbd7cca5fdcce3c",
+      "references/transport-and-hybrid-forwarding.md": "ab1fc50c9c0a395e68adc92bc6236a05caa9b24a3470bdfe085d77b94b23a8c0"
     }
   },
   "evaluate-elastic-serving-placement": {
@@ -518,6 +567,17 @@
       "references/generation-batch.md": "f16d3c57d45e63bcaffd3871aa41c76972ee11f7dbf1e12b45d9b170303cad9b",
       "references/source-map.md": "91d26181f246307f2113f94b12ac9587d689b654dcd216e9f14b11cf5ebb650c",
       "references/validation.md": "73b5dd347017baba519ecc85415aead9993c1751d116b9ba4f07689f58c5f783"
+    }
+  },
+  "gpudirect-storage-cufile": {
+    "header": {
+      "name": "gpudirect-storage-cufile",
+      "description": "Observe, diagnose, configure, optimize, and verify NVIDIA GPUDirect Storage (GDS), cuFile, KvikIO, and the nvidia-fs kernel driver for direct NVMe/RDMA storage-to-GPU I/O: KVIKIO_COMPAT_MODE (AUTO/ON/OFF), KVIKIO_NTHREADS, KVIKIO_TASK_SIZE, KVIKIO_GDS_THRESHOLD, KVIKIO_BOUNCE_BUFFER_SIZE, O_DIRECT dual-fd registration, sync_default_stream ordering, fsync/O_SYNC metadata durability, and /proc/driver/nvidia-fs/{version,modules,bridges,peer_affinity,peer_distance,stats} BAR1 and cross-root-port telemetry. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "090995096c39c3f4483eac450e00d27b23aecdf9cb9c9d3f98e3a77583243030",
+      "references/gds-cufile-contracts.md": "5d45d060f6966a83ca117f56a0a3cfac3462d43795e1f39800feb1e0c68fa880",
+      "references/sources.md": "7d0da3a883c78babd22bef8a16e715dddac654811f2d270d77ac000416c4c393"
     }
   },
   "host-memory-management": {
@@ -555,26 +615,6 @@
     },
     "files": {
       "SKILL.md": "c734c6be297e3069b20dfd8f10eea529be0ac77b750914411c1351b9137d24fc"
-    }
-  },
-  "husky": {
-    "header": {
-      "name": "husky",
-      "description": "Review Husky's official-document claims as research hypotheses, separating author reports, implementation evidence, negative results, future directions and the missing artifacts needed for independent qualification.",
-      "license": "NO_LICENSE",
-      "disable-model-invocation": true,
-      "metadata": {
-        "disco-role": "operating"
-      }
-    },
-    "files": {
-      "SKILL.md": "dcc95d498466d2591513cbe2845374fd415ea83286b59f2eb99e9d749e0113cd",
-      "references/author-report.md": "4c1351ca42b2535a7c03c4da87706040650ef10d86eadcdb496e881a147fc0f7",
-      "references/repo-provenance.md": "37de912e2e2a36b44233560e6a8368b994428bff587ed4f04b1cb5fbaba0a9e7",
-      "references/source-availability.json": "d3523e53c89d4aee5bfaa17db84501aa4c4eddd59bcee486df5d48d3aa48173d",
-      "references/troubleshooting.md": "3948711437d25822d389dd857c72dc7fcc15727c9048d2e3eae3317d97aca6dd",
-      "references/verification-protocol.md": "83c5a966ed3f721b412b8d8417af8336c5a8c1e46044a888720936bf2f1deeab",
-      "scripts/audit_evidence_card.py": "291e62701ef7a37a5bfab963ea4e20abb94245bc015584223a101f18b1490895"
     }
   },
   "inference-benchmark-design": {
@@ -666,6 +706,17 @@
       "references/vllm-gdn-causal-conv-contract.md": "eec09a6e95983c46b67d5f066d34419c17819899f5d8e3c65f2f163f2ada0fde"
     }
   },
+  "kv-offload-storage-tiers": {
+    "header": {
+      "name": "kv-offload-storage-tiers",
+      "description": "Observe, profile, diagnose, configure, optimize, and verify multi-tier KV-cache offload across HBM, host DRAM, and NVMe/SSD using Mooncake Store, LMCache (raw_block, storage controllers, kv_load_policy, lazy offload), and FlexGen: read-vs-recompute crossover framing, bucket/offset-allocator/raw-block persistence and eviction contracts, prefetch/store admission budgets, fragmentation margins, and overlap schedules. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "c7df013761077da835cc0812d257d2ea067dc9fe20a2006c95d79bf98332b4b5",
+      "references/sources.md": "edc40496bef815387f57669c493da32774f860625b00722e3bf4db07072c1eef",
+      "references/tier-mechanics-and-boundaries.md": "849102f24f67e055956b27feb66360cdb3e19455cf0677d1dec01b85d4bc12ee"
+    }
+  },
   "kv-tier-management": {
     "header": {
       "name": "kv-tier-management",
@@ -687,35 +738,48 @@
       "references/validation.md": "ebfc00bf7d6ab0a1dc415953ae84d56ccdc713d5614aff85e433c4a843793bff"
     }
   },
-  "lily": {
+  "linux-host-system-profiling": {
     "header": {
-      "name": "lily",
-      "description": "Investigate Lily's exact Qwen3.6-35B-A3B MLX-affine-Q4 contract, Metal state and kernels, strict greedy text API, token-prefix session cache and source-qualified validation or benchmark plans.",
-      "license": "NO_LICENSE",
-      "disable-model-invocation": true,
-      "metadata": {
-        "disco-role": "operating"
-      }
+      "name": "linux-host-system-profiling",
+      "description": "Observe, profile, diagnose, and verify Linux host CPU, scheduler, syscall, lock, and cacheline bottlenecks in inference servers using bpftrace and Linux v6.12 perf: perf stat/record/report/sched/c2c/lock/trace/mem, bpftrace runqlat/runqlen/cpuwalk/syscount/biolatency/biosnoop/biostacks/threadsnoop, call-graph unwinding (fp vs dwarf vs lbr), permission controls (CAP_PERFMON, CAP_BPF, perf_event_paranoid, unprivileged_bpf_disabled), and tracing-overhead guards. Source-derived candidate guidance with empirical_validation not_run."
     },
     "files": {
-      "LICENSE": "b9e2b50a48a09fb39dafa71ab1a11a6e87389addda17faa99d55f5f74a0001ac",
-      "NOTICE.md": "7a01e666044fb8aca1fd88c636bca43bcc95b8b1fecbe101dce4c7c80fbb5759",
-      "SKILL.md": "d24b7a1367949b8724179587b8cb94ba7d40511e998de14e4f8307f77dd2b2da",
-      "references/repo-provenance.md": "96182f6cb3666f89adf1aed6e216c0a84ce3a04a0685a4257e286100ba8ee367",
-      "references/repo-routing-metadata.json": "f2f3becb51056e03081c7c4140e19572a6318c3d63015884df56eb49d38a00fc",
-      "references/source-identity.json": "4595559c11611c855be150919fca3eeb89e7f96c7a8dd133b9f79a5cd8e05e62",
-      "sub-skills/model-runtime/SKILL.md": "dc800f07fa0e82213483c7b848dea95d609386296006bfec7a34cbb194a83de6",
-      "sub-skills/model-runtime/references/model-and-memory.md": "d5a862303d646ebbaf745818caed8f96c7323cd442cb6d6e2aae00b0361080a1",
-      "sub-skills/model-runtime/references/troubleshooting.md": "b32fab02b561c3ab4e683abdfa80cd4a8f929c514147709febaa6b6d1df65909",
-      "sub-skills/model-runtime/scripts/screen_config.py": "5961bb6f31ceca43473683127b37faee268234040a013ae49bbb4898eacb6f04",
-      "sub-skills/qualification/SKILL.md": "0231b50b9bebb68d0fc5f2ce19aa7c6e5ffd498d8eef4cc00d39e82908cbbe91",
-      "sub-skills/qualification/references/troubleshooting.md": "01607534ce1f09fb046255c78f8c1c436aac61874b93b65a9d62f3eb480496c2",
-      "sub-skills/qualification/references/verification-contract.md": "6934779f67b878bf7cdb5f2cbe461f6716c243c662a29272c6db37f64cb317c7",
-      "sub-skills/qualification/scripts/audit_benchmark_record.py": "59534f58d46ad438c7bf88886a9b05a8716c922d817f2d9c58ff1b71ae50ee85",
-      "sub-skills/serving-cache/SKILL.md": "7e062ff9af76125ef08c98b4465e0439c66e9e237f0c39ea0285005cc5496cfb",
-      "sub-skills/serving-cache/references/api-and-session.md": "7262bb077c24f2f7549d450473ec7944829940d09cca89db9c12f37ac90d5db0",
-      "sub-skills/serving-cache/references/troubleshooting.md": "6e2f36d2f7ab9eae665d87a676e34c0ebd2f46f3df6fa5f2e589a306749a87b5",
-      "sub-skills/serving-cache/scripts/request_template.py": "d6b00c9f0b38c7fb0a0e52e396993a832542ea0aa6e2456026fabc0c39a4d33a"
+      "SKILL.md": "2ac19cd236e91e14a3da579afd64ee19a1a72503d5a14d280c22957ba3f80c9f",
+      "references/bpftrace-and-perf-contracts.md": "083c661d4e13718a641de4a30c5a98a1f8533d632e069191d4ad432c05b68106",
+      "references/sources.md": "17a41a3aaf4f6016ff15bc66573313c108122f0158ca945350a5da0eb11f6e20"
+    }
+  },
+  "linux-memory-allocator-tuning": {
+    "header": {
+      "name": "linux-memory-allocator-tuning",
+      "description": "Observe, profile, diagnose, configure, optimize, and verify Linux host memory allocators and virtual memory controls for inference servers using jemalloc and Linux v6.12: MALLOC_CONF (narenas, dirty_decay_ms, muzzy_decay_ms, background_thread, metadata_thp, percpu_arena, oversize_threshold, tcache_max, retain, thp, experimental HPA), THP enabled/defrag/khugepaged controls, vm.* sysctls, RLIMIT_MEMLOCK for pinned RDMA/GPU buffers, and NUMA balancing. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "4f44ce6d9ad38e37fedd8820ab0ef80fc74a09e8bea27a8558070c5e4b2ebccc",
+      "references/allocator-and-vm-contracts.md": "e09ebf220226a8db517bfd3649427a0482cb2297ca75d6649ba3198d30bb2b83",
+      "references/sources.md": "c7ea994bd56ed5588f830df270b1012834b05efec3967d0f29cc26c648637efa"
+    }
+  },
+  "linux-scheduler-irq-dvfs-tuning": {
+    "header": {
+      "name": "linux-scheduler-irq-dvfs-tuning",
+      "description": "Configure, optimize, and verify Linux CPU core/IRQ isolation, real-time and I/O scheduling priorities, and CPU DVFS/C-state latency controls for inference servers: cgroup v2 isolated cpuset partitions vs isolcpus/nohz_full/rcu_nocbs, SCHED_FIFO/SCHED_RR and sched_rt_runtime_us starvation guards (chrt), ionice classes, SMP IRQ affinity and irqbalance IRQBALANCE_BANNED_CPULIST, cpufreq/intel_pstate/amd-pstate governors and boost, and cpuidle /dev/cpu_dma_latency PM QoS. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "b1c3d996e37cb66d9185462f9319408d4403f7131b1fec5e2c5e9cf82e00c0a4",
+      "references/scheduler-irq-dvfs-contracts.md": "b38d7e55fd1291fd21efd7ce66ec9dfe24221569d67ff99f47690d310850ef83",
+      "references/sources.md": "f0c0abcc04b2c68776cbc390a285497c74ff751f29b97b8c2c1c2b1fa65f8011"
+    }
+  },
+  "linux-tcp-container-network-tuning": {
+    "header": {
+      "name": "linux-tcp-container-network-tuning",
+      "description": "Configure, diagnose, and verify Linux TCP socket buffer autotuning (tcp_rmem/tcp_wmem), congestion control, listen backlog (somaxconn), TIME-WAIT reuse, TCP Fast Open, and NIC Receive Side Scaling (RSS) for inference serving and container networking. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "70c6a4610ed1bd99cd19734238109c59b6d4b72cd3f3bdc7c6e11eaf27cccef9",
+      "references/linux-tcp-contracts.md": "731e1c72e2c739822c5dd43bfc0e3ed910fe4bb117a0d7387e522a21f9018910",
+      "references/sources.md": "ecd103c20a667fd0d655dcee1632d9dfb94f513241689583daeba158a896f5dc"
     }
   },
   "lithos-metal": {
@@ -745,135 +809,6 @@
       "sub-skills/serving-cache/references/workflows.md": "298d27d3c748fe22774b872ed0465b707e53812379a7a538c95f25d1727fc796"
     }
   },
-  "local-dream": {
-    "header": {
-      "name": "local-dream",
-      "description": "Audit Local Dream Android desired-versus-serving process state, remote exposure, native backend and DiT packaging/ABI selection, shared generation cancellation and prompt-cache identity without mistaking declarations or source tests for on-device diffusion qualification.",
-      "license": "NOASSERTION",
-      "disable-model-invocation": true,
-      "metadata": {
-        "disco-role": "operating"
-      }
-    },
-    "files": {
-      "SKILL.md": "0c8bfb62bd75363ef8e49391168657622bcda8fc3ac757c6b85b7ab26b36b720",
-      "references/android-lifecycle.md": "f85e5fce39f5de5f88548fd8c21978240c810f899e03ff05ed72eb3508ee5e36",
-      "references/native-contracts.md": "40206892f5e421f9d8edf303870f5c4aefa3e87123537178d45f438f3d04b7ce",
-      "references/packaging-and-abi.md": "9a19bca59e19c3bfbfc1a15f5fc756c13d954ace367812aeb000551f4484ad06",
-      "references/repo-provenance.md": "0b848082c0ce893d8ae26d779c5b663d914d1a208cb2293c4a84668cdde86293",
-      "references/source-identity.json": "b85f028bb96a37852e9d9780b5d5052fdd9c8f3a704ad391b6381adb58291347",
-      "references/upstream-license.md": "41003d4a74749c0220e33dd415042164b5a1093ed401f36277234f772d22d3d0",
-      "scripts/screen_declarations.py": "ccd7d0d55be9a47484ec3a74498d8edef8aba55287f92287775c8d82050c8932"
-    }
-  },
-  "mistral-rs": {
-    "header": {
-      "name": "mistral-rs",
-      "description": "Investigate mistral.rs Metal paged-attention decode layouts, prefill coordinates and workspace, actual-model prewarm and native test evidence without treating static metadata or prepared pipelines as executed GPU correctness or performance.",
-      "license": "NO_LICENSE",
-      "disable-model-invocation": true,
-      "metadata": {
-        "disco-role": "operating"
-      }
-    },
-    "files": {
-      "LICENSE": "b40bb09c7b3b6f697a8920cf9d2cb3ff8cfcf77a0fcb6d264a92842b43c4dcae",
-      "SKILL.md": "cab0196b8447db6ca5704cfeaa4563d1a7a30d46ca2d931f8e1903e5bff96bbd",
-      "references/apache-component-license.md": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-      "references/paged-component-notice.md": "a1718d8c5a25f15e61bea98a158880e96faa5b7174e82c4e1470fbacb23a3559",
-      "references/repo-provenance.md": "fab87dacbe0a7298e42137cab7409f443ece0dfefba60961040031e36d96adc8",
-      "references/repo-routing-metadata.json": "0debda77a8f6b1b1c06176e3c2447767c1953b9fe7e4c84ef01b3ac90735df70",
-      "references/scope-and-notices.md": "938203995f5e58cd6cefa278225b2d5a3ea7dc7f07cae86201f9fc71553ac020",
-      "references/source-identity.json": "6a8c0b0834228b3a298e7e548c9d8cb774c00f661135f51c12ee613efe1decf3",
-      "sub-skills/decode-contract/SKILL.md": "73620deb4efad4681da10a07bb982e180423bd69fec3572d16ab556c530b89ec",
-      "sub-skills/decode-contract/references/helper-contract.md": "802d8af65343eeb29b0950d3c305d0f24cb7a4298628ade5f7cdcf4358c9e228",
-      "sub-skills/decode-contract/references/layout-and-features.md": "6804a771ed0dd2d8d60613d52ef87d4297af2a6445b4fe61d08adeab4be331aa",
-      "sub-skills/decode-contract/references/troubleshooting.md": "a6de920f174d6918a72093921d344c700108b0c01e1f0d09f2b9051800b1fa7d",
-      "sub-skills/decode-contract/references/workspace-and-evidence.md": "7ac5028be6fd48f9c6cf067bf832efc8edd681195f2fece67ea119211bdac106",
-      "sub-skills/decode-contract/scripts/audit_decode_metadata.py": "de28f586f27278fee25f6c96f1e00ee63528cdf746f57c83bdf367c31c0f6e6b",
-      "sub-skills/prefill-contract/SKILL.md": "21015790789933e106f6ea929fd1778d862315520b55425213c679e9b7a44e95",
-      "sub-skills/prefill-contract/references/helper-contract.md": "607449105bf3bcbcfe785dc9448a7a587c7daeb528ca63e0cd959b074a9bc409",
-      "sub-skills/prefill-contract/references/prefill-and-metadata.md": "e8a738a668a23068b8ff1907d521a3a26f7090e7a791f3a715efdb6001338dc0",
-      "sub-skills/prefill-contract/references/troubleshooting.md": "f584a02528e2249f5d12f223d8933e9d40212e5aba8dbe545261164b00ed6f8b",
-      "sub-skills/prefill-contract/scripts/screen_prefill_metadata.py": "769366c19d621ec1b42c722ed224fa154a63c3410a0cffc9072a13abd9c71bbd",
-      "sub-skills/qualification/SKILL.md": "745d88dbf6c764f64f8b31763e57bef720788830ddf17b518456323000325fbb",
-      "sub-skills/qualification/references/prewarm-and-evidence.md": "6b72ae4b4599018ce2da5c54d0c28fadcafb7ce75b81ce4c18c06a440aab6056",
-      "sub-skills/qualification/references/troubleshooting.md": "d933bea6e9e493faa8cd0f4103ea33197ace7f7f901359f8cf0d6bab2edcdb4d",
-      "sub-skills/qualification/references/warmup-inventory.md": "1e7af7d63c6853ede4232b5a12cf68aba6597c4a305015366f1c2c917e3caf01",
-      "sub-skills/qualification/scripts/warmup_shape_inventory.py": "6aa920ca1cb534dec41f5dd2d833c3e760b234ab2c6439b6c4250b8a30b74055"
-    }
-  },
-  "mlc-llm": {
-    "header": {
-      "name": "mlc-llm",
-      "description": "Investigate MLC LLM compiled Metal artifact/schema, Apple target and pinned TVM module/storage/stream contracts, and compile/runtime KV limits without confusing canonical metadata, codegen or automatic estimates with runnable native model qualification.",
-      "license": "NO_LICENSE",
-      "disable-model-invocation": true,
-      "metadata": {
-        "disco-role": "operating"
-      }
-    },
-    "files": {
-      "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-      "SKILL.md": "c0a3f0a56d02615ac19627aa3e78c9587ca9194e38f4c16303bd9c54af4ee051",
-      "references/mlc-notice.md": "3a7dfb37bb96ce6f5a1cc0d6d4c8da3b8a35e6ec4692647ba0a37f6155c7e694",
-      "references/repo-provenance.md": "423f21e1de6d7ab2e11c0bdf540357efde025ae4535bdf76ed9770b1a59ba35a",
-      "references/repo-routing-metadata.json": "5309c27e7b60c4fe7aaef28bf6911e7e3c936b58b1a907aa8486bf0e40b4c0d0",
-      "references/scope-and-notices.md": "8c573c234f44a0808a731774921fb5228fc0844cd238496a2c4d61d0120bdc79",
-      "references/source-identity.json": "75e91b0f7fdac12466e62eedfb49baa6f1b3016111d7479aa2b04e5c799454b2",
-      "references/tvm-license.md": "e62264b483aca7a9f8c1ac69388b476971b43975ced90ac11dbd9e9c530edb46",
-      "references/tvm-notice.md": "967cd2fb97712c43271e2b1c4f636c4d8823898869f0f76f65bf8a3232584f0f",
-      "sub-skills/artifact-contract/SKILL.md": "933fdd05ca853f47e3ace024cf1e08df7511834c31676851c28803b6dcb1c681",
-      "sub-skills/artifact-contract/references/contract-mechanisms.md": "82187f4a1478352c68a5690101e9798973ef63f9b6d717e06188b03a1832bb8c",
-      "sub-skills/artifact-contract/references/helper-contract.md": "48492a36435ff1340a4db4e0959f052cd72683ced26bb8ab35baa84bd79ccd7b",
-      "sub-skills/artifact-contract/references/troubleshooting.md": "41b002a31b031a78ca372504de4c9cccc9353d6d80d989b8d62e56260c291e2e",
-      "sub-skills/artifact-contract/scripts/audit_artifact_declarations.py": "874a16cb16d75a14cb51b4fbe442f4fac46feb21ac242063f5f845a0fcbabaa4",
-      "sub-skills/metal-build-runtime/SKILL.md": "25dbd48f4fe84b7d759005d04a2aa9db33da987cafac7975a148e62cc9efae34",
-      "sub-skills/metal-build-runtime/references/helper-contract.md": "5428efd6dca0654a58e9e226805e15c9a9f1b3f1ef60db234139985d107acbfa",
-      "sub-skills/metal-build-runtime/references/modules-and-streams.md": "56faaf149f95ee821c242ccca8115a6f3b166d34392499798ae8532fcd10372d",
-      "sub-skills/metal-build-runtime/references/native-evidence.md": "133322e879fd9010a7513afd278d937838aa2ec97d593ed11d324cc59793374e",
-      "sub-skills/metal-build-runtime/references/targets-and-export.md": "547eb8e56af4f7b58415eb58c338ea1a33ff8edf8b58fa523700947dc7e04821",
-      "sub-skills/metal-build-runtime/references/troubleshooting.md": "e392b8329ed183bba5fd79fbd260c3fbfb389016ee71880a957741e71a0d59c0",
-      "sub-skills/metal-build-runtime/scripts/audit_apple_target_declarations.py": "d5bf16f7def4cfe28b143a700ca45a9636ddaeac12ead04cbaecdcc8b4b71aa5",
-      "sub-skills/runtime-kv-limits/SKILL.md": "6b4914cb60831c07d4c748162251c49fc16b229e0d62b4c5a5663719c45b16de",
-      "sub-skills/runtime-kv-limits/references/cache-lowering-and-evidence.md": "a118f5bc584ea885e8c573978eaf1e32d448910860b8135196c5c1acd42aee05",
-      "sub-skills/runtime-kv-limits/references/helper-contract.md": "da33306472cbda5a33605b80fe52d6cb1fa886b3b7eea13adbdf0ce8a6024c66",
-      "sub-skills/runtime-kv-limits/references/limits-and-workspace.md": "77105db95de2b8ea27ed6953b5441c8af061fb745ddb13d3904f8773fc21e879",
-      "sub-skills/runtime-kv-limits/references/troubleshooting.md": "b89255fc04507185bc8bcf74de779730b009b12d13bb38ad0193205dfed8e921",
-      "sub-skills/runtime-kv-limits/scripts/audit_kv_limit_declarations.py": "d82a6dda5f5931eb369003a5e1f419bfbdd82304766a18be8ea1e1849e26b77d"
-    }
-  },
-  "mlx-swift-lm": {
-    "header": {
-      "name": "mlx-swift-lm",
-      "description": "Investigate MLX Swift LM generation ownership, cancellation and settled task completion, and recurrent GatedDelta Metal versus ops contracts without confusing source predicates, final info or offline metadata with executed native correctness.",
-      "license": "NO_LICENSE",
-      "disable-model-invocation": true,
-      "metadata": {
-        "disco-role": "operating"
-      }
-    },
-    "files": {
-      "LICENSE": "7b1d86acac816ce8192209d7e01141c129b4d48d474c15cc5fb4af62f497c323",
-      "SKILL.md": "3c35893e685d020085fba738a43e3dc958fec36ed440db2f85355ce165364228",
-      "references/repo-provenance.md": "f1b15edf89c597db0c3fc0bff7db6b2451924ce9273c39623bc0cbdccb568d31",
-      "references/repo-routing-metadata.json": "8fc804347771cd768a7ed027f2041d96c9832fe5f8c5869e6593a3021b1bef8b",
-      "references/scope-and-notices.md": "18e56805a8f275d35af3d8e42f3aa1525871b43400921a5d2dca4897c2047214",
-      "references/source-identity.json": "518da7bb64f22ff8ee6beb0e0f0579e7cd0da2fd70fa69fd8288294b0c08ba24",
-      "sub-skills/gated-delta-contract/SKILL.md": "04b97959b4e207380a06d932e9a557954a9fb9aa880c243439da6d4a981854ed",
-      "sub-skills/gated-delta-contract/references/helper-contract.md": "1358531257e00c0f9fb2eb9fb7a40f9d749f5435c90168c8923b6646353dce6f",
-      "sub-skills/gated-delta-contract/references/recurrence-and-state.md": "ff0ebbeacb8219d93a890418d18bdf2856e6326d67f974a7050de3a0e5a3c5a3",
-      "sub-skills/gated-delta-contract/references/troubleshooting.md": "3bbecbf91b241e7b37b3e8c753bf3fbcbdbba0b0f4d0ddf2f65eb653007f6cff",
-      "sub-skills/gated-delta-contract/references/verification-boundaries.md": "21b6fceb692f29b410dc967f82e31d0d082904cea827443ffc05f6f940191dfe",
-      "sub-skills/gated-delta-contract/scripts/audit_gated_delta_declarations.py": "3a256c37c867866e49dfdc2893cbb3f32d061e389fe4395555eff899bc0415ff",
-      "sub-skills/generation-lifecycle/SKILL.md": "7effaa20ddaf32e3b4008c95888ccd09bc2bbc3bb5ff17c710f989b36be49535",
-      "sub-skills/generation-lifecycle/references/evidence-schema.md": "d40e44910d8fc43ee3c731735902b1c1ba506c2ae972bb53dbacfaf37e38509e",
-      "sub-skills/generation-lifecycle/references/native-evidence.md": "3e9a630a30932989faea5f52b347318cb94c73c7d4d6c81c0465ccaee2818671",
-      "sub-skills/generation-lifecycle/references/ownership-and-termination.md": "56fdec7ebc89b5c217c7e5c203886bef1d3c2eb5794852897bdb5941ab1db2a0",
-      "sub-skills/generation-lifecycle/references/troubleshooting.md": "de28b8ca9cf95be2a4e5762f938acfadb6d4b53459dbf86df4b2b2ec64ec347f",
-      "sub-skills/generation-lifecycle/scripts/audit_generation_evidence.py": "2aba6caf42ca1b3fc55299fd96419af8681c37750c21a7ba75205a43baa9c7b1"
-    }
-  },
   "model-sol-analysis": {
     "header": {
       "name": "model-sol-analysis",
@@ -890,6 +825,17 @@
       "scripts/model_sol.py": "e3810ff5afafeded34a59ee3fb64093f5e39448e76bde8afa68c5f8238eba63e",
       "scripts/qwen38_checkpoint.py": "bc022056cad77941987a4f79647c0890ada808f7f0129522d137f51bcc16b1b7",
       "scripts/qwen38_h200_tp4.py": "0265ee13d9ca354745af261b35682b674b8c3f68538a3bf8ceead34b70724f84"
+    }
+  },
+  "nccl-collective-transport": {
+    "header": {
+      "name": "nccl-collective-transport",
+      "description": "Observe, profile, diagnose, configure, optimize, and verify CUDA NCCL collective transport on NVLink, PCIe, InfiniBand, and RoCE fabrics using NVIDIA/nccl v2.32.7 and NVIDIA/nccl-tests: selectTransport fallback ordering (p2p -> shm -> net -> collNet), topology path levels, GDR/PXN/NVLS/IB/RoCE env controls, Ring/Tree/NVLS tuning cost model, and busbw vs algbw normalization. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "ed503d0b54ef629f4c8909f1f4a62391be757673063c99d6435809e1c78a5239",
+      "references/nccl-transport-reference.md": "b29fdb73c163f50b02eddc6428c2ba6e3cbc8c3938680de66fb9e28e85c3f017",
+      "references/sources.md": "7ba8d995d2463e0ca11d7a93484f7d6970d10b755f81d83371fd5ee668476764"
     }
   },
   "npu-skill-factory": {
@@ -915,6 +861,28 @@
       "references/papers-20261015/references/trace2skill.md": "230d13b77ba819b5e3edee147523e8cad6bfce95afccc140fb4946d6c8747a2e",
       "references/papers-20261015/updates/bounded-updates.md": "529c363e9c678f33f7c0be0420d26c64d056321f041726362dba69e53e1e375e",
       "references/skill-factory-design-20261014.md": "0b2e05bb6a4a3b3f6df0b04abc40ec125be60714b87f609a390246ee2a292d2d"
+    }
+  },
+  "nvme-filesystem-io-tuning": {
+    "header": {
+      "name": "nvme-filesystem-io-tuning",
+      "description": "Configure, optimize, and verify Linux NVMe, blk-mq, and io_uring kernel paths for model-weight loading and KV-offload SSD spills: IORING_SETUP_IOPOLL/SQPOLL/SINGLE_ISSUER/DEFER_TASKRUN preconditions, IORING_REGISTER_BUFFERS/FILES limits, Linux v6.12 queue/io_poll vs nvme.poll_queues conflict, blk-mq scheduler and queue sysfs controls, and O_DIRECT alignment contracts. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "389cc0b7281184153b6aed4f8d5e41b833d45e2a7d23a1124f1eb78e4ac263db",
+      "references/io-uring-and-blk-mq-contracts.md": "14b2de0a5ae311d3244317b3f48faed2e2644d832490b274730ff508755e1139",
+      "references/sources.md": "eee5539548a1201faee7f2970a8e723fbe7d84c35e7ef4e08a73abc451ac4328"
+    }
+  },
+  "nvme-of-spdk-storage-tuning": {
+    "header": {
+      "name": "nvme-of-spdk-storage-tuning",
+      "description": "Configure, diagnose, and verify SPDK user-space NVMe and NVMe over Fabrics (NVMe-oF) storage paths, including IOMMU/VFIO non-root setup, RLIMIT_MEMLOCK hugepage pinning, lockless per-thread NVMe queue pairs, RDMA MR limits, and Linux nvme-rdma/nvme-tcp host connections. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "bfc57d3d4511cfa705b19c84fcd43ce1e2d6e30e5cb55e19484b9ffb4641dac9",
+      "references/sources.md": "d576ecae1c0cbb45e520a700a902b289912485587464d18e2df3a678009ff446",
+      "references/spdk-nvmf-contracts.md": "591c0e5a73eb86d98e3b261ce0b39be14c2356aabf2c3bd1fe86188f6be34146"
     }
   },
   "optimization-search-policy": {
@@ -944,6 +912,28 @@
     "files": {
       "SKILL.md": "1978f4eb9117b8c97225eeec1809e3b693eec9c0186847929bc1a71f86b023b8",
       "references/llama-numa-thread-readset.md": "748b254b3b043a5ddb0f480eb4a566854d27eedd7b111499863e9bf0a5a6951e"
+    }
+  },
+  "pcie-iommu-hardware-topology": {
+    "header": {
+      "name": "pcie-iommu-hardware-topology",
+      "description": "Observe, profile, diagnose, configure, and verify Linux PCIe and IOMMU hardware topology for GPU/NIC/NVMe co-location using hwloc (lstopo) and Linux v6.12: HostBridge/PCIBridge discovery, current vs max PCIe link speed/width, P2PDMA distance and ACS redirect rules, host-bridge allowlist and AMD Zen+ bypass, IOMMU passthrough/strict/group-type semantics (including invalid amd_iommu=on), and MPS/MRRS bus policies. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "cee006e603d69a8ed9b0c92699874f891e7b933c249a0241bbd22a5e34b7f59e",
+      "references/hwloc-p2pdma-iommu-contracts.md": "436aea016071b343a3ec3d76bc19fc76755e17d99ff6b3b8caad59d71a55d660",
+      "references/sources.md": "081bc0b5e1e26b6e5b59dd47f49cc4ff16c2653e81610279b9720bc30a7d3fac"
+    }
+  },
+  "pd-disaggregated-kv-transfer": {
+    "header": {
+      "name": "pd-disaggregated-kv-transfer",
+      "description": "Diagnose, configure, optimize, and verify Prefill-Decode (PD) disaggregated KV-cache transport over RDMA, NVLink/IPC, TCP, and GPUDirect Storage using Mooncake Transfer Engine and NIXL: routing and silent TCP fallback detection, NIC-GPU NUMA affinity and fail-closed local registration, MR reuse and max_mr_size chunking, terminal drain visibility, and L0/L1/L4 verification contracts. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "aa28da973e84dc48c8e33d135dacd7f9496aec0d0745ae4d4243f08ea47f0147",
+      "references/sources.md": "cd6f3029cdfbca054c9b163988d570511197ef21730d68dccaa6bf85f0f59117",
+      "references/transport-and-backend-contracts.md": "050c7da1106f48468aa8f4c98d6183126f8d0ce4a5578580fef79cc3e82e6ae8"
     }
   },
   "performance-ceiling-analysis": {
@@ -989,40 +979,6 @@
     "files": {
       "SKILL.md": "c1918b60480a34e7cf1a1a431b089f42288f860a7b50f7df1ba0bce2658d3fe0",
       "references/source-notes.md": "5ff52655cfd06fcf970ed2a7d4d4fe1c31115b102af2d41497de0c74848ed2b3"
-    }
-  },
-  "project-maya": {
-    "header": {
-      "name": "project-maya",
-      "description": "Investigate Project Maya model-family dispatch, representation and memory tiers, API versus native state, speculative decoding and source-qualified verification without treating safe CPU checks as CUDA/HIP or model evidence.",
-      "license": "NO_LICENSE",
-      "disable-model-invocation": true,
-      "metadata": {
-        "disco-role": "operating"
-      }
-    },
-    "files": {
-      "LICENSE": "574cffb7c57769a9271043ac0c2b07c5e7e7621cfb81081b901d8981e791d121",
-      "SKILL.md": "0e043e437d1ccc917ad5c20f79bf07c55b16764a15c88537725b68cac2ed1200",
-      "references/license-boundaries.md": "090839df90d6e96f55794c2ad821d7154dc6a6aa4211cdbb08a1e5f6f2e52a92",
-      "references/repo-provenance.md": "7bb6b6c14d1a9b77e906804505c723569f952e5d47559e636d2e6621994216bf",
-      "references/repo-routing-metadata.json": "0acbb111e92316e74d537200cd033f3d7d0f69972bf0953c8cea9dfb2ecb4a34",
-      "references/source-identity.json": "fc2287d5bde587cf040bbf515161d25e84a7bb42989cf01343582af67e4b8eeb",
-      "references/troubleshooting.md": "735d4bf3a3b243c29e6371af37dc06c1fa43b39a85811ba9714b911bf520ff67",
-      "sub-skills/model-runtime/SKILL.md": "1b68800cc2dd9b7b03cee3343fb8619135dc3563550cc20386606c295358df6f",
-      "sub-skills/model-runtime/references/model-and-memory.md": "ea7b905fa72cbfda5513f4c6ae77c552044af71e9313e396bcd3628884183bfb",
-      "sub-skills/model-runtime/references/notices.md": "6f6d9a96e1e67da6fe25f54482da0b69bd256fb688cc0956668f7319308f310e",
-      "sub-skills/model-runtime/references/troubleshooting.md": "97c00435d57a5b9067fe8e5885219d5818208a25f225a14c240d7160dcd697f7",
-      "sub-skills/model-runtime/scripts/audit_runtime_plan.py": "b096ec10c4f0e4b057997fe7b946007ab4c06dd263ab09d803e29e498601da00",
-      "sub-skills/qualification/SKILL.md": "5e264000198a9bbdded9c35db2df682e8eee4408ab741f18bc002e9be103b401",
-      "sub-skills/qualification/references/troubleshooting.md": "0c42256af4869e5cd1eb88fdaacfe65adf51dd180bdc03a2b9fccf220a19ccd8",
-      "sub-skills/qualification/references/verification-contract.md": "eaeb9319df27b66840cdfcba5c4788a287775d1493308517d9124fd0608eefec",
-      "sub-skills/qualification/scripts/summarize_decode_records.py": "cc0ac3c403aba79a131f631290d68e1640283e9f0d564aeef431b577824e3036",
-      "sub-skills/serving-state/SKILL.md": "830d8bccf6b36e1ad6cef899d5147afb74c0514516c68d02060bdfb550b56920",
-      "sub-skills/serving-state/references/api-and-history.md": "a51fa298017f266decd801441eb411fd68f7906a90a4b0d18083d1af31fc7d52",
-      "sub-skills/serving-state/references/native-state.md": "e5a7ee5e777998db0fb5422cf5b1ab18dbd67b4cbbfcfd6628ed6e40d8709c61",
-      "sub-skills/serving-state/references/troubleshooting.md": "97dea7b2d26fe165d2f64a1a63c91d099dddb2d3b95c16b667f5173b3ffa9d2d",
-      "sub-skills/serving-state/scripts/request_template.py": "d91b03fbbd7003012a92bd7259d39604b9a91ee5707da2d3366e7c0fb47edd6a"
     }
   },
   "pytorch": {
@@ -1074,6 +1030,17 @@
       "sub-skills/training-and-data/references/troubleshooting.md": "4e5c687a20e8066a9673625fc780667f490f9558a343d4d7d47d7ad278180824",
       "sub-skills/training-and-data/references/workflows.md": "791c86dc3c13c3c87da3c4144cafb082e84f9ba2978bb71dea99f0cf649fe727",
       "sub-skills/training-and-data/scripts/tiny_training.py": "46af58f6ba0c7d69373efc416fcc2ae8dcada717ed29336ac84f84857b1240bb"
+    }
+  },
+  "rdma-roce-ib-fabric-tuning": {
+    "header": {
+      "name": "rdma-roce-ib-fabric-tuning",
+      "description": "Observe, diagnose, configure, optimize, and verify Linux RDMA, RoCEv2, and InfiniBand fabric paths for distributed inference and training hosts: verbs/RDMA-CM QP state transitions and MR ordering semantics (IBV_ACCESS_RELAXED_ORDERING, IBV_ACCESS_UNORDERED, ODP, ibv_reg_dmabuf_mr, mlx5dv_reg_dmabuf_mr Data Direct), GPUDirect RDMA dma-buf vs legacy nvidia-peermem kernel contracts, perftest (ib_write_bw/ib_read_bw/ib_write_lat) microbenchmarking with CUDA VMM/dma-buf flags, and mlx5/IB sysfs hardware congestion, PFC, ECN/CNP, and retransmission counters. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "b74f21938e5a9d027c3fe2cc52289c300aafcbd71a302be31fe0447bc54560a2",
+      "references/rdma-fabric-contracts.md": "e4e0d04b40b988305c1ea51357a3f04b32f7cb410f85958b9dd686843ea32a37",
+      "references/sources.md": "a95322dd5d1605f7893cc3488c6c3ed4f885f713c155b729efad8eddeea2b0f7"
     }
   },
   "reason-blackwell-kernels": {
@@ -1167,37 +1134,6 @@
     },
     "files": {
       "SKILL.md": "f988a0569be93fec550da52484d22d970b0a6c31394ea463ad6ee40e0877ede6"
-    }
-  },
-  "splash": {
-    "header": {
-      "name": "splash",
-      "description": "Investigate Splash model-format compatibility, automatic memory planning, Metal and ANE execution, DFlash2 verification, cache and request identity, and correctness-gated serving measurements.",
-      "license": "NO_LICENSE",
-      "disable-model-invocation": true,
-      "metadata": {
-        "disco-role": "operating"
-      }
-    },
-    "files": {
-      "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-      "SKILL.md": "17b7f9d978bb02ec9cc246824ad247ecf55930f11d015b1606dce73060329651",
-      "THIRD_PARTY_NOTICES": "2fedf1277bf732f8435c3e3be2798f52f25f7e2bd4155865cb366da55b88e50b",
-      "references/repo-provenance.md": "20e3462f1b6a8752eb0fa6f36e76867f142a49c1953f498f895e29c4fd4f0204",
-      "references/repo-routing-metadata.json": "287ae591f42949b8d33312659ec8303c47d5c73093c64c125edb1cf6ea8de8b9",
-      "references/source-identity.json": "2f778882ec440538a46f48332650412b446722246c8dc5690083f19da7dce61d",
-      "scripts/request_template.py": "086d773d42edf67c43cedae16974061b09ac66458ee47fe961fc01733f3b2a0e",
-      "sub-skills/qualification/SKILL.md": "4fddc39811c12ec4b3279ad68a8864b7f1ef80e838ea03788b54cb025a03ae16",
-      "sub-skills/qualification/references/troubleshooting.md": "dbd2179a48eb3fc0ecfd54c5df8a690d0cb2e1814acc19ac3b0aabf184092c92",
-      "sub-skills/qualification/references/verification-contract.md": "9efffa0ecfd3b6771dfce631137eccc6d939c3239f60b1fadcd0c6c1ed7700be",
-      "sub-skills/qualification/scripts/summarize_rounds.py": "107a844954e3909500c60eb1ca365ac9b5e7dc3d91122dbae46f402a5cef4e3b",
-      "sub-skills/runtime-planning/SKILL.md": "f0fe3d3f4053937767ae586559cc7fba89dacb6c896186a029fff220414e8d22",
-      "sub-skills/runtime-planning/references/memory-and-formats.md": "04edf10f4a965c512f6a262b1f8295f3c033d615849e49d21d3d94c78b549f2b",
-      "sub-skills/runtime-planning/references/troubleshooting.md": "5a1896f9fb01f6c8c9ef78d94f3c965d6d64e6b54223c6d7901eaed0548c5575",
-      "sub-skills/runtime-planning/scripts/parse_budget.py": "b3a3b0847280333c2bfbe5d03350dc866307d5290160ec64c7e3d462a34f6301",
-      "sub-skills/serving-cache/SKILL.md": "c16f911498e116ff9b31b5a6f0ddd3ae6517b51c0e9d079c337f36a5bcac1df8",
-      "sub-skills/serving-cache/references/state-and-api.md": "592603177473ac8e024b7dc19a3d3faedd7c1e0312137eab8bf9a62d2f567be6",
-      "sub-skills/serving-cache/references/troubleshooting.md": "4fda461042a3de43c109d7a3cec67542c7d61fe68412bf91606220f2e13e576e"
     }
   },
   "storage-io-measurement": {
@@ -1380,6 +1316,17 @@
       "references/stas-decision-notes.md": "f1a993e6c4ca9a035a2effcaf5500081f227b0cc56cc885a6b22fda0041fc744"
     }
   },
+  "ucx-transport-tuning": {
+    "header": {
+      "name": "ucx-transport-tuning",
+      "description": "Observe, diagnose, configure, and verify Unified Communication X (UCX) transports, devices, multi-rail rendezvous, RoCE/InfiniBand QoS, GPU memory/dmabuf zero-copy, and container prerequisites: UCX_NET_DEVICES, UCX_TLS (bootstrap UD and GPU transport rules), UCX_MAX_RNDV_RAILS, UCX_IB_AR_ENABLE, UCX_IB_SL, UCX_IB_TRAFFIC_CLASS, UCX_IB_GID_INDEX, UCX_MEMTYPE_CACHE, UCX_LOG_LEVEL/UCX_PROTO_INFO, and OpenMPI btl/uct conflict avoidance. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "852f47de7ab3156f865d9f4af7f1c0f8dd6e6f9b9c124dd9465fc088ea8866e0",
+      "references/sources.md": "ee8d97fe40466359d88b64de1ae57eb178e5406cec41e5be019191b39b5cf6f8",
+      "references/ucx-contracts.md": "a63fa373a54039509f75ccb446ffbcd8e2c96a0085bd7ef62e6316d5e14950f4"
+    }
+  },
   "video-diffusion-optimization": {
     "header": {
       "name": "video-diffusion-optimization",
@@ -1409,41 +1356,6 @@
       "references/plugin-registration.md": "ab1b090f22bd0315d2a2e14324064a1c04653fd4eabeffa60de80b9e606de75c",
       "references/sources.md": "9b588e6c4887ff7b5081a72f6fb63b5f53c2f716571b5855acbffc85dbbdc2ab",
       "scripts/screen_history.py": "922aa44cc796503628edaff3779d69e5560cf73fa8175859e2fbd701e9ad69e6"
-    }
-  },
-  "vllm-metal": {
-    "header": {
-      "name": "vllm-metal",
-      "description": "Investigate vllm-metal Apple inference through platform and native-ABI selection, paged KV/offload ownership, speculative/deferred state and actual dispatch/serving evidence without upgrading source or CPU checks to backend qualification.",
-      "license": "NO_LICENSE",
-      "disable-model-invocation": true,
-      "metadata": {
-        "disco-role": "operating"
-      }
-    },
-    "files": {
-      "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-      "SKILL.md": "4829402b68f6707d74c8d3316575f78b5375a23428400e6a247c97bce8793f05",
-      "references/repo-provenance.md": "970bda4d1081704aa82c94d6544a98bbf479430c4fc2c82a1a82f206043aa72a",
-      "references/repo-routing-metadata.json": "230a2b383bcf2855af4de50374c41f11b0b0841268ae45e424c1c97f679b477a",
-      "references/scope-and-notices.md": "aaef98eaea4cff56f39852e1d131163ebc01334e79034b1890f67a2660727d3e",
-      "references/source-identity.json": "9da529574e81f9f91d86c01153eb09a8b1e728dc5327c40364fff74085598c1f",
-      "sub-skills/cache-lifecycle/SKILL.md": "dbfb06896615dc994f4a0a1e3789904acdf512ec316cbab6347165b764bc592f",
-      "sub-skills/cache-lifecycle/references/cache-and-offload.md": "9829c14cf20f22575c44c1a0fcf18f63578443710e1a592c9fea709a43a3b888",
-      "sub-skills/cache-lifecycle/references/helper-contract.md": "56a7494b58c47e07d1c85471ddc6075b15e34dc7a852b937002416dbd55b65ce",
-      "sub-skills/cache-lifecycle/references/troubleshooting.md": "a4600c6d17a980b6442fc4c36f1c9ae148a2710c644126a9a898675b01f95366",
-      "sub-skills/cache-lifecycle/scripts/screen_pool_budget.py": "dd615f7d3239f48510ce83416fb14fba8d5da2b9017627bdd312567be1bd7956",
-      "sub-skills/platform-config/SKILL.md": "e2f5c5207b5c7665d3388d94fdace35e25f073a7833cbddaf14514a05f5ca5b9",
-      "sub-skills/platform-config/references/configuration.md": "69949b93f4f319145e37d1b28487e37bd4ef21622f3169583d9cff46234a9c76",
-      "sub-skills/platform-config/references/platform-and-loading.md": "7f11dc9e4bb9ae7bac25fcd6a2909cbea0eb2ae329e28ec9a7a2f4085c56e5cc",
-      "sub-skills/platform-config/references/troubleshooting.md": "837cef82321fa050af3f01804fe337b0a0462255261fea5c21158ecfa3d0c325",
-      "sub-skills/platform-config/scripts/check_environment_plan.py": "2603200fef87e3afad7820b84994f7e43e6041b45c17d0ed613d0d6229535bf2",
-      "sub-skills/qualification/SKILL.md": "37d9ae55ab4d0afd4ff8053c1955445e5a090188841ecc7941a5e22c5dd5eb39",
-      "sub-skills/qualification/references/dispatch-and-measurement.md": "360719d4253ad7e5a36823171d432aa8ca0f74d1ae565c7803af1990d99f2af9",
-      "sub-skills/qualification/references/record-schema.md": "f3cefb8b131613535dcacf30d130ffc2dea991acfb495adb4e1c7050046903d7",
-      "sub-skills/qualification/references/speculation-and-pipeline.md": "64faced7f31d489e9b0c4b9523a803ff1a76dca0f9315bdc6d0b83935bd338a4",
-      "sub-skills/qualification/references/troubleshooting.md": "a2e85696120ffc2af4249ac9c1e1b96320e02287e5099577c0474c025ab4f5f6",
-      "sub-skills/qualification/scripts/summarize_serving_records.py": "78e660a13a6a6941d006cb11fc2f401a34f489e54273860ae6a208dca6a6a3c2"
     }
   },
   "weight-loading-optimization": {
