@@ -55,6 +55,7 @@ Supply a JSON file with these fields; every threshold and workload is explicit:
 | `stagnation` | `{"disabled": true}`, or positive integer `rounds` and `action` equal to `advisory` or `pause` |
 | `reference_guard` | Positive `max_age_seconds`, positive integer `max_rounds_without_refresh`, or both. Optional `short_check`. Disabling requires Intake approval and a nonempty `reason` |
 | `screening` | Optional argv `command` and positive `estimated_gain`; the estimate never replaces a formal gate |
+| `cold_device_lease` | Optional device identity for a supervised, independent probe and service. Requires explicit `box_resident.enabled: false` and `box_zygote.enabled: false`. See the [compiled operator example](../../trace/stream_pool_operator/README.md). |
 
 An objective declares `id`, `scenario`, dotted JSON `key`, `unit`, finite inclusive
 `domain: {"min": ..., "max": ...}`, `direction` (`minimize`/`maximize`),
