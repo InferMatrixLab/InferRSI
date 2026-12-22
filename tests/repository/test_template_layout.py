@@ -2,6 +2,8 @@ import re
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from tests.repository.test_architecture_anchors import _heading_ids
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -40,3 +42,35 @@ def test_maintained_documentation_links_resolve() -> None:
                 continue
             path = (document.parent / unquote(parsed.path)).resolve()
             assert path.exists(), f"{document.relative_to(REPO_ROOT)}: broken link {target}"
+
+def test_frozen_archive_links_have_current_destinations():
+    """Relocated READMEs keep their bytes. Each broken cross-tree link needs a live route."""
+    trace = REPO_ROOT / "trace"
+    archive = trace / "evidence"
+    index = (trace / "README.md").read_text(encoding="utf-8")
+    links = re.compile(r"\[[^\]]*\]\(([^\s)]+)\)")
+    routes = {}
+    for line in index.splitlines():
+        pair = links.findall(line)
+        if len(pair) == 2 and pair[0].startswith("evidence/"):
+            routes.setdefault(trace / pair[0], set()).add(pair[1])
+
+    for source in archive.rglob("*.md"):
+        for link in links.findall(source.read_text(encoding="utf-8")):
+            url = urlsplit(link)
+            if url.scheme or url.netloc or not url.path:
+                continue
+            destination = (source.parent / unquote(url.path)).resolve()
+            if destination.is_relative_to(archive) or destination.exists():
+                continue
+            # A repository-level target moved one level farther from this document.
+            target = destination.relative_to(trace)
+            if target.name == "realtime_venus_lifecycle.py":
+                target = Path("tools/experiments") / target.name
+            live = "../" + target.as_posix()
+            if url.fragment:
+                live += "#" + url.fragment
+            assert live in routes.get(source, ()), f"{source.name}: missing route to {live}"
+            assert (REPO_ROOT / target).is_file()
+            if url.fragment:
+                assert url.fragment in _heading_ids(REPO_ROOT / target)

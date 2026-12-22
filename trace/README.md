@@ -18,7 +18,7 @@ The standard library owns the Python module name `trace`.
 |---|---|
 | [qwen_image/case.json](qwen_image/case.json) | A checkout declaration. `case_id` matches the directory name. `name`, `kind`, `entrypoint` and `artifacts` describe the local files. |
 | [case_trace.schema.json](case_trace.schema.json) | JSON Schema for one **exported** Case Trace. A protocol with no run has empty attempts and no measured verdict. |
-| [Evidence inventory](../tools/evidence/evidence_inventory.json) | Validated references to the [immutable evidence](evidence/) with the original review rules, relative paths and checksums. |
+| [Evidence inventory](../tools/evidence/evidence_inventory.json) | Validated references to the [immutable evidence](evidence/) with the original review rules and checksums. See [frozen archive links](#frozen-archive-links). |
 
 Add a case by creating `trace/<case_id>/case.json` with `schema_version: 1`
 and tracked relative filenames. Use `protocol`, `example`, `diagnostic` or
@@ -233,6 +233,21 @@ development sessions. The Indexer packer omits review exports even if a caller l
 them as development summaries. Historical records, caller statements and held-out
 data do not supply automatic training rewards. Use the [claim rules](../docs/contributing.md#evidence-and-claims)
 for any performance claim.
+
+## Frozen archive links
+
+Some frozen READMEs use relative links from the old checkout
+layout. Follow the second column for the current document or tool. For an
+exact replay use the revision recorded in the bundle.
+
+| Preserved source | Current destination |
+|---|---|
+| [Drama3 Ascend](evidence/drama3-ascend-20261023/README.md) | [910B1 field notes](../docs/field-notes/drama3-ascend-910b1.md) |
+| [KV reclamation](evidence/kv-reclamation-20261030/README.md) | [Qualification guide](../docs/kv-reclamation-qualification.md) |
+| [Qwen VATS](evidence/qwen-vats-gvo-910b1-20261124/README.md) | [Measuring GVO](../docs/guides/speculative-search.md#measuring-the-contribution-of-gvo) |
+| [Qwen VATS validator](evidence/qwen-vats-gvo-910b1-20261124/validator/README.md) | [Measuring GVO](../docs/guides/speculative-search.md#measuring-the-contribution-of-gvo) |
+| [Realtime Venus](evidence/realtime-venus-day0/README.md) | [Deployment notes](../docs/realtime-venus-vllm-omni.md) |
+| [Realtime Venus validator](evidence/realtime-venus-day0/validator/README.md) | [Lifecycle probe](../tools/experiments/realtime_venus_lifecycle.py) |
 
 ## Examples by purpose
 

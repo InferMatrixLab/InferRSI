@@ -36,7 +36,7 @@ A platform-specific operation such as Ascend graph capture belongs in
 `systems/platforms/ascend/`. The Ascend optimization casebook belongs in
 `casebooks/ascend/`. A cross-platform benchmarking method belongs in
 `playbooks/measurement/`. Engine-specific examples can still ship with their
-parent procedure. Frozen run artifacts live under `trace/evidence/<campaign>/`.
+parent procedure. Frozen run artifacts remain under `evidence/<campaign>/`.
 
 For existing automation, resolve an ID through `skill-index.json` or use
 `inferrsi skills show <id>`. Raw paths containing the old category need
@@ -90,7 +90,7 @@ src/inferrsi/knowledge/data/skill_library/records/<stable-id>.json   Authored en
 src/inferrsi/knowledge/data/skill_library/config/                    Query aliases
 src/inferrsi/knowledge/data/skill_library/_compiled/                 Generated YAML headers and Git provenance
 src/inferrsi/resources/repo_packs/<repo-type>.json                   Target descriptor, read by repository_pack
-trace/evidence/<campaign-id>/       Frozen plans, results, patches and validators
+evidence/<campaign-id>/             Frozen plans, results, patches and validators
 docs/reference-matrix.md            Sources, inspected scope and extraction
 docs/searchspace-matrix.md          Resource × optimization-stage coverage
 ```

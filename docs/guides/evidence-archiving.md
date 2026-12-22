@@ -14,9 +14,11 @@ Small test fixtures stay only when their consumers and necessity are clear.
 Current bundles live under `trace/evidence/<campaign-id>/`. For a replay pinned
 to an earlier revision, use the paths and tools from that revision. Historical
 manifests and validators may refer to `evidence/<campaign-id>/` at the repository
-root. Keep those frozen references intact. When following a retained Skill in
-the current checkout, translate only the repository archive prefix. The
-`inferrsi evidence` command and session-local output paths stay the same.
+root. Keep those frozen references intact. In this checkout, translate the old
+archive prefix in retained Skills, the Knowledge guide and the reference and
+search-space matrices. For example, `evidence/drama3-b300-scale150/` maps to
+[the same Drama3 bundle](../../trace/evidence/drama3-b300-scale150/).
+The `inferrsi evidence` command and session-local output paths stay the same.
 
 Archive per-request results, per-sample scores, profiler output, logs, media,
 complete source inventories and generated process reports outside Git. Classify

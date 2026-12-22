@@ -334,7 +334,7 @@ for translation, filename, package installation or an unexamined trace.
 | SSD / Storage | Configure/Verify: prefix L3 sharing, prefetch/layout/eviction and hit-state comparisons | [SGLang HiCache](../src/inferrsi/knowledge/data/skill_library/records/sglang.cuda.llm.hierarchical_prefix_cache.json) | Storage backend qualification pending; larger private host cache is not cross-instance sharing |
 | Communication / Network | Diagnose/Configure/Verify: disaggregated KV transfer, topology-dependent sequence parallelism | [TRT-LLM disaggregation](../src/inferrsi/knowledge/data/skill_library/records/tensorrt_llm.cuda.llm.prefill_decode_disaggregation.json); [xDiT](../src/inferrsi/knowledge/data/skill_library/records/xdit.cuda.diffusion.parallelism_freshness_and_topology.json) | Interconnect/layout/queue cost, backpressure and recovery; H2D/IPC are not counted here |
 | OS / System | No new OS-control mechanism credited | Existing OS-specific rows retained | Process/stage ownership and installed access are not scheduler-priority or cgroup evidence |
-| Accelerator / Host | Observe/Verify: actual active batch, admission/drain scope and state lifetime | [Shared internal case](../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/admission-drain-occupancy.md); [Drama3 rejected directions](../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/drama3-rejected-directions.md); [streaming serving measurement](../src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.audio.streaming_serving_measurement.json) | Recorded observation versus interpretation; frozen evidence preserved (`trace/evidence/drama3-b300-scale150/results/diagnostic-lessons.md`), no new service gain |
+| Accelerator / Host | Observe/Verify: actual active batch, admission/drain scope and state lifetime | [Shared internal case](../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/admission-drain-occupancy.md); [Drama3 rejected directions](../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/drama3-rejected-directions.md); [streaming serving measurement](../src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.audio.streaming_serving_measurement.json) | Recorded observation versus interpretation; frozen evidence preserved (`evidence/drama3-b300-scale150/results/diagnostic-lessons.md`), no new service gain |
 
 The existing casebook/search-policy path now also exposes rejected directions
 for [Qwen B300](../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/qwen-b300-rejected-directions.md),
@@ -376,7 +376,7 @@ The [Drama3 NPU readiness supplement](field-notes/drama3-npu-readiness.md) is a 
 artifact: a stage/state execution map, a state-correctness contract (with a
 CPU-only reference fixture) and a measurement/quality contract reusing the pinned
 GPU `benchmark.py` and only the `load_runtime` record/summary checks of the frozen
-`trace/evidence/drama3-b300-scale150` validator; a target plan/verdict remains a gap. It
+`evidence/drama3-b300-scale150` validator; a target plan/verdict remains a gap. It
 adds **no 🟢 cell and no measured NPU coverage**; every Drama3 NPU status is
 `unverified`, and target qualification is pending the owner-resolved
 hardware/software/model/service/evaluation/authority tuple. The five resource

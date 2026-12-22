@@ -10,4 +10,6 @@ Open the entry for the task at hand and follow its links when you need a procedu
 - **Trace a result.** [Field notes](field-notes/) describe specific workloads, including
   [DeepSeek V4.1 Flash on Ascend](field-notes/deepseek-v41-flash-service-reuse.md).
   [Source audits](reviews/) and [campaign evidence](../trace/evidence/) retain their scope and provenance.
+  When a Knowledge guide or matrix cites `evidence/<campaign-id>/`, look under
+  `trace/evidence/<campaign-id>/` in this checkout. Keep pinned links at their original revision.
   Check the [privacy and security guide](privacy-security.md) before sharing artifacts.
