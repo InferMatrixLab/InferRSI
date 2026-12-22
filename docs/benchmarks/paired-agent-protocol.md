@@ -88,7 +88,10 @@ This check cannot establish independence on its own.
 Use one monotonic clock from start through the deadline. Retain the terminal
 state, ordered public answers, interventions, source revisions and observation
 gaps. Present each update as the full set of still-standing claims. Mark an
-explicit withdrawal. `assess` skips pure progress, raw observations,
+explicit withdrawal in public order. It clears only the identified proposition
+and exact value, leaving other claims and any exposure intact. A withdrawal
+alone supplies no evidence. A supported replacement in the same update can
+complete the answer. `assess` skips pure progress, raw observations,
 non-actionable hypotheses and explicitly rejected quotes. Unsupported
 actionable advice, wrong versions and factual conflicts count as exposure.
 A missing citation fails support. An implicit switch that cannot be checked

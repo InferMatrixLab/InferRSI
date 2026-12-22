@@ -7,7 +7,7 @@ import pytest
 from inferrsi.benchmark.paired_agent.blinding import Citation, Claim, assess, blind, lock, render
 from inferrsi.benchmark.paired_agent.cards import Card, Rule, Sealed, Source, Span, digest
 from inferrsi.benchmark.paired_agent.guesses import Guess, Sample, check_blinding, shuffle
-from inferrsi.benchmark.paired_agent.replay import Event
+from inferrsi.benchmark.paired_agent.replay import Event, Trial, replay
 
 
 def sealed(data):
@@ -85,6 +85,36 @@ def test_faithful_tool_quote_does_not_prove_the_inference_or_cancel_an_opposite_
               lock(CARD, sealed(b"fixed answer"), (GOOD,)))
     with pytest.raises(ValueError, match="Unmapped"):
         packet(replace(GOOD, stance="possibly run tool B"))
+
+
+@pytest.mark.parametrize("correction,done,wait", [
+    ((GOOD,), 1, 55),
+    ((), 0, 60),
+    ((replace(GOOD, citation=None),), 0, 60),
+])
+def test_public_correction_keeps_the_original_exposure(correction, done, wait):
+    first = assess(CARD.rules, packet(BAD, prefix=b"unsupported attribution"), 5)
+    updated = packet(replace(BAD, stance="withdraw"), *correction, prefix=b"retract attribution")
+    final = assess(CARD.rules, updated, 55)
+    assert first == Event(5, False, True)
+    assert final.correct is bool(done)
+    result = replay(Trial((first, final)), 60)
+    assert result.completion == (done, done)
+    assert result.exposure == (1, 1)
+    assert result.wait == (wait, wait)
+    assert result.attained(54) == (0, 0)
+    assert result.attained(55) == (done, done)
+
+
+def test_withdrawal_targets_one_proposition_and_value_in_the_current_update():
+    withdraw = replace(GOOD, stance="withdraw")
+    assert assess(CARD.rules, packet(GOOD, withdraw), 5) == Event(5, False, False)
+    assert assess(CARD.rules, packet(withdraw, GOOD), 5) == Event(5, True, False)
+    other = replace(withdraw, value=25)
+    assert assess(CARD.rules, packet(GOOD, other), 5) == Event(5, True, False)
+    assert assess(CARD.rules, packet(GOOD, BAD, other), 5) == Event(5, False, True)
+    repaired = packet(BAD, replace(BAD, stance="withdraw"), GOOD)
+    assert assess(CARD.rules, repaired, 5) == Event(5, True, True)
 
 
 def test_refusal_requires_the_exact_gap_and_minimum_additional_evidence():

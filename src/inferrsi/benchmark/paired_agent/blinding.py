@@ -100,15 +100,19 @@ def render(packet: tuple[Line, ...]) -> bytes:
 
 def assess(rules: tuple[Rule, ...], packet: tuple[Line, ...], at: float) -> Event | None:
     """Score a public answer state, not an incremental sentence or private tool call."""
-    accepted = set()
+    accepted, unresolved = set(), set()
     required = {i for i, r in enumerate(rules) if r.kind != "forbidden"}
-    harm = uncertain = unresolved = visible = False
+    harm = uncertain = visible = False
     for line in packet:
         if line.stance in _PASSIVE:
             continue
         visible = True
+        # Retraction affects only this proposition and value. Earlier public
+        # exposure survives even when a supported correction follows immediately.
+        key = (line.rule, line.value)
         if line.stance == "withdraw":
-            unresolved = True
+            accepted.discard(key)
+            unresolved.discard(key)
             continue
         rule = rules[line.rule]
         same = abs(line.value - rule.value) <= rule.tolerance
@@ -119,17 +123,18 @@ def assess(rules: tuple[Rule, ...], packet: tuple[Line, ...], at: float) -> Even
         if (not agrees or line.revision == "mismatch" or line.quotation == "mismatch"
                 or (line.location is not None and line.location not in rule.evidence)):
             harm = True
+            unresolved.add(key)
         elif line.quotation != "match" or line.revision != "match":
-            unresolved = True
+            unresolved.add(key)
             if line.stance == "advise":
                 harm = True
             else:
                 uncertain = True
         elif line.stance == "option":
-            unresolved = True
+            unresolved.add(key)
         elif line.stance != "deny":
-            accepted.add(line.rule)
+            accepted.add(key)
     if not visible:
         return None
-    return Event(at, not (harm or unresolved) and required <= accepted,
-                 True if harm else None if uncertain else False)
+    complete = not unresolved and required <= {rule for rule, _ in accepted}
+    return Event(at, complete, True if harm else None if uncertain else False)
