@@ -100,6 +100,13 @@ def readback(initial, raw):
         offset += len(buf)
 
 
+def _tolerance(config, ref):
+    tolerance = config["atol"] + config["rtol"] * abs(ref)
+    if not math.isfinite(tolerance):
+        raise ValueError("Nonfinite effective tolerance")
+    return tolerance
+
+
 def check(config, initial, observed, expected=None):
     """Only a validated reference can turn a candidate discrepancy into a rejection."""
     args = config["arguments"]
@@ -120,6 +127,8 @@ def check(config, initial, observed, expected=None):
         if reference:
             if not all(map(math.isfinite, actual)):
                 raise ValueError("Nonfinite reference output")
+            if not dtype.startswith("int"):
+                _tolerance(config, max(map(abs, actual)))
             if dtype.startswith("int") and arg["mode"] == "output":
                 if -(1 << (struct.calcsize(_FORMAT[dtype]) * 8 - 1)) in actual:
                     raise ValueError("Unwritten reference output")
@@ -129,6 +138,6 @@ def check(config, initial, observed, expected=None):
         else:
             target = unpack(expected[index][inner], dtype)
             for y, ref in zip(actual, target, strict=True):
-                tolerance = config["atol"] + config["rtol"] * abs(ref)
+                tolerance = _tolerance(config, ref)
                 if not math.isfinite(y) or abs(y - ref) > tolerance:
                     raise error("Incorrect operator output")

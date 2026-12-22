@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from ..records import service_io
-from . import _cold_operator, reference_guard, service
+from . import reference_guard, service
 
 
 def service_short_check(plan, job):
@@ -107,13 +107,14 @@ def service_choice(pending, execution):
     }
 
 
-def service_reference_result(root, directory, plan, job, result):
+def service_reference_result(root, directory, plan, job, result, *, operator=None):
     """Verify cleanup independently of the quality and performance receipts."""
     assessment = result.get("assessment") or {}
     if (isinstance(assessment, dict)
             and assessment.get("reason") == reference_guard.REFERENCE_CHECK_UNAVAILABLE):
         cleaned = (result.get("cleanup_verified") is True and not evaluation_reason(
             root, plan, {**job, "execution": result, "assessment": assessment},
+            operator=operator,
         ))
         return cleaned, False
     try:
@@ -141,7 +142,8 @@ def service_reference_result(root, directory, plan, job, result):
             ("fixed_checks_satisfied", "quality_gate_not_met")
         )
         and not evaluation_reason(
-            root, plan, {**job, "execution": result, "assessment": assessment}
+            root, plan, {**job, "execution": result, "assessment": assessment},
+            operator=operator,
         )
     )
     return cleaned, valid
@@ -475,7 +477,7 @@ def cold_operator_matches(settings, ready):
     return match
 
 
-def evaluation_reason(root, plan, record):
+def evaluation_reason(root, plan, record, *, operator=None):
     """Recheck the required receipts and gates for a reference, candidate or final run."""
     execution, assessed = record["execution"], record["assessment"]
     try:
@@ -528,18 +530,20 @@ def evaluation_reason(root, plan, record):
             job = final_baseline_job(plan, record)
             child = service_io.safe_path(root, job["path"])
             run = service_io.read(service_io.safe_path(child, "execution/execution.json"))
-            _, valid = service_reference_result(root, child, plan, job, run)
+            _, valid = service_reference_result(root, child, plan, job, run, operator=operator)
             if not valid or execution.get("final_baseline") != service_choice(job, run):
                 return "unverifiable_final_baseline"
 
         cold = plan["evaluation_settings"].get("verify_cold_operator") is True
         if cold:
+            if operator is None:
+                return "unverifiable_evaluation_evidence"
             protocol = service_io.safe_path(root, record["protocol_path"])
         precheck_path = service_io.safe_path(directory, "execution/precheck/result.json")
         precheck = service_io.read(precheck_path)
         if assessed["reason"] == "functional_check_rejected":
             if cold:
-                _cold_operator.verify_precheck(directory, execution, precheck, protocol)
+                operator.verify_precheck(directory, execution, precheck, protocol)
             status = precheck.get("status")
             rejected = status == "candidate_failure" or (
                 status == "completed" and precheck.get("passed") is False
@@ -586,8 +590,8 @@ def evaluation_reason(root, plan, record):
                 owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
             matches = cold_operator_matches(plan["evaluation_settings"], ready)
             if cold:
-                evidence = _cold_operator.verify_precheck(directory, execution, precheck, protocol)
-                _cold_operator.verify_service(directory, execution, ready, evidence)
+                evidence = operator.verify_precheck(directory, execution, precheck, protocol)
+                operator.verify_service(directory, execution, ready, evidence, receipt("stop"))
             if (
                 not service.service_ready(ready, revision=expected["revision"], pid=owner["pid"],
                                           expected=matches)
@@ -601,13 +605,10 @@ def evaluation_reason(root, plan, record):
         if not matches:
             steps = {s["id"]: s for s in execution["steps"]}
             if (assessed["reason"] != "cold_operator_mismatch" or assessed["verdict"] != "FAIL"
-                    or execution["cleanup_verified"] is not True
                     or owner["pid"] != steps["service"]["pid"]
                     or steps["ready"]["result"] != ready
                     or steps["precheck"]["result"] != precheck
                     or execution["measurements"] is not None
-                    or steps["stop"]["result"] != receipt("stop")
-                    or steps["stop"]["result"]["cleanup_complete"] is not True
                     or any(s["status"] != "skipped" for s in steps.values()
                            if s["id"].startswith(("warmup", "measure", "quality", "profile")))):
                 return "unverifiable_evaluation_evidence"
@@ -615,7 +616,7 @@ def evaluation_reason(root, plan, record):
         if assessed["reason"] == "cold_operator_mismatch":
             return "unverifiable_evaluation_evidence"
         if cold and assessed["reason"] == "cold_operator_incorrect":
-            _cold_operator.verify_probe_failure(directory, config, execution, receipt, sampling)
+            operator.verify_probe_failure(directory, config, execution, receipt, sampling)
             return None if assessed["verdict"] == "FAIL" else "unverifiable_evaluation_evidence"
         for i in range(sampling["warmups"]):
             if receipt(f"warmup-{i + 1:03d}").get("status") != "completed":
@@ -651,7 +652,7 @@ def evaluation_reason(root, plan, record):
             else:
                 quality = receipt("quality")
                 if cold:
-                    _cold_operator.verify_quality(directory, config, quality)
+                    operator.verify_quality(directory, config, quality)
             if quality.get("status") == "candidate_failure":
                 score, passed = None, False
             elif reference_path or quality.get("status") == "completed":
@@ -702,7 +703,7 @@ def _reference_records(state):
                 }
 
 
-def service_references_reason(root, plan, state, *references):
+def service_references_reason(root, plan, state, *references, operator=None):
     """Check the accepted reference chain once per run, including its original measurements."""
     records = {r["attempt_id"]: r for r in _reference_records(state)}
     remaining = [ref for ref in references if ref is not None]
@@ -736,7 +737,7 @@ def service_references_reason(root, plan, state, *references):
             return "incompatible_selected_conditions"
         if ref["attempt_id"] in verified:
             continue
-        reason = evaluation_reason(root, plan, record)
+        reason = evaluation_reason(root, plan, record, operator=operator)
         if reason:
             return reason
         verified.add(ref["attempt_id"])
@@ -744,13 +745,13 @@ def service_references_reason(root, plan, state, *references):
     return None
 
 
-def service_settlement_reason(root, plan, state, record):
+def service_settlement_reason(root, plan, state, record, *, operator=None):
     """Recheck the evidence needed to settle this attempt's verdict."""
     kind = record["kind"]
     assessed = record["assessment"]
     if (kind in ("baseline", "round")
             and assessed["reason"] in reference_guard.REFERENCE_BLOCK_REASONS):
-        return evaluation_reason(root, plan, record)
+        return evaluation_reason(root, plan, record, operator=operator)
     if kind not in ("baseline", "round", "final") or assessed["verdict"] not in ("PASS", "FAIL"):
         return None
     if (kind == "round" and assessed["verdict"] == "FAIL"
@@ -760,14 +761,14 @@ def service_settlement_reason(root, plan, state, record):
         return None
     if assessed["reason"] == "functional_check_rejected" and kind != "final":
         if plan["evaluation_settings"].get("verify_cold_operator") is True:
-            return evaluation_reason(root, plan, record)
+            return evaluation_reason(root, plan, record, operator=operator)
         return None
-    reason = evaluation_reason(root, plan, record)
+    reason = evaluation_reason(root, plan, record, operator=operator)
     if reason:
         return reason
     if kind == "baseline":
         return None
     selected = state["best"] if kind == "final" else None
     return service_references_reason(
-        root, plan, state, record["parent"], record["initial"], selected
+        root, plan, state, record["parent"], record["initial"], selected, operator=operator,
     )

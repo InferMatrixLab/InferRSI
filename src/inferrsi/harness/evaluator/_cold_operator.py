@@ -78,8 +78,7 @@ def verify_probe_failure(directory, config, execution, receipt, sampling):
     names = [f"warmup-{i + 1:03d}" for i in range(sampling["warmups"])]
     names.extend(f"measure-{i + 1:03d}" for i in range(sampling["repetitions"]))
     if (not probes or [s["id"] for s in probes] != names[:len(probes)]
-            or execution["measurements"] is not None or execution["cleanup_verified"] is not True
-            or receipt("stop").get("cleanup_complete") is not True):
+            or execution["measurements"] is not None):
         raise ValueError("Unverified operator execution")
     for step in probes:
         doc = receipt(step["id"])
@@ -135,9 +134,13 @@ def verify_precheck(directory, execution, receipt, protocol):
     return image, code, doc
 
 
-def verify_service(directory, execution, ready, precheck):
+def verify_service(directory, execution, ready, precheck, stop):
     image, expected, previous = precheck
     launch, = (s for s in execution["steps"] if s["id"] == "service")
+    cleanup, = (s for s in execution["steps"] if s["id"] == "stop")
+    if (execution["cleanup_verified"] is not True or cleanup["result"] != stop
+            or stop["status"] != "completed" or stop["cleanup_complete"] is not True):
+        raise ValueError("Unverified operator service cleanup")
     doc, code = _load(directory, "service", execution["binding"], launch["pid"], image)
     matches = code == expected
     state = (("PASS", "continue", "verified") if matches else

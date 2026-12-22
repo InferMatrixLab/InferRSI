@@ -113,6 +113,10 @@ code after a matching precheck fails before warmup.
 
 The [comparator](../../src/inferrsi/harness/evaluator/_operator_diff.py)
 checks finite floating outputs against `atol + rtol * abs(reference)`.
+Before the candidate is built, each reference tensor must have a finite
+effective tolerance at its largest absolute value. Nonnegative coefficients
+make this the largest tolerance in the tensor. Overflow leaves the attempt
+`INCONCLUSIVE` and stops dispatch. Offline replay applies the same rule.
 It compares `int32` and `int64` outputs exactly. Any candidate change to a
 read-only input or either 64-byte guard fails. The checks cover only changes
 visible in those allocations at readback. A broken reference, incomplete
@@ -120,8 +124,13 @@ readback or unverified cleanup stops sampling with `INCONCLUSIVE`.
 Warmup and measurement reuse the first input. Quality uses the third.
 An observed mismatch at any stage is a candidate failure. Settlement
 rechecks the original source, build, device payload and captured buffers,
-including for candidates rejected before service startup. A soft deadline can
-request one continuation only after a complete guarded probe and cleanup.
+including for candidates rejected before service startup. For every service
+launch, the retained stop receipt must match the attempt and confirm cleanup.
+The campaign manager supplies the offline verifier only when the frozen
+policy requires it. Generic service execution has no dependency on the
+operator implementation. A missing verifier leaves cold evidence unverified.
+A soft deadline can request one continuation only after a complete guarded
+probe and cleanup.
 Harnesses without coverage dispatch stop on that request. Inspect the
 private `precheck-operator.json` verdict and dispatch separately from the
 service load record, both loaded images and the final assessment. Keep

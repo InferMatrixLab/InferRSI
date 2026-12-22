@@ -4,6 +4,7 @@ import json
 import shutil
 import struct
 import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock
@@ -12,11 +13,29 @@ import pytest
 from stream_pool_operator import ascend, cann, prepare_ascend
 
 from inferrsi.apps.cli.campaign_intake import _stage_box_state
+from inferrsi.harness.evaluator import _cold_operator, service_evidence
 from inferrsi.harness.evaluator import _operator_diff as diff
-from inferrsi.harness.evaluator import service_evidence
+from inferrsi.harness.manager import _service_stages
 from inferrsi.harness.manager.stream_pool.settlement import collect_settlement
 from tests.fixtures.service_reuse import begin, call
 from tests.fixtures.service_reuse import campaign as campaign
+from tests.harness.run_store_child import child_env
+
+
+def test_only_cold_campaigns_load_operator_replay():
+    code = """
+import sys
+from inferrsi.harness.executor.serving import _attempt
+from inferrsi.harness.manager import _service_stages
+
+modules = {"inferrsi.harness.evaluator._cold_operator", "inferrsi.harness.evaluator._operator_diff"}
+assert _service_stages.operator_verifier({"evaluation_settings": {}}) is None
+assert modules.isdisjoint(sys.modules)
+plan = {"evaluation_settings": {"verify_cold_operator": True}}
+assert _service_stages.operator_verifier(plan) is not None
+assert modules.issubset(sys.modules)
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60, env=child_env())
 
 
 def profile():
@@ -90,6 +109,31 @@ def test_encoding(dtype):
     assert list(diff.unpack(diff.pack(x, dtype), dtype)) == x
 
 
+@pytest.mark.parametrize("atol,rtol", [(0.0, 1e308), (1e308, 5e307)])
+def test_unrepresentable_tolerance_stops_reference_and_replay(tmp_path, atol, rtol):
+    data = profile()
+    args = [dict(name="out", mode="output", dtype="fp32", shape=[2])]
+    data["hotspots"][1].update(arguments=args, atol=atol, rtol=rtol)
+    config = prepare_ascend.select(data)
+    initial = diff.buffers(args, 257)
+    original = diff.GUARD + diff.pack([0.0, 2.0], "fp32") + diff.GUARD
+    candidate = diff.GUARD + diff.pack([0.0, -100.0], "fp32") + diff.GUARD
+    (tmp_path / "reference-257.bin").write_bytes(original)
+    (tmp_path / "precheck-257.bin").write_bytes(candidate)
+    for run in (lambda: diff.check(config, initial, [original]),
+                lambda: diff.check(config, initial, [candidate], [original]),
+                lambda: _cold_operator._replay(tmp_path, config, 257, "precheck")):
+        with pytest.raises(ValueError, match="tolerance") as error:
+            run()
+        assert not isinstance(error.value, diff.IncorrectResult)
+    config.update(atol=0.0, rtol=0.5)
+    assert _cold_operator._replay(tmp_path, config, 257, "precheck") == "Incorrect operator output"
+    (tmp_path / "precheck-257.bin").write_bytes(
+        diff.GUARD + diff.pack([0.0, 3.0], "fp32") + diff.GUARD
+    )
+    assert _cold_operator._replay(tmp_path, config, 257, "precheck") is None
+
+
 @pytest.mark.parametrize("change", [
     {"shape": [False]}, {"shape": [-2, -2]}, {"dtype": "uint8"}, {"name": "y"},
     {"values": [1]}, {"mode": "read"}, {"dtype": "int64"}, {"samples": []},
@@ -143,7 +187,7 @@ def test_control_layouts_are_data_only():
         assert len(diff.buffers(args, 513)) == len(args)
 
 
-@pytest.mark.parametrize("fault", ["invalid_reference", "short_read", "missing_image"])
+@pytest.mark.parametrize("fault", ["invalid_reference", "short_read", "missing_image", "overflow"])
 def test_unusable_original_never_rejects_or_builds_the_candidate(tmp_path, monkeypatch, fault):
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "7")
@@ -162,12 +206,17 @@ def test_unusable_original_never_rejects_or_builds_the_candidate(tmp_path, monke
         assert image == b"trusted"
 
         def invoke(initial, offset):
+            if fault == "overflow":
+                out = diff.GUARD + diff.pack([2.0] * 4, "fp32") + diff.GUARD
+                return 1.0, [*initial[:2], out]
             return 1.0, initial[:-1] if fault == "short_read" else initial
 
         yield [1, 2, 3], lambda: b"" if fault == "missing_image" else image, invoke
 
     monkeypatch.setattr(cann, "load", load)
     request = {"effective_config": prepare_ascend.select(profile())}
+    if fault == "overflow":
+        request["effective_config"].update(atol=0.0, rtol=1e308)
     receipt = ascend.prepare("precheck", tmp_path / "workspace", tmp_path, request)
     assert receipt["status"] == "inconclusive" and "passed" not in receipt
     assert not (tmp_path / "built-source.cpp").exists()
@@ -323,7 +372,22 @@ def test_cold_round(cold, fault, verdict):
         assert loaded["verdict"] == ("PASS" if probe_failure else verdict)
     if not pending:
         plan = json.loads((cold["root"] / "plan.json").read_text())
-        assert service_evidence.evaluation_reason(cold["root"], plan, row) is None
+        operator = _service_stages.operator_verifier(plan)
+
+        def verify():
+            return service_evidence.evaluation_reason(cold["root"], plan, row, operator=operator)
+
+        assert service_evidence.evaluation_reason(cold["root"], plan, row) == (
+            "unverifiable_evaluation_evidence"
+        )
+        assert verify() is None
+        if started:
+            stop = attempt / "execution/stop/result.json"
+            saved = stop.read_bytes()
+            stop.unlink()
+            assert verify()
+            stop.write_bytes(saved)
+            assert verify() is None
     if probe_failure:
         if fault.startswith("quality"):
             assert row["assessment"]["quality_passed"] is False
@@ -333,7 +397,7 @@ def test_cold_round(cold, fault, verdict):
             assert row["assessment"]["reason"] == "cold_operator_incorrect"
             assert row["execution"]["measurements"] is None
             (attempt / "service-257.bin").unlink()
-        assert service_evidence.evaluation_reason(cold["root"], plan, row)
+        assert verify()
     if fault in ("candidate", "stale", "value", "guard"):
         names = ["hotspot.o", "precheck-build.bin", "built-source.cpp",
                  "precheck-loaded.bin", "precheck-operator.json", "precheck-257.bin",
@@ -345,15 +409,17 @@ def test_cold_round(cold, fault, verdict):
             path = attempt / name
             original = path.read_bytes()
             path.unlink()
-            assert service_evidence.evaluation_reason(cold["root"], plan, row)
+            assert verify()
             if not started:
-                assert service_evidence.service_settlement_reason(cold["root"], plan, {}, row)
+                assert service_evidence.service_settlement_reason(
+                    cold["root"], plan, {}, row, operator=operator,
+                )
                 if name == "precheck-loaded.bin":
                     assert collect_settlement(cold["root"])["records"][-1]["gaps"]
             if path.suffix == ".json":
                 doc = json.loads(original)
                 path.write_text(json.dumps(doc | {"pid": doc["pid"] + 1}))
-                assert service_evidence.evaluation_reason(cold["root"], plan, row)
+                assert verify()
                 doc["binding"]["attempt_id"] = "another-attempt"
                 path.write_text(json.dumps(doc))
             elif name == "precheck-257.bin":
@@ -361,9 +427,9 @@ def test_cold_round(cold, fault, verdict):
                                  else original[:-1])
             else:
                 path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
-            assert service_evidence.evaluation_reason(cold["root"], plan, row)
+            assert verify()
             path.write_bytes(original)
-        assert service_evidence.evaluation_reason(cold["root"], plan, row) is None
+        assert verify() is None
     if fault == "stale":
         assert row["assessment"]["reason"] == "cold_operator_mismatch"
         assert (attempt / "precheck-loaded.bin").read_bytes() == b"stale"
@@ -373,7 +439,7 @@ def test_cold_round(cold, fault, verdict):
         ready = json.loads(path.read_text())
         ready["owner_pid"] += 1
         path.write_text(json.dumps(ready))
-        assert service_evidence.evaluation_reason(cold["root"], plan, row)
+        assert verify()
 
 
 def test_service_cleanup_failure_quarantines_the_device(cold, tmp_path):
@@ -404,7 +470,9 @@ def test_timeout_never_fabricates_a_pass(cold):
         assert result["completed_rounds"] == 1 and row["assessment"]["verdict"] == "PASS"
         assert sum(s["id"] == "service" for s in row["execution"]["steps"]) == 1
         plan = json.loads((cold["root"] / "plan.json").read_text())
-        assert service_evidence.evaluation_reason(cold["root"], plan, row) is None
+        assert service_evidence.evaluation_reason(
+            cold["root"], plan, row, operator=_service_stages.operator_verifier(plan),
+        ) is None
         assert (attempt / "execution/measure-001/result.json").exists()
     else:
         assert result["completed_rounds"] == 0 and row["assessment"]["verdict"] == "INCONCLUSIVE"
