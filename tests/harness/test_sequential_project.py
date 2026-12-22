@@ -374,11 +374,21 @@ def test_l1_integrity_refusal_blocks_sequential_recovery(one_shot, monkeypatch, 
     "valid", "missing", "wrong_attempt", "wrong_plan",
     "missing_classification", "invalid_cache_mode", "invalid_cache_assets", "lost_at_launch",
 ])
+@pytest.mark.parametrize("legacy", [False, True])
 def test_l1_recovery_replays_only_the_committed_probe_plan(
-    one_shot, tmp_path, monkeypatch, record_shape,
+    one_shot, tmp_path, monkeypatch, record_shape, legacy,
 ):
-    from inferrsi.harness.manager import _l1_worker, _static_round
+    from inferrsi.harness.evaluator import _l1_timing
+    from inferrsi.harness.manager import _l1_worker, _session, _static_round
     from inferrsi.harness.records.atomic_json import durable_write_json
+
+    if legacy:
+        def old_configuration(*args, **kwargs):
+            result = _static_round.configuration(*args, **kwargs)
+            result.pop("timing_version")
+            return result
+
+        monkeypatch.setattr(_session, "configuration", old_configuration)
 
     c = one_shot
     repo = tmp_path / "source"
@@ -432,10 +442,22 @@ def test_l1_recovery_replays_only_the_committed_probe_plan(
 
         monkeypatch.setattr(_l1_worker, "dispatch", lose_handoff_before_launch)
     elif record_shape != "valid":
-        _l1_worker.accept(c.root, directory, pending["path"])
+        if legacy:
+            _l1_worker.accept(c.root, directory, pending["path"])
+        else:
+            with pytest.raises(_l1_timing.Refusal):
+                _l1_worker.accept(c.root, directory, pending["path"])
         assert not (directory / _l1_worker.ACCEPTED).exists()
         monkeypatch.setattr(_l1_worker, "dispatch", lambda *args: pytest.fail("L1 launched"))
     result = c.run(manager.RecoverSession)
+    if not legacy and record_shape != "valid":
+        state = json.loads((c.root / "state.json").read_bytes())
+        check = state["pending"]["pre_check"]
+        assert state["state"] == "blocked" and check["timing_refusal"]
+        assert check["verdict"] is None and not check["allow_downstream"]
+        assert not (directory / _l1_worker.ACCEPTED).exists()
+        assert c.events("measure") == ["A"]
+        return
     observation = result["latest_observation"]
     assert result["pending"] is None and observation["attempt_id"] == pending["attempt_id"]
     assert observation["pre_check"]["verdict"] == "INCONCLUSIVE"

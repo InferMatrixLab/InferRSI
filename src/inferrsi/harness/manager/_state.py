@@ -18,6 +18,7 @@ from inferrsi import __version__
 from .. import analyzer, evaluator
 from ..analyzer.diagnosis_trace import read_step_results
 from ..evaluator import _l1_gate as l1_gate
+from ..evaluator import _l1_timing as timing
 from ..evaluator import reference_guard
 from ..executor import TaskProtocolError, _service_snapshot_git, candidates
 from ..executor._ordinary import validate_frozen_files
@@ -36,6 +37,7 @@ from . import _attempt_recovery as attempt_recovery
 from . import _diagnosis_trace as diagnosis_trace
 from . import _direction_policy as direction_policy
 from . import _l1_manifest, _round_worker
+from . import _l1_round as l1_round
 from . import _l1_worker as l1_worker
 from . import _service_stages as stages
 from . import _static_round as static_round
@@ -1584,22 +1586,46 @@ def _recover_l1_input_refusal(root, plan, state):
             snapshot_id=pc["snapshot_id"], root=root,
         )
         if status == l1_worker.INPUT_CHANGED:
+            if timing.versioned(plan[static_round.CONFIG]):
+                return _advance_l1_round(root, plan, state, pending, None)
             return _stop_l1_integrity_error(root, plan, state, pending, status, time.time())
     return None
 
 
-def _advance_l1_round(
+def _advance_l1_round(root, plan, state, pending, assess, **options):
+    try:
+        return _advance_pre_check(root, plan, state, pending, assess, **options)
+    except timing.Refusal as error:
+        pc = pending[static_round.PRE_CHECK]
+        # Rechecking a committed settlement must never replace its original evidence.
+        if pc["phase"] == "settled":
+            raise
+        state["state"] = "blocked"
+        pc.update(allow_downstream=False, verdict=None, timing_refusal=str(error))
+        static_round.write_private_audit(root, pending["attempt_id"], {
+            "attempt_id": pending["attempt_id"], "snapshot_id": pc["snapshot_id"],
+            "basis": str(error), "private_reason": str(error),
+        })
+        durable_write_json(root / "state.json", state)
+        return status(root)
+
+
+def _advance_pre_check(
     root, plan, state, pending, assess, *, handoff=None, cancel=None, owns_scan_lock=False
 ):
-    if state.get("integrity_error"):
-        return _reject_frozen_attempt(root, plan, state, state["integrity_error"])
     pc = pending[static_round.PRE_CHECK]
+    if pc.get("timing_refusal"):
+        return status(root)
+    modern = timing.versioned(plan[static_round.CONFIG])
+    frozen = l1_round.load(root, plan, pending) if modern else None
+    if state.get("integrity_error") and not frozen:
+        return _reject_frozen_attempt(root, plan, state, state["integrity_error"])
     now = time.time()
     relative = pending["path"]
     directory = service_io.safe_path(root, relative)
     outer_deadline = min(pc["evaluation_deadline"], pc["search_deadline"])
 
-    if pc["phase"] == "l0_waiting" and isinstance(handoff, dict):
+    if not frozen and pc["phase"] == "l0_waiting" and isinstance(handoff, dict):
         refusal = handoff.get("status")
         if isinstance(refusal, str) and refusal in _PRECHECK_INTEGRITY_ERRORS:
             return _stop_l1_integrity_error(root, plan, state, pending, refusal, now)
@@ -1615,7 +1641,7 @@ def _advance_l1_round(
 
     cancelled_at = (
         static_round.cancellation_at(directory, pending["attempt_id"])
-        if pc["phase"] != "settled" else None
+        if frozen or pc["phase"] != "settled" else None
     )
     if cancelled_at is not None:
         if cancelled_at >= outer_deadline:
@@ -1625,7 +1651,7 @@ def _advance_l1_round(
                                        candidate_files=cand_files)
         cancelled_at = now
 
-    if pc["phase"] == "l0_waiting":
+    if pc["phase"] == "l0_waiting" and frozen is None:
         if handoff is None:
             handoff = static_round.read_l0_handoff(root, pending)
         if (
@@ -1662,7 +1688,10 @@ def _advance_l1_round(
             and completed_at < outer_deadline
             and (cancelled_at is None or completed_at < cancelled_at)
         )
-        if timely_block:
+        if (modern and admitted and admitted.get("l1_plan") is not None
+                and cancelled_at is None and now < pc["deadline"]):
+            frozen = l1_round.freeze(root, plan, pending, handoff, now)
+        elif timely_block:
             pc = static_round.persist_pre_check(
                 root, state, pending, now=now, phase="settled",
                 verdict=admitted["verdict"], feedback=admitted["feedback"],
@@ -1727,7 +1756,21 @@ def _advance_l1_round(
                 candidate_files=cand_files, **handoff_audit,
             )
 
-    if pc["phase"] in ("l0_committed", "l1_running"):
+    if frozen:
+        if cand_files is None:
+            cand_files = static_round.candidate_files_for(root, plan, pending)
+        action = l1_round.advance(
+            root, plan, state, pending, frozen, now, cancelled_at, cand_files,
+            _PRECHECK_INTEGRITY_ERRORS,
+        )
+        if action == "dispatch":
+            return None
+        if action == "running":
+            return status(root)
+        if action == "cleanup":
+            return _block_for_l1_cleanup(root, plan, state, pending)
+        pc = pending[static_round.PRE_CHECK]
+    elif pc["phase"] in ("l0_committed", "l1_running"):
         probe_status, receipt = l1_worker.probe_state(
             directory, pending["attempt_id"], pc["l1_deadline"], outer_deadline,
             snapshot_id=pc["snapshot_id"], root=root,
