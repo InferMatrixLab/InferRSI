@@ -2258,13 +2258,19 @@ def _stop_launcher_process(
     return rc
 
 
-def verify_baseline(prepared: Path, trial: Path, identity: Path) -> dict:
-    """Verify one retained clean baseline trial and launch identity offline."""
-    policy, workload, policy_hash = load_prepared(prepared)
+def _require_baseline_profile(prepared: Path, policy: dict) -> dict:
+    """Experimental profiles are for standalone bring-up only."""
     task_spec = read(Path(prepared) / "task.json")
     profile_spec = task_spec["hardware_profiles"][policy["profile"]]
     if policy.get("allow_unverified_profile") or profile_spec.get("status") != "default_profile":
         raise ValueError("Unverified hardware profile cannot serve as an iterative baseline")
+    return profile_spec
+
+
+def verify_baseline(prepared: Path, trial: Path, identity: Path) -> dict:
+    """Verify one retained clean baseline trial and launch identity offline."""
+    policy, workload, policy_hash = load_prepared(prepared)
+    profile_spec = _require_baseline_profile(prepared, policy)
 
     doc = _verify_trial(Path(trial), policy, workload, policy_hash)
     ident = _verify_identity(Path(identity), policy, profile_spec, doc["model"])
@@ -2477,9 +2483,10 @@ def _measure_trial(
 
 
 def measure_baseline(prepared: Path, repo: Path, model_path: Path, output: Path) -> dict:
+    policy, _, _ = load_prepared(prepared)
+    _require_baseline_profile(prepared, policy)
     repo = repo.resolve(strict=True)
     model_path = model_path.resolve(strict=True)
-    policy, _, _ = load_prepared(prepared)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True, timeout=30)
     if head.strip() != policy["baseline_vllm_ascend_commit"]:
         raise ValueError("Unexpected vllm-ascend baseline revision")
