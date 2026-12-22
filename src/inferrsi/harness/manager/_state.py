@@ -3287,8 +3287,6 @@ def _service_execute(
     root, directory, plan, state, deadline, *,
     caller_lock_path=None, session_lock_factory=None, progress=None,
 ):
-    from .. import executor
-
     pending = state["pending"]
     if pending["kind"] == "round":
         guard = plan.get("comparison", {}).get("reference_guard")
@@ -3318,7 +3316,7 @@ def _service_execute(
         job = evaluator.final_baseline_job(plan, pending)
         child = service_io.safe_path(root, job["path"])
         child.mkdir()
-        run = executor.execute_service_attempt(root, child, plan, job, deadline)
+        run = stages.execute_attempt(root, child, plan, job, deadline)
         cleaned, valid = evaluator.service_reference_result(root, child, plan, job, run)
         if not valid:
             return {
@@ -3328,12 +3326,12 @@ def _service_execute(
                 "cleanup_verified": cleaned,
                 "elapsed_seconds": time.time() - pending["started_at"],
             }
-        return executor.execute_service_attempt(
+        return stages.execute_attempt(
             root, directory, plan, pending, deadline,
             final_baseline=evaluator.service_choice(job, run),
         )
     if pending["kind"] != "refresh":
-        return executor.execute_service_attempt(root, directory, plan, pending, deadline)
+        return stages.execute_attempt(root, directory, plan, pending, deadline)
     from ..records import service_observations
 
     references, runs = [], []
@@ -3369,7 +3367,7 @@ def _service_execute(
             "parent": None,
             "initial": None,
         }
-        result = executor.execute_service_attempt(root, subdir, plan, job, deadline)
+        result = stages.execute_attempt(root, subdir, plan, job, deadline)
         runs.append(result)
         cleaned, valid = evaluator.service_reference_result(root, subdir, plan, job, result)
         if not valid or result["assessment"]["verdict"] != "PASS":
