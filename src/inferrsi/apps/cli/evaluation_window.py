@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
 from statistics import median
@@ -69,6 +70,12 @@ def _durations(state: dict):
             yield seconds
 
 
+def _trace_time(timestamp: float) -> datetime:
+    # Compare at the microsecond resolution used by record_event, including
+    # when the marker and the pending record came from the same clock tick.
+    return datetime.fromtimestamp(timestamp, timezone.utc)
+
+
 def _elapsed(events: list[dict], attempt: str, pending: dict) -> float | None:
     matching = [e for e in events if e.get("attempt_id") == attempt]
     if any(e.get("stage") in ENDING for e in matching):
@@ -79,11 +86,11 @@ def _elapsed(events: list[dict], attempt: str, pending: dict) -> float | None:
         markers = [e for e in matching if e["type"] == "evaluation_start"]
     if len(markers) != 1 or markers[0]["clock_id"] != agent_trace.clock_id():
         return None
-    start = recorded_time(markers[0]["time"]).timestamp()
-    now = time.time()
+    start = recorded_time(markers[0]["time"])
+    now = _trace_time(time.time())
     if (service_io.positive_number(pending.get("started_at"))
-            and pending["started_at"] <= start <= now):
-        return now - start
+            and _trace_time(pending["started_at"]) <= start <= now):
+        return (now - start).total_seconds()
     return None
 
 
@@ -157,6 +164,6 @@ def work_end(root: Path, plan: dict, event: dict) -> tuple[str, dict] | None:
     # A synchronous caller has no attempt ID until its command returns. Bind
     # unlabelled work only if it began inside this attempt on the same host.
     if ("attempt_id" not in event
-            and recorded_time(pair[0]["time"]).timestamp() < pending["started_at"]):
+            and recorded_time(pair[0]["time"]) < _trace_time(pending["started_at"])):
         return None
     return attempt, window

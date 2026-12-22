@@ -62,6 +62,23 @@ def test_recent_median_ignores_shortcuts_invalid_times_and_other_phases(tmp_path
     assert set(before) == {"delegation_allowed", "while_evaluating"}
 
 
+@pytest.mark.parametrize("tick", [1797905989.0066264, 1797905989.0066268])
+def test_same_tick_work_and_evaluation_use_journal_precision(tmp_path, monkeypatch, tick):
+    from inferrsi.apps.cli import evaluation_window
+
+    monkeypatch.setattr(evaluation_window.time, "time", lambda: tick)
+    pending = {"kind": "round", "path": _PATH, "started_at": tick}
+    _write(tmp_path, [_round(1, 90)], pending)
+    agent_trace.record_event(tmp_path, "evaluation_start", attempt_id=_ID)
+    fields = {"work_id": "brief", "span_id": "span"}
+    agent_trace.record_event(tmp_path, "span_start", actor="main", kind="work", **fields)
+    end = agent_trace.record_event(tmp_path, "span_end", status="ok", **fields)
+    attempt, window = evaluation_window.work_end(tmp_path, _PLAN, end)
+    assert attempt == _ID and window["elapsed_seconds"] == 0
+    _write(tmp_path, [_round(1, 90)], {**pending, "started_at": tick + 0.000002})
+    assert evaluation_window.work_end(tmp_path, _PLAN, end) is None
+
+
 def test_sequential_project_uses_current_reference_epoch(tmp_path):
     plan = {"schema_version": 4, "task_source": "project"}
     state = {"schema_version": 3, "state": "active", "plan_digest": digest(plan),
