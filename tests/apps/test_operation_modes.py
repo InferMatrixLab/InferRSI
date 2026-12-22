@@ -5,7 +5,7 @@ import json
 import pytest
 
 from inferrsi.apps import cli
-from inferrsi.apps.cli import plugin
+from inferrsi.apps.cli import operation_modes, plugin
 
 LOCAL = ["plugin", "invoke", "standalone_local"]
 MANAGED = ["plugin", "invoke", "session_bound"]
@@ -58,8 +58,6 @@ def test_additive_negotiation_is_pure(monkeypatch, tmp_path, capsys, guidance):
 
 
 def test_missing_handler_is_local_to_its_modes(monkeypatch, capsys):
-    from inferrsi.apps.cli import operation_modes
-
     for missing in ("harness", "knowledge"):
         monkeypatch.setattr(operation_modes, "find_spec",
                             lambda name: None if name == f"inferrsi.{missing}" else True)
@@ -75,12 +73,10 @@ def test_missing_handler_is_local_to_its_modes(monkeypatch, capsys):
 ])
 def test_legacy_validator_alone_cannot_grant_a_mode(fault, monkeypatch, tmp_path, capsys):
     monkeypatch.chdir(tmp_path)
-    original = plugin.capabilities
+    original = operation_modes.discover
 
     def mutated(*args, **kwargs):
         doc = original(*args, **kwargs)
-        if "operation_modes" not in doc:
-            return doc
         mode = selected(doc)
         group, = [g for g in doc["operation_modes"] if g["id"] == "knowledge.read"]
         if fault in ("v0", "v1"):
@@ -106,14 +102,14 @@ def test_legacy_validator_alone_cannot_grant_a_mode(fault, monkeypatch, tmp_path
         plugin.validate_capabilities(doc)
         return doc
 
-    monkeypatch.setattr(plugin, "capabilities", mutated)
+    monkeypatch.setattr(operation_modes, "discover", mutated)
     monkeypatch.setattr(cli, "_session_read", lambda _: pytest.fail("dispatched managed Read"))
     reject(capsys, *MANAGED, "read", "key", "--revision", "r", "--session", "s",
            "--search-ref", "a")
     if fault in {"requires", "requires_version", "missing", "disabled"}:
         monkeypatch.setattr(cli, "run_find", lambda *a, **kw: {"items": [], "no_match": True})
         assert call(capsys, *LOCAL, "find", "q")["no_match"]
-        assert call(capsys, "plugin", "capabilities", "--json") == original()
+        assert call(capsys, "plugin", "capabilities", "--json") == plugin.capabilities()
     assert not list(tmp_path.iterdir())
 
 
@@ -123,7 +119,7 @@ def test_invocations_are_fresh_even_after_null_identity_reconnect(monkeypatch, c
     doc = call(capsys, *DISCOVER)
     assert doc["content_sha256"] is None
     assert any(a["id"] == "knowledge.directory" for a in doc["cli_actions"])
-    original = plugin.capabilities
+    original = operation_modes.discover
     events = []
 
     def rediscover(*args, **kwargs):
@@ -141,7 +137,7 @@ def test_invocations_are_fresh_even_after_null_identity_reconnect(monkeypatch, c
         events.append(("find", args.query))
         return {"items": [], "no_match": True}
 
-    monkeypatch.setattr(plugin, "capabilities", rediscover)
+    monkeypatch.setattr(operation_modes, "discover", rediscover)
     monkeypatch.setattr(cli, "run_find", dispatch)
     assert call(capsys, *LOCAL, "find", "x")["no_match"]
     reject(capsys, *LOCAL, "find", "x")
@@ -169,7 +165,7 @@ def test_legacy_pins_stay_usable_without_session(monkeypatch, capsys, tmp_path):
     stale = list(read)
     stale[stale.index("--revision") + 1] = "unknown-revision"
     reject(capsys, *LOCAL, *stale, message="revision")
-    original = plugin.capabilities
+    original = operation_modes.discover
 
     def closed(*args, **kwargs):
         view = original(*args, **kwargs)
@@ -179,7 +175,7 @@ def test_legacy_pins_stay_usable_without_session(monkeypatch, capsys, tmp_path):
             )
         return view
 
-    monkeypatch.setattr(plugin, "capabilities", closed)
+    monkeypatch.setattr(operation_modes, "discover", closed)
     reject(capsys, *LOCAL, *read, message="missing_knowledge")
     assert call(capsys, *read) == material
     assert not list(tmp_path.iterdir())

@@ -1017,8 +1017,12 @@ def main(
 
             if args.session is not None and not args.operation_modes:
                 raise ValueError("plugin capabilities --session requires --operation-modes")
-            result = capabilities(bundle_identity, operation_modes=args.operation_modes,
-                                  session_context=args.session is not None)
+            if args.operation_modes:
+                from .operation_modes import discover
+
+                result = discover(bundle_identity, session_context=args.session is not None)
+            else:
+                result = capabilities(bundle_identity)
             if args.json:
                 _print(result)
             else:

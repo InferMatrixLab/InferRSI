@@ -56,6 +56,15 @@ def describe(session_context: bool) -> list[dict]:
     ]
 
 
+def discover(bundle_identity: dict | None, *, session_context: bool) -> dict:
+    """Extend the installed v1 view, including any independent guidance switch."""
+    result = plugin.capabilities(bundle_identity)
+    result.update(protocol_minor=2, operation_modes_schema=1,
+                  operation_modes=describe(session_context))
+    plugin.validate_capabilities(result)
+    return result
+
+
 def _one(items, field, value):
     if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
         raise ValueError("Invalid operation mode list")
@@ -95,7 +104,7 @@ def prepare_invocation(request, parser, bundle_identity):
         raise ValueError("Unknown operation mode or command")
     args = parser.parse_args(argv)
     managed = args.session is not None
-    view = plugin.capabilities(bundle_identity, operation_modes=True, session_context=managed)
+    view = discover(bundle_identity, session_context=managed)
     if request.expect_runtime and request.expect_runtime != [
         view["runtime_version"], view["content_sha256"],
     ]:

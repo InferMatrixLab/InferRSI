@@ -123,10 +123,7 @@ _CLI_ACTIONS = (
 )
 
 
-def capabilities(
-    bundle_identity: dict | None = None, *, operation_modes: bool = False,
-    session_context: bool = False,
-) -> dict:
+def capabilities(bundle_identity: dict | None = None) -> dict:
     """Describe this interpreter/runtime, without project access or host probing."""
     digest = None
     if bundle_identity is not None:
@@ -164,10 +161,5 @@ def capabilities(
              "inputs": inputs, "returns": output}
             for component, name, command, effect, purpose, requires, inputs, output in _CLI_ACTIONS
         ]
-    if operation_modes:
-        from .operation_modes import describe
-
-        result.update(protocol_minor=2, operation_modes_schema=1,
-                      operation_modes=describe(session_context))
     validate_capabilities(result)
     return result
