@@ -1007,10 +1007,18 @@ def main(
 
             _print(run_fixture(args.pool_root, args.fixture))
             return 0
+        invoked = args.command == "plugin" and args.plugin_action == "invoke"
+        if invoked:
+            from .operation_modes import prepare_invocation
+
+            args = prepare_invocation(args, argument_parser, bundle_identity)
         if args.command == "plugin":
             from .plugin import capabilities
 
-            result = capabilities(bundle_identity)
+            if args.session is not None and not args.operation_modes:
+                raise ValueError("plugin capabilities --session requires --operation-modes")
+            result = capabilities(bundle_identity, operation_modes=args.operation_modes,
+                                  session_context=args.session is not None)
             if args.json:
                 _print(result)
             else:
@@ -1020,6 +1028,10 @@ def main(
                 for operation in result["operations"]:
                     state = "available" if operation["available"] else operation["reason_code"]
                     print(f"{operation['id']}: {state} ({operation['effect']})")
+                for group in result.get("operation_modes", ()):
+                    for mode in group["modes"]:
+                        state = "available" if mode["available"] else mode["reason_code"]
+                        print(f"{group['id']}/{mode['mode']}: {state} ({mode['effect']})")
             return 0
         if args.command == "video-quality":
             from ..workflows.video_quality import command as video_quality_command
@@ -1276,6 +1288,10 @@ def main(
             result = with_retrieval_hints(
                 result, no_external=args.no_external or bool(args.purpose),
             )
+            if invoked and args.session is None:
+                from .operation_modes import with_scope_hints
+
+                result = with_scope_hints(result)
             if args.json or args.session or args.input or args.purpose:
                 _print(
                     result,

@@ -1376,10 +1376,19 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         child.add_argument("--output-dir", default="runs")
         child.add_argument("--dry-run", action="store_true")
 
-    plugin = commands.add_parser("plugin", help="Discover read-only plugin runtime capabilities")
+    plugin = commands.add_parser("plugin", help="Discover capabilities or invoke a Knowledge mode")
     plugin_actions = plugin.add_subparsers(dest="plugin_action", required=True)
     capabilities = plugin_actions.add_parser("capabilities", help="Describe supported operations")
     capabilities.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+    capabilities.add_argument("--operation-modes", action="store_true",
+                              help="Describe local and session-bound Find/Read")
+    capabilities.add_argument("--session", type=Path,
+                              help="Show session-context modes without opening the session")
+    invoke = plugin_actions.add_parser("invoke", help="Negotiate and run one local Find or Read")
+    invoke.add_argument("--expect-runtime", nargs=2, metavar=("VERSION", "SHA256"),
+                        help="Require this exact installed runtime")
+    invoke.add_argument("mode", help="standalone_local or session_bound")
+    invoke.add_argument("arguments", nargs=argparse.REMAINDER, help="Find or pinned Read arguments")
 
     task = commands.add_parser(
         "task", help="Read a YAML task file, or keep an intake record; starts nothing"
