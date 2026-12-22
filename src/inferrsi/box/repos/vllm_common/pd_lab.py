@@ -883,8 +883,13 @@ class DisaggregatedPDLab:
         runtime_targets: dict[str, list[str]] = {}
         annotation_writes: dict[str, dict] = {}
         first_bindings_by_side: dict[str, tuple[str, ...]] = {}
-        want_structures = self._auto_bind_modules or any(
+        any_structures = any("structure_hashes" in item for item in results.values())
+        all_structures = bool(results) and all(
             isinstance(item.get("structure_hashes"), dict) for item in results.values()
+        )
+        require(
+            not any_structures or all_structures,
+            "PD mutating sides disagree on structure_hashes presence",
         )
         for name, side in self.sides.items():
             if name in results:
@@ -966,10 +971,9 @@ class DisaggregatedPDLab:
                     self._sources.pop((name, mod), None)
                     self._structure_hashes.pop((name, mod), None)
                 side_structures = item.get("structure_hashes")
-                if side_structures is not None:
+                if all_structures:
                     require(
-                        isinstance(side_structures, dict)
-                        and set(side_structures) == expected_loaded,
+                        set(side_structures) == expected_loaded,
                         "PD structure_hashes mismatch",
                     )
                 for module in self.loaded[name]:
@@ -977,7 +981,7 @@ class DisaggregatedPDLab:
                         item["source_hashes"][module],
                         item["bindings"][module],
                     )
-                    if side_structures is not None:
+                    if all_structures:
                         self._structure_hashes[name, module] = side_structures[module]
                 ranks.update(
                     _ranks(
@@ -1109,7 +1113,11 @@ class DisaggregatedPDLab:
                     and _fingerprints(bindings.setdefault(module, proof)) == _fingerprints(proof),
                     "PD commit disagrees across roles",
                 )
-                if want_structures and (name, module) in self._structure_hashes:
+                if all_structures:
+                    require(
+                        (name, module) in self._structure_hashes,
+                        "PD structure_hashes missing for loaded module",
+                    )
                     sh = self._structure_hashes[name, module]
                     require(
                         structures.setdefault(module, sh) == sh,
@@ -1156,7 +1164,7 @@ class DisaggregatedPDLab:
             details,
             bindings=bindings,
             source_hashes=hashes,
-            **({"structure_hashes": structures} if want_structures else {}),
+            **({"structure_hashes": structures} if all_structures else {}),
             participants=ranks,
             patch_stack=list(self.active),
             reset_items=list(self.reset_items),
@@ -1335,12 +1343,6 @@ class DisaggregatedPDLab:
                 if target.partition(":")[0] in self.loaded[s_name]:
                     accepted &= target in item["witnesses"]
         for target, by_role in role_samples.items():
-            # Each role that loaded the target must either prove all_ranks on every
-            # instance (or baseline graph_replayed before any patch is active), or be
-            # cleanly unreached (0 calls across all instances and ranks, e.g. a
-            # decode-only or prefill-only branch in a shared module). Partial hits
-            # or missing side witnesses within any role fail closed, and at least
-            # one role must prove execution.
             mod_name = target.partition(":")[0]
             expected_by_role: dict[str, int] = {}
             for s_name in self.sides:

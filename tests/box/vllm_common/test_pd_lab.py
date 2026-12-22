@@ -1525,7 +1525,7 @@ def test_disaggregated_pd_lab_auto_bind_stacked_patches_and_instrumentation():
         assert u1["code"] == "ok"
         assert u1["details"]["removed_patch_ids"] == ["p1"]
         assert u1["details"]["patch_stack"] == []
-        assert u1["details"]["structure_hashes"] == {}
+        assert "structure_hashes" not in u1["details"]
         assert lab.loaded == {P: set(), D: set()}
         assert p.managed_modules == set() and d.managed_modules == set()
     finally:
@@ -1548,7 +1548,14 @@ def test_pd_lab_box_uninstall_sole_first_bound_preserves_empty_structure_hashes(
     base_hash = source_hash(base_src)
     struct_hash = source_hash("struct:vllm_ascend.s")
 
-    def make_side(role_name, engine_id, *, engine_args=None, graphs=False):
+    def make_side(
+        role_name,
+        engine_id,
+        *,
+        engine_args=None,
+        graphs=False,
+        uninstall_structure_mode="present",
+    ):
         identity = Identity(f"inst-{role_name}", "lease", "worker-0", 0, f"act-{role_name}")
         state = {"bound": set(), "hashes": {}, "stack": [], "fb": {}}
         side_box = {}
@@ -1633,7 +1640,12 @@ def test_pd_lab_box_uninstall_sole_first_bound_preserves_empty_structure_hashes(
                         details["participants"]["workers/rank0"]["graphs"] = g
                 details["patch_stack"] = list(state["stack"])
                 details["source_hashes"] = {m: state["hashes"][m] for m in state["bound"]}
-                details["structure_hashes"] = {m: struct_hash for m in state["bound"]}
+                if cmd.operation == "uninstall" and uninstall_structure_mode == "omit":
+                    pass
+                elif cmd.operation == "uninstall" and uninstall_structure_mode == "none":
+                    details["structure_hashes"] = None
+                else:
+                    details["structure_hashes"] = {m: struct_hash for m in state["bound"]}
                 details["bindings"] = {
                     m: {
                         "f": {
@@ -1689,42 +1701,60 @@ def test_pd_lab_box_uninstall_sole_first_bound_preserves_empty_structure_hashes(
         side_box["side"] = side
         return side
 
-    lab = DisaggregatedPDLab(
-        make_side(P, "eng-p"),
-        make_side(D, "eng-d", engine_args=decode_args, graphs=True),
-        "lease",
-        timeout=5,
-        cleanup_resources=lambda _: {P: resources, D: resources},
-    )
-    box = Box(lab, timeout=5)
-    try:
-        patch = CompoundPatchSpec(
-            "p1",
-            (
-                PatchSpec(
-                    "p1",
-                    "vllm_ascend.s",
-                    box.identity.instance_id,
-                    box.identity.generation,
-                    base_hash,
-                    (),
-                    cand_src,
-                ),
+    def run_uninstall_case(p_mode, d_mode):
+        lab = DisaggregatedPDLab(
+            make_side(P, "eng-p", uninstall_structure_mode=p_mode),
+            make_side(
+                D, "eng-d", engine_args=decode_args, graphs=True, uninstall_structure_mode=d_mode
             ),
+            "lease",
+            timeout=5,
+            cleanup_resources=lambda _: {P: resources, D: resources},
         )
-        installed = box.install(patch, rebuild=("recapture",), sizes=(1,), release_old=True)
-        assert installed["code"] == "ok"
-        assert installed["details"]["structure_hashes"] == {"vllm_ascend.s": struct_hash}
+        box = Box(lab, timeout=5)
+        try:
+            patch = CompoundPatchSpec(
+                "p1",
+                (
+                    PatchSpec(
+                        "p1",
+                        "vllm_ascend.s",
+                        box.identity.instance_id,
+                        box.identity.generation,
+                        base_hash,
+                        (),
+                        cand_src,
+                    ),
+                ),
+            )
+            installed = box.install(patch, rebuild=("recapture",), sizes=(1,), release_old=True)
+            assert installed["code"] == "ok"
+            assert installed["details"]["structure_hashes"] == {"vllm_ascend.s": struct_hash}
+            return box, lab, box.uninstall("p1", rebuild=("recapture",), sizes=(1,))
+        finally:
+            assert box.close(), lab.cleanup_proof
 
-        # Real Box.uninstall runs _validate_proof and requires explicit structure_hashes={}.
-        undone = box.uninstall("p1", rebuild=("recapture",), sizes=(1,))
-        assert undone["code"] == "ok"
-        assert undone["phase"] == "committed"
-        assert undone["details"]["patch_stack"] == []
-        assert undone["details"]["structure_hashes"] == {}
-        assert not box.isolated
-    finally:
-        assert box.close(), lab.cleanup_proof
+    # 1. Both mutating sides emit explicit structure_hashes={} -> Box.uninstall succeeds.
+    _box_ok, _lab_ok, undone = run_uninstall_case("present", "present")
+    assert undone["code"] == "ok"
+    assert undone["phase"] == "committed"
+    assert undone["details"]["patch_stack"] == []
+    assert undone["details"]["structure_hashes"] == {}
+
+    # 2. All ranks of one mutating side omit structure_hashes -> MUST fail closed (in_doubt).
+    box_one, lab_one, undone_one = run_uninstall_case("present", "omit")
+    assert undone_one["code"] == "in_doubt"
+    assert box_one.isolated and lab_one.isolated
+
+    # 3. Both mutating sides omit structure_hashes -> PD must NOT synthesize {}, Box fails closed.
+    box_none, _lab_none, undone_none = run_uninstall_case("omit", "omit")
+    assert undone_none["code"] == "in_doubt"
+    assert box_none.isolated
+
+    # 4. One mutating side sends structure_hashes=None -> MUST fail closed.
+    box_bad, lab_bad, undone_bad = run_uninstall_case("present", "none")
+    assert undone_bad["code"] == "in_doubt"
+    assert box_bad.isolated and lab_bad.isolated
 
 
 def test_pd_lab_check_role_scoped_witness_satisfaction():
