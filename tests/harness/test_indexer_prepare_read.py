@@ -46,8 +46,8 @@ def managed_session(request):
     return entry["root"], ["session"]
 
 
-def _find_knowledge(root, capsys):
-    assert main(["find", "cgroupv2", "--session", str(root), "--limit", "1"]) == 0
+def _find_knowledge(root, capsys, prefix=()):
+    assert main([*prefix, "find", "cgroupv2", "--session", str(root), "--limit", "1"]) == 0
     return json.loads(capsys.readouterr().out)
 
 
@@ -345,13 +345,14 @@ def test_prepare_read_contract_sealed_routing_and_refusals():
             )
 
 
+@pytest.mark.parametrize("prefix", [[], ["plugin", "invoke", "session_bound"]])
 def test_managed_read_parity_continuation_and_idempotent_retry(
-    managed_session, capsys, monkeypatch,
+    managed_session, capsys, monkeypatch, prefix,
 ):
     root, command = managed_session
-    found = _find_knowledge(root, capsys)
+    found = _find_knowledge(root, capsys, prefix)
     hit, = found["items"]
-    read_argv = [*hit["read_args"], "--byte-range", "0", "32"]
+    read_argv = [*prefix, *hit["read_args"], "--byte-range", "0", "32"]
 
     dispatched = []
     allocate = optimization._knowledge_request
@@ -380,7 +381,7 @@ def test_managed_read_parity_continuation_and_idempotent_retry(
             root / "plan.json"
         )["ranking_policy"]
     if "next_read_args" in first:
-        assert main(first["next_read_args"]) == 0
+        assert main([*prefix, *first["next_read_args"]]) == 0
         second = json.loads(capsys.readouterr().out)
         assert second["content_range"]["start"] == first["content_range"]["end"]
 
@@ -450,9 +451,12 @@ def test_uncommitted_read_delivery_must_match_current_ticket(
     assert _session_dirs(root) == dirs_stale
 
 
-def test_read_cannot_commit_after_final_reserve_starts(managed_session, capsys, monkeypatch):
+@pytest.mark.parametrize("prefix", [[], ["plugin", "invoke", "session_bound"]])
+def test_read_cannot_commit_after_final_reserve_starts(
+    managed_session, capsys, monkeypatch, prefix,
+):
     root, _ = managed_session
-    found = _find_knowledge(root, capsys)
+    found = _find_knowledge(root, capsys, prefix)
     hit, = found["items"]
     plan = _read_json(root / "plan.json")
     state = _read_json(root / "state.json")
@@ -483,16 +487,61 @@ def test_read_cannot_commit_after_final_reserve_starts(managed_session, capsys, 
     with monkeypatch.context() as patched:
         patched.setattr(KnowledgeReader, "read_hit", finish_at_reserve)
         with pytest.raises(SystemExit) as rejected:
-            main(hit["read_args"])
+            main([*prefix, *hit["read_args"]])
     assert rejected.value.code == 2
     assert "final evaluation is incomplete" in capsys.readouterr().err
     assert _session_bytes(root) == before
     assert _session_dirs(root) == directories
 
     now = clock.time()
-    assert main(hit["read_args"]) == 0
+    assert main([*prefix, *hit["read_args"]]) == 0
     opened = json.loads(capsys.readouterr().out)
     assert (root / opened["reference"]["path"]).is_file()
+
+
+def test_mode_read_cannot_move_a_reference_to_another_task(session, campaign, capsys):
+    service.call(campaign, "start")
+    service.diagnose(campaign)
+    prefix = ["plugin", "invoke", "session_bound"]
+    found = _find_knowledge(session, capsys, prefix)
+    hit, = found["items"]
+    replay = list(hit["read_args"])
+    other = campaign["root"]
+    replay[replay.index("--session") + 1] = str(other)
+    before = [(_session_bytes(root), _session_dirs(root)) for root in (session, other)]
+    with pytest.raises(SystemExit):
+        main([*prefix, *replay])
+    assert "current diagnosis and condition" in capsys.readouterr().err
+    assert before == [(_session_bytes(root), _session_dirs(root)) for root in (session, other)]
+
+
+def test_mode_read_rediscovery_does_not_renew_a_search(campaign, capsys):
+    service.call(campaign, "start")
+    service.diagnose(campaign)
+    root = campaign["root"]
+    prefix = ["plugin", "invoke", "session_bound"]
+    found = _find_knowledge(root, capsys, prefix)
+    hit, = found["items"]
+    assert main(["plugin", "capabilities", "--operation-modes", "--session", str(root)]) == 0
+    capsys.readouterr()
+
+    # Isolate the epoch change from a full stage transition. All material stays identical.
+    state = _read_json(root / "state.json")
+    state["reference_epoch"] += 1
+    write_json(root / "state.json", state)
+    service.diagnose(campaign)
+    before, directories = _session_bytes(root), _session_dirs(root)
+    with pytest.raises(SystemExit):
+        main([*prefix, *hit["read_args"]])
+    assert "current diagnosis and condition" in capsys.readouterr().err
+    assert (_session_bytes(root), _session_dirs(root)) == (before, directories)
+    renewed = _find_knowledge(root, capsys, prefix)
+    assert renewed["reference"]["path"] != found["reference"]["path"]
+    same, = renewed["items"]
+    assert same["revision"] == hit["revision"]
+    assert main([*prefix, *same["read_args"]]) == 0
+    read = json.loads(capsys.readouterr().out)
+    assert (root / read["reference"]["path"]).is_file()
 
 
 def test_read_refusals_leave_session_unchanged_and_skip_sealed_source_on_unsealed(
