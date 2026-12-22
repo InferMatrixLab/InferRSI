@@ -168,6 +168,9 @@ Look for `trace.report` in `cli_actions` and load the
 named by `skill_reference` relative to `skills/inferrsi/`. The primary task
 instructions stay unchanged. With both flags, Trace adds five commands and
 best-effort writes to `agent_trace.jsonl` alongside the listed command effects.
+Writers hold a separate `.agent-trace.lock` across the size check and append.
+If another process holds it, automatic observations skip that event and manual
+writes report a busy trace. Neither waits for the session lock.
 This includes a summary when status or wait returns guidance. Use the regular
 CLI for observation without automatic writes. Never treat observations as
 managed evidence or a result.

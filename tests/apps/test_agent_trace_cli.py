@@ -1,6 +1,7 @@
 """Managed tracing is optional and independent of the experiment lifecycle."""
 
 import json
+import multiprocessing
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -130,6 +131,60 @@ def test_previous_trace_and_work_id_cannot_opt_in_a_new_command(session, monkeyp
     agent_trace.observe_stage(session, "a" * 32, "measuring")
     assert calls == ["session"]
     assert path.read_bytes() == before
+
+
+def _paused_writer(session, limit, checked, resume):
+    write = agent_trace.os.write
+
+    def pause(fd, data):
+        checked.set()
+        assert resume.wait(20)
+        return write(fd, data)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(agent_trace, "_LIMIT", limit)
+        patch.setattr(agent_trace.os, "write", pause)
+        _decision(session, "worker")
+
+
+def test_processes_cannot_overrun_last_trace_slot(session, monkeypatch):
+    first = _decision(session)
+    path = session / agent_trace.FILENAME
+    prefix = path.read_bytes()
+    limit = 2 * len(prefix) + 32
+    monkeypatch.setattr(agent_trace, "_LIMIT", limit)
+    ctx = multiprocessing.get_context("spawn")
+    checked, resume = ctx.Event(), ctx.Event()
+    worker = ctx.Process(target=_paused_writer, args=(session, limit, checked, resume))
+    worker.start()
+    try:
+        assert checked.wait(20)
+        with pytest.raises(ValueError, match="busy"):
+            _decision(session, "client")
+        monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+        monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+        agent_trace.observe_stage(session, "a" * 32, "measuring")
+    finally:
+        resume.set()
+        worker.join(20)
+    assert worker.exitcode == 0
+    assert path.stat().st_size <= limit
+    with pytest.raises(ValueError, match="size limit"):
+        _decision(session, "client")
+    assert path.read_bytes().startswith(prefix)
+    events, invalid = agent_trace.read_events(session)
+    assert not invalid and len(events) == 2 and first in events
+    assert {event["work_id"] for event in events} == {"edit", "worker"}
+
+
+def test_trace_lock_rejects_linked_files(session):
+    target = session / "other"
+    target.touch()
+    (session / ".agent-trace.lock").hardlink_to(target)
+    with pytest.raises(ValueError, match="Unsafe"):
+        _decision(session)
+    assert not target.read_bytes()
+    assert not (session / agent_trace.FILENAME).exists()
 
 
 def test_parallel_writers_and_untrusted_files(session):

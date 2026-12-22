@@ -14,6 +14,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .artifact_primitives import file_lock
 from .evidence import bounded_record_bytes, relative_location
 from .timing_clock import recorded_time
 
@@ -156,10 +157,16 @@ def clock_id() -> str:
 
 
 def _append(path: Path, line: bytes) -> None:
-    # A dedicated trace file, no manager lock or writes to the state/receipts.
+    lock = path.with_name(".agent-trace.lock")
+    if lock.is_symlink() or lock.resolve() != lock:
+        raise ValueError("Unsafe agent trace lock")
+    if lock.exists():
+        info = lock.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError("Unsafe agent trace lock")
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
     flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    with _WRITE_LOCK:
+    with _WRITE_LOCK, file_lock(lock):
         fd = os.open(path, flags, 0o600)
         try:
             info = os.fstat(fd)
@@ -191,6 +198,8 @@ def record_event(session_dir: Path, event_type: str, **fields) -> dict:
         if len(line) > 4096:
             raise ValueError("Trace event too large")
         _append(_path(root), line)
+    except BlockingIOError as exc:
+        raise ValueError("Agent trace is busy") from exc
     except (OSError, RuntimeError) as exc:
         raise ValueError("Cannot record trace in this managed session") from exc
     return event
