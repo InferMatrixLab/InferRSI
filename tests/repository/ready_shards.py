@@ -47,6 +47,19 @@ class Partition:
         self.shard = shard
         self.finished = []
 
+    def pytest_ignore_collect(self, collection_path, config):
+        # Avoid importing other groups' test modules on every xdist worker.
+        # Leave directories, conftests and unfamiliar paths to pytest.
+        if (
+            collection_path.match("test_*.py")
+            and collection_path.is_relative_to(config.rootpath)
+            and collection_path.is_file()
+        ):
+            path = collection_path.relative_to(config.rootpath).as_posix()
+            if shard_for(path) != self.shard:
+                return True
+        return None
+
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, config, items):
         selected, excluded = [], []

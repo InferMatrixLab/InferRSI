@@ -346,7 +346,11 @@ The [partition helper](../tests/repository/ready_shards.py) assigns whole files
 by sorted path. Each boundary starts the next group, even if the named file is
 renamed or removed. To rebalance, sum JUnit case times per module, take the
 median across recent runs of both interpreters, then cut the sorted list near
-equal cumulative weights. Check the busiest group on separate runs. Each
+equal cumulative weights. Check the busiest group on separate runs.
+
+Workers skip other groups' `test_*.py` files before import, then filter collected
+node IDs to cover custom file names. The reference collection has no filter
+for groups. Each
 `ready-pytest-<python>-parallel-<group>` artifact contains JUnit and log output,
 plus the finished node IDs on success. The two required `full-check` jobs wait
 for the entire matrix. Each compares its interpreter's reports with a fresh

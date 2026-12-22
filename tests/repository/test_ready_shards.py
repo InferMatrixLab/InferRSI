@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -35,6 +36,24 @@ def test_sorted_boundaries_start_whole_module_groups():
     for group, path in zip(shards.SHARDS[1:], shards.BOUNDARIES):
         assert shards.shard_for(path) == group
         assert shards.shard_for(f"{path}::TestClass::test_case[a::b]") == group
+
+
+def test_early_filter_only_excludes_other_groups_test_files(tmp_path):
+    config = SimpleNamespace(rootpath=tmp_path)
+    partition = shards.Partition("a")
+    package = tmp_path / "tests" / "knowledge"
+    package.mkdir(parents=True)
+    other = package / "test_later.py"
+    other.touch()
+    assert partition.pytest_ignore_collect(other, config) is True
+    own = tmp_path / "test_probe.py"
+    own.touch()
+    conftest = package / "conftest.py"
+    conftest.touch()
+    directory = package / "test_directory.py"
+    directory.mkdir()
+    for path in (own, package, conftest, directory, Path(__file__)):
+        assert partition.pytest_ignore_collect(path, config) is None
 
 
 def test_compare_finished_reports_with_independent_collection(tmp_path):
