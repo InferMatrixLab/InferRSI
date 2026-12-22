@@ -61,6 +61,18 @@ def test_required_checks_cannot_skip_shard_failures_or_missing_reports():
         assert not job["strategy"]["fail-fast"] and not job.get("continue-on-error")
         assert job["permissions"] == {"contents": "read"}
     steps = gate["steps"]
+    stop = steps[0]
+    assert stop["if"] == "${{ cancelled() || needs.pytest-shards.result == 'cancelled' }}"
+    assert stop["run"] == "exit 1" and not stop.get("continue-on-error")
+    # Checkout, setup and install must respect the early failure. Explicit status
+    # functions below can still run on failure, including after a cancelled matrix.
+    install = next(s for s in steps if s.get("id") == "install")
+    assert all("if" not in s for s in steps[1:steps.index(install) + 1])
+    for step in steps:
+        if step.get("id") == "phibench-checkout":
+            assert step["if"] == "${{ !cancelled() && needs.pytest-shards.result != 'cancelled' }}"
+            grade = steps[steps.index(step) + 1]
+            assert "steps.phibench-checkout.outcome == 'success'" in grade["if"]
     coverage = next(s for s in steps if s.get("id") == "coverage")
     assert "python -m tests.repository.ready_shards" in coverage["run"]
     assert not coverage.get("continue-on-error")
@@ -68,6 +80,7 @@ def test_required_checks_cannot_skip_shard_failures_or_missing_reports():
     reports = next(s for s in steps if s.get("id") == "reports")
     assert "needs.pytest-shards.result == 'success'" in reports["if"]
     serial = next(s for s in steps if s.get("id") == "serial-tests")
+    assert "steps.install.outcome == 'success'" in serial["if"]
     check = next(s for s in steps if "SHARDS" in s.get("env", {}))
     assert steps.index(reports) < steps.index(coverage) < steps.index(serial) < steps.index(check)
     assert check["if"] == "always()" and check["shell"] == "bash"
