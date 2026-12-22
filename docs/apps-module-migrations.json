@@ -48,7 +48,8 @@
       "tests/harness/test_harness_generation_lineage.py",
       "tests/apps/test_result_delivery.py",
       "src/inferrsi/apps/legacy/records.py",
-      "tools/evidence/optimization_records.py"
+      "tools/evidence/optimization_records.py",
+      "tools/experiments/mindie_diagnosis.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -527,7 +528,8 @@
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
       "tests/apps/test_mindie_project.py",
-      "tests/apps/test_mindie_runtime.py"
+      "tests/apps/test_mindie_runtime.py",
+      "tests/examples/test_mindie_diagnosis.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
