@@ -33,7 +33,7 @@ body. Open any supporting file you need by its resource path and revision.
 
 In a managed project or benchmark, run `find "<question>" --session <dir>`
 when the frozen plan permits knowledge. A manual campaign uses the same command.
-For a fixed local query, hosts can also [delegate Indexer preparation](../../examples/delegated_indexer/README.md).
+For a fixed local query, hosts can also [delegate Indexer preparation](../../trace/delegated_indexer/README.md).
 The result includes the campaign-relative path of its search receipt. Follow the emitted scoped `read` command to
 receive the selected body and retain its delivery. Append `--resource PATH`
 to those same read arguments to open one supporting file. Each requested file
@@ -59,7 +59,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 
 | Intent | Entry | Effect class | Boundary |
 | --- | --- | --- | --- |
-| Verify whether RSI knowledge, Indexer or Analyzer policy improves optimization efficiency | CLI `benchmarks compare [--focus knowledge\|indexer\|analyzer]`; [comparison workflow](../benchmarks/benchmark-comparison.md); [rule slots](rule-slots.md) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (knowledge on/off, Indexer `--candidate-ranking-policy-file`, or Analyzer `--candidate-analysis-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and frozen policy receipts, and reports Benchmark comparisons; no hidden Agent launch |
+| Compare the same agent with and without InferRSI, or vary knowledge, Indexer or Analyzer policy | CLI `benchmarks compare [--focus knowledge\|inferrsi\|indexer\|analyzer]`; [comparison workflow](../benchmarks/benchmark-comparison.md); [rule slots](rule-slots.md) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (InferRSI vs plain agent with host scoring via `--action grade`, knowledge on/off, Indexer `--candidate-ranking-policy-file`, or Analyzer `--candidate-analysis-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and frozen policy receipts, and reports Benchmark comparisons; no hidden Agent launch |
 | Compare two Indexer ranking rules on CPU | CLI `benchmarks indexer-compare`; Python `apps.workflows.indexer_comparison.compare_indexer_policies`; [Indexer guide](indexer-evolution.md#offline-cpu-comparison-benchmarks-indexer-compare) | Read-only (optional new JSON report via `--output`) | Deterministic CPU retrieval and byte-budgeted delivery comparison over a pinned corpus and frozen query suite; enforces split isolation and optional `RankingSpace` checks; descriptive offline retrieval only, never a task or service `PASS` |
 | Compare two Analyzer paired ranking rules on CPU | CLI `benchmarks analyzer-compare`; Python `apps.workflows.analyzer_comparison.compare_analyzer_policies`; [rule slots](rule-slots.md) | Read-only (optional new JSON report via `--output`) | Deterministic CPU paired stage-hotspot comparison over a frozen paired-Profile suite using `compare_manifest`; scores `top_k_hit_rate` plus hard `unavailable_preservation_rate == 1.0` and `exact_replay_consistent == True` gates; descriptive offline feedback only, never a task or service `PASS` |
 | Run a bounded P2 Analyzer evolution loop on CPU | CLI `benchmarks analyzer-evolve`; Python `apps.workflows.analyzer_evolution.run_analyzer_evolution`; [rule slots](rule-slots.md) | Local evolution records (`--output` directory) | Evolves only the four paired `AnalysisPolicy` parameters inside a frozen `AnalysisSpace` using deterministic coordinate search or an external provider routed through Harness `_agent_sessions.py`; enforces disjoint dev/held-out suites, verified delivery-boundary citations, budget reservation on interrupted calls, equal-budget repeated H0 control, mandatory rerun, and single-use held-out gate; offline CPU paired-Profile feedback only, never a task or service `PASS` |
@@ -72,15 +72,17 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Replay a two-slot CPU fixture | CLI [`stream-pool`](#replay-a-two-slot-cpu-fixture) | Local control records | Explicit synthetic replay only. No candidate execution, device access or native session writes |
 | Inspect settled service attempts | CLI [`stream-pool collect`](#collect-settled-service-records) | JSON on stdout | Quiescent single-stage service roots only. No locks, recovery, execution or promotion |
 | Inspect an offline archive | CLI [`stream-pool archive`](#replay-an-offline-archive) | JSON on stdout | Historical index or synthetic MAP-Elites replay. No session access or dispatch |
+| Check a scheduler change on CPU | [Host replay example](../../trace/stream_pool_cpu/README.md) | Temporary isolated package trees and JSON on stdout | Explicit Linux CPU task with synthetic feedback. No device, service submission or promotion |
 | Prepare and record a fresh native Agent | CLI `agents prepare/dispatch/bind/record/status` | Local records / explicit host handoff | The initiating Agent calls native host tools. Records prevent repeated dispatch; exported host observations do not establish task acceptance. See [native sessions](native-agent-sessions.md) |
 | Discover packaged tasks | CLI `benchmarks list [--iterative]` / `benchmarks show`; Python `benchmark.registry.builtin_tasks` / `describe_task` | Read-only | Reads the installed registry and [task manifests](../benchmarks/engineering-benchmarks.md). The optional filter selects task packages with an `optimization.py` file at their root |
 | Execute one packaged task | CLI `benchmarks run`; Python `apps.workflows.benchmark_operations.run_task` | Experiment-executing | Application launches the task entry, supplies the execution callback and preserves arguments and exit status. The task owns its device, measurement and assessment protocol |
 | Run and grade a public-suite task | CLI `benchmarks external list` / `run` / `selfcheck`; Python `apps.workflows.external_benchmark` | Experiment-executing / local records | Lands a reference control, candidate patch or agent command in a [Φ-Bench task](../benchmarks/public-benchmarks.md) and scores it with the suite's own grader. Docker delegates to the suite runner; `rootless` replays the image layout under proot and records its fidelity. `--suite openrsi` delegates [OpenRSI oracle and agent runs](../benchmarks/public-benchmarks.md#openrsi-ai-infra-bench) to RSI-Harness |
+| Inspect [RSIBench-Infra Lite](../benchmarks/public-benchmarks.md#rsibench-infra-lite) | `benchmarks external list` / `run --print-config` with `--suite rsibench-infra`; Python `benchmark.external.rsibench_infra.read_result` | Local read / preview file | List a pinned checkout, compile a config in a network namespace, or inspect an existing trial. No cloud job or formal score. |
 | Find relevant cases, skills and records | CLI `find` | Read-only standalone / local records with `--session` | Find returns hits with read commands. A scoped read records a delivery for the round |
 | Browse the L0 Knowledge directory | CLI `knowledge navigation` | Read-only | Lists the seven Task entries and supporting material grouped on the installed generation |
 | Inspect catalog records | CLI `knowledge list` / `knowledge show`; catalog API | Read-only | Filtered inventory and ID lookup in the current checkout or installed snapshot |
 | Enter an inference task or discover/read skills | CLI `read --task` / `list` / `show` / `resource` / `reference` | Read-only | `read --task` loads one primary owner's complete procedure before evidence search. `list`/ `show` inspect skill metadata and instructions. `resource`/`reference` resolve paths for your file reader. |
-| Consult a knowledge subagent | CLI `session assist knowledge` | Three scoped searches return up to five ranked readable hits; `--advice` requests a pinned quotation | Select a Codex model with `--model` or supply an OpenAI-compatible `--provider-base-url` and model ID. The default is Codex with Sol high. See [commands and examples](../../examples/session_assist.md). |
+| Consult a knowledge subagent | CLI `session assist knowledge` | Three scoped searches return up to five ranked readable hits; `--advice` requests a pinned quotation | Select a Codex model with `--model` or supply an OpenAI-compatible `--provider-base-url` and model ID. The default is Codex with Sol high. See [commands and examples](../../trace/session_assist/README.md). |
 | Retrieve and cite external session knowledge | CLI `find --session`, then execute the hit's `read_args` with `inferrsi` | Local evidence-writing | Select an external source at session start from an approved Git project. Cite a delivered receipt with `round --knowledge-ref`. [External knowledge in a session](../benchmarks/optimization-benchmarks.md#include-external-knowledge-in-a-session) |
 | Collect selected knowledge | CLI `collect`; Python `KnowledgeReader.collect` | Read-only | Inventory or batch assembly of known IDs, with revision pins, resources and omissions |
 | Select from a frozen catalog | CLI `catalog-select`; Python `select_catalog_evidence` | Read-only | Presents scoped entries for agent selection, then delivers pinned evidence and optional decision cards within the requested budgets. See [catalog selection](../catalog-selection.md) |
@@ -143,6 +145,12 @@ backend and scenario. `collect`, `read` and `resource` can also open known IDs
 in a selected checkout or store.
 
 ## Discovery and reading
+
+For an explicit component-driven optimization, see the
+[opt-in CLI directory](plugins/runtime-protocol.md#optimization-components).
+Discovery and status hints are read-only. Opening a session knowledge directory
+or citing a file records a delivery under the existing session lock.
+The default plugin and session commands keep their original output.
 
 ### Discover MLX hardware — doctor --backend mlx
 
@@ -634,6 +642,43 @@ Identifiers, including revisions and protocol references, are limited to
 references the original reservation by operation and attempt ID. The entire
 replay file, including native line endings, must fit within 4 MiB.
 
+### Settle one synchronous CPU round
+
+The opt-in [CPU example](../../trace/stream_pool_cpu/settlement.md) creates an
+isolated project, baseline, diagnosis and one synchronous candidate submission.
+It requires Git, Python with InferRSI installed and local loopback access. Use
+a fresh directory outside all existing pool, session and project roots.
+
+```bash
+python trace/stream_pool_cpu/settle.py "$case_root"
+```
+
+The example writes the reservation and settlement under
+`pool/control/operation.json`, public Manager responses and CLI outputs under
+`evidence/`, and the accounting summary in `report.json`. The independent
+negative control changes only the attempt ID. The bound request returns
+`0 / observed`, the uncommitted attempt returns `2 / pending`, and the
+corresponding native wait rejects the unknown attempt. Synthetic contract data,
+not a hardware result. No pool promotion, Final or publication occurs.
+
+### Rehearse a single CPU Final
+
+The [Slice 2.3 example](../../trace/stream_pool_cpu/final.md) creates one
+CPU search, reserves one Final under the search ID and verifies the result
+through the existing two-slot projection. The second slot stays idle.
+
+```bash
+python trace/stream_pool_cpu/rehearse.py "$new_root" --case lost-reply
+python trace/stream_pool_cpu/rehearse.py "$new_root" --reconcile
+```
+
+Use a fresh private directory for each search. Supply every other existing
+pool, work and session root with repeated `--exclude-root` arguments in the
+same order on both commands. Readback never dispatches a Final. Check
+`report.json` and the current `final-pool/control/final/<search_id>/operation.json`
+before interpreting a missing response. Synthetic contract data, not a hardware
+result. The independent holdouts are simulated and publication is disabled.
+
 ### Collect settled service records
 
 Stop all writers or use an offline copy of each single-stage service
@@ -957,7 +1002,8 @@ snapshot pinned at startup. The campaign Dashboard remains available through
 
 - **Measure the value of knowledge.** Start with `inferrsi benchmarks compare --help`
   and follow `next_action`. The default comparison uses Qwen denoising and MoE
-  forward in independent on/off sessions. See the [comparison workflow](../benchmarks/benchmark-comparison.md).
+  forward in independent on/off sessions. For plain Codex vs Codex with InferRSI,
+  use `--focus inferrsi`. See the [comparison workflow](../benchmarks/benchmark-comparison.md).
 - **Optimize your project.** Use `inferrsi session` in the current Agent
   conversation. Collect the quantitative performance target, benchmark, accuracy
   bound, scripts and budget through [task intake](task-intake.md). Read back

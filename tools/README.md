@@ -151,6 +151,11 @@ Run `python -m pytest tests/repository -k doc_navigation` to include the Ready j
 
 ## Governance
 
+Ready CI uses the [pytest partition helper](../tests/repository/ready_shards.py)
+inside the test suite. It writes finished node IDs under `RUNNER_TEMP` and
+checks downloaded reports against the checkout. Exercise it with
+`python -m pytest tests/repository/test_ready_shards.py tests/repository/test_ci_pytest_reports.py`.
+
 Repository maintainers · maintained. Read Git, event payloads, policy and optionally GitHub
 metadata. The trusted runner may fetch revisions and report checks with CI permissions.
 Never use a proposed checkout to decide its own policy. Stop on missing inputs or uncertain
@@ -203,6 +208,11 @@ Run `python tools/evidence/validate_evidence.py` and `python -m pytest tests/rep
 
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
+| [evidence/task_profile.py](evidence/task_profile.py) | support | Check task spans and compute wall time and request percentiles for the trace view | — |
+| [evidence/search_path.py](evidence/search_path.py) | support | Bind reviewed optimization logs to the selected search and read receipts | — |
+| [evidence/trace_feedback.py](evidence/trace_feedback.py) | module | Aggregate explicitly selected counts-only feedback locally | — |
+| [evidence/case_catalog.py](evidence/case_catalog.py) | support | Read declared trace cases and historical exploratory scores | — |
+| [evidence/trace_view.py](evidence/trace_view.py) | module | Build a [local trace review](../trace/README.md) in a new directory from checked records, Qwen HTTP baseline receipts and optional A2 summaries | — |
 | [evidence/validate_evidence.py](evidence/validate_evidence.py) | file | Check local inventory, layout and content hashes | `validate_evidence.py` |
 | [evidence/evidence_inventory.json](evidence/evidence_inventory.json) | input | Registered evidence for inventory validation | `evidence_inventory.json` |
 | [evidence/verify_evidence_archive.py](evidence/verify_evidence_archive.py) | file | Inspect metadata or verify selected archive bytes | `verify_evidence_archive.py` |

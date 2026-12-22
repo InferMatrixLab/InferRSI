@@ -190,6 +190,10 @@ def build_bundle(
         launcher = plugin / "skills/inferrsi/scripts/inferrsi.py"
         launcher.parent.mkdir(parents=True, exist_ok=True)
         shared_launcher = project / "plugins/inferrsi/skills/inferrsi/scripts/inferrsi.py"
+        guide = Path("skills/inferrsi/references/optimization-components.md")
+        if not (plugin / guide).is_file():
+            (plugin / guide).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(project / "plugins/inferrsi" / guide, plugin / guide)
         entrypoint = (project / "plugins/_shared/compact_runtime.py"
                       if compact_runtime else shared_launcher)
         shutil.copyfile(entrypoint, launcher)

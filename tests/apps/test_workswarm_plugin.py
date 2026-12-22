@@ -52,6 +52,49 @@ def adapter(monkeypatch):
     return runpy.run_path(str(PROJECT / "plugins/workswarm/inferrsi/tools/knowledge_tool.py"))
 
 
+@pytest.mark.parametrize("resource", ["SKILL.md", "--session", "-a=b/../SKILL.md", "--resource=x"])
+def test_read_replays_resource_continuation(adapter, monkeypatch, resource):
+    from inferrsi.apps.workflows.knowledge import read_continuation
+
+    ref, revision = "package:demo", "sha256:" + "a" * 64
+    args = SimpleNamespace(id=ref, resource=resource, skill_root=None, store=None, session=None,
+                           search_ref=None, installed_library=False)
+    read = adapter["_read"]
+    calls = []
+
+    def launch(argv):
+        calls.append(argv)
+        if len(calls) == 1:
+            page = {"revision": revision, "next_byte_range": [1000, 2]}
+            return {"next_read_args": read_continuation(args, page)}
+        return {"content": "end"}
+
+    monkeypatch.setitem(read.__globals__, "_run", launch)
+    request = adapter["_pack_read"](["read", ref, "--revision", revision, "--resource", resource])
+    first = read(**request)
+    assert read(**first["next_read"]) == {"content": "end"}
+    assert calls == [
+        ["read", f"--revision={revision}", f"--resource={resource}", "--", ref],
+        ["read", f"--revision={revision}", "--omit-resources", f"--resource={resource}",
+         "--byte-range", "1000", "2", "--", ref],
+    ]
+
+
+@pytest.mark.parametrize("options", [
+    ["--resource=-a", "--resource", "other"],
+    ["--resource="],
+    ["--resource= "],
+    ["--resource-other=-a"],
+    ["--layer=core"],
+    ["--resource=-a", "--byte-range", "0", "0"],
+    ["--resource=-" + "x" * 8192],
+])
+def test_pack_read_rejects_invalid_options(adapter, options):
+    revision = "sha256:" + "a" * 64
+    with pytest.raises((KeyError, ValueError)):
+        adapter["_pack_read"](["read", "package:demo", "--revision", revision, *options])
+
+
 def test_find_preserves_readable_matches_and_reports_omissions(adapter, monkeypatch):
     find, read_argv = adapter["_find"], adapter["_read_argv"]
     revision = "sha256:" + "a" * 64
@@ -218,6 +261,7 @@ def test_version_stamp_keeps_canonical_inputs_unchanged(tmp_path):
                  "plugins/_shared/compact_runtime.py",
                  "plugins/workswarm/inferrsi/tools/runtime_info_tool.py",
                  "plugins/workswarm/inferrsi/tools/knowledge_tool.py",
+                 "plugins/inferrsi/skills/inferrsi/references/optimization-components.md",
                  "plugins/inferrsi/skills/inferrsi/scripts/inferrsi.py", "LICENSE"):
         target = project / name
         target.parent.mkdir(parents=True, exist_ok=True)

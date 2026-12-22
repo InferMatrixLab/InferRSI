@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "case_id": "session_assist",
+  "name": "In-session knowledge assistance",
+  "kind": "example",
+  "entrypoint": "README.md",
+  "artifacts": []
+}

@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "case_id": "delegated_indexer",
+  "name": "Delegated Indexer search",
+  "kind": "example",
+  "entrypoint": "worker.py",
+  "artifacts": []
+}

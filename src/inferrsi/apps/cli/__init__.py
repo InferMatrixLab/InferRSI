@@ -8,10 +8,12 @@ import os
 import sqlite3
 import sys
 import warnings
+from contextlib import suppress
 from dataclasses import fields, replace
 from functools import partial
 from importlib.resources import files
 from pathlib import Path
+from time import perf_counter_ns
 
 from ...contracts.runspec import revision_matches as _revision_matches
 from ...harness.records.knowledge_capture import empty_collect_summary
@@ -20,6 +22,7 @@ from ...knowledge.atomic.source_catalog import BACKENDS, get_knowledge, list_kno
 from ..host.prepared_environment import inspect_environment
 from ..workflows.knowledge import knowledge_reader, read_continuation
 from ..workflows.knowledge import read as read_knowledge
+from . import box_search_profile
 from .arguments import (
     SUPPLIED,
     _read_parser,
@@ -360,78 +363,6 @@ def _ranking_configuration(path: Path) -> dict:
     return _policy_configuration(path, flag="--ranking-policy-file")
 
 
-def _box_search_profile(path: Path):
-    """Read and validate one enrolled BoxSearchProfile JSON file."""
-    from ...harness.executor.serving.box_search import (
-        BoxSearchProfile,
-        CompoundBoxSearchProfile,
-        compound_module_fields,
-    )
-
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("--box-profile must name a regular JSON file")
-    with path.open("rb") as stream:
-        raw = stream.read(65537)
-    if len(raw) > 65536:
-        raise ValueError("--box-profile exceeds 64 KiB")
-    try:
-        payload = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
-        raise ValueError("--box-profile must contain a UTF-8 JSON object") from error
-    if not isinstance(payload, dict):
-        raise ValueError("--box-profile must contain a UTF-8 JSON object")
-    compound = "modules" in payload
-    cls = CompoundBoxSearchProfile if compound else BoxSearchProfile
-    optional = {"create_module_roots", "companion_test_paths", "worker_check_evidence"}
-    if not compound:
-        optional = set()
-    optional.update(("round_qualification", "native_serve"))
-    expected = {field.name for field in fields(cls)}
-    if set(payload) - expected or expected - optional - set(payload):
-        missing = sorted(expected - optional - set(payload))
-        extra = sorted(set(payload) - expected)
-        detail = []
-        if missing:
-            detail.append("missing " + ", ".join(missing))
-        if extra:
-            detail.append("unexpected " + ", ".join(extra))
-        raise ValueError("--box-profile fields do not match BoxSearchProfile ("
-                         + "; ".join(detail) + ")")
-    for key in (
-        "id", "qualification", "device", "conditions_digest", "protocol_digest",
-        "workload", "participant", *(() if compound else ("module", "module_path")),
-    ):
-        value = payload[key]
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"--box-profile field {key!r} must be a non-empty string")
-    if compound:
-        payload.update(compound_module_fields(payload))
-    else:
-        targets = payload["targets"]
-        if (
-            not isinstance(targets, list)
-            or not targets
-            or any(not isinstance(item, str) or not item.strip() for item in targets)
-        ):
-            raise ValueError("--box-profile field 'targets' must be a non-empty string list")
-        payload["targets"] = tuple(targets)
-    reset_items = payload["reset_items"]
-    if (
-        not isinstance(reset_items, list)
-        or any(not isinstance(item, str) or not item.strip() for item in reset_items)
-    ):
-        raise ValueError("--box-profile field 'reset_items' must be a string list")
-    warmup = payload["warmup_requests"]
-    if type(warmup) is not int or warmup < 0:
-        raise ValueError("--box-profile field 'warmup_requests' must be a nonnegative integer")
-    qualification = payload.get("round_qualification")
-    if qualification is not None and (
-        not isinstance(qualification, str) or not qualification.strip()
-    ):
-        raise ValueError("--box-profile round_qualification must name qualification evidence")
-    return cls(**{**payload, "reset_items": tuple(reset_items)})
-
-
 def _session_box_enrollment_mode(session: Path | None) -> str | None:
     if session is None:
         return None
@@ -476,7 +407,7 @@ def _box_search_runtime(args):
     resolved_lease = resolve_box_lease_dir(lease_dir, require_env=True)
     profiles = {}
     for path in profile_paths:
-        profile = _box_search_profile(path)
+        profile = box_search_profile._box_search_profile(path)
         profiles[profile.registration] = profile
     return profiles, DeviceLease(resolved_lease)
 
@@ -511,8 +442,44 @@ def _optimization_session(
     return result
 
 
+def _registered_delivery(root, reference):
+    """Check registration against the control record without opening the receipt path."""
+    from ...harness.records.evidence import bounded_record_bytes
+    from ...harness.records.service_io import JSON_SIZE_LIMIT
+
+    if not isinstance(reference, dict) or not {"kind", "path"} <= reference.keys():
+        return False
+    raw, _ = bounded_record_bytes(root, "state.json", JSON_SIZE_LIMIT)
+    if raw is None:
+        return False
+    # Registration adds round and diagnosis bindings to the original receipt.
+    matches = [r for r in json.loads(raw)["contexts"] if r["path"] == reference["path"]]
+    return (len(matches) == 1 and reference.get("sha256") == matches[0].get("sha256")
+            and reference.items() <= matches[0].items())
+
+
+def _refresh_trace(args, action, start, *, reference=None):
+    # The CLI reply stays on stdout. Only committed session operations publish.
+    if os.environ.get("INFERRSI_AUTO_TRACE") == "0":
+        return
+    try:
+        end = perf_counter_ns()
+        if action in {"find", "read", "indexer-ticket"} and not _registered_delivery(
+            args.session, reference
+        ):
+            return
+        from ..views.trace_review import refresh
+
+        refresh(args.session, action, start, end)
+    except Exception:
+        with suppress(OSError, ValueError):
+            print("InferRSI: local trace unavailable. Session outcome preserved.", file=sys.stderr)
+
+
 def _session_command(args) -> int:
     from ..delivery import after_final
+
+    started = perf_counter_ns()
 
     if args.session_action == "start" and args.project_task:
         from .campaign_intake import start
@@ -523,7 +490,17 @@ def _session_command(args) -> int:
             return 2 if result.get("status") == "blocked" else 0
     else:
         result = _optimization_session(args)
-    _print(after_final(args, result))
+    if args.session_action not in {"status", "wait"}:
+        _refresh_trace(args, args.session_action, started)
+    view = after_final(args, result)
+    if args.command == "session" and args.session_action == "status" and args.round_receipt is None:
+        from .plugin import components_enabled
+
+        if components_enabled():
+            from .guidance import present
+
+            view = present(args.session, view)
+    _print(view)
     if args.command == "session" and "exit_code" in result:
         return result["exit_code"]
     return 2 if result.get("state") == "blocked" else 0
@@ -1218,6 +1195,18 @@ def main(
             else:
                 _print({"path": str(skill_resource(root, args.name, args.path))})
             return 0
+        if args.command == "knowledge" and args.knowledge_action == "directory":
+            from ...harness.manager.knowledge_directory import session_directory
+            from ...knowledge.atomic.catalog import open_catalog_selection
+            from ...knowledge.atomic.delivery import assemble_context_text
+            from ...knowledge.atomic.ranking_policy import managed_ranking_policy
+
+            _print(session_directory(
+                args.session, cite=args.cite,
+                catalog=lambda: open_catalog_selection(bundled_seal=bundled_seal),
+                ranking_policy_for=managed_ranking_policy, assemble_context=assemble_context_text,
+            ))
+            return 0
         if args.command in {"knowledge", "context"}:
             from .atomic_knowledge import AtomicKnowledgeCLI, decision_query
 
@@ -1278,7 +1267,10 @@ def main(
             if args.limit is None:
                 args.limit = DEFAULT_FIND_LIMIT
             if args.session is not None:
+                started = perf_counter_ns()
                 result = _session_find(args)
+                if not args.delegate_indexer:
+                    _refresh_trace(args, "find", started, reference=result.get("reference"))
             else:
                 result = run_find(args, bundled_seal=bundled_seal)
             result = with_retrieval_hints(
@@ -1486,7 +1478,9 @@ def main(
             )):
                 raise ValueError("--native and --target-* require --task")
             if args.session is not None:
+                started = perf_counter_ns()
                 result = _session_read(args)
+                _refresh_trace(args, "read", started, reference=result.get("reference"))
                 _print(result, canonical="decision_receipt" in result)
                 return 0
             if args.search_ref is not None:
@@ -1646,10 +1640,17 @@ def main(
             if args.session_action == "indexer-ticket":
                 from ..workflows.delegated_find import ticket_command
 
-                _print(ticket_command(args))
+                started = perf_counter_ns()
+                result = ticket_command(args)
+                _print(result)
+                if args.operation == "commit":
+                    _refresh_trace(args, "indexer-ticket", started,
+                                   reference=result.get("reference"))
                 return 0
             if args.session_action == "assist":
+                started = perf_counter_ns()
                 _print(_session_assist(args, parser(entry_protocol=entry_protocol)))
+                _refresh_trace(args, "assist", started)
                 return 0
             return _session_command(args)
 

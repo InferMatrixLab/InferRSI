@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "case_id": "qwen_image_http",
+  "name": "Qwen-Image 2.1 Turbo · HTTP baseline",
+  "kind": "diagnostic",
+  "entrypoint": "README.md",
+  "artifacts": [
+    "case_trace.json"
+  ]
+}

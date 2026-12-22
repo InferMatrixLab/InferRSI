@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import secrets
 import socket
 import stat
 import sys
@@ -41,6 +42,11 @@ from ...protocol import (
 from .config import parse_workload
 from .owned import OwnedLab
 from .participants import Participants, failure_entry
+from .vllm_entrypoint import (
+    BOX_COLLECTIVE_RPC_PATH,
+    CONTROL_TOKEN_ENV,
+    resolve_vllm_python,
+)
 from .worker_base import decode_json_rpc_value, encode_json_rpc_value
 
 _MANAGED_OPTIONS = frozenset(
@@ -944,7 +950,7 @@ class _HttpWorkerGroup:
             replies = self.lab._collective_rpc(
                 "box_group_rpc_json",
                 [payload_json],
-                deadline=command.deadline,
+                deadline=min(command.deadline, getattr(self.lab, "phase_deadline", math.inf)),
                 cancellation=cancellation,
             )
         except (OSError, BoxError, http.client.HTTPException) as error:
@@ -1067,9 +1073,13 @@ class NativeHttpVllmLab(OwnedLab):
         executable: str = "vllm",
         serve_args: tuple[str, ...] = (),
         wait_timeout: float = 10.0,
+        private_only: bool = False,
         abort_timeout: float = 5.0,
+        require_all_dp_rpc: bool = False,
     ):
         super().__init__(config, lease_id, launch)
+        if type(require_all_dp_rpc) is not bool:
+            raise ValueError("require_all_dp_rpc must be a bool")
         if (
             isinstance(wait_timeout, bool)
             or not isinstance(wait_timeout, (int, float))
@@ -1089,6 +1099,8 @@ class NativeHttpVllmLab(OwnedLab):
         self.port = port
         self.executable = executable
         self.serve_args = tuple(serve_args)
+        self.private_only = private_only
+        self.require_all_dp_rpc = require_all_dp_rpc
         self.wait_timeout = float(wait_timeout)
         self.abort_timeout = float(abort_timeout)
         self.base_url: str | None = None
@@ -1100,6 +1112,8 @@ class NativeHttpVllmLab(OwnedLab):
         self._isolated = False
         self._profiler_active = False
         self._pause_supports_clear_cache = True
+        self._collective_rpc_path = "/collective_rpc"
+        self._control_token: str | None = None
         self._last_drain_audit: dict[str, Any] | None = None
         self._active_cancellation: Event | None = None
 
@@ -1211,18 +1225,19 @@ class NativeHttpVllmLab(OwnedLab):
         path: str,
         *,
         payload: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
         deadline: float,
         cancellation: Event | None = None,
         preserve_complete: bool = False,
     ) -> tuple[int, Any]:
         body = None
-        headers: dict[str, str] = {}
+        req_headers: dict[str, str] = dict(headers) if headers else {}
         if payload is not None:
             body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-            headers["Content-Type"] = "application/json"
+            req_headers["Content-Type"] = "application/json"
         status, raw = self._request_raw(
-            method, path, body=body, headers=headers, deadline=deadline, cancellation=cancellation,
-            preserve_complete=preserve_complete,
+            method, path, body=body, headers=req_headers, deadline=deadline,
+            cancellation=cancellation, preserve_complete=preserve_complete,
         )
         if not raw:
             return status, None
@@ -1236,17 +1251,24 @@ class NativeHttpVllmLab(OwnedLab):
     def _collective_rpc(
         self,
         method: str,
-        args: list[str],
+        args: list[Any],
         *,
         deadline: float,
         cancellation: Event | None = None,
         allow_missing_route: bool = False,
     ) -> list[Any]:
         timeout = _remaining(deadline, cancellation)
+        route = self._collective_rpc_path
+        headers: dict[str, str] | None = None
+        if route == BOX_COLLECTIVE_RPC_PATH:
+            if not self._control_token:
+                raise BoxError("in_doubt", "Box all-DP control token is missing")
+            headers = {"Authorization": f"Bearer {self._control_token}"}
         status, body = self._request_json(
             "POST",
-            "/collective_rpc",
+            route,
             payload={"method": method, "args": args, "kwargs": {}, "timeout": timeout},
+            headers=headers,
             deadline=deadline,
             cancellation=cancellation,
             preserve_complete=method == "box_group_rpc_json",
@@ -1254,12 +1276,12 @@ class NativeHttpVllmLab(OwnedLab):
         if status in (404, 405) and allow_missing_route:
             raise BoxError(
                 "restart_required",
-                "vLLM server missing public /collective_rpc endpoint "
+                f"vLLM server missing {route} endpoint "
                 "(requires VLLM_SERVER_DEV_MODE=1)",
             )
         if status != 200 or not isinstance(body, dict) or not isinstance(body.get("results"), list):
             raise BoxError(
-                "in_doubt", f"native /collective_rpc ({method}) returned HTTP {status}"
+                "in_doubt", f"native {route} ({method}) returned HTTP {status}"
             )
         return body["results"]
 
@@ -1273,9 +1295,15 @@ class NativeHttpVllmLab(OwnedLab):
             return False
 
     def _probe_openapi(self, deadline: float) -> None:
+        self._collective_rpc_path = "/collective_rpc"
         try:
             status, spec = self._request_json("GET", "/openapi.json", deadline=deadline)
         except (OSError, http.client.HTTPException, BoxError) as exc:
+            if self.require_all_dp_rpc:
+                raise BoxError(
+                    "restart_required",
+                    f"vLLM /openapi.json unavailable to verify {BOX_COLLECTIVE_RPC_PATH} support",
+                ) from exc
             if self.config.prefix_caching_enabled:
                 raise BoxError(
                     "restart_required",
@@ -1285,6 +1313,11 @@ class NativeHttpVllmLab(OwnedLab):
             self._pause_supports_clear_cache = False
             return
         if status == 404 or not isinstance(spec, dict):
+            if self.require_all_dp_rpc:
+                raise BoxError(
+                    "restart_required",
+                    f"vLLM /openapi.json unavailable to verify {BOX_COLLECTIVE_RPC_PATH} support",
+                )
             if self.config.prefix_caching_enabled:
                 raise BoxError(
                     "restart_required",
@@ -1297,6 +1330,11 @@ class NativeHttpVllmLab(OwnedLab):
             raise BoxError("restart_required", f"vLLM /openapi.json returned HTTP {status}")
         paths = spec.get("paths")
         if not isinstance(paths, dict):
+            if self.require_all_dp_rpc:
+                raise BoxError(
+                    "restart_required",
+                    f"vLLM /openapi.json missing paths to verify {BOX_COLLECTIVE_RPC_PATH} support",
+                )
             if self.config.prefix_caching_enabled:
                 raise BoxError(
                     "restart_required",
@@ -1312,6 +1350,14 @@ class NativeHttpVllmLab(OwnedLab):
                     "restart_required",
                     f"vLLM server missing required public control endpoint {route}",
                 )
+        box_rpc_entry = paths.get(BOX_COLLECTIVE_RPC_PATH)
+        if isinstance(box_rpc_entry, dict) and "post" in box_rpc_entry:
+            self._collective_rpc_path = BOX_COLLECTIVE_RPC_PATH
+        elif self.require_all_dp_rpc:
+            raise BoxError(
+                "restart_required",
+                f"vLLM server missing {BOX_COLLECTIVE_RPC_PATH} endpoint for all-DP RPC",
+            )
         pause_entry = paths.get("/pause")
         pause_post = pause_entry.get("post") if isinstance(pause_entry, dict) else None
         raw_params = pause_post.get("parameters") if isinstance(pause_post, dict) else None
@@ -1505,6 +1551,7 @@ class NativeHttpVllmLab(OwnedLab):
             ("GET", "/is_paused", None),
             ("GET", "/openapi.json", None),
             ("POST", "/collective_rpc", b"{}"),
+            ("POST", BOX_COLLECTIVE_RPC_PATH, b"{}"),
             ("POST", "/pause?mode=wait", None),
             ("POST", "/resume", None),
             ("POST", "/abort_requests", b"{}"),
@@ -1540,6 +1587,8 @@ class NativeHttpVllmLab(OwnedLab):
         self._participants = None
         self._last_drain_audit = None
         self._pause_supports_clear_cache = True
+        self._collective_rpc_path = "/collective_rpc"
+        self._control_token = secrets.token_hex(32)
         self._stop_proxy()
 
         probe_len = len(str(Path(tempfile.gettempdir()) / "bx-h-12345678" / "v.sock").encode())
@@ -1548,8 +1597,10 @@ class NativeHttpVllmLab(OwnedLab):
         directory = Path(self._temporary.name)
         os.chmod(directory, 0o700)
         env_path = directory / "env.json"
+        launch_env = dict(self.config.effective_env())
+        launch_env[CONTROL_TOKEN_ENV] = self._control_token
         env_path.write_text(
-            json.dumps({"env": self.config.effective_env()}, separators=(",", ":")),
+            json.dumps({"env": launch_env}, separators=(",", ":")),
             encoding="utf-8",
         )
         env_path.chmod(0o600)
@@ -1568,10 +1619,13 @@ class NativeHttpVllmLab(OwnedLab):
                 raise BoxError("in_doubt", "native vLLM frontend failed to prove readiness")
 
             self._verify_uds_boundary()
-            self._proxy = _InferenceProxy(self._uds_path, self.port or 0, lambda: self._isolated)
-            self._port = self._proxy.port
-            self.base_url = f"http://127.0.0.1:{self._port}"
-            self._verify_inference_isolation(deadline)
+            if not self.private_only:
+                self._proxy = _InferenceProxy(
+                    self._uds_path, self.port or 0, lambda: self._isolated,
+                )
+                self._port = self._proxy.port
+                self.base_url = f"http://127.0.0.1:{self._port}"
+                self._verify_inference_isolation(deadline)
 
             if self.is_paused(deadline) is not False:
                 raise BoxError("in_doubt", "native vLLM server started in paused state")
@@ -1671,6 +1725,8 @@ class NativeHttpVllmLab(OwnedLab):
         self._port = None
         self._uds_path = None
         self._profiler_active = False
+        self._collective_rpc_path = "/collective_rpc"
+        self._control_token = None
         return super().cleanup(deadline)
 
     def isolate(self) -> None:
@@ -2045,7 +2101,7 @@ class NativeHttpVllmLab(OwnedLab):
 
 
 def _exec_main(argv: list[str]) -> None:
-    """Exec ``vllm serve`` with VLLM_SERVER_DEV_MODE=1 and zero sitecustomize/core_hook."""
+    """Exec ``vllm serve`` with dev mode and the all-DP RPC wrapper when applicable."""
     config_path = Path(argv[1])
     launch = json.loads(config_path.read_text(encoding="utf-8"))
     environment = {**os.environ, **launch["env"]}
@@ -2057,7 +2113,24 @@ def _exec_main(argv: list[str]) -> None:
     environment["PYTHONPATH"] = os.pathsep.join(paths)
     environment["VLLM_SERVER_DEV_MODE"] = "1"
     environment["VLLM_ALLOW_RUNTIME_LORA_UPDATING"] = "0"
-    os.execvpe(argv[2], argv[2:], environment)
+    target_python = (
+        resolve_vllm_python(argv[2], environment.get("PATH"))
+        if argv[3:4] == ["serve"] and environment.get(CONTROL_TOKEN_ENV)
+        else None
+    )
+    if target_python is not None:
+        os.execvpe(
+            target_python,
+            [
+                target_python,
+                "-m",
+                "inferrsi.box.repos.vllm_common.vllm_entrypoint",
+                *argv[3:],
+            ],
+            environment,
+        )
+    else:
+        os.execvpe(argv[2], argv[2:], environment)
 
 
 if __name__ == "__main__":

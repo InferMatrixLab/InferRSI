@@ -29,8 +29,10 @@ details, inject credentials securely at runtime and review artifacts for leaks.
 
 `image` is optional for the control CLI and required to run PNG quality tests.
 Synthetic benchmark scripts belong in `tests/fixtures/`; historical validator
-snapshots in `tests/fixtures/legacy/` remain byte-for-byte frozen. Current model examples are the three Qwen scripts under `examples/`. The
-[CPU external-service walkthrough](../examples/external_service_cpu/README.md)
+snapshots in `tests/fixtures/legacy/` remain byte-for-byte frozen. The
+[`trace/`](../trace/) directory contains runnable protocols and examples,
+including the Qwen B300 runner and validators. The
+[CPU external-service walkthrough](../trace/external_service_cpu/README.md)
 is a runnable integration example, with its verifier under `tests/repository/`;
 it does not qualify a model or measure an accelerator.
 
@@ -338,6 +340,14 @@ helpers and CLI reads without installing any inference engine.
 The ready test and installed-package jobs cover the declared minimum Python
 3.10 alongside Python 3.11. This matrix does not certify later Python releases
 or accelerator runtime compatibility.
+
+Ready runs parallel pytest in three module groups per Python version. Each
+`ready-pytest-<python>-parallel-<group>` artifact contains JUnit and log output,
+plus the finished node IDs on success. The two required `full-check` jobs wait
+for the entire matrix. Each compares its interpreter's reports with a fresh
+unsharded collection, rejects missing, repeated or misplaced items and runs the
+serial suite on its own runner. The separate architecture check remains advisory.
+This trades extra runner starts and collection work for shorter elapsed time.
 
 The ready `host-compatibility` jobs on Windows and macOS are **advisory and
 non-blocking**. They continue to run the selected host tests and installed-wheel

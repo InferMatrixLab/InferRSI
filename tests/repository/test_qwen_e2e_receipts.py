@@ -1,13 +1,23 @@
 import hashlib
 import json
+import re
 import shutil
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from qwen_image import test_user_journey as journey
+from qwen_image.sampling_trace import SamplingTraceExtension
 
-from e2e.qwen_image import test_user_journey as journey
-from e2e.qwen_image.sampling_trace import SamplingTraceExtension
+from inferrsi.apps.cli.arguments import parser
+
+
+def test_case_imports_leave_the_standard_library_trace_available():
+    import trace
+
+    assert trace.Trace.__module__ == "trace" and not hasattr(trace, "__path__")
+    assert journey.CASE == Path(__file__).resolve().parents[2] / "trace/qwen_image"
 
 
 def scheduler_trace(timesteps):
@@ -147,7 +157,7 @@ def test_retest_binds_measured_source_and_grid(tmp_path, monkeypatch, e2e_case, 
         assert calls[-1] == "candidate"
 
 
-@pytest.mark.parametrize("case", ["distinct", "repeated", "summary_only"])
+@pytest.mark.parametrize("case", ["distinct", "legacy", "repeated", "summary_only", "sequential"])
 def test_optimize_requires_distinct_measured_snapshots(tmp_path, monkeypatch, case):
     project = tmp_path / "project"
     source = project / "vllm_omni" / "model.py"
@@ -176,12 +186,16 @@ def test_optimize_requires_distinct_measured_snapshots(tmp_path, monkeypatch, ca
             shutil.copytree(project, snapshot)
             digests = {"baseline": journey.source_digest(baseline, sources),
                        "candidate": journey.source_digest(snapshot, sources)}
-            journey.write_json(campaign / "plan.json", {
+            plan = {
                 "task_source": "project", "working_candidate": str(project),
                 "round_mode": "exact", "round_limit": 1, "candidate_includes": sources,
                 "baseline_path": "frozen/baseline", "candidate_name": "candidate",
                 "baseline_sha256": digests["baseline"], "evaluation_settings": settings,
-            })
+            }
+            if case != "legacy":
+                protocol = "reference_then_candidate" if case == "sequential" else "abba"
+                plan["comparison"] = {"protocol": protocol}
+            journey.write_json(campaign / "plan.json", plan)
             record = {"path": "round-01", "candidate_sha256": digests["candidate"],
                       "assessment": {"status": "completed", "quality_passed": True,
                                      "metrics": {"baseline": 100, "candidate": 90}}}
@@ -209,12 +223,13 @@ def test_optimize_requires_distinct_measured_snapshots(tmp_path, monkeypatch, ca
             })
 
     monkeypatch.setattr(journey, "run_logged", write_campaigns)
-    if case == "repeated":
-        with pytest.raises(ValueError, match="Loop 2 did not deliver a new measured snapshot"):
-            journey.optimize(project, tmp_path, output, timeout=1)
-        return
-    if case == "summary_only":
-        with pytest.raises(ValueError, match="Loop 2 has missing or invalid original measurement"):
+    errors = {
+        "repeated": "Loop 2 did not deliver a new measured snapshot",
+        "summary_only": "Loop 2 has missing or invalid original measurement",
+        "sequential": "Loop 1 requires AB/BA measurement receipts",
+    }
+    if case in errors:
+        with pytest.raises(ValueError, match=errors[case]):
             journey.optimize(project, tmp_path, output, timeout=1)
         return
     loops = journey.optimize(project, tmp_path, output, timeout=1)
@@ -242,11 +257,9 @@ def test_optimize_requires_distinct_measured_snapshots(tmp_path, monkeypatch, ca
         assert receipt["measurements"]["candidate"]["median_ms"] == 80
 
 
-def test_optimize_reports_missing_round_receipts(tmp_path, monkeypatch):
-    project = tmp_path / "project"
-    package = project / "vllm_omni"
-    package.mkdir(parents=True)
-    (package / "model.py").write_text("BASELINE = True\n", encoding="utf-8")
+def test_optimize_uses_live_session_commands_and_reports_blocked_launch(
+    tmp_path, monkeypatch, e2e_case,
+):
     output = tmp_path / "receipts"
     output.mkdir()
 
@@ -256,4 +269,28 @@ def test_optimize_reports_missing_round_receipts(tmp_path, monkeypatch):
 
     monkeypatch.setattr(journey, "run_logged", blocked_launch)
     with pytest.raises(ValueError, match="Loop 1 did not produce campaign receipts"):
-        journey.optimize(project, tmp_path, output, timeout=1)
+        journey.optimize(e2e_case, tmp_path, output, timeout=1)
+
+    # Parse the commands actually delivered to Codex without starting a session.
+    prompt = (output / "request.txt").read_text(encoding="utf-8")
+    assert all(flag in prompt for flag in ("--target-review", "--intake", "--prepare-intake"))
+    start, diagnose, submit = re.findall(r"`inferrsi ([^`]+)`", prompt)
+    cli = parser()
+    session = ["--session", "loop-01"]
+    plan = cli.parse_args([
+        *start.split(), *session, "--repo", "project", "--protocol", "protocol",
+        "--instructions", "TASK.md", "--max-minutes", "3", "--evaluation-timeout-seconds", "4",
+        "--target-review", "review.json", "--intake", "intake.json", "--prepare-intake",
+    ])
+    assert plan.session_action == "start" and plan.project_task
+    assert (plan.comparison, plan.rounds, plan.round_mode, plan.include) == (
+        "abba", 1, "exact", ["vllm_omni"],
+    )
+    diagnosis = cli.parse_args([
+        *diagnose.split(), *session, "--bottleneck", "test", "--evidence", "profile.txt",
+    ])
+    assert diagnosis.session_action == "diagnose"
+    trial = cli.parse_args([
+        *submit.split(), *session, "--candidate", "project", "--hypothesis", "test",
+    ])
+    assert trial.session_action == "round"
