@@ -190,8 +190,6 @@ async function checkFeedbackTransfer(options, sessionId) {
     const args = ['export', '--input', 'campaign', '--output', output];
     assert.equal((await run({ operation: 'cli', args })).exitCode, 0);
 
-    // The SSH fixture only echoes commands. Replay the verified request here, never
-    // execute a command supplied by a client connected to the test server.
     const archive = readFileSync(path.join(bundle, 'remote-runtime.zip')).toString('base64');
     const metadata = require(path.join(bundle, 'package.json')).inferrsiRemoteRuntime;
     const request = { mode: 'cli', repository: root, args, archive,
@@ -203,7 +201,6 @@ async function checkFeedbackTransfer(options, sessionId) {
       { cwd: root, input: JSON.stringify(request), encoding: 'utf8', timeout: 45000 });
     assert.equal(result.status, 0, result.stderr);
 
-    // Consent belongs to the caller. Only an explicit yes permits SFTP access.
     const names = ['artifacts.json', 'campaign-result.json', 'report.html', 'report.md'];
     files.set(output, { directory: true });
     for (const name of names) {
