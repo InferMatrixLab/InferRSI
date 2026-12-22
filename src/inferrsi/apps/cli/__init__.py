@@ -514,18 +514,19 @@ def _session_command(args) -> int:
     if args.session_action not in {"status", "wait"}:
         _refresh_trace(args, args.session_action, started)
     view = after_final(args, result)
-    if agent_trace.enabled():
-        from .orchestration import present
+    with suppress(Exception):
+        if agent_trace.enabled():
+            from .orchestration import present
 
-        view = present(args, view)
-    elif (args.command == "session" and args.session_action == "status"
-          and args.round_receipt is None):
-        from .plugin import components_enabled
+            view = present(args, view)
+        elif (args.command == "session" and args.session_action == "status"
+              and args.round_receipt is None):
+            from .plugin import components_enabled
 
-        if components_enabled():
-            from .guidance import present
+            if components_enabled():
+                from .guidance import present
 
-            view = present(args.session, view)
+                view = present(args.session, view)
     _print(view)
     if args.command == "session" and "exit_code" in result:
         return result["exit_code"]

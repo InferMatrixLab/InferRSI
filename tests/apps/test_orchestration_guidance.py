@@ -203,3 +203,39 @@ def test_observer_opt_in_failure_preserves_completed_receipt(tmp_path, monkeypat
     assert present(SimpleNamespace(session=tmp_path, session_action="status"), receipt) is receipt
     assert present_work_end(tmp_path, {}, receipt) is receipt
     assert not (tmp_path / agent_trace.FILENAME).exists()
+
+
+@pytest.mark.parametrize("mode", ["default", "guidance_only", "trace_error", "guidance_error"])
+def test_cli_status_keeps_completed_result_on_opt_in_error(tmp_path, monkeypatch, capsys, mode):
+    from inferrsi.apps import cli
+    from inferrsi.apps.cli import plugin
+
+    (tmp_path / "plan.json").write_text(json.dumps(_PLAN), encoding="utf-8")
+    (tmp_path / "state.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "0" if mode == "default" else "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1" if mode == "trace_error" else "0")
+    receipt = {"state": "needs_baseline", "exit_code": 0}
+    calls = []
+
+    def unavailable():
+        raise OSError("unavailable")
+
+    def complete(args):
+        calls.append(args.session_action)
+        if mode == "trace_error":
+            monkeypatch.setattr(agent_trace, "enabled", unavailable)
+        elif mode == "guidance_error":
+            monkeypatch.setattr(plugin, "components_enabled", unavailable)
+        return dict(receipt)
+
+    monkeypatch.setattr(cli, "_optimization_session", complete)
+    assert cli.main(["session", "status", "--session", str(tmp_path)]) == 0
+    assert calls == ["status"]
+    output = capsys.readouterr().out
+    if mode == "guidance_only":
+        view = json.loads(output)
+        assert view["receipt"] == receipt
+        assert view["agent_guidance"]["suggestions"] == ["establish_baseline"]
+    else:
+        assert output == json.dumps(receipt, indent=2) + "\n"
+    assert not (tmp_path / agent_trace.FILENAME).exists()
