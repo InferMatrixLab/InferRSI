@@ -203,6 +203,24 @@ def test_foreign_supplementary_link_cannot_change_a_registered_skill_state(check
     assert _entry(load_searchspace_index(checkout), checkout, SUPP).state == "supplementary"
 
 
+def test_synthetic_unknown_owner_preserves_unknown_state(checkout):
+    unknown_id = "synthetic-unknown-owner"
+    rel_dir = f"systems/platforms/host/{unknown_id}"
+    skill_path = checkout / LIBRARY / rel_dir / "SKILL.md"
+    skill_path.parent.mkdir(parents=True)
+    skill_path.write_text(
+        f"---\nname: {unknown_id}\ndescription: Synthetic unmapped skill.\n---\n# Synthetic\n",
+        encoding="utf-8",
+    )
+    registry = _read_json(checkout / CATALOG)
+    registry["skills"][unknown_id] = {"path": rel_dir, "backend": "common"}
+    (checkout / CATALOG).write_text(json.dumps(registry), encoding="utf-8")
+    _generate(checkout)
+    entry = _entry(load_searchspace_index(checkout), checkout, unknown_id)
+    assert entry.state == "unknown"
+    assert entry.coordinates == set()
+
+
 @pytest.mark.parametrize("legacy_sidecar", (False, True))
 def test_exclusion_metadata_alone_stales_the_index_and_yields_conflict(checkout, legacy_sidecar):
     path = checkout / LIBRARY / _registered_path(checkout, GRAPH)
