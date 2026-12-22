@@ -16,7 +16,6 @@ from ...evaluator import service_evidence
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, private_git_environment, retain
-from ..device_lease import DeviceLease, resolve_box_lease_dir
 from ..launch_records import LaunchRecord, observe
 from ._plan import cold_device, is_private_service_snapshot, retain_service_revision
 from .profile_receipt import (
@@ -60,13 +59,15 @@ SHORT_CHECK_DOMAIN_CLEAR = frozenset({"not_spawned", "recorded_empty", "observed
 def execute_service_attempt(
     root, directory, plan, pending, deadline, *, final_baseline=None,
     managed_search=None, cancellation=None, before_runtime=None, resident_cold=False,
-    progress=None,
+    progress=None, device_lease=None,
 ):
     """Run the frozen stages against an independently started or owned search service."""
     device = cold_device(plan["evaluation_settings"])
     if device and (managed_search is not None or resident_cold or plan.get("box_round")):
         raise ValueError("Cold device precheck requires an independent service")
-    lease = DeviceLease(resolve_box_lease_dir()).guard(device) if device else nullcontext()
+    if device and device_lease is None:
+        raise ValueError("Cold device precheck requires a manager-provided lease")
+    lease = device_lease.guard(device) if device else nullcontext()
     with lease as proof:
         result = _execute_stages(
             root, directory, plan, pending, deadline, final_baseline=final_baseline,

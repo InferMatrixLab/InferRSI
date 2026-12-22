@@ -18,6 +18,7 @@ from inferrsi.harness.manager import (
     DiagnoseSession,
     EvaluateSessionRound,
     StartProjectSession,
+    _service_stages,
     run_session,
 )
 from inferrsi.knowledge.atomic.ranking_policy import managed_ranking_policy
@@ -46,6 +47,8 @@ def test_managed_service_is_excluded_before_launch(tmp_path):
     plan = {"evaluation_settings": prepare.settings("pocl-cpu")}
     with pytest.raises(ValueError, match="independent service"):
         _attempt.execute_service_attempt(tmp_path, tmp_path, plan, {}, 0, managed_search=object())
+    with pytest.raises(ValueError, match="manager-provided lease"):
+        _attempt.execute_service_attempt(tmp_path, tmp_path, plan, {}, 0)
 
 
 @pytest.mark.parametrize("clean", [True, False, None])
@@ -61,7 +64,7 @@ def test_only_verified_cleanup_releases_the_guard(tmp_path, monkeypatch, clean):
 
     monkeypatch.setattr(_attempt, "_execute_stages", stages)
     plan = {"evaluation_settings": prepare.settings(device)}
-    _attempt.execute_service_attempt(tmp_path, tmp_path, plan, {}, 0)
+    _service_stages.execute_attempt(tmp_path, tmp_path, plan, {}, 0)
     if clean:
         with lease.acquire(device):
             pass
@@ -184,7 +187,7 @@ def _run(root, monkeypatch, fault):
     }
     attempt = root / "attempt"
     attempt.mkdir()
-    return _attempt.execute_service_attempt(root, attempt, plan, pending, time.time() + 120)
+    return _service_stages.execute_attempt(root, attempt, plan, pending, time.time() + 120)
 
 
 @LIVE
