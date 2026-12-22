@@ -222,17 +222,22 @@ def _host_bindings(nodes, receivers):
 
 
 def _calls(method):
+    exits = (ast.Return, ast.Raise, ast.Break, ast.Continue)
+
+    def guard(kind, test):
+        return kind, ast.dump(test), tuple(n.id for n in ast.walk(test) if isinstance(n, ast.Name))
+
     def visit(node, guards):
         if isinstance(node, ast.Call):
             yield node, guards
         for field, value in ast.iter_fields(node):
             path = guards
             if isinstance(node, (ast.If, ast.IfExp)) and field in ("body", "orelse"):
-                path += ((field, ast.dump(node.test)),)
+                path += (guard(field, node.test),)
             if isinstance(node, ast.While) and field in ("body", "orelse"):
-                path += (("while-" + field, ast.dump(node.test)),)
+                path += (guard("while-" + field, node.test),)
             if isinstance(node, ast.For) and field == "body":
-                path += (("for", ast.dump(node.iter)),)
+                path += (("for", ast.dump(node.iter), ()),)
             if isinstance(value, ast.AST):
                 yield from visit(value, path)
             elif isinstance(value, list):
@@ -240,10 +245,13 @@ def _calls(method):
                     if isinstance(item, ast.AST):
                         yield from visit(item, path)
                         if isinstance(node, ast.BoolOp):
-                            path += ((type(node.op).__name__, ast.dump(item)),)
+                            path += (guard(type(node.op).__name__, item),)
+                        if isinstance(item, ast.If):
+                            for branch in ("body", "orelse"):
+                                if any(isinstance(s, exits) for s in getattr(item, branch)):
+                                    path += (guard("exit-" + branch, item.test),)
 
-    for statement in method.body:
-        yield from visit(statement, ())
+    yield from visit(ast.Module(body=method.body, type_ignores=[]), ())
 
 
 def _forwarded_method(method):
@@ -262,11 +270,25 @@ def _forwarded_method(method):
     return None
 
 
+def _retains_guards(original, current):
+    """Additional conditions may narrow execution without removing an existing guard."""
+    index = 0
+    for guard in current:
+        if index < len(original) and guard == original[index]:
+            index += 1
+        elif guard[0] not in ("body", "orelse", "exit-body", "exit-orelse"):
+            return False
+    return index == len(original)
+
+
 def _host_body(method, baseline, scope, functions, peers, fields, wrappers, forwarded, reachable):
     nodes = list(_nodes(method))
     old = list(_nodes(baseline)) if baseline else []
     aliases = _aliases(method, rows=None)
-    inherited = Counter((ast.dump(n), guards) for n, guards in _calls(baseline)) if baseline else {}
+    inherited = {}
+    if baseline:
+        for call, guards in _calls(baseline):
+            inherited.setdefault(ast.dump(call), []).append(guards)
     calls = dict(_calls(method))
     receivers = set()
     for call, guards in calls.items():
@@ -283,16 +305,14 @@ def _host_body(method, baseline, scope, functions, peers, fields, wrappers, forw
             original.func.value = ast.parse(receiver, mode="eval").body
             if callee in wrappers and not call.keywords:
                 original.func.attr = wrappers[callee]
-        key = ast.dump(original)
-        path = guards
-        while path and not inherited.get((key, path)) and path[-1][0] in ("body", "orelse"):
-            path = path[:-1]
-        match = key, path
-        if inherited.get(match):
-            inherited[match] -= 1
+        paths = inherited.get(ast.dump(original), ())
+        path = next((p for p in paths if _retains_guards(p, guards)), None)
+        if path is not None:
+            paths.remove(path)
             if callee in wrappers:
                 forwarded.add(callee)
             receivers.update(n.id for n in ast.walk(original.func) if isinstance(n, ast.Name))
+            receivers.update(name for _, _, names in path for name in names)
             continue
         require(all(kw.arg not in (None, "key") for kw in call.keywords),
                 "unclassified host callback")

@@ -269,6 +269,23 @@ def test_new_call_to_a_verified_host_leaf(host_peers):
     assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
 
 
+@pytest.mark.parametrize("replacement", [
+    "", "enabled = True\n        if not enabled:\n            return\n        ",
+    "if not enabled:\n            pass\n        ",
+])
+def test_existing_call_cannot_lose_an_early_exit(trees, replacement):
+    source, project = trees
+    scheduler = source / kv.SCOPE[0]
+    guard = "if not enabled:\n            return\n        "
+    scheduler.write_text(scheduler.read_text() + (
+        f"    def reset(self, enabled):\n        {guard}self.connector.reset_cache()\n"
+    ))
+    shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
+    edit(project, "scheduler", guard, replacement)
+    with pytest.raises(admission.MissingEvidence):
+        kv.admit(source, project)
+
+
 @pytest.mark.skipif(not INPUTS, reason="opt-in isolated vLLM CPU environment")
 def test_real_custom_host_modules(tmp_path):
     profile = task.load(task.HERE / "profile.json")
@@ -398,6 +415,8 @@ def prepared(tmp_path_factory):
     ("        self.current_step += 1\n",
      "        self.reset_connector_cache()\n        self.current_step += 1\n"),
     ("        if reset_connector:\n", "        if True:\n"),
+    ("        if reset_connector:\n",
+     "        reset_connector = True\n        if reset_connector:\n"),
 ])
 def test_real_connector_effect_stops_before_replay(tmp_path, prepared, monkeypatch, before, after):
     project = shutil.copytree(prepared / "project", tmp_path / "candidate")

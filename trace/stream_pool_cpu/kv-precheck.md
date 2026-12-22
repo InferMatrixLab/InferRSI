@@ -89,7 +89,9 @@ For a new call, S0 follows the target and its callees, even when their
 implementations are unchanged. Unknown receivers and external effects such
 as a connector reset stop admission before CPU replay. A local alias or
 direct argument-preserving helper can retain an existing call under the
-original branch conditions. Removing a guard requires a new check.
+original branch conditions. S0 tracks direct conditional exits before the
+call and checks the bindings of names used in retained guards. Removing
+a guard requires a new check.
 Imports, module initialization, class structure and existing signatures
 remain fixed. No candidate registration or separate screening command is
 needed. Existing L0 blocks, when enabled, still precede this command.
