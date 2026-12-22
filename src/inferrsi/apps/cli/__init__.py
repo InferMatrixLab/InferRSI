@@ -974,7 +974,7 @@ def main(
             "and --target-context as applicable."
         )
     replacements = {
-        ("knowledge", "search"): "find QUERY, or knowledge list for filtered inventory",
+        ("knowledge", "search"): "find QUERY, or knowledge find --records for filtered inventory",
         ("knowledge", "research"): "find QUERY for each research question",
         ("benchmarks", "session", "knowledge"): "find QUERY --session DIR",
         ("cannbot", "search"): "find QUERY --backend ascend (use --external-limit N for CANNBot)",
@@ -1024,8 +1024,10 @@ def main(
             args = prepare_invocation(args, argument_parser, bundle_identity)
         standalone = (not invoked and entry_protocol is None and bundle_identity is None
                       and bundled_seal is None)
-        if args.command in {"find", "read"} and getattr(args, "checkout", None) is not None:
-            if (not standalone or args.session is not None or getattr(args, "history", False)
+        if (args.command in {"find", "read", "knowledge", "catalog-select", "collect", "context"}
+                and getattr(args, "checkout", None) is not None):
+            if (not standalone or getattr(args, "session", None) is not None
+                    or getattr(args, "history", False) or getattr(args, "installed_library", False)
                     or not (args.purpose or getattr(args, "decision_binding", None))):
                 raise ValueError("--checkout requires a standalone --purpose or pinned decision")
         if args.command == "plugin":
@@ -1240,7 +1242,7 @@ def main(
             ))
             return 0
         if args.command in {"knowledge", "context"}:
-            from .atomic_knowledge import AtomicKnowledgeCLI, decision_query
+            from .atomic_knowledge import AtomicKnowledgeCLI, checkout_for, decision_query
 
             atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
             if args.command == "knowledge" and args.knowledge_action == "navigation":
@@ -1249,19 +1251,23 @@ def main(
                 _print(atomic.navigation())
                 return 0
             decision = decision_query(args)
-            if decision and atomic is None:
-                raise ValueError("Record decisions require a sealed installed library")
+            checkout = checkout_for(args, atomic, standalone=standalone) if decision else None
+            source = checkout or (atomic.records if atomic else None)
+            if decision and source is None:
+                raise ValueError(
+                    "Record decisions require an installed generation or source checkout"
+                )
 
             def lookup_record(identity):
-                if atomic is None:
+                if source is None:
                     return get_knowledge(identity)
-                if decision and not atomic.records.scoped(f"package:{identity}"):
+                if decision and not source.scoped(f"package:{identity}"):
                     raise ValueError("Record decision unavailable")
-                return atomic.records.catalog_record(identity, decision=decision)
+                return source.catalog_record(identity, decision=decision)
 
             catalog_records = None
-            if atomic is not None:
-                catalog_records = atomic.records.catalog_records(decision=decision)
+            if source is not None:
+                catalog_records = source.catalog_records(decision=decision)
                 if decision:
                     catalog_records = (item for item in catalog_records if "decision_view" in item)
         if args.command == "knowledge":
@@ -1333,12 +1339,15 @@ def main(
                 confirm_catalog_evidence,
                 prepare_catalog_selection,
             )
-            from .atomic_knowledge import decision_query
+            from .atomic_knowledge import checkout_for, decision_query
 
             decision = decision_query(args) if args.purpose else None
             catalog = open_catalog_selection(
                 skill_root=args.skill_root, store_root=args.store, bundled_seal=bundled_seal,
                 decision=decision,
+                checkout_for=lambda atomic: checkout_for(
+                    args, atomic, standalone=standalone, alternate=args.installed_library,
+                ),
             )
             if decision:
                 conditions = decision.target
@@ -1379,12 +1388,27 @@ def main(
                 }
                 if "assessments" in selection:
                     result = confirm_catalog_evidence(result, selection["assessments"])
+                if decision:
+                    result["knowledge_source"] = catalog.records.knowledge_source
                 _print(result, canonical=bool(decision))
             else:
+                if decision:
+                    source = catalog.records.knowledge_source
+                    prepared["knowledge_source"] = source
+                    if prepared["status"] == "fallback":
+                        from .atomic_knowledge import bind_decision_reads
+
+                        root = catalog.records.root if source == "checkout" else None
+                        bind_decision_reads(prepared["fallback"], decision, root=root)
                 print(encoded(prepared).decode())
             return 0
         if args.command == "collect":
-            from .atomic_knowledge import AtomicKnowledgeCLI, decision_query
+            from .atomic_knowledge import (
+                AtomicKnowledgeCLI,
+                checkout_for,
+                collect_decisions,
+                decision_query,
+            )
 
             decision = decision_query(args)
             if args.relevance is not None and not args.ids:
@@ -1412,13 +1436,19 @@ def main(
                 decision_cards=_decision_cards(args.decision_card or []),
                 include_package=_include_legacy_catalog(bundled_seal),
             )
-            if decision and atomic is None:
-                raise ValueError("Record decisions require an installed generation")
-            if atomic is not None:
+            checkout = checkout_for(
+                args, atomic, standalone=standalone,
+                alternate=explicit_source or args.installed_library,
+            ) if decision else None
+            if decision and checkout is None and atomic is None:
+                raise ValueError(
+                    "Record decisions require an installed generation or source checkout"
+                )
+            if checkout is not None or atomic is not None:
                 if args.archive is not None:
                     raise ValueError("Installed Collect capture requires --skill-root or --store")
-                result = (atomic.collect_decisions(decision, **options) if decision
-                          else atomic.collect_inventory(args, revisions))
+                result = (collect_decisions(checkout or atomic.records, decision, **options)
+                          if decision else atomic.collect_inventory(args, revisions))
             else:
                 reader = _knowledge_reader(args, include_package=options["include_package"])
                 if args.archive is not None:

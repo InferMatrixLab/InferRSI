@@ -12,6 +12,7 @@ from ...knowledge.atomic.knowledge_find import launcher
 from ...knowledge.atomic.knowledge_operations import KnowledgeReader
 from ...knowledge.atomic.library import InstalledKnowledge
 from ...knowledge.atomic.read_contract import DecisionQuery, PinnedRead
+from ...knowledge.atomic.records import ScopedRecords
 
 
 def _unique_conditions(pairs):
@@ -93,19 +94,21 @@ def bundled_knowledge_seal(files: dict[str, str]) -> str | None:
     return seal
 
 
-class AtomicKnowledgeCLI(InstalledKnowledge):
-    def collect_decisions(self, decision: DecisionQuery, **options) -> dict:
-        if (options["kind"] not in (None, "knowledge") or options["material"]
-                or options["relevance"] or options["relevance_method"]
-                or options["decision_cards"]):
-            raise ValueError("Record decisions cannot select unscoped material or attachments")
-        reader = KnowledgeReader.for_decisions(self.records.decision_reader())
-        options["include_package"] = True
-        if options["context_bytes"] is None:
-            options["context_bytes"] = 65536
-        result = reader.collect(**options, decision=decision)
-        return {**result, "knowledge_generation": self.generation}
+def collect_decisions(records: ScopedRecords, decision: DecisionQuery, **options) -> dict:
+    if (options["kind"] not in (None, "knowledge") or options["material"]
+            or options["relevance"] or options["relevance_method"]
+            or options["decision_cards"]):
+        raise ValueError("Record decisions cannot select unscoped material or attachments")
+    reader = KnowledgeReader.for_decisions(records.decision_reader())
+    options["include_package"] = True
+    if options["context_bytes"] is None:
+        options["context_bytes"] = 65536
+    result = reader.collect(**options, decision=decision)
+    return {**result, "knowledge_generation": records.generation,
+            "knowledge_source": records.knowledge_source}
 
+
+class AtomicKnowledgeCLI(InstalledKnowledge):
     def collect_inventory(self, args: Namespace, revisions: dict[str, str]) -> dict:
         if any((
             args.repo_type, args.tier, args.backend, args.scenario, args.material, args.relevance,

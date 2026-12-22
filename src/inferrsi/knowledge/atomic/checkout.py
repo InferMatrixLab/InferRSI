@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from hashlib import sha256
 from pathlib import Path
@@ -62,6 +63,13 @@ class CheckoutRecords(ScopedRecords):
     Review fields describe local evidence only. A checkout cannot grant access to
     installed material, a historical original, or a managed session receipt.
     """
+
+    knowledge_source = "checkout"
+
+    def _inventory_record(self, ref: str) -> dict | None:
+        if self.scoped(ref):
+            return self._header(ref, json.loads(self._raw[ref]))
+        return None
 
     def __init__(self, root: Path):
         try:

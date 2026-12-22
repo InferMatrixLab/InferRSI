@@ -10,26 +10,65 @@ from .knowledge_find import Corpus, find
 from .knowledge_store import KnowledgeStore
 from .library import InstalledKnowledge
 from .read_contract import DecisionQuery, PinnedRead
+from .records import ScopedRecords
 
 _KINDS = ("case", "skill", "record")
 _SKILL_ROOT = "src/inferrsi/knowledge/data/skill_library/"
 
 
-class _InstalledCatalog(CatalogSelection):
-    """Enumerate and read one verified generation with ordinary public grants."""
+class _ScopedCatalog(CatalogSelection):
+    """Only pinned decision cards may be expanded into Record contexts."""
 
-    def __init__(self, atomic: InstalledKnowledge, decision: DecisionQuery | None = None):
+    def __init__(self, records: ScopedRecords, decision: DecisionQuery | None):
         super().__init__()
-        self.atomic = atomic
+        self.records = records
         self.decision = decision
 
     def _reader(self):
         return self
 
     def _source_version(self):
-        # The verified installation retains immutable pin-addressed bytes in memory.
-        # Neither current grants nor item expiry are properties of the generation.
-        return self.atomic.generation, self.decision is None
+        # Grants and expiry are not properties of the pinned bytes.
+        return self.records.generation, self.decision is None
+
+    @staticmethod
+    def _packaged_projection(doc, reader):
+        # Public Find already supplies each entry's actual composition identity.
+        return None
+
+    def _decision_context(self, card, available):
+        view = self.records.decision_view(PinnedRead(
+            ref=card["ref"], revision=card["revision"], decision=self.decision,
+            registered=card["decision_binding"], max_bytes=available,
+        ))
+        return view.context()
+
+    def complete(self, snapshot_id, selections, **options):
+        result = super().complete(snapshot_id, selections, **options)
+        if self.decision is not None:
+            self.records.refresh_contexts(self.decision, result["contexts"])
+        return result
+
+
+class _CheckoutCatalog(_ScopedCatalog):
+    def _library_scope(self):
+        return {"sources": ["checkout"], "library": "checkout",
+                "knowledge_generation": self.records.generation}
+
+    def documents(self):
+        return list(self.records.documents(self.decision).values())
+
+    def find_fallback(self, query, snapshot_id, **scope):
+        prepared = self._checked(snapshot_id, scope)
+        return find(query, Corpus(prepared.documents, sources=("checkout",)), limit=5)
+
+
+class _InstalledCatalog(_ScopedCatalog):
+    """Enumerate and read one verified generation with ordinary public grants."""
+
+    def __init__(self, atomic: InstalledKnowledge, decision: DecisionQuery | None = None):
+        super().__init__(atomic.records, decision)
+        self.atomic = atomic
 
     def _library_scope(self):
         return {"sources": ["installed"], "library": "installed",
@@ -47,28 +86,10 @@ class _InstalledCatalog(CatalogSelection):
             raise SelectionError("decision_required", "Cannot expand a reviewed Record as L3")
         return self.atomic.source.read_resolved(ref, revision=revision)
 
-    def _decision_context(self, card, available):
-        view = self.atomic.records.decision_view(PinnedRead(
-            ref=card["ref"], revision=card["revision"], decision=self.decision,
-            registered=card["decision_binding"], max_bytes=available,
-        ))
-        return view.context()
-
-    def complete(self, snapshot_id, selections, **options):
-        result = super().complete(snapshot_id, selections, **options)
-        if self.decision is not None:
-            self.atomic.records.refresh_contexts(self.decision, result["contexts"])
-        return result
-
     def record(self, identity):
         if self.atomic.records.supports(f"package:{identity}"):
             return self.atomic.records.catalog_record(identity)
         return {}
-
-    @staticmethod
-    def _packaged_projection(doc, reader):
-        # Public Find already supplies each entry's actual composition identity.
-        return None
 
     def _group(self, ref, revision, bundle, *, resource=None, max_bytes=sys.maxsize,
                required_only=False):
@@ -182,10 +203,16 @@ class _InstalledCatalog(CatalogSelection):
         ) if key in view}
 
 
-def open_catalog_selection(*, skill_root=None, store_root=None, bundled_seal=None, decision=None):
+def open_catalog_selection(
+    *, skill_root=None, store_root=None, bundled_seal=None, decision=None, checkout_for=None,
+):
     """Choose the same sealed source as public Find unless an explicit source was supplied."""
     if skill_root is None and store_root is None:
         atomic = InstalledKnowledge.for_request(bundled_seal)
+        if decision is not None and checkout_for is not None:
+            checkout = checkout_for(atomic)
+            if checkout is not None:
+                return _CheckoutCatalog(checkout, decision)
         if atomic is not None:
             return _InstalledCatalog(atomic, decision=decision)
 

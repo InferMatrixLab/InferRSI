@@ -67,12 +67,73 @@ class ScopedRecords:
     def refresh_contexts(self, query: DecisionQuery, contexts: list[dict]) -> None:
         self.decision_reader().refresh_contexts(query, _now, contexts)
 
+    knowledge_source: str
+    generation: str
+
+    def _inventory_record(self, ref: str) -> dict | None:
+        raise NotImplementedError
+
+    def _inventory(self) -> Iterator[tuple[str, dict]]:
+        for ref in self._pins:
+            header = self._inventory_record(ref)
+            if header is not None:
+                yield ref, header
+
+    def _header(self, ref: str, record: dict) -> dict:
+        pin = self._pins[ref]
+        fields = ("id", "repo", "tier", "backend", "status", "scenario")
+        header = {k: record[k] for k in fields if k in record}
+        header.update(title=record["id"], summary="", sources=[], revision=pin.revision,
+                      knowledge_generation=self.generation, requires_decision=True)
+        return header
+
+    def _with_decision(self, header: dict, view: DecisionView) -> dict:
+        del header["requires_decision"]
+        header["knowledge_source"] = self.knowledge_source
+        header.update(decision_view=json.loads(view.body), decision_receipt=view.receipt)
+        return header
+
+    def catalog_record(self, record_id: str, *, decision: DecisionQuery | None = None) -> dict:
+        ref = f"package:{record_id}"
+        header = self._inventory_record(ref)
+        if header is not None:
+            if self.scoped(ref):
+                if decision is None:
+                    return header
+                view = self.decision_reader().read(
+                    ref, target=decision.target, purpose=decision.purpose, as_of=_now,
+                )
+                if view is None:
+                    raise ValueError("Record decision unavailable")
+                return self._with_decision(header, view)
+            return header
+        raise ValueError(f"Unknown knowledge ID: {record_id}")
+
+    def catalog_records(self, *, decision: DecisionQuery | None = None) -> Iterator[dict]:
+        if decision is None or not self._pins:
+            for _, record in self._inventory():
+                yield record
+            return
+        inventory = dict(self._inventory())
+        views = self.decision_reader().read_many(
+            [ref for ref in inventory if self.scoped(ref)],
+            target=decision.target, purpose=decision.purpose, clock=_now,
+        )
+        for ref, record in inventory.items():
+            if not self.scoped(ref):
+                yield record
+            elif (view := views.get(ref)) is not None and view.receipt["delivered"]:
+                yield self._with_decision(record, view)
+
 
 class InstalledRecords(ScopedRecords):
+    knowledge_source = "release"
+
     def __init__(
         self, source: InstalledGeneration, reader: AtomicReader, *, retain: bool = False,
     ) -> None:
         self.source = source
+        self.generation = source.generation
         self.reader = reader
         self._operations = ("retain",) if retain else ()
 
@@ -150,63 +211,20 @@ class InstalledRecords(ScopedRecords):
             return None
         _, bundle = self.source.read_resolved(ref, revision=pin.revision)
         record = json.loads(bundle.content["record.json"])
-        fields = ("id", "repo", "tier", "backend", "status", "scenario")
-        header = {k: record[k] for k in fields if k in record}
-        header.update(title=record["id"], summary="", sources=[], revision=pin.revision,
-                      knowledge_generation=self.source.generation, requires_decision=True)
-        return header
+        return self._header(ref, record)
 
-    @staticmethod
-    def _with_decision(header: dict, view: DecisionView) -> dict:
-        del header["requires_decision"]
-        header.update(decision_view=json.loads(view.body), decision_receipt=view.receipt)
-        return header
-
-    def catalog_record(self, record_id: str, *, decision: DecisionQuery | None = None) -> dict:
-        ref = f"package:{record_id}"
+    def _inventory_record(self, ref: str) -> dict | None:
         if self.scoped(ref):
-            header = self._catalog_header(ref)
-            if header is not None:
-                if decision is None:
-                    return header
-                view = self.decision_reader().read(
-                    ref, target=decision.target, purpose=decision.purpose, as_of=_now,
-                )
-                if view is None:
-                    raise ValueError("Record decision unavailable")
-                return self._with_decision(header, view)
-        elif self.supports(ref):
-            record = self._material(ref, self.source.compositions[ref]["revision"])
-            if record is not None:
-                return record
-        raise ValueError(f"Unknown knowledge ID: {record_id}")
+            return self._catalog_header(ref)
+        if self.supports(ref):
+            return self._material(ref, self.source.compositions[ref]["revision"])
+        return None
 
     def _inventory(self) -> Iterator[tuple[str, dict]]:
-        for ref, entry in self.source.compositions.items():
-            if self.scoped(ref):
-                record = self._catalog_header(ref)
-            elif self.supports(ref):
-                record = self._material(ref, entry["revision"])
-            else:
-                continue
+        for ref in self.source.compositions:
+            record = self._inventory_record(ref)
             if record is not None:
                 yield ref, record
-
-    def catalog_records(self, *, decision: DecisionQuery | None = None) -> Iterator[dict]:
-        if decision is None or not self._pins:
-            for _, record in self._inventory():
-                yield record
-            return
-        inventory = dict(self._inventory())
-        views = self.decision_reader().read_many(
-            [ref for ref in inventory if self.scoped(ref)],
-            target=decision.target, purpose=decision.purpose, clock=_now,
-        )
-        for ref, record in inventory.items():
-            if not self.scoped(ref):
-                yield record
-            elif (view := views.get(ref)) is not None and view.receipt["delivered"]:
-                yield self._with_decision(record, view)
 
     def supports(self, ref: str) -> bool:
         entry = self.source.compositions.get(ref)

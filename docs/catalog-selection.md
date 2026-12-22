@@ -1,6 +1,6 @@
 # Select evidence from a complete catalog
 
-`catalog-select` is an explicit alternative to Find. Load the appropriate primary
+Use `knowledge find --catalog` to let the Agent select from a full catalog. Load the appropriate primary
 task with `read --task <primary-id>` first. The seven task routes and the default
 Find command are unchanged. Knowledge builds and validates views; the current
 Agent or an application callback makes the selection. No model service, model
@@ -94,9 +94,9 @@ persisted receipt and dashboard snapshot. A stale ticket leaves no new capture,
 and replay of a committed ticket leaves one dashboard entry.
 
 ```bash
-inferrsi catalog-select 'Describe the task' --projection short > catalog.json
+inferrsi knowledge find 'Describe the task' --catalog --projection short > catalog.json
 # Read every card in prompt.catalog.cards; write the Agent response to selected.json.
-inferrsi catalog-select 'Describe the task' --projection short \
+inferrsi knowledge read --catalog 'Describe the task' --projection short \
   --selection selected.json > evidence.json
 ```
 
@@ -263,7 +263,9 @@ size, not a promise about budgeted context size. Missing parsers/resources remai
 visible as unreadable cards, never as successful reads.
 
 For [scoped Record decisions](knowledge-operations.md#ask-which-record-items-apply),
-pass the same `--purpose` and target facts on both calls to `catalog-select`.
+pass the same `--purpose` and target facts on both calls. For source decisions use the same
+`--checkout DIR` on both calls. A changed source or a different tree requires
+a new selection from a fresh snapshot.
 Only eligible decision text can enter the selected contexts. The following
 card comparison describes the search without a decision purpose.
 

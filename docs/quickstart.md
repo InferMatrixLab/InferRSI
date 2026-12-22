@@ -42,7 +42,7 @@ list the installed MLX dependency records.
 
 ```bash
 inferrsi doctor --repo . --repo-type vllm_omni --backend mlx
-inferrsi knowledge list --tier dependency --repo-type mlx --backend mlx --json
+inferrsi knowledge find --records --tier dependency --repo-type mlx --backend mlx --json
 ```
 
 The probe reads chip and package metadata. See the
@@ -71,12 +71,12 @@ package record.
 Unmatched query terms do not exclude results that match other terms. If no
 query terms match the index, `find` returns `no_match`. Read the reported state,
 `scope` and bounds before acting on a hit. Use the package catalog to list
-records with exact filters and `context` to export a cited package selection.
+records with exact filters and `knowledge read --format markdown` to export a cited package selection.
 See the [operation guide](guides/operations.md) for command boundaries.
 
 ```bash
-inferrsi knowledge list --repo-type vllm_omni --backend ascend --json
-inferrsi context --repo-type vllm_omni --backend cuda --output context.md
+inferrsi knowledge find --records --repo-type vllm_omni --backend ascend --json
+inferrsi knowledge read --format markdown --repo-type vllm_omni --backend cuda --output context.md
 inferrsi skills list --json
 ```
 
@@ -84,27 +84,28 @@ Normalized Collect, exact-revision reads and resource access are available as
 CLI commands and as the Python `KnowledgeReader`
 ([contract](knowledge-operations.md)); authorized local candidate Create/Update
 remains a Python `KnowledgeStore` operation ([contract](knowledge-store.md)).
-Use `collect` with explicit IDs when you already know which material you want.
+Use `knowledge read --id` with explicit IDs when you already know which material you want.
 For example, assemble the Ascend graph-mode and device-health Skills within
 a 65,536-byte context budget.
 
 ```bash
-inferrsi collect --id package:inferrsi.ascend.skills.ascend_graph_mode \
+inferrsi knowledge read --id package:inferrsi.ascend.skills.ascend_graph_mode \
   --id package:inferrsi.ascend.skills.ascend_device_health \
   --context-bytes 65536 --json
 inferrsi read checkout:case.qwen-ascend-rejected-directions --installed-library --material
-inferrsi resource checkout:case.qwen-ascend-rejected-directions qwen-ascend-rejected-directions.md \
+inferrsi knowledge read checkout:case.qwen-ascend-rejected-directions \
+  --resource qwen-ascend-rejected-directions.md \
   --revision '<revision from read>' --installed-library --output case.md
 ```
 
-The revision for `resource` is the second field of the `collect` text-mode line,
-or the `revision` field in `collect --json` / `read` output. For a known revision
-in a batch, pass `--revision 'ID=REV'` to `collect`. Use `read --material` for the
+For raw bytes, copy the `revision` from the result of `knowledge read ID`
+or `knowledge read --id ID --json`. In a batch, pin each known revision with
+`--revision 'ID=REV'`. Use `read --material` for the
 entrypoint or `read --resource <key>` for a specific UTF-8 resource. The latter
 names the selected resource in `content_resource`.
 
 The installed package catalog is available by default. For Case and Skill
-bodies, `read` and `resource` accept `--installed-library` for the bundled
+bodies, single reads and raw file writes accept `--installed-library` for the bundled
 library or `--skill-root` for a custom library. Reuse the source flag when
 following a result. An existing store opened read-only with `--store` requires
 its recorded skills root if one was configured.
@@ -207,7 +208,7 @@ inferrsi report --run-id RUN_ID --output-dir /work/inferrsi-runs
 
 Read `report.html`, execution logs, per-trial `source.json`, `source_checks.json`, validation logs and raw results. Retain committed source revisions or dirty source files/patches separately. Ctrl-C records cancellation and cleans owned child jobs; there is no `cancel` or `resume` subcommand in this first release.
 
-Use the [cited context export](guides/operations.md#export-legacy-cited-material--context)
+Use the [cited context export](guides/operations.md#export-cited-material-with-knowledge-read---format-markdown)
 for manual review of source material. Qualify imported observations against
 your target run before citing them as local evidence.
 

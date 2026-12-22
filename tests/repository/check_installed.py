@@ -640,7 +640,7 @@ def check_legacy_knowledge(checkout):
         output, errors = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
             try:
-                main(["context", "--id", imported[0]["id"]])
+                main(["knowledge", "read", imported[0]["id"], "--format", "markdown"])
             except SystemExit as error:
                 assert error.code == 2
             else:
@@ -648,7 +648,8 @@ def check_legacy_knowledge(checkout):
         assert not output.getvalue() and "Unknown knowledge ID" in errors.getvalue()
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
-        assert main(["context", "--id", "inferrsi.common.skills.performance_ceiling_analysis"]) == 0
+        assert main(["knowledge", "read", "inferrsi.common.skills.performance_ceiling_analysis",
+                     "--format", "markdown"]) == 0
     assert '"skill_documents"' in output.getvalue()
     assert '"locally_verified": false' in output.getvalue()
     assert router.joinpath("SKILL.md").is_file()
@@ -1530,7 +1531,7 @@ def check_installed_record(package, expected):
         return {k: v for k, v in view.items() if k != "as_of"}
 
     with tempfile.TemporaryDirectory() as workspace:
-        collect = ("collect", "--id", ref, "--limit", "1", "--json")
+        collect = ("knowledge", "read", "--id", ref, "--limit", "1", "--json")
         find_args = ("find", "MiniMax-H3 reference KV Ulysses", "--limit", "1",
                      "--no-external", "--json")
         inventory, = cli(*collect)["items"]
@@ -1583,7 +1584,8 @@ if atomic_release:
     env = dict(os.environ, INFERRSI_KNOWLEDGE_GENERATION=expected)
     argv = [sys.executable, "-I", "-m", "inferrsi"]
     collected = subprocess.check_output(
-        [*argv, "collect", "--limit", "1", "--json"], env=env, text=True, encoding="utf-8",
+        [*argv, "knowledge", "read", "--limit", "1", "--json"],
+        env=env, text=True, encoding="utf-8",
     )
     result = json.loads(collected)
     assert result["knowledge_generation"] == expected
@@ -1596,7 +1598,7 @@ if atomic_release:
     assert material["knowledge_generation"] == expected and material["receipt"] == item["receipt"]
     ceiling_ref = "checkout:performance-ceiling-analysis"
     ceiling_collect = json.loads(subprocess.check_output(
-        [*argv, "collect", "--id", ceiling_ref, "--limit", "1", "--json"],
+        [*argv, "knowledge", "read", "--id", ceiling_ref, "--limit", "1", "--json"],
         env=env, text=True, encoding="utf-8",
     ))
     assert ceiling_collect["knowledge_generation"] == expected
@@ -1660,7 +1662,7 @@ if atomic_release:
         "backend": "cuda",
     }
     bw_collect = json.loads(subprocess.check_output(
-        [*argv, "collect", "--id", bw_ref, "--limit", "1", "--json"],
+        [*argv, "knowledge", "read", "--id", bw_ref, "--limit", "1", "--json"],
         env=env, text=True, encoding="utf-8",
     ))
     assert bw_collect["knowledge_generation"] == expected
@@ -1727,7 +1729,7 @@ if atomic_release:
         "backend": "cuda",
     }
     moe_collect = json.loads(subprocess.check_output(
-        [*argv, "collect", "--id", moe_ref, "--limit", "1", "--json"],
+        [*argv, "knowledge", "read", "--id", moe_ref, "--limit", "1", "--json"],
         env=env, text=True, encoding="utf-8",
     ))
     assert moe_collect["knowledge_generation"] == expected

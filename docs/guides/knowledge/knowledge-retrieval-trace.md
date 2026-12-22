@@ -102,7 +102,7 @@ To capture an installed Case at its observed revision, select the bundled
 library and use the ID and revision from the read:
 
 ```sh
-inferrsi collect --archive '<CAMPAIGN_DIRECTORY>' --capture-id r1-case \
+inferrsi knowledge read --archive '<CAMPAIGN_DIRECTORY>' --capture-id r1-case \
   --installed-library --id 'checkout:<CASE_ID>' \
   --revision 'checkout:<CASE_ID>=<REVISION_FROM_READ>'
 ```

@@ -233,3 +233,90 @@ def test_same_record_evidence_gives_the_same_item_decisions(checkout, monkeypatc
                     assert evaluate(local, key, target, purpose, now) == evaluate(
                         release, key, target, purpose, now,
                     )
+
+
+def test_checkout_decisions_across_all_operations(checkout, capsys, tmp_path, monkeypatch):
+    from inferrsi.knowledge.atomic import knowledge_operations
+
+    monkeypatch.setattr(records, "_now", lambda: END)
+    monkeypatch.setattr(knowledge_operations, "_now", lambda: END)
+    root, request, basis = checkout
+    opts = [*request[2:], "--checkout", str(root)]
+    assert main(["knowledge", "find", "cache", *opts, "--limit", "1"]) == 0
+    hit, = json.loads(capsys.readouterr().out)["items"]
+    assert main(["knowledge", *hit["read_args"]]) == 0
+    direct = json.loads(capsys.readouterr().out)
+    view = stable_json(direct["decision_view"])
+    receipt = direct["decision_receipt"]
+    ref = receipt["binding"]["ref"]
+    name = ref.removeprefix("package:")
+    for argv in (
+        ["knowledge", "read", name, "--metadata"], ["knowledge", "show", name],
+        ["knowledge", "find", "--records"], ["knowledge", "list", "--explain"],
+        ["knowledge", "read", ref, "--format", "markdown"], ["context", "--id", ref],
+    ):
+        assert main([*argv, *opts]) == 0
+        text = capsys.readouterr().out
+        assert "15.80%" not in text and "Unselected raw source" not in text
+        assert view in text.encode() and stable_json(receipt) in text.encode()
+        assert '"knowledge_source":"checkout"' in text
+    assert main(["knowledge", "find", "--catalog", "cache", *opts]) == 0
+    prepared = json.loads(capsys.readouterr().out)
+    assert prepared["knowledge_source"] == "checkout" and "15.80%" not in repr(prepared)
+    assert main(["catalog-select", "cache", *opts]) == 0
+    legacy = json.loads(capsys.readouterr().out)
+    assert prepared["snapshot_id"] == legacy["snapshot_id"]
+    assert prepared["prompt"] == legacy["prompt"]
+    selection = tmp_path / "picks.json"
+    selection.write_bytes(stable_json({
+        "snapshot_id": prepared["snapshot_id"],
+        "selections": [{"ref": ref, "questions": [], "reason": "layout", "layer": "L1"}],
+    }))
+    complete = ["knowledge", "read", "--catalog", "cache", "--selection", str(selection)]
+    for argv in (
+        ["knowledge", "read", "--id", ref, "--json"], ["collect", "--id", ref], complete,
+        ["catalog-select", "cache", "--selection", str(selection)],
+    ):
+        assert main([*argv, *opts]) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["knowledge_source"] == "checkout"
+        context, = result["contexts"]
+        assert context["content"].encode() == view
+        assert context["decision_receipt"] == {**receipt, "max_bytes": 65536}
+        assert main([*argv, *opts, "--context-bytes", "1"]) == 0
+        assert not json.loads(capsys.readouterr().out)["contexts"]
+    modern, old = tmp_path / "context.md", tmp_path / "old.md"
+    assert main(["context", "--id", ref, "--output", str(old), *opts]) == 0
+    assert main(["knowledge", "read", ref, "--format", "markdown",
+                 "--output", str(modern), *opts]) == 0
+    assert view in modern.read_bytes() == old.read_bytes()
+    capsys.readouterr()
+    basis.write_bytes(basis.read_bytes() + b"\n")
+    rejected(capsys, [*complete, *opts])
+
+
+def test_catalog_fallback_pins_the_checkout(checkout, capsys, monkeypatch, tmp_path):
+    root, request, basis = checkout
+    argv = ["knowledge", "find", "--catalog", "cache", *request[2:],
+            "--checkout", str(root), "--token-budget", "1"]
+    assert main(argv) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "fallback" and result["model_calls"] == 0
+    hit = result["fallback"]["items"][0]
+    monkeypatch.chdir(tmp_path)
+    assert main(hit["read_args"]) == 0
+    assert json.loads(capsys.readouterr().out)["decision_receipt"] == hit["decision_receipt"]
+    basis.write_bytes(basis.read_bytes() + b"\n")
+    rejected(capsys, hit["read_args"])
+
+
+def test_checkout_cannot_be_mixed_or_silently_ignored(checkout, capsys):
+    root, _, _ = checkout
+    for argv in (
+        ["find", "--records"], ["read", "id", "--metadata"],
+        ["find", "--catalog", "q"], ["read", "--id", "id"], ["read", "id", "--format", "markdown"],
+        ["read", "--id", "id", "--purpose", "action", "--store", "."],
+        ["find", "--catalog", "q", "--purpose", "action", "--installed-library"],
+        ["read", "--id", "id", "--purpose", "action", "--archive", ".", "--capture-id", "capture"],
+    ):
+        rejected(capsys, ["knowledge", *argv, "--checkout", str(root)])
