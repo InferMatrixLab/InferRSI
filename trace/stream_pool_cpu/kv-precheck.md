@@ -91,9 +91,12 @@ as a connector reset stop admission before CPU replay. A local alias or
 direct argument-preserving helper can retain an existing call under the
 original branch conditions. S0 tracks direct conditional exits before the
 call and checks the bindings of names used in retained guards, including
-the iteration sources of loops and comprehensions. It compares the order
-of simple local assignments, their position relative to guard reads and
-the origins of local name aliases. Each comprehension filter guards later
+the iteration sources of loops and comprehensions. It compares writes in
+source order for each name, their enclosing branches, their positions
+relative to guard reads and the origins of local aliases. Unpacking,
+chained assignments, loop targets and assignment expressions contribute
+to the same history. Writes through attributes and subscripts also count
+when their root name appears in a guard. Each comprehension filter guards later
 filters, iterators and the result. A loop's else suite also depends on
 the loop body because a break can suppress that suite. Removing a guard
 requires a new check.

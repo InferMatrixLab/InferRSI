@@ -205,42 +205,67 @@ def _host_receivers(module, targets):
     return receivers
 
 
-def _host_bindings(nodes, receivers, retained):
-    bindings = Counter()
+def _host_writes(nodes):
+    """Index each binding or mutation by its root name and its actual target position."""
+    for node in nodes:
+        if isinstance(node, (ast.Assign, ast.Delete)):
+            targets = node.targets
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr,
+                               ast.For, ast.comprehension)):
+            targets = (node.target,)
+        else:
+            continue
+        for target in targets:
+            for site in ast.walk(target):
+                if not isinstance(site, (ast.Name, ast.Attribute, ast.Subscript)) or isinstance(
+                    site.ctx, ast.Load
+                ):
+                    continue
+                root = site
+                while isinstance(root, (ast.Attribute, ast.Subscript)):
+                    root = root.value
+                if isinstance(root, ast.Name):
+                    yield root.id, site, node
+
+
+def _host_bindings(paths, receivers, guards, retained):
     assignments = {}
-    for n in nodes:
-        if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
-            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
-            if any(isinstance(t, ast.Name) and t.id in receivers and isinstance(t.ctx, ast.Store)
-                   for target in targets for t in ast.walk(target)):
-                # Local annotations do not change the value of an assignment. Normalize
-                # only calls already matched to the original receiver and control path.
-                if (isinstance(n, (ast.Assign, ast.AnnAssign)) and len(targets) == 1
-                        and isinstance(targets[0], ast.Name) and n.value is not None):
-                    value = ast.dump(retained.get(n.value, n.value))
-                    writes = assignments.setdefault(targets[0].id, [])
-                    writes.append((n.lineno, n.col_offset, value))
-                else:
-                    bindings[ast.dump(n)] += 1
-        elif isinstance(n, (ast.For, ast.comprehension)):
-            if any(isinstance(t, ast.Name) and t.id in receivers for t in ast.walk(n.target)):
-                bindings[ast.dump(n.target), ast.dump(n.iter)] += 1
-        elif isinstance(n, ast.Name) and n.id in receivers and not isinstance(n.ctx, ast.Load):
-            bindings[n.id] += 1
-    return bindings, {name: [value for _, _, value in sorted(writes)]
-                      for name, writes in assignments.items()}
+    for name, site, node in _host_writes(paths):
+        # Updating a collection does not rebind its receiver, but can change a guard.
+        if name not in guards and (name not in receivers or not isinstance(site, ast.Name)):
+            continue
+        match node:
+            case ast.Assign(targets=[ast.Name()], value=value) | ast.AnnAssign(
+                target=ast.Name(), value=ast.expr() as value
+            ):
+                # Only normalize local annotations and calls already matched to the original.
+                signature = ast.dump(retained.get(value, value))
+            case ast.For() | ast.comprehension():
+                signature = (ast.dump(node.target), ast.dump(node.iter))
+            case _:
+                signature = ast.dump(node)
+        position = site.lineno, site.col_offset
+        branches = tuple((kind, test) for kind, test, _ in paths[node]
+                         if not kind.startswith("exit-"))
+        assignments.setdefault(name, []).append((position, (signature, branches)))
+    return {name: [value for _, value in sorted(writes, key=lambda item: item[0])]
+            for name, writes in assignments.items()}
 
 
-def _calls(method):
+def _host_paths(method):
+    """Associate calls and the writes that can affect them with their control conditions."""
     exits = (ast.Return, ast.Raise, ast.Break, ast.Continue)
     stores, sources = {}, {}
-    for node in _nodes(method):
-        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
-            stores.setdefault(node.id, []).append((node.lineno, node.col_offset))
-        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Name):
-            for target in node.targets if isinstance(node, ast.Assign) else (node.target,):
-                if isinstance(target, ast.Name):
-                    sources.setdefault(target.id, []).append(node.value)
+    writes = set()
+    for name, site, node in _host_writes(_nodes(method)):
+        writes.add(node)
+        stores.setdefault(name, []).append((site.lineno, site.col_offset))
+        if isinstance(site, ast.Name) and isinstance(node, (ast.Assign, ast.AnnAssign,
+                                                           ast.NamedExpr)):
+            if isinstance(node.value, (ast.Name, ast.Tuple, ast.List)):
+                sources.setdefault(name, []).extend(
+                    n for n in ast.walk(node.value) if isinstance(n, ast.Name)
+                )
 
     def guard(kind, test):
         # Track each read relative to its writes, including the origin of local aliases.
@@ -258,11 +283,12 @@ def _calls(method):
         return kind, ast.dump(test), sorted(versions)
 
     def visit(node, guards):
-        if isinstance(node, ast.Call):
+        if isinstance(node, ast.Call) or node in writes:
             yield node, guards
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
             # Comprehension results follow all iterators and filters in evaluation order.
             for generator in node.generators:
+                yield generator, guards
                 yield from visit(generator.iter, guards)
                 guards += (guard(type(node).__name__, generator.iter),)
                 for test in generator.ifs:
@@ -331,11 +357,14 @@ def _host_body(method, baseline, scope, functions, peers, fields, wrappers, forw
     old = list(_nodes(baseline)) if baseline else []
     aliases = _aliases(method, rows=None)
     inherited = {}
-    if baseline:
-        for call, guards in _calls(baseline):
+    old_paths = dict(_host_paths(baseline)) if baseline else {}
+    for call, guards in old_paths.items():
+        if isinstance(call, ast.Call):
             inherited.setdefault(ast.dump(call), []).append(guards)
-    calls = dict(_calls(method))
+    paths = dict(_host_paths(method))
+    calls = {node: path for node, path in paths.items() if isinstance(node, ast.Call)}
     receivers = set()
+    guard_names = set()
     retained = {}
     for call, guards in calls.items():
         target = call.func
@@ -351,15 +380,15 @@ def _host_body(method, baseline, scope, functions, peers, fields, wrappers, forw
             original.func.value = ast.parse(receiver, mode="eval").body
             if callee in wrappers and not call.keywords:
                 original.func.attr = wrappers[callee]
-        paths = inherited.get(ast.dump(original), ())
-        path = next((p for p in paths if _retains_guards(p, guards)), None)
+        previous = inherited.get(ast.dump(original), ())
+        path = next((p for p in previous if _retains_guards(p, guards)), None)
         if path is not None:
-            paths.remove(path)
+            previous.remove(path)
             retained[call] = original
             if callee in wrappers:
                 forwarded.add(callee)
             receivers.update(n.id for n in ast.walk(original.func) if isinstance(n, ast.Name))
-            receivers.update(name for _, _, reads in path for name, _ in reads)
+            guard_names.update(name for _, _, reads in path for name, _ in reads)
             continue
         require(all(kw.arg not in (None, "key") for kw in call.keywords),
                 "unclassified host callback")
@@ -372,7 +401,8 @@ def _host_body(method, baseline, scope, functions, peers, fields, wrappers, forw
             else:
                 require(callee is not None, "unclassified host receiver")
                 reachable.add(callee)
-    require(_host_bindings(old, receivers, {}) == _host_bindings(nodes, receivers, retained),
+    require(_host_bindings(old_paths, receivers, guard_names, {})
+            == _host_bindings(paths, receivers, guard_names, retained),
             "unverified host receiver bindings")
     names = Counter(n.id for n in old if isinstance(n, ast.Name))
     uses = Counter(n.id for n in nodes if isinstance(n, ast.Name))

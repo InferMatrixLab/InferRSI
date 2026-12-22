@@ -313,6 +313,9 @@ def test_retained_call_depends_on_iteration_source(trees, loop):
     ("blocks = ()\n{loop}", "{loop}\nblocks = ()"),
     ("blocks = (1,)\nblocks = ()\n{loop}", "blocks = ()\nblocks = (1,)\n{loop}"),
     ("blocks = items\n{loop}", "items = (1,)\nblocks = items\n{loop}"),
+    ("blocks, other = items, 0\n{loop}", "items = (1,)\nblocks, other = items, 0\n{loop}"),
+    ("if items:\n    blocks = ()\n{loop}", "if not items:\n    blocks = ()\n{loop}"),
+    ("blocks[0] = ()\n{loop}", "{loop}\nblocks[0] = ()"),
     ("for item in blocks:\n    break\nelse:\n    {call}",
      "for item in blocks:\n    pass\nelse:\n    {call}"),
 ])
@@ -331,6 +334,32 @@ def test_loop_cannot_expand_a_retained_effect(trees, before, after):
     edit(project, "scheduler", body(before), body(after))
     with pytest.raises(admission.MissingEvidence):
         kv.admit(source, project)
+
+
+@pytest.mark.parametrize("write,source", [
+    ("blocks, other = {}, 0", "blocks"),
+    ("blocks, *other = {}, 0", "blocks"),
+    ("[blocks, other] = [{}, 0]", "blocks"),
+    ("(other, (blocks,)) = 0, ({},)", "blocks"),
+    ("blocks = other = {}", "blocks"),
+    ("blocks.a, other = {}, 0", "blocks.a"),
+    ("blocks[0] = {}", "blocks[0]"),
+    ("(blocks := {})", "blocks"),
+    ("for blocks in ({},):\n            pass", "blocks"),
+])
+def test_iteration_source_preserves_write_order(trees, write, source):
+    original, project = trees
+    scheduler = original / kv.SCOPE[0]
+    full, empty = write.format("(1,)"), write.format("()")
+    loop = f"for item in {source}:\n            self.connector.reset_cache()"
+    body = "\n        ".join((full, empty, loop, "return blocks"))
+    scheduler.write_text(scheduler.read_text().replace("return blocks", body))
+    shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
+    edit(project, "scheduler", "return blocks", "return list(blocks)")
+    assert list(kv.admit(original, project)) == [kv.SCOPE[0]]
+    edit(project, "scheduler", full + "\n        " + empty, empty + "\n        " + full)
+    with pytest.raises(admission.MissingEvidence):
+        kv.admit(original, project)
 
 
 def test_iteration_source_preserves_a_verified_alias_but_not_changed_arguments(trees):
