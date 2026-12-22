@@ -295,6 +295,29 @@ def test_checkout_decisions_across_all_operations(checkout, capsys, tmp_path, mo
     rejected(capsys, [*complete, *opts])
 
 
+def test_catalog_budget_counts_source_before_deciding_to_fall_back(checkout, capsys, monkeypatch):
+    monkeypatch.setattr("inferrsi.apps.workflows.catalog_selection.perf_counter", lambda: 0.0)
+    root, request, _ = checkout
+    # Keep the serialized budget at five digits while varying it by one token.
+    reserved = 50000
+    options = [*request[2:], "--checkout", str(root), "--reserved-tokens", str(reserved)]
+
+    def prepare(prefix, budget):
+        assert main([*prefix, "cache", *options, "--token-budget", str(budget)]) == 0
+        raw = capsys.readouterr().out.rstrip("\n").encode("utf-8")
+        return json.loads(raw), len(raw)
+
+    modern = ["knowledge", "find", "--catalog"]
+    result, size = prepare(modern, 99999)
+    assert result["knowledge_source"] == "checkout"
+    assert result["accounting"]["input_bytes"] == result["accounting"]["input_tokens"] == size
+    for prefix in (modern, ["catalog-select"]):
+        exact, count = prepare(prefix, reserved + size)
+        assert exact["status"] == "selection_required" and count == size
+        short, _ = prepare(prefix, reserved + size - 1)
+        assert short["status"] == "fallback" and short["model_calls"] == 0
+
+
 def test_catalog_fallback_pins_the_checkout(checkout, capsys, monkeypatch, tmp_path):
     root, request, basis = checkout
     argv = ["knowledge", "find", "--catalog", "cache", *request[2:],

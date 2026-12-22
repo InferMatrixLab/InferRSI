@@ -1366,8 +1366,9 @@ def main(
                 encoding = tiktoken.get_encoding(args.tokenizer)
                 def token_counter(text):
                     return len(encoding.encode(text, disallowed_special=()))
+            source = catalog.records.knowledge_source if decision else None
             prepared = prepare_catalog_selection(
-                catalog, args.query, token_budget=args.token_budget,
+                catalog, args.query, token_budget=args.token_budget, knowledge_source=source,
                 reserved_tokens=args.reserved_tokens, conditions=conditions,
                 token_counter=token_counter, tokenizer=args.tokenizer, projection=args.projection,
                 priority_questions=args.priority_question, **scope,
@@ -1389,17 +1390,14 @@ def main(
                 if "assessments" in selection:
                     result = confirm_catalog_evidence(result, selection["assessments"])
                 if decision:
-                    result["knowledge_source"] = catalog.records.knowledge_source
+                    result["knowledge_source"] = source
                 _print(result, canonical=bool(decision))
             else:
-                if decision:
-                    source = catalog.records.knowledge_source
-                    prepared["knowledge_source"] = source
-                    if prepared["status"] == "fallback":
-                        from .atomic_knowledge import bind_decision_reads
+                if decision and prepared["status"] == "fallback":
+                    from .atomic_knowledge import bind_decision_reads
 
-                        root = catalog.records.root if source == "checkout" else None
-                        bind_decision_reads(prepared["fallback"], decision, root=root)
+                    root = catalog.records.root if source == "checkout" else None
+                    bind_decision_reads(prepared["fallback"], decision, root=root)
                 print(encoded(prepared).decode())
             return 0
         if args.command == "collect":
