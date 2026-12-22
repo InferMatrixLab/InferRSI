@@ -17,7 +17,7 @@ from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, private_git_environment, retain
 from ..launch_records import LaunchRecord, observe
-from ._plan import is_private_service_snapshot, retain_service_revision
+from ._plan import cold_device, is_private_service_snapshot, retain_service_revision
 from .profile_receipt import (
     freeze_profile_capture,
     retain_service_profile,
@@ -59,9 +59,30 @@ SHORT_CHECK_DOMAIN_CLEAR = frozenset({"not_spawned", "recorded_empty", "observed
 def execute_service_attempt(
     root, directory, plan, pending, deadline, *, final_baseline=None,
     managed_search=None, cancellation=None, before_runtime=None, resident_cold=False,
-    progress=None,
+    progress=None, device_lease=None,
 ):
     """Run the frozen stages against an independently started or owned search service."""
+    device = cold_device(plan["evaluation_settings"])
+    if device and (managed_search is not None or resident_cold or plan.get("box_round")):
+        raise ValueError("Cold device precheck requires an independent service")
+    if device and device_lease is None:
+        raise ValueError("Cold device precheck requires a manager-provided lease")
+    lease = device_lease.guard(device) if device else nullcontext()
+    with lease as proof:
+        result = _execute_stages(
+            root, directory, plan, pending, deadline, final_baseline=final_baseline,
+            managed_search=managed_search, cancellation=cancellation, before_runtime=before_runtime,
+            resident_cold=resident_cold, progress=progress, device=device,
+        )
+        if proof is not None and result["cleanup_verified"] is True:
+            proof.confirm_cleanup()
+        return result
+
+
+def _execute_stages(
+    root, directory, plan, pending, deadline, *, final_baseline, managed_search, cancellation,
+    before_runtime, resident_cold, progress, device,
+):
     searching = pending.get("kind") == "search"
     formal = bool(plan.get("box_round")) and pending["kind"] == "round"
     uds_profile_box = bool(
@@ -108,6 +129,9 @@ def execute_service_attempt(
         "attempt_dir": str(directory),
     }
     environment = runtime_environment()
+    environment.pop("INFERRSI_COLD_DEVICE", None)
+    if device:
+        environment["INFERRSI_COLD_DEVICE"] = device
     environment.pop("INFERRSI_BOX_SERVICE", None)
     environment.pop("INFERRSI_BOX_STAGE", None)
     environment.update(
@@ -273,7 +297,7 @@ def execute_service_attempt(
             "include_cleanup": True,
             "cancellation": cancellation if name != "stop" else None,
             "before_spawn": before_spawn,
-        } if searching or managed_search else {}
+        } if searching or managed_search or device else {}
         try:
             executed = execute_trial(
                 tuple(command(argv or settings["commands"][name.split("-")[0]])),
@@ -292,7 +316,7 @@ def execute_service_attempt(
             elif isinstance(error, Exception):
                 close_screening_stage("failed")
             raise
-        if (searching or managed_search) and executed["cleanup_verified"] is not True:
+        if (searching or managed_search or device) and executed["cleanup_verified"] is not True:
             unverified_client_cleanup()
             if screening:
                 screening_unsettled = True
@@ -1059,7 +1083,7 @@ def execute_service_attempt(
                 owner["domain_empty"] is True and record.get("external_cleanup_verified") is True
                 and record.get("client_cleanup_verified") is not False
             )
-        elif failed == "short-check":
+        elif failed == "short-check" or (device and failed == "precheck"):
             record["cleanup_verified"] = record["steps"][-1].get("cleanup_verified")
         elif (
             (standalone or searching) and record.get("client_cleanup_verified") is not False

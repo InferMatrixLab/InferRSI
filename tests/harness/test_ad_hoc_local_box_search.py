@@ -2877,7 +2877,36 @@ def test_pd_formal_box_round_async_1p1d_decode_aclgraph_and_xpyd_resident_reuse(
         }
         assert "native_tensor_parallel_size" not in plan_doc_a["box_round"]
 
-        # Round 1: shared edit (latency 80.0 < 100.0 -> PASS, selected=True).
+        # Round 0: rejected first-bound shared edit (latency 100.0 -> FAIL, selected=False).
+        # Proves clean uninstall of the sole first-bound module preserves empty structure_hashes
+        # and leaves the resident idle_ready for Round 1 reuse.
+        cand0 = dir_a / "cand0"
+        _git(repo_a, "worktree", "add", "--quiet", "--detach", str(cand0), base_a)
+        _commit(cand0, "vllm_ascend/shared.py", "def render(value):\n    return value + 4\n")
+        submit0 = run_cli([
+            "session", "round", "--session", str(root_a), "--candidate", str(cand0),
+            "--hypothesis", "Rejected first-bound shared edit", "--async",
+        ])
+        settled0 = run_cli([
+            "session", "wait", "--session", str(root_a),
+            "--until", "settled", "--attempt", submit0["attempt_id"], "--timeout", "40",
+        ])
+        assert (
+            settled0["authoritative"] is True
+            and settled0["verdict"] == "FAIL"
+            and settled0["observation"]["selected"] is False
+        )
+        r0 = service_io.read(root_a / "state.json")["attempts"][-1]
+        assert evaluation_reason(root_a, plan_doc_a, r0) is None
+        run0 = r0["execution"]
+        assert run0["evaluation_path"] == "box" and run0["cleanup_verified"] is True
+        assert run0["resident"]["reused"] is False
+        assert run0["box"]["uninstall"]["code"] == "ok"
+        assert run0["box"]["uninstall"]["details"]["structure_hashes"] == {}
+        owner0 = read_owner_record(root_a)
+        assert owner0["state"] == "idle_ready" and owner0["patch_stack"] == []
+
+        # Round 1: shared edit (latency 80.0 < 100.0 -> PASS, selected=True, resident reused!).
         cand1 = dir_a / "cand1"
         _git(repo_a, "worktree", "add", "--quiet", "--detach", str(cand1), base_a)
         rev1 = _commit(cand1, "vllm_ascend/shared.py", "def render(value):\n    return value + 6\n")
@@ -2909,7 +2938,7 @@ def test_pd_formal_box_round_async_1p1d_decode_aclgraph_and_xpyd_resident_reuse(
         assert evaluation_reason(root_a, plan_doc_a, r1) is None
         run1 = r1["execution"]
         assert run1["evaluation_path"] == "box" and run1["cleanup_verified"] is True
-        assert run1["resident"]["reused"] is False
+        assert run1["resident"]["reused"] is True
         box1 = run1["box"]
         assert box1["install"]["details"]["graphs"]["captured_sizes"] == [1]
         assert box1["install"]["details"]["graphs"]["release_old"] is True
@@ -2953,6 +2982,19 @@ def test_pd_formal_box_round_async_1p1d_decode_aclgraph_and_xpyd_resident_reuse(
         assert box2["workers"] == box1["workers"]
         assert box2["install"]["details"]["first_bindings"] == ["vllm_ascend.decode"]
         assert box2["install"]["details"]["runtime_targets"] == {"vllm_ascend.decode": ["render"]}
+        # Stacked Decode recapture must stamp both prior shared:render and new decode:render.
+        assert box2["check"]["details"]["witnesses"]["vllm_ascend.shared:render"][
+            "policy_satisfied"
+        ] is True
+        assert box2["check"]["details"]["witnesses"]["vllm_ascend.decode:render"][
+            "policy_satisfied"
+        ] is True
+        assert (
+            box2["check"]["details"]["participants"]["decode/workers/rank0:0"]["graph_witnesses"][
+                "vllm_ascend.shared:render"
+            ]["replay_calls"]
+            > 0
+        )
         owner2 = read_owner_record(root_a)
         assert owner2["patch_stack"] == [box1["patch_id"], box2["patch_id"]]
 

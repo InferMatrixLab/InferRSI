@@ -4,6 +4,20 @@
 
 ### Changed
 
+- Knowledge commands (Refs #1815). Use `knowledge find` for installed navigation,
+  `knowledge find --records` for `knowledge list` and `knowledge read ID --metadata`
+  for `knowledge show ID`. Replace `catalog-select Q` with `knowledge find Q --catalog`
+  and its selection step with `knowledge read --catalog Q --selection FILE`.
+  Use `knowledge read --id ID` for `collect --id ID`, `knowledge read ID --format markdown`
+  for `context --id ID` and `knowledge read ID --resource PATH --revision REV --output FILE`
+  for `resource ID PATH --revision REV --output FILE`. The seven old forms, including
+  `knowledge navigation`, stay compatible for at least one full release cycle.
+  Remove each only in an approved breaking release once active in-tree calls
+  have migrated, known hosts pass, historical replay works, downstream owners
+  confirm migration and maintainers explicitly approve removal. Maintainers
+  will set the earliest eligible release before shipping. Short `find` and `read`
+  stay supported. Session directory browsing and file citations keep their existing gate.
+
 - **Breaking change targeted for v0.5.0** (Refs #1244). Replace
   `inferrsi skills [--root DIR] enter NAME` with `inferrsi read --task NAME
   [--root DIR]`. Keep any `--native` and `--target-*` flags on the new command.
