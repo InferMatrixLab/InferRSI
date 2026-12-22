@@ -1,7 +1,9 @@
 """Managed tracing is optional and independent of the experiment lifecycle."""
 
+import errno
 import json
 import multiprocessing
+import os
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -129,6 +131,7 @@ def test_previous_trace_and_work_id_cannot_opt_in_a_new_command(session, monkeyp
     monkeypatch.setattr(cli, "_session_command", lambda args: calls.append(args.command) or 0)
     assert cli.main(["session", "final", "--session", str(session)]) == 0
     agent_trace.observe_stage(session, "a" * 32, "measuring")
+    agent_trace.observe_guidance(session, "status", {"schema_version": 1, "sources": ["plan"]})
     assert calls == ["session"]
     assert path.read_bytes() == before
 
@@ -160,8 +163,10 @@ def test_processes_cannot_overrun_last_trace_slot(session, monkeypatch):
     try:
         assert checked.wait(20)
         assert agent_trace.read_events(session) == ([first], 0)
-        with pytest.raises(ValueError, match="busy"):
+        with pytest.raises(ValueError, match="busy") as busy:
             _decision(session, "client")
+        if os.name == "nt":
+            assert busy.value.__cause__.__cause__.errno == errno.EACCES
         monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
         monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
         agent_trace.observe_stage(session, "a" * 32, "measuring")

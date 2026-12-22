@@ -333,7 +333,7 @@ def test_wrong_attempt_cannot_contribute_work(ordinary):
     assert report["overlap"]["work_overlap_seconds"] is None
 
 
-@pytest.mark.parametrize("mode", ["success", "early_failure", "disabled"])
+@pytest.mark.parametrize("mode", ["success", "early_failure", "disabled", "busy"])
 def test_worker_progress_remains_independent_of_stage_events(tmp_path, monkeypatch, mode):
     from inferrsi.harness.manager._async_round import ProgressEmitter, read_progress, reset_progress
     from inferrsi.harness.records import agent_trace
@@ -357,7 +357,13 @@ def test_worker_progress_remains_independent_of_stage_events(tmp_path, monkeypat
     else:
         emitter.enter("installing")
         emitter.enter("warming")
-        emitter.enter("measuring", window_started_at=10)
+        with monkeypatch.context() as during_measure:
+            if mode == "busy":
+                def contend(path, line):
+                    raise BlockingIOError
+
+                during_measure.setattr(agent_trace, "_append", contend)
+            emitter.enter("measuring", window_started_at=10)
         emitter.record_measured(
             measured={"samples": {"latency": [3, 4, 5]}}, measure_status="passed",
             quality_state="not_performed", repeats=3, warmups=1,
@@ -379,9 +385,23 @@ def test_worker_progress_remains_independent_of_stage_events(tmp_path, monkeypat
     assert invalid == 0
     if mode == "disabled":
         assert events == []
+    elif mode == "busy":
+        assert "measuring" not in [e["stage"] for e in events]
+        assert events[-1]["stage"] == "settled"
+        report = agent_trace_report(tmp_path)
+        assert report["issues"]["incomplete_box"] == 1
+        assert report["overlap"]["experiment_seconds"] is None
     else:
         assert [e["stage"] for e in events] == expected + ["settling", "settled"]
         assert all(e["attempt_id"] == _ATTEMPT for e in events)
         report = agent_trace_report(tmp_path)
         assert "incomplete_box" not in report["issues"]
         assert report["overlap"]["work_overlap_seconds"] is None
+        log = tmp_path / agent_trace.FILENAME
+        lines = log.read_bytes().splitlines(keepends=True)
+        for index in range(1, len(lines) - 2):
+            log.write_bytes(b"".join(lines[:index] + lines[index + 1:]))
+            incomplete = agent_trace_report(tmp_path)
+            assert incomplete["issues"]["incomplete_box"] == 1, expected[index]
+            assert incomplete["experiments"] == []
+            assert incomplete["overlap"]["experiment_seconds"] is None

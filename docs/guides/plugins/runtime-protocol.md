@@ -168,14 +168,20 @@ Look for `trace.report` in `cli_actions` and load the
 named by `skill_reference` relative to `skills/inferrsi/`. The primary task
 instructions stay unchanged. With both flags, Trace adds five commands and
 best-effort writes to `agent_trace.jsonl` alongside the listed command effects.
+These include a summary when status or wait returns guidance. Use the regular
+CLI for observation without automatic writes. Never treat observations as
+managed evidence or a result.
+
 Writers lock the open trace descriptor across the size check and append.
 On Windows they lock one byte at the 1 GiB offset, outside even buffered reads
 of the 8 MiB trace. This does not extend the file. Closing the descriptor releases the lock.
 If another process holds it, automatic observations skip that event and manual
 writes report a busy trace. Neither waits for the session lock.
-This includes a summary when status or wait returns guidance. Use the regular
-CLI for observation without automatic writes. Never treat observations as
-managed evidence or a result.
+Automatic records can be missing, so a blank interval cannot establish idleness.
+After its first transition the Box worker includes the preceding stage in each
+marker, even if writing that stage failed. A mismatch excludes the entire attempt
+from the overlap calculation (`incomplete_box`). Older records without these links
+retain their original interpretation and may conceal gaps between milestones.
 
 When guidance applies, Apps returns `{"receipt": <original>, "agent_guidance":
 {"schema_version": 1, ...}}` after normal validation. Without guidance the

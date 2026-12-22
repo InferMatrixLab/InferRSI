@@ -198,8 +198,9 @@ class ProgressEmitter:
         if self._trace_stage != self._doc["stage"]:
             from ..records.agent_trace import observe_stage
 
-            self._trace_stage = self._doc["stage"]
-            observe_stage(self.root, self.pending["attempt_id"], self._trace_stage)
+            previous, self._trace_stage = self._trace_stage, self._doc["stage"]
+            observe_stage(self.root, self.pending["attempt_id"], self._trace_stage,
+                          previous_stage=previous)
 
     def enter(self, stage: str, *, window_started_at: float | None = None) -> None:
         if stage not in _STAGE_RANK:

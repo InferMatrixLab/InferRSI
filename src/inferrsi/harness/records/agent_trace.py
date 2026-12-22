@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -91,6 +92,10 @@ def _valid(event: object) -> bool:
             return False
         fields.remove("attempt_id")
     if kind == "box_stage":
+        if "previous_stage" in fields:
+            if event["previous_stage"] not in BOX_STAGES:
+                return False
+            fields.remove("previous_stage")
         return ("attempt_id" in event and fields == {"stage"} and event["stage"] in BOX_STAGES)
     if kind == "draft_review":
         return fields == {"work_id"} and valid_code(event["work_id"])
@@ -164,6 +169,8 @@ def _lock_writer(fd: int) -> None:
         try:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         except PermissionError as exc:
+            if exc.errno != errno.EACCES:
+                raise
             raise BlockingIOError from exc
         os.lseek(fd, 0, os.SEEK_END)
     else:
@@ -224,16 +231,20 @@ def observe_evaluation_start(root: Path, attempt_id: str) -> None:
         pass  # A missing marker leaves elapsed time unknown.
 
 
-def observe_stage(root: Path, attempt_id: str, stage: str) -> None:
+def observe_stage(root: Path, attempt_id: str, stage: str, *,
+                  previous_stage: str | None = None) -> None:
     try:
         if enabled():
-            record_event(root, "box_stage", attempt_id=attempt_id, stage=stage)
+            prior = {"previous_stage": previous_stage} if previous_stage is not None else {}
+            record_event(root, "box_stage", attempt_id=attempt_id, stage=stage, **prior)
     except Exception:
         pass  # Worker progress and settlement must not depend on a trace sink.
 
 
 def observe_guidance(root: Path, action: str, hint: dict) -> None:
     """Keep codes and fixed source names, never raw argv, documents or model text."""
+    if not enabled():
+        return
     try:
         before = hint.get("before_wait", {})
         options = hint.get("suggestions", []) + before.get("suggestions", [])

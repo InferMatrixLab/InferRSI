@@ -94,6 +94,8 @@ def _box_windows(events, attempt, issues):
     if (not names or names[0] != "install_check" or names[-2:] != ["settling", "settled"]
             or len({e["clock_id"] for e in markers}) != 1
             or len(names) != len(set(names))
+            or any(end.get("previous_stage", start["stage"]) != start["stage"]
+                   for start, end in zip(markers, markers[1:]))
             or names != sorted(names, key=BOX_STAGES.index)):
         issues["incomplete_box"] += 1
         return []
@@ -430,7 +432,8 @@ def agent_trace_report(session_dir: Path) -> dict[str, Any]:
             "decision is excluded. Decisions, CLI calls and artifacts alone do not prove work.",
             "A waiting parent may overlap delegated work. Exclusive coverage counts work "
             "first, then wait, then control. Control can include blocking commands. "
-            "Unknown time is not evidence of idleness.",
+            "Unknown time is not evidence of idleness. Automatic observations can be lost. "
+            "Box windows with detected gaps are excluded.",
             "Task and actor totals can overlap. The overall union counts each instant once. "
             "Overlap cannot establish device utilization, time saved or a performance gain.",
         ],
