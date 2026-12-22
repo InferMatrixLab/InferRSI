@@ -1,17 +1,14 @@
 # Evidence tree
 
-For a reusable finding, [update Knowledge](../../docs/guides/knowledge/knowledge-contribution-workflow.md)
+[Update Knowledge](../../docs/guides/knowledge/knowledge-contribution-workflow.md)
 and cite a pinned upstream source. Keep raw inputs upstream.
-Share a [redacted run record](records/README.md) separately only if the user requests it
-and approves the files for publication.
+Share a [redacted run](records/README.md) only on request with user approval of each file.
 
-[Frozen link index](../README.md#frozen-archive-links)
+[Frozen links](../README.md#frozen-archive-links)
 
-## Convention
-
-Follow the [contribution guide](../../docs/contributing.md#evidence-and-claims),
-[bundle template](_template/README.md) and [archiving contract](../../docs/guides/evidence-archiving.md).
-Cite approval for `trace/evidence/<campaign-id>/` and its trials.
+For approved campaign archives, follow the [claim rules](../../docs/contributing.md#evidence-and-claims),
+[template](_template/README.md) and [archiving contract](../../docs/guides/evidence-archiving.md).
+Cite the decision covering `trace/evidence/<campaign-id>/` and its trials.
 
 | Path | Contents |
 | --- | --- |
@@ -22,10 +19,11 @@ Cite approval for `trace/evidence/<campaign-id>/` and its trials.
 
 Keep large raw data, logs, profiles and generated inventories in versioned external
 archives. The inventory references `results/artifacts.json`, the authoritative manifest.
-[Verify the archive](../../tools/README.md#evidence) and preserve hashed files.
-Replay older commands at their recorded revision.
+Check metadata offline with `tools/evidence/validate_evidence.py` and archive bytes with
+`tools/evidence/verify_evidence_archive.py`. Preserve hashed READMEs, inputs and hashes.
+Replay at the pinned revision.
 
 For approved [retrieval audits](../../docs/dashboard.md#archive-evidence-for-readers-outside-the-session),
 add `--archive-review review.json` to `inferrsi evidence import-search`.
-Publish v2 `search/archive/round-<n>.json` as the campaign’s `search/round-<n>.json`.
+Copy v2 `search/archive/round-<n>.json` to `search/round-<n>.json` in the bundle.
 Keep the v1 window `search/round-<n>.json` local. Preserve relative artifact paths.

@@ -386,7 +386,8 @@ def build(repo, *, record=None, trials=None, result=None, profiles=(), searches=
     return ct.review(cases, sources=sources, prefer_search=prefer_search,
                      checkout_head=subprocess.check_output(
                          ["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
-                     audit={"checked_hashes": audit["checked_hashes"],
+                     audit={"evidence_bundles": len(audit["bundles"]),
+                            "checked_hashes": audit["checked_hashes"],
                             "unavailable_messages": len(audit["unavailable"])})
 
 

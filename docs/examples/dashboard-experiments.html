@@ -1196,7 +1196,7 @@ function sources() {
  ${stats([
    ['任务计时', count(cases, (t) => t.profile), '加载的独立时钟'],
    ['Case 目录', count(list, (r) => r.case_id), '运行器、协议与示例'],
-   ['证据清单', count(list, (r) => !r.case_id), '包括模板和公开记录根目录'],
+   ['证据清单', data.audit.evidence_bundles, '包括模板和公开记录根目录'],
    ['校验哈希', data.audit.checked_hashes, data.audit.unavailable_messages + ' 条不可用说明'],
  ])}
  <div class="panel"><div class="line"><div class="filters" id="types"><small>统一索引 · ${list.length} 项</small></div><input id="search" type="search" placeholder="按路径或类型查找" aria-label="按路径或类型查找"></div><div id="catalog"></div></div>`;
