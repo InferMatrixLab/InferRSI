@@ -79,6 +79,7 @@
       "tests/apps/test_apps_module_migrations.py",
       "tests/benchmark/test_benchmark_assessment.py",
       "tests/benchmark/test_benchmark_cpu_smoke.py",
+      "tests/benchmark/test_omni_report_boundaries.py",
       "tests/harness/test_harness_entry_verification.py",
       "tests/harness/test_harness_generation_lineage.py"
     ],
