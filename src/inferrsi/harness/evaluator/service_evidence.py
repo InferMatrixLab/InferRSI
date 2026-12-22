@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from ..records import service_io
-from . import reference_guard, service
+from . import _cold_operator, reference_guard, service
 
 
 def service_short_check(plan, job):
@@ -464,6 +464,17 @@ def _box_warmup_skipped(root, plan) -> bool:
     return type(data.get("warmup_requests")) is int and data["warmup_requests"] == 0
 
 
+def cold_operator_matches(settings, ready):
+    if "verify_cold_operator" not in settings:
+        return True
+    match = ready.get("operator_match")
+    lease = settings.get("cold_device_lease")
+    if (settings["verify_cold_operator"] is not True or type(match) is not bool
+            or not lease or settings["conditions"]["effective_config"]["lease"] != lease):
+        raise ValueError("Unverified cold operator load")
+    return match
+
+
 def evaluation_reason(root, plan, record):
     """Recheck the required receipts and gates for a reference, candidate or final run."""
     execution, assessed = record["execution"], record["assessment"]
@@ -521,9 +532,14 @@ def evaluation_reason(root, plan, record):
             if not valid or execution.get("final_baseline") != service_choice(job, run):
                 return "unverifiable_final_baseline"
 
+        cold = plan["evaluation_settings"].get("verify_cold_operator") is True
+        if cold:
+            protocol = service_io.safe_path(root, record["protocol_path"])
         precheck_path = service_io.safe_path(directory, "execution/precheck/result.json")
         precheck = service_io.read(precheck_path)
         if assessed["reason"] == "functional_check_rejected":
+            if cold:
+                _cold_operator.verify_precheck(directory, execution, precheck, protocol)
             status = precheck.get("status")
             rejected = status == "candidate_failure" or (
                 status == "completed" and precheck.get("passed") is False
@@ -553,6 +569,9 @@ def evaluation_reason(root, plan, record):
         ):
             return "unverifiable_evaluation_evidence"
         if execution.get("evaluation_path") == "box":
+            if cold:
+                return "unverifiable_evaluation_evidence"
+            matches = True
             if not _box_ready(root, plan, record, execution, ready, receipt):
                 return "unverifiable_box_activation"
         else:
@@ -565,8 +584,13 @@ def evaluation_reason(root, plan, record):
                     return "unverifiable_evaluation_evidence"
             else:
                 owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
+            matches = cold_operator_matches(plan["evaluation_settings"], ready)
+            if cold:
+                evidence = _cold_operator.verify_precheck(directory, execution, precheck, protocol)
+                _cold_operator.verify_service(directory, execution, ready, evidence)
             if (
-                not service.service_ready(ready, revision=expected["revision"], pid=owner["pid"])
+                not service.service_ready(ready, revision=expected["revision"], pid=owner["pid"],
+                                          expected=matches)
                 or ready.get("loaded_root") != owner["cwd"]
                 or any(owner.get(k) != v for k, v in expected.items())
             ):
@@ -574,6 +598,25 @@ def evaluation_reason(root, plan, record):
         settings = plan["evaluation_settings"]
         role = record["role"]
         sampling = settings["sampling"][role]
+        if not matches:
+            steps = {s["id"]: s for s in execution["steps"]}
+            if (assessed["reason"] != "cold_operator_mismatch" or assessed["verdict"] != "FAIL"
+                    or execution["cleanup_verified"] is not True
+                    or owner["pid"] != steps["service"]["pid"]
+                    or steps["ready"]["result"] != ready
+                    or steps["precheck"]["result"] != precheck
+                    or execution["measurements"] is not None
+                    or steps["stop"]["result"] != receipt("stop")
+                    or steps["stop"]["result"]["cleanup_complete"] is not True
+                    or any(s["status"] != "skipped" for s in steps.values()
+                           if s["id"].startswith(("warmup", "measure", "quality", "profile")))):
+                return "unverifiable_evaluation_evidence"
+            return None
+        if assessed["reason"] == "cold_operator_mismatch":
+            return "unverifiable_evaluation_evidence"
+        if cold and assessed["reason"] == "cold_operator_incorrect":
+            _cold_operator.verify_probe_failure(directory, config, execution, receipt, sampling)
+            return None if assessed["verdict"] == "FAIL" else "unverifiable_evaluation_evidence"
         for i in range(sampling["warmups"]):
             if receipt(f"warmup-{i + 1:03d}").get("status") != "completed":
                 return "unverifiable_evaluation_evidence"
@@ -607,6 +650,8 @@ def evaluation_reason(root, plan, record):
                     return "unverifiable_evaluation_evidence"
             else:
                 quality = receipt("quality")
+                if cold:
+                    _cold_operator.verify_quality(directory, config, quality)
             if quality.get("status") == "candidate_failure":
                 score, passed = None, False
             elif reference_path or quality.get("status") == "completed":
@@ -714,6 +759,8 @@ def service_settlement_reason(root, plan, state, record):
             and record["execution"].get("status") == "not_started"):
         return None
     if assessed["reason"] == "functional_check_rejected" and kind != "final":
+        if plan["evaluation_settings"].get("verify_cold_operator") is True:
+            return evaluation_reason(root, plan, record)
         return None
     reason = evaluation_reason(root, plan, record)
     if reason:

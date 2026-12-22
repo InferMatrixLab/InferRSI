@@ -1,0 +1,149 @@
+"""Reconstruct cold operator identity from private per-attempt evidence."""
+
+import struct
+
+from ..records import service_io
+from . import _operator_diff as diff
+
+
+def device_code(image, size):
+    """Identify the entire loadable payload of a self-contained Ascend ELF64 object."""
+    if size == len(image) and size:
+        return image
+    if (len(image) < 64 or image[:7] != b"\x7fELF\x02\x01\x01"
+            or struct.unpack_from("<HH", image, 16) != (1, 0x1029)):
+        raise ValueError("Incomplete device image")
+    table, = struct.unpack_from("<Q", image, 40)
+    stride, count = struct.unpack_from("<HH", image, 58)
+    if table < 64 or stride != 64 or table + stride * count > len(image):
+        raise ValueError("Invalid section table")
+    code = None
+    for index in range(count):
+        kind, flags, _, offset, length = struct.unpack_from(
+            "<IQQQQ", image, table + index * stride + 4,
+        )
+        if kind in (4, 9):
+            raise ValueError("Relocated kernel")
+        if flags & 2:
+            if (code is not None or kind != 1 or flags != 6 or not size or length != size
+                    or offset < 64 or offset + length > table):
+                raise ValueError("Ambiguous device payload")
+            code = image[offset:offset + length]
+    if code is None:
+        raise ValueError("Missing device payload")
+    return code
+
+
+def _bytes(directory, name):
+    path = service_io.safe_path(directory, name)
+    if not path.is_file() or path.stat().st_nlink != 1:
+        raise ValueError("Missing or aliased operator artifact")
+    return path.read_bytes()
+
+
+def _load(directory, stage, binding, pid, image):
+    doc = service_io.read(service_io.safe_path(directory, f"{stage}-operator.json"))
+    loaded = _bytes(directory, f"{stage}-loaded.bin")
+    if (doc["binding"] != binding or doc["pid"] != pid or type(pid) is not int or pid <= 0
+            or doc["build_bytes"] != len(image) or doc["loaded_bytes"] != len(loaded)
+            or not loaded or doc["confirmed_code"] != loaded.hex()
+            or not isinstance(doc["acl_version"], list) or len(doc["acl_version"]) != 3
+            or not all(type(n) is int for n in doc["acl_version"])):
+        raise ValueError("Unverified operator readback")
+    return doc, loaded
+
+
+def _replay(directory, config, seed, phase):
+    initial = diff.buffers(config["arguments"], seed)
+    expected = list(diff.readback(initial, _bytes(directory, f"reference-{seed}.bin")))
+    diff.check(config, initial, expected)
+    if phase:
+        actual = list(diff.readback(initial, _bytes(directory, f"{phase}-{seed}.bin")))
+        try:
+            diff.check(config, initial, actual, expected)
+        except diff.IncorrectResult as exc:
+            return str(exc)
+    return None
+
+
+def verify_quality(directory, config, receipt):
+    failure = _replay(directory, config, diff.SEEDS[-1], "service")
+    if (failure != receipt.get("message")
+            or bool(failure) != (receipt.get("status") == "candidate_failure")):
+        raise ValueError("Unverified operator quality")
+
+
+def verify_probe_failure(directory, config, execution, receipt, sampling):
+    probes = [s for s in execution["steps"] if s["id"].startswith(("warmup-", "measure-"))]
+    names = [f"warmup-{i + 1:03d}" for i in range(sampling["warmups"])]
+    names.extend(f"measure-{i + 1:03d}" for i in range(sampling["repetitions"]))
+    if (not probes or [s["id"] for s in probes] != names[:len(probes)]
+            or execution["measurements"] is not None or execution["cleanup_verified"] is not True
+            or receipt("stop").get("cleanup_complete") is not True):
+        raise ValueError("Unverified operator execution")
+    for step in probes:
+        doc = receipt(step["id"])
+        if doc != step["result"] or (step != probes[-1] and doc["status"] != "completed"):
+            raise ValueError("Unverified operator receipt")
+    reason = _replay(directory, config, diff.SEEDS[0], "service")
+    if not reason or doc["status"] != "candidate_failure" or doc["message"] != reason:
+        raise ValueError("Unverified operator failure")
+
+
+def verify_precheck(directory, execution, receipt, protocol):
+    step, = (s for s in execution["steps"] if s["id"] == "precheck")
+    process = service_io.read(service_io.safe_path(directory, "execution/precheck/execution.json"))
+    image = _bytes(directory, "hotspot.o")
+    if (not image or image != _bytes(directory, "precheck-build.bin")
+            or _bytes(directory, "built-source.cpp") != _bytes(directory, "candidate/hotspot.cpp")
+            or process["status"] != "completed" or process["returncode"] != 0
+            or process["cleanup_verified"] is not True or process["pid"] != step["pid"]
+            or step["result"] != receipt):
+        raise ValueError("Unverified operator build")
+    doc, code = _load(directory, "precheck", execution["binding"], step["pid"], image)
+    if code != device_code(image, len(code)):
+        raise ValueError("Precheck did not load this build")
+    original = _bytes(directory, "reference.o")
+    reference, loaded = _load(directory, "reference", execution["binding"], step["pid"], original)
+    if (original != _bytes(directory, "reference-build.bin")
+            or loaded != device_code(original, len(loaded))
+            or _bytes(directory, "reference-source.cpp") != _bytes(protocol, "reference.cpp")
+            or reference["acl_version"] != doc["acl_version"]
+            or doc["last_seed"] not in diff.SEEDS[:-1]):
+        raise ValueError("Unverified original implementation")
+    failure = None
+    for seed in diff.SEEDS:
+        phase = "precheck" if seed <= doc["last_seed"] else None
+        reason = _replay(directory, execution["binding"]["effective_config"], seed, phase)
+        if reason:
+            if seed != doc["last_seed"]:
+                raise ValueError("Continued after a confirmed mismatch")
+            failure = reason
+    if receipt.get("passed") is False:
+        valid = (failure and doc["verdict"] == "FAIL" and doc["dispatch"] == "stop"
+                 and doc["reason"] == failure)
+    elif receipt.get("passed") is True:
+        valid = (not failure and doc["last_seed"] == diff.SEEDS[-2]
+                 and (doc["verdict"], doc["dispatch"], doc["reason"]) ==
+                 ("PASS", "continue", "verified"))
+    else:
+        valid = (not failure and doc["verdict"] == receipt["screening"] == "INCONCLUSIVE"
+                 and doc["dispatch"] == receipt["dispatch"] == "continue"
+                 and doc["reason"] == receipt["reason"] == "stage_timeout")
+    if not valid:
+        raise ValueError("Inconsistent precheck decision")
+    return image, code, doc
+
+
+def verify_service(directory, execution, ready, precheck):
+    image, expected, previous = precheck
+    launch, = (s for s in execution["steps"] if s["id"] == "service")
+    doc, code = _load(directory, "service", execution["binding"], launch["pid"], image)
+    matches = code == expected
+    state = (("PASS", "continue", "verified") if matches else
+             ("FAIL", "stop", "Cold service loaded different device code"))
+    if (doc["pid"] == previous["pid"] or doc["pid"] != ready["owner_pid"]
+            or doc["acl_version"] != previous["acl_version"] or len(code) != len(expected)
+            or ready["operator_match"] is not matches
+            or (doc["verdict"], doc["dispatch"], doc["reason"]) != state):
+        raise ValueError("Inconsistent cold service load")

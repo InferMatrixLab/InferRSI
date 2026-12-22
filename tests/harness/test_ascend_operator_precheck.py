@@ -1,0 +1,411 @@
+"""Synthetic service sessions never initialize a physical device."""
+
+import json
+import shutil
+import struct
+import subprocess
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+from stream_pool_operator import ascend, cann, prepare_ascend
+
+from inferrsi.apps.cli.campaign_intake import _stage_box_state
+from inferrsi.harness.evaluator import _operator_diff as diff
+from inferrsi.harness.evaluator import service_evidence
+from inferrsi.harness.manager.stream_pool.settlement import collect_settlement
+from tests.fixtures.service_reuse import begin, call
+from tests.fixtures.service_reuse import campaign as campaign
+
+
+def profile():
+    return {
+        "model": "synthetic", "workload": "decode", "soc": "synthetic-soc", "trace": "fixture",
+        "driver": "test", "cann": "test", "lease": "7", "probe_seconds": 0.1,
+        "hotspots": [
+            {"operator": "rope", "duration_us": 1},
+            {"operator": "rmsnorm", "duration_us": 3, "precision": "fp32",
+             "arguments": [{"name": name, "mode": mode, "shape": [4], "dtype": "fp32"}
+                           for name, mode in [("x", "input"), ("y", "input"), ("z", "output")]],
+             "atol": 1e-5, "rtol": 1e-5},
+        ],
+    }
+
+
+@pytest.mark.parametrize("change", [
+    {"atol": -1}, {"rtol": float("nan")}, {"precision": "int8"}, {"arguments": None},
+    {"operator": "../rope"}, {"duration_us": 0}, {"arguments": []},
+])
+def test_invalid_hotspot_is_not_enrolled(change):
+    data = profile()
+    data["hotspots"][1].update(change)
+    with pytest.raises(ValueError):
+        prepare_ascend.select(data)
+
+
+def test_remapped_visibility_preserves_physical_lease():
+    config = prepare_ascend.select(profile() | {"visible_device": "0"})
+    assert config["visible_device"] == "0" and config["lease"] == "7"
+    with pytest.raises(ValueError):
+        prepare_ascend.select(profile() | {"visible_device": "1"})
+
+
+def test_device_code_requires_the_complete_unique_executable_section():
+    image = bytearray(72 + 3 * 64)
+    image[:7] = b"\x7fELF\x02\x01\x01"
+    struct.pack_into("<HH", image, 16, 1, 0x1029)
+    struct.pack_into("<Q", image, 40, 72)
+    struct.pack_into("<HH", image, 58, 64, 3)
+    image[64:68] = b"code"
+    struct.pack_into("<IQQQQ", image, 72 + 64 + 4, 1, 6, 0, 64, 4)
+    assert ascend.device_code(bytes(image), 4) == b"code"
+    for invalid in (3, 5):
+        with pytest.raises(ValueError):
+            ascend.device_code(bytes(image), invalid)
+    for kind, flags in ((4, 0), (9, 0), (1, 6), (1, 3)):
+        struct.pack_into("<IQQQQ", image, 72 + 128 + 4, kind, flags, 0, 68, 4)
+        with pytest.raises(ValueError):
+            ascend.device_code(bytes(image), 4)
+
+
+@pytest.mark.parametrize("visible,lease", [(None, "7"), ("7,8", "7"), ("8", "7"), ("7", "8")])
+def test_unverified_allocation_never_reaches_the_builder_or_runtime(
+    tmp_path, monkeypatch, visible, lease,
+):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES", raising=False)
+    if visible:
+        monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", visible)
+    monkeypatch.setenv("INFERRSI_COLD_DEVICE", lease)
+    monkeypatch.setattr(ascend, "source", lambda *_: pytest.fail("Read source without a lease"))
+    monkeypatch.setattr(cann, "load", lambda *_: pytest.fail("Opened an unallocated device"))
+    request = {"effective_config": prepare_ascend.select(profile())}
+    assert ascend.prepare("precheck", tmp_path, tmp_path, request)["status"] == "inconclusive"
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "bf16", "fp32", "int32", "int64"])
+def test_encoding(dtype):
+    x = [1, -1, 3, 2]
+    assert list(diff.unpack(diff.pack(x, dtype), dtype)) == x
+
+
+@pytest.mark.parametrize("change", [
+    {"shape": [False]}, {"shape": [-2, -2]}, {"dtype": "uint8"}, {"name": "y"},
+    {"values": [1]}, {"mode": "read"}, {"dtype": "int64"}, {"samples": []},
+    {"values": [0, 0, 0, float("nan")]}, {"values": [0.1] * 4, "dtype": "int32"},
+])
+def test_invalid_layout(change):
+    args = profile()["hotspots"][1]["arguments"]
+    args[0].update(change)
+    with pytest.raises(ValueError):
+        diff.validate(args)
+
+
+def test_unregistered_mixed_abi_has_independent_outputs_and_exact_indices():
+    config = prepare_ascend.select(profile())
+    config.update(operator="unseen", atol=0.1, rtol=0.0, arguments=[
+        dict(name="a", shape=[1], dtype="fp16", mode="inout", samples=[[1], [2], [3]]),
+        dict(name="b", shape=[1], dtype="int64", mode="input", values=[2]),
+        dict(name="c", shape=[1], dtype="int32", mode="output"),
+        dict(name="d", shape=[1], dtype="bf16", mode="output"),
+    ])
+    args = config["arguments"]
+    diff.validate(args)
+    initial = diff.buffers(args, 389)
+    assert initial[0][64:-64] == diff.pack([2], "fp16")
+
+    def outputs(a=1.0, c=900000, d=5.0):
+        return [diff.GUARD + diff.pack([value], arg["dtype"]) + diff.GUARD
+                for arg, value in zip(args, (a, 2, c, d), strict=True)]
+
+    reference = outputs()
+    diff.check(config, initial, reference)
+    diff.check(config, initial, outputs(a=1.05), reference)
+    for actual in (outputs(a=1.2), outputs(c=900001), outputs(d=float("nan")), outputs(d=7)):
+        with pytest.raises(diff.IncorrectResult):
+            diff.check(config, initial, actual, reference)
+    for invalid in (initial, outputs(a=float("inf")), [bytes(len(x)) for x in reference]):
+        with pytest.raises(ValueError) as error:
+            diff.check(config, initial, invalid)
+        assert not isinstance(error.value, diff.IncorrectResult)
+
+
+def test_control_layouts_are_data_only():
+    controls = prepare_ascend.HERE / "controls"
+    cases = json.loads((controls / "cases.json").read_text())
+    assert set(cases) == {path.stem for path in controls.glob("*.cpp")}
+    for name, args in cases.items():
+        data = profile()
+        data["hotspots"][1].update(operator=name, arguments=args)
+        config = prepare_ascend.select(data)
+        assert config["operator"] == name and config["arguments"] == args
+        assert len(diff.buffers(args, 513)) == len(args)
+
+
+@pytest.mark.parametrize("fault", ["invalid_reference", "short_read", "missing_image"])
+def test_unusable_original_never_rejects_or_builds_the_candidate(tmp_path, monkeypatch, fault):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "7")
+    monkeypatch.setenv("INFERRSI_COLD_DEVICE", "7")
+    monkeypatch.setattr(ascend, "__file__", str(tmp_path / "kernel.py"))
+    (tmp_path / "reference.cpp").write_bytes(b"trusted")
+    (tmp_path / "build.py").write_text(
+        "import shutil, sys\nshutil.copyfile(sys.argv[1], sys.argv[2])\n"
+    )
+    for name in ("candidate", "workspace"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "hotspot.cpp").write_bytes(b"modified")
+
+    @contextmanager
+    def load(image, config):
+        assert image == b"trusted"
+
+        def invoke(initial, offset):
+            return 1.0, initial[:-1] if fault == "short_read" else initial
+
+        yield [1, 2, 3], lambda: b"" if fault == "missing_image" else image, invoke
+
+    monkeypatch.setattr(cann, "load", load)
+    request = {"effective_config": prepare_ascend.select(profile())}
+    receipt = ascend.prepare("precheck", tmp_path / "workspace", tmp_path, request)
+    assert receipt["status"] == "inconclusive" and "passed" not in receipt
+    assert not (tmp_path / "built-source.cpp").exists()
+    assert (tmp_path / "reference-source.cpp").read_bytes() == b"trusted"
+    witness = json.loads((tmp_path / "precheck-operator.json").read_bytes())
+    assert witness["verdict"] == "INCONCLUSIVE" and witness["dispatch"] == "stop"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("box_resident", {"enabled": 0}), ("box_zygote", {"enabled": True}),
+    ("box_search_profile", "active"), ("cold_device_lease", None),
+])
+def test_cold_opt_out_requires_both_switches_and_no_other_box_controls(field, value):
+    settings = prepare_ascend.settings("7")
+    assert _stage_box_state(settings) is None
+    assert _stage_box_state(settings | {field: value}) is not None
+
+
+@pytest.mark.parametrize("device,argc,read_size,reason", [
+    (8, 3, 3, "physical NPU"), (7, 2, 3, "kernel pointer count"),
+    (7, 3, 0, "Incomplete device image"), (7, 3, 3, None),
+])
+def test_runtime_binds_the_queried_image_to_the_leased_function(
+    monkeypatch, device, argc, read_size, reason,
+):
+    lib = Mock()
+    monkeypatch.setattr(cann.c, "CDLL", lambda name: lib)
+
+    def outputs(*values):
+        def api(*args):
+            for p, v in zip(args[-len(values):], values, strict=True):
+                p._obj.value = v
+            return 0
+        return api
+
+    image = cann.c.create_string_buffer(b"abc")
+    for name in ("aclInit", "aclFinalize", "aclrtSetDevice", "aclrtResetDevice",
+                 "aclrtDestroyStream", "aclrtBinaryUnLoad"):
+        getattr(lib, name).return_value = 0
+    lib.aclrtGetDeviceCount.side_effect = outputs(1)
+    lib.aclrtGetPhyDevIdByLogicDevId.side_effect = outputs(device)
+    lib.aclrtGetSocName.return_value = b"synthetic-soc"
+    lib.aclrtGetVersion.side_effect = outputs(9, 1, 0)
+    lib.aclrtCreateStream.side_effect = outputs(1)
+    lib.aclrtBinaryLoadFromData.side_effect = outputs(2)
+    lib.aclrtBinaryGetFunction.side_effect = outputs(3)
+    lib.aclrtFunctionGetParamCount.side_effect = outputs(argc)
+    lib.aclrtFunctionGetParamInfo.side_effect = lambda f, i, o, s: outputs(8 * i.value, 8)(o, s)
+    lib.aclrtBinaryGetDevAddress.side_effect = outputs(cann.c.addressof(image), read_size)
+    lib.aclrtMemcpy.side_effect = lambda d, n, s, m, k: cann.c.memmove(d, s, m.value) and 0
+    context = cann.load(b"abc", prepare_ascend.select(profile()))
+    if reason:
+        with pytest.raises(ValueError, match=reason), context:
+            pytest.fail("Unverified device or ABI")
+    else:
+        with context as (version, readback, invoke):
+            assert version == [9, 1, 0] and readback() == b"abc"
+            assert lib.aclrtBinaryGetDevAddress.call_args.args[0].value == 2
+            assert lib.aclrtBinaryGetFunction.call_args.args[0].value == 2
+            allocated = []
+
+            def allocate(ptr, size, policy):
+                allocated.append(cann.c.create_string_buffer(size.value))
+                ptr._obj.value = cann.c.addressof(allocated[-1])
+                return 0
+
+            def launch(function, blocks, stream, options, args):
+                assert (function.value, blocks, stream.value) == (3, 1, 1)
+                pointers = [cann.c.c_void_p.from_address(p).value for p in args]
+                assert pointers == [cann.c.addressof(buf) + 1 for buf in allocated]
+                cann.c.memmove(pointers[2], b"c", 1)
+                return 0
+
+            lib.aclrtMalloc.side_effect = allocate
+            lib.aclrtLaunchKernelWithArgsArray.side_effect = launch
+            lib.aclrtSynchronizeStream.return_value = 0
+            lib.aclrtFree.return_value = 0
+            assert invoke([b"_a_", b"_b_", b"_?_"], 1)[1] == [b"_a_", b"_b_", b"_c_"]
+            assert lib.aclrtFree.call_count == 3
+        lib.aclrtBinaryUnLoad.assert_called_once()
+    lib.aclFinalize.assert_called_once()
+
+
+def commit(repo, data):
+    (repo / "hotspot.cpp").write_text(data)
+    subprocess.run(["git", "add", "hotspot.cpp"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "Operator"], cwd=repo,
+                   check=True)
+
+
+@pytest.fixture
+def cold(campaign, tmp_path, monkeypatch, request):
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "leases"))
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    compiler = tmp_path / "build.py"
+    compiler.write_text("import shutil, sys\nshutil.copyfile(sys.argv[1], sys.argv[2])\n")
+    commit(campaign["repo"], "baseline")
+    directory = tmp_path / "prepared"
+    data = profile()
+    operator = getattr(request, "param", "rmsnorm")
+    data["hotspots"][1]["operator"] = operator
+    data["visible_device"] = "0"
+    policy = prepare_ascend.prepare(directory, data, campaign["repo"] / "hotspot.cpp", compiler)
+    assert policy["conditions"]["effective_config"]["operator"] == operator
+    protocol = tmp_path / "protocol"
+    shutil.copytree(directory / "protocol", protocol, dirs_exist_ok=True)
+    shutil.copyfile(Path(__file__).parents[1] / "fixtures/stream_pool/ascend_driver.py",
+                    protocol / "cann.py")
+    campaign["start"][campaign["start"].index("engine.py")] = "hotspot.cpp"
+    campaign["config"].write_text(json.dumps(policy))
+    begin(campaign)
+    return campaign
+
+
+@pytest.mark.parametrize("cold,fault,verdict", [
+    ("rmsnorm", "candidate", "PASS"), ("swiglu", "candidate", "PASS"),
+    ("rope", "candidate", "PASS"), ("swiglu", "value", "FAIL"), ("rope", "value", "FAIL"),
+    ("rmsnorm", "guard", "FAIL"), ("rmsnorm", "value", "FAIL"), ("rmsnorm", "input", "FAIL"),
+    ("rmsnorm", "partial", "INCONCLUSIVE"), ("rmsnorm", "unstable", "INCONCLUSIVE"),
+    ("rmsnorm", "missing", "INCONCLUSIVE"), ("rmsnorm", "stale", "FAIL"),
+    ("rmsnorm", "late-unclean", "INCONCLUSIVE"),
+    ("unregistered", "quality", "FAIL"), ("unregistered", "candidate", "PASS"),
+    ("unregistered", "warmup", "FAIL"), ("unregistered", "measure", "FAIL"),
+    ("unregistered", "quality-guard", "FAIL"),
+], indirect=["cold"])
+def test_cold_round(cold, fault, verdict):
+    commit(cold["repo"], fault)
+    pending = verdict == "INCONCLUSIVE"
+    result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "Operator control",
+                  expected=2 if pending else 0)
+    assert result["allocated_rounds"] == 1
+    assert result["completed_rounds"] == int(not pending)
+    row = result["latest_observation"]
+    assert row["assessment"]["verdict"] == verdict
+    assert row["execution"]["cleanup_verified"] is (fault != "late-unclean")
+    steps = [s["id"] for s in row["execution"]["steps"]]
+    assert steps[0] == "precheck" and steps.count("precheck") == 1
+    attempt = cold["root"] / row["path"]
+    precheck = json.loads((attempt / "precheck-operator.json").read_text())
+    probe_failure = fault in ("warmup", "measure", "quality", "quality-guard")
+    started = fault in ("candidate", "stale", "missing") or probe_failure
+    assert precheck["verdict"] == ("PASS" if started else verdict)
+    assert (attempt / "reference-source.cpp").read_bytes() == b"baseline"
+    assert (attempt / "built-source.cpp").read_bytes() == fault.encode()
+    assert (attempt / "service-operator.json").exists() == started
+    measured = (attempt / "execution/measure-001/result.json").exists()
+    assert measured == (fault in ("candidate", "measure", "quality", "quality-guard"))
+    if started:
+        loaded = json.loads((attempt / "service-operator.json").read_text())
+        assert loaded["pid"] != precheck["pid"]
+        assert loaded["verdict"] == ("PASS" if probe_failure else verdict)
+    if not pending:
+        plan = json.loads((cold["root"] / "plan.json").read_text())
+        assert service_evidence.evaluation_reason(cold["root"], plan, row) is None
+    if probe_failure:
+        if fault.startswith("quality"):
+            assert row["assessment"]["quality_passed"] is False
+            assert "quality" in steps
+            (attempt / "service-513.bin").unlink()
+        else:
+            assert row["assessment"]["reason"] == "cold_operator_incorrect"
+            assert row["execution"]["measurements"] is None
+            (attempt / "service-257.bin").unlink()
+        assert service_evidence.evaluation_reason(cold["root"], plan, row)
+    if fault in ("candidate", "stale", "value", "guard"):
+        names = ["hotspot.o", "precheck-build.bin", "built-source.cpp",
+                 "precheck-loaded.bin", "precheck-operator.json", "precheck-257.bin",
+                 "reference.o", "reference-build.bin", "reference-source.cpp",
+                 "reference-loaded.bin", "reference-operator.json", "reference-513.bin"]
+        if started:
+            names.extend(["service-loaded.bin", "service-operator.json"])
+        for name in names:
+            path = attempt / name
+            original = path.read_bytes()
+            path.unlink()
+            assert service_evidence.evaluation_reason(cold["root"], plan, row)
+            if not started:
+                assert service_evidence.service_settlement_reason(cold["root"], plan, {}, row)
+                if name == "precheck-loaded.bin":
+                    assert collect_settlement(cold["root"])["records"][-1]["gaps"]
+            if path.suffix == ".json":
+                doc = json.loads(original)
+                path.write_text(json.dumps(doc | {"pid": doc["pid"] + 1}))
+                assert service_evidence.evaluation_reason(cold["root"], plan, row)
+                doc["binding"]["attempt_id"] = "another-attempt"
+                path.write_text(json.dumps(doc))
+            elif name == "precheck-257.bin":
+                path.write_bytes((attempt / "reference-257.bin").read_bytes() if not started
+                                 else original[:-1])
+            else:
+                path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+            assert service_evidence.evaluation_reason(cold["root"], plan, row)
+            path.write_bytes(original)
+        assert service_evidence.evaluation_reason(cold["root"], plan, row) is None
+    if fault == "stale":
+        assert row["assessment"]["reason"] == "cold_operator_mismatch"
+        assert (attempt / "precheck-loaded.bin").read_bytes() == b"stale"
+        assert (attempt / "service-loaded.bin").read_bytes() == b"older"
+        assert not any(s.startswith(("warmup-", "measure-")) for s in steps)
+        path = attempt / "execution/ready/result.json"
+        ready = json.loads(path.read_text())
+        ready["owner_pid"] += 1
+        path.write_text(json.dumps(ready))
+        assert service_evidence.evaluation_reason(cold["root"], plan, row)
+
+
+def test_service_cleanup_failure_quarantines_the_device(cold, tmp_path):
+    commit(cold["repo"], "unclean-service")
+    result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "Stop control",
+                  expected=2)
+    assert result["completed_rounds"] == 0
+    path, = cold["root"].glob("rounds/round-01/*/execution/execution.json")
+    execution = json.loads(path.read_text())
+    assert execution["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert execution["cleanup_verified"] is False
+    assert list((tmp_path / "leases").glob("*.quarantined"))
+
+
+def test_timeout_never_fabricates_a_pass(cold):
+    commit(cold["repo"], "late")
+    result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "Soft deadline",
+                  expected=0 if hasattr(service_evidence, "coverage_dispatch") else 2)
+    row = result["latest_observation"]
+    attempt = cold["root"] / row["path"]
+    receipt = json.loads((attempt / "execution/precheck/result.json").read_text())
+    assert receipt == {"status": "completed", "screening": "INCONCLUSIVE",
+                       "dispatch": "continue", "reason": "stage_timeout"}
+    raw = json.loads((attempt / "precheck-operator.json").read_text())
+    assert raw["verdict"] == "INCONCLUSIVE" and raw["dispatch"] == "continue"
+    assert result["allocated_rounds"] == 1
+    if hasattr(service_evidence, "coverage_dispatch"):
+        assert result["completed_rounds"] == 1 and row["assessment"]["verdict"] == "PASS"
+        assert sum(s["id"] == "service" for s in row["execution"]["steps"]) == 1
+        plan = json.loads((cold["root"] / "plan.json").read_text())
+        assert service_evidence.evaluation_reason(cold["root"], plan, row) is None
+        assert (attempt / "execution/measure-001/result.json").exists()
+    else:
+        assert result["completed_rounds"] == 0 and row["assessment"]["verdict"] == "INCONCLUSIVE"
+        assert not (attempt / "service-operator.json").exists()
