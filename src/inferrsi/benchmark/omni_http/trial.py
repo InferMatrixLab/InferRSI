@@ -255,7 +255,7 @@ def profile_snapshot(snapshot, directory, protocol, deadline):
             try:
                 run_upstream(snapshot, output, frozen, profile=profile,
                              deadline=deadline, profile_case=name)
-                scenarios[name] = read_kernels(output / name, profile.get("stages", ()))
+                scenarios[name] = read_kernels(output / name, profile, deadline)
             except (
                 UpstreamReportError, KernelTimingError, csv.Error, ParseError, UnicodeDecodeError,
                 TimeoutError, subprocess.CalledProcessError, subprocess.TimeoutExpired,

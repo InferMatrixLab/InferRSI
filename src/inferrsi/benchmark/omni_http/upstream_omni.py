@@ -132,6 +132,10 @@ def _profiler_args(profile, traces):
             or any(type(stage) is not int or stage < 0 for stage in stages)
             or len(set(stages)) != len(stages)):
         raise ValueError("profiling.stages must list unique non-negative stage IDs")
+    replicas = profile.get("replicas", {})
+    if (not isinstance(replicas, dict) or not replicas.keys() <= set(map(str, stages))
+            or any(type(count) is not int or count < 1 for count in replicas.values())):
+        raise ValueError("profiling.replicas must map configured stage IDs to positive counts")
     # A flat profiler flag is ambiguous when multiple engines own it.
     overrides = {
         str(stage): {"profiler_config": config(traces / f"stage-{stage}")}
@@ -218,6 +222,11 @@ def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
             "INFERRSI_OMNI_SOURCE": str(snapshot.resolve()),
             "INFERRSI_OMNI_RECEIPTS": str(directory),
         }
+        if stages:
+            # Without a trace callback torch_npu retains raw captures only when
+            # ASCEND_WORK_PATH is set. Never share it across attempts.
+            traces.mkdir()
+            environment["ASCEND_WORK_PATH"] = str(traces)
         Path(environment["BENCHMARK_DIR"]).mkdir()
         junit = directory / "pytest.xml"
         timeout = None if deadline is None else deadline - time.monotonic()

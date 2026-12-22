@@ -157,11 +157,11 @@ def test_profile_retry_log_redacts_and_preserves_diagnostics(tmp_path):
         tmp_path, ["*/pytest.log", "retry/*/pytest.log"], ["private-marker"], profile_errors=output,
         server_log=archive,
     ):
-        first.write_text("[omni-profile] Stopped stage-2, kernel_details.csv files=0\n")
+        first.write_text("[omni-profile] stage-2 worker-1 [ERROR] CANN fault private-marker\n")
         retry.write_text("Failed to start service: private-marker")
         retry.with_name("server.log").write_text("worker replay private-marker")
     text = output.read_text()
-    assert "stage-2, kernel_details.csv files=0" in text
+    assert "stage-2 worker-1 [ERROR] CANN fault [redacted]" in text
     assert "Failed to start service" in text and "private-marker" not in text
     assert "worker replay [redacted]" in archive.read_text()
     assert "Failed to start service" not in archive.read_text()
@@ -280,7 +280,9 @@ def test_profile_runner_retries_only_collection_failures(tmp_path, monkeypatch, 
     assert set(summary["scenarios"]) == {"edit", "t2i"}
 
 
-@pytest.mark.parametrize("incomplete", [None, "missing", "empty", "zero", "persistent", "report"])
+@pytest.mark.parametrize("incomplete", [
+    None, "missing", "duplicate", "empty", "zero", "persistent", "report", "parser", "no_csv",
+])
 def test_minicpm_scopes_profiler_to_stages_only_during_replay(
     tmp_path, monkeypatch, capsys, incomplete,
 ):
@@ -302,14 +304,38 @@ def test_minicpm_scopes_profiler_to_stages_only_during_replay(
     if sys.platform == "win32":
         monkeypatch.setattr(Path, "symlink_to", lambda self, *a, **kw: self.mkdir())
     attempts = []
+    parsed = []
+    monkeypatch.setenv("ASCEND_WORK_PATH", "inherited")
 
-    def pytest_run(command, *, env, **kwargs):
+    def pytest_run(command, *, env=None, **kwargs):
+        if "-I" in command:
+            assert "max_process_number=1" in command[-2]
+            worker = Path(command[-1])
+            assert (attempts[-1] / "pytest.xml").is_file()
+            assert worker.is_relative_to(attempts[-1] / "traces")
+            stage = worker.parent.parent.name
+            parsed.append(stage)
+            row = "MatMul,5\n"
+            if len(attempts) == 1 and stage == "stage-1" and worker.name.startswith("host_2_"):
+                if incomplete == "no_csv":
+                    return
+                if incomplete == "parser":
+                    kwargs["stdout"].write(b"Task [CANNTimelineParser] run failed\n")
+                    (worker / "logs").mkdir()
+                    (worker / "logs/profiler.log").write_text("[ERROR] missing flow events\n")
+                if incomplete in ("empty", "zero"):
+                    row = "" if incomplete == "empty" else "MatMul,0\n"
+            output = worker / "ASCEND_PROFILER_OUTPUT"
+            output.mkdir()
+            (output / "kernel_details.csv").write_text("Name,Duration(us)\n" + row)
+            return
         directory = Path(env["INFERRSI_OMNI_RECEIPTS"])
         (config,) = json.loads((directory / "case.json").read_bytes())
         launch = config["server_params"]
         args = launch["extra_cli_args"]
         assert launch["update"] == server["update"]
         if "omni_profile" not in command:
+            assert env["ASCEND_WORK_PATH"] == "inherited"
             assert args == server["extra_cli_args"]
             assert config["benchmark_params"] == [params]
             assert params["require_speculative_stage"] == 0
@@ -322,6 +348,7 @@ def test_minicpm_scopes_profiler_to_stages_only_during_replay(
             }))
             return
         attempts.append(directory)
+        assert Path(env["ASCEND_WORK_PATH"]) == directory / "traces"
         assert [arg for arg in command if arg.startswith("--inferrsi-profile-stage=")] == [
             f"--inferrsi-profile-stage={stage}" for stage in (0, 1, 2)
         ]
@@ -332,24 +359,21 @@ def test_minicpm_scopes_profiler_to_stages_only_during_replay(
             trace = directory / "traces" / f"stage-{stage}"
             assert options["profiler_config"]["torch_profiler_dir"] == str(trace)
             assert options["profiler_config"]["profiler"] == "torch"
-            row = "MatMul,5\n"
             reports = directory / "reports" / f"stage-{stage}"
             reports.mkdir()
             if not (stage == "0" and incomplete == "report" and len(attempts) == 1):
                 (reports / "result_1.json").write_text(
-                    '{"max_concurrency":64,"completed":2,"num_prompts":2,"failed":0}'
+                    '{"max_concurrency":64,"completed":8,"num_prompts":8,"failed":0}'
                 )
-            if stage == "2" and (incomplete == "persistent" or (
-                len(attempts) == 1 and incomplete in ("missing", "empty", "zero")
-            )):
-                if incomplete in ("missing", "persistent"):
+            (trace / "raw/host_1_100_ascend_pt").mkdir(parents=True)
+            if stage != "0":
+                if stage == "2" and (incomplete == "persistent" or (
+                        len(attempts) == 1 and incomplete == "missing")):
                     continue
-                row = "" if incomplete == "empty" else "MatMul,0\n"
-            trace = trace / "worker"
-            trace.mkdir(parents=True)
-            (trace / "kernel_details.csv").write_text("Name,Duration(us)\n" + row)
+                pid = 1 if incomplete == "duplicate" and len(attempts) == 1 else 2
+                (trace / f"raw/host_{pid}_101_ascend_pt").mkdir()
         (replay,) = config["benchmark_params"]
-        assert replay["num_prompts"] == [2] and replay["max_concurrency"] == [64]
+        assert replay["num_prompts"] == [8] and replay["max_concurrency"] == [64]
         assert "seed_tts_wer_eval" not in replay
         assert "require_speculative_stage" not in replay
         (directory / "pytest.xml").write_text("<testsuite><testcase /></testsuite>")
@@ -364,8 +388,31 @@ def test_minicpm_scopes_profiler_to_stages_only_during_replay(
         return
     summary = trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
     assert len(attempts) == (2 if incomplete else 1)
-    assert summary["kernels"] == [{"name": "MatMul", "count": 3, "total_us": 15}]
+    assert parsed[-5:] == ["stage-0", "stage-1", "stage-1", "stage-2", "stage-2"]
+    if incomplete == "parser":
+        log = (attempts[0] / "pytest.log").read_text()
+        assert "[omni-profile] stage-1 worker-1 [ERROR] missing flow events" in log
+    assert summary["kernels"] == [{"name": "MatMul", "count": 5, "total_us": 25}]
     upstream_omni.run_upstream(tmp_path, tmp_path / "normal", frozen)
+
+
+def test_offline_analysis_respects_remaining_deadline(tmp_path, monkeypatch):
+    raw = tmp_path / "traces/stage-1/raw"
+    for pid in (1, 2):
+        (raw / f"host_{pid}_100_ascend_pt").mkdir(parents=True)
+    (tmp_path / "pytest.log").touch()
+    now = iter((100, 105))
+    monkeypatch.setattr(omni_profile, "time", SimpleNamespace(monotonic=lambda: next(now)))
+
+    def analyse(command, *, cwd, timeout, **kwargs):
+        assert timeout == 5 and cwd.name == "host_1_100_ascend_pt"
+        output = cwd / "ASCEND_PROFILER_OUTPUT"
+        output.mkdir()
+        (output / "kernel_details.csv").write_text("Name,Duration(us)\nMatMul,5\n")
+
+    monkeypatch.setattr(omni_profile.subprocess, "run", analyse)
+    with pytest.raises(TimeoutError, match="deadline expired"):
+        omni_profile.read_kernels(tmp_path, {"stages": [1], "replicas": {"1": 2}}, 105)
 
 
 @pytest.mark.parametrize("fail_stage", [None, 1])
@@ -374,11 +421,20 @@ def test_profile_windows_isolate_devices_and_restore_reports(tmp_path, monkeypat
     reports = tmp_path / "reports"
     reports.mkdir()
     monkeypatch.setenv("BENCHMARK_DIR", str(reports))
-    monkeypatch.setenv("INFERRSI_OMNI_RECEIPTS", str(tmp_path))
+    traces = tmp_path / "traces"
+    monkeypatch.setenv("ASCEND_WORK_PATH", str(traces))
 
     def control(request, *, timeout):
-        stage, = json.loads(request.data)["stages"]
-        events.append((request.full_url.rsplit("/", 1)[-1], stage))
+        payload = json.loads(request.data)
+        stage, = payload.pop("stages")
+        action = request.full_url.rsplit("/", 1)[-1]
+        events.append((action, stage))
+        if action == "start_profile":
+            assert payload == {"profiler_kwargs": {"on_trace_ready": None}}
+            assert not (traces / "profiling_data").exists()
+        else:
+            assert payload == {}
+            (traces / f"profiling_data/host_{stage}_100_ascend_pt").mkdir(parents=True)
         return nullcontext(SimpleNamespace(status=200))
 
     def measure(**kwargs):
@@ -405,6 +461,8 @@ def test_profile_windows_isolate_devices_and_restore_reports(tmp_path, monkeypat
         for action in ("start_profile", "measure", "stop_profile")
     ]
     assert os.environ["BENCHMARK_DIR"] == str(reports)
+    for stage in range(3 if fail_stage is None else fail_stage):
+        assert (traces / f"stage-{stage}/raw/host_{stage}_100_ascend_pt").is_dir()
 
 
 @pytest.mark.parametrize(("latency", "throughput", "score", "passed"), [

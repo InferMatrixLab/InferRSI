@@ -181,14 +181,16 @@ receipts without launching the model again.
 Each diagnostic replay disables scoring and skips the assertion
 that the model accepted speculative tokens. Speculative decoding stays enabled.
 The full C64 measurement requires token acceptance on the configured stage.
-The task lists the
-Thinker, Talker and Code2Wav stage IDs in `profiling.stages`. On one running
-service, the driver profiles one stage at a time to avoid overlapping
-collectors on a shared NPU. Each stage receives the same two-request replay
-(`profiling.requests` per stage). The driver checks each report under
-`reports/stage-<id>/` and requires positive kernel time under
-`traces/stage-<id>/` for all three stages in the same attempt. The profile
-log records each window and its kernel file count. Timed runs omit profiling.
+The driver profiles Thinker, Talker and Code2Wav one stage at a time on one
+running service. Each stage receives the same eight-request replay
+(`profiling.requests` per stage). Stopping a stage saves raw traces before
+the next stage starts. Once upstream pytest exits and all stage reports
+pass validation, the driver parses each worker separately with torch_npu.
+`profiling.replicas` sets the expected worker count per stage and defaults
+to one. All five workers must provide positive kernel time in the same
+attempt. A collection or parsing failure retries the affected scenario once
+within the original deadline. `profile-<evidence-id>.log` includes stage and
+worker labels and bounded parser error excerpts. Timed runs omit profiling.
 When `INFERRSI_E2E_PR_FORK`
 is set, `minicpmo-4-5-agent-a2-publish` downloads only this experiment's
 manifest and patch and publishes a draft independently of Qwen-Image.
