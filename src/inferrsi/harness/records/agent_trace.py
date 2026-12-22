@@ -14,12 +14,12 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .artifact_primitives import file_lock
 from .evidence import bounded_record_bytes, relative_location
 from .timing_clock import recorded_time
 
 FILENAME = "agent_trace.jsonl"
 _LIMIT = 8 << 20
+_WINDOWS_LOCK_OFFSET = 1 << 30
 _WRITE_LOCK = threading.Lock()
 BOX_STAGES = ("install_check", "precheck", "installing", "warming", "measuring", "measured",
               "quality", "failed_early", "settling", "settled")
@@ -156,19 +156,29 @@ def clock_id() -> str:
     return hashlib.sha256(socket.gethostname().encode()).hexdigest()[:32]
 
 
+def _lock_writer(fd: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, _WINDOWS_LOCK_OFFSET, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except PermissionError as exc:
+            raise BlockingIOError from exc
+        os.lseek(fd, 0, os.SEEK_END)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 def _append(path: Path, line: bytes) -> None:
-    lock = path.with_name(".agent-trace.lock")
-    if lock.is_symlink() or lock.resolve() != lock:
-        raise ValueError("Unsafe agent trace lock")
-    if lock.exists():
-        info = lock.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ValueError("Unsafe agent trace lock")
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
     flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    with _WRITE_LOCK, file_lock(lock):
+    with _WRITE_LOCK:
         fd = os.open(path, flags, 0o600)
         try:
+            _lock_writer(fd)
             info = os.fstat(fd)
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                     or not os.path.samestat(info, path.lstat())):

@@ -159,6 +159,7 @@ def test_processes_cannot_overrun_last_trace_slot(session, monkeypatch):
     worker.start()
     try:
         assert checked.wait(20)
+        assert agent_trace.read_events(session) == ([first], 0)
         with pytest.raises(ValueError, match="busy"):
             _decision(session, "client")
         monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
@@ -177,14 +178,13 @@ def test_processes_cannot_overrun_last_trace_slot(session, monkeypatch):
     assert {event["work_id"] for event in events} == {"edit", "worker"}
 
 
-def test_trace_lock_rejects_linked_files(session):
+def test_trace_writer_rejects_linked_files(session):
     target = session / "other"
     target.touch()
-    (session / ".agent-trace.lock").hardlink_to(target)
+    (session / agent_trace.FILENAME).hardlink_to(target)
     with pytest.raises(ValueError, match="Unsafe"):
         _decision(session)
     assert not target.read_bytes()
-    assert not (session / agent_trace.FILENAME).exists()
 
 
 def test_parallel_writers_and_untrusted_files(session):
