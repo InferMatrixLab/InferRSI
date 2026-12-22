@@ -105,6 +105,8 @@ def test_epd_free_text_query_returns_an_openable_case(corpus, capsys):
     identity = "case.epd-cold-provisioning"
     expected = KnowledgeReader(skill_root=ROOT).read(f"checkout:{identity}")
     result = find("EPD cold MMMU GPU allocation stage capacity", corpus, limit=5)
+    guidance = " ".join(result["limitations"])
+    assert "read_args" in guidance and "read/resource" not in guidance
     hit = next(item for item in result["items"] if item["id"] == identity)
     assert main(hit["read_args"]) == 0
     payload = json.loads(capsys.readouterr().out)

@@ -65,6 +65,22 @@ def test_modes_are_exclusive_and_retired_syntax_stays_retired(cli, args):
     assert error.value.code == 2
 
 
+def test_retired_capture_points_to_a_working_archive_command(cli, capsys):
+    with pytest.raises(SystemExit) as error:
+        cli.parse_args(["campaign", "capture-context", "--help"])
+    assert error.value.code == 2
+    hint = capsys.readouterr().err.split("has retired. Use inferrsi ")[-1]
+    command, source_hint = hint.splitlines()
+    replacement = command.split()
+    assert replacement[:2] == ["knowledge", "read"]
+    legacy = ["collect", "--archive", "DIR", "--capture-id", "ID", "--id", "REF"]
+    assert cli.parse_args(replacement) == cli.parse_args(legacy)
+    for option in ("--skill-root", "--store"):
+        assert f"{option} PATH" in source_hint
+        source = [option, "PATH"]
+        assert cli.parse_args(replacement + source) == cli.parse_args(legacy + source)
+
+
 def test_public_help_and_compatibility(monkeypatch):
     for enabled in (False, True):
         monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", str(int(enabled)))
