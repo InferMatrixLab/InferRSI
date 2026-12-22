@@ -10,6 +10,8 @@ from stream_pool_cpu import host_kv as kv
 from stream_pool_cpu import prepare_kv, task
 
 from inferrsi.harness.manager.stream_pool import admission
+from tests.fixtures.service_reuse import begin, settings, submit
+from tests.fixtures.service_reuse import campaign as campaign
 
 INPUTS = os.environ.get("INFERRSI_KV_CPU_INPUTS")
 
@@ -150,6 +152,41 @@ def test_dispatch_requires_verified_coverage_gap(tmp_path, monkeypatch, reason, 
         )
     else:
         assert not result.exists()
+
+
+@pytest.mark.parametrize("mapping,gap,reason", [
+    ("alias", "rows", "block_alias"),
+    ("alias", "computed", "block_alias"),
+    ("alias", "rows,computed", "block_alias"),
+    ("distinct", "rows,computed", "unverified write extent"),
+    ("distinct", "rows", "insufficient_coverage"),
+    ("distinct", "computed", "insufficient_coverage"),
+])
+def test_managed_gap_checks_logical_ownership(tmp_path, campaign, mapping, gap, reason):
+    protocol = tmp_path / "protocol"
+    for name in ("host_kv", "kv_scope", "kv_precheck", "pressure", "replay", "task"):
+        shutil.copy(task.HERE / f"{name}.py", protocol)
+    shutil.copy(Path(__file__).parents[1] / "fixtures/stream_pool/host_ownership.py", protocol)
+    config = settings()
+    config["commands"]["precheck"] = [
+        "{python}", "-I", "-B", "{protocol}/host_ownership.py", "{candidate}", "{baseline}",
+        "{result}", mapping, gap, "--continue-on-coverage",
+    ]
+    campaign["config"].write_text(json.dumps(config))
+    begin(campaign)
+    proceed = reason == "insufficient_coverage"
+    pending = reason == "unverified write extent"
+    result = submit(campaign, version="candidate", a=82, expected=2 if pending else 0)
+    attempt = result["latest_observation"]
+    directory = campaign["root"] / attempt["path"]
+    evidence = json.loads((directory / "execution/precheck/kv-observations.json").read_bytes())
+    assert evidence["reason"] == reason
+    assert evidence["S2"] == ("FAIL" if mapping == "alias" else "INCONCLUSIVE")
+    assert result["allocated_rounds"] == 1 and result["completed_rounds"] == int(not pending)
+    assert attempt["assessment"]["verdict"] == ("PASS" if proceed else evidence["S2"])
+    assert (directory / "coverage-dispatch.json").exists() == proceed
+    assert (directory / "service/owner.json").exists() == proceed
+    assert (attempt["execution"]["measurements"] is not None) == proceed
 
 
 @pytest.fixture(scope="module")

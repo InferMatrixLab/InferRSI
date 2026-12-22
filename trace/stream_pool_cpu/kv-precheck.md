@@ -109,9 +109,14 @@ the following exact receipt after a coverage gap.
 ```
 
 The other eligible reasons are `insufficient_coverage` (missing runner rows
-or computed counts, or a batch limit) and `stage_timeout` (the inner budget
+or computed counts with verified block ownership, or a batch limit) and
+`stage_timeout` (the inner budget
 expired at a scheduler boundary). The worker must exit cleanly with verified
-isolation. Missing identity, block evidence, an incomplete audit, a hard
+isolation. Before classifying a gap the ledger checks physical references,
+logical prefixes and writable ranges. A missing computed count requires
+an independent start from the previous cursor or the runner offset. A
+confirmed alias still fails. An unknown write extent, missing identity or
+block evidence, an incomplete audit, a hard
 timeout or uncertain cleanup stops dispatch. A verified violation retains
 the regular `passed: false` result and consumes one round.
 

@@ -340,6 +340,20 @@ def test_coverage_gap_does_not_mask_unverified_blocks(gap, reason):
         assert channel.commands[-1] is None
 
 
+@pytest.mark.parametrize("missing", ["rows", "computed"])
+def test_balanced_refcounts_cannot_hide_alias_during_a_coverage_gap(missing):
+    case = _case(allow_untriggered=True, requests={
+        "A": _request([1, 2]), "B": _request([3, 4]),
+    })
+    event = _schedule(counts={"A": 2, "B": 2}, total=4, computed={"A": 2, "B": 2},
+                      admitted=["A", "B"], blocks={"A": [1], "B": [1]}, refs={"1": 2},
+                      rows={"A": dict(start=0, prompt=[1, 2], added=[1]),
+                            "B": dict(start=0, prompt=[3, 4], added=[1])})
+    del event[missing]["B"]
+    with pytest.raises(Violation, match="block_alias"):
+        Ledger(case).schedule(event)
+
+
 def test_recomputation_cannot_mask_cursor_regression_in_ordinary_cases():
     ledger = Ledger(_case(requests={"A": _request([1, 2]) | {"tokens": [5, 6]}}))
     ledger.outputs["A"] = [5]

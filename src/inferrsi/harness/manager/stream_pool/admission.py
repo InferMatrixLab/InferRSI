@@ -153,11 +153,10 @@ class Ledger:
         blocks = event["blocks"]
         owners = {}
         updates = {}
-        for key, end in ends.items():
-            start = starts[key]
-            ids = blocks[key]
+        for key, ids in blocks.items():
+            start, end = starts.get(key), ends.get(key)
             tokens = self.requests[key]["prompt"] + self.outputs[key]
-            if end > len(tokens) or len(ids) != (end + size - 1) // size:
+            if end is not None and (end > len(tokens) or len(ids) != (end + size - 1) // size):
                 raise Violation("invalid_extent", key)
             old = self.blocks.get(key, [])
             if ids[:len(old)] != old:
@@ -165,7 +164,7 @@ class Ledger:
             for index, block in enumerate(ids):
                 boundary = (index + 1) * size
                 prefix = tokens[:boundary]
-                write = boundary > start and index * size < end
+                write = start is not None and boundary > start and index * size < end
                 if block in owners:
                     other, prior, writable = owners[block]
                     if write and block in ids[:index] and self.cached.get(block) is not None:
@@ -173,11 +172,12 @@ class Ledger:
                     if other == key or prior != prefix or write or writable:
                         raise Violation("block_alias", key)
                     self.coverage.add("shared_prefix")
-                if boundary <= start and self.cached.get(block) != prefix:
+                if start is not None and boundary <= start and self.cached.get(block) != prefix:
                     raise Violation("invalid_cached_prefix", key)
                 owners[block] = key, prefix, write
                 if write:
                     updates[block] = prefix if boundary <= end else None
+        require(ends.keys() == blocks.keys(), "unverified write extent")
         self.cached.update(updates)
 
     def _rows(self, event):
@@ -259,16 +259,19 @@ class Ledger:
                 raise Violation("first_admission", self.first)
             self.coverage.add("order")
 
-        if self.case.get("allow_untriggered") and (
-                rows.keys() != counts.keys() or event["computed"].keys() != active):
-            # A coverage gap cannot mask missing ownership or an inconsistent block inventory.
-            self._snapshot(event, active)
-            self._complete_rows(event)
-
         starts, ends, feedback = {}, {}, {}
         for key in event["blocks"]:
-            end = _integer(event["computed"][key])
-            start = end - counts.get(key, 0)
+            count = counts.get(key, 0)
+            if key in event["computed"]:
+                end = _integer(event["computed"][key])
+                start = end - count
+            elif key in self.computed or key in rows:
+                # The previous cursor or the runner offset independently bounds this write.
+                start = self.computed[key] if key in self.computed else rows[key]["start"]
+                end = start + count
+            else:
+                # Prefix conflicts remain observable even if the write interval is unknown.
+                continue
             if key in rows:
                 row = rows[key]
                 if key in self.preempted:
@@ -304,6 +307,8 @@ class Ledger:
                 raise Violation("invalid_cursor", key)
         self._ownership(event, starts, ends)
         self.blocks = self._snapshot(event, active)
+        if self.case.get("allow_untriggered"):
+            self._complete_rows(event)
         self.computed.update(ends)
         return feedback
 
