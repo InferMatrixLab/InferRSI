@@ -654,6 +654,8 @@ def command(args) -> tuple[dict | list, int]:
         from .rsibench_preview import command as preview_command
 
         return preview_command(args)
+    if getattr(args, "live", False):
+        raise ValueError("--live is only supported by RSIBench-Infra")
     if getattr(args, "print_config", False):
         raise ValueError("--print-config is only supported by RSIBench-Infra")
     if args.suite == "openrsi":
