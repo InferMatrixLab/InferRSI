@@ -20,6 +20,7 @@ from tests.apps.test_codex_plugin import assert_installed_feedback
 from tests.apps.test_project_optimization import project, start_arguments  # noqa: F401
 from tests.apps.test_result_delivery import make_campaign
 from tests.fixtures.campaign_intake import approved_start
+from tests.fixtures.plugin_feedback import HELPER_CASES, damage_feedback_helper
 from tests.fixtures.plugin_preview import assert_preview_contract
 from tests.fixtures.plugin_references import assert_packaged_skill_references
 from tests.knowledge.test_atomic_generation import build_release, make_author_root
@@ -68,7 +69,8 @@ def test_installed_feedback_previews_then_reviews_one_record(tmp_path, dsh_archi
 
 
 @pytest.mark.parametrize("name", [
-    "assets/inferrsi-feedback/SKILL.md", "assets/inferrsi/scripts/inferrsi.py",
+    "assets/inferrsi/SKILL.md", "assets/inferrsi-feedback/SKILL.md",
+    "assets/inferrsi/scripts/inferrsi.py",
     "index.js", "remote-host.cjs", "remote.cjs",
 ])
 @pytest.mark.parametrize("damage", ["missing", "stale"])
@@ -88,6 +90,28 @@ def test_dsh_rejects_incomplete_feedback_package(tmp_path, dsh_archive, name, da
     with pytest.raises(ValueError) as error:
         check_manual_feedback(broken, "dsh")
     assert name.removeprefix("assets/") in str(error.value)
+
+
+@pytest.mark.parametrize(("damage", "name"), HELPER_CASES)
+def test_dsh_rejects_damaged_feedback_helper(tmp_path, dsh_archive, damage, name):
+    broken = tmp_path / "broken-helper.tgz"
+    files = {}
+    with tarfile.open(dsh_archive) as source:
+        for member in source:
+            with source.extractfile(member) as data:
+                files[member.name] = data.read()
+    message = damage_feedback_helper(
+        files, "package/assets/inferrsi-feedback/scripts", "package/runtime/manifest.json",
+        damage, name,
+    )
+    with tarfile.open(broken, "w:gz", compresslevel=1) as dest:
+        for path, data in files.items():
+            member = tarfile.TarInfo(path)
+            member.size = len(data)
+            dest.addfile(member, io.BytesIO(data))
+    with pytest.raises(ValueError) as error:
+        check_manual_feedback(broken, "dsh")
+    assert str(error.value) == message
 
 
 def test_manual_bundle_runs_from_an_external_workspace(tmp_path, project, dsh_archive):  # noqa: F811

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from tests.apps.test_codex_plugin import assert_installed_feedback
+from tests.fixtures.plugin_feedback import HELPER_CASES, damage_feedback_helper
 from tests.fixtures.plugin_references import (
     assert_packaged_skill_references,
     assert_relative_links_resolve,
@@ -146,7 +147,9 @@ def test_installed_feedback_previews_then_reviews_one_record(
     assert_installed_feedback(extracted / "inferrsi/skills", tmp_path, monkeypatch)
 
 
-@pytest.mark.parametrize("name", ["inferrsi-feedback/SKILL.md", "inferrsi/scripts/inferrsi.py"])
+@pytest.mark.parametrize("name", [
+    "inferrsi/SKILL.md", "inferrsi-feedback/SKILL.md", "inferrsi/scripts/inferrsi.py",
+])
 @pytest.mark.parametrize("damage", ["missing", "stale"])
 def test_antigravity_rejects_incomplete_feedback_package(
     tmp_path, antigravity_archive, name, damage,
@@ -164,6 +167,23 @@ def test_antigravity_rejects_incomplete_feedback_package(
     with pytest.raises(ValueError, match=message) as error:
         check_manual_feedback(broken, "antigravity")
     assert name in str(error.value)
+
+
+@pytest.mark.parametrize(("damage", "name"), HELPER_CASES)
+def test_antigravity_rejects_damaged_feedback_helper(tmp_path, antigravity_archive, damage, name):
+    broken = tmp_path / "broken-helper.zip"
+    with zipfile.ZipFile(antigravity_archive) as source:
+        files = {path: source.read(path) for path in source.namelist()}
+    message = damage_feedback_helper(
+        files, "inferrsi/skills/inferrsi-feedback/scripts", "inferrsi/runtime/manifest.json",
+        damage, name,
+    )
+    with zipfile.ZipFile(broken, "w") as dest:
+        for path, data in files.items():
+            dest.writestr(path, data)
+    with pytest.raises(ValueError) as error:
+        check_manual_feedback(broken, "antigravity")
+    assert str(error.value) == message
 
 
 @pytest.mark.parametrize(
