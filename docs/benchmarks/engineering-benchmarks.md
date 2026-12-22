@@ -185,11 +185,24 @@ which can delay the first reply beyond the input window. The client validates
 response IDs, PCM, transcript deltas, final transcript and session closure.
 Keep `run.json` (client events and audio), `result.json` and `server.log` private.
 
-The score uses the median client time from first append to first audio packet
-over three sessions after one warmup. It includes input pacing and model
-listening time. The second command retests the empty patch as a control.
-A control scores 1 even when its raw timing varies. These functional checks
-provide no speech quality or recognition accuracy guarantee.
+Version 3 computes two client metrics across three timed sessions after one
+warmup. Collect a new baseline when upgrading.
+
+- **TTFP** runs from the end of active speech to the first returned audio
+  packet. The fixed recording's last 10 ms window at or above −40 dBFS RMS
+  ends at 5,190 ms. Capture starts at `input.start`. The block containing
+  the last speech sample is due at 5,200 ms. The remaining 10 ms and any
+  send delay count towards TTFP.
+- **Sustained RTF** divides the interval from first to last received audio
+  packet by the duration of the PCM after the first packet. This excludes
+  startup and the wait for completion events.
+
+The score is baseline median TTFP divided by candidate median TTFP. A patch
+must improve TTFP and achieve median RTF below 1 to qualify. The second command
+retests the empty patch as a control with score 1. Every timed session must
+receive audio before both the scheduled and actual last input block.
+This checks overlapping transport during silence padding. Simultaneous voiced
+speech, interruption handling and speech quality are outside the test.
 
 For an [iterative session](optimization-benchmarks.md), pass
 `--evaluation-args "--repo $work/engine --model $model --reference $work/base"`

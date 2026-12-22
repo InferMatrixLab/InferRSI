@@ -22,25 +22,30 @@ SPEC = PROTOCOL["SPEC"]
 PATCH = "diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
 
 
-def session(ttfa=3000):
+def audio_packet(ms):
+    return base64.b64encode(b"\x01\x02" * (24 * ms)).decode()
+
+
+def session(ttfp=3000, interval=100):
     def event(ms, kind, **values):
         row = {"ns": ms * 1_000_000, "type": kind, **values}
         if kind.startswith("response."):
             row["id"] = "reply"
         return row
 
-    audio = base64.b64encode(b"\x01\x02" * 4800).decode()
+    first = 2 + 5190 + ttfp
     events = [
         event(0, "session.created"), event(1, "session.updated"),
-        event(200, "response.listen"), event(500, "response.created"),
+        event(2, "input.start"), event(220, "response.listen"), event(500, "response.created"),
         event(600, "response.speak"),
-        event(ttfa + 2, "response.output_audio.delta", rate=24000, delta=audio),
-        event(ttfa + 3, "response.output_audio_transcript.delta", delta="Hello"),
-        event(ttfa + 300, "response.output_audio.done"),
-        event(ttfa + 301, "response.output_audio_transcript.done", transcript="Hello"),
-        event(ttfa + 302, "response.done", status="completed"),
+        event(first, "response.output_audio.delta", rate=24000, delta=audio_packet(100)),
+        event(first + 1, "response.output_audio_transcript.delta", delta="Hello"),
+        event(first + interval, "response.output_audio.delta", rate=24000, delta=audio_packet(200)),
+        event(first + 300, "response.output_audio.done"),
+        event(first + 301, "response.output_audio_transcript.done", transcript="Hello"),
+        event(first + 302, "response.done", status="completed"),
         event(15000, "close"), event(15001, "session.closed"),
-        *(event(i + 2, "append") for i in range(0, 14000, 200)),
+        *(event(i + 2, "append") for i in range(200, 14001, 200)),
     ]
     return sorted(events, key=lambda row: row["ns"])
 
@@ -50,9 +55,10 @@ def put(path, data):
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
-def capture(path, latency=3000, patch=""):
-    put(path, {"sessions": [session(1000), session(latency), session(latency - 100),
-                            session(latency + 500)], "device": "Ascend910B2",
+def capture(path, latency=3000, patch="", interval=100):
+    put(path, {"sessions": [session(1000), session(latency, interval),
+                            session(latency - 100, interval - 10), session(latency + 500, 250)],
+               "device": "Ascend910B2",
                "protocol": PROTOCOL["sha"](TASK / "task.json"),
                "versions": dict.fromkeys(PROTOCOL["RUNTIME_PACKAGES"], "0.31.0"),
                "tree": "2" * 40 if patch else SPEC["engine_tree"],
@@ -88,14 +94,52 @@ def test_comparison_and_frozen_replay(tmp_path, prepared, capsys):
                                    execution={"status": "completed", "returncode": 0})
     assert assessment["eligible"] and assessment["score"] == 1.5
     assert assessment["baseline_ms"] == 3000 and assessment["candidate_ms"] == 2000
+    assert assessment["metric"] == "median_ttfp_ms" and assessment["rtf_target_met"]
+    assert assessment["baseline_rtf"] == assessment["candidate_rtf"] == 0.5
+    assert assessment["overlap_passed"]
     assert assessment["evidence_files"]["measurement/run.json"] == (
         PROTOCOL["sha"](output / "run.json"))
-    put(output / "result.json", {**result, "speedup": 3.0})
+    put(output / "result.json", {**result, "candidate_rtf": 0.1})
     with pytest.raises(ValueError, match="recorded events"):
         PROTOCOL["assess"](tmp_path, settings, {"status": "completed", "returncode": 0})
     capture(output / "baseline.json", latency=4000)
     with pytest.raises(ValueError, match="Baseline changed"):
         PROTOCOL["assess"](tmp_path, settings, {"status": "completed", "returncode": 0})
+
+
+@pytest.mark.parametrize("interval,eligible", [(199, True), (200, False), (201, False)])
+def test_ttfp_improvement_also_needs_sustained_rtf_below_one(tmp_path, interval, eligible):
+    out = tmp_path / "measurement"
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text(repr(PATCH))
+    capture(out / "baseline.json", interval=220)
+    capture(out / "run.json", latency=2000, patch=PATCH, interval=interval)
+    put(out / "result.json", PROTOCOL["evaluate"](out, candidate))
+    settings = {"baseline_sha256": PROTOCOL["sha"](out / "baseline.json")}
+    result = PROTOCOL["assess"](tmp_path, settings, {"status": "completed", "returncode": 0})
+    assert result["status"] == "completed" and result["quality_passed"]
+    assert result["baseline_rtf"] == 1.1 and result["candidate_rtf"] == interval / 200
+    assert result["eligible"] is result["rtf_target_met"] is eligible
+    assert result["verdict"] == ("PASS" if eligible else "FAIL")
+    assert result["reason"] == ("ttfp_improved" if eligible else "rtf_target_missed")
+
+
+def test_rtf_alone_cannot_win(tmp_path):
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text(repr(PATCH))
+    capture(tmp_path / "baseline.json", interval=220)
+    capture(tmp_path / "run.json", patch=PATCH)
+    result = PROTOCOL["evaluate"](tmp_path, candidate)
+    assert result["rtf_target_met"] and result["verdict"] == "FAIL"
+
+
+def test_pre_ttfp_reference_cannot_be_reused(tmp_path, prepared):
+    path = tmp_path / "run.json"
+    data = json.loads(path.read_bytes())
+    data["protocol"] = hashlib.sha256(b"old TTFA protocol").hexdigest()
+    put(path, data)
+    with pytest.raises(ValueError, match="Unexpected"):
+        PROTOCOL["validate_arguments"](prepared)
 
 
 def test_control_does_not_score_noise_or_allow_reused_receipts(tmp_path):
@@ -172,18 +216,51 @@ def test_rejects_corrupt_or_incomplete_session(kind, fields):
 
 def test_replay_tracks_both_ends_and_rejects_turn_based_reply():
     metrics = PROTOCOL["session_metrics"](session())
-    assert metrics["ttfa_ms"] == 3000
-    assert metrics["last_append_ms"] == 13800
-    assert metrics["audio_done_ms"] == 3298
+    assert metrics["ttfp_ms"] == 3000
+    assert metrics["last_append_ms"] == 14000
+    assert metrics["audio_done_ms"] == 8490
+    assert metrics["first_packet_ms"] == 100 and metrics["sustained_audio_ms"] == 200
+    assert metrics["rtf"] == 0.5
     assert metrics["max_input_drift_ms"] == 0
-    assert metrics["input_chunks_after_audio"] == 54
+    assert metrics["input_chunks_after_audio"] == 30
     with pytest.raises(ValueError, match="overlap"):
-        PROTOCOL["session_metrics"](session(14000))
+        PROTOCOL["session_metrics"](session(8810))
 
 
-@pytest.mark.parametrize("slip_ms,reason", [(100, "overlap"), (200, "clock slipped")])
-def test_delaying_last_send_cannot_create_overlap(slip_ms, reason):
-    rows = session(13850)
+def test_ttfp_includes_capture_and_send_delay_at_end_of_speech():
+    rows = session(53)
+    tail = [row for row in rows if row["type"] == "append"][25]
+    tail["ns"] += 40_000_000
+    assert PROTOCOL["session_metrics"](rows)["ttfp_ms"] == 53
+    tail["ns"] += 5_000_000
+    rows.sort(key=lambda row: row["ns"])
+    with pytest.raises(ValueError, match="final input chunk"):
+        PROTOCOL["session_metrics"](rows)
+    with pytest.raises(ValueError, match="end of speech"):
+        PROTOCOL["session_metrics"](session(0))
+
+
+def test_rtf_uses_all_later_pcm_and_excludes_first_packet_and_done():
+    rows = session()
+    last = next(row for row in reversed(rows) if row["type"] == "response.output_audio.delta")
+    rows.insert(rows.index(last), {**last, "ns": last["ns"] - 1, "delta": audio_packet(50)})
+    metrics = PROTOCOL["session_metrics"](rows)
+    assert metrics["sustained_audio_ms"] == 250 and metrics["rtf"] == 0.4
+
+
+@pytest.mark.parametrize("single", [True, False])
+def test_rejects_undefined_rtf(single):
+    rows = session(interval=0)
+    if single:
+        rows.remove(next(row for row in rows if row["type"] == "response.output_audio.delta"))
+    with pytest.raises(ValueError, match="Sustained RTF"):
+        PROTOCOL["session_metrics"](rows)
+
+
+@pytest.mark.parametrize("slip_ms,reason", [(-100, "overlap"), (100, "overlap"),
+                                            (200, "clock slipped")])
+def test_actual_and_planned_last_send_both_limit_overlap(slip_ms, reason):
+    rows = session(8760 if slip_ms < 0 else 8860)
     last = next(row for row in reversed(rows) if row["type"] == "append")
     last["ns"] += slip_ms * 1_000_000
     rows.sort(key=lambda row: row["ns"])
@@ -191,7 +268,8 @@ def test_delaying_last_send_cannot_create_overlap(slip_ms, reason):
         PROTOCOL["session_metrics"](rows)
 
 
-@pytest.mark.parametrize("missing", ["append", "response.output_audio.done", "session.closed"])
+@pytest.mark.parametrize("missing", ["input.start", "append", "response.output_audio.done",
+                                     "session.closed"])
 def test_missing_boundary_is_inconclusive_even_with_a_report(tmp_path, missing):
     out = tmp_path / "measurement"
     candidate = tmp_path / "candidate.py"
@@ -213,10 +291,11 @@ def test_only_warmup_may_finish_graph_capture_after_input(tmp_path):
     path = tmp_path / "run.json"
     capture(path)
     data = json.loads(path.read_bytes())
-    data["sessions"][0] = session(14000)
+    data["sessions"][0] = session(9000, interval=240)
     put(path, data)
-    assert PROTOCOL["inspect_run"](path, b"")["median_ttfa_ms"] == 3000
-    data["sessions"][1] = session(14000)
+    result = PROTOCOL["inspect_run"](path, b"")
+    assert result["median_ttfp_ms"] == 3000 and result["median_rtf"] == 0.5
+    data["sessions"][1] = session(9000)
     put(path, data)
     with pytest.raises(ValueError, match="overlap"):
         PROTOCOL["inspect_run"](path, b"")
@@ -318,7 +397,7 @@ def test_reader_runs_during_input_and_excludes_credentials(entry, monkeypatch):
     socket = Socket()
     events = asyncio.run(client.exchange(socket, ["first", "second"], "voice"))
     assert [row["type"] for row in events] == [
-        "session.created", "session.updated", "append", "response.output_audio.delta",
-        "response.done", "append", "close", "session.closed"]
+        "session.created", "session.updated", "input.start", "append",
+        "response.output_audio.delta", "response.done", "append", "close", "session.closed"]
     assert "private" not in json.dumps(events)
     assert socket.sent[-2:] == ["input_audio_buffer.commit", "session.close"]

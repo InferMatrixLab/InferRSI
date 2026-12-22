@@ -1,5 +1,5 @@
 {
-  "id": "vllm-omni-minicpmo-duplex-npu-v2",
+  "id": "vllm-omni-minicpmo-duplex-npu-v3",
   "backend": "ascend",
   "devices": 1,
   "model": "openbmb/MiniCPM-o-4_5",
@@ -15,8 +15,10 @@
   "max_rounds": 8,
   "measurement": {
     "workload": "One realtime duplex WebSocket session at a time, 16 kHz mono PCM16",
-    "metric": "median_ttfa_ms",
+    "metric": "median_ttfp_ms",
     "direction": "minimize",
+    "median_rtf_lt": 1.0,
+    "speech_end_ms": 5190,
     "chunk_ms": 200,
     "stream_ms": 14000,
     "warmups": 1,

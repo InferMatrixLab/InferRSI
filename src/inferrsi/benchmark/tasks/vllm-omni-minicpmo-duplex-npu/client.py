@@ -71,14 +71,17 @@ async def exchange(ws, chunks, voice, *, warmup=False):
     async def write():
         await ready.wait()
         step = MEASURE["chunk_ms"]
-        start = time.perf_counter()
-        for i, chunk in enumerate(chunks):
-            await asyncio.sleep(max(0, start + i * step / 1000 - time.perf_counter()))
+        # Simulate capture. Each block becomes available at its end on the media clock.
+        start = time.perf_counter_ns()
+        events.append({"type": "input.start", "ns": start})
+        for i, chunk in enumerate(chunks, start=1):
+            due = start + i * step * 1_000_000
+            await asyncio.sleep(max(0, due - time.perf_counter_ns()) / 1e9)
             events.append({"type": "append", "ns": time.perf_counter_ns()})
             await ws.send(json.dumps({
                 "type": "input_audio_buffer.append", "audio": chunk,
                 "input_audio_format": "pcm16", "sample_rate_hz": 16000,
-                "duration_ms": step, "audio_end_ms": (i + 1) * step,
+                "duration_ms": step, "audio_end_ms": i * step,
             }))
         await ws.send(json.dumps({"type": "input_audio_buffer.commit", "final": True}))
         await finished.wait()
