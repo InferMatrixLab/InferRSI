@@ -471,7 +471,7 @@ def _execute_stages(
             try:
                 docs.append(stage(name))
             except (ValueError, TypeError, KeyError, OSError) as error:
-                if searching and managed_search:
+                if settings.get("verify_cold_operator") is True or (searching and managed_search):
                     raise
                 if first_failure is None:
                     first_failure = (name, error)

@@ -7,7 +7,7 @@ import subprocess
 import sys
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from stream_pool_operator import ascend, cann, prepare_ascend
@@ -322,6 +322,8 @@ def cold(campaign, tmp_path, monkeypatch, request):
     data["hotspots"][1]["operator"] = operator
     data["visible_device"] = "0"
     policy = prepare_ascend.prepare(directory, data, campaign["repo"] / "hotspot.cpp", compiler)
+    if operator == "repeated":
+        policy["sampling"]["candidate"]["repetitions"] = 2
     assert policy["conditions"]["effective_config"]["operator"] == operator
     protocol = tmp_path / "protocol"
     shutil.copytree(directory / "protocol", protocol, dirs_exist_ok=True)
@@ -343,6 +345,7 @@ def cold(campaign, tmp_path, monkeypatch, request):
     ("unregistered", "quality", "FAIL"), ("unregistered", "candidate", "PASS"),
     ("unregistered", "warmup", "FAIL"), ("unregistered", "measure", "FAIL"),
     ("unregistered", "quality-guard", "FAIL"),
+    ("repeated", "candidate", "PASS"),
 ], indirect=["cold"])
 def test_cold_round(cold, fault, verdict):
     commit(cold["repo"], fault)
@@ -381,6 +384,28 @@ def test_cold_round(cold, fault, verdict):
             "unverifiable_evaluation_evidence"
         )
         assert verify() is None
+        if fault in {"candidate", "value", "stale", "warmup", "measure", "quality"}:
+            with patch.dict(plan["evaluation_settings"]["conditions"]["effective_config"], atol=1):
+                assert verify()
+            for step in row["execution"]["steps"]:
+                if step["status"] == "skipped":
+                    continue
+                with patch.dict(step, status="failed"):
+                    assert verify(), step["id"]
+                if step["id"] == "service":
+                    path, field = attempt / "service/owner.json", "domain_empty"
+                else:
+                    path = attempt / "execution" / step["id"] / "execution.json"
+                    field = "cleanup_verified"
+                original = path.read_bytes()
+                process = json.loads(original)
+                path.write_text(json.dumps(process | {field: False}))
+                assert verify(), step["id"]
+                del process["pid"]
+                path.write_text(json.dumps(process))
+                assert verify(), step["id"]
+                path.write_bytes(original)
+            assert verify() is None
         if started:
             stop = attempt / "execution/stop/result.json"
             saved = stop.read_bytes()
@@ -440,6 +465,18 @@ def test_cold_round(cold, fault, verdict):
         ready["owner_pid"] += 1
         path.write_text(json.dumps(ready))
         assert verify()
+
+
+@pytest.mark.parametrize("cold", ["repeated"], indirect=True)
+def test_unverified_probe_stops_remaining_measurements(cold):
+    commit(cold["repo"], "missing-probe")
+    result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "Lost readback",
+                  expected=2)
+    row = result["latest_observation"]
+    assert row["assessment"]["verdict"] == "INCONCLUSIVE"
+    steps = [step["id"] for step in row["execution"]["steps"]]
+    assert "measure-001" in steps and "measure-002" not in steps
+    assert "stop" in steps and row["execution"]["cleanup_verified"] is True
 
 
 def test_service_cleanup_failure_quarantines_the_device(cold, tmp_path):

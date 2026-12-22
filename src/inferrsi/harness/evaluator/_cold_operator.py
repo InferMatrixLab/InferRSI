@@ -82,22 +82,31 @@ def verify_probe_failure(directory, config, execution, receipt, sampling):
         raise ValueError("Unverified operator execution")
     for step in probes:
         doc = receipt(step["id"])
-        if doc != step["result"] or (step != probes[-1] and doc["status"] != "completed"):
+        if step != probes[-1] and doc["status"] != "completed":
             raise ValueError("Unverified operator receipt")
     reason = _replay(directory, config, diff.SEEDS[0], "service")
     if not reason or doc["status"] != "candidate_failure" or doc["message"] != reason:
         raise ValueError("Unverified operator failure")
 
 
+def verify_stage(directory, execution, name, receipt):
+    """Require a single clean client execution for each retained operator result."""
+    step, = (s for s in execution["steps"] if s["id"] == name)
+    process = service_io.read(service_io.safe_path(directory, f"execution/{name}/execution.json"))
+    if (execution["cleanup_verified"] is not True or process["status"] != "completed"
+            or type(process["pid"]) is not int or process["pid"] <= 0
+            or process["returncode"] != 0 or process["process_exited"] is not True
+            or process["cleanup_verified"] is not True or step["execution_status"] != "completed"
+            or any(step.get(k) != v for k, v in process.items()) or step["result"] != receipt):
+        raise ValueError("Unverified operator stage")
+    return step
+
+
 def verify_precheck(directory, execution, receipt, protocol):
-    step, = (s for s in execution["steps"] if s["id"] == "precheck")
-    process = service_io.read(service_io.safe_path(directory, "execution/precheck/execution.json"))
+    step = verify_stage(directory, execution, "precheck", receipt)
     image = _bytes(directory, "hotspot.o")
     if (not image or image != _bytes(directory, "precheck-build.bin")
-            or _bytes(directory, "built-source.cpp") != _bytes(directory, "candidate/hotspot.cpp")
-            or process["status"] != "completed" or process["returncode"] != 0
-            or process["cleanup_verified"] is not True or process["pid"] != step["pid"]
-            or step["result"] != receipt):
+            or _bytes(directory, "built-source.cpp") != _bytes(directory, "candidate/hotspot.cpp")):
         raise ValueError("Unverified operator build")
     doc, code = _load(directory, "precheck", execution["binding"], step["pid"], image)
     if code != device_code(image, len(code)):
@@ -120,7 +129,9 @@ def verify_precheck(directory, execution, receipt, protocol):
             failure = reason
     if receipt.get("passed") is False:
         valid = (failure and doc["verdict"] == "FAIL" and doc["dispatch"] == "stop"
-                 and doc["reason"] == failure)
+                 and doc["reason"] == failure and all(
+                     s is step or s["status"] == "skipped" for s in execution["steps"]
+                 ))
     elif receipt.get("passed") is True:
         valid = (not failure and doc["last_seed"] == diff.SEEDS[-2]
                  and (doc["verdict"], doc["dispatch"], doc["reason"]) ==
@@ -134,11 +145,13 @@ def verify_precheck(directory, execution, receipt, protocol):
     return image, code, doc
 
 
-def verify_service(directory, execution, ready, precheck, stop):
+def verify_service(directory, execution, ready, precheck, stop, owner):
     image, expected, previous = precheck
     launch, = (s for s in execution["steps"] if s["id"] == "service")
-    cleanup, = (s for s in execution["steps"] if s["id"] == "stop")
-    if (execution["cleanup_verified"] is not True or cleanup["result"] != stop
+    if (launch["status"] != "completed" or type(owner["returncode"]) is not int
+            or launch["returncode"] != owner["returncode"]
+            or owner["domain_empty"] is not True
+            or execution["external_cleanup_verified"] is not True
             or stop["status"] != "completed" or stop["cleanup_complete"] is not True):
         raise ValueError("Unverified operator service cleanup")
     doc, code = _load(directory, "service", execution["binding"], launch["pid"], image)

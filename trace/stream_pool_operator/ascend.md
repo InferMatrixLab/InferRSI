@@ -121,11 +121,15 @@ It compares `int32` and `int64` outputs exactly. Any candidate change to a
 read-only input or either 64-byte guard fails. The checks cover only changes
 visible in those allocations at readback. A broken reference, incomplete
 readback or unverified cleanup stops sampling with `INCONCLUSIVE`.
-Warmup and measurement reuse the first input. Quality uses the third.
+Warmup and measurement reuse the first input. A missing measurement
+receipt stops later repetitions and still requires service cleanup.
+Quality uses the third input.
 An observed mismatch at any stage is a candidate failure. Settlement
 rechecks the original source, build, device payload and captured buffers,
 including for candidates rejected before service startup. For every service
 launch, the retained stop receipt must match the attempt and confirm cleanup.
+Replay checks the frozen configuration, the service process domain and each
+client's original exit and cleanup records against its retained step and result.
 The campaign manager supplies the offline verifier only when the frozen
 policy requires it. Generic service execution has no dependency on the
 operator implementation. A missing verifier leaves cold evidence unverified.

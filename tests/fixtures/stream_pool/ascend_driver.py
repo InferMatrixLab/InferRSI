@@ -31,9 +31,12 @@ def load(image, config):
     def invoke(buffers, offset):
         nonlocal calls
         calls += 1
+        if service and image == b"missing-probe" and calls == 2:
+            raise ValueError("No device readback")
         x, weights = [struct.unpack("<4f", v[offset:-offset]) for v in buffers[:2]]
         values = [v * w for v, w in zip(x, weights, strict=True)]
-        if image == b"value" or (service and image == (b"warmup", b"measure", b"quality")[calls-1]):
+        faults = {1: b"warmup", 2: b"measure", 3: b"quality"}
+        if image == b"value" or (service and image == faults.get(calls)):
             values[0] += 1.0
         out = bytearray(buffers[2])
         struct.pack_into("<4f", out, offset, *values)
