@@ -28,9 +28,21 @@ class PDConfig(VllmAscendConfig):
             "worker_extension_cls": f"{__name__}.PDWorkerExtension",
         }
 
+    def is_module_allowed(self, module_name: str, *, create: bool = False) -> bool:
+        if create or "@" in module_name:
+            return False
+        if (
+            module_name == "vllm_ascend.distributed.kv_transfer"
+            or module_name.startswith("vllm_ascend.distributed.kv_transfer.")
+        ):
+            return False
+        return super().is_module_allowed(module_name, create=False)
+
     @classmethod
     def from_dict(cls, data):
         config = super().from_dict(data)
+        if config.auto_bind_modules:
+            return replace(config, preload_modules=(), preload_core_modules=())
         # Never import an unloaded module to manufacture a binding on the other side.
         loaded = tuple(name for name in config.allowed_modules if name in sys.modules)
         return replace(config, preload_modules=loaded, preload_core_modules=())
@@ -82,8 +94,15 @@ class PDWorkerExtension(AscendWorkerExtension):
             == (config.effective_engine_args()["enforce_eager"] is False),
             "PD worker graph recapture state drifted",
         )
-        loaded = sorted(name for name in config.allowed_modules if name in sys.modules)
-        require(loaded == sorted(service.endpoint.log.modules), "PD loaded module set changed")
+        if config.auto_bind_modules:
+            loaded = sorted(service.endpoint.log.modules)
+            require(
+                all(name in sys.modules and config.is_module_allowed(name) for name in loaded),
+                "PD runtime managed module set drifted",
+            )
+        else:
+            loaded = sorted(name for name in config.allowed_modules if name in sys.modules)
+            require(loaded == sorted(service.endpoint.log.modules), "PD loaded module set changed")
         require(
             type(connector).__name__ == "MooncakePullConnector"
             and callable(getattr(connector, "get_kv_transfer_quiescence", None)),
@@ -111,6 +130,7 @@ class PDHttpSide(NativeHttpVllmLab):
         super().__init__(*args, private_only=True, **kwargs)
         self.sequence = 0
         self.engine_id = None
+        self.managed_modules: set[str] | None = None
 
     def _probe_openapi(self, deadline):
         super()._probe_openapi(deadline)
@@ -148,13 +168,18 @@ class PDHttpSide(NativeHttpVllmLab):
         result = {}
         for row in rows:
             rank = row["rank"]
+            expected_modules = (
+                sorted(self.managed_modules)
+                if self.managed_modules is not None
+                else boot[rank]["managed_modules"]
+            )
             require(
                 type(rank) is int
                 and 0 <= rank < len(boot)
                 and rank not in result
                 and all(row[k] == boot[rank][k] for k in ("pid", "device"))
                 and row["identity"] == asdict(self._identity)
-                and row["modules"] == boot[rank]["managed_modules"]
+                and row["modules"] == expected_modules
                 and row["role"] == self.config.pd_role
                 and row["engine_id"] == self.engine_id,
                 "PD worker identity mismatch",

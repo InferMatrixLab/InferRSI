@@ -3,6 +3,7 @@
 import json
 import shlex
 import shutil
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -63,6 +64,18 @@ def service_review(root, conditions, revision, config, protocol, *, python, eval
         root.with_suffix(".review.json"), context, measurements,
         {obj["id"]: obj["gain_threshold"] for obj in objectives},
     )
+
+
+def functional_cpu_calibration(root, protocol):
+    """Bind fixed planning samples to the real CPU revision and service protocol."""
+    assert not (root / "calibration/measurements.json").exists(), "Unexpected host calibration"
+    config = json.loads((root / "evaluation.json").read_text(encoding="utf-8"))
+    revision = service_revision(root / "project", ["config.json"])
+    return Path(service_review(
+        root / "session", config["conditions"], revision, config, protocol,
+        python=getattr(sys, "_base_executable", sys.executable), evaluation_prefix=[],
+        attainable_value=25,
+    ))
 
 
 def parse_project_start(arguments):

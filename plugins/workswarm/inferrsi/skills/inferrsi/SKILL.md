@@ -211,6 +211,16 @@ for setup and pipelines, and forward slashes inside Windows command strings.
 Keep the host's process ID, inspect progress, and cancel through that host.
 After timeout or reconnect, inspect process state and evidence before retrying.
 
+## Preserve the search path
+
+For project and benchmark sessions, surface the local `trace/dashboard.html`
+link when the CLI reports it at start and final. If a refresh failed, say the
+snapshot may be stale. Respect the frozen knowledge condition. When submitting
+a round, use the supported `--strategy`, `--alternative` and `--selection-reason`
+fields for actual choices, and cite only relevant Read receipts with
+`--knowledge-ref`. Never infer use from a search hit. Keep the local trace
+private. Sharing even the counts in `trace/feedback.json` requires user approval.
+
 ## Inspect and explain
 
 Use `dashboard --input <dir> --live --port 0` for an existing campaign and

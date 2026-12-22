@@ -77,19 +77,25 @@ campaigns.
 result views.
 [Module responsibilities](docs/architecture.md#module-responsibilities-and-dependencies) · [Workflow diagram](docs/guides/optimization-workflow-unification.md#时序图) · [Architecture decision #362](https://github.com/InferMatrixLab/InferRSI/issues/362#issuecomment-6722325612) · [Apps migration #371](https://github.com/InferMatrixLab/InferRSI/issues/371)
 
-**Review a run in the dashboard.** Compare baseline and candidate profiles and
-trace each experiment back to its evidence. From the recorded run directory,
-run `inferrsi dashboard --input .` to generate `dashboard.html` in that
-directory. Then open the file in your browser.
+**[Case Trace Dashboard](docs/dashboard.md#generate-and-open).** Select a
+**Case** to follow the search from Skill hits through delivery and citation to
+candidate decisions. Inspect retries and independent retests, or open Task
+Profile to see where time was spent when timing data is available.
 
-[Dashboard guide](docs/dashboard.md#generate-and-open) · [Download the interactive example](docs/examples/dashboard-profile-review.html)
+Managed CLI sessions write `<session>/trace/dashboard.html` locally by default.
+Reload it after a round. Set `INFERRSI_AUTO_TRACE=0` to disable automatic export.
+From a recorded run or campaign directory, use `inferrsi dashboard --input .`
+for a static `dashboard.html` or add `--live --port 0` for live updates. Both
+views keep the original experiment details below the Case Trace Dashboard.
+
+[Browse cases](trace/README.md) · [Review several cases together](docs/dashboard.md#review-several-cases) · [Download the interactive example](docs/examples/dashboard-profile-review.html)
 
 <p align="center">
-  <a href="docs/examples/dashboard-profile-review.webp">
-    <img src="docs/examples/dashboard-profile-review.webp" width="900" alt="InferRSI dashboard showing baseline and candidate profiling captures and links to experiment and knowledge traces">
+  <a href="docs/assets/search-path-simulated.png">
+    <img src="docs/assets/search-path-simulated.png" width="900" alt="InferRSI Case Trace Dashboard linking Skill hits and search directions to candidate decisions">
   </a>
   <br>
-  <sub>Dashboard demo with synthetic data.</sub>
+  <sub>Search Path for a synthetic campaign. Select a candidate to review the attempt.</sub>
 </p>
 
 <a id="results"></a>

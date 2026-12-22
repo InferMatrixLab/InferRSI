@@ -45,7 +45,7 @@ cross-cohort and is not the final formal denominator.
 | Timing | POST through complete JSON/base64 response download; parsing/writes excluded |
 | Quality | Every native image, including the first response; RGB and alpha checked separately |
 
-The exact prompt set and sigma grid are in the [runner](../../examples/qwen21_turbo_b300.py).
+The exact prompt set and sigma grid are in the [runner](../../trace/qwen_image_b300/qwen21_turbo_b300.py).
 Historical gates are SSIM ≥ 0.99 and PSNR ≥ 35 dB per RGB/alpha channel; the
 accepted outputs were additionally pixel-identical. No quantization, approximate
 cache, step/resolution reduction, sampled-latent reuse or image replay is used.
@@ -79,8 +79,8 @@ export MODEL_SNAPSHOT=/path/to/pinned/model-snapshot
 export CUDA_VISIBLE_DEVICES=0,1,2,3
 export OMP_NUM_THREADS=4
 
-"$INFERENCE_PY" "$RSI_REPO/examples/qwen21_turbo_b300.py" --help
-"$INFERENCE_PY" "$RSI_REPO/examples/qwen21_turbo_quality.py" --help
+"$INFERENCE_PY" "$RSI_REPO/trace/qwen_image_b300/qwen21_turbo_b300.py" --help
+"$INFERENCE_PY" "$RSI_REPO/trace/qwen_image_b300/qwen21_turbo_quality.py" --help
 ```
 
 Preparation must materialize `$CAMPAIGN/artifacts/model-assets.json`, containing
@@ -94,12 +94,12 @@ by the trial command.
 Generate a canonical reference and independent repeatability run first:
 
 ```bash
-"$INFERENCE_PY" "$RSI_REPO/examples/qwen21_turbo_b300.py" \
+"$INFERENCE_PY" "$RSI_REPO/trace/qwen_image_b300/qwen21_turbo_b300.py" \
   --source-repo "$ENGINE_REPO" --model-path "$MODEL_SNAPSHOT" \
   --cache-root "$CAMPAIGN/cache" --single-reference --tp 1 --ulysses 1 \
   --output "$CAMPAIGN/artifacts/reference/result.json"
 # Repeat with a fresh reference-repeat output directory, then compare:
-"$INFERENCE_PY" "$RSI_REPO/examples/qwen21_turbo_quality.py" \
+"$INFERENCE_PY" "$RSI_REPO/trace/qwen_image_b300/qwen21_turbo_quality.py" \
   --reference-manifest "$CAMPAIGN/artifacts/reference/result.json" \
   --candidate-manifest "$CAMPAIGN/artifacts/reference-repeat/result.json" \
   --output "$CAMPAIGN/artifacts/repeatability.json"
@@ -113,7 +113,7 @@ sigma grid for diagnostics; changing `num_inference_steps` alone does not shorte
 this Turbo model. Diagnostic runs are excluded from acceptance:
 
 ```bash
-"$INFERENCE_PY" "$RSI_REPO/examples/qwen21_turbo_b300.py" \
+"$INFERENCE_PY" "$RSI_REPO/trace/qwen_image_b300/qwen21_turbo_b300.py" \
   --source-repo "$ENGINE_REPO" --model-path "$MODEL_SNAPSHOT" \
   --cache-root "$CAMPAIGN/cache" --tp 1 --ulysses 4 \
   --diagnostic --profile-steps 2 \
@@ -131,11 +131,11 @@ A full trial uses the same runner without diagnostic flags. Use fresh output
 paths, then validate the complete manifest:
 
 ```bash
-"$INFERENCE_PY" "$RSI_REPO/examples/qwen21_turbo_b300.py" \
+"$INFERENCE_PY" "$RSI_REPO/trace/qwen_image_b300/qwen21_turbo_b300.py" \
   --source-repo "$ENGINE_REPO" --model-path "$MODEL_SNAPSHOT" \
   --cache-root "$CAMPAIGN/cache" --tp 1 --ulysses 4 --repetitions 1 \
   --output "$CAMPAIGN/artifacts/trial-001/result.json"
-"$INFERENCE_PY" "$RSI_REPO/examples/qwen21_turbo_quality.py" \
+"$INFERENCE_PY" "$RSI_REPO/trace/qwen_image_b300/qwen21_turbo_quality.py" \
   --reference-manifest "$CAMPAIGN/artifacts/reference/result.json" \
   --candidate-manifest "$CAMPAIGN/artifacts/trial-001/result.json" \
   --expected-parallel 1,4 --output "$CAMPAIGN/artifacts/trial-001-quality.json"
@@ -145,7 +145,7 @@ Use the [CLI run contract](../quickstart.md#real-remote-experiment) for five fre
 alternating AB/BA groups and an explicit quality command. Freeze the 30% target
 against a fresh original-source baseline before search. Current aggregate
 validation accepts `--inferrsi-run --output {result}`; the
-[v4 directory adapter](../../examples/qwen21_turbo_validation_adapter.py) is only for
+[v4 directory adapter](../../trace/qwen_image_b300/qwen21_turbo_validation_adapter.py) is only for
 the historical validator's run-root convention. It requires ten complete trial
 reports and all 40 comparisons, without changing numerical gates.
 

@@ -59,6 +59,14 @@ unsupported or unavailable translations in their original language.
 
 #### For managed rounds
 
+For project and benchmark sessions, share the local `trace/dashboard.html`
+link with the user when the CLI reports it at start or final. If a refresh
+failed, say that the snapshot may be stale. Record actual choices with
+`--strategy`, `--alternative` and `--selection-reason` when the round command
+supports those flags. A search hit alone does not establish use. Keep the
+trace private and obtain approval before sharing even the counts in
+`trace/feedback.json`.
+
 Use `find "<question>" --session <dir>` when the frozen knowledge condition
 allows retrieval. Find records the returned hits. Follow the selected hit's
 scoped `read` command to receive the material and its delivery receipt. Use a

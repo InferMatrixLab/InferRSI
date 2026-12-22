@@ -221,6 +221,9 @@
       "verify_capture"
     ],
     "consumers": [
+      "tests/fixtures/search_path_demo.py",
+      "tests/repository/test_search_path_demo.py",
+      "tools/evidence/search_path.py",
       "docs/architecture.md",
       "docs/guides/knowledge/knowledge-retrieval-trace.md",
       "docs/guides/module-layout.md",
@@ -483,6 +486,7 @@
       "export_context"
     ],
     "consumers": [
+      "src/inferrsi/apps/views/managed_search_path.py",
       "docs/guides/module-layout.md",
       "src/inferrsi/apps/cli/__init__.py",
       "src/inferrsi/apps/integrations/external_channels.py",
@@ -618,9 +622,11 @@
       "write_json"
     ],
     "consumers": [
+      "src/inferrsi/apps/views/trace_review.py",
+      "tests/apps/test_session_trace_artifacts.py",
       "docs/guides/skill-evaluation/local-skill-evaluation.md",
-      "examples/qwen21_turbo_b300.py",
-      "examples/qwen21_turbo_quality.py",
+      "trace/qwen_image_b300/qwen21_turbo_b300.py",
+      "trace/qwen_image_b300/qwen21_turbo_quality.py",
       "src/inferrsi/apps/cli/campaign_intake.py",
       "src/inferrsi/apps/cli/task_intake.py",
       "src/inferrsi/apps/delivery/__init__.py",

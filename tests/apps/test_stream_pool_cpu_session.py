@@ -6,9 +6,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from stream_pool_cpu import settle
 
-from examples.stream_pool_cpu import settle
 from inferrsi.harness.manager import SessionStatus
+from tests.fixtures.target_review import functional_cpu_calibration
 
 
 @pytest.fixture(autouse=True)
@@ -25,13 +26,16 @@ def test_public_cpu_round_and_cli_evidence(tmp_path, case):
     for path in existing:
         path.mkdir()
     root = tmp_path / "case"
-    report = settle.execute(root, case=case, other_roots=existing)
+    report = settle.execute(root, case=case, other_roots=existing,
+                            calibrate=functional_cpu_calibration)
     result = report["result"]
     evidence = root / "evidence"
 
     def load(name):
         return json.loads((evidence / (name + ".json")).read_bytes())
 
+    review = load("StartProjectSession-1")["target_review"]["objectives"]["compute"]
+    assert review["baseline_samples"] == [100, 100] and review["target"] == 50
     job = json.loads((root / "pool/control/operation.json").read_bytes())["job"]
     assert job["baseline_revision"] != job["revision"]
     assert job["manifest_id"] == settle.sha256(settle.HERE / "profile.json")
@@ -73,6 +77,22 @@ def test_public_cpu_round_and_cli_evidence(tmp_path, case):
     assert "Unknown attempt_id" in report["negative_control"]["wait"]
 
 
+def test_noisy_cpu_calibration_blocks_before_baseline(tmp_path):
+    """A 60% range around the median cannot support the example's 50% gain target."""
+    def noisy_calibration(work, protocol):
+        target = functional_cpu_calibration(work, protocol)
+        path = target.parent / json.loads(target.read_bytes())["calibration"]
+        receipt = json.loads(path.read_bytes())
+        receipt["objectives"]["compute"]["baseline_samples"] = [70, 100, 130]
+        path.write_text(json.dumps(receipt), encoding="utf-8")
+        return target
+
+    root = tmp_path / "noisy"
+    with pytest.raises(ValueError, match="indistinguishable_from_baseline"):
+        settle.execute(root, calibrate=noisy_calibration)
+    assert not (root / "evidence/BaselineSession-1.json").exists()
+
+
 @pytest.mark.parametrize("fault", ["status_timeout", "truncated_cli"])
 def test_explicit_reconciliation_of_real_cpu_submission(tmp_path, monkeypatch, fault):
     """Lose one public response before or after charging the same native attempt."""
@@ -102,7 +122,7 @@ def test_explicit_reconciliation_of_real_cpu_submission(tmp_path, monkeypatch, f
         monkeypatch.setattr(subprocess, "run", truncate)
     root = tmp_path / fault
     with pytest.raises(RuntimeError, match="Unexpected settlement"):
-        settle.execute(root)
+        settle.execute(root, calibrate=functional_cpu_calibration)
     report = json.loads((root / "report.json").read_bytes())
     pending = report["result"]
     evidence = root / "evidence"
@@ -165,7 +185,7 @@ def test_interrupt_after_service_start_never_resubmits(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess.Popen, "__init__", interrupt)
     root = tmp_path / "interrupted"
     with pytest.raises(RuntimeError, match="Unexpected settlement"):
-        settle.execute(root)
+        settle.execute(root, calibrate=functional_cpu_calibration)
     report = json.loads((root / "report.json").read_bytes())
     assert len(seen) == 2 and report["replay_identical"]
     assert report["calls"]["EvaluateSessionRound"] == 1

@@ -29,8 +29,10 @@ details, inject credentials securely at runtime and review artifacts for leaks.
 
 `image` is optional for the control CLI and required to run PNG quality tests.
 Synthetic benchmark scripts belong in `tests/fixtures/`; historical validator
-snapshots in `tests/fixtures/legacy/` remain byte-for-byte frozen. Current model examples are the three Qwen scripts under `examples/`. The
-[CPU external-service walkthrough](../examples/external_service_cpu/README.md)
+snapshots in `tests/fixtures/legacy/` remain byte-for-byte frozen. The
+[`trace/`](../trace/) directory contains runnable protocols and examples,
+including the Qwen B300 runner and validators. The
+[CPU external-service walkthrough](../trace/external_service_cpu/README.md)
 is a runnable integration example, with its verifier under `tests/repository/`;
 it does not qualify a model or measure an accelerator.
 

@@ -9,8 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from vllm_ascend_native_build import native_build
 
-from examples.vllm_ascend_native_build import native_build
 from inferrsi.harness.executor.serving._plan import retain_service_revision
 
 pytestmark = pytest.mark.skipif(
