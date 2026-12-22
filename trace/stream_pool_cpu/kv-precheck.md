@@ -90,8 +90,13 @@ implementations are unchanged. Unknown receivers and external effects such
 as a connector reset stop admission before CPU replay. A local alias or
 direct argument-preserving helper can retain an existing call under the
 original branch conditions. S0 tracks direct conditional exits before the
-call and checks the bindings of names used in retained guards. Removing
-a guard requires a new check.
+call and checks the bindings of names used in retained guards, including
+the iteration sources of loops and comprehensions. It compares the order
+of simple local assignments, their position relative to guard reads and
+the origins of local name aliases. Each comprehension filter guards later
+filters, iterators and the result. A loop's else suite also depends on
+the loop body because a break can suppress that suite. Removing a guard
+requires a new check.
 Imports, module initialization, class structure and existing signatures
 remain fixed. No candidate registration or separate screening command is
 needed. Existing L0 blocks, when enabled, still precede this command.

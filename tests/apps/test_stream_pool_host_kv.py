@@ -286,6 +286,68 @@ def test_existing_call_cannot_lose_an_early_exit(trees, replacement):
         kv.admit(source, project)
 
 
+@pytest.mark.parametrize("loop", [
+    "for block in blocks:\n            self.connector.reset_cache()",
+    "for block in reversed(blocks):\n            self.connector.reset_cache()",
+    "for block in blocks:\n            break\n        else:\n"
+    "            self.connector.reset_cache()",
+    "[self.connector.reset_cache() for block in blocks]",
+    "[block for block in blocks if self.connector.reset_cache()]",
+    "{i: self.connector.reset_cache() for i in (1,) if blocks}",
+    "(self.connector.reset_cache() for i in (1,) for block in blocks)",
+])
+def test_retained_call_depends_on_iteration_source(trees, loop):
+    source, project = trees
+    scheduler = source / kv.SCOPE[0]
+    body = loop + "\n        return blocks"
+    scheduler.write_text(scheduler.read_text().replace("return blocks", body))
+    shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
+    edit(project, "scheduler", "return blocks", "return list(blocks)")
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    edit(project, "scheduler", loop, "blocks = (1,)\n        " + loop)
+    with pytest.raises(admission.MissingEvidence):
+        kv.admit(source, project)
+
+
+@pytest.mark.parametrize("before,after", [
+    ("blocks = ()\n{loop}", "{loop}\nblocks = ()"),
+    ("blocks = (1,)\nblocks = ()\n{loop}", "blocks = ()\nblocks = (1,)\n{loop}"),
+    ("blocks = items\n{loop}", "items = (1,)\nblocks = items\n{loop}"),
+    ("for item in blocks:\n    break\nelse:\n    {call}",
+     "for item in blocks:\n    pass\nelse:\n    {call}"),
+])
+def test_loop_cannot_expand_a_retained_effect(trees, before, after):
+    source, project = trees
+    scheduler = source / kv.SCOPE[0]
+    call = "self.connector.reset_cache()"
+
+    def body(template):
+        loop = "for item in blocks:\n    " + call
+        return template.format(loop=loop, call=call).replace("\n", "\n        ")
+
+    text = scheduler.read_text().replace("schedule(self, blocks)", "schedule(self, blocks, items)")
+    scheduler.write_text(text.replace("return blocks", body(before)))
+    shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
+    edit(project, "scheduler", body(before), body(after))
+    with pytest.raises(admission.MissingEvidence):
+        kv.admit(source, project)
+
+
+def test_iteration_source_preserves_a_verified_alias_but_not_changed_arguments(trees):
+    source, project = trees
+    scheduler = source / kv.SCOPE[0]
+    original = "items: list = self.manager.allocate(blocks)"
+    body = original + "\n        for item in items:\n            self.connector.reset_cache()"
+    scheduler.write_text(scheduler.read_text().replace("return blocks", body))
+    shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
+    edit(project, "scheduler", original,
+         "pool = self.manager\n        items = pool.allocate(blocks)")
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    edit(project, "scheduler", "pool.allocate(blocks)", "pool.allocate((1,))")
+    with pytest.raises(admission.MissingEvidence, match="receiver bindings"):
+        kv.admit(source, project)
+
+
 @pytest.mark.skipif(not INPUTS, reason="opt-in isolated vLLM CPU environment")
 def test_real_custom_host_modules(tmp_path):
     profile = task.load(task.HERE / "profile.json")
