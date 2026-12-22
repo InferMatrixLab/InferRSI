@@ -18,6 +18,7 @@ _ARCHIVE_DECODER_VERSIONS = frozenset(
     }
 )
 _SUPPRESSED_DEVICE_NOTE = "incomplete_device_activity"
+MAX_EXPECTED_RANKS = 1024
 
 
 class ProfileSummary(TypedDict):
@@ -46,13 +47,25 @@ class CrossRankDistribution(TypedDict):
     imbalance_ratio: float | None
 
 
-class CrossRankCoverage(TypedDict):
+class CrossRankRankSet(TypedDict):
+    expected: list[int]
+    missing: list[int]
+    unexpected: list[int]
+    unranked_count: int
+    exact_match: bool
+
+
+class _CrossRankCoverageRequired(TypedDict):
     clock: str
     trace_count: int
     ranks_observed: list[int]
     duplicate_ranks: list[int]
     members_without_device_activity: list[str]
     members_with_suppressed_device_activity: list[str]
+
+
+class CrossRankCoverage(_CrossRankCoverageRequired, total=False):
+    rank_set: CrossRankRankSet
 
 
 class CrossRankArchiveSummary(TypedDict):
@@ -205,7 +218,34 @@ def _median_non_negative(values: list[float]) -> float:
     return low + (high - low) / 2.0
 
 
-def summarize_archive(archive_summary: dict) -> CrossRankArchiveSummary:
+def _validate_expected_ranks(expected_ranks: Sequence[int]) -> list[int]:
+    if not isinstance(expected_ranks, Sequence) or isinstance(
+        expected_ranks, (str, bytes, bytearray, memoryview)
+    ):
+        raise ValueError(
+            "expected_ranks must be a non-empty sequence of distinct non-negative integers"
+        )
+    if not expected_ranks:
+        raise ValueError(
+            "expected_ranks must be a non-empty sequence of distinct non-negative integers"
+        )
+    if len(expected_ranks) > MAX_EXPECTED_RANKS:
+        raise ValueError(f"expected_ranks accepts at most {MAX_EXPECTED_RANKS} entries")
+    seen: set[int] = set()
+    for rank in expected_ranks:
+        if type(rank) is not int or rank < 0:
+            raise ValueError("expected_ranks entries must be non-negative integers")
+        if rank in seen:
+            raise ValueError(f"duplicate expected rank {rank}")
+        seen.add(rank)
+    return sorted(seen)
+
+
+def summarize_archive(
+    archive_summary: dict,
+    *,
+    expected_ranks: Sequence[int] | None = None,
+) -> CrossRankArchiveSummary:
     """Compute a clock-safe cross-rank duration summary from a decoded archive.
 
     Each active member's scalar duration is summed strictly from its own
@@ -216,7 +256,17 @@ def summarize_archive(archive_summary: dict) -> CrossRankArchiveSummary:
     (``incomplete_device_activity`` in ``coverage.notes``) are tracked
     separately and are neither classified as having no device activity nor
     inserted as zero into the duration distribution.
+
+    When ``expected_ranks`` is supplied, it must be a non-empty sequence of up
+    to ``MAX_EXPECTED_RANKS`` distinct non-negative integers using the exact
+    rank IDs recorded in the traces; no conversion is performed between global
+    and subgroup ranks. The resulting ``coverage["rank_set"]`` records only an
+    observation against those recorded IDs and never alters ``distribution``,
+    ``straggler_*``, or ``formal_evidence``.
     """
+    expected_sorted = (
+        _validate_expected_ranks(expected_ranks) if expected_ranks is not None else None
+    )
     if not isinstance(archive_summary, dict):
         raise ValueError("archive summary must be a dict")
     decoder_version = archive_summary.get("decoder_version")
@@ -239,6 +289,7 @@ def summarize_archive(archive_summary: dict) -> CrossRankArchiveSummary:
 
     seen_members: set[str] = set()
     rank_counts: Counter[int] = Counter()
+    unranked_count = 0
     members: list[CrossRankMemberSummary] = []
     active_members: list[tuple[str, int | None, float]] = []
     members_without_device_activity: list[str] = []
@@ -267,6 +318,8 @@ def summarize_archive(archive_summary: dict) -> CrossRankArchiveSummary:
             if type(rank) is not int or rank < 0:
                 raise ValueError("invalid distributed trace rank")
             rank_counts[rank] += 1
+        else:
+            unranked_count += 1
         if "notes" in coverage:
             notes = coverage["notes"]
             if not isinstance(notes, list) or any(not isinstance(note, str) for note in notes):
@@ -339,6 +392,29 @@ def summarize_archive(archive_summary: dict) -> CrossRankArchiveSummary:
         straggler_member = None
         straggler_rank = None
 
+    archive_coverage_out: CrossRankCoverage = {
+        "clock": "independent_trace_clocks",
+        "trace_count": len(traces),
+        "ranks_observed": ranks_observed,
+        "duplicate_ranks": duplicate_ranks,
+        "members_without_device_activity": members_without_device_activity,
+        "members_with_suppressed_device_activity": members_with_suppressed_device_activity,
+    }
+    if expected_sorted is not None:
+        expected_set = set(expected_sorted)
+        observed_set = set(ranks_observed)
+        archive_coverage_out["rank_set"] = {
+            "expected": expected_sorted,
+            "missing": sorted(expected_set - observed_set),
+            "unexpected": sorted(observed_set - expected_set),
+            "unranked_count": unranked_count,
+            "exact_match": (
+                expected_set == observed_set
+                and not duplicate_ranks
+                and unranked_count == 0
+            ),
+        }
+
     return {
         "decoder_version": canonical_version,
         "formal_evidence": False,
@@ -353,12 +429,5 @@ def summarize_archive(archive_summary: dict) -> CrossRankArchiveSummary:
         },
         "straggler_member": straggler_member,
         "straggler_rank": straggler_rank,
-        "coverage": {
-            "clock": "independent_trace_clocks",
-            "trace_count": len(traces),
-            "ranks_observed": ranks_observed,
-            "duplicate_ranks": duplicate_ranks,
-            "members_without_device_activity": members_without_device_activity,
-            "members_with_suppressed_device_activity": members_with_suppressed_device_activity,
-        },
+        "coverage": archive_coverage_out,
     }
