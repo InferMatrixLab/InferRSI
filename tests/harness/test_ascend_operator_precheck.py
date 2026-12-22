@@ -230,12 +230,32 @@ def test_cold_round(cold, fault, verdict):
     if started:
         loaded = json.loads((attempt / "service-operator.json").read_text())
         assert loaded["pid"] != precheck["pid"] and loaded["verdict"] == verdict
+    if not pending:
+        plan = json.loads((cold["root"] / "plan.json").read_text())
+        assert service_evidence.evaluation_reason(cold["root"], plan, row) is None
+    if started and not pending:
+        for name in ("hotspot.o", "precheck-build.bin", "built-source.cpp",
+                     "precheck-loaded.bin", "service-loaded.bin",
+                     "precheck-operator.json", "service-operator.json"):
+            path = attempt / name
+            original = path.read_bytes()
+            path.unlink()
+            assert service_evidence.evaluation_reason(cold["root"], plan, row)
+            if path.suffix == ".json":
+                doc = json.loads(original)
+                path.write_text(json.dumps(doc | {"pid": doc["pid"] + 1}))
+                assert service_evidence.evaluation_reason(cold["root"], plan, row)
+                doc["binding"]["attempt_id"] = "another-attempt"
+                path.write_text(json.dumps(doc))
+            else:
+                path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+            assert service_evidence.evaluation_reason(cold["root"], plan, row)
+            path.write_bytes(original)
+        assert service_evidence.evaluation_reason(cold["root"], plan, row) is None
     if fault == "stale":
         assert row["assessment"]["reason"] == "cold_operator_mismatch"
         assert (attempt / "precheck-loaded.bin").read_bytes() == b"stale"
         assert (attempt / "service-loaded.bin").read_bytes() == b"older"
-        plan = json.loads((cold["root"] / "plan.json").read_text())
-        assert service_evidence.evaluation_reason(cold["root"], plan, row) is None
         assert not any(s.startswith(("warmup-", "measure-")) for s in steps)
         path = attempt / "execution/ready/result.json"
         ready = json.loads(path.read_text())

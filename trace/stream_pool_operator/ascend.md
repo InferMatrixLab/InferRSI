@@ -72,6 +72,11 @@ with each other and cover the entire binary or its sole executable payload.
 The latter is admissible only for an Ascend ELF64 relocatable object with a
 single allocated section, read-only executable data and no relocations.
 The service must observe the same payload as the precheck.
+Each private operator record retains the second readback in hexadecimal.
+Offline verification compares both reads to one another, reconstructs the
+expected payload from the retained build and checks the attempt binding
+and process IDs. A missing or inconsistent record invalidates the evidence
+for a successful load and for a rejected stale load.
 The adapter checks [argument layouts](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/API/runtimeapi/aclcppdevg_03_2213.html)
 and [launches](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/910/API/runtimeapi/aclcppdevg_03_2211.html)
 the function from that same handle. Unsupported, partial or unstable images

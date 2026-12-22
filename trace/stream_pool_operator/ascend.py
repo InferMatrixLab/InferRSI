@@ -10,6 +10,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
+from inferrsi.harness.evaluator._cold_operator import device_code
 from inferrsi.harness.evaluator._device_runtime import allocation
 from inferrsi.harness.records.atomic_json import durable_write_json
 
@@ -104,35 +105,6 @@ def source(workspace):
     return path.read_bytes()
 
 
-def device_code(image, size):
-    """Identify the entire loadable payload of a self-contained Ascend ELF64 object."""
-    if size == len(image) and size:
-        return image
-    if (len(image) < 64 or image[:7] != b"\x7fELF\x02\x01\x01"
-            or struct.unpack_from("<HH", image, 16) != (1, 0x1029)):
-        raise ValueError("Incomplete device image")
-    table, = struct.unpack_from("<Q", image, 40)
-    stride, count = struct.unpack_from("<HH", image, 58)
-    if table < 64 or stride != 64 or table + stride * count > len(image):
-        raise ValueError("Invalid section table")
-    code = None
-    for index in range(count):
-        kind, flags, _, offset, length = struct.unpack_from(
-            "<IQQQQ", image, table + index * stride + 4,
-        )
-        if kind in (4, 9):
-            raise ValueError("Relocated kernel")
-        if flags & 2:
-            # Only one allocated section is admissible. It must be read-only executable data.
-            if (code is not None or kind != 1 or flags != 6 or not size or length != size
-                    or offset < 64 or offset + length > table):
-                raise ValueError("Ambiguous device payload")
-            code = image[offset:offset + length]
-    if code is None:
-        raise ValueError("Missing device payload")
-    return code
-
-
 def prepare(phase, workspace, attempt, request, resources=None):
     precheck = phase == "precheck"
     config = request["effective_config"]
@@ -184,12 +156,14 @@ def prepare(phase, workspace, attempt, request, resources=None):
             if not precheck and version != previous["acl_version"]:
                 raise ValueError("AscendCL version changed")
             loaded = readback()
-            if type(loaded) is not bytes or not loaded or loaded != readback():
+            confirmed = readback()
+            if type(loaded) is not bytes or not loaded or loaded != confirmed:
                 raise ValueError("Incomplete or unstable device image")
             expected = device_code(image, len(loaded))
             if not precheck and expected != previous_image.read_bytes():
                 raise ValueError("Inconsistent device payload")
-            witness.update(build_bytes=len(image), loaded_bytes=len(loaded))
+            witness.update(build_bytes=len(image), loaded_bytes=len(loaded),
+                           confirmed_code=confirmed.hex())
             with (attempt / f"{phase}-loaded.bin").open("xb") as output:
                 output.write(loaded)
             if loaded != expected:

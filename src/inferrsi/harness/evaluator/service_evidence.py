@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from ..records import service_io
-from . import reference_guard, service
+from . import _cold_operator, reference_guard, service
 
 
 def service_short_check(plan, job):
@@ -532,9 +532,12 @@ def evaluation_reason(root, plan, record):
             if not valid or execution.get("final_baseline") != service_choice(job, run):
                 return "unverifiable_final_baseline"
 
+        cold = plan["evaluation_settings"].get("verify_cold_operator") is True
         precheck_path = service_io.safe_path(directory, "execution/precheck/result.json")
         precheck = service_io.read(precheck_path)
         if assessed["reason"] == "functional_check_rejected":
+            if cold:
+                _cold_operator.verify_precheck(directory, execution, precheck)
             status = precheck.get("status")
             rejected = status == "candidate_failure" or (
                 status == "completed" and precheck.get("passed") is False
@@ -564,6 +567,8 @@ def evaluation_reason(root, plan, record):
         ):
             return "unverifiable_evaluation_evidence"
         if execution.get("evaluation_path") == "box":
+            if cold:
+                return "unverifiable_evaluation_evidence"
             matches = True
             if not _box_ready(root, plan, record, execution, ready, receipt):
                 return "unverifiable_box_activation"
@@ -578,6 +583,9 @@ def evaluation_reason(root, plan, record):
             else:
                 owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
             matches = cold_operator_matches(plan["evaluation_settings"], ready)
+            if cold:
+                evidence = _cold_operator.verify_precheck(directory, execution, precheck)
+                _cold_operator.verify_service(directory, execution, ready, evidence)
             if (
                 not service.service_ready(ready, revision=expected["revision"], pid=owner["pid"],
                                           expected=matches)
