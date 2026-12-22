@@ -25,7 +25,8 @@ def _staging(path: Path) -> bool:
     return False
 
 
-def _private(directory: Path) -> None:
+def check_operation_files(directory: Path) -> None:
+    """Allow only a single writer's lock, journal and unpublished atomic stages."""
     for path in directory.iterdir():
         # A killed writer can leave any prefix of the next record. Only the
         # atomically published name is authoritative, even if a stage parses.
@@ -59,7 +60,7 @@ def operation(pool: Path, excluded: tuple[Path, ...]):
                 or any(p != control for p in base.iterdir())
                 or not os.path.samestat(locked, lock.lstat())):
             raise ValueError("Submission roots changed")
-        _private(control)
+        check_operation_files(control)
 
     def save(record):
         check()
