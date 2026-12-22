@@ -38,7 +38,8 @@ benchmark/quality command contract; set the acceptance threshold from your plan.
 ## MLX discovery and source knowledge
 
 On the target checkout, use its existing repo type to probe Apple Silicon and
-list the installed MLX dependency records.
+list MLX dependency records in the installed catalog. A catalog without MLX
+records returns an empty list.
 
 ```bash
 inferrsi doctor --repo . --repo-type vllm_omni --backend mlx
@@ -62,31 +63,44 @@ inferrsi find 'cache per-step masks ran out of device memory'
 inferrsi find '算子测过了但整图质量没过' --limit 3
 ```
 
-Run the `open` command on a relevant hit to read the entry and its source,
-applicability, limitations and revision. Add `--kinds case` to focus the search
+Choose a relevant hit with an `open` command. Run it to inspect the entry,
+source, applicability, limitations and revision. Add `--kinds case` to focus the search
 on recorded observations and failed directions. On a base install, an indexed
 Skill in the installed library opens its original text through the corresponding
 package record.
 
 Unmatched query terms do not exclude results that match other terms. If no
 query terms match the index, `find` returns `no_match`. Read the reported state,
-`scope` and bounds before acting on a hit. Use the package catalog to list
-records with exact filters and `knowledge read --format markdown` to export a cited package selection.
-See the [operation guide](guides/operations.md) for command boundaries.
+`scope` and bounds before acting on a hit. Run `inferrsi skills list --json` to
+list registered Skills. See the [operation guide](guides/operations.md) for
+command boundaries.
+
+### Browse a release wheel with a sealed Knowledge generation
+
+Run `knowledge find` without a query to browse Tasks and supporting entries.
+For a short inventory, use `knowledge read --limit 2 --json`. Choose an item
+and pass its `read_args` unchanged to `inferrsi` to read L0 at that revision.
+
+```bash
+inferrsi knowledge find
+inferrsi knowledge read --limit 2 --json
+```
+
+These examples list Ascend records and export a cited CUDA selection from a
+snapshot containing vLLM Omni. Filters can match different records or none in
+another build.
 
 ```bash
 inferrsi knowledge find --records --repo-type vllm_omni --backend ascend --json
 inferrsi knowledge read --format markdown --repo-type vllm_omni --backend cuda --output context.md
-inferrsi skills list --json
 ```
 
-Normalized Collect, exact-revision reads and resource access are available as
-CLI commands and as the Python `KnowledgeReader`
-([contract](knowledge-operations.md)); authorized local candidate Create/Update
-remains a Python `KnowledgeStore` operation ([contract](knowledge-store.md)).
-Use `knowledge read --id` with explicit IDs when you already know which material you want.
-For example, assemble the Ascend graph-mode and device-health Skills within
-a 65,536-byte context budget.
+### Assemble known material from a source build
+
+Use these examples in a source checkout or a plain `pip install .` build
+without a sealed Knowledge generation. The first command requests two Ascend
+Skills within 65,536 bytes. The second opens a Case from the bundled library.
+Copy the Case's returned `revision` into the third command to save its file.
 
 ```bash
 inferrsi knowledge read --id package:inferrsi.ascend.skills.ascend_graph_mode \
@@ -98,17 +112,16 @@ inferrsi knowledge read checkout:case.qwen-ascend-rejected-directions \
   --revision '<revision from read>' --installed-library --output case.md
 ```
 
-For raw bytes, copy the `revision` from the result of `knowledge read ID`
-or `knowledge read --id ID --json`. In a batch, pin each known revision with
-`--revision 'ID=REV'`. Use `read --material` for the
-entrypoint or `read --resource <key>` for a specific UTF-8 resource. The latter
-names the selected resource in `content_resource`.
+For a local library, replace `--installed-library` with `--skill-root PATH`
+on both Case commands, including when the CLI comes from a release wheel.
+Use the same source for every follow-up. In a batch, pin each known revision
+with `--revision 'ID=REV'`. Use `read --material` for the entrypoint or
+`read --resource KEY` for a UTF-8 resource named in `content_resource`.
 
-The installed package catalog is available by default. For Case and Skill
-bodies, single reads and raw file writes accept `--installed-library` for the bundled
-library or `--skill-root` for a custom library. Reuse the source flag when
-following a result. An existing store opened read-only with `--store` requires
-its recorded skills root if one was configured.
+The Python [KnowledgeReader](knowledge-operations.md) also supports Collect,
+exact reads and resources. A read-only `--store` needs its recorded skills
+root if configured. Authorized local candidate Create/Update uses the Python
+[KnowledgeStore](knowledge-store.md).
 
 During a managed project or benchmark, use `find "<question>" --session <dir>`
 after diagnosis when the frozen plan permits knowledge. The command records
@@ -124,13 +137,16 @@ read that card at the supplied byte limit before the first round.
 ## Establish acceptance criteria
 
 Use criteria supplied by the user or their referenced accepted plan. If absent,
-the agent uses the packaged ceiling-analysis skill to formulate targets:
+the agent uses the packaged ceiling-analysis skill to formulate targets.
 
 ```bash
-inferrsi read inferrsi.common.skills.performance_ceiling_analysis --material
+inferrsi knowledge find "performance ceiling analysis" --json
 ```
 
-Follow its [acceptance-criteria procedure](../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md).
+Choose `performance-ceiling-analysis` and pass its `read_args` unchanged to
+`inferrsi`. Use `next_read_args` if the body spans multiple pages. A sealed
+generation returns an L0 overview for this hit. For the full procedure, see
+the skill's [acceptance-criteria procedure](../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md).
 Preserve partial requirements; record derived targets with their baseline,
 calibration, uncertainty and authority in the acceptance issue and frozen plan.
 Missing evidence requires calibration, not a guessed threshold. This is agent
