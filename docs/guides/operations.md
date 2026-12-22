@@ -59,6 +59,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 
 | Intent | Entry | Effect class | Boundary |
 | --- | --- | --- | --- |
+| Inspect one saved Omni diffusion summary | Python [`read_omni_report`](#offline-omni-summary-python) | Read-only local file | Facts and evidence gaps only. No session, service or scoring |
 | Compare the same agent with and without InferRSI, or vary knowledge, Indexer or Analyzer policy | CLI `benchmarks compare [--focus knowledge\|inferrsi\|indexer\|analyzer]`; [comparison workflow](../benchmarks/benchmark-comparison.md); [rule slots](rule-slots.md) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (InferRSI vs plain agent with host scoring via `--action grade`, knowledge on/off, Indexer `--candidate-ranking-policy-file`, or Analyzer `--candidate-analysis-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and frozen policy receipts, and reports Benchmark comparisons; no hidden Agent launch |
 | Compare two Indexer ranking rules on CPU | CLI `benchmarks indexer-compare`; Python `apps.workflows.indexer_comparison.compare_indexer_policies`; [Indexer guide](indexer-evolution.md#offline-cpu-comparison-benchmarks-indexer-compare) | Read-only (optional new JSON report via `--output`) | Deterministic CPU retrieval and byte-budgeted delivery comparison over a pinned corpus and frozen query suite; enforces split isolation and optional `RankingSpace` checks; descriptive offline retrieval only, never a task or service `PASS` |
 | Compare two Analyzer paired ranking rules on CPU | CLI `benchmarks analyzer-compare`; Python `apps.workflows.analyzer_comparison.compare_analyzer_policies`; [rule slots](rule-slots.md) | Read-only (optional new JSON report via `--output`) | Deterministic CPU paired stage-hotspot comparison over a frozen paired-Profile suite using `compare_manifest`; scores `top_k_hit_rate` plus hard `unavailable_preservation_rate == 1.0` and `exact_replay_consistent == True` gates; descriptive offline feedback only, never a task or service `PASS` |
@@ -564,6 +565,44 @@ CLI/API availability does not itself grant write authority. Adapting read-only
 material into a store uses a distinct ID and records `derived_from` lineage; it
 never overwrites the original. Amending repository-owned knowledge follows the
 normal scoped PR path.
+
+## Offline Omni summary (Python)
+
+Pass the physical path to a local file. The reader checks every component of
+the absolute path, including parent directories and the working directory for
+relative paths. A symbolic link or Windows junction at any level gives
+`unreadable_report`. On macOS, use the physical directory behind a linked
+`/tmp` or `/var`.
+
+Use `read_omni_report("summary.json")` for raw observations. Only declare
+sources you know independently. For a matching Omni client and server, use
+
+```python
+from inferrsi.apps.workflows.omni_report import read_omni_report
+
+report = read_omni_report(
+    "summary.json",
+    client={"script": "diffusion_benchmark_serving.py", "revision": "30fd6e65"},
+    server={"pipeline": "Wan22I2VPipeline", "method": "diffuse", "revision": "30fd6e65"},
+)
+rows = report.to_dict()["observations"]
+```
+
+Each row identifies the input bytes by SHA-256 and a JSON pointer. Read
+`observed` for absent, null, zero or nonzero values and `missing`, `cannot_infer`
+and `next` for gaps. Unrecognized fields contribute only direct key counts.
+Interpretations depend on caller declarations. The client alone can explain
+counts and successful request latency. Stage seconds require both declarations
+and a positive success count. A diffuse mean of 4 with two successes could
+come from one shared timing, two timings or just one reporting request.
+Check per-request spans and batch membership before attributing time or gains.
+
+Select one regular local UTF-8 JSON file on a trusted local filesystem. The
+reader rejects links, detectable changes during the read, duplicate keys,
+unsupported declarations and invalid metrics with a `ValueError` reason code.
+Limits are 8 MiB, 32 nested containers and 100,000 JSON values including the
+root and ignored branches. The checks cannot guarantee an atomic snapshot.
+The report supplies no trial receipt, grade or promotion evidence.
 
 ## Experiments
 
