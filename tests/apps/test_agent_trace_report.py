@@ -333,7 +333,9 @@ def test_wrong_attempt_cannot_contribute_work(ordinary):
     assert report["overlap"]["work_overlap_seconds"] is None
 
 
-@pytest.mark.parametrize("mode", ["success", "early_failure", "disabled", "busy"])
+@pytest.mark.parametrize("mode", [
+    "success", "early_failure", "disabled", "busy", "admitted", "resume", "resume_busy",
+])
 def test_worker_progress_remains_independent_of_stage_events(tmp_path, monkeypatch, mode):
     from inferrsi.harness.manager._async_round import ProgressEmitter, read_progress, reset_progress
     from inferrsi.harness.records import agent_trace
@@ -347,7 +349,9 @@ def test_worker_progress_remains_independent_of_stage_events(tmp_path, monkeypat
     monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
     reset_progress(tmp_path, pending)
     emitter = ProgressEmitter(tmp_path, pending)
-    agent_trace.observe_stage(tmp_path, _ATTEMPT, "install_check")
+    emitter.begin_install_check()
+    if mode == "admitted":
+        emitter.enter("admitted")
     emitter.enter("precheck")
     emitter.enter("precheck")
     expected = ["install_check", "precheck"]
@@ -357,13 +361,19 @@ def test_worker_progress_remains_independent_of_stage_events(tmp_path, monkeypat
     else:
         emitter.enter("installing")
         emitter.enter("warming")
+        if mode == "resume":
+            emitter = ProgressEmitter(tmp_path, pending)
+            emitter.begin_install_check()
+            emitter.enter("warming")
         with monkeypatch.context() as during_measure:
-            if mode == "busy":
+            if mode in ("busy", "resume_busy"):
                 def contend(path, line):
                     raise BlockingIOError
 
                 during_measure.setattr(agent_trace, "_append", contend)
             emitter.enter("measuring", window_started_at=10)
+        if mode == "resume_busy":
+            emitter = ProgressEmitter(tmp_path, pending)
         emitter.record_measured(
             measured={"samples": {"latency": [3, 4, 5]}}, measure_status="passed",
             quality_state="not_performed", repeats=3, warmups=1,
@@ -385,7 +395,7 @@ def test_worker_progress_remains_independent_of_stage_events(tmp_path, monkeypat
     assert invalid == 0
     if mode == "disabled":
         assert events == []
-    elif mode == "busy":
+    elif mode in ("busy", "resume_busy"):
         assert "measuring" not in [e["stage"] for e in events]
         assert events[-1]["stage"] == "settled"
         report = agent_trace_report(tmp_path)
@@ -393,6 +403,7 @@ def test_worker_progress_remains_independent_of_stage_events(tmp_path, monkeypat
         assert report["overlap"]["experiment_seconds"] is None
     else:
         assert [e["stage"] for e in events] == expected + ["settling", "settled"]
+        assert [e.get("previous_stage") for e in events] == [None, *expected, "settling"]
         assert all(e["attempt_id"] == _ATTEMPT for e in events)
         report = agent_trace_report(tmp_path)
         assert "incomplete_box" not in report["issues"]
@@ -405,3 +416,41 @@ def test_worker_progress_remains_independent_of_stage_events(tmp_path, monkeypat
             assert incomplete["issues"]["incomplete_box"] == 1, expected[index]
             assert incomplete["experiments"] == []
             assert incomplete["overlap"]["experiment_seconds"] is None
+
+
+def test_admission_failure_has_no_box_execution_window(tmp_path, monkeypatch):
+    from inferrsi.harness.manager._async_round import ProgressEmitter
+    from inferrsi.harness.records import agent_trace
+
+    attempt = {"kind": "round", "async_round": True, "attempt_id": _ATTEMPT, "path": _PATH,
+               "admission_failure": "unavailable"}
+    (tmp_path / _PATH).mkdir(parents=True)
+    _write(tmp_path / "state.json", {"schema_version": 2, "attempts": [attempt]})
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    emitter = ProgressEmitter(tmp_path, attempt)
+    emitter.fail_early(quality_state="skipped")
+    emitter.enter("settling")
+    emitter.mark_settled()
+    events, invalid = agent_trace.read_events(tmp_path)
+    assert invalid == 0
+    assert [e["stage"] for e in events] == ["failed_early", "settling", "settled"]
+    assert "previous_stage" not in events[0]
+    assert agent_trace_report(tmp_path)["overlap"]["experiment_seconds"] is None
+
+
+def test_box_links_cannot_disappear_mid_chain(tmp_path):
+    attempt = {"kind": "round", "async_round": True, "attempt_id": _ATTEMPT, "path": _PATH}
+    _write(tmp_path / "state.json", {"schema_version": 2, "attempts": [attempt]})
+    stages = ["install_check", "precheck", "warming", "measuring", "settling", "settled"]
+    for i, stage in enumerate(stages):
+        prior = {"previous_stage": stages[i - 1]} if i >= 2 else {}
+        _event(tmp_path, i, "box_stage", attempt_id=_ATTEMPT, stage=stage, **prior)
+    assert agent_trace_report(tmp_path)["overlap"]["experiment_seconds"] == 5
+    log = tmp_path / "agent_trace.jsonl"
+    markers = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    del markers[3]["previous_stage"]
+    log.write_text("".join(json.dumps(e) + "\n" for e in markers), encoding="utf-8")
+    report = agent_trace_report(tmp_path)
+    assert report["issues"]["incomplete_box"] == 1
+    assert report["experiments"] == []

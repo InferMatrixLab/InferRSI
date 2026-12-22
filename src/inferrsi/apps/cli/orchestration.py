@@ -185,9 +185,9 @@ def guidance(root: Path, action: str, receipt: dict, plan: dict,
 
 def present_work_end(root: Path, event: dict, receipt: dict) -> dict:
     """Return timing facts only for work paired with an active evaluation."""
-    if not agent_trace.enabled():
-        return receipt
     try:
+        if not agent_trace.enabled():
+            return receipt
         root = root.resolve()
         data, _ = bounded_record_bytes(root, "plan.json", 8 << 20)
         plan = json.loads(data) if data else {}
@@ -208,9 +208,9 @@ def present_work_end(root: Path, event: dict, receipt: dict) -> dict:
 
 def present(args, receipt: dict) -> dict:
     """Opt-in only at the CLI boundary, after normal validation and final handling."""
-    if not agent_trace.enabled() or getattr(args, "round_receipt", None) is not None:
-        return receipt
     try:
+        if not agent_trace.enabled() or getattr(args, "round_receipt", None) is not None:
+            return receipt
         root = Path(args.session).resolve()
         data, _ = bounded_record_bytes(root, "plan.json", 8 << 20)
         if not data:

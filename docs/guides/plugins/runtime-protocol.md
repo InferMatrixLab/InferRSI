@@ -178,10 +178,16 @@ of the 8 MiB trace. This does not extend the file. Closing the descriptor releas
 If another process holds it, automatic observations skip that event and manual
 writes report a busy trace. Neither waits for the session lock.
 Automatic records can be missing, so a blank interval cannot establish idleness.
-After its first transition the Box worker includes the preceding stage in each
-marker, even if writing that stage failed. A mismatch excludes the entire attempt
-from the overlap calculation (`incomplete_box`). Older records without these links
-retain their original interpretation and may conceal gaps between milestones.
+Reports flag malformed lines and unpaired endpoints. They cannot count events
+that never reached the file. A missing execution start leaves elapsed time unknown.
+
+Box observation starts at `install_check`, excluding admission and queue time.
+Each following marker names the preceding stage, even if its write failed.
+An emitter reopened on a saved progress stage continues from that stage.
+A missing or inconsistent link after the chain starts excludes the entire
+attempt from overlap (`incomplete_box`). Older workers emitted no links or
+began linking after the first progress update. Gaps in those unlinked
+prefixes cannot always be detected.
 
 When guidance applies, Apps returns `{"receipt": <original>, "agent_guidance":
 {"schema_version": 1, ...}}` after normal validation. Without guidance the

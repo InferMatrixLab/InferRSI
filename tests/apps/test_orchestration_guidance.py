@@ -189,3 +189,17 @@ def test_guidance_and_observer_failure_never_mutate_receipts(tmp_path, monkeypat
     monkeypatch.setattr(agent_trace, "record_event", broken)
     assert present(args, receipt)["receipt"] is receipt
     assert json.dumps(receipt) == snapshot
+
+
+def test_observer_opt_in_failure_preserves_completed_receipt(tmp_path, monkeypatch):
+    from inferrsi.apps.cli.orchestration import present_work_end
+
+    def broken():
+        raise OSError("unavailable")
+
+    monkeypatch.setattr(agent_trace, "enabled", broken)
+    receipt = {"event_id": _A}
+    agent_trace.observe_guidance(tmp_path, "status", {"schema_version": 1, "sources": ["plan"]})
+    assert present(SimpleNamespace(session=tmp_path, session_action="status"), receipt) is receipt
+    assert present_work_end(tmp_path, {}, receipt) is receipt
+    assert not (tmp_path / agent_trace.FILENAME).exists()

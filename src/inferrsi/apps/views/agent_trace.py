@@ -91,11 +91,13 @@ def _box_windows(events, attempt, issues):
     attempt_id = attempt["attempt_id"]
     markers = [e for e in events if e["type"] == "box_stage" and e["attempt_id"] == attempt_id]
     names = [e["stage"] for e in markers]
+    # Legacy workers emitted no links, or started linking after the first
+    # progress update. Never fall back to legacy semantics mid-chain.
+    links = [e.get("previous_stage") for e in markers]
     if (not names or names[0] != "install_check" or names[-2:] != ["settling", "settled"]
             or len({e["clock_id"] for e in markers}) != 1
             or len(names) != len(set(names))
-            or any(end.get("previous_stage", start["stage"]) != start["stage"]
-                   for start, end in zip(markers, markers[1:]))
+            or (any(links) and links not in ([None, *names[:-1]], [None, None, *names[1:-1]]))
             or names != sorted(names, key=BOX_STAGES.index)):
         issues["incomplete_box"] += 1
         return []
@@ -433,7 +435,7 @@ def agent_trace_report(session_dir: Path) -> dict[str, Any]:
             "A waiting parent may overlap delegated work. Exclusive coverage counts work "
             "first, then wait, then control. Control can include blocking commands. "
             "Unknown time is not evidence of idleness. Automatic observations can be lost. "
-            "Box windows with detected gaps are excluded.",
+            "Box windows with detected gaps are excluded. Events never written cannot be counted.",
             "Task and actor totals can overlap. The overall union counts each instant once. "
             "Overlap cannot establish device utilization, time saved or a performance gain.",
         ],

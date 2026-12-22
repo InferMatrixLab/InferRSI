@@ -171,7 +171,22 @@ class ProgressEmitter:
         self._doc = existing if existing is not None else initial_progress_document(pending)
         self._wall_start = time.monotonic()
         self._cpu_start = time.process_time()
-        self._trace_stage = None
+        # Resume from durable progress even if its optional trace write failed.
+        stage = self._doc["stage"]
+        self._trace_stage = None if stage == "admitted" else stage
+
+    def begin_install_check(self) -> None:
+        """Only actual execution starts a Box window. Admission is not a stage in it."""
+        if self._trace_stage is None:
+            self._observe_stage("install_check")
+
+    def _observe_stage(self, stage: str) -> None:
+        if stage == "admitted" or stage == self._trace_stage:
+            return
+        from ..records.agent_trace import observe_stage
+
+        previous, self._trace_stage = self._trace_stage, stage
+        observe_stage(self.root, self.pending["attempt_id"], stage, previous_stage=previous)
 
     def _sample_cpu(self) -> dict:
         wall = time.monotonic() - self._wall_start
@@ -195,12 +210,7 @@ class ProgressEmitter:
         self._doc["updated_at"] = time.time()
         self._sample_cpu()
         atomic_write_json(self.path, self._doc)
-        if self._trace_stage != self._doc["stage"]:
-            from ..records.agent_trace import observe_stage
-
-            previous, self._trace_stage = self._trace_stage, self._doc["stage"]
-            observe_stage(self.root, self.pending["attempt_id"], self._trace_stage,
-                          previous_stage=previous)
+        self._observe_stage(self._doc["stage"])
 
     def enter(self, stage: str, *, window_started_at: float | None = None) -> None:
         if stage not in _STAGE_RANK:
@@ -652,9 +662,7 @@ def _run_detached_attempt(root: Path, directory: Path, relative: str) -> None:
                 "elapsed_seconds": 0,
             }
         else:
-            from ..records.agent_trace import observe_stage
-
-            observe_stage(root, attempt_id, "install_check")
+            emitter.begin_install_check()
             result = _service_execute(
                 root,
                 directory,

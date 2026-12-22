@@ -243,9 +243,9 @@ def observe_stage(root: Path, attempt_id: str, stage: str, *,
 
 def observe_guidance(root: Path, action: str, hint: dict) -> None:
     """Keep codes and fixed source names, never raw argv, documents or model text."""
-    if not enabled():
-        return
     try:
+        if not enabled():
+            return
         before = hint.get("before_wait", {})
         options = hint.get("suggestions", []) + before.get("suggestions", [])
         limits = dict(before.get("while_evaluating", {}))
