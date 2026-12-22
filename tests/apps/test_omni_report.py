@@ -26,7 +26,9 @@ def test_one_local_file_no_sidecars_and_no_untrusted_text(tmp_path, monkeypatch)
     assert path.read_bytes() == data
 
 
-@pytest.mark.parametrize("payload", [b"{}\n{}", gzip.compress(b"{}"), b'{"private":NaN}'])
+@pytest.mark.parametrize("payload", [
+    b"{}\n{}", pytest.param(gzip.compress(b"{}", mtime=0), id="gzip"), b'{"private":NaN}',
+])
 def test_no_implicit_decompression_or_extra_documents(tmp_path, payload):
     path = tmp_path / "private"
     path.write_bytes(payload)
