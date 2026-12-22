@@ -53,7 +53,7 @@ def _collect(evidence, name, request):
     return process.returncode, json.loads(process.stdout)
 
 
-def execute(root, *, case="normal", other_roots=()):
+def execute(root, *, case="normal", other_roots=(), pool_id=None, calibrate=None):
     """Create private inputs, then retain public replies separately from the pool journal."""
     if case not in ("normal", "lost-reply", "rejected"):
         raise ValueError("Unknown CPU case")
@@ -64,13 +64,18 @@ def execute(root, *, case="normal", other_roots=()):
     if created[1:] != planned[1:] or created[0][-len(planned[0]):] != planned[0]:
         raise ValueError("Case ancestry changed during creation")
     profile = task.load(HERE / "profile.json", root / "host-input")
-    prepare = runpy.run_path(str(HERE.parent / "external_service_cpu/prepare.py"))["prepare"]
-    work = prepare(root / "cpu")
+    setup = runpy.run_path(str(HERE.parent / "external_service_cpu/prepare.py"))
+    work = setup["prepare"](root / "cpu", with_calibration=False)
+    # Only the planning samples vary. The Manager validates both the target and its binding.
+    if calibrate is None:
+        calibrate = setup["calibrate"]
+    target_review = calibrate(work, work / "protocol")
     project, session = work / "project", work / "session"
     pool, evidence = root / "pool", root / "evidence"
     pool.mkdir()
     evidence.mkdir()
     counts = Counter()
+    pool_id = uuid.uuid4().hex if pool_id is None else pool_id
 
     def run(request):
         name = type(request).__name__
@@ -89,7 +94,7 @@ def execute(root, *, case="normal", other_roots=()):
 
     run(StartProjectSession(
         session=session, repo=project, include=["config.json"], protocol=work / "protocol",
-        target_review=work / "calibration/target.json", instructions=work / "TASK.md",
+        target_review=target_review, instructions=work / "TASK.md",
         evaluation_config=work / "evaluation.json", rounds=1, max_minutes=3,
         evaluation_timeout_seconds=30, final_reserve_seconds=15,
         condition="CPU example integration only", knowledge="off",
@@ -115,7 +120,7 @@ def execute(root, *, case="normal", other_roots=()):
         "candidate_id": "order", "baseline_revision": baseline_revision,
         "revision": _git(project, "rev-parse", "HEAD"),
         "protocol_id": json.loads((work / "evaluation.json").read_bytes())["protocol_id"],
-        "pool_id": uuid.uuid4().hex, "slot_id": "A", "slot_generation": 1,
+        "pool_id": pool_id, "slot_id": "A", "slot_generation": 1,
         "operation_id": uuid.uuid4().hex, "reference_epoch": baseline["reference_epoch"],
     }
     _write(evidence / "input.json", identity)

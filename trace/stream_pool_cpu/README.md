@@ -9,7 +9,9 @@ device lease or service session. The model feedback comes from a fixed token tap
 the host checks for this task. It conveys no service eligibility or performance claim.
 
 For the separate, dependency-light CPU service lifecycle in Slice 2.2, see
-[Settle one synchronous CPU round](settlement.md). It needs no scheduler installation.
+[Settle one synchronous CPU round](settlement.md). To include one independent
+native retest and exercise lost replies, see [Rehearse a CPU Final](final.md).
+Neither example requires a scheduler installation.
 
 ## Prepare an isolated environment
 
