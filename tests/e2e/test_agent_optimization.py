@@ -8,12 +8,14 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Event, Thread
 
 import pytest
 from agent_measurement import codex_usage, run_agent
+from hunyuan_accuracy import check_hunyuan
 from optimization_artifacts import metric_prefix, write_optimization_metrics
 
 from inferrsi.benchmark.omni_http.trial import performance_gate
@@ -72,18 +74,22 @@ def _turn_summary(log, offset, private_values):
 
 
 def _save_agent_log(log, artifact_directory, *, private_values=None):
-    if log.is_symlink() or not log.is_file():
-        return
-    artifact_directory.mkdir(parents=True, exist_ok=True)
+    _save_redacted_log(log, artifact_directory / "agent.log", private_values=private_values)
+
+
+def _save_redacted_log(log, artifact, *, private_values=None):
+    if log.is_symlink() or not log.is_file() or log.stat().st_nlink != 1:
+        return False
+    artifact.parent.mkdir(parents=True, exist_ok=True)
     if private_values is None:
         private_values = _private_log_values()
         encoded_values = {json.dumps(value, ensure_ascii=False)[1:-1] for value in private_values}
         private_values = sorted(set(private_values) | encoded_values, key=len, reverse=True)
-    with log.open(encoding="utf-8", errors="replace") as source, (
-        artifact_directory / "agent.log"
-    ).open("w", encoding="utf-8") as destination:
+    with (log.open(encoding="utf-8", errors="replace") as source,
+          artifact.open("w", encoding="utf-8") as destination):
         for line in source:
             destination.write(_redact_log_line(line, private_values))
+    return True
 
 
 def _save_codex_usage(log, artifact_directory, prefix):
@@ -299,6 +305,35 @@ def _generate_intake(config, options, project, directory, cli, environment, meas
     return intake
 
 
+def _final_accuracy(config, report, campaign, environment, work, artifact, deadline):
+    if not config.get("final_accuracy"):
+        return None
+    case = config["final_accuracy"]
+    if case != "hunyuan-dit-it2i":
+        raise ValueError(f"Unknown image accuracy case: {case}")
+    selected = report["selected_candidate"]
+    final = report["final"]
+    if not (selected and selected.get("kind") == "candidate" and selected.get("verified")
+            and final and final["binding"]["verified"]
+            and report["acceptance"]["verdict"] in ("PASS", "FAIL")):
+        return "INCONCLUSIVE"
+    snapshot = (campaign / selected["path"]).resolve(strict=True)
+    assert snapshot.is_relative_to(campaign.resolve())
+    private = _private_log_values()
+    with _stream_measurement_logs(work, ["pytest.log"], private):
+        result = check_hunyuan(
+            snapshot, environment["INFERRSI_E2E_MODEL_SNAPSHOT"], work,
+            deadline - time.monotonic(), suite=campaign / "frozen/protocol/upstream-omni",
+        )
+    if result["verdict"] != "PASS":
+        destination = artifact.with_name(f"{artifact.stem}-server.log")
+        if _save_redacted_log(work / "pytest.log", destination):
+            result["server_log"] = destination.name
+    artifact.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    print("Image accuracy", result, flush=True)
+    return result["verdict"]
+
+
 def test_agent_optimization(tmp_path):
     config_path = os.environ.get("INFERRSI_TEST_AGENT_TASK")
     if not config_path:
@@ -407,6 +442,8 @@ def test_agent_optimization(tmp_path):
         project, staged / "upstream-omni", omni_config["upstream_cases"],
         config["model"]["repo_id"], serve_args=omni_config.get("serve_args"),
         concurrency=omni_config.get("concurrency"),
+        expected_params=omni_config.get("expected_params"),
+        image_accuracy=config.get("final_accuracy") == "hunyuan-dit-it2i",
     )
 
     campaign = tmp_path / "campaign"
@@ -491,6 +528,7 @@ def test_agent_optimization(tmp_path):
             }, indent=2) + "\n",
             encoding="utf-8",
         )
+    deadline = time.monotonic() + session["max_minutes"] * 60
     with _stream_upstream_logs(campaign, "baseline/attempt-*"):
         subprocess.run(
             [*cli, "session", "baseline", "--directory", str(campaign)],
@@ -641,6 +679,16 @@ def test_agent_optimization(tmp_path):
     final = report["final"]
     final_id = final["attempt_id"] if final else None
     initiator = final_initiators.get(final_id)
+    performance = report["acceptance"]["verdict"]
+    accuracy = _final_accuracy(
+        config, report, campaign, environment, tmp_path / "accuracy",
+        Path(artifacts or tmp_path) / f"{metrics_prefix}accuracy.json", deadline,
+    )
+    if accuracy is not None and accuracy != "PASS":
+        report = {**report, "acceptance": {
+            **report["acceptance"], "delivery_accepted": False,
+            "verdict": "FAIL" if performance == "FAIL" else accuracy,
+        }}
     if artifacts:
         artifact_directory = Path(artifacts)
         (artifact_directory / f"{metrics_prefix}final-retest.json").write_text(
@@ -652,6 +700,8 @@ def test_agent_optimization(tmp_path):
                 "attempt_initiators": final_initiators,
                 "binding_verified": bool(final and final["binding"]["verified"]),
                 "verdict": report["acceptance"]["verdict"],
+                **({"performance_verdict": performance, "accuracy_verdict": accuracy}
+                   if accuracy else {}),
             }, indent=2) + "\n",
             encoding="utf-8",
         )
@@ -668,6 +718,7 @@ def test_agent_optimization(tmp_path):
     )
     assert final and final["binding"]["verified"], report["acceptance"]
     assert initiator in ("agent", "pytest_fallback"), "Final retest has no recorded initiator"
+    assert accuracy in (None, "PASS"), f"Final image accuracy: {accuracy}"
     assert report["acceptance"]["delivery_accepted"], report["acceptance"]
     primary = next(
         metric for metric in report["metrics"]

@@ -12,8 +12,9 @@ steps:
         env:
           INFERRSI_E2E_CI_RULE: &nightly_rule qwen-a2-nightly
         command: bash .buildkite/build_image.sh
-      - label: "Qwen-Image 2.1 Turbo · Ascend A2"
-        key: qwen-image-agent-a2
+      - &omni_agent
+        label: "Qwen-Image 2.1 Turbo · Ascend A2"
+        key: &qwen_step qwen-image-agent-a2
         secrets: &qwen_secrets
           HF_TOKEN: HF_TOKEN
           YIBU_API_KEY: YIBU_API_KEY
@@ -29,13 +30,22 @@ steps:
           --basetemp=/tmp/inferrsi-e2e tests/e2e/test_agent_optimization.py
         artifact_paths:
           - "buildkite-artifacts/*"
-      - label: "Qwen-Image 2.1 Turbo · Publish PR"
+      - <<: *omni_agent
+        label: "HunyuanImage 3.0 Distil · DiT SP4 C1 · Ascend 910B2 × 4"
+        key: &hunyuan_step hunyuan-image-3-agent-a2
+        if: build.source == "ui"
+        mirror_hardwares: 910B2_4
+        env:
+          INFERRSI_E2E_CI_RULE: hunyuan-image-3-910b2
+          INFERRSI_TEST_AGENT_TASK: &hunyuan_task tests/e2e/task/hunyuan-image-3-agent.json
+      - &omni_publish
+        label: "Qwen-Image 2.1 Turbo · Publish PR"
         key: qwen-image-agent-a2-publish
         if: >-
           build.env("INFERRSI_E2E_PREPARE_INTAKE") != "1" &&
           build.env("INFERRSI_E2E_PR_FORK") != null &&
           build.env("INFERRSI_E2E_PR_FORK") != ""
-        depends_on: qwen-image-agent-a2
+        depends_on: *qwen_step
         mirror_hardwares: cpu
         timeout_in_minutes: 30
         secrets:
@@ -44,11 +54,12 @@ steps:
           INFERRSI_PR_GIT_EMAIL: INFERRSI_PR_GIT_EMAIL
         env:
           INFERRSI_TEST_AGENT_TASK: *qwen_task
+          EXPERIMENT_STEP: *qwen_step
         command: >-
           buildkite-agent artifact download 'buildkite-artifacts/publication.json'
-          . --step qwen-image-agent-a2;
+          . --step "$$EXPERIMENT_STEP" &&
           buildkite-agent artifact download 'buildkite-artifacts/vllm-omni-optimization.patch'
-          . --step qwen-image-agent-a2;
+          . --step "$$EXPERIMENT_STEP" &&
           PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1
           GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
           python3 .buildkite/publish_upstream_pr.py
@@ -56,6 +67,14 @@ steps:
           --artifacts buildkite-artifacts
         artifact_paths:
           - "buildkite-artifacts/*_upstream-pr-url.txt"
+      - <<: *omni_publish
+        label: "HunyuanImage 3.0 Distil · DiT SP4 C1 · Publish PR"
+        key: hunyuan-image-3-agent-a2-publish
+        skip: "Upstream publication deferred under #1753"
+        depends_on: *hunyuan_step
+        env:
+          INFERRSI_TEST_AGENT_TASK: *hunyuan_task
+          EXPERIMENT_STEP: *hunyuan_step
   - group: "RSI Test"
     if: build.env("NIGHTLY") == "1"
     steps:

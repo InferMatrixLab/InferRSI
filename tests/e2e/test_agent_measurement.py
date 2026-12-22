@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -7,6 +8,7 @@ from subprocess import CalledProcessError, CompletedProcess
 
 import agent_measurement
 import pytest
+import test_agent_optimization as omni
 from agent_measurement import _measurement_args
 from test_agent_optimization import _turn_summary
 
@@ -14,6 +16,74 @@ from inferrsi.apps.cli.arguments import parser
 from inferrsi.harness import manager
 from inferrsi.harness.executor import candidates
 from tests.harness.test_sequential_project import one_shot as one_shot
+
+
+@pytest.mark.parametrize(("outcome", "verdict"), [
+    ("pass", "PASS"), ("below_threshold", "FAIL"), ("skipped", "INCONCLUSIVE"),
+    ("wrong_source", "INCONCLUSIVE"), ("missing_score", "INCONCLUSIVE"),
+    ("wrong_reference", "INCONCLUSIVE"), ("timeout", "INCONCLUSIVE"),
+    ("false_pass", "INCONCLUSIVE"),
+])
+def test_hunyuan_final_accuracy(tmp_path, monkeypatch, outcome, verdict):
+    config = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
+    campaign = tmp_path / "campaign"
+    frozen = campaign / "frozen/protocol/upstream-omni"
+    (frozen / "tests").mkdir(parents=True)
+    (frozen / "benchmarks/accuracy").mkdir(parents=True)
+    (frozen / "benchmarks/accuracy/common.py").touch()
+    (frozen / "pyproject.toml").touch()
+    snapshot = campaign / "selected"
+    (snapshot / "vllm_omni").mkdir(parents=True)
+    if sys.platform == "win32":
+        monkeypatch.setattr(Path, "symlink_to", lambda self, *a, **kw: self.mkdir())
+    monkeypatch.setenv("YIBU_API_KEY", "private-test-value")
+
+    def run(argv, *, cwd, env, stdout, **kwargs):
+        test = "test_hunyuan_image3_dit_tp4_it2i_online"
+        assert "tests/e2e/accuracy/test_hunyuan_image3.py::" + test in argv
+        assert "YIBU_API_KEY" not in env and env["HUNYUAN_IMAGE3_MODEL"] == "weights"
+        assert (cwd / "benchmarks/accuracy/common.py").is_file()
+        assert env["INFERRSI_OMNI_SOURCE"] == str(snapshot.resolve())
+        stdout.write(b"private-test-value: accuracy\n")
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(argv, 1)
+        junit = Path(argv[argv.index("--junitxml") + 1])
+        tag = {"skipped": "<skipped/>", "below_threshold": "<failure/>"}.get(outcome, "")
+        junit.write_text(f'<testsuite><testcase name="{test}[server]">{tag}</testcase></testsuite>')
+        results = Path(env["ACC_BENCH_RESULT_DIR"])
+        source = "baseline" if outcome == "wrong_source" else str(snapshot.resolve())
+        (results / "service-source-1.json").write_text(json.dumps({"snapshot": source}))
+        receipt = {
+            "model_id": config["model"]["repo_id"], "dataset": "image_similarity",
+            "label": "dit_tp4_it2i_online", "device_profile": "default",
+            "quantization": "disabled", "reference": "hunyuan_image3_dit_distill_it2i_ref_npu.png",
+            "ssim": 0.1 if outcome in ("below_threshold", "false_pass") else 1.0, "psnr": "inf",
+            "baseline": {"default": {"ssim": 0.95, "psnr": 29.0}},
+        }
+        if outcome == "wrong_reference":
+            receipt["reference"] = "other.png"
+        if outcome == "missing_score":
+            del receipt["ssim"]
+        (results / "result_acc_fixture.json").write_text(json.dumps(receipt))
+        return CompletedProcess(argv, int(outcome == "below_threshold"))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    artifact = tmp_path / "accuracy.json"
+    report = {
+        "selected_candidate": {"kind": "candidate", "verified": True, "path": snapshot.name},
+        "final": {"binding": {"verified": True}},
+        "acceptance": {"verdict": "FAIL"},
+    }
+    actual = omni._final_accuracy(
+        config, report, campaign, {"INFERRSI_E2E_MODEL_SNAPSHOT": "weights"},
+        tmp_path / "work", artifact, time.monotonic() + 60,
+    )
+    saved = json.loads(artifact.read_bytes())
+    assert actual == saved["verdict"] == verdict
+    if verdict == "PASS":
+        assert saved["metrics"] == {"ssim": 1.0, "psnr": "inf"}
+    else:
+        assert "private-test-value" not in (tmp_path / saved["server_log"]).read_text()
 
 
 def test_resume_after_candidate_device_error_keeps_parent_and_round_budget(one_shot, tmp_path):

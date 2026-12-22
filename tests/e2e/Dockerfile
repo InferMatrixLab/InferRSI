@@ -69,6 +69,43 @@ RUN set -eu; \
     site=$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))'); \
     dirname "$tbe" > "$site/inferrsi-cann.pth"
 
+RUN <<'SH'
+set -eu
+if [ "$RSI_TEST_IMAGE" = 1 ]; then exit 0; fi
+python3 -m pip install --no-cache-dir --only-binary=:all: --no-deps \
+    'cann-shmem==1.9.0.post20261214' 'mindiesd==3.3.4'
+export TORCH_DEVICE_BACKEND_AUTOLOAD=0 VLLM_PLUGINS="" OMP_NUM_THREADS=1
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/usr/local/Ascend/cann/aarch64-linux/devlib"
+python3 - <<'PY'
+import ctypes
+import os
+from importlib.metadata import distribution
+
+# Match Omni's load order without calling torch.npu.get_device_name() during build.
+package = distribution("cann-shmem")
+backend = package.locate_file("shmem/backends/910")
+ctypes.CDLL("libascendcl.so", mode=os.RTLD_LOCAL)
+mode = os.RTLD_LOCAL | os.RTLD_DEEPBIND
+ctypes.CDLL(str(backend / "libshmem_utils.so"), mode=mode)
+shmem = ctypes.CDLL(str(backend / "libshmem.so"), mode=mode)
+if not hasattr(shmem, "aclshmemx_barrier_all_on_stream"):
+    raise RuntimeError("910 SHMEM runtime lacks aclshmemx_barrier_all_on_stream")
+print(f"HunyuanImage SP4 SHMEM check passed (cann-shmem {package.version})")
+PY
+
+python3 - <<'PY'
+from mindiesd import fused_moe
+from mindiesd.quantization.config import QuantConfig
+from mindiesd.quantization.mode import QuantAlgorithm
+from mindiesd.utils.get_platform import get_npu_device
+
+QuantConfig(quant_algo=QuantAlgorithm.W8A8_DYNAMIC)
+if not callable(fused_moe) or not callable(get_npu_device):
+    raise RuntimeError("MindIE-SD lacks NPU platform detection or fused MoE")
+print("HunyuanImage INT8 MindIE-SD import and quantization check passed")
+PY
+SH
+
 ARG VLLM_OMNI_COMMIT
 ARG VLLM_OMNI_TRACK_MAIN=0
 ARG VLLM_OMNI_BRANCH=main

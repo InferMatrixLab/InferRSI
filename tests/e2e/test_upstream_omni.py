@@ -22,6 +22,42 @@ from inferrsi.benchmark.omni_http import omni_profile, trial, upstream_omni
 from inferrsi.benchmark.omni_http.trial import compare_metrics, performance_gate
 
 
+def test_hunyuan_freezes_c1_and_accuracy_helpers(tmp_path):
+    task = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
+    benchmark = task["omni_bench"]
+    params = dict(benchmark["expected_params"], num_prompts=[16, 32], max_concurrency=[1, 4])
+    source = tmp_path / "source"
+    cases = source / upstream_omni.CONFIGS
+    cases.mkdir(parents=True)
+    helper = Path("benchmarks/accuracy/common.py")
+    (source / helper).parent.mkdir(parents=True)
+    (source / helper).write_text("frozen")
+    (cases / "test_hunyuan_image3_dit_sp4.json").write_text(json.dumps([{
+        "test_name": benchmark["upstream_cases"][0],
+        "server_params": {"model": task["model"]["repo_id"]},
+        "benchmark_params": [params],
+    }]))
+    for args in (["init", "-q"], ["add", "."], [
+        "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-qm", "fixture",
+    ]):
+        subprocess.run(["git", *args], cwd=source, check=True)
+
+    def freeze(destination, expected):
+        upstream_omni.freeze_runner(
+            source, destination, benchmark["upstream_cases"], task["model"]["repo_id"],
+            concurrency=benchmark["concurrency"], expected_params=expected, image_accuracy=True,
+        )
+
+    frozen = tmp_path / "protocol"
+    freeze(frozen, benchmark["expected_params"])
+    case, = json.loads((frozen / "cases.json").read_bytes())
+    assert case["benchmark_params"] == [{**benchmark["expected_params"], "max_concurrency": [1]}]
+    assert (frozen / helper).read_text() == "frozen"
+    with pytest.raises(ValueError, match="num_warmups"):
+        freeze(tmp_path / "drift", {**benchmark["expected_params"], "num_warmups": 0})
+
+
 def test_metric_prefix_uses_beijing_start_date_and_step(monkeypatch):
     started = datetime(2026, 12, 16, 16, 0, tzinfo=timezone.utc)
     monkeypatch.delenv("BUILDKITE_STEP_KEY", raising=False)

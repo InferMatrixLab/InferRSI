@@ -110,7 +110,7 @@ reference, its owner and the measured revision before publishing any claim.
 | Pinned image build and both InferRSI agents | `qwen-a2-baseline` |
 | Direct Codex | `qwen-a2-direct-codex` |
 
-Both CPU image builds and all four tests read the same `INFERRSI_E2E_CI_POLICY_JSON` secret (schema version 1).
+Both CPU image builds and all four Qwen tests read the same `INFERRSI_E2E_CI_POLICY_JSON` secret (schema version 1).
 The CPU builds require Python 3 and access to this secret. They read `upstream_repository` and
 `upstream_ref` (default `refs/heads/main`) from the selected rule and pass only
 the public HTTPS URL and branch name from that rule to Docker. Include the mirror prefix in that URL when using a mirror.
@@ -189,6 +189,39 @@ Include the outcome, highest-leverage variable, mechanism, and users served.
 The experiment freezes these answers and gives them to the agent. The publisher
 includes them in the draft PR. Review the launch digest when the intent changes.
 
+## HunyuanImage 3.0 Distil on four Ascend 910B2 devices
+
+On a manual Buildkite run with `NIGHTLY=1`, `hunyuan-image-3-agent-a2` runs the
+[HunyuanImage task](hunyuan-image-3-agent.json) on `910B2_4` using the shared
+Omni image. The queue must reserve four devices on one host. The task reuses
+the [upstream INT8 DiT SP4 case](https://github.com/vllm-project/vllm-omni/blob/main/tests/dfx/perf/tests/test_hunyuan_image3_dit_sp4.json)
+at C1 with two warmups and 16 random text-to-image requests, 1024×1024
+resolution and eight steps. The A3 suffix identifies the upstream case.
+Each run measures its own baseline on the allocated 910B2 devices.
+The independent retest requires at least 5% lower mean HTTP E2E latency
+and no throughput regression. Each round profiles two separate requests.
+
+After a verified candidate completes the retest, even if it misses the
+performance target, the driver runs
+[`test_hunyuan_image3_dit_tp4_it2i_online`](https://github.com/vllm-project/vllm-omni/blob/main/tests/e2e/accuracy/test_hunyuan_image3.py)
+from the frozen upstream checkout against that candidate. It compares a
+1280×720 BF16 TP4 edit with the upstream NPU reference using SSIM and PSNR.
+This checks a separate image editing path. It does not establish pixel
+equivalence for the timed INT8 generation workload. The runner needs access
+to the two input images referenced by the upstream `it2i.jsonl`.
+The prefixed `accuracy.json` records the scores, device profile, thresholds
+and verdict.
+
+Use the existing CI policy with a separate `hunyuan-image-3-910b2` rule
+bound to the prepared task and the same upstream source as the rolling
+image. Leave `INFERRSI_E2E_PR_FORK` empty. Scheduled HunyuanImage runs and
+its upstream publisher are disabled under [the scope decision](https://github.com/InferMatrixLab/InferRSI/issues/1753#issuecomment-7911321614).
+
+On 910B2, the Ascend expert-parallel selector calls `get_num_experts()`
+during warmup. The upstream diffusion configuration must support that
+call before the C1 baseline can run. A failed warmup leaves the result
+**INCONCLUSIVE**.
+
 ## Ascend A2 test container
 
 Build the [E2E Dockerfile](../Dockerfile) from the repository root. The image
@@ -253,7 +286,8 @@ are resolved at runtime and reused through the mounted cache.
 Set the pipeline's upload command to
 `buildkite-agent pipeline upload .buildkite/pipeline.yml` and set
 `NIGHTLY=1` for the scheduled or manually triggered build. Register a trusted
-Linux A2 agent with Python 3 and PyYAML under queue `910B4_1`. The entry
+Linux A2 agent with Python 3 and PyYAML under `910B4_1` for Qwen.
+The manual HunyuanImage task needs an agent under `910B2_4`. The entry
 pipeline expands the presets in `.buildkite/common/ci_mirror_hardwares.yml`
 and uploads the Nightly steps. The `cpu` queue builds an ARM64 image from
 `tests/e2e/Dockerfile`. Its runner needs native ARM64 or Docker ARM64 emulation.
@@ -266,17 +300,16 @@ The build also publishes an inline layer cache under the shared
 `build-cache-arm64` tag in the same repository. Subsequent CPU runners can
 reuse matching layers from that tag. Keep it available for future builds.
 Configure registry authentication on the agents. For Huawei Cloud SWR, inject
-`SWR_USERNAME` and `SWR_PASSWORD` as host-side runner secrets. The `cpu` and
-`910B4_1` presets run the repository's SWR login plugin before their commands,
+`SWR_USERNAME` and `SWR_PASSWORD` as host-side runner secrets. The `cpu`, `910B4_1` and
+`910B2_4` presets run the repository's SWR login plugin before their commands,
 including the CPU publication step. Set these secrets
 with permissions appropriate for each job. Existing runner registry logins
 also work when both secrets are unset. Set the image repository in the build
 environment so it is available when the pipeline is uploaded. Device and mount paths must match
-the assigned `910B4_1` test agent.
-The agent hook reserves one Ascend device. The repository pre-command hook
-exports the reserved ID as `ASCEND_VISIBLE_DEVICES` so Ascend Docker Runtime
-mounts that device. The A2 job lets CANN enumerate the single mounted NPU
-using its container-local device ID.
+the assigned test agent.
+The host hook reserves one device for Qwen or four devices for HunyuanImage.
+The repository pre-command hook passes the reserved physical IDs through
+`ASCEND_VISIBLE_DEVICES`. CANN enumerates the mounted devices locally.
 The hardware preset mounts the shared A2 model cache `/data/nvme1/models`
 at `/opt/hf-cache`
 and sets `HF_HOME` inside the container. All agents in the queue must expose the

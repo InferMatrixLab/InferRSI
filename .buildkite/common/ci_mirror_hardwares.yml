@@ -8,7 +8,7 @@ cpu:
     - &swr_login
       ./.buildkite/plugins/swr-login: {}
 
-910B4_1:
+910B4_1: &a2
   secrets: *swr_secrets
   agents:
     queue: "910B4_1"
@@ -50,3 +50,8 @@ cpu:
           - BUILDKITE_STEP_KEY
           - DIRECT_CODEX
           - INFERRSI_E2E_OMNI_COMMIT
+
+910B2_4:
+  <<: *a2
+  agents:
+    queue: "910B2_4"

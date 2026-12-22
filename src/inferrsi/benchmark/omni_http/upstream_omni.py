@@ -35,12 +35,16 @@ if "vllm_omni.entrypoints.cli.main" in args and "serve" in args:
 '''
 
 
-def freeze_runner(project, destination, names, model_id, *, serve_args=None, concurrency=None):
+def freeze_runner(project, destination, names, model_id, *, serve_args=None, concurrency=None,
+                  expected_params=None, image_accuracy=False):
     if not names or len(set(names)) != len(names) or any(
         not re.fullmatch(r"[A-Za-z0-9_]+", name) for name in names
     ):
         raise ValueError("Specify unique upstream pytest test_name values")
     paths = ["tests", "vllm_omni", "pyproject.toml"]
+    if image_accuracy:
+        paths += ["benchmarks/__init__.py", "benchmarks/accuracy/__init__.py",
+                  "benchmarks/accuracy/common.py"]
     changes = subprocess.check_output(
         ["git", "status", "--porcelain", "--", *paths], cwd=project,
     )
@@ -83,6 +87,11 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
                 for metrics in params.get("baseline", {}).values():
                     for name, values in metrics.items():
                         metrics[name] = [values[index]]
+        if expected_params:
+            params, = case["benchmark_params"]
+            for key, expected in expected_params.items():
+                if params.get(key) != expected:
+                    raise ValueError(f"Unexpected upstream {key} for {case['test_name']}")
     (destination / "cases.json").write_text(
         json.dumps([cases[name] for name in names]), encoding="utf-8",
     )
@@ -90,6 +99,14 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
 
 class UpstreamReportError(ValueError):
     """An upstream run produced missing or invalid evidence."""
+
+
+def stage_upstream_runner(snapshot, frozen, runner):
+    """Use frozen tests and record which engine the server actually imports."""
+    shutil.copytree(frozen / "tests", runner / "tests")
+    shutil.copyfile(frozen / "pyproject.toml", runner / "pyproject.toml")
+    (runner / "vllm_omni").symlink_to(snapshot / "vllm_omni", target_is_directory=True)
+    (runner / "sitecustomize.py").write_text(SOURCE_CHECK, encoding="utf-8")
 
 
 def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadline=None,
@@ -105,10 +122,7 @@ def run_upstream(snapshot, output, frozen, *, collect_only, profile=None, deadli
     runner = output / "upstream-runner"
     if profile_case is not None:
         runner = runner / profile_case
-    shutil.copytree(frozen / "tests", runner / "tests")
-    shutil.copyfile(frozen / "pyproject.toml", runner / "pyproject.toml")
-    (runner / "vllm_omni").symlink_to(snapshot / "vllm_omni", target_is_directory=True)
-    (runner / "sitecustomize.py").write_text(SOURCE_CHECK, encoding="utf-8")
+    stage_upstream_runner(snapshot, frozen, runner)
     bin_dir = runner / "bin"
     bin_dir.mkdir()
     shim = bin_dir / "vllm"

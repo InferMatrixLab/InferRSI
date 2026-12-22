@@ -5,10 +5,37 @@ from types import SimpleNamespace
 from urllib.error import HTTPError
 
 import pytest
+import yaml
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 PUBLISHER = REPOSITORY / ".buildkite" / "publish_upstream_pr.py"
 TASK = Path(__file__).parent / "task" / "qwen-image-21-turbo-agent.json"
+
+
+def test_hunyuan_publication_uses_the_four_card_omni_experiment():
+    loader = runpy.run_path(str(PUBLISHER.with_name("upload_pipeline.py")))
+    pipeline = yaml.safe_load(PUBLISHER.with_name("test-nightly.yml").read_bytes())
+    hardware = PUBLISHER.parent / "common/ci_mirror_hardwares.yml"
+    loader["expand"](pipeline["steps"], yaml.safe_load(hardware.read_bytes()))
+    steps = {step["key"]: step for step in pipeline["steps"][0]["steps"]}
+    key = "hunyuan-image-3-agent-a2"
+    experiment = steps[key]
+    publish = steps[key + "-publish"]
+    assert experiment["agents"]["queue"] == "910B2_4"
+    assert experiment["depends_on"] == steps["qwen-image-agent-a2"]["depends_on"]
+    assert experiment["plugins"] == steps["qwen-image-agent-a2"]["plugins"]
+    assert experiment["env"]["INFERRSI_E2E_CI_RULE"] == "hunyuan-image-3-910b2"
+    assert experiment["if"] == 'build.source == "ui"'
+    assert publish["skip"]
+    assert publish["agents"]["queue"] == "cpu"
+    assert publish["depends_on"] == publish["env"]["EXPERIMENT_STEP"] == key
+    path = experiment["env"]["INFERRSI_TEST_AGENT_TASK"]
+    assert publish["env"]["INFERRSI_TEST_AGENT_TASK"] == path
+    task = json.loads((REPOSITORY / path).read_bytes())
+    assert task["device"] == {"model": "Ascend 910B2", "count": 4}
+    assert task["final_accuracy"] == "hunyuan-dit-it2i"
+    assert task["omni_bench"]["concurrency"] == 1
+    assert task["omni_bench"]["upstream_cases"] == ["test_hunyuan_image3_distil_int8_dit_sp4_a3"]
 
 
 def test_url_uses_experiment_prefix(monkeypatch):
