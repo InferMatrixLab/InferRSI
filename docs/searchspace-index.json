@@ -6,7 +6,7 @@
     "skill_root": "src/inferrsi/knowledge/data/skill_library",
     "matrix_sha256": "1f02b8ff3cefbeec30379e072afd603f0569b892071dfaad703454c8d7b08296",
     "catalog_sha256": "5dac9a7d28ea74ba1d214d8f14718a18c96bc4edef411f2033a1d7256cb33aae",
-    "metadata_sha256": "51a2335e989d6ee91985ee2058bf10f4334fae3b5922723ed32f05c65e2ecc68"
+    "metadata_sha256": "07cd11688505d8bd89c889f1c6ef35632f85c89064804ee8e96b16a97d7c63d3"
   },
   "skills": {
     "ascend-aclgraph-capture-replay": {"path": "systems/platforms/ascend/ascend-aclgraph-capture-replay/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
@@ -44,7 +44,9 @@
     "comfy-ui": {"path": "systems/engines/comfy-ui/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Verify"], ["RAM/Host", "Configure"], ["RAM/Host", "Diagnose"], ["RAM/Host", "Verify"]]},
     "competitor-scan": {"path": "workflows/research/competitor-scan/SKILL.md", "state": "not-applicable", "coordinates": [], "exclusion_reason": "SKILL.md §§ Frame, Rules and Deliverable produce a qualitative competitive comparison with evidence limits, not a hardware-resource decision or implementation mechanism."},
     "cuda-cudagraph-pool-lifecycle": {"path": "systems/platforms/cuda/cuda-cudagraph-pool-lifecycle/SKILL.md", "state": "unknown", "coordinates": []},
+    "cuda-green-contexts-mps-mig": {"path": "systems/platforms/cuda/cuda-green-contexts-mps-mig/SKILL.md", "state": "unknown", "coordinates": []},
     "cuda-kernel-system-profiling": {"path": "systems/platforms/cuda/cuda-kernel-system-profiling/SKILL.md", "state": "unknown", "coordinates": []},
+    "cuda-uvm-hmm-cxl-memory": {"path": "systems/platforms/cuda/cuda-uvm-hmm-cxl-memory/SKILL.md", "state": "unknown", "coordinates": []},
     "cuda-vmm-pluggable-allocator": {"path": "systems/platforms/cuda/cuda-vmm-pluggable-allocator/SKILL.md", "state": "unknown", "coordinates": []},
     "dcp-async-save-performance": {"path": "systems/frameworks/pytorch/dcp-async-save-performance/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["RAM/Host", "Configure"], ["RAM/Host", "Observe"], ["RAM/Host", "Optimize"], ["RAM/Host", "Profile"], ["RAM/Host", "Verify"], ["SSD", "Configure"], ["SSD", "Observe"], ["SSD", "Optimize"], ["SSD", "Profile"], ["SSD", "Verify"]]},
     "dense-performance-evidence": {"path": "playbooks/measurement/dense-performance-evidence/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Observe"], ["Accelerator", "Profile"], ["Accelerator", "Verify"], ["RAM/Host", "Verify"], ["Network", "Verify"]]},
@@ -74,6 +76,7 @@
     "linux-host-system-profiling": {"path": "systems/platforms/host/linux-host-system-profiling/SKILL.md", "state": "unknown", "coordinates": []},
     "linux-memory-allocator-tuning": {"path": "systems/platforms/host/linux-memory-allocator-tuning/SKILL.md", "state": "unknown", "coordinates": []},
     "linux-scheduler-irq-dvfs-tuning": {"path": "systems/platforms/host/linux-scheduler-irq-dvfs-tuning/SKILL.md", "state": "unknown", "coordinates": []},
+    "linux-tcp-container-network-tuning": {"path": "systems/platforms/host/linux-tcp-container-network-tuning/SKILL.md", "state": "unknown", "coordinates": []},
     "lithos-metal": {"path": "systems/engines/lithos-metal/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
     "local-dream": {"path": "systems/engines/local-dream/SKILL.md", "state": "supplementary", "coordinates": []},
     "mistral-rs": {"path": "systems/engines/mistral-rs/SKILL.md", "state": "supplementary", "coordinates": []},
@@ -83,6 +86,7 @@
     "nccl-collective-transport": {"path": "systems/platforms/cuda/nccl-collective-transport/SKILL.md", "state": "unknown", "coordinates": []},
     "npu-skill-factory": {"path": "workflows/maintenance/npu-skill-factory/SKILL.md", "state": "not-applicable", "coordinates": [], "exclusion_reason": "SKILL.md §§ Choose the evidence product, Artifact lifecycle, and What this skill does not do define skill-distillation/evaluation methodology; NPU task tiers are evaluation prerequisites, not a hardware-resource mechanism."},
     "nvme-filesystem-io-tuning": {"path": "systems/platforms/host/nvme-filesystem-io-tuning/SKILL.md", "state": "unknown", "coordinates": []},
+    "nvme-of-spdk-storage-tuning": {"path": "systems/platforms/host/nvme-of-spdk-storage-tuning/SKILL.md", "state": "unknown", "coordinates": []},
     "optimization-search-policy": {"path": "playbooks/planning/optimization-search-policy/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Optimize"]]},
     "os-process-placement": {"path": "systems/platforms/host/os-process-placement/SKILL.md", "state": "covered", "coordinates": [["OS", "Optimize"]]},
     "pcie-iommu-hardware-topology": {"path": "systems/platforms/host/pcie-iommu-hardware-topology/SKILL.md", "state": "unknown", "coordinates": []},
