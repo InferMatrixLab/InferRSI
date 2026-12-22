@@ -8,7 +8,8 @@ and `torvalds/linux@c912c0c963de8cfd561de2f7711a06eb3a623f6c`.
 
 | Parameter | Default | Pinned Contract | Line Reference |
 | --- | --- | --- | --- |
-| `uvm_disable_hmm` | `false` | Read-only (`0444`) bool; HMM still disabled if build config lacks HMM or ATS conflicts. | `uvm_hmm.c:29-37` |
+| `uvm_disable_hmm` | `false` | Read-only (`0444`) bool; separate system and VA-space gates mean HMM stays disabled if build config lacks HMM or ATS conflicts. | `uvm_hmm.c:29-37, 142-165` |
+| `uvm_perf_thrashing_*` sysfs visibility | — | Read-only via sysfs; sysfs shows supplied inputs only—invalid values fall back to defaults in internal `g_*` variables (e.g., `lapse_usec=0` -> `500`) and per-VA-space init derives effective timing. | `uvm_perf_thrashing.c:318-327, 355-387, 577-607` |
 | `uvm_perf_thrashing_enable` | `1` | Enable/disable UVM thrashing prevention heuristics. | `uvm_perf_thrashing.c:244-247` |
 | `uvm_perf_thrashing_threshold` | `3` | Consecutive thrashing events to initiate prevention. | `uvm_perf_thrashing.c:249-255` |
 | `uvm_perf_thrashing_pin_threshold` | `10` | Consecutive throttling operations before remote mapping. | `uvm_perf_thrashing.c:257-263` |

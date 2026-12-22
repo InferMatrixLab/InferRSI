@@ -72,7 +72,7 @@ metadata:
         "Inspect CXL.mem HDM decoder capabilities before choosing striping vs fault isolation: use cxl list -BEMPu to view root/port/endpoint topology and cxl list -BDMu -d root -m <memdev> to check which volatile/pmem interleave decoders (decoder<port_id>.<instance_id>) a memory expander can join (theory-of-operation.rst:8-36, 183-256, 312)."
       ],
       "validation_plan": [
-        "Read /sys/module/nvidia_uvm/parameters/uvm_disable_hmm and uvm_perf_thrashing_* to confirm active kernel module settings.",
+        "Treat reads of /sys/module/nvidia_uvm/parameters/uvm_disable_hmm and uvm_perf_thrashing_* as supplied-input checks only (both uvm_disable_hmm and thrashing module parameters are read-only via sysfs); verify that supplied values are within valid bounds (invalid inputs fall back to defaults in internal g_* variables without changing the raw sysfs value, e.g., lapse_usec=0 falls back to 500) and confirm actual VA-space/HMM enablement evidence before claiming effective configuration—if unavailable, explicitly leave effective state unverified.",
         "Run cxl list -BEMPu and cxl list -BDMu -d root -m <memdev> on CXL-equipped hosts to verify NUMA node mapping, volatile/pmem capacity, and decoder target counts."
       ],
       "provenance_readsets": [
@@ -106,11 +106,18 @@ parameter defaults, line citations, and caveats.
 
 ## 1. NVIDIA UVM HMM & thrashing tunables (`nvidia-uvm`)
 
-1. **HMM activation gate (`uvm_hmm.c:29-37`):** `uvm_disable_hmm` is a
+1. **HMM activation gate (`uvm_hmm.c:29-37, 142-165`):** `uvm_disable_hmm` is a
    read-only (`0444`) boolean module parameter defaulting to `false`. Even when
-   `false`, HMM is not enabled if unsupported by the driver build configuration
-   or if ATS settings conflict with HMM.
-2. **Thrashing detection and pinning (`uvm_perf_thrashing.c:244-314`):**
+   `false`, HMM has separate system and VA-space enablement gates and remains
+   inactive if unsupported by the driver build configuration or if ATS settings
+   conflict with HMM.
+2. **Thrashing detection and pinning (`uvm_perf_thrashing.c:244-327, 355-387, 577-607`):**
+   - All `uvm_perf_thrashing_*` module parameters are read-only via sysfs
+     (`uvm_perf_thrashing.c:318-327`). Reading sysfs reports only the supplied
+     module input, not the effective runtime value: invalid inputs are replaced
+     in internal `g_*` variables during initialization without mutating the raw
+     parameter (e.g., `lapse_usec=0` falls back to `500`), and per-VA-space
+     initialization derives effective timing.
    - `uvm_perf_thrashing_enable` (default `1`), `uvm_perf_thrashing_threshold`
      (default `3` consecutive thrashing events), and
      `uvm_perf_thrashing_pin_threshold` (default `10` throttling operations
