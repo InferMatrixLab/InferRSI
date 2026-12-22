@@ -511,6 +511,11 @@ def _historical_model_dimensions(command):
     command.add_argument("--target-memory-gib", type=float, help="Caller-declared memory in GiB")
 
 
+def _checkout_argument(command):
+    command.add_argument("--checkout", type=Path, metavar="DIR",
+                         help="Use local InferRSI source records for a standalone decision")
+
+
 def _decision_arguments(command, *, catalog=False):
     command.add_argument(
         "--purpose",
@@ -1575,6 +1580,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                       help="Issue a ticket for host-delegated local Find in an ordinary session")
     find.add_argument("query", nargs="?", help="Describe the problem in your own words")
     _decision_arguments(find)
+    _checkout_argument(find)
     if historical:
         find.add_argument("--model")
         _historical_model_dimensions(find)
@@ -1770,6 +1776,7 @@ def _read_arguments(commands) -> None:
     )
     read.add_argument("id", nargs="?", help="Knowledge ID for a local read")
     _decision_arguments(read)
+    _checkout_argument(read)
     read.add_argument("--decision-binding", help="Recheck the pinned decision returned by Find")
     read.add_argument("--history", action="store_true",
                       help="Request the original Record at an exact --revision and --layer L3")
