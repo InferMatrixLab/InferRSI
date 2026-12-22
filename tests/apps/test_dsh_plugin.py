@@ -60,7 +60,8 @@ def test_bundle_file_and_stdin_preview_match_the_public_cli(tmp_path, dsh_archiv
 
 
 @pytest.mark.parametrize("name", [
-    "assets/inferrsi-feedback/SKILL.md", "index.js", "remote-host.cjs", "remote.cjs",
+    "assets/inferrsi-feedback/SKILL.md", "assets/inferrsi/scripts/inferrsi.py",
+    "index.js", "remote-host.cjs", "remote.cjs",
 ])
 @pytest.mark.parametrize("damage", ["missing", "stale"])
 def test_dsh_rejects_incomplete_feedback_package(tmp_path, dsh_archive, name, damage):

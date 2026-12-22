@@ -136,14 +136,16 @@ def test_antigravity_plugin_bundle_layout_and_manifest(tmp_path, antigravity_arc
     assert entered["instructions"]
 
 
-def test_antigravity_rejects_missing_feedback_skill(tmp_path, antigravity_archive):
+@pytest.mark.parametrize("missing", ["inferrsi-feedback/SKILL.md", "inferrsi/scripts/inferrsi.py"])
+def test_antigravity_rejects_missing_feedback_entry(tmp_path, antigravity_archive, missing):
     broken = tmp_path / "missing-feedback.zip"
     with zipfile.ZipFile(antigravity_archive) as source, zipfile.ZipFile(broken, "w") as dest:
         for item in source.infolist():
-            if item.filename != "inferrsi/skills/inferrsi-feedback/SKILL.md":
+            if item.filename != f"inferrsi/skills/{missing}":
                 dest.writestr(item, source.read(item))
-    with pytest.raises(ValueError, match="Missing feedback.*inferrsi-feedback/SKILL.md"):
+    with pytest.raises(ValueError, match="Missing feedback") as error:
         check_manual_feedback(broken, "antigravity")
+    assert missing in str(error.value)
 
 
 @pytest.mark.parametrize(

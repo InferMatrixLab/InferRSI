@@ -352,8 +352,8 @@ def _check_comparison_reads(invoke, generation: str | None) -> None:
         raise ValueError("Plugin did not deliver the comparison playbook and criteria")
 
 
-def _check_feedback(read, host: str) -> None:
-    """Verify the installed instructions, feedback helpers and DSH entry points."""
+def _check_feedback(read, names, host: str) -> None:
+    """Verify the feedback entry points and the exact helper set used by the launcher."""
     project = Path(__file__).resolve().parents[2]
     shared = project / "plugins/inferrsi/skills"
     primary = project / "plugins/workswarm/inferrsi/skills" if host == "workswarm" else shared
@@ -363,12 +363,29 @@ def _check_feedback(read, host: str) -> None:
         for name, source in (("inferrsi", primary), ("inferrsi-feedback", shared)):
             if read(f"{root}/{name}/SKILL.md") != (source / name / "SKILL.md").read_bytes():
                 raise ValueError(f"Stale or modified feedback instructions in {name}/SKILL.md")
+        launcher = "inferrsi/scripts/inferrsi.py"
+        entry = shared / launcher
+        if host in {"codex", "workswarm"} and f"{package}/runtime/payload.zip" in names:
+            if read(f"{package}/runtime/launcher.py") != entry.read_bytes():
+                raise ValueError("Stale feedback runtime launcher")
+            entry = project / "plugins/_shared/compact_runtime.py"
+        if read(f"{root}/{launcher}") != entry.read_bytes():
+            raise ValueError(f"Stale feedback launcher: {launcher}")
+        scripts = f"{root}/inferrsi-feedback/scripts/"
+        helpers = ("submit_optimization_record.py", "optimization_records.py",
+                   "evidence_archives.py")
+        actual = {n for n in names if n.startswith(scripts) and n != scripts}
+        if actual != {scripts + name for name in helpers}:
+            raise ValueError("Unexpected or missing feedback helper")
         manifest = json.loads(read(f"{package}/runtime/manifest.json"))
-        for name in ("submit_optimization_record.py", "optimization_records.py",
-                     "evidence_archives.py"):
-            data = read(f"{root}/inferrsi-feedback/scripts/{name}")
-            if hashlib.sha256(data).hexdigest() != manifest.get("feedback_files", {}).get(name):
-                raise ValueError("Plugin feedback helper checksum mismatch")
+        digests = {}
+        for name in helpers:
+            data = read(scripts + name)
+            if data != (project / "tools/evidence" / name).read_bytes():
+                raise ValueError(f"Stale feedback helper: {name}")
+            digests[name] = hashlib.sha256(data).hexdigest()
+        if digests != manifest.get("feedback_files"):
+            raise ValueError("Plugin feedback helper checksum mismatch")
         if host == "dsh":
             for name in ("index.js", "remote-host.cjs", "remote.cjs"):
                 source = project / "plugins/inferrsi-dsh" / name
@@ -382,8 +399,8 @@ def check_manual_feedback(path: Path, host: str) -> None:
     """Check the two manual distributions without extracting or running their code."""
     if host == "antigravity":
         with zipfile.ZipFile(path) as archive:
-            _standalone_entries(archive)
-            _check_feedback(archive.read, host)
+            names = _standalone_entries(archive)
+            _check_feedback(archive.read, names, host)
         return
     if host != "dsh":
         raise ValueError("Unknown manual plugin host")
@@ -398,7 +415,7 @@ def check_manual_feedback(path: Path, host: str) -> None:
             with bundle.extractfile(members[name]) as stream:
                 return stream.read()
 
-        _check_feedback(read, host)
+        _check_feedback(read, members, host)
 
 
 def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
@@ -456,7 +473,7 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
                 if not expected_classes <= classes:
                     raise ValueError(f"WorkSwarm tool module {file} lacks a declared tool class")
             identity = metadata["id"]
-        _check_feedback(archive.read, host)
+        _check_feedback(archive.read, names, host)
         archive.getinfo(f"{plugin}/README.md")
         archive.getinfo(f"{plugin}/LICENSE")
         check_versions(tag, metadata["version"], manifest["runtime_version"])

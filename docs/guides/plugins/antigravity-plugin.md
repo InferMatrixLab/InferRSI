@@ -14,8 +14,9 @@ python tools/plugins/build_antigravity_plugin.py
 python tools/release/check_release.py feedback dist/antigravity-plugin.zip --host antigravity
 ```
 
-The second command checks both skill texts against the same checkout and
-verifies the feedback helpers against the bundled manifest.
+The second command compares both skills, the launcher and the three feedback
+helpers with the build checkout. It rejects missing or extra helpers and
+checks that the manifest lists exactly their SHA-256 digests.
 The local deliverable is `dist/antigravity-plugin.zip`, and its inspectable
 package directory is `dist/antigravity-plugin/`. Both contain one `inferrsi/`
 plugin root:

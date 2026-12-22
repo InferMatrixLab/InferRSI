@@ -901,23 +901,47 @@ def test_release_archive_rejects_missing_icon(release_distribution, tmp_path, mi
         check_plugin(changed, "v0.2.0", "codex")
 
 
-@pytest.mark.parametrize("broken", ["skill", "helper", "stale-entry", "stale-feedback"])
+@pytest.mark.parametrize("broken", [
+    "skill", "helper", "stale-entry", "stale-feedback", "extra-helper", "extra-digest",
+    "stale-launcher", "stale-bootstrap", "stale-helper",
+])
 def test_release_requires_feedback_workflow(release_distribution, tmp_path, broken):
     _, _, result = release_distribution
     changed = tmp_path / "incomplete-feedback.zip"
     root = "inferrsi/skills/inferrsi-feedback"
-    with zipfile.ZipFile(result["archive"]) as source, zipfile.ZipFile(changed, "w") as output:
-        for item in source.infolist():
-            if broken == "skill" and item.filename == f"{root}/SKILL.md":
-                continue
-            data = source.read(item)
-            if broken == "stale-entry" and item.filename == "inferrsi/skills/inferrsi/SKILL.md":
-                data = data.split(b"## Offer trace feedback")[0]
-            if broken == "stale-feedback" and item.filename == f"{root}/SKILL.md":
-                data = data.replace(b"--withhold-prompt", b"")
-            if broken == "helper" and item.filename == f"{root}/scripts/optimization_records.py":
-                data += b"\n"
-            output.writestr(item, data)
+    with zipfile.ZipFile(result["archive"]) as source:
+        files = {name: source.read(name) for name in source.namelist()}
+    metadata = "inferrsi/runtime/manifest.json"
+    manifest = json.loads(files[metadata])
+    if broken == "skill":
+        del files[f"{root}/SKILL.md"]
+    elif broken == "stale-entry":
+        entry = "inferrsi/skills/inferrsi/SKILL.md"
+        files[entry] = files[entry].split(b"## Offer trace feedback")[0]
+    elif broken == "stale-feedback":
+        files[f"{root}/SKILL.md"] = files[f"{root}/SKILL.md"].replace(b"--withhold-prompt", b"")
+    elif broken == "extra-helper":
+        files[f"{root}/scripts/obsolete.py"] = b""
+    elif broken == "extra-digest":
+        manifest["feedback_files"]["obsolete.py"] = hashlib.sha256(b"").hexdigest()
+    elif broken == "stale-launcher":
+        launcher = "inferrsi/runtime/launcher.py"
+        files[launcher] = files[launcher].replace(b'["feedback"]', b'["old"]')
+        manifest["launcher_sha256"] = hashlib.sha256(files[launcher]).hexdigest()
+    elif broken == "stale-bootstrap":
+        bootstrap = "inferrsi/skills/inferrsi/scripts/inferrsi.py"
+        files[bootstrap] = files[bootstrap].replace(b"launcher_path=Path(__file__)", b"")
+    else:
+        helper = "optimization_records.py"
+        files[f"{root}/scripts/{helper}"] += b"\n"
+        if broken == "stale-helper":
+            manifest["feedback_files"][helper] = hashlib.sha256(
+                files[f"{root}/scripts/{helper}"]
+            ).hexdigest()
+    files[metadata] = json.dumps(manifest).encode()
+    with zipfile.ZipFile(changed, "w") as output:
+        for name, data in files.items():
+            output.writestr(name, data)
     with pytest.raises(ValueError, match="feedback"):
         check_plugin(changed, "v0.2.0", result["host"])
 
