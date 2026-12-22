@@ -119,8 +119,9 @@ sysctl defaults, line citations, and caveats.
   prevents RFC2861 congestion-window decay after an RTO idle period on
   persistent RPC connections.
 - **`tcp_fastopen` (`L1019-1038`) & `tcp_tw_reuse` (`L1170-1181`):** TFO bitmap
-  enables client (`0x1`, default on), server (`0x2`, default off), and all
-  listeners (`0x400`). `tcp_tw_reuse` defaults to `2` (loopback only); do not
+  enables client (`0x1`, default on) and server (`0x2`, default off); `0x400`
+  enables TFO for all listeners only when server support (`0x2`) is also
+  enabled. `tcp_tw_reuse` defaults to `2` (loopback only); do not
   set `1` (global) without verifying protocol/NAT safety.
 
 ## 3. NIC Receive Side Scaling (`scaling.rst:24-47`)

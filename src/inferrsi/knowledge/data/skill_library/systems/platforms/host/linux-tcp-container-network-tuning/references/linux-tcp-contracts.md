@@ -13,7 +13,7 @@ Source-derived contracts from `torvalds/linux@c912c0c963de8cfd561de2f7711a06eb3a
 | `tcp_early_retrans` | Tail loss probe (TLP) converts tail-loss RTOs to fast recovery; requires RACK. | `ip-sysctl.rst:450-453` |
 | `tcp_rmem` | `min=4K`, `default=131072` (overrides `rmem_default`), `max=131072..32MB`; `SO_RCVBUF` disables autotuning and ignores `max`. | `ip-sysctl.rst:858-877` |
 | `tcp_slow_start_after_idle` | Default `1` (RFC2861 cwnd timeout after RTO idle); set `0` to preserve cwnd across idle gaps. | `ip-sysctl.rst:932-943` |
-| `tcp_fastopen` | Bitmap: `0x1` client (default on), `0x2` server (default off), `0x400` all listeners. | `ip-sysctl.rst:1019-1038` |
+| `tcp_fastopen` | Bitmap: `0x1` client (default on), `0x2` server (default off); `0x400` enables all listeners only when `0x2` is also set. | `ip-sysctl.rst:1019-1038` |
 | `tcp_tw_reuse` | `0` disable, `1` global, `2` loopback only (default `2`); do not change without protocol review. | `ip-sysctl.rst:1170-1181` |
 | `tcp_wmem` | `min=4K`, `default=16K` (overrides `wmem_default`), `max=64K..4MB` (does not override `wmem_max`); `SO_SNDBUF` disables autotuning. | `ip-sysctl.rst:1224-1243` |
 
