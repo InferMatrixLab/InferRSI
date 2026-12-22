@@ -1188,7 +1188,7 @@
       "description": "Use when the deliverable owns its execution, memory and device integration on a target OS and hardware stack. Prove a native end-to-end path and measure its resource use."
     },
     "files": {
-      "SKILL.md": "37e122098f2df35edc466d5b70598039ae640c8f4bb683b694d9195b0a83089e"
+      "SKILL.md": "0c697872417aee9d2e9d294b1e32d5c7902ef2ef8ff0265f6e23be34048b63d3"
     }
   },
   "task-performance": {
