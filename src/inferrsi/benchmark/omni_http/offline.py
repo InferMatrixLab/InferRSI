@@ -207,10 +207,9 @@ def _client_observation(
 def _stage_observation(
     parent: dict, stat: str, completed: int | None, source_gaps: tuple[str, ...], basis: dict
 ) -> Observation:
-    state, value = _leaf(parent, _STAGE)
-    if completed == 0 and value is not None:
+    if completed == 0 and parent:
         raise ValueError("inconsistent_metrics")
-
+    state, value = _leaf(parent, _STAGE)
     gaps = source_gaps
     meaning = None
     if not source_gaps:

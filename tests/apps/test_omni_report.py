@@ -58,6 +58,29 @@ def test_reject_directory_missing_path_parent_traversal_and_hard_link(tmp_path):
         omni_report.read_omni_report(alias)
 
 
+def test_relative_path_rejects_linked_ancestor(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    parent = tmp_path / "real"
+    (parent / "nested").mkdir(parents=True)
+    (parent / "nested" / "summary.json").write_bytes(b"{}")
+    alias = tmp_path / "alias"
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(parent), str(alias))
+    else:
+        alias.symlink_to(parent, target_is_directory=True)
+    try:
+        omni_report.read_omni_report(Path("real/nested/summary.json"))
+        with pytest.raises(ValueError, match="^unreadable_report$"):
+            omni_report.read_omni_report(Path("alias/nested/summary.json"))
+    finally:
+        if os.name == "nt":
+            alias.rmdir()
+        else:
+            alias.unlink()
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file types")
 def test_no_follow_at_any_level_or_blocking_fifo_read(tmp_path):
     path = tmp_path / "report"

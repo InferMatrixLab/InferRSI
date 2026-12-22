@@ -137,6 +137,16 @@ def test_absent_null_zero_and_unknown_success_count_are_distinct():
             assert "interpretation" not in row and "completed_requests" in row["missing"]
 
 
+@pytest.mark.parametrize("stat", ["mean", "p50", "p99"])
+def test_zero_success_requires_empty_stage_containers(stat):
+    field = f"stage_durations_{stat}"
+    project(json.dumps({"completed_requests": 0, field: {}}).encode())
+    for stage in ({"other_stage": 1}, {K: None}, {"other_stage": None}):
+        raw = json.dumps({"completed_requests": 0, field: stage}).encode()
+        with pytest.raises(ValueError, match="^inconsistent_metrics$"):
+            interpret_omni_report(raw)
+
+
 def test_zero_success_keeps_raw_zero_without_latency_statistics():
     raw = b'{"completed_requests":0,"failed_requests":1,"latency_mean":0}'
     row = project(raw, client=CLIENT)["/latency_mean"]

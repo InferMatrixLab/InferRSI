@@ -568,6 +568,12 @@ normal scoped PR path.
 
 ## Offline Omni summary (Python)
 
+Pass the physical path to a local file. The reader checks every component of
+the absolute path, including parent directories and the working directory for
+relative paths. A symbolic link or Windows junction at any level gives
+`unreadable_report`. On macOS, use the physical directory behind a linked
+`/tmp` or `/var`.
+
 Use `read_omni_report("summary.json")` for raw observations. Only declare
 sources you know independently. For a matching Omni client and server, use
 
