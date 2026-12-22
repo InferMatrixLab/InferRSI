@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.apps.test_codex_plugin import assert_installed_feedback
 from tests.fixtures.plugin_references import (
     assert_packaged_skill_references,
     assert_relative_links_resolve,
@@ -136,16 +137,33 @@ def test_antigravity_plugin_bundle_layout_and_manifest(tmp_path, antigravity_arc
     assert entered["instructions"]
 
 
-@pytest.mark.parametrize("missing", ["inferrsi-feedback/SKILL.md", "inferrsi/scripts/inferrsi.py"])
-def test_antigravity_rejects_missing_feedback_entry(tmp_path, antigravity_archive, missing):
-    broken = tmp_path / "missing-feedback.zip"
+def test_installed_feedback_previews_then_reviews_one_record(
+    tmp_path, antigravity_archive, monkeypatch,
+):
+    extracted = _io_path(tmp_path / "extracted")
+    with zipfile.ZipFile(antigravity_archive) as archive:
+        archive.extractall(extracted)
+    assert_installed_feedback(extracted / "inferrsi/skills", tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("name", ["inferrsi-feedback/SKILL.md", "inferrsi/scripts/inferrsi.py"])
+@pytest.mark.parametrize("damage", ["missing", "stale"])
+def test_antigravity_rejects_incomplete_feedback_package(
+    tmp_path, antigravity_archive, name, damage,
+):
+    broken = tmp_path / "broken-feedback.zip"
     with zipfile.ZipFile(antigravity_archive) as source, zipfile.ZipFile(broken, "w") as dest:
         for item in source.infolist():
-            if item.filename != f"inferrsi/skills/{missing}":
+            if item.filename == f"inferrsi/skills/{name}":
+                if damage == "missing":
+                    continue
+                dest.writestr(item, b"previous release")
+            else:
                 dest.writestr(item, source.read(item))
-    with pytest.raises(ValueError, match="Missing feedback") as error:
+    message = "Missing feedback" if damage == "missing" else "Stale"
+    with pytest.raises(ValueError, match=message) as error:
         check_manual_feedback(broken, "antigravity")
-    assert missing in str(error.value)
+    assert name in str(error.value)
 
 
 @pytest.mark.parametrize(

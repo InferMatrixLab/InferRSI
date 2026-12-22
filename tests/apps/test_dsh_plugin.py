@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.knowledge.atomic.generation import RELEASE_INTAKE_PIN, SEAL
+from tests.apps.test_codex_plugin import assert_installed_feedback
 from tests.apps.test_project_optimization import project, start_arguments  # noqa: F401
 from tests.apps.test_result_delivery import make_campaign
 from tests.fixtures.campaign_intake import approved_start
@@ -57,6 +58,13 @@ def test_bundle_file_and_stdin_preview_match_the_public_cli(tmp_path, dsh_archiv
         package / "assets/inferrsi/scripts/inferrsi.py",
         package / "runtime/manifest.json", tmp_path / "workspace with spaces",
     )
+
+
+def test_installed_feedback_previews_then_reviews_one_record(tmp_path, dsh_archive, monkeypatch):
+    installed = _io_path(tmp_path / "extracted")
+    with tarfile.open(dsh_archive) as bundle:
+        bundle.extractall(installed)
+    assert_installed_feedback(installed / "package/assets", tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("name", [

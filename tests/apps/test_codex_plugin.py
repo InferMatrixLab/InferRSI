@@ -51,8 +51,12 @@ def distribution(tmp_path_factory, request):
 
 
 def invoke(distribution, cwd, *args, skill="inferrsi", timeout=45):
-    launcher = distribution / "skills" / skill / "scripts/inferrsi.py"
-    cache_base = distribution.parent / "runtime-cache"
+    return _invoke_skill(distribution / "skills", cwd, *args, skill=skill, timeout=timeout)
+
+
+def _invoke_skill(skills, cwd, *args, skill="inferrsi", timeout=45):
+    launcher = skills / skill / "scripts/inferrsi.py"
+    cache_base = skills.parent.parent / "runtime-cache"
     cache_base.mkdir(exist_ok=True)
     return subprocess.run(
         [sys.executable, "-I", "-S", "-X", "utf8", str(launcher), *args],
@@ -187,11 +191,15 @@ def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_
 
 
 def test_installed_feedback_previews_then_reviews_one_record(distribution, tmp_path, monkeypatch):
-    def run(cwd, *args):
-        return invoke(distribution, cwd, *args, timeout=120 if os.name == "nt" else 45)
+    assert_installed_feedback(distribution / "skills", tmp_path, monkeypatch)
 
-    entry = (distribution / "skills/inferrsi/SKILL.md").read_text(encoding="utf-8")
-    feedback = distribution / "skills/inferrsi-feedback"
+
+def assert_installed_feedback(skills, tmp_path, monkeypatch):
+    def run(cwd, *args):
+        return _invoke_skill(skills, cwd, *args, timeout=120 if os.name == "nt" else 45)
+
+    entry = (skills / "inferrsi/SKILL.md").read_text(encoding="utf-8")
+    feedback = skills / "inferrsi-feedback"
     guide = (feedback / "SKILL.md").read_text(encoding="utf-8")
     assert yaml.safe_load(guide.split("---", 2)[1])["name"] == "inferrsi-feedback"
     assert guide == (PROJECT / "plugins/inferrsi/skills/inferrsi-feedback/SKILL.md").read_text(
