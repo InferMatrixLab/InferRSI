@@ -291,6 +291,45 @@ def _final_accuracy(config, report, campaign, environment, work, artifact, deadl
         return check_turbo(snapshot, model, work, artifact, remaining)
 
 
+def _prepare_agent_relay(command, project, campaign, environment):
+    """Check the sandbox's copy of the client before spending time on the baseline."""
+    home = campaign.parent / "agent-home"
+    mailbox = campaign.parent / "agent-measurement"
+    home.mkdir(mode=0o700)
+    mailbox.mkdir(mode=0o700)
+    # The agent can read its own home even when the CI checkout is inaccessible.
+    # Only pytest runs the trusted measurement handlers in the original module.
+    client = home / "agent_measurement.py"
+    shutil.copyfile(Path(__file__).with_name(client.name), client)
+    relay = [sys.executable, "-I", str(client), str(mailbox)]
+    probe = []
+    if Path(command[0]).stem == "codex":
+        environment.setdefault("CODEX_HOME", str(Path.home() / ".codex"))
+        environment["HOME"] = str(home)
+        roots = json.dumps([str(campaign), str(home), str(mailbox)], ensure_ascii=False)
+        sandbox = [
+            command[0], "-c", 'sandbox_mode="workspace-write"',
+            "-c", f"sandbox_workspace_write.writable_roots={roots}",
+        ]
+        command = [*sandbox, *command[1:]]
+        if "--json" not in command:
+            command.insert(command.index("exec") + 1, "--json")
+        probe = [*sandbox, "sandbox", "--"]
+    check_env = {key: environment[key] for key in ("PATH", "LANG", "HOME", "CODEX_HOME")
+                 if key in environment}
+    check = subprocess.run(
+        [*probe, *relay, "check"], cwd=project, env=check_env, timeout=30, check=False,
+        capture_output=True, text=True, errors="replace",
+    )
+    if check.returncode:
+        detail = redact_log_line(check.stderr, private_log_values())[-1000:]
+        raise RuntimeError(
+            "Agent preflight failed before baseline. Check sandbox access to the "
+            f"measurement client and its mailbox. {detail}"
+        )
+    return command, shlex.join(relay)
+
+
 def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, stage):
     artifact_directory = Path("buildkite-artifacts")
     if platform := config.get("platform"):
@@ -477,6 +516,10 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
         }, indent=2) + "\n",
         encoding="utf-8",
     )
+    agent_environment = {**environment, **{key: os.environ[key] for key in agent_keys
+                                          if key in os.environ}}
+    using_codex = Path(agent_command[0]).stem == "codex"
+    agent_command, relay = _prepare_agent_relay(agent_command, project, campaign, agent_environment)
     with stage("baseline"), _stream_upstream_logs(campaign, "baseline/attempt-*"):
         subprocess.run(
             [*cli, "session", "baseline", "--directory", str(campaign)],
@@ -524,25 +567,7 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
             "\nHuman contributor intent for the upstream gate (frozen for this campaign):\n"
             f"{contributor_intent.strip()}\n"
         )
-    agent_environment = {**environment, **{key: os.environ[key] for key in agent_keys
-                                          if key in os.environ}}
-    using_codex = Path(agent_command[0]).stem == "codex"
     if using_codex:
-        if "--json" not in agent_command:
-            agent_command.insert(agent_command.index("exec") + 1, "--json")
-        runtime_home = tmp_path / "agent-home"
-        runtime_home.mkdir(exist_ok=True)
-        agent_environment.setdefault("CODEX_HOME", str(Path.home() / ".codex"))
-        agent_environment["HOME"] = str(runtime_home)
-        mailbox = tmp_path / "agent-measurement"
-        writable_roots = json.dumps(
-            [str(campaign), str(runtime_home), str(mailbox)], ensure_ascii=False,
-        )
-        agent_command = [
-            agent_command[0], "-c", 'sandbox_mode="workspace-write"',
-            "-c", f"sandbox_workspace_write.writable_roots={writable_roots}",
-            *agent_command[1:],
-        ]
         plugin = tmp_path / "agent-plugin"
         subprocess.run(
             [sys.executable, "-m", "tools.plugins.build_codex_plugin",
@@ -556,8 +581,6 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
             f"--session {shlex.quote(str(campaign))} for status and diagnosis. "
             "Keep diagnosis evidence concise.\n"
         )
-    relay = shlex.join([sys.executable, str(Path(__file__).with_name("agent_measurement.py")),
-                        str(tmp_path / "agent-measurement")])
     if profiling is not None:
         prompt += (
             f"Before editing in every round, restore the retained source and run {relay} profile. "

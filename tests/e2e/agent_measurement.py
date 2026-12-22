@@ -303,7 +303,9 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
               *, profile=None, minimum_score=None, summarize_turn=None, private_values=(),
               stage=nullcontext, search_deadline=None):
     mailbox = campaign.parent / "agent-measurement"
-    mailbox.mkdir()
+    mailbox.mkdir(mode=0o700, exist_ok=True)
+    if mailbox.is_symlink() or any(mailbox.iterdir()):
+        raise ValueError("Expected an empty measurement mailbox before starting the agent")
     deadline = time.monotonic() + timeout
     search_deadline = deadline if search_deadline is None else min(search_deadline, deadline)
     original_prompt = prompt.read_text(encoding="utf-8")
@@ -704,11 +706,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mailbox", type=Path)
     actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("check")
     actions.add_parser("profile")
     actions.add_parser("round").add_argument("--hypothesis", required=True)
     actions.add_parser("final").add_argument("--reason", required=True)
     actions.add_parser("resume").add_argument("--reason", required=True)
     args = parser.parse_args()
+    if args.action == "check":
+        # The host relay is not running yet. Do not enqueue a measurement.
+        with tempfile.NamedTemporaryFile(dir=args.mailbox) as probe:
+            probe.write(b"ok")
+            probe.seek(0)
+            if probe.read() != b"ok":
+                parser.error("Could not read back the mailbox probe")
+        return 0
     request_id = uuid4().hex
     request = args.mailbox / f"{request_id}.request.json"
     temporary = request.with_suffix(".tmp")

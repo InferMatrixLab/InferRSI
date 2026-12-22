@@ -2,6 +2,7 @@ import ast
 import json
 import os
 import runpy
+import shlex
 import subprocess
 import sys
 import time
@@ -251,6 +252,52 @@ def test_diagnosis_retries_before_submission(tmp_path, monkeypatch, fields):
     evidence = tmp_path / "measurement.txt"
     evidence.write_text("r1 MatMul 12 us")
     assert diagnosis_draft(result["bottleneck"], evidence)["bottleneck"] == limit
+
+
+@pytest.mark.skipif(os.name != "posix", reason="The relay requires POSIX file flags")
+def test_omni_preflight_and_agent_use_same_staged_relay(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    campaign = tmp_path / "campaign"
+    project.mkdir()
+    campaign.mkdir()
+    env = {"PATH": os.environ["PATH"], "YIBU_API_KEY": "test-only"}
+    run = subprocess.run
+    probes = []
+
+    def sandbox(argv, **kwargs):
+        assert argv[0] == "codex" and argv[-1] == "check"
+        assert kwargs["cwd"] == project
+        assert "YIBU_API_KEY" not in kwargs["env"]
+        probes.append(argv)
+        return run(argv[argv.index("--") + 1:], **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", sandbox)
+        command, relay = omni._prepare_agent_relay(["codex", "exec", "-"], project, campaign, env)
+    client = shlex.split(relay)
+    assert probes == [[*command[:command.index("exec")], "sandbox", "--", *client, "check"]]
+    assert Path(client[-2]).parent == Path(env["HOME"]) == tmp_path / "agent-home"
+    assert not any((tmp_path / "agent-measurement").iterdir())
+
+    monkeypatch.setattr(agent_measurement, "_profile_key", lambda *_: (0, 0, "retained"))
+    monkeypatch.setattr(agent_measurement, "_unchanged_candidate", lambda *_: True)
+    monkeypatch.setattr(agent_measurement, "_session_status", lambda *_: {"state": "completed"})
+    prompt, log = tmp_path / "prompt", tmp_path / "agent.log"
+    prompt.write_text("profile", encoding="utf-8")
+    agent_measurement.run_agent(
+        [*client, "profile"], prompt, log, project, {}, env, 15, [], campaign,
+        profile=lambda eid, deadline: {"evidence_id": eid, "snapshot_sha256": "retained"},
+    )
+    response = json.loads(log.read_bytes())
+    assert response["evidence_id"] and response["snapshot_sha256"] == "retained"
+
+
+def test_omni_preflight_rejects_inaccessible_relay(tmp_path, monkeypatch):
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: CompletedProcess(
+        a[0], 2, "", "Permission denied",
+    ))
+    with pytest.raises(RuntimeError, match="before baseline.*Permission denied"):
+        omni._prepare_agent_relay(["codex", "exec", "-"], tmp_path, tmp_path / "campaign", {})
 
 
 def test_benchmark_jobs_share_omni_sandbox():
