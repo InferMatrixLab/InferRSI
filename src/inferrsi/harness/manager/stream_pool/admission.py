@@ -511,6 +511,9 @@ def check(channel, cases, expected, *, coverage_deadline=None):
                 reply = channel.receive()
                 trace.append(reply)
                 ledger.accept(reply, feedback)
+                if (case.get("allow_untriggered") and ledger.batch == case["max_steps"]
+                        and ledger.completed != ledger.requests.keys()):
+                    raise MissingEvidence("batch limit exceeded")
                 channel.send(True)
             else:
                 raise MissingEvidence("batch limit exceeded")

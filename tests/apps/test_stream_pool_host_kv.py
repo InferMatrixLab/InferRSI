@@ -82,10 +82,10 @@ def inject(project, fault):
             edit(project, "kv_cache_utils", connect,
                  "        last_block = last_block.prev_free_block\n" + connect)
     elif fault == "active_block_reclaimed":
-        free = "self.block_pool.free_blocks(reversed(self.pop_blocks_for_free(request_id)))"
-        edit(project, manager, free,
-             free + '\n        if request_id == "A" and self.req_to_blocks.get("B"):\n'
-             '            self.block_pool.free_blocks([self.req_to_blocks["B"][0]])')
+        pop = "        self._partial_hit_reqs.pop(request_id, None)\n        return req_blocks"
+        edit(project, manager, pop,
+             '        if request_id == "A" and self.req_to_blocks.get("B"):\n'
+             '            req_blocks = [self.req_to_blocks["B"][0]] + req_blocks\n' + pop)
     elif fault in {"block_alias", "shared_prefix_write"}:
         wrong = 'self.req_to_blocks["A"][1]' if fault == "block_alias" else "req_blocks[0]"
         site = "\n            req_blocks.extend(new_blocks)\n"
@@ -227,6 +227,48 @@ def test_runner_receiver_cannot_be_rebound(trees):
         kv.admit(source, project)
 
 
+@pytest.fixture(params=["constructed", "injected"])
+def host_peers(trees, request):
+    source, project = trees
+    if request.param == "injected":
+        scheduler = source / kv.SCOPE[0]
+        scheduler.write_text(scheduler.read_text().replace(
+            "__init__(self):\n        self.manager = KvCacheManager()",
+            "__init__(self, manager: KvCacheManager):\n        self.manager = manager",
+        ))
+        shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
+    return trees
+
+
+@pytest.mark.parametrize("call", [
+    "self.reset()", "self.forward()", "self.manager.release()", "self.manager.forward()",
+    "manager = self.manager\n        manager.release()", "self._helper()",
+])
+def test_new_calls_cannot_inherit_unverified_effects(host_peers, call):
+    source, project = host_peers
+    for name, methods in {
+        "scheduler": ("    def reset(self):\n        self.connector.reset_cache()\n"
+                      "    def forward(self):\n        self.reset()\n"),
+        "kv_cache_manager": ("    def release(self):\n        self.connector.reset_cache()\n"
+                             "    def forward(self):\n        self.release()\n"),
+    }.items():
+        path = source / next(p for p in kv.SCOPE if Path(p).stem == name)
+        path.write_text(path.read_text() + methods)
+        shutil.copyfile(path, project / "kv_cache" / path.name)
+    edit(project, "scheduler", "return blocks", call + "\n        return blocks")
+    if call == "self._helper()":
+        edit(project, "scheduler", "    def runner(",
+             "    def _helper(self):\n        return self.reset()\n    def runner(")
+    with pytest.raises(admission.MissingEvidence):
+        kv.admit(source, project)
+
+
+def test_new_call_to_a_verified_host_leaf(host_peers):
+    source, project = host_peers
+    edit(project, "scheduler", "return blocks", "return self.manager.allocate(blocks)")
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+
+
 @pytest.mark.skipif(not INPUTS, reason="opt-in isolated vLLM CPU environment")
 def test_real_custom_host_modules(tmp_path):
     profile = task.load(task.HERE / "profile.json")
@@ -349,6 +391,25 @@ def prepared(tmp_path_factory):
     profile = task.load(task.HERE / "profile.json")
     prepare_kv.prepare(root, Path(INPUTS) / "vllm.tar.gz", profile["revision"], multi=True)
     return root
+
+
+@pytest.mark.skipif(not INPUTS, reason="opt-in isolated vLLM CPU environment")
+@pytest.mark.parametrize("before,after", [
+    ("        self.current_step += 1\n",
+     "        self.reset_connector_cache()\n        self.current_step += 1\n"),
+    ("        if reset_connector:\n", "        if True:\n"),
+])
+def test_real_connector_effect_stops_before_replay(tmp_path, prepared, monkeypatch, before, after):
+    project = shutil.copytree(prepared / "project", tmp_path / "candidate")
+    edit(project, "scheduler", before, after)
+    monkeypatch.setattr(task, "HERE", prepared / "protocol")
+    monkeypatch.setattr(kv.replay, "inventory", lambda *_: pytest.fail("unexpected setup"))
+    monkeypatch.setattr(kv.host, "replay", lambda *_a, **_k: pytest.fail("unexpected replay"))
+    result = tmp_path / "result.json"
+    assert kv.precheck(project, Path(INPUTS), result, continue_on_coverage=True) == 2
+    raw = json.loads((tmp_path / "kv-observations.json").read_bytes())
+    assert raw["S2"] == "INCONCLUSIVE" and raw["dispatch"] == "stop"
+    assert "S0" not in raw and not result.exists()
 
 
 @pytest.mark.skipif(not INPUTS, reason="opt-in isolated vLLM CPU environment")

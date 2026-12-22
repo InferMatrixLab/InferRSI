@@ -403,6 +403,16 @@ def test_coverage_gap_does_not_mask_unverified_blocks(gap, reason):
         assert channel.commands[-1] is None
 
 
+def test_batch_limit_stops_at_the_last_verified_output():
+    case = _case(allow_untriggered=True, max_steps=1)
+    channel = Channel({}, _schedule(), _output(),
+                      _event(1, "drained", live=["A"], pending=True))
+    row, = check(channel, [case], {})["cases"]
+    assert (row["verdict"], row["reason"]) == ("INCONCLUSIVE", "batch limit exceeded")
+    assert channel.commands[-1] is None
+    assert row["trace"][-1]["stage"] == "output"
+
+
 @pytest.mark.parametrize("changes,reason", [
     ({"blocks": {"A": [0]}, "refs": {"0": 1}}, "invalid_block"),
     ({"blocks": {"A": [999]}, "refs": {"999": 1}}, "invalid_block"),

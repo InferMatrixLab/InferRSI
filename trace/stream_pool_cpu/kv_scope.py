@@ -221,19 +221,78 @@ def _host_bindings(nodes, receivers):
     return bindings
 
 
-def _host_body(method, baseline, scope, functions, peers, fields):
+def _calls(method):
+    def visit(node, guards):
+        if isinstance(node, ast.Call):
+            yield node, guards
+        for field, value in ast.iter_fields(node):
+            path = guards
+            if isinstance(node, (ast.If, ast.IfExp)) and field in ("body", "orelse"):
+                path += ((field, ast.dump(node.test)),)
+            if isinstance(node, ast.While) and field in ("body", "orelse"):
+                path += (("while-" + field, ast.dump(node.test)),)
+            if isinstance(node, ast.For) and field == "body":
+                path += (("for", ast.dump(node.iter)),)
+            if isinstance(value, ast.AST):
+                yield from visit(value, path)
+            elif isinstance(value, list):
+                for item in value:
+                    if isinstance(item, ast.AST):
+                        yield from visit(item, path)
+                        if isinstance(node, ast.BoolOp):
+                            path += ((type(node.op).__name__, ast.dump(item)),)
+
+    for statement in method.body:
+        yield from visit(statement, ())
+
+
+def _forwarded_method(method):
+    args = method.args
+    if (len(method.body) != 1 or not isinstance(method.body[0], ast.Return)
+            or args.vararg or args.kwarg or args.kwonlyargs or args.defaults):
+        return None
+    call = method.body[0].value
+    params = (args.posonlyargs + args.args)[1:]
+    if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name) and call.func.value.id == "self"
+            and not call.keywords and len(call.args) == len(params)
+            and all(isinstance(v, ast.Name) and v.id == p.arg
+                    for v, p in zip(call.args, params, strict=True))):
+        return call.func.attr
+    return None
+
+
+def _host_body(method, baseline, scope, functions, peers, fields, wrappers, forwarded, reachable):
     nodes = list(_nodes(method))
     old = list(_nodes(baseline)) if baseline else []
     aliases = _aliases(method, rows=None)
-    inherited = Counter(ast.dump(n) for n in old if isinstance(n, ast.Call))
-    calls = [n for n in nodes if isinstance(n, ast.Call)]
+    inherited = Counter((ast.dump(n), guards) for n, guards in _calls(baseline)) if baseline else {}
+    calls = dict(_calls(method))
     receivers = set()
-    for call in calls:
+    for call, guards in calls.items():
         target = call.func
-        key = ast.dump(call)
-        if inherited[key]:
-            inherited[key] -= 1
-            receivers.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+        receiver = None
+        if isinstance(target, ast.Attribute):
+            receiver = _receiver(target.value, aliases, rows=None)
+        operations = COLLECTIONS if receiver == "collection" else peers.get(receiver)
+        callee = operations.get(target.attr) if isinstance(operations, dict) else None
+        original = call
+        if receiver and receiver != "collection":
+            original = copy(call)
+            original.func = copy(target)
+            original.func.value = ast.parse(receiver, mode="eval").body
+            if callee in wrappers and not call.keywords:
+                original.func.attr = wrappers[callee]
+        key = ast.dump(original)
+        path = guards
+        while path and not inherited.get((key, path)) and path[-1][0] in ("body", "orelse"):
+            path = path[:-1]
+        match = key, path
+        if inherited.get(match):
+            inherited[match] -= 1
+            if callee in wrappers:
+                forwarded.add(callee)
+            receivers.update(n.id for n in ast.walk(original.func) if isinstance(n, ast.Name))
             continue
         require(all(kw.arg not in (None, "key") for kw in call.keywords),
                 "unclassified host callback")
@@ -241,9 +300,11 @@ def _host_body(method, baseline, scope, functions, peers, fields):
             require(target.id in functions, "unclassified host function")
         else:
             require(isinstance(target, ast.Attribute), "unclassified host call")
-            receiver = _receiver(target.value, aliases, rows=None)
-            operations = COLLECTIONS if receiver == "collection" else peers.get(receiver)
-            require(operations and target.attr in operations, "unclassified host receiver")
+            if operations is COLLECTIONS:
+                require(target.attr in COLLECTIONS, "unclassified collection operation")
+            else:
+                require(callee is not None, "unclassified host receiver")
+                reachable.add(callee)
     require(_host_bindings(old, receivers) == _host_bindings(nodes, receivers),
             "unverified host receiver bindings")
     names = Counter(n.id for n in old if isinstance(n, ast.Name))
@@ -285,22 +346,19 @@ def _host_body(method, baseline, scope, functions, peers, fields):
 
 
 def validate_host(originals, changes):
-    modules = {}
-    targets = {}
+    modules, targets, wrappers = {}, {}, {}
     for path, data in originals.items():
         module = path.removesuffix(".py").replace("/", ".")
         source = ast.parse(data)
-        proposed = ast.parse(changes[path]) if path in changes else source
+        proposed = ast.parse(changes.get(path, data))
+        compile(proposed, path, "exec", dont_inherit=True)
         for cls in proposed.body:
             if isinstance(cls, ast.ClassDef):
-                targets[module, cls.name] = {n.name for n in cls.body
-                                             if isinstance(n, ast.FunctionDef)
-                                             and not n.name.startswith("__")}
-        if path in changes:
-            modules[path] = module, source, proposed
+                targets[module, cls.name] = {}
+        modules[path] = module, source, proposed
+    pending, contexts, edits, forwarded = set(), {}, [], set()
     for path, (module, source, proposed) in modules.items():
-        compile(proposed, path, "exec", dont_inherit=True)
-        symbols = symtable.symtable(changes[path], path, "exec")
+        symbols = symtable.symtable(changes.get(path, originals[path]), path, "exec")
         peers = _host_receivers(source, targets)
         fields = {cls.name: {"self." + n.attr for n in ast.walk(cls)
                              if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
@@ -317,10 +375,32 @@ def validate_host(originals, changes):
         bound = {s.get_name() for s in symbols.get_symbols() if s.is_local() or s.is_imported()}
         functions = (FUNCTIONS - {"cdiv"} - bound) | {name for owner, name in helpers if not owner}
         for (owner, name), method in edited.items():
-            baseline = original.get((owner, name))
-            if baseline and ast.dump(baseline) == ast.dump(method):
-                continue
-            parent = symbols.lookup(owner).get_namespace() if owner else symbols
-            scope = parent.lookup(name).get_namespace()
+            if owner and not method.decorator_list:
+                targets[module, owner][name] = method
             operations = dict(peers.get(owner, {}), self=targets.get((module, owner)))
-            _host_body(method, baseline, scope, functions, operations, fields.get(owner, set()))
+            contexts[method] = symbols, owner, functions, operations, fields.get(owner, set())
+            baseline = original.get((owner, name))
+            if baseline is None:
+                wrapped = _forwarded_method(method) if owner else None
+                if wrapped and (owner, wrapped) in original:
+                    wrappers[method] = wrapped
+                else:
+                    pending.add(method)
+            elif ast.dump(baseline) != ast.dump(method):
+                edits.append((method, baseline))
+
+    def verify(method, baseline=None):
+        symbols, owner, functions, peers, fields = contexts[method]
+        parent = symbols.lookup(owner).get_namespace() if owner else symbols
+        scope = parent.lookup(method.name).get_namespace()
+        _host_body(method, baseline, scope, functions, peers, fields, wrappers, forwarded, pending)
+
+    for method, baseline in edits:
+        verify(method, baseline)
+    pending.update(wrappers.keys() - forwarded)
+    checked = set()
+    while pending:
+        method = pending.pop()
+        if method not in checked:
+            checked.add(method)
+            verify(method)

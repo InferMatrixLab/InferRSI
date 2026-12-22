@@ -85,6 +85,11 @@ The task reuses the L0 scheduler routing and changed-line analysis in memory.
 The [source policy](kv_scope.py) compares the actual function bodies with
 the archive. A candidate may edit multiple functions and extract ordinary
 helpers, including methods called across modules with a known receiver.
+For a new call, S0 follows the target and its callees, even when their
+implementations are unchanged. Unknown receivers and external effects such
+as a connector reset stop admission before CPU replay. A local alias or
+direct argument-preserving helper can retain an existing call under the
+original branch conditions. Removing a guard requires a new check.
 Imports, module initialization, class structure and existing signatures
 remain fixed. No candidate registration or separate screening command is
 needed. Existing L0 blocks, when enabled, still precede this command.
@@ -130,7 +135,8 @@ the following exact receipt after a coverage gap.
 ```
 
 The other eligible reasons are `insufficient_coverage` (missing runner rows
-or computed counts with verified block ownership, or a batch limit) and
+or computed counts with verified block ownership, or a batch limit reached
+after the last verified output) and
 `stage_timeout` (the inner budget
 expired at a scheduler boundary). The worker must exit cleanly with verified
 isolation. Before classifying a gap the ledger checks physical references,
