@@ -137,7 +137,7 @@ opt-in 时一律返回 `INCONCLUSIVE`（退出码 `2`）；候选未满足 TTFT 
 - **32 GiB vs 64 GiB A2 显存 sizing 参考**：作者联调观测到 TP2 下 W4A8 权重单卡占用约 `13.45 GiB`（PLE n-gram 嵌入表 offload 到主机锁页内存，每 rank 约 `9.54 GiB`），32 GiB 卡 `gpu_memory_utilization=0.90` 后可用 KV Cache 约 `10.36 GiB`（估算最大上下文约 `889,344` token），不足以直接启用 64 GiB A2 的 `1048576`（需 `12.16 GiB` KV Cache）。因此默认 `a2` 使用 `--max-model-len 524288`（作为服务上下文上限，单条评测请求仍为 C1 128K Prefill），并在 `baseline.py` 与 `assess` 中对超过 `524288` 的解析结果默认 fail-closed。
 - **作者报告的历史旧启动路径单臂观测（未独立复核，不计入 qualification）**：
   - 早期使用 `--verify-assets metadata` 与旧启动路径运行 `a2`（`--max-model-len 524288`、`--enable-prompt-tokens-details`）时，作者报告首次 kernel 编译 warmup TTFT 约 `83.75 s`，编译缓存热态下的独立新进程 warmup TTFT 约 `17.40 s`，6 条 128K 中英文请求中位数 TTFT 约 `17.07 s`、MTP-3 下 Decode TPOT 中位数约 `10.74 ms/token`，Needle 召回 6/6；另对本地 37 个权重文件（48.92 GB）单独执行 `baseline.verify_assets(..., mode="full")` 耗时约 `98.5 s`。
-  - 正式 A2 基线 qualification 与任意 A/B 对比须在当前已合入的启动与会话证明合同下重新实机采集，并将脱敏后的原始逐请求证据留存至对应 campaign 的 `evidence/<campaign-id>/`。
+  - 正式 A2 基线 qualification 与任意 A/B 对比须在当前已合入的启动与会话证明合同下重新实机采集，并将脱敏后的原始逐请求证据留存至对应 campaign 的 `trace/evidence/<campaign-id>/`。
 - **未验证边界**：`a3` 与 `a5`（950DT / `w4a8-mxfp`）profile 以及 64 GiB A2 原生 `1048576` 上下文尚未在对应硬件上实机运行，均默认 fail-closed 且在 `assess` 中返回 `INCONCLUSIVE`。
 
 ## 原生多轮迭代优化（`session start benchmark`）

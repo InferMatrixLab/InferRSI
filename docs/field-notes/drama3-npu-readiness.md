@@ -31,8 +31,8 @@ These records describe the same GPU design family. They share lineage and do
 | Source | Pin | Role here | Status |
 |---|---|---|---|
 | [david6666666/drama-3-single-b300-inference](https://github.com/david6666666/drama-3-single-b300-inference/tree/58a1882a4d941f8d21bfce6be37d3d5e7c9fde80) | `58a1882a` (RFC-pinned) | GPU reference engine motivating the NPU questions; Python engine with persistent request state, CUDA Graphs, incremental audio decoding, native FP8 routed experts | external source; inspected only at the RFC-selected commits below |
-| [`case.admission-drain-occupancy`](../../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/admission-drain-occupancy.md) | issue #10 campaign | Shared internal case capturing continuous-admission versus drain occupancy and step-counting lessons (replaces retired `vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap` record; full GPU diagnostic notes remain frozen in `evidence/drama3-b300-scale150/results/diagnostic-lessons.md`) | `historical_observation`; GPU-only, same lineage |
-| [`evidence/drama3-b300-scale150/`](../../evidence/drama3-b300-scale150/) | issue #10 campaign | Frozen GPU plan + validator + diagnostic lessons from the GPU campaign | campaign **INCONCLUSIVE**; GPU-only |
+| [`case.admission-drain-occupancy`](../../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/admission-drain-occupancy.md) | issue #10 campaign | Shared internal case capturing continuous-admission versus drain occupancy and step-counting lessons (replaces retired `vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap` record; full GPU diagnostic notes remain frozen in `trace/evidence/drama3-b300-scale150/results/diagnostic-lessons.md`) | `historical_observation`; GPU-only, same lineage |
+| [`trace/evidence/drama3-b300-scale150/`](../../trace/evidence/drama3-b300-scale150/) | issue #10 campaign | Frozen GPU plan + validator + diagnostic lessons from the GPU campaign | campaign **INCONCLUSIVE**; GPU-only |
 | [`case.drama3-rejected-directions`](../../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/drama3-rejected-directions.md) | InferRSI `d51c941` diagnostic ledger | Authoritative casebook entry for the campaign's rejected directions and invalid controls (async overlap/shared capture workspace, production prefix reuse, padding-history harness mismatch); reused here, not restated | `historical_observation`; derived from the campaign above, so same lineage |
 
 RFC-selected commit chain inspected for this supplement (direct inspection
@@ -162,7 +162,7 @@ Grounded in commit [`a6e660cc`](https://github.com/david6666666/drama-3-single-b
   NPU workspace ownership must be established on the target runtime.
 
 Apply `dense-performance-evidence` L0–L4 criteria for the broader NPU matrix
-(the frozen GPU-only `INCONCLUSIVE` campaign in `evidence/drama3-b300-scale150/`
+(the frozen GPU-only `INCONCLUSIVE` campaign in `trace/evidence/drama3-b300-scale150/`
 is historical context only, not a reusable NPU validation plan); CPU fixtures
 establish contract/reference logic only.
 
@@ -173,7 +173,7 @@ establish contract/reference logic only.
 Reuse the pinned GPU benchmark client
 [`src/drama3/benchmark.py@58a1882a`](https://github.com/david6666666/drama-3-single-b300-inference/blob/58a1882a4d941f8d21bfce6be37d3d5e7c9fde80/src/drama3/benchmark.py)
 and the existing frozen validator
-[`evidence/drama3-b300-scale150/validator/validate.py`](../../evidence/drama3-b300-scale150/validator/validate.py).
+[`trace/evidence/drama3-b300-scale150/validator/validate.py`](../../trace/evidence/drama3-b300-scale150/validator/validate.py).
 
 **What interoperates (no request/record adapter):** `benchmark.py` emits
 `summary.json` and per-run `{label}.jsonl` records (`sample_id`, `request_id`,

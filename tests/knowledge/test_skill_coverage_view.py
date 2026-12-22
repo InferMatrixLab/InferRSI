@@ -19,6 +19,11 @@ def _registry():
     return json.loads((PROJECT / coverage.INDEX).read_text(encoding="utf-8"))["skills"]
 
 
+def test_skill_selection_reads_frozen_protocols_in_the_trace_archive():
+    campaigns = coverage.eval_campaigns(PROJECT)
+    assert "skill-eval-v1-20261021" in campaigns["inference-benchmark-design"]
+
+
 def test_view_lists_every_registered_skill_exactly_once():
     registry = _registry()
     rows, unregistered, documents, dead, _ = coverage.collect(PROJECT)

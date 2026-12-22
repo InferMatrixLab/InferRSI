@@ -63,7 +63,7 @@ SCHEMA = {
 
 def fixtures(final_only=False):
     source = json.loads(
-        (ROOT / "evidence/qwen21-turbo-b300-review-20261012/results/summary.json").read_text(
+        (ROOT / "trace/evidence/qwen21-turbo-b300-review-20261012/results/summary.json").read_text(
             encoding="utf-8"
         )
     )

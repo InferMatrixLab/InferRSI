@@ -19,7 +19,7 @@ name. Repeated configurations remain separate trials. Compare the regenerated
 index and summary using the [verification procedure](../validator/README.md).
 
 A campaign-level figure of every trial's gain comes from
-[tools/evidence/campaign_summary_chart.py](../../../tools/evidence/campaign_summary_chart.py). It also
+[tools/evidence/campaign_summary_chart.py](../../../../tools/evidence/campaign_summary_chart.py). It also
 renders automatically into the experiment report, and reads a committed
 `summary-chart.json` beside the run when a campaign has several steps:
 
@@ -31,4 +31,4 @@ renders automatically into the experiment report, and reads a committed
 
 Copy the shape that matches the campaign, replace the values with measured
 results, and commit the specification with the figure. See the
-[campaign summary chart guide](../../../docs/dashboard/campaign-summary-chart.md).
+[campaign summary chart guide](../../../../docs/dashboard/campaign-summary-chart.md).

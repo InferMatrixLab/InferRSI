@@ -1,6 +1,6 @@
 # Campaign Plan template, machine-readable mirror of campaign-plan.md.
 #
-# Copy with the rest of evidence/_template/ into evidence/<campaign-id>/plan/ and
+# Copy with the rest of trace/evidence/_template/ into trace/evidence/<campaign-id>/plan/ and
 # replace every <...> placeholder before the first candidate search. Keep every
 # value a string: a plan states intent, and a numeric gate belongs to the frozen
 # validator, never to this file.
@@ -18,7 +18,7 @@
 # Revision hashes establish integrity, not unchanged-contract evidence; validator
 # hashes remain unchanged. See campaign-plan.md for the freeze procedure.
 #
-# Field names follow the earlier evidence/drama3-b300-scale150/plan/plan.json
+# Field names follow the earlier trace/evidence/drama3-b300-scale150/plan/plan.json
 # vocabulary (goal, hardware, concurrency, requests_per_repetition, repetitions,
 # quality, controls, experiment_protocol, readme_example, diagnostic_hypotheses),
 # regrouped under the row each field serves.

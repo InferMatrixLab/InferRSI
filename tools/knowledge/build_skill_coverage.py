@@ -25,7 +25,7 @@ from inferrsi.knowledge.atomic.searchspace_index import RESOURCES as SHORT
 
 OUTPUT = Path("docs/skill-coverage.generated.md")
 REFERENCE = Path("docs/reference-matrix.md")
-EVIDENCE = Path("evidence")
+EVIDENCE = Path("trace/evidence")
 
 def tables(root, path):
     """(heading, cells) for every pipe row, preserving document order."""
@@ -237,7 +237,7 @@ def render(rows, unregistered, documents, dead, digest):
         "| Resource layer, lifecycle stage | [SearchSpace Matrix](searchspace-matrix.md) |",
         "| Reasoned resource-layer exclusion | `searchspace_not_applicable` in the frontmatter |",
         "| Source identity and inspected scope | [Reference Matrix](reference-matrix.md) |",
-        "| Evaluation selection | frozen `evidence/<campaign>/plan/protocol-*.json` |",
+        "| Evaluation selection | frozen `trace/evidence/<campaign>/plan/protocol-*.json` |",
         "| Delivery PR and issue | not derived here; see [issue #91]"
         "(https://github.com/InferMatrixLab/InferRSI/issues/91) "
         "and `docs/reviews/issue91-*.md` |",

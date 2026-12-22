@@ -6,7 +6,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_evidence_template_segments() -> None:
-    base = REPO_ROOT / "evidence" / "_template"
+    base = REPO_ROOT / "trace" / "evidence" / "_template"
     for seg in ("plan", "results", "patch", "validator"):
         assert (base / seg / "README.md").is_file()
 
@@ -27,8 +27,10 @@ def test_maintained_documentation_links_resolve() -> None:
     documents = [REPO_ROOT / "README.md", REPO_ROOT / "AGENTS.md"]
     documents += list((REPO_ROOT / "docs").rglob("*.md"))
     documents += list((REPO_ROOT / "src/inferrsi/knowledge/data/skill_library").rglob("*.md"))
-    documents += [REPO_ROOT / "evidence/README.md", REPO_ROOT / "tests/README.md"]
-    documents.extend(sorted((REPO_ROOT / "evidence/_template/plan").glob("*.md")))
+    evidence = REPO_ROOT / "trace/evidence"
+    documents += [REPO_ROOT / "trace/README.md", REPO_ROOT / "tests/README.md",
+                  evidence / "README.md", evidence / "records/README.md"]
+    documents.extend(sorted((evidence / "_template/plan").glob("*.md")))
     for document in documents:
         for target in re.findall(
             r"\[[^\]]*\]\(([^\s)]+)\)", document.read_text(encoding="utf-8")

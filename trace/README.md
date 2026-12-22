@@ -8,16 +8,17 @@ The native command also includes experiment details below the viewer.
 
 ## Checkout layout
 
-Each direct subdirectory of `trace/` represents one case. Keep runners, local
-fixtures and protocols beside their `case.json`. The checkout uses no intermediate
-source categories and no Python package named `trace`. The standard library
-owns that name.
+Keep runnable cases at `trace/<case_id>/` with a `case.json` beside each runner.
+The reserved [`trace/evidence/`](evidence/) directory holds the original campaign
+bundles, templates and public records. The Dashboard reads both from this tree.
+A session's own `<session>/trace/` contains private, generated files.
+The standard library owns the Python module name `trace`.
 
 | Entry | What it describes |
 |---|---|
 | [qwen_image/case.json](qwen_image/case.json) | A checkout declaration. `case_id` matches the directory name. `name`, `kind`, `entrypoint` and `artifacts` describe the local files. |
 | [case_trace.schema.json](case_trace.schema.json) | JSON Schema for one **exported** Case Trace. A protocol with no run has empty attempts and no measured verdict. |
-| [Evidence inventory](../tools/evidence/evidence_inventory.json) | Validated references to the [immutable evidence](../evidence/) with the original review rules, relative paths and checksums. |
+| [Evidence inventory](../tools/evidence/evidence_inventory.json) | Validated references to the [immutable evidence](evidence/) with the original review rules, relative paths and checksums. |
 
 Add a case by creating `trace/<case_id>/case.json` with `schema_version: 1`
 and tracked relative filenames. Use `protocol`, `example`, `diagnostic` or
@@ -93,7 +94,7 @@ No file is transmitted or added to Git automatically. Keep raw sessions, HTML
 and full traces private. They can contain local queries or proprietary decisions
 even after field filtering. Review the small counts file before explicitly
 sharing it through an approved channel. For a public run record use the separate
-[review and submission process](../evidence/records/README.md).
+[review and submission process](evidence/records/README.md).
 
 ```bash
 python -m tools.evidence.trace_feedback run-a/trace/feedback.json run-b/trace/feedback.json
@@ -184,7 +185,7 @@ offline and never sends session data. The Git revision identifies
 the source checkout base. Counts use tracked paths. The tool does not download external
 archives, execute a validator from a bundle or change any recorded verdict.
 
-- `--record` selects a [reconstructed v1 record](../evidence/records/README.md).
+- `--record` selects a [reconstructed v1 record](evidence/records/README.md).
   The [record loader](../tools/evidence/optimization_records.py) verifies its bytes,
   log and attempt alignment before projection. Native deliveries use their own schema.
 - `--vats` selects a registered VATS diagnostic with a pinned trial index and summary.

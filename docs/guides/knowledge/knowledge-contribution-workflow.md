@@ -26,7 +26,7 @@ exists. In the PR describe the question, the previous answer, the correction,
 the pinned source and the limits. A new campaign or materials PR is unnecessary.
 
 For ordinary human and bot submissions, run
-`git diff --exit-code "$BASE...$HEAD" -- evidence/` with full history.
+`git diff --exit-code "$BASE...$HEAD" -- trace/evidence/ evidence/` with full history.
 Check for raw copies in tests, Knowledge and managed storage too. An exception
 only covers the approved portion of a mixed PR. A campaign-shaped path grants
 no permission to add or remove files.

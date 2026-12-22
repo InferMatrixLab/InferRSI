@@ -95,7 +95,7 @@ matching directory ID in `case_id`, a display `name`, a `kind`, an
 directory. For example, [Qwen-Image A2](../trace/qwen_image/case.json)
 identifies a protocol with an empty artifact list. Listing the protocol
 does not run it or establish a result. The [inventory](../tools/evidence/evidence_inventory.json)
-continues to identify the original bundles under [evidence](../evidence/).
+continues to identify the original bundles under [evidence](../trace/evidence/).
 
 ### Read the review data
 
@@ -610,12 +610,12 @@ To review the use of a delivered Indexer passage, use its return line as
 resource. Cite the later assistant decision in the same way as for a file.
 
 To include a round in repository evidence, copy the portable file to
-`evidence/<campaign-id>/search/round-1.json`. Retain the campaign-relative
+`trace/evidence/<campaign-id>/search/round-1.json`. Retain the campaign-relative
 paths to cited `knowledge/`, candidate and run artifacts, or document which
 are unavailable in the published bundle. Review the generated text,
 commands and referenced artifacts under the [privacy rules](privacy-security.md).
 The raw Codex rollout stays local. A missing candidate is expected for a
-decision-only exercise. See the [Qwen round archive](../evidence/search-attribution-qwen-s2-b1-20261110/README.md)
+decision-only exercise. See the [Qwen round archive](../trace/evidence/search-attribution-qwen-s2-b1-20261110/README.md)
 for the generated evidence and its interpretation. To follow one material across
 events and then see its reviewed uses, set `record` to the portable JSON:
 

@@ -9,5 +9,5 @@ Open the entry for the task at hand and follow its links when you need a procedu
 - **Change the repository.** Read the [contributor guide](contributing.md) and [collaboration rules](agent-collaboration.md). [Architecture](architecture.md) records shared boundaries, and [module layout](guides/module-layout.md#module-documentation) links to the four module guides. [Versioned contracts](contracts/) and the [engine template](template/) support implementation.
 - **Trace a result.** [Field notes](field-notes/) describe specific workloads, including
   [DeepSeek V4.1 Flash on Ascend](field-notes/deepseek-v41-flash-service-reuse.md).
-  [Source audits](reviews/) and [campaign evidence](../evidence/) retain their scope and provenance.
+  [Source audits](reviews/) and [campaign evidence](../trace/evidence/) retain their scope and provenance.
   Check the [privacy and security guide](privacy-security.md) before sharing artifacts.

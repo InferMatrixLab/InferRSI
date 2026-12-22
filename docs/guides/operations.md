@@ -446,7 +446,7 @@ before enabling default queries in a project. Existing grants still support
   reason in `withheld`. These counts describe the native domain gate before ranking.
 - **Side effects:** none on this repository. A channel reads an external
   checkout that the person approved; nothing is copied into the package, a
-  wheel or `evidence/`.
+  wheel or `trace/evidence/`.
 - **Determinism:** `--no-external` reproduces the pre-channel output exactly.
 
 ### Collect — `collect` / `KnowledgeReader.collect`

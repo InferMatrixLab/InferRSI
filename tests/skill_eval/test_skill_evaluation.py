@@ -240,7 +240,7 @@ def test_schedule_balances_positions_without_model_calls(final_only, group_count
 
 def test_retained_final_protocol_keeps_the_actual_unbalanced_order():
     protocol = json.loads(
-        (ROOT / "evidence/skill-eval-v1-20261021/plan/protocol-v2.json").read_text("utf-8")
+        (ROOT / "trace/evidence/skill-eval-v1-20261021/plan/protocol-v2.json").read_text("utf-8")
     )
     matched = [entry for entry in protocol["schedule"] if entry["condition"] != "R"]
     assert len(matched) == 18
