@@ -304,6 +304,7 @@ def test_load_identity_missing_trigger_and_incomplete_drain():
         row, = check(channel, [_case(requests={"A": _request([1, 2])})], {})["cases"]
         assert row["verdict"] == "INCONCLUSIVE"
         assert row["reason"] == ("outstanding requests" if live else "trigger not exercised")
+        assert row.get("drained", False) is (not live)
 
 
 @pytest.fixture

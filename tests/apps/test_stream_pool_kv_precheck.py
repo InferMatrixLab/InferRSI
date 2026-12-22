@@ -152,7 +152,7 @@ def test_kv_baseline_belongs_to_the_task(tmp_path, project):
 
 @pytest.mark.parametrize("verdict,reason,expected", [
     ("PASS", "covered", True), ("FAIL", "shared_prefix_write", False),
-    ("INCONCLUSIVE", "trigger not exercised", True), (None, "TimeoutError", None),
+    ("INCONCLUSIVE", "trigger not exercised", None), (None, "TimeoutError", None),
     ("UNKNOWN", "unknown KV verdict", None),
 ])
 def test_kv_receipt_controls_dispatch(tmp_path, monkeypatch, verdict, reason, expected):
@@ -175,41 +175,76 @@ def test_kv_receipt_controls_dispatch(tmp_path, monkeypatch, verdict, reason, ex
         assert service_precheck_passed(receipt) is expected
 
 
-@pytest.mark.parametrize("s2,quality,verdict", [
-    ("FAIL", 1, "FAIL"),
-    ("INCONCLUSIVE", 1, "PASS"),
-    ("INCONCLUSIVE", 0, "FAIL"),
-    ("timeout", 1, "INCONCLUSIVE"),
+@pytest.mark.parametrize("changes,reason", [
+    ({}, "incomplete KV replay"),
+    ({"drained": False}, "incomplete KV case"),
+    ({"coverage": []}, "trigger not exercised"),
+    ({"case": "release"}, "unexpected case"),
 ])
-def test_managed_kv_precheck_uses_one_round(tmp_path, campaign, project, s2, quality, verdict):
+def test_pass_requires_the_full_kv_replay(tmp_path, monkeypatch, changes, reason):
+    scenarios = [{"id": "shared", "trigger": "shared_prefix"},
+                 {"id": "release", "trigger": "shared_release"}]
+    row = dict(case="shared", verdict="PASS", drained=True, coverage=["shared_prefix"])
+    run = {"observations": {"cases": [row | changes]}}
+    monkeypatch.setattr(kv, "collect", lambda *_: (scenarios, run))
+    result = tmp_path / "result.json"
+    assert kv.precheck(tmp_path, tmp_path, result) == 2
+    raw = json.loads((tmp_path / "kv-observations.json").read_text())
+    assert (raw["S2"], raw["reason"]) == ("INCONCLUSIVE", reason)
+    assert not result.exists()
+
+
+@pytest.mark.parametrize("target,fault,quality,s2,reason", [
+    ("release", "none", 1, "PASS", "all KV checks observed"),
+    ("release", "none", 0, "PASS", "all KV checks observed"),
+    ("shared", "alias", 1, "FAIL", "block_alias"),
+    ("shared", "overwrite", 1, "FAIL", "shared_prefix_write"),
+    ("shared", "rows", 1, "INCONCLUSIVE", "missing runner rows"),
+    ("release", "rows", 1, "INCONCLUSIVE", "missing runner rows"),
+    ("shared", "computed", 1, "INCONCLUSIVE", "missing computed count"),
+    ("release", "computed", 1, "INCONCLUSIVE", "missing computed count"),
+    ("shared", "untriggered", 1, "INCONCLUSIVE", "incomplete KV replay"),
+    ("release", "untriggered", 1, "INCONCLUSIVE", "trigger not exercised"),
+    ("shared", "timeout", 1, "INCONCLUSIVE", "TimeoutError"),
+])
+def test_managed_kv_round(tmp_path, campaign, project, target, fault, quality, s2, reason):
     protocol = tmp_path / "protocol"
     shutil.copytree(project.parent / "protocol", protocol, dirs_exist_ok=True)
     shutil.copy(Path(__file__).parents[1] / "fixtures/stream_pool/kv_case.py", protocol)
     config = settings()
     config["commands"]["precheck"] = [
         "{python}", "-I", "-B", "{protocol}/kv_case.py",
-        "{candidate}", "{baseline}", "{result}", s2,
+        "{candidate}", "{baseline}", "{result}", target, fault,
     ]
     campaign["config"].write_text(json.dumps(config))
     begin(campaign)
-    interrupted = s2 == "timeout"
+    interrupted = s2 == "INCONCLUSIVE"
     result = submit(campaign, version="candidate", a=80, b=80, quality=quality,
                     expected=2 if interrupted else 0)
     attempt = result["latest_observation"]
-    assert attempt["assessment"]["verdict"] == verdict
+    assert attempt["assessment"]["verdict"] == (s2 if quality else "FAIL")
     assert result["allocated_rounds"] == attempt["round_number"] == 1
     assert result["completed_rounds"] == (0 if interrupted else 1)
     directory = campaign["root"] / attempt["path"]
     raw = json.loads((directory / "execution/precheck/kv-observations.json").read_bytes())
-    assert raw["S2"] == ("INCONCLUSIVE" if interrupted else s2)
+    assert (raw["S2"], raw["reason"]) == (s2, reason)
+    if fault != "timeout":
+        rows = raw["run"]["observations"]["cases"]
+        expected = [("shared", "PASS")] if target == "release" else []
+        assert [(row["case"], row["verdict"]) for row in rows] == [*expected, (target, s2)]
+        if fault == "untriggered":
+            assert rows[-1]["reason"] == "trigger not exercised"
+            assert all(row["drained"] for row in rows)
+        if fault in ("rows", "computed"):
+            assert rows[-1]["trace"][0][fault] == {} and "drained" not in rows[-1]
     execution = attempt["execution"]
     precheck, = (step for step in execution["steps"] if step["id"] == "precheck")
     if interrupted:
-        assert raw["reason"] == "TimeoutError"
         assert precheck["returncode"] == 2 and "result" not in precheck
+        assert not (directory / "execution/precheck/result.json").exists()
     else:
-        assert precheck["result"] == {"status": "completed", "passed": s2 != "FAIL"}
-    if s2 == "INCONCLUSIVE":
+        assert precheck["result"] == {"status": "completed", "passed": s2 == "PASS"}
+    if s2 == "PASS":
         stages = [step["id"] for step in execution["steps"] if step["status"] == "completed"]
         assert stages.count("service") == 1 and "measure-001" in stages and "quality" in stages
         assert execution["measurements"] is not None
@@ -313,12 +348,13 @@ def test_real_precheck_command(tmp_path, runtime, overlay):
 def test_single_fault_on_a_disposable_copy(tmp_path, runtime, fault, reason, monkeypatch):
     inputs, candidate, _ = runtime
     scenarios = kv.cases(json.loads((tmp_path / "frozen/scenarios.json").read_bytes()))
-    case = scenarios[int(fault == "release")]
     path = candidate / kv.SOURCE
     if fault == "missing":
-        case["slots"] = 1
+        scenarios[1]["slots"] = 1
+        monkeypatch.setattr(kv, "cases", lambda spec: scenarios)
     else:
         if fault == "release":
+            monkeypatch.setattr(kv, "cases", lambda spec: scenarios[1:])
             site = ("        self.block_pool.free_blocks(reversed("
                     "self.pop_blocks_for_free(request_id)))")
             edit = ('        if request_id == "A" and self.req_to_blocks.get("B"):\n'
@@ -331,12 +367,21 @@ def test_single_fault_on_a_disposable_copy(tmp_path, runtime, fault, reason, mon
         anchor = "\n" + site + "\n"
         assert body.count(anchor) == 1
         path.write_text(body.replace(anchor, anchor + edit + "\n"))
-    monkeypatch.setattr(kv, "cases", lambda spec: [case])
     result = tmp_path / "result.json"
-    assert kv.precheck(candidate, inputs, result) == 0
+    assert kv.precheck(candidate, inputs, result) == (2 if fault == "missing" else 0)
     raw = json.loads((tmp_path / "kv-observations.json").read_bytes())
-    row, = raw["run"]["observations"]["cases"]
+    rows = raw["run"]["observations"]["cases"]
+    if fault == "missing":
+        shared, row = rows
+        assert shared["case"] == "shared" and shared["verdict"] == "PASS"
+        assert row["case"] == "release"
+    else:
+        row, = rows
+        assert row["case"] == ("release" if fault == "release" else "shared")
     assert row["verdict"] == raw["S2"] == ("INCONCLUSIVE" if fault == "missing" else "FAIL")
     assert row["reason"] == raw["reason"] == reason
     assert sha256(path) == raw["S0"]["candidate"]
-    assert json.loads(result.read_bytes()) == {"status": "completed", "passed": fault == "missing"}
+    if fault == "missing":
+        assert row["drained"] and not result.exists()
+    else:
+        assert json.loads(result.read_bytes()) == {"status": "completed", "passed": False}

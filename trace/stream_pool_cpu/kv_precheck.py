@@ -42,7 +42,7 @@ def observe(inputs, root, source, profile, scenarios, digest):
     )
 
 
-def evaluate(candidate, inputs, root, evidence, overlay):
+def collect(candidate, inputs, root, evidence, overlay):
     frozen = root / "frozen"
     profile = task.load(task.HERE / "profile.json", frozen)
     source = root / "source"
@@ -61,14 +61,25 @@ def evaluate(candidate, inputs, root, evidence, overlay):
         inputs / "cpu", session, profile["timeout_seconds"]
     )
     scenarios = cases(json.loads((frozen / "scenarios.json").read_bytes()))
-    run = evidence["run"] = observe(inputs, root, source, profile, scenarios,
-                                    evidence["S0"]["candidate"])
-    rows = run["observations"]["cases"]
-    for scenario, row in zip(scenarios, rows, strict=True):
+    return scenarios, observe(inputs, root, source, profile, scenarios, evidence["S0"]["candidate"])
+
+
+def evaluate(candidate, inputs, root, evidence, overlay):
+    scenarios, evidence["run"] = collect(candidate, inputs, root, evidence, overlay)
+    rows = evidence["run"]["observations"]["cases"]
+    admission.require(rows and len(rows) <= len(scenarios), "unexpected KV case count")
+    for index, row in enumerate(rows):
+        scenario = scenarios[index]
         admission.require(row["case"] == scenario["id"], "unexpected case")
         if row["verdict"] != "PASS":
+            admission.require(index + 1 == len(rows), "unexpected case after stop")
+            if (row["verdict"] == "INCONCLUSIVE" and row.get("drained")
+                    and len(rows) < len(scenarios)):
+                return "INCONCLUSIVE", "incomplete KV replay"
             return row["verdict"], row["reason"]
+        admission.require(row.get("drained"), "incomplete KV case")
         admission.require(scenario["trigger"] in row["coverage"], "trigger not exercised")
+    admission.require(len(rows) == len(scenarios), "incomplete KV replay")
     return "PASS", "all KV checks observed"
 
 
@@ -90,7 +101,9 @@ def precheck(candidate, inputs, result, *, overlay=False):
         durable_write_json(raw, evidence)
         return 2
     durable_write_json(raw, evidence)
-    durable_write_json(result, {"status": "completed", "passed": verdict != "FAIL"})
+    if verdict == "INCONCLUSIVE":
+        return 2
+    durable_write_json(result, {"status": "completed", "passed": verdict == "PASS"})
     return 0
 
 

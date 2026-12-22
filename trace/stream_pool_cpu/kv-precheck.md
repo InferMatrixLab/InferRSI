@@ -83,12 +83,19 @@ uses `passed` in `result.json` to decide whether the current round may continue.
 | --- | --- | --- | --- |
 | Checks exercised successfully | `PASS` | Exit 0, `passed: true` | Continue to the remaining checks. |
 | Confirmed violation | `FAIL` | Exit 0, `passed: false` | Reject the candidate before service startup or measurement. |
-| Audited replay returned an inconclusive observation, such as a missing trigger | `INCONCLUSIVE` | Exit 0, `passed: true` | Let downstream evaluation decide the round. |
-| Admission, isolation, audit or execution failed | `INCONCLUSIVE` | Nonzero exit, no boolean receipt | Stop before dispatch and leave the round open for recovery. |
+| Missing runner rows or computed counts, or an incomplete scenario sequence | `INCONCLUSIVE` | Exit 2, no receipt | Inspect the last observation and the remaining cases. |
+| All cases drained but a required trigger was absent | `INCONCLUSIVE` | Exit 2, no receipt | Review the workload coverage. |
+| Admission, isolation, audit or execution failed | `INCONCLUSIVE` | Nonzero exit, no receipt | Diagnose the failed check. |
 
-An inconclusive observation remains inconclusive even if later service
-measurements and quality checks pass. Only the recorded S2 verdict can
-establish KV coverage. None of these paths allocates a second round.
+The ledger records `drained: true` only after checking the final outputs,
+request lifecycle and restored cache inventory. If a case drains without
+exercising its trigger, its record retains `trigger not exercised`. When this
+stops the replay before the next case, S2 reports `incomplete KV replay`.
+A clean worker exit alone cannot establish coverage.
+
+Every inconclusive result leaves the current round open for diagnosis.
+The service stays stopped and no performance samples are collected.
+None of these paths allocates a second round.
 If the outer deadline kills the command, use the Harness execution record
 alongside the interruption marker.
 
@@ -102,7 +109,8 @@ The command test checks normal shared reads, distinct writable suffixes and
 retention after the first owner finishes. Separate disposable copies alias a
 different prefix, overwrite a shared block or free a live reader's block. Each
 must fail for its specific reason. A single-slot replay prevents concurrent
-sharing and must retain `INCONCLUSIVE` while allowing the next check.
+sharing and must retain `INCONCLUSIVE` without producing a boolean receipt.
 Fault copies pass through the same source admission as ordinary candidates.
-The managed-service tests substitute synthetic observations for replay and
-exercise the actual command receipt, service lifecycle and round accounting.
+The managed-service tests feed synthetic worker events into the ledger.
+They remove runner rows or computed counts and suppress sharing in either
+scenario, then check the receipt, service lifecycle, sampling and round counts.

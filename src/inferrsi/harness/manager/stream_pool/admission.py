@@ -373,7 +373,6 @@ class Ledger:
             raise Violation("drain_output")
         if not event["reset"] or restored != self.initial:
             raise Violation("cache_not_restored")
-        require(self.case["trigger"] in self.coverage, "trigger not exercised")
 
 
 def _task(case):
@@ -405,6 +404,8 @@ def check(channel, cases, expected):
                 trace.append(event)
                 if event.get("stage") == "drained":
                     ledger.finish(event)
+                    result["drained"] = True
+                    require(case["trigger"] in ledger.coverage, "trigger not exercised")
                     result["verdict"] = "PASS"
                     break
                 feedback = ledger.schedule(event)
