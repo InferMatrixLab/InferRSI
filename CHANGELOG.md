@@ -4,6 +4,15 @@
 
 ### Changed
 
+- **Breaking for archive paths and Python callers** (Refs #1816).
+  Published campaign bundles move from `evidence/<id>/` to
+  [`trace/evidence/<id>/`](trace/evidence/README.md). Pair the updated
+  checkout with the matching package and update scripts and links.
+  `inferrsi.contracts.evidence.campaign_evidence_root(repo, id)`
+  now returns `repo / "trace" / "evidence" / id`. Use the repository root as
+  the first argument. Replay pinned runs with their original revision.
+  `inferrsi evidence init --directory` and session-local output paths are unchanged.
+
 - **Breaking change targeted for v0.5.0** (Refs #1244). Replace
   `inferrsi skills [--root DIR] enter NAME` with `inferrsi read --task NAME
   [--root DIR]`. Keep any `--native` and `--target-*` flags on the new command.
