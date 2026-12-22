@@ -34,7 +34,7 @@ def snapshot(root: Path, plan: dict) -> dict | None:
     if (not isinstance(state, dict) or state.get("state") != "active"
             or state.get("cleanup_unconfirmed") or state.get("integrity_error")):
         return None
-    if plan.get("schema_version") == 4:  # Sequential project
+    if plan.get("schema_version") == 4:
         if state.get("schema_version") != 3 or state.get("plan_digest") != digest(plan):
             return None
     elif service_io.is_service_record(plan):
@@ -59,8 +59,6 @@ def _durations(state: dict):
         execution = record.get("execution") or {}
         assessment = record.get("assessment") or {}
         seconds = execution.get("elapsed_seconds")
-        # A complete measurement may miss the speed target. A skipped quality
-        # check, precheck rejection or interrupted run can be much shorter.
         if (execution.get("status") == assessment.get("status") == "completed"
                 and assessment.get("verdict") in ("PASS", "FAIL")
                 and assessment.get("quality_passed", not service) is True
@@ -71,8 +69,6 @@ def _durations(state: dict):
 
 
 def _trace_time(timestamp: float) -> datetime:
-    # Compare at the microsecond resolution used by record_event, including
-    # when the marker and the pending record came from the same clock tick.
     return datetime.fromtimestamp(timestamp, timezone.utc)
 
 
@@ -161,8 +157,6 @@ def work_end(root: Path, plan: dict, event: dict) -> tuple[str, dict] | None:
     window = estimate(state, events, attempt)
     if window["elapsed_seconds"] is None:
         return None
-    # A synchronous caller has no attempt ID until its command returns. Bind
-    # unlabelled work only if it began inside this attempt on the same host.
     if ("attempt_id" not in event
             and recorded_time(pair[0]["time"]) < _trace_time(pending["started_at"])):
         return None

@@ -371,7 +371,6 @@ def run_session(
                 **static_settings}
         plan["comparison"] = {"protocol": comparison}
         if not project and request.research_subagents:
-            # A ceiling on the assignment, never a runtime grant or a scoring input.
             plan["research_subagents"] = True
         if not project and request.candidate_subagents:
             plan["candidate_subagents"] = True

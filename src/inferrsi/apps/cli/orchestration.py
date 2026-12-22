@@ -16,7 +16,6 @@ from .plugin import TRACE_REFERENCE
 
 
 def _isolated_assignment() -> bool:
-    # Both facts must come from the invoking host. A mode switch grants no rights.
     return (os.getenv("INFERRSI_AGENT_TASK_DELEGATION") == "1"
             and os.getenv("INFERRSI_AGENT_ISOLATED") == "1")
 
@@ -146,14 +145,11 @@ def _guidance(root: Path, action: str, receipt: dict, plan: dict,
     if receipt.get("state") == "needs_baseline":
         return {**common, "suggestions": ["establish_baseline"],
                 "discovery": "plugin capabilities --json", "skill_reference": TRACE_REFERENCE}
-    # Reuse the component view for evidence replay, eligibility and knowledge scope.
     view = component_guidance(root, receipt, plan) or {**common, "suggestions": []}
     view["skill_reference"] = TRACE_REFERENCE
     suggestions = view["suggestions"]
     if action == "start":
         view.update(discovery="plugin capabilities --json", trace="trace decision / trace report")
-    # Only bind a receipt to an actual retained ID. Ordinary sessions encode
-    # their ID in the manager's attempt directory rather than an extra field.
     attempt = receipt.get("attempt_id") or latest.get("attempt_id")
     if not attempt:
         attempt = evaluation_window.round_id(latest)
@@ -179,7 +175,7 @@ def guidance(root: Path, action: str, receipt: dict, plan: dict,
         try:
             evaluation_window.add_estimate(root, plan, receipt, hint)
         except Exception:
-            pass  # Timing is optional even when the rest of the guidance is available.
+            pass
     return hint
 
 
@@ -203,7 +199,7 @@ def present_work_end(root: Path, event: dict, receipt: dict) -> dict:
         agent_trace.observe_guidance(root, "span_end", hint)
         return {"receipt": receipt, "agent_guidance": hint}
     except Exception:
-        return receipt  # The manual event was already appended.
+        return receipt
 
 
 def present(args, receipt: dict) -> dict:
@@ -218,7 +214,6 @@ def present(args, receipt: dict) -> dict:
         hint = guidance(root, args.session_action, receipt, json.loads(data),
                         getattr(args, "attempt", None))
     except Exception:
-        # An unavailable optional view must never turn a completed command into a retry.
         return receipt
     if not hint:
         return receipt

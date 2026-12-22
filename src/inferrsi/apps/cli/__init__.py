@@ -475,8 +475,6 @@ def _refresh_trace(args, action, start, *, reference=None):
             args.session, reference
         ):
             return
-        # When a call is being observed, publish only once its matching end
-        # event exists. Keep the native timing boundary and delivery checks.
         if hasattr(args, "_pending_trace"):
             args._pending_trace = (args.session, action, start, end)
             return
@@ -589,7 +587,6 @@ def _observed_command(args, execute) -> int:
             context["work_id"] = work_id
         agent_trace.record_event(session, "cli_start", **context)
     except Exception:
-        # A broken trace must not block, retry or change an experiment.
         return execute()
     args._pending_trace = None
     code = 1
@@ -606,7 +603,7 @@ def _observed_command(args, execute) -> int:
                 status="ok" if code == 0 else "error", exit_code=code,
             )
         except Exception:
-            pass  # Leave a visible unmatched start rather than masking the command result.
+            pass
         pending = vars(args).pop("_pending_trace", None)
         if pending:
             _publish_trace(*pending)

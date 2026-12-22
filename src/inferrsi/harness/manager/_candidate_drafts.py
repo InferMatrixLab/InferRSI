@@ -57,7 +57,6 @@ def _merge(base: bytes, current: bytes, proposed: bytes) -> bytes:
         raise ValueError("Draft has no changes")
     if current == base:
         return proposed
-    # Only fixed temporary names reach merge-file. A conflicting result is never staged.
     with tempfile.TemporaryDirectory() as folder:
         for name, data in (("current", current), ("base", base), ("proposed", proposed)):
             (Path(folder) / name).write_bytes(data)
@@ -79,13 +78,11 @@ def _observe(root, event, **fields):
     try:
         agent_trace.record_event(root, event, **fields)
     except Exception:
-        # Trace availability cannot turn a completed owner action into a retry.
         return False
     return True
 
 
 def _workspace(root, work_id, prepare):
-    # The prefix also avoids Windows reserved device names.
     directory = root / "candidate-drafts" / ("job-" + work_id)
     for folder in (directory.parent, directory):
         if folder.is_symlink() or folder.resolve() != folder:
@@ -137,8 +134,6 @@ def candidate_draft(session: Path, operation: str, work_id: str, *,
             or plan.get("candidate_kind") != "file" or plan.get("working_candidate") != _TARGET
             or plan.get("grading_job") or service_io.is_service_record(plan)):
         raise ValueError("Session does not permit isolated candidate drafts")
-    # Ordinary synchronous rounds hold .session.lock across the whole measurement.
-    # Only acceptance writes the owner workspace. All other operations use snapshots.
     lock = root / ".candidate-drafts.lock"
     if lock.is_symlink() or lock.resolve() != lock or (lock.exists() and lock.stat().st_nlink != 1):
         raise ValueError("Unsafe draft lock")

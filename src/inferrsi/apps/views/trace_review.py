@@ -38,7 +38,6 @@ def primary_panel(data, *, live=False):
     """Mount the shared viewer above native details, isolating its styles and events."""
     from ...harness.records import agent_trace
 
-    # A live snapshot can outlast the opt-in invocation which produced it.
     if not agent_trace.enabled():
         data = {**data, "cases": [
             {**case, "extensions": {k: v for k, v in case.get("extensions", {}).items()
@@ -165,7 +164,6 @@ def managed_case(root, path, *, profile=None):
 
                 case["extensions"]["agent_trace"] = agent_trace_report(root)
         except Exception:
-            # A damaged optional journal must not hide native search or timing evidence.
             pass
     return case
 
@@ -204,7 +202,6 @@ def _publish(root, action, start_ns, end_ns):
                                  history=raw["history"], prefer_search=True)
         payload, html = render_trace(data)
         if len(payload.encode()) > MAX_BYTES and "agent_trace" in case["extensions"]:
-            # Never let optional observations displace the core case.
             del case["extensions"]["agent_trace"]
             payload, html = render_trace(data)
         if len(payload.encode()) > MAX_BYTES:

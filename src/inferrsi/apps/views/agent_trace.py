@@ -13,7 +13,6 @@ from inferrsi.harness.records.agent_trace import BOX_STAGES, read_events
 from inferrsi.harness.records.evidence import bounded_record_bytes
 from inferrsi.harness.records.timing_clock import recorded_time
 
-# Bound detailed output even when many work items overlap. Totals remain complete.
 _DETAIL_ID_BUDGET = 8192
 _ATTEMPT = re.compile(
     r"(?:rounds/round-[0-9]+|references/epoch-[0-9]+|baseline|final)/attempt-([0-9a-f]{32})"
@@ -75,7 +74,6 @@ def _attempt_windows(root, attempt, path, locator, ordinary):
             source = f"state.json#{locator}/execution/steps/{index}"
             window = _window(source, step.get("started_at"), step.get("ended_at"),
                              step.get("status"))
-            # Ordinary project steps retain the process clock in the launch receipt.
             if not window and step["id"].removeprefix("parent-").startswith("measurement-"):
                 window = _launch(root, path, step["id"], step)
             if window:
@@ -91,8 +89,6 @@ def _box_windows(events, attempt, issues):
     attempt_id = attempt["attempt_id"]
     markers = [e for e in events if e["type"] == "box_stage" and e["attempt_id"] == attempt_id]
     names = [e["stage"] for e in markers]
-    # Legacy workers emitted no links, or started linking after the first
-    # progress update. Never fall back to legacy semantics mid-chain.
     links = [e.get("previous_stage") for e in markers]
     if (not names or names[0] != "install_check" or names[-2:] != ["settling", "settled"]
             or len({e["clock_id"] for e in markers}) != 1
@@ -112,8 +108,6 @@ def _box_windows(events, attempt, issues):
 
 
 def _experiments(root, events, issues):
-    # Read only attempts owned by state.json. Never glob stale runs or infer a
-    # window from admission time, a deadline, elapsed_seconds or a file mtime.
     state = _document(root, "state.json", 64 << 20)
     if not state:
         issues["state_unavailable"] += 1
@@ -200,8 +194,6 @@ def _segments(intervals, identifiers=None):
     for point in sorted(edges):
         if active:
             yield previous, point, active
-        # Update only changed keys. Keep high-cardinality IDs out of the set
-        # of aggregate labels visited on every segment.
         for label, delta in edges[point].items():
             counts = active
             if identifiers is not None and isinstance(label, tuple):
@@ -214,8 +206,6 @@ def _segments(intervals, identifiers=None):
 
 
 def _observations(spans, calls):
-    # The main actor is unique. A waiting parent must not mask delegated work.
-    # Subagents are distinguished by work item, as are CLI calls without actors.
     by_item = defaultdict(list)
     for row in spans + calls:
         if not row["end"] or row.get("excluded_reason"):
@@ -385,7 +375,6 @@ def agent_trace_report(session_dir: Path) -> dict[str, Any]:
     for row in spans:
         if not row.get("attempt_id") or not row["end"]:
             continue
-        # Explicitly bound work cannot be reassigned to another attempt.
         bound = by_attempt[row["attempt_id"]]
         if not bound or any(other != row["attempt_id"] and any(
             recorded_time(w["start"]) < recorded_time(row["end"])

@@ -439,18 +439,30 @@ def test_admission_failure_has_no_box_execution_window(tmp_path, monkeypatch):
     assert agent_trace_report(tmp_path)["overlap"]["experiment_seconds"] is None
 
 
-def test_box_links_cannot_disappear_mid_chain(tmp_path):
+@pytest.mark.parametrize("first_link", [1, 2], ids=["current", "legacy-prefix"])
+@pytest.mark.parametrize("broken_link", [None, "precheck"], ids=["missing", "wrong-stage"])
+def test_box_links_cannot_disappear_mid_chain(tmp_path, first_link, broken_link):
     attempt = {"kind": "round", "async_round": True, "attempt_id": _ATTEMPT, "path": _PATH}
     _write(tmp_path / "state.json", {"schema_version": 2, "attempts": [attempt]})
+    _span(tmp_path, "analysis", 1, 4)
     stages = ["install_check", "precheck", "warming", "measuring", "settling", "settled"]
     for i, stage in enumerate(stages):
-        prior = {"previous_stage": stages[i - 1]} if i >= 2 else {}
+        prior = {"previous_stage": stages[i - 1]} if i >= first_link else {}
         _event(tmp_path, i, "box_stage", attempt_id=_ATTEMPT, stage=stage, **prior)
-    assert agent_trace_report(tmp_path)["overlap"]["experiment_seconds"] == 5
+    overlap = agent_trace_report(tmp_path)["overlap"]
+    assert overlap["experiment_seconds"] == 5
+    assert overlap["work_overlap_seconds"] == 3
     log = tmp_path / "agent_trace.jsonl"
     markers = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-    del markers[3]["previous_stage"]
+    measure = next(e for e in markers if e.get("stage") == "measuring")
+    if broken_link is None:
+        del measure["previous_stage"]
+    else:
+        measure["previous_stage"] = broken_link
     log.write_text("".join(json.dumps(e) + "\n" for e in markers), encoding="utf-8")
     report = agent_trace_report(tmp_path)
     assert report["issues"]["incomplete_box"] == 1
     assert report["experiments"] == []
+    assert report["overlap"]["experiment_seconds"] is None
+    assert report["overlap"]["work_overlap_seconds"] is None
+    assert report["overlap"]["work_seconds"] == 3

@@ -171,7 +171,6 @@ class ProgressEmitter:
         self._doc = existing if existing is not None else initial_progress_document(pending)
         self._wall_start = time.monotonic()
         self._cpu_start = time.process_time()
-        # Resume from durable progress even if its optional trace write failed.
         stage = self._doc["stage"]
         self._trace_stage = None if stage == "admitted" else stage
 

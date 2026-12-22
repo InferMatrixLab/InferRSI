@@ -3303,7 +3303,7 @@ def _service_execute(
                 "assessment": evaluator.service_assessment("INCONCLUSIVE", reason),
                 "cleanup_verified": True, "elapsed_seconds": 0,
             }
-        if not pending.get("async_round"):  # Async Box already emits install_check.
+        if not pending.get("async_round"):
             agent_trace.observe_evaluation_start(root, pending["attempt_id"])
         if plan.get("box_round"):
             from . import _service_box

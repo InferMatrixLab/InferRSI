@@ -25,8 +25,6 @@ _WRITE_LOCK = threading.Lock()
 BOX_STAGES = ("install_check", "precheck", "installing", "warming", "measuring", "measured",
               "quality", "failed_early", "settling", "settled")
 
-# None denotes a short, caller-reviewed code. Free text and file references
-# are deliberately absent. The CLI and the reader share this closed schema.
 MANUAL_FIELDS = {
     "decision": {
         "work_id": None, "task": ("candidate", "analysis", "knowledge", "other"),
@@ -45,8 +43,6 @@ MANUAL_FIELDS = {
     },
 }
 
-# A status or wait may emit a guidance summary when opted in, but is not
-# counted as elapsed work or as a managed write.
 _COMMON = ("diagnose", "round", "final", "recover")
 CLI_COMMANDS = {
     "find", "read", "knowledge directory", "knowledge cite", "profile summarize", "profile compare",
@@ -157,7 +153,6 @@ def enabled() -> bool:
 
 
 def clock_id() -> str:
-    # Never disclose the hostname. A different clock domain cannot be joined.
     return hashlib.sha256(socket.gethostname().encode()).hexdigest()[:32]
 
 
@@ -228,7 +223,7 @@ def observe_evaluation_start(root: Path, attempt_id: str) -> None:
         if enabled():
             record_event(root, "evaluation_start", attempt_id=attempt_id)
     except Exception:
-        pass  # A missing marker leaves elapsed time unknown.
+        pass
 
 
 def observe_stage(root: Path, attempt_id: str, stage: str, *,
@@ -238,7 +233,7 @@ def observe_stage(root: Path, attempt_id: str, stage: str, *,
             prior = {"previous_stage": previous_stage} if previous_stage is not None else {}
             record_event(root, "box_stage", attempt_id=attempt_id, stage=stage, **prior)
     except Exception:
-        pass  # Worker progress and settlement must not depend on a trace sink.
+        pass
 
 
 def observe_guidance(root: Path, action: str, hint: dict) -> None:

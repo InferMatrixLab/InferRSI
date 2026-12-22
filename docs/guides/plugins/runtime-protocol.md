@@ -168,9 +168,13 @@ Look for `trace.report` in `cli_actions` and load the
 named by `skill_reference` relative to `skills/inferrsi/`. The primary task
 instructions stay unchanged. With both flags, Trace adds five commands and
 best-effort writes to `agent_trace.jsonl` alongside the listed command effects.
-These include a summary when status or wait returns guidance. Use the regular
-CLI for observation without automatic writes. Never treat observations as
-managed evidence or a result.
+These include a summary when status or wait returns guidance. The summary
+alone contributes no work time. Use short, non-sensitive codes for manual
+IDs and reasons. The writer and reader share the same code format. They
+cannot determine whether a valid code contains sensitive information.
+The report excludes work spans when clock IDs disagree. Matching IDs alone
+cannot prove clock synchronization. Use the regular CLI for observation without automatic writes.
+Never treat observations as managed evidence or a result.
 
 Writers lock the open trace descriptor across the size check and append.
 On Windows they lock one byte at the 1 GiB offset, outside even buffered reads
@@ -181,13 +185,36 @@ Automatic records can be missing, so a blank interval cannot establish idleness.
 Reports flag malformed lines and unpaired endpoints. They cannot count events
 that never reached the file. A missing execution start leaves elapsed time unknown.
 
-Box observation starts at `install_check`, excluding admission and queue time.
-Each following marker names the preceding stage, even if its write failed.
-An emitter reopened on a saved progress stage continues from that stage.
-A missing or inconsistent link after the chain starts excludes the entire
-attempt from overlap (`incomplete_box`). Older workers emitted no links or
-began linking after the first progress update. Gaps in those unlinked
-prefixes cannot always be detected.
+The CLI attempts to record the end of an observed call before publishing its
+Case Trace. A failed write can leave an unmatched start. The original operation
+runs once and keeps its exit code. If the activity report is unavailable or
+makes the case too large, publication can omit `extensions.agent_trace` and
+retain the case and feedback. Disabling Trace affects newly rendered views.
+It does not rewrite previously saved offline pages.
+
+The report uses attempts referenced by `state.json`. A process window uses
+the launch receipt. A measurement window uses recorded step times or the
+corresponding project measurement launch receipt. A deadline, elapsed
+duration or file modification time cannot establish either endpoint.
+
+Box observation starts at `install_check` and ends at `settled`, excluding
+admission and queue time. Each following marker names the preceding stage,
+even if that stage's trace write failed. A restarted worker continues from
+saved progress. For example, if the trace lost `measuring` after `warming`,
+`measured` still names `measuring`. The report flags `incomplete_box` and
+excludes the whole attempt. Independently recorded work stays visible, but
+its overlap with that attempt is unknown.
+
+Older workers either omitted all links or omitted the link on the first
+progress update after `install_check`. Gaps in those prefixes can escape
+detection. Once links start, a missing or incorrect predecessor invalidates
+the chain in both formats.
+
+Within each scope, overlapping work spans count once. A wait by the main
+agent suppresses its own work during the wait. A subagent can still contribute
+work at the same time. The report never reassigns explicitly bound work to a
+different attempt. If the detail budget runs out, `overlap_segments_omitted`
+flags missing interval details and the aggregate totals remain available.
 
 When guidance applies, Apps returns `{"receipt": <original>, "agent_guidance":
 {"schema_version": 1, ...}}` after normal validation. Without guidance the
@@ -214,7 +241,10 @@ quality check passed. Ignore different stages, reference epochs and
 conditions. Queue time, model latency, budgets and final tests stay separate.
 An opt-in `trace span-end` can wrap its original event receipt with fresh
 guidance during a matched pending round. Pair the original IDs, including
-`--attempt ID` for async Box. There is no extra submission, polling timer
+`--attempt ID` for async Box. A synchronous caller may learn the ID only
+after the command returns. Without an ID, the span must start on the same
+host at or after the pending attempt's start. Both timestamps are compared
+at microsecond precision. There is no extra submission, polling timer
 or scheduling permission. For split hosts use the
 [remote timing guidance](../../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md#decide-before-waiting).
 Trace reports measure observed intervals only.
@@ -254,7 +284,9 @@ assignment or missing host capability cannot authorize applying a draft.
 The owner uses `session draft prepare|review|accept|discard` with a session
 and unique work ID. Prepare stages a copy of `work/candidate.py` for host
 handoff. Review returns a local diff and a digest over the work ID, base,
-current, proposed and merged bytes. Accept requires that preview and the
+current, proposed and merged bytes. Synchronous evaluation holds the session
+lock. Prepare, review and discard use a separate draft lock so they can
+operate on snapshots during evaluation. Accept requires that preview and the
 same inputs under the session lock after settlement. Conflicts never change
 the owner file. Only the working copy changes, and the next round still
 requires normal admission. Drafts are UTF-8 files up to 1 MiB. The CLI

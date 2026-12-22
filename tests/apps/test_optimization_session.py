@@ -198,8 +198,6 @@ def test_reassess_inside_original_benchmark_call(session, capsys, monkeypatch):
     checkpoints = []
 
     def while_pending(root, directory, plan, deadline):
-        # Same command, same session lock. Two independent units can finish
-        # before the original synchronous evaluator returns.
         for work in ("review", "draft"):
             args = ["--session", str(root), "--work-id", work, "--span-id", work]
             assert main(["trace", "span-start", *args, "--actor", "main"]) == 0
