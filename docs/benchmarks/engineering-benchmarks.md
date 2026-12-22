@@ -18,7 +18,7 @@ the [public benchmark adapter](public-benchmarks.md).
 | Package | Optimization target | Execution entry |
 | --- | --- | --- |
 | `omni-http-e2e` | Frozen upstream vLLM-Omni HTTP workloads against a project snapshot | `inferrsi benchmarks run omni-http-e2e` |
-| `minimax-h3-t2va` | MiniMax-H3 T2VA HTTP video+audio generation on vLLM-Omni with video fidelity gate (hardware not fixed) | `inferrsi benchmarks run minimax-h3-t2va` |
+| `minimax-h3-t2va` | MiniMax-H3 T2VA HTTP video+audio generation on vLLM-Omni, four same-host devices (Ascend 910B1 preferred or CUDA) with audio/video fidelity gate | `inferrsi benchmarks run minimax-h3-t2va` |
 | `moe-forward-npu` | Complete expert-parallel forward with routing, shared expert and communication on two NPUs | `inferrsi benchmarks run moe-forward-npu` |
 | `qwen21-denoise-npu` | Prefill and all denoising steps of a scaled Qwen-Image 2.1 DiT on one NPU | `inferrsi benchmarks run qwen21-denoise-npu` |
 | `qwen3-tts-npu` | Real 1.7B CustomVoice text-to-audio generation and service scheduling on one NPU | `inferrsi benchmarks run qwen3-tts-npu` |
@@ -269,46 +269,16 @@ A valid speedup below the 50% median latency reduction goal remains measurable.
 
 ## MiniMax-H3 T2VA HTTP
 
-The built-in task measures changes to vLLM-Omni's MiniMax-H3 text-to-video-with-audio
-(T2VA) serving on four devices. Hardware is not fixed: run it on the vLLM-Omni environment
-supplied with `--repo` (CUDA GPU or Ascend NPU). It packages the merged nightly protocol
-(`trace/minimax_h3_nightly`, #1054) as an iterative benchmark task. The
-[task manifest](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/task.json) holds the
-request, both scenarios (`8step`, `50step`), serve defaults, the frozen cap (`1.0`) and the
-`strict`/`parity` video quality tiers. The
-[minimax-h3-t2va benchmark](minimax-h3-t2va-benchmark.md) note summarizes its layout.
+Use the [four-device walkthrough](minimax-h3-t2va-benchmark.md) for the native CUDA or
+Ascend commands and the optional [Ascend A2 container runner](../../tools/experiments/minimax_h3_container.sh).
+Like the Qwen-Image HTTP task, this package takes a clean engine checkout, a local
+model and a cumulative patch. It generates the reference once, then requires the
+same host, runtime and ordered physical devices for every evaluation.
 
-Candidates are cumulative Git patches relative to the pinned baseline revision recorded in
-the reference, encoded as one Python string literal in `candidate.py`. The patch may change
-`vllm_omni/` and the optional root `.h3-serve.json` (whitelisted serve overrides only).
-
-Measure a clean reference on the target machine once, from a clean checkout at the
-baseline commit, and pass the output directory as `--reference`:
-
-```bash
-inferrsi benchmarks run minimax-h3-t2va \
-  --repo <clean-vllm-omni-checkout> --model <MiniMax-H3-dir> \
-  --output-dir <new-reference-dir>
-```
-
-The directory holds `reference.json` (per-scenario timings, host, device identities, model
-revision, pinned commit and retained video paths) and `reference/<scenario>_run1.mp4`.
-A reference is bound to its host, device lease, workload fingerprint and model revision;
-`benchmark.py` refuses one produced elsewhere.
-
-Start an iterative session with the same reference directory:
-
-```bash
-inferrsi session start benchmark minimax-h3-t2va \
-  --session <session-dir> \
-  --rounds 6 --max-minutes 180 --evaluation-timeout-seconds 1200 \
-  --condition current-agent-with-rsi \
-  --evaluation-args '--repo <vllm-omni-checkout> --model <MiniMax-H3-dir> --reference <reference-dir>'
-```
-
-Each round times every scenario once warmup plus three timed `POST /v1/videos/sync`
-requests, gates `gate_ratio = max_i(e2e_i / reference_i / cap_i)` with `cap_i = 1.0`, and
-runs each scenario twice for determinism plus PSNR/SSIM against the retained reference
-video (default tier `strict`: PSNR ≥ 40 dB, SSIM ≥ 0.99). `speedup = 1 / gate_ratio` is
-the selection score. Exit codes are 0 for completed, 2 for rejected candidates (gate or
-patch) and 1 for infrastructure or reference failures.
+The [task manifest](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/task.json)
+pins the upstream engine, model and two text-to-video-with-audio workloads.
+Each runs one warmup and three timed requests to `POST /v1/videos/sync`.
+Neither median may exceed its initial reference. Only candidates that pass the
+[video and audio checks](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/TASK.md#quality)
+receive a score: the smaller of the two speedups. The final independently
+retests the selected patch.

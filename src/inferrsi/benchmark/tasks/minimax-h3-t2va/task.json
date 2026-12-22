@@ -8,12 +8,14 @@
     "ascend"
   ],
   "devices": 4,
+  "revision": "ddb644a2d157af48fbddad33ca4e112cd8918763",
   "model": "MiniMaxAI/MiniMax-H3",
+  "model_revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
   "dtype": "bfloat16",
   "scope": "vllm_omni/",
   "serve_override_file": ".h3-serve.json",
   "max_rounds": 6,
-  "hardware_note": "Hardware is not fixed yet. Run on the vLLM-Omni environment supplied with --repo (CUDA GPU or Ascend NPU); the frozen reference records the device identities it was measured on.",
+  "hardware_note": "Run on the vLLM-Omni environment supplied with --repo (CUDA GPU or Ascend NPU), four cards, as the frozen reference records it.",
   "request": {
     "prompt": "At night, while their owner sleeps in a bedroom, three cats march in loudly playing tiny brass instruments, then abruptly file out.",
     "seed": 1101,
@@ -51,15 +53,20 @@
     "vae-parallel-mode": "tile",
     "vae-use-tiling": "1"
   },
+  "serve_by_backend": {
+    "ascend": {
+      "diffusion-attention-backend": "FLASH_ATTN",
+      "diffusion-offload-config": "{\"components\":[\"text_encoder\"],\"mode\":\"layer\"}",
+      "cache-config": "{\"minimax_h3_adaln_cache\":true,\"minimax_h3_adaln_cache_mb\":2048,\"minimax_h3_adaln_offload\":true}",
+      "enforce-eager": "1"
+    },
+    "cuda": {
+      "cache-config": "{\"minimax_h3_adaln_cache\":true,\"minimax_h3_adaln_cache_mb\":2048,\"minimax_h3_adaln_offload\":true}"
+    }
+  },
   "serve_overridable": [
-    "num-gpus",
-    "usp",
-    "ring",
-    "text-encoder-tp-size",
-    "vae-patch-parallel-size",
     "vae-parallel-mode",
     "vae-use-tiling",
-    "tensor-parallel-size",
     "enforce-eager"
   ],
   "measurement": {
@@ -90,6 +97,8 @@
   "provenance": {
     "source_protocol": "trace/minimax_h3_nightly (merged as #1054 from examples/minimax_h3_nightly)",
     "model": "https://huggingface.co/MiniMaxAI/MiniMax-H3",
-    "license": "Apache-2.0"
+    "license": "Apache-2.0",
+    "model_license": "minimax-h3-community-license-agreement",
+    "model_license_url": "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/12253298adb81e36757eabebb81d2ba1c0cc70cc/LICENSE"
   }
 }

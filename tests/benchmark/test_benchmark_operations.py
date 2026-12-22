@@ -24,12 +24,6 @@ PACKAGED_WORKLOADS = {
     "vllm-omni-qwen-image-npu": "vllm-omni-qwen-image-npu-v1",
 }
 
-# minimax-h3-t2va does not fix CUDA or Ascend yet; every other package targets Ascend.
-PACKAGED_BACKENDS = {
-    **{name: "ascend" for name in PACKAGED_WORKLOADS},
-    "minimax-h3-t2va": "any",
-}
-
 
 @pytest.fixture
 def library(tmp_path, monkeypatch):
@@ -199,8 +193,15 @@ def test_cli_show_reads_the_relocated_manifest(name, task_id, capsys):
     assert main(["benchmarks", "show", name]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["package"] == name
-    assert result["manifest"]["id"] == task_id
-    assert result["manifest"]["backend"] == PACKAGED_BACKENDS[name]
+    manifest = result["manifest"]
+    assert manifest["id"] == task_id
+    if name == "minimax-h3-t2va":
+        assert manifest["backend"] == "any"
+        assert set(manifest["backends"]) == {"ascend", "cuda"}
+        assert manifest["devices"] == 4
+        assert {"model-assets.json", "optimization.py"} <= set(result["files"])
+    else:
+        assert manifest["backend"] == "ascend"
     for resource in result["files"]:
         assert registry.task_resources(name).joinpath(resource).is_file()
     assert {"task.json", "TASK.md", "LICENSE"} <= set(result["files"])
