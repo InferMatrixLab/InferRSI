@@ -79,7 +79,7 @@ def _tree(root):
     return files
 
 
-def admit_host_snapshot(original, candidate, relative, approved):
+def admit_host_snapshot(original, candidate, relative, approved, *, overlay=None):
     """Reconstruct an enrolled host snapshot from a verified tree and one reviewed edit.
 
     The service workspace is never mounted in the observation process. Only the
@@ -89,14 +89,18 @@ def admit_host_snapshot(original, candidate, relative, approved):
     baseline = _tree(original)
     observed = _tree(candidate)
     require(relative in baseline and relative.endswith(".py"), "unknown host source")
-    digest = observed.get(relative)
-    require(digest is not None and observed == baseline | {relative: digest},
+    enrolled = overlay or relative
+    digest = observed.get(enrolled)
+    # A frozen overlay is a separate, single-file project. No other part of
+    # the execution tree can originate from its repository.
+    expected = baseline if overlay is None else {}
+    require(digest is not None and observed == expected | {enrolled: digest},
             "change outside enrolled host source")
     before = baseline[relative]
     require(digest == before or digest in approved, "unclassified host change")
     if digest != before:
         target = original / relative
-        target.write_bytes((candidate / relative).read_bytes())
+        target.write_bytes((candidate / enrolled).read_bytes())
         require(sha256(target) == digest, "candidate changed during admission")
     return {"file": relative, "original": before, "candidate": digest}
 

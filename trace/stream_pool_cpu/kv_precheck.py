@@ -20,6 +20,7 @@ else:
 
 
 SOURCE = "vllm/v1/core/single_type_kv_cache_manager.py"
+OVERLAY = "kv_cache/single_type_kv_cache_manager.py"
 # The frozen protocol owns enrollment. A candidate cannot nominate its own digest.
 APPROVED = {
     "f4c75b0295f1a99e666c8faf2ea2d63764c0aa7da9cf9eb92f36a4ead4d4afe6",
@@ -47,12 +48,15 @@ def observe(inputs, root, source, profile, scenarios, digest):
     )
 
 
-def evaluate(candidate, inputs, root, evidence):
+def evaluate(candidate, inputs, root, evidence, overlay):
     frozen = root / "frozen"
     profile = task.load(task.HERE / "profile.json", frozen)
     source = root / "source"
     task.unpack(inputs / "vllm.tar.gz", source, profile)
-    evidence["S0"] = admission.admit_host_snapshot(source, candidate, SOURCE, APPROVED)
+    evidence["S0"] = admission.admit_host_snapshot(
+        source, candidate, SOURCE, APPROVED, overlay=OVERLAY if overlay else None,
+    )
+    evidence["S0"]["retained_file"] = OVERLAY if overlay else SOURCE
     session = root / "session"
     session.mkdir()
     (session / "marker").write_text(NOTICE)
@@ -72,14 +76,14 @@ def evaluate(candidate, inputs, root, evidence):
     return "PASS", "all KV checks observed"
 
 
-def precheck(candidate, inputs, result):
+def precheck(candidate, inputs, result, *, overlay=False):
     """Publish only conclusive booleans. Missing observations must not reject the candidate."""
     raw = result.with_name("kv-observations.json")
     evidence = {"notice": NOTICE, "S2": "INCONCLUSIVE", "reason": "interrupted"}
     durable_write_json(raw, evidence)
     try:
         with tempfile.TemporaryDirectory() as directory:
-            verdict, reason = evaluate(candidate, inputs, Path(directory), evidence)
+            verdict, reason = evaluate(candidate, inputs, Path(directory), evidence, overlay)
         evidence.update(S2=verdict, reason=reason)
     except Exception as error:
         # Preserve the failure before crossing the public service protocol boundary.
@@ -100,5 +104,6 @@ if __name__ == "__main__":
     parser.add_argument("candidate", type=Path)
     parser.add_argument("inputs", type=Path)
     parser.add_argument("result", type=Path)
+    parser.add_argument("--kv-overlay", action="store_true")
     args = parser.parse_args()
-    sys.exit(precheck(args.candidate, args.inputs.resolve(), args.result))
+    sys.exit(precheck(args.candidate, args.inputs.resolve(), args.result, overlay=args.kv_overlay))

@@ -40,6 +40,29 @@ def test_only_exact_host_edits_can_enter_the_worker(tmp_path):
     assert (source / kv.SOURCE).read_bytes() == b"edit"
 
 
+def test_overlay_is_explicit_and_must_be_the_entire_candidate(tmp_path):
+    source, candidate = tmp_path / "source", tmp_path / "candidate"
+    target, overlay = source / kv.SOURCE, candidate / kv.OVERLAY
+    target.parent.mkdir(parents=True)
+    overlay.parent.mkdir(parents=True)
+    target.write_bytes(b"baseline")
+    overlay.write_bytes(b"enrolled")
+    approved = {sha256(overlay)}
+    admit = admission.admit_host_snapshot
+    with pytest.raises(admission.MissingEvidence, match="outside"):
+        admit(source, candidate, kv.SOURCE, approved)
+    extra = candidate / "build.py"
+    extra.touch()
+    with pytest.raises(admission.MissingEvidence, match="outside"):
+        admit(source, candidate, kv.SOURCE, approved, overlay=kv.OVERLAY)
+    extra.unlink()
+    with pytest.raises(admission.MissingEvidence, match="unclassified"):
+        admit(source, candidate, kv.SOURCE, set(), overlay=kv.OVERLAY)
+    assert target.read_bytes() == b"baseline"
+    admit(source, candidate, kv.SOURCE, approved, overlay=kv.OVERLAY)
+    assert target.read_bytes() == b"enrolled"
+
+
 @pytest.mark.parametrize("verdict,reason,expected", [
     ("PASS", "covered", True), ("FAIL", "shared_prefix_write", False),
     ("INCONCLUSIVE", "trigger not exercised", None), (None, "TimeoutError", None),
@@ -85,20 +108,30 @@ def runtime(tmp_path, request):
 
 
 @live
-@pytest.mark.parametrize("runtime", ["reference", "conditional", "unpack"], indirect=True)
-def test_real_precheck_command(tmp_path, runtime):
+@pytest.mark.parametrize("runtime,overlay", [
+    ("reference", False), ("conditional", False), ("unpack", False), ("conditional", True),
+], indirect=["runtime"])
+def test_real_precheck_command(tmp_path, runtime, overlay):
     inputs, candidate, _ = runtime
+    retained = kv.SOURCE
+    if overlay:
+        project = tmp_path / "project"
+        retained = kv.OVERLAY
+        (project / retained).parent.mkdir(parents=True)
+        shutil.copyfile(candidate / kv.SOURCE, project / retained)
+        candidate = project
     stage = tmp_path / "precheck"
     record = execute_trial(
         (sys.executable, "-I", "-B", str(task.HERE / "kv_precheck.py"),
-         str(candidate), str(inputs), "{result}"),
+         str(candidate), str(inputs), "{result}", *(["--kv-overlay"] if overlay else [])),
         candidate, stage, time.monotonic() + 600, None, include_cleanup=True,
     )
     assert record["status"] == "completed" and record["cleanup_verified"], record
     result = stage / "result.json"
     assert json.loads(result.read_text()) == {"status": "completed", "passed": True}
     raw = json.loads((stage / "kv-observations.json").read_text())
-    assert raw["S0"]["candidate"] == sha256(candidate / kv.SOURCE)
+    assert raw["S0"]["retained_file"] == retained
+    assert raw["S0"]["candidate"] == sha256(candidate / retained)
     assert raw["run"]["audit"]["events"] == {"devices": 0, "leases": 0, "session_writes": 0}
     shared, release = raw["run"]["observations"]["cases"]
     assert "shared_prefix" in shared["coverage"] and "shared_release" in release["coverage"]
