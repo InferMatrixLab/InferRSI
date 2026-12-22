@@ -12,16 +12,29 @@ from tests.repository import ready_shards as shards
 from tests.repository.test_ci_pytest_reports import _bash
 
 EXAMPLES = {
-    "apps": ["tests/apps/test_cli.py::test_app[::]", "tests/repository/test_layout.py::test_repo"],
-    "runtime": ["tests/harness/test_main.py::test_harness", "tests/benchmark/test_a.py::test_x"],
-    "other": [
+    "a": ["tests/apps/test_cli.py::test_app[::]", "tests/apps/test_indexer_compare.py::test_x"],
+    "b": ["tests/apps/test_indexer_evolution_workflow.py::test_evolve"],
+    "c": ["tests/apps/test_project_service_reuse.py::test_reuse"],
+    "d": ["tests/apps/test_staged_evaluation.py::test_stage", "tests/benchmark/test_a.py::test_x"],
+    "e": ["tests/benchmark/test_qwen4_pd_decode_benchmark.py::test_decode"],
+    "f": ["tests/harness/test_box_resident_supervisor.py::test_box"],
+    "g": ["tests/harness/test_profile_delivery.py::test_delivery"],
+    "h": [
+        "tests/knowledge/test_compare_find_layouts.py::test_layout",
         "tests/new/test_future.py::test_y",
+        "tests/repository/test_layout.py::test_repo",
         "tests/test_top.py::test_z",
-        "tests/apps/test_indexer_compare.py::test_compare",
-        "tests/apps/test_project_service_reuse.py::test_reuse",
-        "tests/benchmark/test_benchmark_compare.py::test_compare",
     ],
 }
+
+
+def test_sorted_boundaries_start_whole_module_groups():
+    assert tuple(EXAMPLES) == shards.SHARDS
+    assert len(shards.BOUNDARIES) + 1 == len(shards.SHARDS)
+    assert tuple(sorted(set(shards.BOUNDARIES))) == shards.BOUNDARIES
+    for group, path in zip(shards.SHARDS[1:], shards.BOUNDARIES):
+        assert shards.shard_for(path) == group
+        assert shards.shard_for(f"{path}::TestClass::test_case[a::b]") == group
 
 
 def test_compare_finished_reports_with_independent_collection(tmp_path):
@@ -38,9 +51,9 @@ def test_compare_finished_reports_with_independent_collection(tmp_path):
         with pytest.raises(ValueError):
             shards.verify(tmp_path, "3.11", bad_reference)
 
-    report = tmp_path / "ready-pytest-3.11-parallel-apps/pytest-nodes.json"
-    apps = EXAMPLES["apps"]
-    for invalid in ([], {}, apps[:1], apps * 2, [apps[0], EXAMPLES["runtime"][0]]):
+    report = tmp_path / "ready-pytest-3.11-parallel-a/pytest-nodes.json"
+    first = EXAMPLES["a"]
+    for invalid in ([], {}, first[:1], first * 2, [first[0], EXAMPLES["b"][0]]):
         report.write_text(json.dumps(invalid), encoding="utf-8")
         with pytest.raises(ValueError):
             shards.verify(tmp_path, "3.11", expected)
