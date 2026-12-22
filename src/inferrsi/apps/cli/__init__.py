@@ -132,14 +132,19 @@ def _read_primary_task(
     return 0
 
 
-def run_find(args, *, bundled_seal: str | None = None):
+def run_find(args, *, bundled_seal: str | None = None, standalone: bool = True):
     """Run standalone Find over the selected sources."""
-    from .atomic_knowledge import AtomicKnowledgeCLI, bind_decision_reads, decision_query
+    from .atomic_knowledge import (
+        AtomicKnowledgeCLI,
+        bind_decision_reads,
+        checkout_for,
+        decision_query,
+    )
 
     decision = decision_query(args)
     if decision and (args.input is not None or args.platform or args.external_source
                      or args.external_limit is not None or args.external_timeout != 8.0):
-        raise ValueError("Record decisions use only the installed generation")
+        raise ValueError("Record decisions use only a local Record snapshot")
     if (args.query is None) == (args.input is None):
         raise ValueError("Supply a question or --input FILE for a native MindIE request")
     if args.input is not None:
@@ -187,9 +192,13 @@ def run_find(args, *, bundled_seal: str | None = None):
             release_default=release_default and not alternate_source,
         )
     )
-    if decision and atomic is None:
-        raise ValueError("Record decisions require an installed generation")
-    if atomic is not None:
+    checkout = checkout_for(
+        args, atomic, standalone=standalone and bundled_seal is None, alternate=alternate_source,
+    ) if decision else None
+    source = checkout or atomic
+    if decision and source is None:
+        raise ValueError("Record decisions require an installed generation or source checkout")
+    if source is not None:
         if alternate_source:
             raise ValueError("Pinned generation find only supports the installed catalog")
         live_channels = release_default or (use_bundle and (backend or args.external_source))
@@ -199,7 +208,7 @@ def run_find(args, *, bundled_seal: str | None = None):
         )
         result = find(
             args.query,
-            atomic.corpus(kinds, backend=backend, repo=args.repo_type, tier=args.tier,
+            source.corpus(kinds, backend=backend, repo=args.repo_type, tier=args.tier,
                           scenario=args.scenario, decision=decision),
             limit=args.limit,
             explain=args.explain,
@@ -209,11 +218,12 @@ def run_find(args, *, bundled_seal: str | None = None):
             registry=registry,
             external_limit=args.external_limit,
             external_timeout=args.external_timeout,
-            render=atomic.find_view,
+            render=None if checkout else atomic.find_view,
         )
-        result["knowledge_generation"] = atomic.generation
+        result["knowledge_generation"] = source.generation
         if decision:
-            bind_decision_reads(result, decision)
+            result["knowledge_source"] = "checkout" if checkout else "release"
+            bind_decision_reads(result, decision, root=checkout.root if checkout else None)
         return result
 
     coordinate = None
@@ -1012,6 +1022,12 @@ def main(
             from .operation_modes import prepare_invocation
 
             args = prepare_invocation(args, argument_parser, bundle_identity)
+        standalone = (not invoked and entry_protocol is None and bundle_identity is None
+                      and bundled_seal is None)
+        if args.command in {"find", "read"} and getattr(args, "checkout", None) is not None:
+            if (not standalone or args.session is not None or getattr(args, "history", False)
+                    or not (args.purpose or getattr(args, "decision_binding", None))):
+                raise ValueError("--checkout requires a standalone --purpose or pinned decision")
         if args.command == "plugin":
             from .plugin import capabilities
 
@@ -1288,7 +1304,7 @@ def main(
                 if not args.delegate_indexer:
                     _refresh_trace(args, "find", started, reference=result.get("reference"))
             else:
-                result = run_find(args, bundled_seal=bundled_seal)
+                result = run_find(args, bundled_seal=bundled_seal, standalone=standalone)
             result = with_retrieval_hints(
                 result, no_external=args.no_external or bool(args.purpose),
             )
@@ -1524,7 +1540,7 @@ def main(
                 raise ValueError("--page and --sha256 require an external --locator")
             if args.id is None:
                 argument_parser.error("read requires a knowledge ID, --locator or --input")
-            from .atomic_knowledge import AtomicKnowledgeCLI
+            from .atomic_knowledge import AtomicKnowledgeCLI, checkout_for, pinned_read
 
             explicit_source = args.skill_root is not None or args.store is not None
             use_bundle = args.layer == "L0" or args.revision is not None
@@ -1534,12 +1550,18 @@ def main(
                     bundled_seal if use_bundle else None, release_default=bundled_seal is None,
                 )
             )
-            if atomic is not None:
+            checkout = checkout_for(
+                args, atomic, standalone=standalone,
+                alternate=explicit_source or args.installed_library,
+            ) if scoped and not args.history else None
+            if checkout or atomic is not None:
                 if args.byte_range is not None:
-                    raise ValueError(
-                        "--byte-range is unavailable for a pinned installed generation"
-                    )
-                _print(atomic.read(args), compact=True, canonical=scoped and not args.history)
+                    raise ValueError("--byte-range is unavailable for a pinned Record source")
+                result = (checkout.decision_view(pinned_read(args)).payload() if checkout
+                          else atomic.read(args))
+                if scoped and not args.history:
+                    result["knowledge_source"] = "checkout" if checkout else "release"
+                _print(result, compact=True, canonical=scoped and not args.history)
                 return 0
             if scoped:
                 raise ValueError("Record decisions and history require a sealed installed library")

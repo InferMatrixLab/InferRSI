@@ -1,4 +1,4 @@
-"""Public CLI projection for Records in an installed generation."""
+"""Scoped Record projections and installed inventory."""
 
 from __future__ import annotations
 
@@ -22,7 +22,53 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class InstalledRecords:
+class ScopedRecords:
+    """Project the same item-level policy over an authority's own Record pins."""
+
+    _pins: dict[str, RecordPin]
+
+    def decision_reader(self) -> DecisionReader:
+        raise NotImplementedError
+
+    def scoped(self, ref: str) -> bool:
+        return ref in self._pins
+
+    def documents(
+        self, query: DecisionQuery | None, *, repo: str | None = None, tier: str | None = None,
+        scenario: str | None = None, backend: str | None = None,
+    ) -> dict[str, Document]:
+        if query is None or not self._pins:
+            return {}
+        docs = self.decision_reader().documents(
+            target=query.target, purpose=query.purpose, as_of=_now(), clock=_now,
+            repo=repo, tier=tier, scenario=scenario, backend=backend,
+        )
+        return {doc.qualified: doc for doc in docs}
+
+    def decision_view(self, request: PinnedRead) -> DecisionView:
+        ref, revision = request.ref, request.revision
+        query = request.decision
+        if (query is None or request.history or request.layer not in (None, "L0", "L1", "L2")
+                or request.material or request.resource is not None or request.omit_resources
+                or request.compact or request.finding is not None):
+            raise ValueError("Record v2 requires a decision query or an explicit historical read")
+        if not self.scoped(ref) or revision != self._pins[ref].revision:
+            raise ValueError("Record decision revision unavailable. Repeat Find")
+        if request.layer == "L2" and query.purpose != "action":
+            raise ValueError("Record action unavailable")
+        view = self.decision_reader().read(
+            ref, target=query.target, purpose=query.purpose, as_of=_now,
+            max_bytes=request.max_bytes, registered=request.registered,
+        )
+        if view is None:
+            raise ValueError("Record decision unavailable")
+        return view
+
+    def refresh_contexts(self, query: DecisionQuery, contexts: list[dict]) -> None:
+        self.decision_reader().refresh_contexts(query, _now, contexts)
+
+
+class InstalledRecords(ScopedRecords):
     def __init__(
         self, source: InstalledGeneration, reader: AtomicReader, *, retain: bool = False,
     ) -> None:
@@ -50,9 +96,6 @@ class InstalledRecords:
             original = bundle.metadata["sources"][0]["sha256"]
             pins[ref] = RecordPin.from_reviewed(ref, revision, original, record)
         return pins
-
-    def scoped(self, ref: str) -> bool:
-        return ref in self._pins
 
     def _open_reviewed(self, generation: str, pin: RecordPin) -> bytes | None:
         if (not self.source.release_pinned or self.source.generation != generation
@@ -98,40 +141,6 @@ class InstalledRecords:
                 and request.registered is None
                 and request.revision == self._pins[request.ref].revision
                 and self.decision_reader().allows_original(request.ref))
-
-    def documents(
-        self, query: DecisionQuery | None, *, repo: str | None = None, tier: str | None = None,
-        scenario: str | None = None, backend: str | None = None,
-    ) -> dict[str, Document]:
-        if query is None or not self._pins:
-            return {}
-        docs = self.decision_reader().documents(
-            target=query.target, purpose=query.purpose, as_of=_now(), clock=_now,
-            repo=repo, tier=tier, scenario=scenario, backend=backend,
-        )
-        return {doc.qualified: doc for doc in docs}
-
-    def decision_view(self, request: PinnedRead) -> DecisionView:
-        ref, revision = request.ref, request.revision
-        query = request.decision
-        if (query is None or request.history or request.layer not in (None, "L0", "L1", "L2")
-                or request.material or request.resource is not None or request.omit_resources
-                or request.compact or request.finding is not None):
-            raise ValueError("Record v2 requires a decision query or an explicit historical read")
-        if revision != self._pins[ref].revision:
-            raise ValueError("Record decision revision unavailable")
-        if request.layer == "L2" and query.purpose != "action":
-            raise ValueError("Record action unavailable")
-        view = self.decision_reader().read(
-            ref, target=query.target, purpose=query.purpose, as_of=_now,
-            max_bytes=request.max_bytes, registered=request.registered,
-        )
-        if view is None:
-            raise ValueError("Record decision unavailable")
-        return view
-
-    def refresh_contexts(self, query: DecisionQuery, contexts: list[dict]) -> None:
-        self.decision_reader().refresh_contexts(query, _now, contexts)
 
     def _catalog_header(self, ref: str) -> dict | None:
         """Inventory is not a historical request. Exclude all free-text fields."""
