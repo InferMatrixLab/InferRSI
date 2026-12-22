@@ -9,7 +9,11 @@ HELPER_CASES = [
     (damage, name)
     for name in FEEDBACK_SCRIPTS
     for damage in ("missing", "stale", "checksum")
-] + [("extra", "obsolete.py")]
+] + [
+    ("extra", "obsolete.py"),
+    ("missing-digest", "optimization_records.py"),
+    ("extra-digest", "obsolete.py"),
+]
 
 
 def damage_feedback_helper(files, scripts, manifest_path, damage, name):
@@ -20,13 +24,20 @@ def damage_feedback_helper(files, scripts, manifest_path, damage, name):
     if damage == "missing":
         del files[path]
         del digests[name]
-    elif damage == "checksum":
-        digests[name] = "0" * 64
-        message = "Plugin feedback helper checksum mismatch"
-    else:
+    elif damage in ("stale", "extra"):
         files[path] = b"# previous release\n"
         digests[name] = hashlib.sha256(files[path]).hexdigest()
         if damage == "stale":
             message = f"Stale feedback helper: {name}"
+    else:
+        message = "Plugin feedback helper checksum mismatch"
+        if damage == "missing-digest":
+            del digests[name]
+        elif damage == "extra-digest":
+            digests[name] = hashlib.sha256(b"").hexdigest()
+        elif damage == "checksum":
+            digests[name] = "0" * 64
+        else:
+            raise ValueError(f"Unknown helper damage: {damage}")
     files[manifest_path] = json.dumps(manifest).encode()
     return message
