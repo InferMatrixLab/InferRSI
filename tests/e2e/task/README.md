@@ -15,6 +15,13 @@ repository, then next to the InferRSI repository. For other locations, set
 `intake.json`, `acceptance.yaml`, the protocol, and the reference guard in that
 directory. The local acceptance file supplies the gates without a GitHub Issue.
 
+Each Omni job streams redacted service stdout and stderr to Buildkite and
+appends them to `buildkite-artifacts/*_server.log` across baseline, profiling,
+candidate and final measurements. Each section identifies the attempt and
+scenario. If startup fails, the log includes available device memory counters
+and recent CANN errors from that scenario. Memory is sampled after the failure
+and may already reflect worker cleanup. Pytest output stays in the console.
+
 | Key | Value |
 |---|---|
 | `reference_guard` | Reference freshness policy staged by the driver. |

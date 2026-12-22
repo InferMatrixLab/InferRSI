@@ -82,8 +82,9 @@ class KernelTimingError(ValueError):
 
 
 def read_kernels(directory, stages=()):
-    log = directory / "pytest.log"
-    if log.is_file():
+    for log in (directory / "pytest.log", directory / "server.log"):
+        if not log.is_file() or log.is_symlink():
+            continue
         with log.open(encoding="utf-8", errors="replace") as stream:
             if any("profiler.py:" in line and "Task [KernelViewParser] run failed" in line
                    for line in stream):

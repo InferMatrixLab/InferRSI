@@ -12,7 +12,7 @@ import pytest
 from agent_measurement import _ready_for_retest, stream_measurement_logs
 from optimization_artifacts import metric_prefix
 
-from inferrsi.benchmark.omni_http import omni_profile, trial, upstream_omni
+from inferrsi.benchmark.omni_http import omni_profile, omni_server_logs, trial, upstream_omni
 from inferrsi.benchmark.omni_http.trial import compare_metrics, performance_gate
 
 
@@ -148,18 +148,23 @@ def test_metric_prefix_rejects_unsafe_step_keys(monkeypatch, key):
 
 def test_profile_retry_log_redacts_and_preserves_diagnostics(tmp_path):
     output = tmp_path / "profile.log"
+    archive = tmp_path / "task_server.log"
     first = tmp_path / "edit/pytest.log"
     first.parent.mkdir()
     retry = tmp_path / "retry/edit/pytest.log"
     retry.parent.mkdir(parents=True)
     with stream_measurement_logs(
         tmp_path, ["*/pytest.log", "retry/*/pytest.log"], ["private-marker"], profile_errors=output,
+        server_log=archive,
     ):
         first.write_text("[omni-profile] Stopped stage-2, kernel_details.csv files=0\n")
         retry.write_text("Failed to start service: private-marker")
+        retry.with_name("server.log").write_text("worker replay private-marker")
     text = output.read_text()
     assert "stage-2, kernel_details.csv files=0" in text
     assert "Failed to start service" in text and "private-marker" not in text
+    assert "worker replay [redacted]" in archive.read_text()
+    assert "Failed to start service" not in archive.read_text()
 
 
 @pytest.mark.parametrize("failure", [
@@ -192,7 +197,7 @@ def test_profile_retries_only_incomplete_scenario(tmp_path, monkeypatch, failure
                 raise TimeoutError("Transient timeout")
             if failure != "partial":
                 return
-            (traces.parent / "pytest.log").write_text(
+            (traces.parent / "server.log").write_text(
                 "[ERROR] profiler.py: Task [KernelViewParser] run failed."
             )
         duration = "nan" if profile_case == "edit" and failure == "persistent" else "12"
@@ -486,6 +491,110 @@ def test_vllm_shim_loads_candidate_and_records_source(tmp_path, monkeypatch):
     assert "t2i.c1" in upstream_omni.run_upstream(candidate, output, frozen)
     receipt, = (output / "t2i").glob("service-source-*.json")
     assert json.loads(receipt.read_text(encoding="utf-8"))["snapshot"] == str(candidate.resolve())
+
+
+def test_server_diagnostics_are_best_effort_and_only_run_on_failed_start(tmp_path, monkeypatch):
+    calls = []
+
+    def unavailable():
+        calls.append(1)
+        raise FileNotFoundError()
+
+    class Server:
+        def __enter__(self):
+            if self.fail:
+                raise RuntimeError("original startup error")
+            return self
+
+    monkeypatch.setattr(omni_server_logs, "_memory_snapshot", unavailable)
+    monkeypatch.setattr(omni_server_logs, "_cann_errors", unavailable)
+    path = tmp_path / "server.log"
+    with path.open("w") as stream:
+        server = omni_server_logs._logged_server(Server, stream)()
+        server.fail = False
+        assert server.__enter__() is server and not calls
+        server.fail = True
+        with pytest.raises(RuntimeError, match="original startup error"):
+            server.__enter__()
+    assert path.read_text().count("unavailable (FileNotFoundError)") == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Nightly runner requires Linux symlinks")
+def test_server_startup_failure_preserves_first_error_and_redacts_artifact(
+    tmp_path, monkeypatch, capsys,
+):
+    from test_agent_optimization import _stream_upstream_logs
+
+    frozen = tmp_path / "frozen"
+    runner = frozen / upstream_omni.RUNNER
+    runner.parent.mkdir(parents=True)
+    (frozen / "pyproject.toml").touch()
+    (frozen / "cases.json").write_text('[{"test_name":"t2i","server_params":{}}]')
+    (frozen / "tests/conftest.py").write_text(
+        'def pytest_addoption(parser):\n'
+        '    parser.addoption("--test-config-file")\n'
+        '    parser.addoption("--run-level")\n'
+    )
+    runner.write_text("""
+import subprocess
+from collections import deque
+
+class OmniServer:
+    def _record_server_stderr_line(self, line):
+        self.tail.append(line)
+
+    def __enter__(self):
+        self.tail = deque(maxlen=100)
+        server = subprocess.run(["vllm", "serve"], stderr=subprocess.PIPE, text=True)
+        for line in server.stderr.splitlines(keepends=True):
+            self._record_server_stderr_line(line)
+        assert len(self.tail) == 100
+        raise RuntimeError("worker failed before ready")
+
+def test_start():
+    print("pytest-only marker")
+    OmniServer().__enter__()
+""")
+    candidate = tmp_path / "candidate"
+    cli = candidate / "vllm_omni/entrypoints/cli"
+    cli.mkdir(parents=True)
+    (candidate / "vllm_omni/__init__.py").touch()
+    (cli / "main.py").write_text("""
+import os, sys
+from pathlib import Path
+print("service stdout")
+print("first worker error private-marker", file=sys.stderr)
+for i in range(120):
+    print(f"later line {i}", file=sys.stderr)
+plog = Path(os.environ["ASCEND_PROCESS_LOG_PATH"]) / "plog"
+plog.mkdir()
+(plog / "worker.log").write_text("[INFO] unrelated\\n[ERROR] CANN fault private-marker\\n")
+""")
+    smi = tmp_path / "npu-smi"
+    smi.write_text("#!/bin/sh\necho '| 5  910B | OK | 0 |'\n"
+                   "echo '| 0 | 0000:00:00.0 | 0   0 / 0   1024 / 32768 |'\n"
+                   "echo 'Process table unrelated'\n")
+    smi.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", "fixture-model")
+    monkeypatch.setenv("TEST_API_KEY", "private-marker")
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    archive = tmp_path / "task_server.log"
+    output = tmp_path / "baseline/attempt-test/execution/measurement-001-baseline"
+    with _stream_upstream_logs(tmp_path, "baseline/attempt-*", server_log=archive):
+        with pytest.raises(subprocess.CalledProcessError):
+            upstream_omni.run_upstream(candidate, output, frozen)
+    console = capsys.readouterr().out
+    assert "worker failed before ready" in console, console
+    assert "pytest-only marker" in console
+    saved = archive.read_text()
+    assert "pytest-only marker" not in saved and "unrelated" not in saved
+    for text in (console, saved):
+        assert "service stdout" in text
+        assert "first worker error [redacted]" in text and "private-marker" not in text
+        assert "later line 119" in text
+        assert "device 5 memory at failure (MB) used=1024 total=32768" in text
+        assert "[startup failure][CANN] [ERROR] CANN fault [redacted]" in text
 
 
 @pytest.mark.parametrize("stop_fails", [False, True])

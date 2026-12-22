@@ -966,6 +966,7 @@ def test_diagnostic_feedback_does_not_assume_all_runtime_errors_are_device_failu
     assert "retained source" in feedback
 
 
+@pytest.mark.parametrize("log_name", ["pytest.log", "server.log"])
 @pytest.mark.parametrize(("edit", "error"), [
     ("broken()", "TypeError: private details"),
     ("bad_index()", "IndexError: private details"),
@@ -977,7 +978,7 @@ def test_diagnostic_feedback_does_not_assume_all_runtime_errors_are_device_failu
      "ModuleNotFoundError: No module named 'vllm.attention'"),
     ("from vllm import Missing", "ImportError: cannot import name 'Missing' from 'vllm'"),
 ])
-def test_omni_recovery_requires_failure_in_current_candidate_edit(tmp_path, edit, error):
+def test_omni_recovery_requires_failure_in_current_candidate_edit(tmp_path, edit, error, log_name):
     action = "investigate_then_explicit_retry_or_resume"
     step = {"id": "measurement-001-candidate", "status": "failed",
             "returncode": 1, "cleanup_verified": True}
@@ -991,7 +992,7 @@ def test_omni_recovery_requires_failure_in_current_candidate_edit(tmp_path, edit
         },
     }
     attempt = tmp_path / "rounds/round-02/attempt-test"
-    log = attempt / "execution/measurement-001-candidate/test_t2i/pytest.log"
+    log = attempt / "execution/measurement-001-candidate/test_t2i" / log_name
     log.parent.mkdir(parents=True)
     path = "vllm_omni/model.py"
     for root, code in [(tmp_path / "retained", "ok()"), (attempt / "candidate", edit)]:

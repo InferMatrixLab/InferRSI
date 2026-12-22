@@ -122,35 +122,50 @@ def check_python_change(name, source, previous, deadline):
 
 
 @contextmanager
-def stream_measurement_logs(campaign, patterns, private_values, *, profile_errors=None):
+def stream_measurement_logs(campaign, patterns, private_values, *, profile_errors=None,
+                            server_log=None):
     campaign = campaign.resolve()
     offsets = {}
     stop = Event()
+    if server_log is not None:
+        if server_log.is_symlink() or (server_log.exists() and server_log.stat().st_nlink != 1):
+            raise ValueError("Refusing a linked server log destination")
+        patterns = [
+            pattern.removesuffix("pytest.log") + "server.log"
+            for pattern in patterns if pattern.endswith("/pytest.log")
+        ] + list(patterns)
 
     def drain(*, complete=False):
         for pattern in patterns:
             for log in sorted(campaign.glob(pattern)):
                 try:
-                    if (log.is_symlink() or not log.is_file()
+                    if (log.is_symlink() or not log.is_file() or log.stat().st_nlink != 1
                             or not log.resolve().is_relative_to(campaign)):
                         continue
+                    relative = log.relative_to(campaign)
+                    label = f"{profile_errors.stem}/{relative}" if profile_errors else str(relative)
+                    label = redact_log_line(label, private_values)
                     with log.open("rb") as stream:
                         stream.seek(offsets.get(log, 0))
                         while line := stream.readline():
                             if not complete and not line.endswith(b"\n"):
                                 break
                             if log not in offsets:
-                                print(f"\nMeasurement log 路 {log.relative_to(campaign)}")
+                                print(f"\nMeasurement log · {label}")
+                                if archive and log.name == "server.log":
+                                    archive.write(f"\n--- {label} ---\n")
                             text = line.decode("utf-8", errors="replace")
                             clean = redact_log_line(text, private_values)
                             print(clean, end="", flush=True)
-                            retry = log.relative_to(campaign).parts[0] == "retry"
+                            if archive and log.name == "server.log":
+                                archive.write(clean)
+                            retry = relative.parts[0] == "retry" and log.name == "pytest.log"
                             warning = "profiler.py:" in text and (
                                 "[ERROR]" in text or "[WARNING]" in text
                             )
                             if profile_errors and (retry or warning or "[omni-profile]" in text):
                                 with profile_errors.open("a", encoding="utf-8") as errors:
-                                    errors.write(f"{log.relative_to(campaign)} {clean}")
+                                    errors.write(f"{label} {clean}")
                             offsets[log] = stream.tell()
                 except OSError:
                     continue
@@ -159,14 +174,16 @@ def stream_measurement_logs(campaign, patterns, private_values, *, profile_error
         while not stop.wait(1):
             drain()
 
-    reader = Thread(target=monitor, daemon=True)
-    reader.start()
-    try:
-        yield
-    finally:
-        stop.set()
-        reader.join()
-        drain(complete=True)
+    with (server_log.open("a", encoding="utf-8", buffering=1)
+          if server_log is not None else nullcontext()) as archive:
+        reader = Thread(target=monitor, daemon=True)
+        reader.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            reader.join()
+            drain(complete=True)
 
 
 def codex_command(command, environment):
@@ -489,11 +506,12 @@ def _recoverable_attempt(status, campaign):
         return None
     directory = (campaign / "rounds" / f"round-{status['allocated_rounds']:02d}"
                  / f"attempt-{attempt}" / "execution")
-    for log in (directory / step["id"]).glob("*/pytest.log"):
-        diagnostic = _candidate_error(log, directory.parent / "candidate",
-                                      campaign / status["comparison_parent"]["path"])
-        if diagnostic:
-            return {"attempt_id": attempt, "diagnostic": diagnostic}
+    for name in ("server.log", "pytest.log"):
+        for log in (directory / step["id"]).glob(f"*/{name}"):
+            diagnostic = _candidate_error(log, directory.parent / "candidate",
+                                          campaign / status["comparison_parent"]["path"])
+            if diagnostic:
+                return {"attempt_id": attempt, "diagnostic": diagnostic}
     return None
 
 

@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from xml.etree import ElementTree
@@ -29,6 +30,16 @@ if "vllm_omni.entrypoints.cli.main" in args and "serve" in args:
         sys.stderr.write("Omni server did not resolve to the requested source snapshot\\n")
         os._exit(2)
     directory = Path(os.environ["INFERRSI_OMNI_RECEIPTS"])
+    if os.environ.get("INFERRSI_CAPTURE_SERVER_STDOUT") == "1":
+        # The service and its workers inherit stdout. Keep pytest's own output separate.
+        try:
+            fd = os.open(directory / "server.log", os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
+            try:
+                os.dup2(fd, 1)
+            finally:
+                os.close(fd)
+        except OSError as error:
+            sys.stderr.write(f"Server stdout capture unavailable ({type(error).__name__})\\n")
     (directory / f"service-source-{os.getpid()}.json").write_text(
         json.dumps({"snapshot": str(root), "module": source.relative_to(root).as_posix()})
     )
@@ -151,6 +162,7 @@ def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
     if profile_case is not None:
         runner = runner / profile_case
     stage_upstream_runner(snapshot, frozen, runner)
+    shutil.copyfile(Path(__file__).with_name("omni_server_logs.py"), runner / "omni_server_logs.py")
     bin_dir = runner / "bin"
     bin_dir.mkdir()
     shim = bin_dir / "vllm"
@@ -211,10 +223,14 @@ def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
         timeout = None if deadline is None else deadline - time.monotonic()
         if timeout is not None and timeout <= 0:
             raise TimeoutError("Omni benchmark deadline expired before the next scenario")
-        with (directory / "pytest.log").open("wb") as log:
+        with (directory / "pytest.log").open("wb") as log, tempfile.TemporaryDirectory(
+            ignore_cleanup_errors=True,
+        ) as cann:
+            environment.update(ASCEND_PROCESS_LOG_PATH=cann, ASCEND_SLOG_PRINT_TO_STDOUT="0")
             subprocess.run(
                 [sys.executable, "-m", "pytest", "-o", "addopts=", "-p", "no:cacheprovider",
-                 "-sv", *profile_args, RUNNER, "--test-config-file", str(config),
+                 "-p", "omni_server_logs", "-sv", *profile_args, RUNNER,
+                 "--test-config-file", str(config),
                  "--run-level", "full_model",
                  "--junitxml", str(junit)],
                 cwd=runner, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True,

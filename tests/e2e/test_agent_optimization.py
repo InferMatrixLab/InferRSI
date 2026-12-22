@@ -72,13 +72,13 @@ def _save_codex_usage(log, artifact_directory, prefix):
     return usage
 
 
-def _stream_upstream_logs(campaign, *attempt_patterns):
+def _stream_upstream_logs(campaign, *attempt_patterns, server_log):
     patterns = [
         f"{pattern}/execution/{suffix}"
         for pattern in attempt_patterns
         for suffix in ("*/*/pytest.log", "*/stderr.log")
     ]
-    return stream_measurement_logs(campaign, patterns, private_log_values())
+    return stream_measurement_logs(campaign, patterns, private_log_values(), server_log=server_log)
 
 
 def _run_profile(command, cwd, environment, deadline):
@@ -520,7 +520,10 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
                                           if key in os.environ}}
     using_codex = Path(agent_command[0]).stem == "codex"
     agent_command, relay = _prepare_agent_relay(agent_command, project, campaign, agent_environment)
-    with stage("baseline"), _stream_upstream_logs(campaign, "baseline/attempt-*"):
+    server_log = artifact_directory / f"{metrics_prefix}server.log"
+    with stage("baseline"), _stream_upstream_logs(
+        campaign, "baseline/attempt-*", server_log=server_log,
+    ):
         subprocess.run(
             [*cli, "session", "baseline", "--directory", str(campaign)],
             cwd=config_path.parent, env=environment, check=True,
@@ -536,6 +539,7 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
         with stage("profile"), stream_measurement_logs(
             output, ["*/pytest.log", "retry/*/pytest.log"], private_log_values(),
             profile_errors=artifact_directory / f"profile-{evidence_id}.log",
+            server_log=server_log,
         ):
             _run_profile(
                 [*benchmark, "profile-snapshot", str(profile_result), "--snapshot", str(snapshot),
@@ -609,6 +613,7 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
     try:
         with stage("optimization"), _stream_upstream_logs(
             campaign, "rounds/round-*/attempt-*", "final/attempt-*",
+            server_log=server_log,
         ):
             search_summary, final_initiators = run_agent(
                 agent_command, tmp_path / "agent-prompt.txt", agent_log, project,
