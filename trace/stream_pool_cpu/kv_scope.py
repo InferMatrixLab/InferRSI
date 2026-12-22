@@ -1,5 +1,3 @@
-"""Classify changes to host KV bookkeeping without importing candidate code."""
-
 import ast
 import symtable
 from collections import Counter
@@ -7,7 +5,6 @@ from copy import copy
 
 from inferrsi.harness.manager.stream_pool.admission import require
 
-# The task owns the edit surface. The reference supplies its actual declarations.
 METHODS = {
     "_get_num_evictable_blocks", "_has_partial_local_hit", "get_num_blocks_to_allocate",
     "add_local_computed_blocks", "allocate_external_computed_blocks", "allocate_new_blocks",
@@ -26,7 +23,6 @@ COLLECTIONS = {
 
 
 def _split(data):
-    """Retain the complete module structure, including decorators and signatures."""
     module = ast.parse(data)
     managers = [n for n in module.body if isinstance(n, ast.ClassDef)
                 and n.name == "SingleTypeKVCacheManager"]
@@ -47,7 +43,6 @@ def _check_binding(name):
 
 
 def _validate_scope(scope):
-    """Reserve approved names for global lookup in every lexical scope."""
     for symbol in scope.get_symbols():
         name = symbol.get_name()
         if symbol.is_global():
@@ -64,7 +59,6 @@ def _nodes(method):
 
 
 def _receiver(expr, aliases):
-    """Identify manager paths and host collections without evaluating expressions."""
     if isinstance(expr, ast.Name):
         return aliases.get(expr.id)
     if isinstance(expr, ast.Attribute) and _receiver(expr.value, aliases) == "self":
@@ -81,7 +75,6 @@ def _receiver(expr, aliases):
 
 
 def _aliases(method):
-    """A second binding on any path invalidates a receiver proof for the whole method."""
     bindings = Counter()
     assignments = []
     for node in ast.walk(method):
@@ -106,7 +99,6 @@ def _aliases(method):
 
 
 def _attribute_calls(method):
-    """Apply the same receiver analysis to the reference and the candidate."""
     aliases = _aliases(method)
     for node in _nodes(method):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
@@ -114,7 +106,6 @@ def _attribute_calls(method):
 
 
 def validate(original, candidate):
-    """Limit edited methods to local computation and the reference's host KV operations."""
     surface, methods = _split(original)
     changed, proposed = _split(candidate)
     require(surface == changed, "change outside KV method bodies")
@@ -139,8 +130,6 @@ def validate(original, candidate):
                 ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.With, ast.AsyncWith,
                 ast.Yield, ast.YieldFrom, ast.Await,
             )), "unclassified KV operation")
-            # Python 3.12+ can inline a comprehension and report only the outer
-            # global binding when the same name is also its iteration target.
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
                 _check_binding(node.id)
             if isinstance(node, ast.Attribute):

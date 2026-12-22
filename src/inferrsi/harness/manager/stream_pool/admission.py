@@ -80,19 +80,11 @@ def _tree(root):
 
 
 def admit_host_snapshot(original, candidate, relative, validate_change, *, overlay=None):
-    """Reconstruct a verified host snapshot under the task's source policy.
-
-    The service workspace is never mounted in the observation process. Only the
-    bytes used for the identity check can replace the corresponding trusted file.
-    The unchanged reference uses the same observation path as a candidate.
-    """
     baseline = _tree(original)
     observed = _tree(candidate)
     require(relative in baseline and relative.endswith(".py"), "unknown host source")
     enrolled = overlay or relative
     digest = observed.get(enrolled)
-    # A frozen overlay is a separate, single-file project. No other part of
-    # the execution tree can originate from its repository.
     expected = baseline if overlay is None else {}
     require(digest is not None and observed == expected | {enrolled: digest},
             "change outside enrolled host source")

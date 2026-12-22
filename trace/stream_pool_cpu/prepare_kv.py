@@ -17,7 +17,6 @@ else:
 
 
 def prepare(root, archive, revision):
-    """Bind the selected baseline once, before the project is given to the optimizer."""
     profile = task.load(task.HERE / "profile.json")
     profile.update(revision=revision, archive=sha256(archive), edits={})
     with tempfile.TemporaryDirectory() as directory:

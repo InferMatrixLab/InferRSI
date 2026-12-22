@@ -13,7 +13,6 @@ from inferrsi.harness.records.atomic_json import durable_write_json
 if __package__:
     from . import kv_scope, replay, task
 else:
-    # An isolated interpreter ignores the candidate workspace on PYTHONPATH.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import kv_scope
     import replay
@@ -26,7 +25,6 @@ NOTICE = "Synthetic contract data, not a hardware result"
 
 
 def cases(spec):
-    """Exercise writes after a shared hit and an asymmetric release with one live reader."""
     shared, = task.scenarios("shared", spec)
     release = shared | {"id": "release", "trigger": "shared_release"}
     first = shared["requests"]["A"]
@@ -75,25 +73,24 @@ def evaluate(candidate, inputs, root, evidence, overlay):
 
 
 def precheck(candidate, inputs, result, *, overlay=False):
-    """Publish only conclusive booleans. Missing observations must not reject the candidate."""
     raw = result.with_name("kv-observations.json")
     evidence = {"notice": NOTICE, "S2": "INCONCLUSIVE", "reason": "interrupted"}
     durable_write_json(raw, evidence)
     try:
         with tempfile.TemporaryDirectory() as directory:
             verdict, reason = evaluate(candidate, inputs, Path(directory), evidence, overlay)
+        admission.require(verdict in {"PASS", "FAIL", "INCONCLUSIVE"}, "unknown KV verdict")
         evidence.update(S2=verdict, reason=reason)
     except Exception as error:
-        # Preserve the failure before crossing the public service protocol boundary.
         evidence["reason"] = str(error) if isinstance(error, ValueError) else type(error).__name__
         if hasattr(error, "audit"):
             evidence["incomplete_run"] = error.audit
             if error.audit["timed_out"]:
                 evidence["reason"] = "worker timeout"
-    durable_write_json(raw, evidence)
-    if evidence["S2"] not in {"PASS", "FAIL"}:
+        durable_write_json(raw, evidence)
         return 2
-    durable_write_json(result, {"status": "completed", "passed": evidence["S2"] == "PASS"})
+    durable_write_json(raw, evidence)
+    durable_write_json(result, {"status": "completed", "passed": verdict != "FAIL"})
     return 0
 
 

@@ -43,14 +43,17 @@ changes inside the listed allocation, sharing and release methods of
 `SingleTypeKVCacheManager`. It compares the rest of the Python syntax tree,
 including signatures and decorators, and checks names, calls and attributes in
 changed methods against the host operations. Approved global names must retain
-their global binding, including inside comprehensions. Each method call must
-match its reference receiver or an allowed operation on a known collection.
+their global binding, including inside comprehensions. The policy checks
+assignment targets as well as lexical scopes because Python 3.12 can inline
+a comprehension and expose only the outer name in the symbol table.
+Each method call must match its reference receiver or an allowed operation
+on a known collection.
 For example, `pool = self.block_pool` preserves the pool's operations, while
 `pool = blocks[0]` does not establish a pool. A second binding anywhere in
 the method invalidates that alias. Local variables, branches, loops, comments
 and formatting can change without registering candidate digests.
-New imports, dynamic calls, device access and changes to
-other files or interfaces stop admission. Unclassified changes remain
+New imports, dynamic calls, device access and changes to other files or
+interfaces stop admission. Unclassified changes remain
 `INCONCLUSIVE`. The worker receives the verified snapshot. Its file digests
 bind observations to the actual candidate.
 
@@ -72,15 +75,22 @@ task command once. No separate submission or round is created.
 
 The worker receives no lease, model weights or service session. An independent
 ledger checks prefix identity, writes and release while another reader is live.
-For a completed check the command exits zero and writes `status` and `passed`
-to `result.json`. The [service executor](../../src/inferrsi/harness/executor/serving/_attempt.py)
-reads this document and skips service startup and measurement when
-`passed` is false. Only an observed violation returns false.
-A missing trigger, incomplete audit,
-unknown edit or runtime failure exits nonzero without a boolean result, so
-Harness retains an inconclusive attempt. The sibling `kv-observations.json`
-holds the reason and available raw observations. If the outer deadline kills
-the command, use the Harness execution record alongside the interruption marker.
+The task records the S2 verdict and its reason in `kv-observations.json`.
+The [service executor](../../src/inferrsi/harness/executor/serving/_attempt.py)
+uses `passed` in `result.json` to decide whether the current round may continue.
+
+| KV observation | S2 | Command receipt | Next step |
+| --- | --- | --- | --- |
+| Checks exercised successfully | `PASS` | Exit 0, `passed: true` | Continue to the remaining checks. |
+| Confirmed violation | `FAIL` | Exit 0, `passed: false` | Reject the candidate before service startup or measurement. |
+| Audited replay returned an inconclusive observation, such as a missing trigger | `INCONCLUSIVE` | Exit 0, `passed: true` | Let downstream evaluation decide the round. |
+| Admission, isolation, audit or execution failed | `INCONCLUSIVE` | Nonzero exit, no boolean receipt | Stop before dispatch and leave the round open for recovery. |
+
+An inconclusive observation remains inconclusive even if later service
+measurements and quality checks pass. Only the recorded S2 verdict can
+establish KV coverage. None of these paths allocates a second round.
+If the outer deadline kills the command, use the Harness execution record
+alongside the interruption marker.
 
 ## Reproduce the controls
 
@@ -91,6 +101,8 @@ INFERRSI_KV_CPU_INPUTS="<inputs>" python -m pytest tests/apps/test_stream_pool_k
 The command test checks normal shared reads, distinct writable suffixes and
 retention after the first owner finishes. Separate disposable copies alias a
 different prefix, overwrite a shared block or free a live reader's block. Each
-must fail for its specific reason. A single-slot run deliberately prevents
-concurrent sharing and must stay inconclusive. Fault copies pass through the
-same source admission as ordinary candidates before the isolated replay.
+must fail for its specific reason. A single-slot replay prevents concurrent
+sharing and must retain `INCONCLUSIVE` while allowing the next check.
+Fault copies pass through the same source admission as ordinary candidates.
+The managed-service tests substitute synthetic observations for replay and
+exercise the actual command receipt, service lifecycle and round accounting.

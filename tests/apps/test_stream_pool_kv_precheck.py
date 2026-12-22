@@ -1,5 +1,3 @@
-"""Exercise the command boundary without granting ordinary CI access to engine resources."""
-
 import io
 import json
 import os
@@ -17,6 +15,8 @@ from inferrsi.harness.evaluator import service_precheck_passed
 from inferrsi.harness.executor.trials.external import execute_trial
 from inferrsi.harness.manager.stream_pool import admission
 from inferrsi.harness.records.artifact_primitives import sha256
+from tests.fixtures.service_reuse import begin, settings, submit
+from tests.fixtures.service_reuse import campaign as campaign
 
 INPUTS = os.environ.get("INFERRSI_KV_CPU_INPUTS")
 live = pytest.mark.skipif(not INPUTS, reason="opt-in isolated vLLM CPU environment")
@@ -38,7 +38,7 @@ EDIT = BASELINE.replace(
 
 
 @pytest.mark.parametrize("edit", [
-    EDIT, BASELINE + b"# Clarify host behavior\n",
+    EDIT, BASELINE + b"#\n",
     EDIT.replace(b"return out", b"return [block for block in out]"),
     EDIT.replace(b"return out", b"return [out[i] for i in range(len(out))]"),
     EDIT.replace(b"self.block_pool.free_blocks(",
@@ -152,9 +152,10 @@ def test_kv_baseline_belongs_to_the_task(tmp_path, project):
 
 @pytest.mark.parametrize("verdict,reason,expected", [
     ("PASS", "covered", True), ("FAIL", "shared_prefix_write", False),
-    ("INCONCLUSIVE", "trigger not exercised", None), (None, "TimeoutError", None),
+    ("INCONCLUSIVE", "trigger not exercised", True), (None, "TimeoutError", None),
+    ("UNKNOWN", "unknown KV verdict", None),
 ])
-def test_ambiguity_is_never_a_boolean_rejection(tmp_path, monkeypatch, verdict, reason, expected):
+def test_kv_receipt_controls_dispatch(tmp_path, monkeypatch, verdict, reason, expected):
     def evaluate(*args):
         if verdict is None:
             raise TimeoutError()
@@ -164,13 +165,61 @@ def test_ambiguity_is_never_a_boolean_rejection(tmp_path, monkeypatch, verdict, 
     result = tmp_path / "result.json"
     assert kv.precheck(tmp_path, tmp_path, result) == (2 if expected is None else 0)
     raw = json.loads((tmp_path / "kv-observations.json").read_text())
-    assert (raw["S2"], raw["reason"]) == (verdict or "INCONCLUSIVE", reason)
+    assert raw["S2"] == ("INCONCLUSIVE" if expected is None else verdict)
+    assert raw["reason"] == reason
     if expected is None:
         assert not result.exists()
     else:
         receipt = json.loads(result.read_text())
         assert receipt == {"status": "completed", "passed": expected}
         assert service_precheck_passed(receipt) is expected
+
+
+@pytest.mark.parametrize("s2,quality,verdict", [
+    ("FAIL", 1, "FAIL"),
+    ("INCONCLUSIVE", 1, "PASS"),
+    ("INCONCLUSIVE", 0, "FAIL"),
+    ("timeout", 1, "INCONCLUSIVE"),
+])
+def test_managed_kv_precheck_uses_one_round(tmp_path, campaign, project, s2, quality, verdict):
+    protocol = tmp_path / "protocol"
+    shutil.copytree(project.parent / "protocol", protocol, dirs_exist_ok=True)
+    shutil.copy(Path(__file__).parents[1] / "fixtures/stream_pool/kv_case.py", protocol)
+    config = settings()
+    config["commands"]["precheck"] = [
+        "{python}", "-I", "-B", "{protocol}/kv_case.py",
+        "{candidate}", "{baseline}", "{result}", s2,
+    ]
+    campaign["config"].write_text(json.dumps(config))
+    begin(campaign)
+    interrupted = s2 == "timeout"
+    result = submit(campaign, version="candidate", a=80, b=80, quality=quality,
+                    expected=2 if interrupted else 0)
+    attempt = result["latest_observation"]
+    assert attempt["assessment"]["verdict"] == verdict
+    assert result["allocated_rounds"] == attempt["round_number"] == 1
+    assert result["completed_rounds"] == (0 if interrupted else 1)
+    directory = campaign["root"] / attempt["path"]
+    raw = json.loads((directory / "execution/precheck/kv-observations.json").read_bytes())
+    assert raw["S2"] == ("INCONCLUSIVE" if interrupted else s2)
+    execution = attempt["execution"]
+    precheck, = (step for step in execution["steps"] if step["id"] == "precheck")
+    if interrupted:
+        assert raw["reason"] == "TimeoutError"
+        assert precheck["returncode"] == 2 and "result" not in precheck
+    else:
+        assert precheck["result"] == {"status": "completed", "passed": s2 != "FAIL"}
+    if s2 == "INCONCLUSIVE":
+        stages = [step["id"] for step in execution["steps"] if step["status"] == "completed"]
+        assert stages.count("service") == 1 and "measure-001" in stages and "quality" in stages
+        assert execution["measurements"] is not None
+        assert attempt["assessment"]["quality_passed"] is bool(quality)
+    else:
+        assert all(step["id"] == "precheck" or step["status"] == "skipped"
+                   for step in execution["steps"])
+        assert execution["measurements"] is None
+        assert not (directory / "service/owner.json").exists()
+        assert not (directory / "events.jsonl").exists()
 
 
 @pytest.mark.parametrize("body,reason", [
@@ -261,11 +310,8 @@ def test_real_precheck_command(tmp_path, runtime, overlay):
     ("alias", "block_alias"), ("overwrite", "shared_prefix_write"),
     ("release", "active_block_reclaimed"), ("missing", "trigger not exercised"),
 ])
-def test_single_fault_on_a_disposable_copy(tmp_path, runtime, fault, reason):
-    inputs, candidate, profile = runtime
-    source = tmp_path / "trusted"
-    task.unpack(inputs / "vllm.tar.gz", source, profile)
-    (tmp_path / "session").mkdir()
+def test_single_fault_on_a_disposable_copy(tmp_path, runtime, fault, reason, monkeypatch):
+    inputs, candidate, _ = runtime
     scenarios = kv.cases(json.loads((tmp_path / "frozen/scenarios.json").read_bytes()))
     case = scenarios[int(fault == "release")]
     path = candidate / kv.SOURCE
@@ -285,9 +331,12 @@ def test_single_fault_on_a_disposable_copy(tmp_path, runtime, fault, reason):
         anchor = "\n" + site + "\n"
         assert body.count(anchor) == 1
         path.write_text(body.replace(anchor, anchor + edit + "\n"))
-    proof = admission.admit_host_snapshot(source, candidate, kv.SOURCE, kv_scope.validate)
-    run = kv.observe(inputs, tmp_path, source, profile, [case], proof["candidate"])
-    row, = run["observations"]["cases"]
-    assert row["verdict"] == ("INCONCLUSIVE" if fault == "missing" else "FAIL"), row
-    assert row["reason"] == reason
-    assert sha256(path) == proof["candidate"]
+    monkeypatch.setattr(kv, "cases", lambda spec: [case])
+    result = tmp_path / "result.json"
+    assert kv.precheck(candidate, inputs, result) == 0
+    raw = json.loads((tmp_path / "kv-observations.json").read_bytes())
+    row, = raw["run"]["observations"]["cases"]
+    assert row["verdict"] == raw["S2"] == ("INCONCLUSIVE" if fault == "missing" else "FAIL")
+    assert row["reason"] == raw["reason"] == reason
+    assert sha256(path) == raw["S0"]["candidate"]
+    assert json.loads(result.read_bytes()) == {"status": "completed", "passed": fault == "missing"}
