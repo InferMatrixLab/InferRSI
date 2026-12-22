@@ -65,22 +65,6 @@ class CatalogTests(unittest.TestCase):
                     self.assertTrue(source["locator"].strip())
                 if record["repo"] in SOURCE_REPOSITORIES:
                     repo = SOURCE_REPOSITORIES[record["repo"]]
-                    if source.get("type") == "diagnostic_report":
-                        # The archived report supplements the upstream code. It cannot
-                        # replace it or count as a measurement from the target engine.
-                        self.assertEqual(record["schema_version"], 2)
-                        self.assertEqual(
-                            record["id"],
-                            "vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap",
-                        )
-                        self.assertEqual(source["url"], (
-                            "https://github.com/InferMatrixLab/InferRSI/blob/"
-                            f"{source['commit']}/evidence/drama3-b300-scale150/"
-                            "results/diagnostic-lessons.md"
-                        ))
-                        self.assertRegex(source["content_sha256"], r"^[0-9a-f]{64}$")
-                        self.assertNotIn("trial", source)
-                        continue
                     self.assertTrue(source["url"].startswith((
                         f"https://github.com/{repo}/", f"https://api.github.com/repos/{repo}/",
                     )))

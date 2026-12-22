@@ -309,7 +309,7 @@ def check_legacy_knowledge(checkout):
     # A development wheel carries the author files. It has no release grant
     # that would allow whole-Record reads or unscoped recommendations.
     records = authored_records(library)
-    assert len(records) == 49 and all(row["schema_version"] == 2 for row in records)
+    assert len(records) == 45 and all(row["schema_version"] == 2 for row in records)
     assert not knowledge_records(include_skill_views=False)
     reader = KnowledgeReader()
     for row in records:
