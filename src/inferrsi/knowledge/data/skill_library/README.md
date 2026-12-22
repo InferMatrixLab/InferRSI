@@ -37,14 +37,23 @@ inferrsi skills show ascend-graph-mode
 inferrsi skills resource inference-optimization-casebook cases/qwen-ascend-rejected-directions.md
 ```
 
-The runtime catalog links each
-registered procedure through `skill_documents.original`. Core catalog reads do
-not require the optional YAML parser:
+The runtime catalog links each registered procedure through
+`skill_documents.original`. In a sealed release, `inferrsi knowledge find`
+browses Tasks and references. To inspect a registration, list records, open
+its metadata by ID and read the material. These catalog reads need no YAML
+parser.
 
 ```bash
-inferrsi knowledge list --repo-type inferrsi --backend ascend
-inferrsi read inferrsi.ascend.skills.ascend_graph_mode --material
+inferrsi knowledge find --records --repo-type inferrsi --backend ascend
+inferrsi knowledge read inferrsi.ascend.skills.ascend_graph_mode --metadata
+inferrsi knowledge read inferrsi.ascend.skills.ascend_graph_mode --material
 ```
+
+Use `inferrsi find QUERY` and `inferrsi read REF` for ranked search and
+single reads. Follow the chosen hit's complete `read_args` to keep its source
+and revision. For local Skills and Cases, `--skill-root` points to the library.
+For [Record decisions](records/README.md), `--checkout` points to the
+InferRSI repository root.
 
 An explicit `inferrsi skills --root <path>` selects a custom flat tree or a
 categorized library with `skill-index.json`. Backend scope does not certify
@@ -192,12 +201,13 @@ with their original inspection dates and source pins.
 See the [collection overview](workflows/research/inference-engine-research/references/overview.md),
 [import boundaries](workflows/research/inference-engine-research/references/import.md) and
 [Strata design-space analysis](systems/engines/strata/references/design-space-analysis.md).
-Catalog records link detailed procedures through `skill_documents.en`;
-`knowledge show` and `context` retain these package-relative pointers.
+Catalog records link detailed procedures through `skill_documents.en`.
+Inspect these package-relative pointers with `knowledge read ID --metadata`
+or export cited Markdown with `knowledge read --format markdown`.
 
 ```bash
-inferrsi find Radix --repo-type sglang
-inferrsi context --repo-type vllm --backend cuda --scenario llm.serving
+inferrsi knowledge find Radix --repo-type sglang
+inferrsi knowledge read --format markdown --repo-type vllm --backend cuda --scenario llm.serving
 ```
 
 For an installed wheel, locate a document without assuming a checkout path:

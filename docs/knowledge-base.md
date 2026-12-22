@@ -199,6 +199,14 @@ a fixed snapshot does not need a live upstream or a previous release.
 
 ### Scoped decisions for Record v2
 
+To check a change before packaging it, run
+`inferrsi knowledge find QUERY --checkout . --purpose mechanism --conditions target.json --json`
+from the repository root. Choose the purpose that fits the question. Evidence
+for a mechanism alone cannot establish an effect or justify an action.
+Follow a hit's complete `read_args` to recheck the decision on the same source.
+The [source and release rules](knowledge-operations.md#ask-which-record-items-apply)
+explain when a new Find is required.
+
 The [decision reader](../src/inferrsi/knowledge/atomic/decision_view.py) takes
 an immutable generation, reviewed item revisions and a grant-checked source
 opener. A question supplies a purpose and target fields. The host supplies
@@ -412,12 +420,18 @@ retained Apple feasibility/header-inventory research. Its source-derived
 candidate state and imported header observations remain separate from native
 execution, media quality, target memory and performance qualification.
 
-Use `inferrsi knowledge list --repo-type inferrsi --limit 100` to list installed
-package records in stable ID order. A text query uses Find to rank eligible
-package records and returns the original catalog JSON. `knowledge show` reads
-that JSON by exact ID. Catalog JSON and full package bundle reads need no YAML
-parser. `inferrsi read inferrsi.ascend.skills.ascend_graph_mode --material` reads
-the record with its retained library dependency resources. Frontmatter-based
+In a sealed release, `inferrsi knowledge find` browses Tasks and references.
+Use `inferrsi knowledge find --records --repo-type inferrsi --limit 100` for
+inventory in stable ID order and `inferrsi knowledge read ID --metadata` for
+one catalog entry. To rank eligible hits, use `inferrsi knowledge find QUERY`
+and choose which to read. The short forms `inferrsi find QUERY` and
+`inferrsi read REF` remain available for search and single reads.
+Decision-only Records require a [scoped decision](#scoped-decisions-for-record-v2)
+to deliver content.
+
+Catalog JSON and full package bundle reads need no YAML parser.
+`inferrsi knowledge read inferrsi.ascend.skills.ascend_graph_mode --material`
+opens the record with its retained library dependency resources. Frontmatter-based
 `skills list`, `show`, `resource` and `reference` use PyYAML, a core dependency.
 The `skills` extra remains available as a compatibility alias.
 An explicit `--skill-root src/inferrsi/knowledge/data/skill_library` exposes the checkout
@@ -465,7 +479,7 @@ missing gain, resource failure, confounding, missing integration and analytical
 rejection. Confirm a new root cause with its own evidence. A retry needs its
 own authorized scope and frozen controls. Cases do not change PASS / FAIL /
 INCONCLUSIVE, promote a candidate, resume paused work or automatically route
-tasks. [Collect examples](knowledge-operations.md#retrieve-diagnostic-options)
+tasks. [Read examples](knowledge-operations.md#retrieve-diagnostic-options)
 and the existing search-policy references expose the records explicitly.
 
 ## Implemented operations and bounded follow-ups

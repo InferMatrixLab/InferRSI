@@ -1,10 +1,9 @@
-# Normalized reads and Collect
+# Finding and reading knowledge
 
 This is the K2 read slice of the [knowledge base contract](knowledge-base.md).
 Existing imported engine catalog IDs remain unchanged; the migrated skill catalog
-uses backend-scoped `inferrsi.<backend>.skills.*` IDs. The operations are available as the
-`collect` / `read` / `resource` CLI commands and as the Python interface below;
-neither requires a conversation or workflow object.
+uses backend-scoped `inferrsi.<backend>.skills.*` IDs. The standalone CLI
+and the Python reader below work without a conversation or workflow object.
 
 ```python
 from pathlib import Path
@@ -19,26 +18,43 @@ source = reader.resource(item["ref"], "playbooks/measurement/calibrate-serving-s
 
 ## CLI access
 
-Use `knowledge list` and `knowledge show` to inspect catalog records by ID.
-In a sealed release, `knowledge navigation` opens the L0 Task and reference
-directory, and `read --task <task>` opens the full Task procedure.
+Use `inferrsi knowledge find` to discover material and `inferrsi knowledge read`
+to open or write it. The Agent chooses the query, hits and files to read.
+For ranked search and single reads, `inferrsi find QUERY` and
+`inferrsi read REF` remain stable short forms. Pass a chosen hit's
+`read_args` unchanged to the same launcher. For optional file browsing and
+citation in a session, see [`knowledge directory`](#ranked-discovery-and-budgeted-context).
 
-For discovery, use `find` and follow the hit's pinned `read_args` with `read`.
-Use `collect` to take a batch of known materials, `read --resource <path>` to
-open a named attachment, or `resource` to export its raw bytes. The
-[operation guide](operations.md) lists the flags. The
-[knowledge README](../src/inferrsi/knowledge/README.md) maps those reads to
-the authored files and the release snapshot.
-The package catalog is available by default. Select a custom library with
-`--skill-root` or select the bundled library with `--installed-library` on
-`collect`, `read`, `resource` or `collect --archive DIR --capture-id ID`. The read-only
-`--store` option requires the store's recorded skills root if one was configured.
-`resource` takes the
-revision returned by `collect` or `read` and writes bytes to `--output`.
+| Intent | Command after `inferrsi` |
+| --- | --- |
+| Browse L0 Tasks and references in a sealed release without writing a session | `knowledge find` |
+| Open the full Task procedure | `knowledge read --task TASK` |
+| List records in ID order or inspect one entry | `knowledge find --records --backend ascend --json` or `knowledge read ID --metadata` |
+| Rank hits for a question | `knowledge find QUERY --json` |
+| Assemble known items in the requested order | `knowledge read --id REF1 --id REF2 --json` |
+| Write cited Markdown | `knowledge read ID1 ID2 --format markdown --output notes.md` |
+| Write the exact bytes of a pinned resource | `knowledge read REF --resource PATH --revision REV --output FILE` |
+
+For Markdown, use positional record IDs or supply both `--repo-type` and
+`--backend` with optional filters. Omit `--output` to print the text.
+For a UTF-8 attachment in a single read, use `read REF --revision REV --resource PATH`.
+Keep the source options and revision from the original read for raw output.
+
+The package catalog is available by default. For Skill and Case reads,
+batches and raw files, use `--skill-root DIR` for a custom
+library or `--installed-library` for the bundled one. A read-only `--store`
+requires the store's recorded Skills root if one was configured. See the
+[operation guide](guides/operations.md) for flags and the
+[knowledge README](../src/inferrsi/knowledge/README.md) for source layout.
 
 ```bash
-inferrsi find 'Ascend OOM after caching per-step masks' --kinds case
+inferrsi knowledge find 'Ascend OOM after caching per-step masks' --kinds case
 ```
+
+Older scripts can still call `knowledge navigation`, `knowledge list`,
+`knowledge show`, `collect`, `context`, `resource` and `catalog-select`.
+These aliases forward to the same operations. Historical receipts can retain
+the original operation names.
 
 Direct reads of checkout Skill bodies require PyYAML, a core dependency (the
 `skills` extra remains a compatibility alias). On an install without PyYAML, `find`
@@ -47,32 +63,53 @@ Package-only operations and direct Case reads also work without it.
 
 ### Ask which Record items apply
 
-This path requires a sealed release containing Record v2. The existing v1
-snapshot does not supply scoped decisions. A v2 inventory entry marked
-`requires_decision` identifies a Record without exposing its original text.
+Ask a specific question about Record v2 with `--purpose`. An inventory entry
+marked `requires_decision` identifies a Record without exposing its original
+text. Ordinary checkout searches exclude decision-only bodies. A v1 snapshot
+cannot supply scoped decisions.
 
-For example, save the target facts in a UTF-8 file `target.json`.
+For example, save the known target facts in a UTF-8 file `target.json`.
 
 ```json
-{"backend":"ascend","hardware":"910B1","engine_version":"0.28.0"}
+{"model":"MiniMax-H3","backend":"ascend","engine_version":"0.30.0"}
 ```
 
+From the InferRSI repository root, check the local explanation of KV placement.
+
 ```bash
-inferrsi find cache --purpose action --conditions target.json --json
+inferrsi knowledge find 'MiniMax-H3 reference KV placement across Ulysses ranks' \
+  --checkout . --purpose mechanism --conditions target.json --json
 ```
 
 Choose one use from `observation`, `mechanism`, `effect`, `quality`, `procedure`
-and `action`. Omit unknown facts or set them to null. A supplied `--backend`
-must agree with the file. The reader supplies the clock. A decision request
-only searches the sealed Records. It cannot fall back to a checkout, an
-external service, an attachment or the original prose.
+and `action`. To ask what to do, use `--purpose action`. Omit unknown facts
+or set them to null. A supplied `--backend` must agree with the file.
+The reader supplies the clock.
+
+A standalone CLI loaded from an unsealed source tree can infer that tree
+for a decision. An installed release defaults to its sealed generation.
+Changing the working directory leaves the default source unchanged.
+Use `--checkout DIR` to select an InferRSI repository root explicitly.
+The reader opens local Record data offline. A failed read never switches
+sources, and a local decision grants no release or session access.
+
+Explicit `--checkout` requires a standalone `--purpose` or a matching pinned
+decision read. Keep it separate from managed sessions, plugin hosts,
+generation overrides, `--skill-root`, `--installed-library`, `--store`,
+external sources and historical reads.
 
 Pass the selected hit's entire `read_args` array to the same launcher.
-Standalone reads carry the binding in the arguments. With `--session`, Read
-uses the registered search. Either way, Read rechecks authorization, target,
-purpose, generation and current eligibility. Repeat Find for a new target.
-WorkSwarm's `inferrsi_find` takes `purpose` and a `conditions` object directly.
-Pass its exact `read.target` to `inferrsi_read`.
+A checkout hit pins the absolute `--checkout` root, qualified reference,
+`--revision` and `--decision-binding`. The snapshot covers the actual bytes
+of the Records and their dependencies, including uncommitted edits and
+untracked Records. The binding keeps the original target facts and purpose
+across working directories. Repeat Find if any Record changes, the root
+moves or you need different facts or a different purpose. Read rechecks
+the binding, source, access and current eligibility.
+
+With `--session`, decisions use the installed generation and the registered
+search. WorkSwarm's `inferrsi_find` takes `purpose` and a `conditions` object
+directly. Pass its exact `read.target` to `inferrsi_read`.
 
 Inspect `decision_view` and `decision_receipt` together. An expired item can
 disappear between calls. If a byte limit cannot fit the item with its
@@ -81,9 +118,10 @@ prepared for delivery. It cannot establish that a model consumed the text.
 Ordinary receipts identify source and view bytes by digest. See
 [service reuse](guides/service-reuse-campaigns.md) for verification by value.
 
-The same options work with `knowledge list --json`, `knowledge show <id>`,
-`context`, `collect`, `catalog-select` and direct pinned `read`. For an
-authorized audit of a v2 original, use the separate standalone command
+The same decision options apply to `knowledge find --records --json`,
+`knowledge read ID --metadata`, batches, cited Markdown, catalog selection
+and direct pinned reads. To audit an original in a sealed release with the
+required authorization, use a separate standalone
 `inferrsi read package:<id> --revision <revision> --layer L3 --history`.
 Never substitute this historical text for a current decision.
 
@@ -135,8 +173,9 @@ an evidence level of `guidance`. A projected field may be empty or null.
 
 `next_read_args` opens the original L2 body at the same revision. When the
 declaration lives separately, `source_read_args` opens it (the original
-`case.json`, a legacy Skill sidecar, or Store metadata). Use `resource` with
-the same reference, revision and source options for L3 attachment bytes.
+`case.json`, a legacy Skill sidecar, or Store metadata). Use
+`knowledge read REF --resource PATH --revision REV --output FILE` with
+the same source options for the raw attachment bytes.
 Python callers can use
 `reader.read_decision_card(ref, revision=revision, finding=selector, max_bytes=limit)`.
 For a Skill or Record omit `finding`.
@@ -215,16 +254,25 @@ or duplicate Case ID.
 
 ## Ranked discovery and budgeted context
 
-Use `find QUERY` to rank Cases, Skills and Records. Its result contains hits and
-commands to open them. Following a hit's `read_args` returns the primary body.
+Use `knowledge find QUERY` to rank Cases, Skills and Records. Its result contains
+hits and commands to open them. Following an ordinary hit's `read_args` returns
+the primary body. A decision hit returns only the scoped view.
 A linked procedure, example or data file can be read separately by its exact
 resource path and revision. An ordinary search or body read does not request
 the owner's attachment bundle.
 
-For an optimization question, use the same search within the campaign:
+To choose from a full [catalog](catalog-selection.md), run
+`inferrsi knowledge find QUERY --catalog`. When selection is requested, the
+Agent reviews the cards and supplies a JSON file with `snapshot_id` and
+`selections`. Run `inferrsi knowledge read --catalog QUERY --selection picks.json`
+with the same query, source, filters, purpose and target facts. Refresh a stale
+snapshot and select again. If the catalog exceeds its input budget, follow
+the returned Find fallback on the same source.
+
+For a campaign search, set `SESSION` to the session directory.
 
 ```sh
-inferrsi find "fixed seed diffusion baseline" --session <dir>
+inferrsi knowledge find "fixed seed diffusion baseline" --session "$SESSION"
 ```
 
 Run the emitted scoped `read` for the relevant hit. The session records the
@@ -233,7 +281,21 @@ bytes even when it returns hits. Each operation returns its campaign-relative
 receipt in `reference.path`. An empty resource produces an `empty_context`
 receipt for audit. A round can cite a scoped read that returned content.
 Historical captures remain available for reviewing and replaying old rounds.
-New rounds require a scoped read receipt.
+For a round, pass the delivered context's `reference.path` to `--knowledge-ref`.
+
+An Agent can also inspect authorized files directly when the session permits it.
+Enable guidance for both commands and choose a file from the read-only directory.
+
+```sh
+INFERRSI_AGENT_GUIDANCE=1 inferrsi knowledge directory --session "$SESSION"
+INFERRSI_AGENT_GUIDANCE=1 inferrsi knowledge directory --session "$SESSION" --cite "$ID/$FILE"
+```
+
+Set `ID` to the returned directory ID and `FILE` to the selected file's
+path relative to that directory.
+Register only files actually used. Cite the resulting `delivered_context`
+via its `reference.path`. The directory inventory and search receipts alone
+cannot serve as delivered material.
 
 To follow a link in the primary body,
 append the path as printed, for example `--resource references/benchmark-commands.md`,
@@ -274,15 +336,16 @@ and search reference under that campaign’s fingerprint-free protocol. Historic
 receipts remain readable; a search made before source retention must be repeated
 before it can supply new reads.
 
-Use `collect` to assemble a batch when the identities are already known. Without
-IDs it enumerates available items in qualified identity order. Explicit IDs
+Use `knowledge read --id REF` to assemble a batch of known materials.
+Pin an item with `--revision REF=REV`. Without IDs, `knowledge read --json`
+enumerates available items in qualified identity order. Explicit IDs
 retain caller order, subject to filters, revision availability and `--limit`.
 `--relevance` with explicit IDs can prioritize optional files within those
 bundles. A store attached to this reader supplies its retained revisions. See
 the [store read and revision rules](knowledge-store.md).
 
 ```sh
-inferrsi collect --id package:inferrsi.ascend.skills.ascend_graph_mode \
+inferrsi knowledge read --id package:inferrsi.ascend.skills.ascend_graph_mode \
   --id package:inferrsi.ascend.skills.ascend_device_health \
   --context-bytes 65536 --json
 ```
@@ -290,12 +353,18 @@ inferrsi collect --id package:inferrsi.ascend.skills.ascend_graph_mode \
 A Harness candidate generator can request a reproducible input file for a
 question. It selects pins with Find, packs the primary bodies in rank order up
 to the input limit, then uses any remaining bytes for supporting resources.
-Its manifest identifies the bytes delivered and the omissions. Manual
-`collect --archive DIR --capture-id ID --id REF` saves an exact bundle snapshot.
+Its manifest identifies the bytes delivered and the omissions.
+
+For a manual capture in a directory initialized by `inferrsi evidence init`,
+use `inferrsi knowledge read --archive DIR --capture-id ID --id REF`.
+Supply both archive flags and a fresh capture ID. Add `--revision REF=REV`
+to pin the requested bundle. Use `--skill-root` or `--store` for manual
+capture when a sealed generation is installed. Checkout decisions cannot
+be archived this way.
 
 This explicit bundle operation has its own byte cap. The published context
 for an indexed Skill includes its declared references, notices and licenses.
-If the body and required files together exceed the cap, `collect` reports
+If the body and required files together exceed the cap, the batch reports
 `context_limit` for that bundle. Its `record.json` package entrypoint remains
 available with `--material`.
 
@@ -313,8 +382,9 @@ entire file. A `skill-procedure` locator delivers the complete procedure and hos
 frontmatter, omitting the structured `metadata.inferrsi` block from prompt
 context. Its `source_sha256` covers the entire file, and `source_byte_ranges`
 lists the half-open byte ranges whose concatenation reproduces the projection. Use the parent ref,
-revision and path with `resource` to reproduce the source bytes. The skill
-procedure, declared references, provenance readsets and owner licenses are mandatory.
+revision and path with `knowledge read REF --revision REV --resource PATH --output FILE`
+to reproduce the source bytes. The skill procedure, declared references,
+provenance readsets and owner licenses are mandatory.
 Licenses are retained along each required resource's skill/repository/framework
 directory ancestry inside the packaged library, including cross-skill prerequisites.
 Owner-local named license/notice files (including retained `*-LICENSE.md` and
@@ -331,7 +401,7 @@ a cue, Find ranks their filenames and text within the owner and only positive
 matches are eligible. An empty cue uses resource path order. The context's
 `omissions` list nonmatching, oversized, non-UTF-8 and ineligible resources
 such as scripts. Follow links to further material through
-the owning revision. Use exact `read` for the complete Bundle.
+the owning revision. Use `reader.read` in Python for the complete Bundle.
 
 The context budget sums exact UTF-8 resource-body bytes across owners in selected
 item order, counting a shared resource again if returned for another owner.
