@@ -44,7 +44,9 @@ def test_additive_negotiation_is_pure(monkeypatch, tmp_path, capsys, guidance):
     for verb in ("read", "find"):
         assert not selected(view, verb)["available"]
         assert selected(view, verb)["reason_code"] == "session_required"
-        assert selected(view, verb, "standalone_local")["effect"] == "read_only"
+        local = selected(view, verb, "standalone_local")
+        assert local["effect"] == "read_only"
+        assert local["requires"] == ["local_library"]
     view.pop("operation_modes")
     assert dict(view, protocol_minor=int(guidance)) == legacy
     scoped = call(capsys, *DISCOVER, "--session", "private")

@@ -33,7 +33,7 @@ def _contract(verb, mode):
         "input_schema": request,
         "output_schema": response,
         "requires_version": 1,
-        "requires": ["session", "policy", "remaining_budget"] if managed else ["local_generation"],
+        "requires": ["session", "policy", "remaining_budget"] if managed else ["local_library"],
     }
 
 

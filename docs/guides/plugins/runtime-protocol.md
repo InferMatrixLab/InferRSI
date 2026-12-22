@@ -61,7 +61,8 @@ are tracked separately from these runtime contracts.
 ## Opt in to Find and Read
 
 Ordinary local Find and pinned Read still work without a session or a new
-approval. Condition-aware record decisions (`--purpose`) need an installed
+approval. The `local_library` requirement includes a source checkout. Only
+condition-aware record decisions (`--purpose`) need an installed
 knowledge generation. Building a plugin with only the runtime does not create
 one. Use the same approved execution location throughout a lookup.
 
