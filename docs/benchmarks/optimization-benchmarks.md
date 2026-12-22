@@ -31,7 +31,8 @@ Before starting a session, use `inferrsi benchmarks list --iterative` to list
 installed tasks with an `optimization.py` file at the task package root.
 The current list contains `moe-forward-npu`, `qwen21-denoise-npu`,
 [`qwen4-35b-pd-decode-npu`](qwen4-35b-pd-decode-benchmark.md),
-[`qwen4-35b-ttft-npu`](qwen4-35b-ttft-benchmark.md), and
+[`qwen4-35b-ttft-npu`](qwen4-35b-ttft-benchmark.md),
+[`vllm-omni-minicpmo-duplex-npu`](engineering-benchmarks.md#minicpm-o-45-full-duplex-speech), and
 [`vllm-omni-qwen-image-npu`](engineering-benchmarks.md#qwen-image-21-turbo-http).
 TTS currently exposes its single-candidate task entry.
 
