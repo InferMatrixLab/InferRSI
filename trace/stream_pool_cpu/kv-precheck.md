@@ -57,6 +57,79 @@ interfaces stop admission. Unclassified changes remain
 `INCONCLUSIVE`. The worker receives the verified snapshot. Its file digests
 bind observations to the actual candidate.
 
+## Cross-module host plans
+
+Add `--multi` to the preparation command for a new five-file project. Retain
+the entire `kv_cache/` directory. The frozen [task policy](host_kv.py)
+maps each basename to exactly one module under `vllm/v1/core/`. It permits
+any combination of changes to the following method bodies.
+
+| Module | Permitted host operations |
+| --- | --- |
+| `sched/scheduler.py` | Local prefix lookup, prefill reservation, cached request metadata |
+| `kv_cache_manager.py` | Prefix lookup eligibility, release and cache registration |
+| `single_type_kv_cache_manager.py` | Allocation size, allocation, removal and release |
+| `block_pool.py` | Cached lookup, allocation, touch, writable status and free count |
+| `kv_cache_utils.py` | Free-queue batch removal, prepend and append |
+
+The controller reads each regular file once and checks the exact project
+membership before opening the worker. Additional files, links, missing modules,
+mixed device changes, altered interfaces or uncertain call targets stop S0.
+The task reuses the L0 scheduler routing and changed-line analysis in memory.
+It checks methods against the original receiver and operation pairs, including
+calls across modules. For cached runner data it also preserves indirect call
+sites and iteration bindings. No candidate registration or separate screening
+command is needed. Existing L0 blocks, when enabled, still precede this command.
+
+Freeze the following `commands.precheck` in the service plan. Allow enough
+stage time for both replays, the inventory and isolation checks.
+
+```json
+["{python}", "-I", "-B", "{protocol}/host_kv.py", "{candidate}", "<inputs>", "{result}", "--seconds", "120", "--continue-on-coverage"]
+```
+
+Both workers use the same archive, prompt lengths, priorities and token
+tapes. The unmodified reference must exercise all five cases. Only then
+does the controller apply the previously checked bytes to the private
+source tree and start the candidate worker. The observer checks the six
+loaded module paths and independent file-open events. The ledger verifies
+chunked prefill, release with a live reader and shared reads. It runs the
+same two requests serially and under pressure with two slots and two usable
+blocks. On resumption it checks the prompt, prior output tokens, runner
+cursor and reconstructed block ownership. Final outputs must agree across
+the two schedules and with the reference.
+
+## Coverage continuation
+
+With the opt-in argument above, an audited candidate replay may return
+the following exact receipt after a coverage gap.
+
+```json
+{"status": "completed", "screening": "INCONCLUSIVE", "dispatch": "continue", "reason": "untriggered"}
+```
+
+The other eligible reasons are `insufficient_coverage` (missing runner rows
+or computed counts, or a batch limit) and `stage_timeout` (the inner budget
+expired at a scheduler boundary). The worker must exit cleanly with verified
+isolation. Missing identity, block evidence, an incomplete audit, a hard
+timeout or uncertain cleanup stops dispatch. A verified violation retains
+the regular `passed: false` result and consumes one round.
+
+Harness checks the outer deadline and client cleanup, then reserves one
+continuation in the attempt's exclusive `coverage-dispatch.json`. The next
+applicable step and the service retain their own checks. Count screening
+verdicts by `S2` in `kv-observations.json`, independently of the service
+assessment. A continuation never supplies required passing pool evidence.
+Omitting the flag keeps coverage gaps pending. The single-file command
+below and existing frozen plans retain their original behavior.
+
+Run the [isolated controls](../../tests/apps/test_stream_pool_host_kv.py)
+with the prepared CPU environment.
+
+```sh
+INFERRSI_KV_CPU_INPUTS="<inputs>" python -m pytest tests/apps/test_stream_pool_host_kv.py tests/harness/test_service_coverage.py
+```
+
 ## Attach to a service
 
 Use this argv for `commands.precheck`, substituting the absolute CPU input

@@ -14,7 +14,7 @@ from subprocess import SubprocessError
 from ... import evaluator
 from ...evaluator import service_evidence
 from ...records import service_io
-from ...records.atomic_json import atomic_write_json
+from ...records.atomic_json import atomic_write_json, durable_write_json
 from ..candidates import members, private_git_environment, retain
 from ..launch_records import LaunchRecord, observe
 from ._plan import cold_device, is_private_service_snapshot, retain_service_revision
@@ -101,6 +101,7 @@ def _execute_stages(
     from ..trials.external import execute_trial
 
     settings = plan["evaluation_settings"]
+    coverage = service_evidence.coverage_enabled(settings)
     conditions = pending["conditions"]
     config = conditions["effective_config"]
     source = directory / "candidate"
@@ -226,6 +227,12 @@ def _execute_stages(
         if managed_search:
             managed_search.client_cleanup_verified = False
 
+    def check_coverage_budget():
+        if time.monotonic() >= end or time.time() >= deadline:
+            raise TimeoutError("Coverage continuation exceeded the attempt deadline")
+        if cancellation is not None and cancellation.is_set():
+            raise ValueError("Coverage continuation cancelled")
+
     screening_unsettled = False
 
     def stage(name, *, bound=True, argv=None):
@@ -293,11 +300,12 @@ def _execute_stages(
                 before_runtime()
             trial_started = True
 
+        verify_client = searching or managed_search or device or (coverage and name == "precheck")
         options = {
             "include_cleanup": True,
             "cancellation": cancellation if name != "stop" else None,
             "before_spawn": before_spawn,
-        } if searching or managed_search or device else {}
+        } if verify_client else {}
         try:
             executed = execute_trial(
                 tuple(command(argv or settings["commands"][name.split("-")[0]])),
@@ -316,7 +324,7 @@ def _execute_stages(
             elif isinstance(error, Exception):
                 close_screening_stage("failed")
             raise
-        if (searching or managed_search or device) and executed["cleanup_verified"] is not True:
+        if verify_client and executed["cleanup_verified"] is not True:
             unverified_client_cleanup()
             if screening:
                 screening_unsettled = True
@@ -891,9 +899,16 @@ def _execute_stages(
             retain(workspace, source, fingerprint=False)
         if progress is not None:
             progress.enter("precheck")
+        dispatch = directory / "coverage-dispatch.json"
+        if coverage and dispatch.exists():
+            raise ValueError("Coverage continuation already dispatched for this attempt")
         precheck = stage("precheck", bound=False)
+        continuation = service_evidence.coverage_dispatch(settings, precheck, expected)
+        if continuation:
+            check_coverage_budget()
+            durable_write_json(dispatch, continuation, exclusive=True)
         probe = service_evidence.service_short_check(plan, pending) if not standalone else None
-        if not evaluator.service_precheck_passed(precheck):
+        if not continuation and not evaluator.service_precheck_passed(precheck):
             if progress is not None:
                 progress.fail_early(quality_state="skipped")
             skipped(("service", "measurement", "quality", "profile"), "precheck_rejected")
@@ -911,6 +926,8 @@ def _execute_stages(
             skipped(("service", "measurement", "quality", "profile"), probe_failure)
             record["assessment"] = evaluator.service_assessment("INCONCLUSIVE", probe_failure)
         else:
+            if continuation:
+                check_coverage_budget()
             if standalone and time.monotonic() >= capture_started + profile_timeout:
                 record["failed_stage"] = "service"
                 raise TimeoutError("Profiling timeout before service startup")

@@ -132,7 +132,13 @@ an unowned server behind is unsupported. `--evaluation-prefix`, when supplied,
 wraps this foreground service. Remote resource ownership needs its own project
 adapter; a bare pre-existing endpoint is insufficient.
 
-`precheck` writes `status: completed` and boolean `passed`. All other clients
+`precheck` normally writes `status: completed` and boolean `passed`. A new
+plan can opt into [coverage continuation](../../trace/stream_pool_cpu/kv-precheck.md#coverage-continuation)
+by freezing `--continue-on-coverage` as the last argument of the trusted
+precheck command. Only this plan accepts a coverage receipt without `passed`.
+The service assessment remains independent of the screening result.
+
+All other clients
 write an object with `status: completed` and `binding` equal to the attempt's
 request document. The adapter must derive the binding from the actual service,
 loaded code and configuration, rather than simply echoing supplied paths.

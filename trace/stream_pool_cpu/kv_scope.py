@@ -22,14 +22,14 @@ COLLECTIONS = {
 }
 
 
-def _split(data):
+def _split(data, owner, allowed):
     module = ast.parse(data)
     managers = [n for n in module.body if isinstance(n, ast.ClassDef)
-                and n.name == "SingleTypeKVCacheManager"]
+                and n.name == owner]
     require(len(managers) == 1, "missing or ambiguous KV manager")
     bodies = {}
     for method in managers[0].body:
-        if isinstance(method, ast.FunctionDef) and method.name in METHODS:
+        if isinstance(method, ast.FunctionDef) and method.name in allowed:
             require(method.name not in bodies, "ambiguous KV method")
             bodies[method.name] = copy(method)
             method.body = []
@@ -37,20 +37,21 @@ def _split(data):
     return ast.dump(module), bodies
 
 
-def _check_binding(name):
+def _check_binding(name, helpers):
     require(name not in FUNCTIONS, "unclassified KV call")
-    require(name not in GLOBALS, "shadowed KV global")
+    require(name not in GLOBALS and name not in helpers, "shadowed KV global")
 
 
-def _validate_scope(scope):
+def _validate_scope(scope, helpers):
     for symbol in scope.get_symbols():
         name = symbol.get_name()
         if symbol.is_global():
-            require(not symbol.is_referenced() or name in GLOBALS, "unclassified KV global")
+            require(not symbol.is_referenced() or name in GLOBALS or name in helpers,
+                    "unclassified KV global")
         else:
-            _check_binding(name)
+            _check_binding(name, helpers)
     for child in scope.get_children():
-        _validate_scope(child)
+        _validate_scope(child, helpers)
 
 
 def _nodes(method):
@@ -105,9 +106,24 @@ def _attribute_calls(method):
             yield _receiver(node.func.value, aliases), node.func.attr
 
 
-def validate(original, candidate):
-    surface, methods = _split(original)
-    changed, proposed = _split(candidate)
+def _runner_bindings(method):
+    aliases = _aliases(method)
+    bindings = Counter()
+    for node in _nodes(method):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if _receiver(node.func.value, aliases) is None:
+                bindings[ast.dump(node)] += 1
+        if isinstance(node, ast.For):
+            bindings[ast.dump(node.target), ast.dump(node.iter)] += 1
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            bindings[node.id] += 1
+    return bindings
+
+
+def validate(original, candidate, *, owner="SingleTypeKVCacheManager", allowed=None, helpers=()):
+    selected = METHODS if allowed is None else allowed
+    surface, methods = _split(original, owner, selected)
+    changed, proposed = _split(candidate, owner, selected)
     require(surface == changed, "change outside KV method bodies")
     nodes = [n for method in methods.values() for n in _nodes(method)]
     fields = COLLECTIONS | {n.attr for n in nodes if isinstance(n, ast.Attribute)}
@@ -117,13 +133,19 @@ def validate(original, candidate):
     calls.update((receiver, op) for method in methods.values()
                  for receiver, op in _attribute_calls(method) if receiver is not None)
     symbols = symtable.symtable(candidate, "<kv>", "exec")
-    manager, = [c for c in symbols.get_children() if c.get_name() == "SingleTypeKVCacheManager"]
+    manager, = [c for c in symbols.get_children() if c.get_name() == owner]
     scopes = {s.get_name(): s for s in manager.get_children()}
     for name, method in proposed.items():
         if ast.dump(methods[name]) == ast.dump(method):
             continue
-        _validate_scope(scopes[name])
-        require(all(call in calls for call in _attribute_calls(method)), "unclassified KV call")
+        _validate_scope(scopes[name], helpers)
+        runner = name == "_make_cached_request_data"
+        if runner:
+            require(_runner_bindings(method) == _runner_bindings(methods[name]),
+                    "unverified runner bindings")
+        for receiver, op in _attribute_calls(method):
+            require((runner and receiver is None) or (receiver, op) in calls,
+                    "unclassified KV call")
         for node in _nodes(method):
             require(not isinstance(node, (
                 ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal, ast.ClassDef,
@@ -131,10 +153,17 @@ def validate(original, candidate):
                 ast.Yield, ast.YieldFrom, ast.Await,
             )), "unclassified KV operation")
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                _check_binding(node.id)
+                _check_binding(node.id, helpers)
             if isinstance(node, ast.Attribute):
-                allowed = fields if isinstance(node.ctx, ast.Load) else writes
-                require(node.attr in allowed, "unclassified KV attribute")
-            if isinstance(node, ast.Call) and not isinstance(node.func, ast.Attribute):
-                require(isinstance(node.func, ast.Name) and node.func.id in FUNCTIONS,
+                attrs = fields if isinstance(node.ctx, ast.Load) else writes
+                require(node.attr in attrs, "unclassified KV attribute")
+            if isinstance(node, ast.Call):
+                if allowed is not None:
+                    require(all(kw.arg not in (None, "key") for kw in node.keywords),
+                            "unclassified KV callback")
+                if isinstance(node.func, ast.Attribute):
+                    continue
+                require(isinstance(node.func, ast.Name)
+                        and (node.func.id in FUNCTIONS
+                             or node.func.id in helpers and node.func.id != "itertools"),
                         "unclassified KV call")

@@ -223,8 +223,10 @@ def test_correct_tokens_do_not_hide_an_unexpected_terminal_reason(changes, reaso
 def test_drain_checks_late_tokens_and_restoration(changes, reason):
     case = _case(trigger="cancel", cancel="A", requests={"A": _request([1, 2])})
     final = _event(1, "drained", outputs={"A": []}, states={"A": "abort"}) | changes
-    row, = check(Channel({}, _single(), _cancelled(), final), [case], {})["cases"]
+    channel = Channel({}, _single(), _cancelled(), final)
+    row, = check(channel, [case], {})["cases"]
     assert (row["verdict"], row["reason"]) == ("FAIL", reason)
+    assert channel.commands[-1] is True
 
 
 @pytest.mark.parametrize("fault", [None, "alias", "different", "overwrite", "reclaim"])
@@ -305,6 +307,90 @@ def test_load_identity_missing_trigger_and_incomplete_drain():
         assert row["verdict"] == "INCONCLUSIVE"
         assert row["reason"] == ("outstanding requests" if live else "trigger not exercised")
         assert row.get("drained", False) is (not live)
+
+
+@pytest.mark.parametrize("allow,live,ran_next", [
+    (True, [], True), (False, [], False), (True, ["A"], False),
+])
+def test_only_a_verified_drain_can_continue_an_untriggered_case(allow, live, ran_next):
+    case = _case(allow_untriggered=allow, requests={"A": _request([1, 2])})
+    output = _event(1, "output", emitted={"A": [[9], "length"]}, cancel=None)
+    events = Channel({}, _single(), output, _event(1, "drained", live=live),
+                     _single() | {"case": "order"}, output | {"case": "order"},
+                     _event(1, "drained", case="order"))
+    cases = [case, case | {"id": "order", "trigger": "order", "first": "A"}]
+    rows = check(events, cases, {})["cases"]
+    assert rows[0]["verdict"] == "INCONCLUSIVE"
+    assert [row["verdict"] for row in rows[1:]] == (["PASS"] if ran_next else [])
+
+
+@pytest.mark.parametrize("gap,reason", [
+    ({"rows": {}}, "missing runner rows"), ({"computed": {}}, "missing computed count"),
+])
+def test_coverage_gap_does_not_mask_unverified_blocks(gap, reason):
+    case = _case(allow_untriggered=True)
+    for evidence, expected in [
+        ({}, reason),
+        ({"blocks": {}, "computed": {}}, "missing active request"),
+        ({"blocks": None}, "missing block evidence"),
+    ]:
+        channel = Channel({}, _schedule(**(gap | evidence)))
+        row, = check(channel, [case], {})["cases"]
+        assert (row["verdict"], row["reason"]) == ("INCONCLUSIVE", expected)
+        assert channel.commands[-1] is None
+
+
+def test_recomputation_cannot_mask_cursor_regression_in_ordinary_cases():
+    ledger = Ledger(_case(requests={"A": _request([1, 2]) | {"tokens": [5, 6]}}))
+    ledger.outputs["A"] = [5]
+    with pytest.raises(Violation, match="invalid_cursor"):
+        ledger.schedule(_single())
+
+
+@pytest.mark.parametrize("change,verdict,reason", [
+    ({}, "PASS", None),
+    ({"cursor": 0}, "FAIL", "resume_mapping"),
+    ({"resume": [3, 4, 9]}, "FAIL", "resume_mapping"),
+    ({"added": [1, 2]}, "FAIL", "runner_mapping"),
+    ({"start": 2}, "FAIL", "invalid_cached_prefix"),
+    ({"resume": None}, "INCONCLUSIVE", "missing ID list"),
+    ({"cursor": True}, "INCONCLUSIVE", "invalid counter"),
+])
+def test_resume_reconstructs_evicted_prefix_and_retains_outputs(change, verdict, reason):
+    case = _case(trigger="resume", capacity=2, requests={
+        "A": _request([1, 2]) | {"tokens": [5, 6]},
+        "B": _request([3, 4]) | {"tokens": [7, 8]},
+    })
+    inventory = dict(usable=[1, 2], reserved=[0], free=2)
+    full = dict(initial=inventory, free=0, refs={"1": 1, "2": 1})
+    start = _schedule(**full, counts={"A": 2, "B": 2}, total=4, computed={"A": 2, "B": 2},
+                      admitted=["A", "B"], blocks={"A": [1], "B": [2]},
+                      rows={"A": dict(start=0, prompt=[1, 2], added=[1]),
+                            "B": dict(start=0, prompt=[3, 4], added=[2])})
+    first = _output(blocks=start["blocks"], refs=full["refs"], free=0,
+                    emitted={"A": [[5], None], "B": [[7], None]},
+                    outputs={"A": [5], "B": [7]}, states={"A": "active", "B": "active"})
+    evict = _schedule(**full, batch=2, counts={"A": 1}, total=1, computed={"A": 3},
+                      admitted=[], waiting=["B"], preempted=["B"], blocks={"A": [1, 2]},
+                      rows={"A": dict(start=2, cursor=1, added=[2])})
+    second = _event(2, "output", cancel=None, free=2, emitted={"A": [[6], "length"]},
+                    outputs={"A": [5, 6], "B": [7]}, states={"A": "length", "B": "preempted"})
+    row = dict(start=0, cursor=1, added=[2, 1], resume=[3, 4, 7]) | change
+    count = 3 - row["start"]
+    resume = _schedule(**full, batch=3, counts={"B": count}, total=count, computed={"B": 3},
+                       admitted=[], blocks={"B": [2, 1]}, rows={"B": row})
+    done = dict(free=2, outputs={"A": [5, 6], "B": [7, 8]}, states={"A": "length", "B": "length"})
+    third = _event(3, "output", **done, cancel=None, emitted={"B": [[8], "length"]})
+    drain = _event(3, "drained", **done, restored=inventory)
+    channel = Channel({}, start, first, evict, second, resume, third, drain)
+    result, = check(channel, [case], {})["cases"]
+    assert result["verdict"] == verdict and result.get("reason") == reason
+    assert result["trace"][2]["blocks"]["B"] == [2]
+    if verdict == "PASS":
+        assert result["coverage"] == ["resume"]
+        assert channel.commands[-2]["tokens"] == {"B": [8]}
+    else:
+        assert channel.commands[-1] is None
 
 
 @pytest.fixture
