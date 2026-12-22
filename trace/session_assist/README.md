@@ -179,8 +179,14 @@ For a repository the worker checks for a regular file at the licence path
 in the pinned tree. For documentation and query services, `terms_url` records
 the policy the administrator reviewed. The operator is responsible for
 rights, redistribution and provider rate limits. Use `arxiv:all` to search
-across categories. A SearXNG instance must allow JSON responses. Query
-services allow at most 12 results each. Their byte budget covers the feed.
+across categories. Query services allow at most 12 results each. Their byte
+budget covers the feed.
+
+**SearXNG** requires HTTPS on port 443 and JSON responses. Every address
+returned by DNS for the approved hostname must be a public unicast address.
+If any address is private or loopback, the lookup returns `unavailable`
+before connecting. This rules out LAN-only instances. Local Find results
+remain eligible and the assistant does not switch to another search service.
 
 Remove the file to revoke access, including in resumed sessions. The worker
 checks the grant before each public request and the assistant checks it before
