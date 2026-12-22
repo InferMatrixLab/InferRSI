@@ -68,12 +68,12 @@ facts only. Gap class is one of *knowledge* (K), *code integration* (C),
 
 | Stage | Entry / operator / dtype / persistent state (source facts) | Existing knowledge | NPU status | Gap class |
 |---|---|---|---|---|
-| Reference preparation | Reference audio/codes + text encoded once; with reference codes `benchmark.py` sends `ref_audio_codes` (vllm/standalone) or `references[vq_codes]` (sglang), with inline audio `ref_audio` (vllm) or `references[{audio}]`; cold inline-audio has a separately stated cost | `streaming_serving_measurement`; frozen `diagnostic-lessons.md` | unverified | K + E |
+| Reference preparation | Reference audio/codes + text encoded once; with reference codes `benchmark.py` sends `ref_audio_codes` (vllm/standalone) or `references[vq_codes]` (sglang), with inline audio `ref_audio` (vllm) or `references[{audio}]`; cold inline-audio has a separately stated cost | `streaming_serving_measurement` (live); archived GPU notes in frozen `diagnostic-lessons.md` | unverified | K + E |
 | Backbone (mixed prefill/decode) | Chunked prefill, async CPU scheduling, FULL decode graphs + PIECEWISE mixed graphs; per-request state indices | `case.admission-drain-occupancy`, `case.drama3-rejected-directions`; `ascend-graph-mode`, `ascend-aclgraph-capture-replay` | unverified | C + M |
-| GDN / recurrent + full attention | Recurrent + convolution state per request; independent GDN **suffix** sequence per padded row; teacher-forced prompt tower | `case.drama3-rejected-directions`, frozen `diagnostic-lessons.md` (state ownership); commit `a6e660cc` | unverified | C + K |
-| MoE | Native FP8 routed experts (all 8 routed), per-call routing metadata can permute physical rows; BF16 dense weights | frozen `diagnostic-lessons.md` (FP8 MoE); `ascend-operator-tuning`, `ascend-model-adaptation` | unverified | C + M |
-| Codebook / acoustic generation | Autoregressive acoustic frames; sampling counters; next-frame positions | `case.drama3-rejected-directions`, frozen `diagnostic-lessons.md` | unverified | K + M |
-| Codec | Stateful streaming codec; shared capture workspace risk; chunk ramp/left-context; FP32 codec params | `case.drama3-rejected-directions`, frozen `diagnostic-lessons.md`; commits `ec51ba1e`, `a7118fb7`; `torchnpu-*` | unverified | C + M |
+| GDN / recurrent + full attention | Recurrent + convolution state per request; independent GDN **suffix** sequence per padded row; teacher-forced prompt tower | `case.drama3-rejected-directions` (live); commit `a6e660cc`; archived GPU state-ownership notes in frozen `diagnostic-lessons.md` | unverified | C + K |
+| MoE | Native FP8 routed experts (all 8 routed), per-call routing metadata can permute physical rows; BF16 dense weights | `ascend-operator-tuning`, `ascend-model-adaptation` (live); archived GPU FP8 MoE notes in frozen `diagnostic-lessons.md` | unverified | C + M |
+| Codebook / acoustic generation | Autoregressive acoustic frames; sampling counters; next-frame positions | `case.drama3-rejected-directions` (live); archived GPU notes in frozen `diagnostic-lessons.md` | unverified | K + M |
+| Codec | Stateful streaming codec; shared capture workspace risk; chunk ramp/left-context; FP32 codec params | `case.drama3-rejected-directions`, `torchnpu-*` (live); commits `ec51ba1e`, `a7118fb7`; archived GPU notes in frozen `diagnostic-lessons.md` | unverified | C + M |
 | PCM delivery | 44100 Hz mono 16-bit PCM; **2048 samples per acoustic frame**; queued PCM drain is part of completion | `streaming_serving_measurement`; `benchmark.py` | unverified | M + E |
 
 Source deployment comments are not local benchmark evidence; resolve effective
@@ -84,8 +84,9 @@ target revision. Mapping the pipeline does not require implementing every path.
 
 ## 3 · State and execution correctness contract (Deliverable B)
 
-Target-independent invariants (reused from the Drama3 cases, frozen `diagnostic-lessons.md`, and the
-pinned commits) and the target-dependent checks still required.
+Target-independent invariants (grounded in the pinned reference commits below;
+GPU-only historical observations remain in the Drama3 cases and frozen
+`diagnostic-lessons.md`) and the target-dependent checks still required.
 
 ### Invariants
 
@@ -160,8 +161,10 @@ Grounded in commit [`a6e660cc`](https://github.com/david6666666/drama-3-single-b
   [casebook](../../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/drama3-rejected-directions.md);
   NPU workspace ownership must be established on the target runtime.
 
-Reuse the frozen campaign plan (`evidence/drama3-b300-scale150/`) and `dense-performance-evidence` L0–L4 criteria for the broader matrix; CPU
-fixtures establish contract/reference logic only.
+Apply `dense-performance-evidence` L0–L4 criteria for the broader NPU matrix
+(the frozen GPU-only `INCONCLUSIVE` campaign in `evidence/drama3-b300-scale150/`
+is historical context only, not a reusable NPU validation plan); CPU fixtures
+establish contract/reference logic only.
 
 ---
 
