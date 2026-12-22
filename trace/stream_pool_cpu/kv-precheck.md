@@ -5,17 +5,31 @@ token tape. **Synthetic contract data, not a hardware result.** The tested
 domain is one model, one cache group and one isolation domain. No device or
 inference behavior is inferred from the replay.
 
-## Enroll a retained candidate
+## Choose the task baseline
 
 Prepare the [isolated CPU inputs](README.md#prepare-an-isolated-environment)
-once. Install this checkout in the control interpreter. Freeze this directory
-as part of the trusted protocol, separate from the candidate and worker inputs.
-Choose the project layout before freezing the command. The original source
-is also admissible for reference attempts.
+once. Install this checkout in the control interpreter. The checked-in profile
+reproduces the scheduler example. To use another compatible vLLM revision,
+place the task owner's trusted archive at `<inputs>/vllm.tar.gz` and run the
+following command before starting the session. The archive root should be
+`vllm-<revision>/`.
+
+```sh
+python trace/stream_pool_cpu/prepare_kv.py "$output" "$inputs/vllm.tar.gz" "$revision"
+```
+
+Use the generated `protocol/` as the trusted task and `project/` as the initial
+KV project. The protocol records the archive and original file digests, the
+CPU environment and the observer inputs. Run a reference replay to establish
+compatibility with the adapter. Keep that protocol separate from the candidate
+throughout the session. A new task may choose a different baseline. The original
+ordering example retains its own patch and revision checks.
+
+## Change the implementation
 
 - For managed L1 checks, use a dedicated project containing only
-  `kv_cache/single_type_kv_cache_manager.py`. Copy the original file from
-  `vllm/v1/core/single_type_kv_cache_manager.py` in the pinned archive.
+  `kv_cache/single_type_kv_cache_manager.py`. The preparation command copies
+  `vllm/v1/core/single_type_kv_cache_manager.py` from the selected archive.
   Retain the entire project and freeze `--kv-overlay` in the task command.
   This layout matches the existing scheduler route. Every other file in the
   worker comes from the verified archive.
@@ -23,15 +37,17 @@ is also admissible for reference attempts.
   omit `--kv-overlay`. The upstream filename alone falls outside the current
   L1 scheduler patterns. An unclassified route stops before task execution.
 
-The independent controller reconstructs the pinned archive and compares the
-entire retained file set against the frozen layout. Only the reviewed implementations of
-`SingleTypeKVCacheManager.allocate_new_blocks` in `kv_precheck.APPROVED` are
-admitted. The two versions replace `return cow_blocks + new_blocks` with
-`return cow_blocks + new_blocks if cow_blocks else new_blocks` or
-`return [*cow_blocks, *new_blocks]`. Review changes to this enrollment in the
-trusted protocol before freezing. Neither a candidate label nor a matching
-filename enrolls another implementation. The original ordering example keeps
-its own unchanged admission policy.
+The controller reconstructs the selected archive and compares the complete
+retained file set with the task layout. [The host policy](kv_scope.py) allows
+changes inside the listed allocation, sharing and release methods of
+`SingleTypeKVCacheManager`. It compares the rest of the Python syntax tree,
+including signatures and decorators, and checks names, calls and attributes in
+changed methods against the host operations. Local variables, branches, loops,
+collection operations, comments and formatting can change without registering
+candidate digests. New imports, dynamic calls, device access and changes to
+other files or interfaces stop admission. Unclassified changes remain
+`INCONCLUSIVE`. The worker receives the verified snapshot. Its file digests
+bind observations to the actual candidate.
 
 ## Attach to a service
 
@@ -68,5 +84,5 @@ The command test checks normal shared reads, distinct writable suffixes and
 retention after the first owner finishes. Separate disposable copies alias a
 different prefix, overwrite a shared block or free a live reader's block. Each
 must fail for its specific reason. A single-slot run deliberately prevents
-concurrent sharing and must stay inconclusive. These controls never enroll
-the fault copies as candidates.
+concurrent sharing and must stay inconclusive. Fault copies pass through the
+same source admission as ordinary candidates before the isolated replay.

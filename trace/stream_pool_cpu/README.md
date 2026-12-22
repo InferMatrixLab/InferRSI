@@ -9,7 +9,7 @@ device lease or service session. The model feedback comes from a fixed token tap
 the host checks for this task. It conveys no service eligibility or performance claim.
 
 For a retained KV manager candidate, see the [KV cache precheck](kv-precheck.md).
-It uses this CPU environment and a separate enrollment for host-only changes.
+It uses this CPU environment and checks host edits against a task-selected baseline.
 
 For the separate, dependency-light CPU service lifecycle in Slice 2.2, see
 [Settle one synchronous CPU round](settlement.md). To include one independent

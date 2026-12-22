@@ -79,8 +79,8 @@ def _tree(root):
     return files
 
 
-def admit_host_snapshot(original, candidate, relative, approved, *, overlay=None):
-    """Reconstruct an enrolled host snapshot from a verified tree and one reviewed edit.
+def admit_host_snapshot(original, candidate, relative, validate_change, *, overlay=None):
+    """Reconstruct a verified host snapshot under the task's source policy.
 
     The service workspace is never mounted in the observation process. Only the
     bytes used for the identity check can replace the corresponding trusted file.
@@ -97,10 +97,11 @@ def admit_host_snapshot(original, candidate, relative, approved, *, overlay=None
     require(digest is not None and observed == expected | {enrolled: digest},
             "change outside enrolled host source")
     before = baseline[relative]
-    require(digest == before or digest in approved, "unclassified host change")
     if digest != before:
         target = original / relative
-        target.write_bytes((candidate / enrolled).read_bytes())
+        data = (candidate / enrolled).read_bytes()
+        validate_change(target.read_bytes(), data)
+        target.write_bytes(data)
         require(sha256(target) == digest, "candidate changed during admission")
     return {"file": relative, "original": before, "candidate": digest}
 

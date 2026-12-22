@@ -1,15 +1,17 @@
 """Exercise the command boundary without granting ordinary CI access to engine resources."""
 
+import io
 import json
 import os
 import shutil
 import sys
+import tarfile
 import time
 from pathlib import Path
 
 import pytest
 from stream_pool_cpu import kv_precheck as kv
-from stream_pool_cpu import task
+from stream_pool_cpu import kv_scope, prepare_kv, task
 
 from inferrsi.harness.executor.trials.external import execute_trial
 from inferrsi.harness.manager.stream_pool import admission
@@ -19,25 +21,65 @@ INPUTS = os.environ.get("INFERRSI_KV_CPU_INPUTS")
 live = pytest.mark.skipif(not INPUTS, reason="opt-in isolated vLLM CPU environment")
 
 
-def test_only_exact_host_edits_can_enter_the_worker(tmp_path):
+BASELINE = b"""class SingleTypeKVCacheManager:
+    def allocate_new_blocks(self, blocks):
+        return blocks
+
+    def free(self, request_id):
+        self.block_pool.free_blocks(self.req_to_blocks.pop(request_id))
+
+    def other(self):
+        return 1
+"""
+EDIT = BASELINE.replace(
+    b"return blocks", b"out = []\n        out.extend(blocks)\n        return out"
+)
+
+
+@pytest.mark.parametrize("edit", [
+    EDIT, BASELINE + b"# Clarify host behavior\n",
+    EDIT.replace(b"return out", b"return [block for block in out]"),
+    EDIT.replace(b"self.block_pool.free_blocks(",
+                 b"pool = self.block_pool\n        pool.free_blocks("),
+    EDIT.replace(b"self.block_pool.free_blocks(self.req_to_blocks.pop(request_id))",
+                 b"live = self.req_to_blocks.pop(request_id)\n"
+                 b"        self.block_pool.free_blocks(live)"),
+])
+def test_host_implementations_do_not_need_enrollment(tmp_path, edit):
     source = tmp_path / "source"
     candidate = tmp_path / "candidate"
     for root in (source, candidate):
         (root / kv.SOURCE).parent.mkdir(parents=True)
-        (root / kv.SOURCE).write_bytes(b"baseline")
+        (root / kv.SOURCE).write_bytes(BASELINE)
     admit = admission.admit_host_snapshot
-    assert admit(source, candidate, kv.SOURCE, set())["candidate"] == sha256(source / kv.SOURCE)
-    (candidate / kv.SOURCE).write_bytes(b"edit")
-    approved = {sha256(candidate / kv.SOURCE)}
-    with pytest.raises(admission.MissingEvidence, match="unclassified"):
-        admit(source, candidate, kv.SOURCE, set())
+    before = sha256(source / kv.SOURCE)
+    assert admit(source, candidate, kv.SOURCE, kv_scope.validate)["candidate"] == before
+    (candidate / kv.SOURCE).write_bytes(edit)
     (candidate / "setup.py").write_bytes(b"extra")
     with pytest.raises(admission.MissingEvidence, match="outside"):
-        admit(source, candidate, kv.SOURCE, approved)
-    assert (source / kv.SOURCE).read_bytes() == b"baseline"
+        admit(source, candidate, kv.SOURCE, kv_scope.validate)
+    assert (source / kv.SOURCE).read_bytes() == BASELINE
     (candidate / "setup.py").unlink()
-    assert admit(source, candidate, kv.SOURCE, approved)["candidate"] in approved
-    assert (source / kv.SOURCE).read_bytes() == b"edit"
+    evidence = admit(source, candidate, kv.SOURCE, kv_scope.validate)
+    assert evidence["candidate"] == sha256(candidate / kv.SOURCE) != before
+    assert (source / kv.SOURCE).read_bytes() == edit
+
+
+@pytest.mark.parametrize("invalid", [
+    EDIT + b"import torch\n", EDIT.replace(b"return 1", b"return 2"),
+    EDIT.replace(b"self, blocks", b"self, blocks, other=None"),
+    EDIT.replace(b"def free", b"@staticmethod\n    def free"),
+    EDIT.replace(b"return out", b"import torch"),
+    EDIT.replace(b"return out", b"return self.block_pool.cuda()"),
+    EDIT.replace(b"return out", b"return self.__dict__"),
+    EDIT.replace(b"return out", b"return globals()"),
+    EDIT.replace(b"return out", b"return blocks[0]()"),
+    EDIT.replace(b"return out", b"return [torch for torch in out], torch"),
+    EDIT.replace(b"return out", b"self.block_pool = out"),
+])
+def test_unclassified_edits_do_not_enter_replay(invalid):
+    with pytest.raises(admission.MissingEvidence):
+        kv_scope.validate(BASELINE, invalid)
 
 
 def test_overlay_is_explicit_and_must_be_the_entire_candidate(tmp_path):
@@ -45,22 +87,48 @@ def test_overlay_is_explicit_and_must_be_the_entire_candidate(tmp_path):
     target, overlay = source / kv.SOURCE, candidate / kv.OVERLAY
     target.parent.mkdir(parents=True)
     overlay.parent.mkdir(parents=True)
-    target.write_bytes(b"baseline")
-    overlay.write_bytes(b"enrolled")
-    approved = {sha256(overlay)}
+    target.write_bytes(BASELINE)
+    overlay.write_bytes(EDIT)
     admit = admission.admit_host_snapshot
     with pytest.raises(admission.MissingEvidence, match="outside"):
-        admit(source, candidate, kv.SOURCE, approved)
+        admit(source, candidate, kv.SOURCE, kv_scope.validate)
     extra = candidate / "build.py"
     extra.touch()
     with pytest.raises(admission.MissingEvidence, match="outside"):
-        admit(source, candidate, kv.SOURCE, approved, overlay=kv.OVERLAY)
+        admit(source, candidate, kv.SOURCE, kv_scope.validate, overlay=kv.OVERLAY)
     extra.unlink()
-    with pytest.raises(admission.MissingEvidence, match="unclassified"):
-        admit(source, candidate, kv.SOURCE, set(), overlay=kv.OVERLAY)
-    assert target.read_bytes() == b"baseline"
-    admit(source, candidate, kv.SOURCE, approved, overlay=kv.OVERLAY)
-    assert target.read_bytes() == b"enrolled"
+    overlay.write_bytes(EDIT + b"import torch\n")
+    with pytest.raises(admission.MissingEvidence, match="outside"):
+        admit(source, candidate, kv.SOURCE, kv_scope.validate, overlay=kv.OVERLAY)
+    assert target.read_bytes() == BASELINE
+    overlay.write_bytes(EDIT)
+    admit(source, candidate, kv.SOURCE, kv_scope.validate, overlay=kv.OVERLAY)
+    assert target.read_bytes() == EDIT
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    archive = tmp_path / "vllm.tar.gz"
+    with tarfile.open(archive, "w:gz") as files:
+        for filename in task.load(task.HERE / "profile.json")["sources"]:
+            item = tarfile.TarInfo("vllm-example/" + filename)
+            item.size = len(BASELINE)
+            files.addfile(item, io.BytesIO(BASELINE))
+    work = tmp_path / "new"
+    prepare_kv.prepare(work, archive, "example")
+    monkeypatch.setattr(task, "HERE", work / "protocol")
+    return work / "project"
+
+
+def test_kv_baseline_belongs_to_the_task(tmp_path, project):
+    archive = tmp_path / "vllm.tar.gz"
+    profile = task.load(task.HERE / "profile.json")
+    assert profile["revision"] == "example" and not profile["edits"]
+    assert (project / kv.OVERLAY).read_bytes() == BASELINE
+    task.unpack(archive, tmp_path / "source", profile)
+    archive.write_bytes(b"replaced")
+    with pytest.raises(admission.MissingEvidence, match="archive mismatch"):
+        task.unpack(archive, tmp_path / "other", profile)
 
 
 @pytest.mark.parametrize("verdict,reason,expected", [
@@ -84,10 +152,12 @@ def test_ambiguity_is_never_a_boolean_rejection(tmp_path, monkeypatch, verdict, 
         assert json.loads(result.read_text()) == {"status": "completed", "passed": expected}
 
 
-def test_unenrolled_tree_does_not_start_a_worker(tmp_path):
+def test_out_of_scope_change_does_not_start_a_worker(tmp_path, project):
+    (project / kv.OVERLAY).write_bytes(EDIT.replace(b"return out", b"import torch"))
     result = tmp_path / "result.json"
-    assert kv.precheck(tmp_path, tmp_path, result) == 2
+    assert kv.precheck(project, tmp_path, result, overlay=True) == 2
     raw = json.loads((tmp_path / "kv-observations.json").read_text())
+    assert raw["reason"] == "unclassified KV operation"
     assert raw["S2"] == "INCONCLUSIVE" and "controls" not in raw and not result.exists()
 
 
@@ -98,21 +168,24 @@ def runtime(tmp_path, request):
     source = tmp_path / "source"
     task.unpack(inputs / "vllm.tar.gz", source, profile)
     path = source / kv.SOURCE
-    variant = getattr(request, "param", "conditional")
+    variant = getattr(request, "param", "extend")
     if variant != "reference":
-        edit = (b"return [*cow_blocks, *new_blocks]" if variant == "unpack" else
-                b"return cow_blocks + new_blocks if cow_blocks else new_blocks")
+        edit = {
+            "unpack": b"return [*cow_blocks, *new_blocks]",
+            "conditional": b"return cow_blocks + new_blocks if cow_blocks else new_blocks",
+            "extend": b"cow_blocks.extend(new_blocks)\n            return cow_blocks",
+        }[variant]
         path.write_bytes(path.read_bytes().replace(b"return cow_blocks + new_blocks", edit))
-        assert sha256(path) in kv.APPROVED
+        assert sha256(path) != profile["sources"][kv.SOURCE]
     return inputs, source, profile
 
 
 @live
 @pytest.mark.parametrize("runtime,overlay", [
-    ("reference", False), ("conditional", False), ("unpack", False), ("conditional", True),
+    ("reference", False), ("conditional", False), ("unpack", False), ("extend", True),
 ], indirect=["runtime"])
 def test_real_precheck_command(tmp_path, runtime, overlay):
-    inputs, candidate, _ = runtime
+    inputs, candidate, profile = runtime
     retained = kv.SOURCE
     if overlay:
         project = tmp_path / "project"
@@ -131,6 +204,7 @@ def test_real_precheck_command(tmp_path, runtime, overlay):
     assert json.loads(result.read_text()) == {"status": "completed", "passed": True}
     raw = json.loads((stage / "kv-observations.json").read_text())
     assert raw["S0"]["retained_file"] == retained
+    assert raw["S0"]["revision"] == profile["revision"]
     assert raw["S0"]["candidate"] == sha256(candidate / retained)
     assert raw["run"]["audit"]["events"] == {"devices": 0, "leases": 0, "session_writes": 0}
     shared, release = raw["run"]["observations"]["cases"]
@@ -144,12 +218,12 @@ def test_real_precheck_command(tmp_path, runtime, overlay):
 ])
 def test_single_fault_on_a_disposable_copy(tmp_path, runtime, fault, reason):
     inputs, candidate, profile = runtime
-    source = tmp_path / "fault"
-    shutil.copytree(candidate, source)
+    source = tmp_path / "trusted"
+    task.unpack(inputs / "vllm.tar.gz", source, profile)
     (tmp_path / "session").mkdir()
     scenarios = kv.cases(json.loads((tmp_path / "frozen/scenarios.json").read_bytes()))
     case = scenarios[int(fault == "release")]
-    path = source / kv.SOURCE
+    path = candidate / kv.SOURCE
     if fault == "missing":
         case["slots"] = 1
     else:
@@ -166,8 +240,9 @@ def test_single_fault_on_a_disposable_copy(tmp_path, runtime, fault, reason):
         anchor = "\n" + site + "\n"
         assert body.count(anchor) == 1
         path.write_text(body.replace(anchor, anchor + edit + "\n"))
-    run = kv.observe(inputs, tmp_path, source, profile, [case], sha256(path))
+    proof = admission.admit_host_snapshot(source, candidate, kv.SOURCE, kv_scope.validate)
+    run = kv.observe(inputs, tmp_path, source, profile, [case], proof["candidate"])
     row, = run["observations"]["cases"]
     assert row["verdict"] == ("INCONCLUSIVE" if fault == "missing" else "FAIL"), row
     assert row["reason"] == reason
-    assert sha256(candidate / kv.SOURCE) in kv.APPROVED
+    assert sha256(path) == proof["candidate"]

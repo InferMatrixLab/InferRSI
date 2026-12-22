@@ -11,21 +11,17 @@ from inferrsi.harness.manager.stream_pool import admission
 from inferrsi.harness.records.atomic_json import durable_write_json
 
 if __package__:
-    from . import replay, task
+    from . import kv_scope, replay, task
 else:
     # An isolated interpreter ignores the candidate workspace on PYTHONPATH.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import kv_scope
     import replay
     import task
 
 
 SOURCE = "vllm/v1/core/single_type_kv_cache_manager.py"
 OVERLAY = "kv_cache/single_type_kv_cache_manager.py"
-# The frozen protocol owns enrollment. A candidate cannot nominate its own digest.
-APPROVED = {
-    "f4c75b0295f1a99e666c8faf2ea2d63764c0aa7da9cf9eb92f36a4ead4d4afe6",
-    "5cec849d2b506a048426ad7e7c8b8944ef92a7dcf11e41040f94d439862fe095",
-}
 NOTICE = "Synthetic contract data, not a hardware result"
 
 
@@ -54,8 +50,10 @@ def evaluate(candidate, inputs, root, evidence, overlay):
     source = root / "source"
     task.unpack(inputs / "vllm.tar.gz", source, profile)
     evidence["S0"] = admission.admit_host_snapshot(
-        source, candidate, SOURCE, APPROVED, overlay=OVERLAY if overlay else None,
+        source, candidate, SOURCE, kv_scope.validate, overlay=OVERLAY if overlay else None,
     )
+    evidence["S0"]["revision"] = profile["revision"]
+    evidence["S0"]["archive"] = profile["archive"]
     evidence["S0"]["retained_file"] = OVERLAY if overlay else SOURCE
     session = root / "session"
     session.mkdir()
