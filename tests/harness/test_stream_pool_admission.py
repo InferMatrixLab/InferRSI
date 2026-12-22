@@ -227,10 +227,12 @@ def test_drain_checks_late_tokens_and_restoration(changes, reason):
     assert (row["verdict"], row["reason"]) == ("FAIL", reason)
 
 
-@pytest.mark.parametrize("alias,different", [(False, False), (True, False), (False, True)])
-def test_shared_prefix_requires_valid_prior_content_and_exclusive_writes(alias, different):
+@pytest.mark.parametrize("fault", [None, "alias", "different", "overwrite", "reclaim"])
+def test_shared_prefix_requires_valid_prior_content_and_exclusive_writes(fault):
+    prefix = [1, 4] if fault == "different" else [1, 2]
+    tail = {"alias": 2, "overwrite": 1}.get(fault, 3)
     ledger = Ledger(_case(requests={
-        "A": _request([1, 2, 3]), "B": _request([1, 4 if different else 2, 5]),
+        "A": _request([1, 2, 3]), "B": _request(prefix + [5]) | {"tokens": [9, 10]},
     }))
     feedback = ledger.schedule(_schedule(waiting=["B"]))
     ledger.accept(_output(outputs={"A": [], "B": []}, states={"A": "active", "B": "waiting"}),
@@ -238,17 +240,29 @@ def test_shared_prefix_requires_valid_prior_content_and_exclusive_writes(alias, 
     packet = _schedule(
         batch=2, counts={"A": 1, "B": 1}, computed={"A": 3, "B": 3}, admitted=["B"],
         rows={"A": dict(start=2, added=[2], cursor=0),
-              "B": dict(start=2, added=[1, 2 if alias else 3],
-                        prompt=ledger.requests["B"]["prompt"])},
-        blocks={"A": [1, 2], "B": [1, 2 if alias else 3]},
+              "B": dict(start=2, added=[1, tail], prompt=ledger.requests["B"]["prompt"])},
+        blocks={"A": [1, 2], "B": [1, tail]},
         refs={"1": 2, "2": 1, "3": 1}, free=1,
     )
-    if alias or different:
-        with pytest.raises(Violation, match="block_alias"):
+    if fault in ("alias", "different", "overwrite"):
+        reason = "shared_prefix_write" if fault == "overwrite" else "block_alias"
+        with pytest.raises(Violation, match=reason):
             ledger.schedule(packet)
+        return
+    feedback = ledger.schedule(packet)
+    assert feedback == {"A": [9], "B": [9]}
+    assert "shared_prefix" in ledger.coverage
+    output = _output(
+        batch=2, emitted={"A": [[9], "length"], "B": [[9], None]},
+        outputs={"A": [9], "B": [9]}, states={"A": "length", "B": "active"},
+        blocks={"B": [1, 3]}, refs={"1": 1, "3": 1}, free=2,
+    )
+    if fault == "reclaim":
+        with pytest.raises(Violation, match="active_block_reclaimed"):
+            ledger.accept(output | {"refs": {"3": 1}, "free": 3}, feedback)
     else:
-        assert ledger.schedule(packet) == {"A": [9], "B": [9]}
-        assert "shared_prefix" in ledger.coverage
+        ledger.accept(output, feedback)
+        assert "shared_release" in ledger.coverage
 
 
 @pytest.mark.parametrize("changes, reason", [

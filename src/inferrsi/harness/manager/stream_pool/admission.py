@@ -79,6 +79,28 @@ def _tree(root):
     return files
 
 
+def admit_host_snapshot(original, candidate, relative, approved):
+    """Reconstruct an enrolled host snapshot from a verified tree and one reviewed edit.
+
+    The service workspace is never mounted in the observation process. Only the
+    bytes used for the identity check can replace the corresponding trusted file.
+    The unchanged reference uses the same observation path as a candidate.
+    """
+    baseline = _tree(original)
+    observed = _tree(candidate)
+    require(relative in baseline and relative.endswith(".py"), "unknown host source")
+    digest = observed.get(relative)
+    require(digest is not None and observed == baseline | {relative: digest},
+            "change outside enrolled host source")
+    before = baseline[relative]
+    require(digest == before or digest in approved, "unclassified host change")
+    if digest != before:
+        target = original / relative
+        target.write_bytes((candidate / relative).read_bytes())
+        require(sha256(target) == digest, "candidate changed during admission")
+    return {"file": relative, "original": before, "candidate": digest}
+
+
 def prepare(pool, work, session, identity, relative, before, after, *, fixture_roots):
     """Approve exactly the verified single-file edit before the sole writer runs."""
     original = _tree(work / "original")
@@ -147,6 +169,8 @@ class Ledger:
                 write = boundary > start and index * size < end
                 if block in owners:
                     other, prior, writable = owners[block]
+                    if write and block in ids[:index] and self.cached.get(block) is not None:
+                        raise Violation("shared_prefix_write", key)
                     if other == key or prior != prefix or write or writable:
                         raise Violation("block_alias", key)
                     self.coverage.add("shared_prefix")
@@ -324,6 +348,14 @@ class Ledger:
         if content(emitted) != content(expected):
             raise Violation("delivery_mismatch")
         remaining = self.blocks.keys() - self.completed
+        released = {b for k in self.blocks.keys() - remaining for b in self.blocks[k]}
+        retained = {b for k in remaining for b in self.blocks[k]}
+        for key in sorted(remaining):
+            for block in released.intersection(self.blocks[key]):
+                if (str(block) not in event["refs"]
+                        and event["free"] > self.case["capacity"] - len(retained)):
+                    raise Violation("active_block_reclaimed", key)
+                self.coverage.add("shared_release")
         current = self._snapshot(event, remaining)
         if current != {key: self.blocks[key] for key in remaining}:
             raise Violation("premature_release")
