@@ -216,17 +216,37 @@ creation. The optional `research_subagents: true` is part of the digested plan.
 Existing sessions cannot opt in later. Dropping either host attestation
 withdraws the offer. Host isolation and authorization must still hold at use.
 
-Only use a benchmark offer together with its
+Only use a read-only research offer together with its
 `before_wait.delegation.scope == "read_only_research"` and task allowlist.
 `performance_analysis` uses delivered evidence and approved target excerpts.
 `knowledge_research` additionally requires knowledge enabled and a directory
 already delivered for the current diagnosis. The list describes permissible
 work, not the presence of those inputs. No helper may control the session,
-change candidates, contact devices, retrieve new material or delegate.
+edit the owner's candidate, contact devices, retrieve new material or delegate.
 The CLI does not launch a provider. The host must enforce these restrictions
 and retain usage and dispatch receipts. See the [handoff guide](../../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md#benchmark-research).
 
-Trace records the offered `research_scope` as a code. The activity report
+For an ordinary file benchmark, the independent `--candidate-subagents`
+start flag freezes `candidate_subagents: true`. With both autonomous flags,
+both delegation attestations and `INFERRSI_AGENT_DRAFT_ISOLATED=1`, discovery
+also lists four Candidate commands. The host must actually isolate writes.
+Check the session's `before_wait.candidate_draft` offer separately from
+read-only research. Neither grant implies the other. An absent grant, expired
+assignment or missing host capability cannot authorize applying a draft.
+
+The owner uses `session draft prepare|review|accept|discard` with a session
+and unique work ID. Prepare stages a copy of `work/candidate.py` for host
+handoff. Review returns a local diff and a digest over the work ID, base,
+current, proposed and merged bytes. Accept requires that preview and the
+same inputs under the session lock after settlement. Conflicts never change
+the owner file. Only the working copy changes, and the next round still
+requires normal admission. Drafts are UTF-8 files up to 1 MiB. The CLI
+never launches a helper. See the [owner procedure](../../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md#candidate-drafts).
+
+Trace records the offered `research_scope` and `candidate_scope` as codes.
+The latest draft preview time and `reviewed_during_evaluation` reflect
+observed review activity only. Without matching windows or a common clock
+the overlap field is null. The activity report
 groups delegation decisions with unique work IDs under `delegations`.
 `observed_spans` counts paired helper work intervals. `accepted` and
 `discarded` count recorded artifact outcomes, independent of a verdict.

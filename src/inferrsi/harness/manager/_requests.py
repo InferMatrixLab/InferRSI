@@ -42,6 +42,7 @@ class StartBenchmarkSession(_StartSession):
     # An opt-in direction-selection policy, frozen by full value (requires up_to rounds).
     direction_policy: Path | None = None
     research_subagents: bool = False
+    candidate_subagents: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)

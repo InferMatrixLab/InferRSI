@@ -17,15 +17,14 @@ Set `INFERRSI_AGENT_TRACE=0` to request only the original component view.
 Pass the selected mode to the fresh benchmark execution session. For source
 CLI calls set the corresponding variables on each invocation.
 
-Use the regular single-agent benchmark procedure by default. For an
-explicitly authorized research run, check the
-[research requirements](../inferrsi/references/agent-trace.md#benchmark-research)
-before preparing the execution prompt. If the task permits it and the host
-can isolate helpers, specify this autonomous entry and
-`session start benchmark --research-subagents` in the fresh assignment.
-Only in that assignment may the execution agent delegate a listed read-only
-check. It still owns all edits, citations, measurements and final reporting.
-If the requested isolation is unavailable, disclose it and work alone.
+Keep a single benchmark execution agent by default. Before preparing a fresh
+assignment, check the task, explicit user authorization and host isolation
+separately for [read-only research](../inferrsi/references/agent-trace.md#benchmark-research)
+(`--research-subagents`) and [candidate implementation](../inferrsi/references/agent-trace.md#candidate-drafts)
+(`--candidate-subagents`). Pass this autonomous entry and only the authorized
+flags to `session start benchmark`. The execution agent retains review, merge,
+citation, measurement and final reporting. If a capability is unavailable,
+disclose it and handle that work locally.
 
 Check `plugin capabilities --json` for protocol 1.1 and the recognized
 `cli_actions` before using the [component guide](../inferrsi/references/optimization-components.md).

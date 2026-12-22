@@ -321,7 +321,7 @@ def _overlap(experiments, spans, calls, issues):
     }, details
 
 
-def _delegations(decisions, spans, artifacts):
+def _delegations(decisions, spans, artifacts, reviews, windows):
     """Keep a request, observed helper work and owner-reported reuse distinct."""
     counts = Counter(d["work_id"] for d in decisions)
     unique = {d["work_id"]: d for d in decisions
@@ -336,11 +336,27 @@ def _delegations(decisions, spans, artifacts):
         if (decision and decision["clock_id"] == item["clock_id"]
                 and recorded_time(decision["time"]) <= recorded_time(item["time"])):
             outcomes[work][item["outcome"]] += 1
-    return [
-        {"work_id": work, "task": decision["task"], "observed_spans": observed[work],
-         "accepted": outcomes[work]["accepted"], "discarded": outcomes[work]["discarded"]}
-        for work, decision in unique.items()
-    ]
+    latest = {}
+    for review in reviews:
+        work = review["work_id"]
+        decision = unique.get(work)
+        if (decision and decision["task"] == "candidate"
+                and decision["clock_id"] == review["clock_id"]
+                and recorded_time(decision["time"]) <= recorded_time(review["time"])):
+            if work not in latest or recorded_time(review["time"]) > recorded_time(latest[work]):
+                latest[work] = review["time"]
+    rows = []
+    for work, decision in unique.items():
+        row = {"work_id": work, "task": decision["task"], "observed_spans": observed[work],
+               "accepted": outcomes[work]["accepted"], "discarded": outcomes[work]["discarded"]}
+        if work in latest:
+            when = recorded_time(latest[work])
+            row["reviewed_at"] = latest[work]
+            row["reviewed_during_evaluation"] = any(
+                recorded_time(w["start"]) <= when < recorded_time(w["end"]) for w in windows
+            ) if windows else None
+        rows.append(row)
+    return rows
 
 
 def agent_trace_report(session_dir: Path) -> dict[str, Any]:
@@ -399,7 +415,11 @@ def agent_trace_report(session_dir: Path) -> dict[str, Any]:
         "overlap_by_scope": by_scope,
         "decisions": decisions,
         "decision_counts": dict(Counter(e["action"] for e in decisions)),
-        "artifacts": artifacts, "delegations": _delegations(decisions, spans, artifacts),
+        "artifacts": artifacts,
+        "delegations": _delegations(
+            decisions, spans, artifacts, [e for e in events if e["type"] == "draft_review"],
+            experiments if len(domains) == 1 else [],
+        ),
         "calls": calls, "call_counts": dict(Counter(c["command"] for c in calls)),
         "spans": spans, "experiments": experiments, "issues": dict(issues),
         "overlap": overlap, "overlap_intervals": intervals,

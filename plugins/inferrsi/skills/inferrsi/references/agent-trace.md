@@ -80,6 +80,60 @@ Record a `delegate` decision with a distinct work ID and task `knowledge` or
 `discarded` artifact to that ID. A request-to-reply interval may include
 queueing. Never turn it into a work span without execution evidence.
 
+## Candidate drafts
+
+A research grant never permits edits. For ordinary file benchmarks the user
+can separately authorize helpers to implement isolated candidates. The task
+must allow it. The host must provide the two delegation attestations above
+and `INFERRSI_AGENT_DRAFT_ISOLATED=1` for each owner invocation. Never set
+these declarations yourself. Freeze `--candidate-subagents` at benchmark
+start and check `agent_guidance.before_wait.candidate_draft` after diagnosis.
+
+Consider an independent implementation if the current evaluation leaves
+time for a useful change plus owner review. Prefer a change that would still
+matter if the pending candidate loses. For example, while an attention
+kernel runs, a helper could prepare a response encoder. If the outcome
+determines which source to edit or no later round remains, wait or work
+locally. Do not dispatch merely to increase the overlap counter.
+
+1. Choose a unique work ID per alternative. The owner prepares a copy of
+   `work/candidate.py`, which may differ from the best or submitted candidate.
+   Check that this is the intended starting point.
+2. Use the host's isolated worker mechanism. Export **only a copy** of the
+   staged `workspace/candidate.py` and explicitly authorized read-only target
+   excerpts. Never mount the session, parent checkout, credentials or owner
+   tools. The helper may write only its private candidate. No network,
+   device, evaluation, nested delegation or access to other drafts. Stop the
+   helper before the host returns just that file to the staged workspace.
+   For a packaged patch benchmark, return the complete candidate in its
+   required format. Keep work and usage receipts with the host.
+3. Preview each change while the original evaluation runs. Inspect the
+   **full** result, including any embedded engine patch and its allowed
+   paths. Reject unsupported code. Previewing never executes or validates
+   the candidate. Keep the pending handle and submitted bytes unchanged.
+4. After settlement, reassess applicability against the actual observation,
+   best candidate and budget. Accept a reviewed change by its digest or
+   discard it. A clean three-way merge preserves independent owner edits
+   (Git required if the owner changed the file). Review again after edits.
+   Conflicts require a new draft or manual owner work. Apply multiple changes
+   one at a time with a fresh preview. Only the owner runs `session round`.
+
+```sh
+inferrsi session draft prepare --session "$S" --work-id encoder --reason independent_path
+# Host dispatches and returns the isolated candidate. Record real worker spans if available.
+inferrsi session draft review --session "$S" --work-id encoder
+# After settlement and review, supply the returned review_sha256.
+inferrsi session draft accept --session "$S" --work-id encoder --review-sha256 "$REVIEW" --reason applicable
+# An alternative can be closed without touching work/candidate.py.
+inferrsi session draft discard --session "$S" --work-id other --reason obsolete
+```
+
+Prepare records a delegation decision, review records a preview and
+accept/discard records an artifact outcome. Do not duplicate them manually.
+Use the same work ID for observed helper spans. A preview during evaluation
+does not establish adoption, submission, measured benefit or time saved.
+Inspect the time from settlement to the next submission as well.
+
 ## Decide before waiting
 
 Consider independent work only if it can change your next decision without

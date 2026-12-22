@@ -1749,6 +1749,15 @@ def _dispatch(args, argument_parser, argv, entry_protocol, bundled_seal, bundle_
             return 0
 
         if args.command == "session":
+            if args.session_action == "draft":
+                from ...harness.manager import candidate_draft
+
+                _print(candidate_draft(
+                    args.session, args.operation, args.work_id,
+                    reason=getattr(args, "reason", None),
+                    review_sha256=getattr(args, "review_sha256", None),
+                ))
+                return 0
             if args.session_action == "indexer-ticket":
                 from ..workflows.delegated_find import ticket_command
 

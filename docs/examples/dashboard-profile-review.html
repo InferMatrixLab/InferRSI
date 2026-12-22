@@ -1637,7 +1637,7 @@ function agentActivity() {
     const event = {decision: '决策', artifact: '产物', guidance: '提示'}[w.type] ||
       (w.command ? '工具调用' : '活动');
     const fields = [w.command, w.actor, w.kind, w.task, w.action, w.constraints?.research_scope,
-      w.reason, w.artifact_id,
+      w.constraints?.candidate_scope, w.reason, w.artifact_id,
       w.outcome, w.status, w.excluded_reason, ...(w.suggestions || [])];
     const detail = fields.filter(Boolean).join(' · ');
     const stamp = new Date(w.time || w.start).toISOString().slice(11, 23);
@@ -1647,7 +1647,9 @@ function agentActivity() {
   });
   const issues = Object.entries(report.issues).map(([k, n]) => esc(k) + ' × ' + esc(n));
   const helpers = (report.delegations || []).map((d) => '<tr>' +
-    [d.work_id, d.task, d.observed_spans, d.accepted, d.discarded]
+    [d.work_id, d.task, d.observed_spans, d.accepted, d.discarded,
+      !d.reviewed_at ? '—' : d.reviewed_during_evaluation == null ? '未知' :
+        d.reviewed_during_evaluation ? '评测期间' : '评测窗口外']
       .map((s) => '<td>' + esc(String(s)) + '</td>').join('') + '</tr>');
   view.innerHTML = '<h1>Agent 活动</h1>' +
     '<p>只统计有记录的区间。并行工作时长无法直接换算为节省的时间。</p>' +
@@ -1655,7 +1657,7 @@ function agentActivity() {
     (issues.length ? '<p>记录不完整 · ' + issues.join(' · ') + '</p>' : '') +
     (chart ? '<section class="panel pframe">' + chart + '</section>' : '') +
     (helpers.length ? '<h2>委派与产物去向</h2><p>仅汇总工作 ID 唯一的委派。次数为已记录值，采纳由主 Agent 标记。</p>' +
-      table(['工作 ID', '任务', '子 Agent 工作区间', '采纳产物', '放弃产物'], helpers) : '') +
+      table(['工作 ID', '任务', '子 Agent 工作区间', '采纳产物', '放弃产物', '最近一次草稿预览'], helpers) : '') +
     '<h2>决策、工具调用与产物</h2>' +
     table(['时间 UTC', '类型', '工作 ID', '记录', '时长', '评测 ID'], rows);
 }

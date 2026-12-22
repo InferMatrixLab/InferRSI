@@ -138,8 +138,14 @@ def run_session(
     root = request.session.resolve()
     if isinstance(request, (StartProjectSession, StartBenchmarkSession)):
         project = isinstance(request, StartProjectSession)
-        if not project and type(request.research_subagents) is not bool:
-            raise ValueError("Expected a boolean research_subagents setting")
+        if not project:
+            for field in ("research_subagents", "candidate_subagents"):
+                if type(getattr(request, field)) is not bool:
+                    raise ValueError(f"Expected a boolean {field} setting")
+            if request.candidate_subagents:
+                from ._candidate_drafts import require_draft_host
+
+                require_draft_host()
         static_check = configuration(
             request.candidate_static_check,
             request.static_check_timeout_seconds,
@@ -367,6 +373,8 @@ def run_session(
         if not project and request.research_subagents:
             # A ceiling on the assignment, never a runtime grant or a scoring input.
             plan["research_subagents"] = True
+        if not project and request.candidate_subagents:
+            plan["candidate_subagents"] = True
         if guard is not None:
             plan["comparison"]["reference_guard"] = guard
         elif project:

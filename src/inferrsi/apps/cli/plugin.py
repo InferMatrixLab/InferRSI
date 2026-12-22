@@ -142,6 +142,22 @@ _TRACE_ACTIONS = (
 )
 
 
+_DRAFT_ACTIONS = (
+    ("Candidate", "draft.prepare", "session draft prepare", "session_write",
+     "Stage an isolated candidate copy", "frozen_candidate_delegation",
+     "--session DIR --work-id ID --reason CODE", "Private workspace and base digest"),
+    ("Candidate", "draft.review", "session draft review", "session_write",
+     "Preview a candidate against current owner edits", "open_draft",
+     "--session DIR --work-id ID", "Merged diff and review digest"),
+    ("Candidate", "draft.accept", "session draft accept", "session_write",
+     "Apply the reviewed bytes to the working candidate", "settled_search",
+     "--session DIR --work-id ID --review-sha256 SHA --reason CODE", "Accepted draft receipt"),
+    ("Candidate", "draft.discard", "session draft discard", "session_write",
+     "Close a draft without editing the candidate", "open_draft",
+     "--session DIR --work-id ID --reason CODE", "Discard receipt"),
+)
+
+
 def capabilities(bundle_identity: dict | None = None) -> dict:
     """Describe this interpreter/runtime, without project access or host probing."""
     digest = None
@@ -176,6 +192,11 @@ def capabilities(bundle_identity: dict | None = None) -> dict:
 
         traced = agent_trace.enabled()
         actions = _CLI_ACTIONS + _TRACE_ACTIONS if traced else _CLI_ACTIONS
+        if traced and os.getenv("INFERRSI_AGENT_DRAFT_ISOLATED") == "1":
+            from ...harness.manager import draft_host_available
+
+            if draft_host_available():
+                actions += _DRAFT_ACTIONS
         result["protocol_minor"] = 1
         result["skill_reference"] = TRACE_REFERENCE if traced else SKILL_REFERENCE
         result["cli_actions"] = [

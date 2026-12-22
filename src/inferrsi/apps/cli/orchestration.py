@@ -51,6 +51,21 @@ def _before_wait(plan: dict) -> dict:
             "scope": "read_only_research", "tasks": tasks, "inputs": "delivered_only",
             "may_delegate_again": False, "owner_only": ["edit", "cite", "submit", "finalize"],
         }
+    if (source == "benchmark" and plan.get("candidate_subagents") is True
+            and not plan.get("grading_job") and not service_io.is_service_record(plan)
+            and plan.get("candidate_kind") == "file"
+            and plan.get("working_candidate") == "work/candidate.py"):
+        from ...harness.manager import draft_host_available
+
+        if draft_host_available():
+            before["delegation_allowed"] = True
+            before["candidate_draft"] = {
+                "scope": "isolated_candidate", "task": "candidate_implementation",
+                "write": "private_candidate_copy_only", "may_delegate_again": False,
+                "owner_only": ["prepare", "review", "accept", "discard", "cite", "submit",
+                               "finalize"],
+                "accept_after": "settlement", "command": "session draft prepare",
+            }
     return before
 
 

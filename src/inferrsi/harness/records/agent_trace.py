@@ -91,6 +91,8 @@ def _valid(event: object) -> bool:
         fields.remove("attempt_id")
     if kind == "box_stage":
         return ("attempt_id" in event and fields == {"stage"} and event["stage"] in BOX_STAGES)
+    if kind == "draft_review":
+        return fields == {"work_id"} and valid_code(event["work_id"])
     if kind == "evaluation_start":
         return "attempt_id" in event and not fields
     if kind == "guidance":
@@ -99,7 +101,8 @@ def _valid(event: object) -> bool:
                 and type(event["version"]) is int and event["version"] == 1
                 and isinstance(limits, dict)
                 and limits.keys() <= {"managed_find_read", "new_indexer_ticket", "device_work",
-                                      "submitted_files", "materials", "research_scope"}
+                                      "submitted_files", "materials", "research_scope",
+                                      "candidate_scope"}
                 and all(valid_code(v) for v in limits.values())
                 and valid_code(event["action"])
                 and isinstance(event["suggestions"], list)
@@ -216,6 +219,8 @@ def observe_guidance(root: Path, action: str, hint: dict) -> None:
         before = hint.get("before_wait", {})
         options = hint.get("suggestions", []) + before.get("suggestions", [])
         limits = dict(before.get("while_evaluating", {}))
+        if draft := before.get("candidate_draft"):
+            limits["candidate_scope"] = draft["scope"]
         if delegation := before.get("delegation"):
             limits["research_scope"] = ("analysis_and_knowledge"
                                         if "knowledge_research" in delegation["tasks"]

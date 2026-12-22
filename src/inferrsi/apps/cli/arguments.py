@@ -334,6 +334,11 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             help="Freeze permission for isolated read-only research in an autonomous benchmark. "
                  "Requires separate host authorization and isolation. No automatic dispatch.",
         )
+        benchmark.add_argument(
+            "--candidate-subagents", action="store_true",
+            help="Allow isolated candidate drafts. Requires host-enforced write isolation "
+                 "and owner review. Does not grant research or submit permission.",
+        )
     else:
         _optimization_start(start, project=project)
     actions = ("status", "diagnose", "round", "final", "recover")
@@ -1774,6 +1779,17 @@ def _session_arguments(commands) -> None:
     session = commands.add_parser("session", help="Run a managed project or benchmark session")
     stages = session.add_subparsers(dest="session_action", required=True)
     _optimization_actions(stages, project=True, typed_start=True)
+    draft = stages.add_parser("draft", help="Review isolated benchmark candidate changes")
+    operations = draft.add_subparsers(dest="operation", required=True)
+    for name in ("prepare", "review", "accept", "discard"):
+        stage = operations.add_parser(name, allow_abbrev=False)
+        stage.add_argument("--session", type=Path, required=True)
+        stage.add_argument("--work-id", required=True)
+        if name == "accept":
+            stage.add_argument("--review-sha256", required=True)
+        if name != "review":
+            stage.add_argument("--reason", required=True, help="Short non-sensitive reason code")
+
     ticket = stages.add_parser("indexer-ticket", help="Operate on a delegated local Find ticket")
     ticket.add_argument("operation", choices=("prepare", "commit", "cancel"))
     ticket.add_argument("--session", type=Path, required=True)

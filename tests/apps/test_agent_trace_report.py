@@ -197,6 +197,22 @@ def test_delegation_does_not_imply_work_or_reuse(ordinary):
     assert result["overlap"]["work_overlap_seconds"] is None
 
 
+def test_draft_preview_is_neither_a_work_span_nor_adoption(ordinary):
+    _event(ordinary, 9, "decision", work_id="draft", task="candidate", action="delegate",
+           reason="independent")
+    _event(ordinary, 12, "draft_review", work_id="draft")
+    report = agent_trace_report(ordinary)
+    row, = report["delegations"]
+    assert row["reviewed_at"] == _stamp(12)
+    assert row["reviewed_during_evaluation"] is True
+    assert row["observed_spans"] == row["accepted"] == 0
+    assert report["overlap"]["work_overlap_seconds"] is None
+    _event(ordinary, 21, "draft_review", work_id="draft")
+    assert not agent_trace_report(ordinary)["delegations"][0]["reviewed_during_evaluation"]
+    (ordinary / "state.json").unlink()
+    assert agent_trace_report(ordinary)["delegations"][0]["reviewed_during_evaluation"] is None
+
+
 def test_wait_by_parent_preserves_delegated_work(ordinary):
     _span(ordinary, "edit", 10, 20, actor="main")
     _span(ordinary, "review", 11, 15, actor="subagent")

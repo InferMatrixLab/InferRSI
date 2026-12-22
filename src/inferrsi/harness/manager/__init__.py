@@ -8,6 +8,7 @@ from ._agent_sessions import (
     prepare_agent_session,
     record_agent_session,
 )
+from ._candidate_drafts import candidate_draft, draft_host_available
 from ._parallel_round import (
     close_parallel_round,
     parallel_ticket_status,
@@ -47,6 +48,7 @@ from ._state import (
 from .search.engine import EngineSearchPlan, read_engine_search, run_engine_search
 
 __all__ = [
+    "candidate_draft", "draft_host_available",
     "consult_session", "BaselineSession", "DiagnoseSession", "EvaluateSessionRound",
     "ExcludeSessionMechanism", "FinalizeSession", "ProfileSession",
     "ReadSessionKnowledge", "RecoverSession", "RefreshSessionReferences",
