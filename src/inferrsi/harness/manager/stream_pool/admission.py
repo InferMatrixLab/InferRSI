@@ -4,6 +4,7 @@ The parent owns the prompt, token tape and cancellation plan. Each observation
 is checked before the next model response becomes visible to the worker.
 """
 
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -45,7 +46,7 @@ def _frame(event, *fields):
     require(isinstance(event, dict) and set(fields) <= event.keys(), "missing evidence fields")
 
 
-def _table(event):
+def _table(event, *, physical=False):
     """Validate the complete observation before attributing any fault to the scheduler."""
     _frame(event, "blocks", "refs", "free")
     _integer(event["free"])
@@ -55,6 +56,8 @@ def _table(event):
         _ids(ids)
     for name, count in event["refs"].items():
         require(isinstance(name, str) and name.isdecimal(), "invalid block identity")
+        if physical and type(count) is int and count < 0:
+            raise Violation("double_release")
         _integer(count, 1)
 
 
@@ -121,8 +124,10 @@ class Ledger:
     computed: dict = field(default_factory=dict)
     outputs: dict = field(default_factory=dict)
     completed: set = field(default_factory=set)
+    preempted: set = field(default_factory=set)
     blocks: dict = field(default_factory=dict)
     cached: dict = field(default_factory=dict)
+    resident: set = field(default_factory=set)
     coverage: set = field(default_factory=set)
     first: str | None = None
     initial: tuple | None = None
@@ -130,6 +135,27 @@ class Ledger:
     def __post_init__(self):
         self.requests = self.case["requests"]
         self.outputs = {key: [] for key in self.requests}
+        self.physical = self.case.get("physical", False)
+
+    def _queue(self, event, occupied):
+        _frame(event, "free_ids", "linked", "cached_ids")
+        ids = _ids(event["free_ids"])
+        require(type(event["linked"]) is bool, "missing queue links")
+        if len(set(ids)) != len(ids):
+            raise Violation("double_release")
+        if not event["linked"]:
+            raise Violation("free_queue_links")
+        if set(ids) != self.initial[0] - occupied:
+            raise Violation("free_queue_leak")
+        cached = _ids(event["cached_ids"])
+        if len(set(cached)) != len(cached) or not set(cached) <= self.initial[0]:
+            raise Violation("invalid_cache_inventory")
+
+    def _cache(self, event):
+        resident = set(event["cached_ids"])
+        if any(self.cached.get(block) is None for block in resident):
+            raise Violation("stale_cache")
+        self.resident = resident
 
     def _snapshot(self, event, active):
         """Count each physical block once for capacity and once per live owner for refs."""
@@ -144,6 +170,8 @@ class Ledger:
         if (content(dict(refs)) != content(event["refs"])
                 or _integer(event["free"]) + len(refs) != self.case["capacity"]):
             raise Violation("block_accounting")
+        if self.physical:
+            self._queue(event, {int(block) for block in refs})
         return blocks
 
     def _ownership(self, event, starts, ends):
@@ -151,11 +179,10 @@ class Ledger:
         blocks = event["blocks"]
         owners = {}
         updates = {}
-        for key, end in ends.items():
-            start = starts[key]
-            ids = blocks[key]
+        for key, ids in blocks.items():
+            start, end = starts.get(key), ends.get(key)
             tokens = self.requests[key]["prompt"] + self.outputs[key]
-            if end > len(tokens) or len(ids) != (end + size - 1) // size:
+            if end is not None and (end > len(tokens) or len(ids) != (end + size - 1) // size):
                 raise Violation("invalid_extent", key)
             old = self.blocks.get(key, [])
             if ids[:len(old)] != old:
@@ -163,7 +190,7 @@ class Ledger:
             for index, block in enumerate(ids):
                 boundary = (index + 1) * size
                 prefix = tokens[:boundary]
-                write = boundary > start and index * size < end
+                write = start is not None and boundary > start and index * size < end
                 if block in owners:
                     other, prior, writable = owners[block]
                     if write and block in ids[:index] and self.cached.get(block) is not None:
@@ -171,10 +198,16 @@ class Ledger:
                     if other == key or prior != prefix or write or writable:
                         raise Violation("block_alias", key)
                     self.coverage.add("shared_prefix")
-                if boundary <= start and self.cached.get(block) != prefix:
-                    raise Violation("invalid_cached_prefix", key)
+                if start is not None and boundary <= start:
+                    hit = self.physical and key not in self.blocks
+                    if self.cached.get(block) != prefix or (hit and block not in self.resident):
+                        raise Violation("invalid_cached_prefix", key)
+                    if hit:
+                        self.coverage.add("prefix_hit")
                 owners[block] = key, prefix, write
                 if write:
+                    if block in self.resident and self.cached[block] != prefix:
+                        self.coverage.add("eviction")
                     updates[block] = prefix if boundary <= end else None
         self.cached.update(updates)
 
@@ -182,18 +215,25 @@ class Ledger:
         """Reconstruct the runner table from its initial rows and subsequent deltas."""
         _frame(event, "counts", "total", "admitted", "computed", "waiting", "preempted",
                "initial", "rows")
-        _table(event)
+        _table(event, physical=self.physical)
         inventory = _inventory(event["initial"])
         if self.initial is None:
             require(len(inventory[0]) == inventory[2] == self.case["capacity"],
                     "unverified initial capacity")
             self.initial = inventory
+            if self.physical:
+                self._queue(event["initial"], set())
+                self._cache(event["initial"])
         require(self.initial == inventory, "inventory changed")
         counts, rows = event["counts"], event["rows"]
-        require(isinstance(counts, dict) and counts and isinstance(rows, dict)
-                and rows.keys() == counts.keys(), "missing runner rows")
-        require(isinstance(event["computed"], dict)
-                and event["computed"].keys() == event["blocks"].keys(), "missing computed count")
+        if self.case.get("allow_untriggered"):
+            require(isinstance(counts, dict) and counts and isinstance(rows, dict)
+                    and rows.keys() <= counts.keys(), "unverified runner table")
+            require(isinstance(event["computed"], dict)
+                    and event["computed"].keys() <= event["blocks"].keys(),
+                    "unverified computed table")
+        else:
+            self._complete_rows(event)
         for field_name in ("waiting", "preempted", "admitted"):
             value = event[field_name]
             require(isinstance(value, list) and all(isinstance(k, str) for k in value),
@@ -202,13 +242,24 @@ class Ledger:
             _frame(row, "start", "added")
             _integer(row["start"])
             _ids(row["added"])
-            if key in self.blocks:
+            require(("resume" in row) == (key in self.preempted), "unverified resume")
+            if key in self.preempted:
+                _ids(row["resume"])
+            if key in self.blocks or key in self.preempted:
                 _frame(row, "cursor")
                 _integer(row["cursor"])
             else:
                 _frame(row, "prompt")
                 _ids(row["prompt"])
         return rows
+
+    @staticmethod
+    def _complete_rows(event):
+        counts, rows = event["counts"], event["rows"]
+        require(isinstance(counts, dict) and counts and isinstance(rows, dict)
+                and rows.keys() == counts.keys(), "missing runner rows")
+        require(isinstance(event["computed"], dict)
+                and event["computed"].keys() == event["blocks"].keys(), "missing computed count")
 
     def schedule(self, event):
         """Authorize only exact rows for the observed batch, including any late feedback."""
@@ -217,7 +268,13 @@ class Ledger:
         rows = self._rows(event)
         counts = event["counts"]
         require(isinstance(counts, dict) and counts, "no scheduled work")
-        require(event["preempted"] == [], "preemption outside task")
+        if event["preempted"]:
+            require(self.case["trigger"] == "resume", "preemption outside task")
+            self.blocks = self.blocks.copy()
+            for key in event["preempted"]:
+                require(key in self.blocks and key not in counts, "unverified preemption")
+                self.preempted.add(key)
+                del self.blocks[key], self.computed[key]
         if (sum(_integer(n, 1) for n in counts.values()) != _integer(event["total"])
                 or event["total"] > self.case["budget"]):
             raise Violation("batch_budget")
@@ -227,7 +284,7 @@ class Ledger:
             raise Violation("invalid_membership")
         require(sorted(event["waiting"]) == sorted(live - active), "missing waiting request")
         require(event["blocks"].keys() == active, "missing active request")
-        require(sorted(event["admitted"]) == sorted(active - self.blocks.keys()),
+        require(sorted(event["admitted"]) == sorted(active - self.blocks.keys() - self.preempted),
                 "missing admission evidence")
         if self.batch == 1 and "first" in self.case:
             require(len(counts) == 1, "ambiguous first admission")
@@ -238,14 +295,28 @@ class Ledger:
 
         starts, ends, feedback = {}, {}, {}
         for key in event["blocks"]:
-            end = _integer(event["computed"][key])
-            start = end - counts.get(key, 0)
+            count = counts.get(key, 0)
+            if key in event["computed"]:
+                end = _integer(event["computed"][key])
+                start = end - count
+            elif key in self.computed or key in rows:
+                start = self.computed[key] if key in self.computed else rows[key]["start"]
+                end = start + count
+            else:
+                continue
             if key in rows:
                 row = rows[key]
+                if key in self.preempted:
+                    if (row["resume"] != self.requests[key]["prompt"] + self.outputs[key]
+                            or row["cursor"] != len(self.outputs[key])):
+                        raise Violation("resume_mapping", key)
+                    self.preempted.remove(key)
+                    if self.outputs[key]:
+                        self.coverage.add("resume")
                 if (row["start"] != start
                         or self.blocks.get(key, []) + row["added"] != event["blocks"][key]
                         or (key in self.blocks and row["cursor"] != len(self.outputs[key]))
-                        or (key not in self.blocks
+                        or (key not in self.blocks and "resume" not in row
                             and row["prompt"] != self.requests[key]["prompt"])):
                     raise Violation("runner_mapping", key)
             if key in self.computed:
@@ -258,15 +329,25 @@ class Ledger:
                 continue
             row = self.requests[key]
             cursor = len(self.outputs[key])
-            if end < len(row["prompt"]):
+            target = len(row["prompt"]) + cursor
+            if end < len(row["prompt"]) or (self.case["trigger"] == "resume" and end < target):
                 self.coverage.add("chunk")
                 feedback[key] = []
-            elif end == len(row["prompt"]) + cursor and cursor < len(row["tokens"]):
+            elif end == target and cursor < len(row["tokens"]):
                 feedback[key] = [row["tokens"][cursor]]
             else:
                 raise Violation("invalid_cursor", key)
         self._ownership(event, starts, ends)
         self.blocks = self._snapshot(event, active)
+        require(self.preempted.isdisjoint(counts), "unverified resume")
+        require(ends.keys() == self.blocks.keys(), "unverified write extent")
+        if self.physical:
+            self._cache(event)
+            prefill = {k for k in counts if starts[k] < len(self.requests[k]["prompt"])}
+            if prefill and counts.keys() - prefill:
+                self.coverage.add("mixed")
+        if self.case.get("allow_untriggered"):
+            self._complete_rows(event)
         self.computed.update(ends)
         return feedback
 
@@ -276,7 +357,7 @@ class Ledger:
                 and _integer(event["batch"]) == self.batch, "out of order evidence")
 
     def _deliveries(self, event):
-        _table(event)
+        _table(event, physical=self.physical)
         _frame(event, "states", "emitted", "outputs")
         for name in ("states", "outputs"):
             require(isinstance(event[name], dict) and event[name].keys() == self.requests.keys(),
@@ -294,6 +375,8 @@ class Ledger:
         for key, state in event["states"].items():
             if key in self.completed:
                 expected = "abort" if key == self.case.get("cancel") else "length"
+            elif key in self.preempted:
+                expected = "preempted"
             else:
                 expected = "active" if key in self.blocks else "waiting"
             if state != expected:
@@ -310,7 +393,7 @@ class Ledger:
         confirmation = event["confirmation"]
         if cancel:
             require(feedback.get(cancel), "no feedback in flight")
-            _table(confirmation)
+            _table(confirmation, physical=self.physical)
             _frame(confirmation, "state", "live")
             live = self.requests.keys() - self.completed - {cancel}
             require(confirmation["state"] == "abort" and confirmation["live"] == sorted(live),
@@ -318,6 +401,8 @@ class Ledger:
             retained = {k: v for k, v in self.blocks.items() if k != cancel}
             if self._snapshot(confirmation, retained.keys()) != retained:
                 raise Violation("premature_release", cancel)
+            if self.physical:
+                self._cache(confirmation)
             self.coverage.add("cancel")
             self.completed.add(cancel)
         else:
@@ -354,6 +439,8 @@ class Ledger:
                     raise Violation("active_block_reclaimed", key)
                 self.coverage.add("shared_release")
         current = self._snapshot(event, remaining)
+        if self.physical:
+            self._cache(event)
         if current != {key: self.blocks[key] for key in remaining}:
             raise Violation("premature_release")
         self.blocks = current
@@ -373,6 +460,11 @@ class Ledger:
             raise Violation("drain_output")
         if not event["reset"] or restored != self.initial:
             raise Violation("cache_not_restored")
+        if self.physical:
+            self._cache(event)
+            self._queue(event["restored"], set())
+            if event["restored"]["cached_ids"]:
+                raise Violation("cache_not_restored")
 
 
 def _task(case):
@@ -387,7 +479,7 @@ def _task(case):
     return job
 
 
-def check(channel, cases, expected):
+def check(channel, cases, expected, *, coverage_deadline=None):
     """Keep the transcript with the verdict. A truncated worker cannot certify a failure."""
     loaded = channel.receive()
     require(content(loaded) == content(expected), "unverified loaded source")
@@ -409,6 +501,8 @@ def check(channel, cases, expected):
                     result["verdict"] = "PASS"
                     break
                 feedback = ledger.schedule(event)
+                if coverage_deadline is not None and time.monotonic() >= coverage_deadline:
+                    raise MissingEvidence("stage_timeout")
                 command = {
                     "tokens": feedback, "cancel": case.get("cancel") if ledger.batch == 1 else None,
                 }
@@ -421,7 +515,8 @@ def check(channel, cases, expected):
             else:
                 raise MissingEvidence("batch limit exceeded")
         except Violation as error:
-            channel.send(None)
+            if event.get("stage") != "drained":
+                channel.send(None)
             result.update(verdict="FAIL", reason=str(error), request=error.request,
                           batch=ledger.batch)
             break
@@ -429,6 +524,8 @@ def check(channel, cases, expected):
             if event.get("stage") != "drained":
                 channel.send(None)
             result.update(verdict="INCONCLUSIVE", reason=str(error))
+            if case.get("allow_untriggered") and result.get("drained"):
+                continue
             break
         finally:
             result.update(first=ledger.first, coverage=sorted(ledger.coverage))

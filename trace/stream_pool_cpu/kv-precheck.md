@@ -57,7 +57,107 @@ interfaces stop admission. Unclassified changes remain
 `INCONCLUSIVE`. The worker receives the verified snapshot. Its file digests
 bind observations to the actual candidate.
 
-## Attach to a service
+## Cross-module host plans
+
+Add `--multi` to prepare a host project. The default modules are the scheduler,
+KV manager, single-type manager, block pool and KV utilities. A task owner
+can replace this set before starting a campaign. For example, prepare a
+two-module task with the following command.
+
+```sh
+python trace/stream_pool_cpu/prepare_kv.py "$output" "$inputs/vllm.tar.gz" "$revision" \
+  --multi --host-module vllm/v1/core/sched/scheduler.py \
+  --host-module vllm/v1/core/block_pool.py
+```
+
+Each path must identify an existing Python module under `vllm/v1/core/` in
+the trusted archive, with a unique basename in the flat `kv_cache/` project.
+Retain this complete directory even when a candidate changes only a subset.
+The task freezes the module list in `profile.host_modules`. Inspect
+`S0.modules` and `S0.changed` in `kv-observations.json` to distinguish the
+allowed scope from the actual edit. A module absent from the loaded worker
+cannot supply evidence for a task.
+
+The controller reads each regular file once and checks the exact project
+membership before opening the worker. Additional files, links, missing modules,
+mixed device changes, altered interfaces or uncertain call targets stop S0.
+The task reuses the L0 scheduler routing and changed-line analysis in memory.
+The [source policy](kv_scope.py) compares the actual function bodies with
+the archive. A candidate may edit multiple functions and extract ordinary
+helpers, including methods called across modules with a known receiver.
+Imports, module initialization, class structure and existing signatures
+remain fixed. No candidate registration or separate screening command is
+needed. Existing L0 blocks, when enabled, still precede this command.
+
+Freeze the following `commands.precheck` in the service plan. Allow enough
+stage time for both replays, the inventory and isolation checks.
+
+```json
+["{python}", "-I", "-B", "{protocol}/host_kv.py", "{candidate}", "<inputs>", "{result}", "--seconds", "120", "--continue-on-coverage"]
+```
+
+Both workers use the same archive, prompt lengths, priorities and token
+tapes. The unmodified reference must exercise all eleven cases. Only then
+does the controller apply the previously checked bytes to the private
+source tree and start the candidate worker. The observer checks the union
+of baseline and declared module paths against independent file-open events.
+The default inputs bound each case to 12 scheduler steps and one cache
+group with 16-token blocks. At most three requests participate in a case.
+
+| Cases | Observations |
+| --- | --- |
+| `chunk`, `mixed` | Prefill progress and block boundaries, a decode and prefill sharing one token budget |
+| `shared`, `release`, `cancel` | Prefix identity, disjoint writes, release with a live reader and cancellation |
+| `priority`, `arrival` | First admission under priority and arrival-time changes |
+| `reuse`, `eviction` | A cached prefix hit and reuse of an evicted block for different tokens |
+| `serial`, `pressure` | Identical token tapes with one slot or with two slots and two usable blocks |
+
+Each snapshot reconciles physical IDs, live references and remaining capacity.
+The observer walks the free queue in both link directions to detect duplicate
+release, broken links or lost blocks. On resumption the ledger checks the
+prompt, previous outputs, runner cursor and reconstructed block ownership.
+The final outputs must agree across serial and preempted schedules and
+with the reference. The token tape exercises scheduler state transitions
+without executing a model.
+
+## Coverage continuation
+
+With the opt-in argument above, an audited candidate replay may return
+the following exact receipt after a coverage gap.
+
+```json
+{"status": "completed", "screening": "INCONCLUSIVE", "dispatch": "continue", "reason": "untriggered"}
+```
+
+The other eligible reasons are `insufficient_coverage` (missing runner rows
+or computed counts with verified block ownership, or a batch limit) and
+`stage_timeout` (the inner budget
+expired at a scheduler boundary). The worker must exit cleanly with verified
+isolation. Before classifying a gap the ledger checks physical references,
+logical prefixes and writable ranges. A missing computed count requires
+an independent start from the previous cursor or the runner offset. A
+confirmed alias still fails. Missing evidence for a resumed request,
+an unknown write extent, missing identity or
+block evidence, an incomplete audit, a hard
+timeout or uncertain cleanup stops dispatch. A verified violation retains
+the regular `passed: false` result and consumes one round.
+
+Harness checks the outer deadline and client cleanup, then reserves one
+continuation in the attempt's exclusive `coverage-dispatch.json`. The next
+applicable step and the service retain their own checks. Count screening
+verdicts by `S2` in `kv-observations.json`, independently of the service
+assessment. A continuation never supplies required passing pool evidence.
+Omitting the flag keeps coverage gaps pending. The single-file command
+below and existing frozen plans retain their original behavior.
+
+Run the [isolated controls](../../tests/apps/test_stream_pool_host_kv.py)
+with the prepared CPU environment.
+
+```sh
+INFERRSI_KV_CPU_INPUTS="<inputs>" python -m pytest tests/apps/test_stream_pool_host_kv.py tests/harness/test_service_coverage.py
+```
+
+## Attach the original single-file check to a service
 
 Use this argv for `commands.precheck`, substituting the absolute CPU input
 directory before freezing. Run the installed control interpreter with `-I` to

@@ -5,6 +5,25 @@ from pathlib import Path
 from ..records import service_io
 from . import reference_guard, service
 
+_COVERAGE_FLAG = "--continue-on-coverage"
+
+
+def coverage_enabled(settings):
+    argv = settings.get("commands", {}).get("precheck", ())
+    return bool(argv) and argv[-1] == _COVERAGE_FLAG
+
+
+def coverage_dispatch(settings, receipt, binding):
+    if not coverage_enabled(settings) or not {"screening", "dispatch"}.intersection(receipt):
+        return None
+    if (set(receipt) != {"status", "screening", "dispatch", "reason"}
+            or receipt["status"] != "completed" or receipt["screening"] != "INCONCLUSIVE"
+            or receipt["dispatch"] != "continue"
+            or receipt["reason"] not in ("untriggered", "insufficient_coverage", "stage_timeout")):
+        raise ValueError("Invalid coverage continuation receipt")
+    return {"attempt_id": binding["attempt_id"], "run_id": binding["run_id"],
+            "reason": receipt["reason"]}
+
 
 def service_short_check(plan, job):
     guard = plan.get("comparison", {}).get("reference_guard", {})
@@ -546,6 +565,21 @@ def evaluation_reason(root, plan, record, *, operator=None):
 
         precheck_path = service_io.safe_path(directory, "execution/precheck/result.json")
         precheck = service_io.read(precheck_path)
+        settings = plan["evaluation_settings"]
+        continuation = coverage_dispatch(settings, precheck, expected)
+        if coverage_enabled(settings):
+            path = service_io.safe_path(directory, "coverage-dispatch.json")
+            if (service_io.read(path) if path.exists() else None) != continuation:
+                return "unverifiable_evaluation_evidence"
+            step, = (s for s in execution["steps"] if s["id"] == "precheck")
+            process = service_io.read(service_io.safe_path(
+                directory, "execution/precheck/execution.json",
+            ))
+            if (step["result"] != precheck or process["status"] != "completed"
+                    or process["returncode"] != 0 or process["cleanup_verified"] is not True
+                    or process["argv"][-1:] != [_COVERAGE_FLAG]
+                    or any(step.get(k) != v for k, v in process.items())):
+                return "unverifiable_evaluation_evidence"
         if assessed["reason"] == "functional_check_rejected":
             if cold:
                 operator.verify_precheck(directory, execution, precheck, protocol)
@@ -560,22 +594,22 @@ def evaluation_reason(root, plan, record, *, operator=None):
             if not rejected or retained != precheck or assessed["verdict"] != "FAIL":
                 return "unverifiable_evaluation_evidence"
             return None
+        allowed = continuation is not None or (
+            precheck.get("passed") is True and precheck.get("status") == "completed"
+        )
         if check := service_short_check(plan, record):
             reason, probe = service_short_check_receipt(root, directory, check, record, execution)
-            if (probe != execution.get("short_check") or precheck.get("passed") is not True
-                    or precheck.get("status") != "completed"):
+            if probe != execution.get("short_check") or not allowed:
                 return "unverifiable_reference_guard"
             if reason:
                 return (None if _guard_rejected(directory, execution, assessed, reason)
                         else "unverifiable_reference_guard")
         if assessed["reason"] in reference_guard.REFERENCE_BLOCK_REASONS:
             return "unverifiable_reference_guard"
+        if continuation and sum(s["id"] == "service" for s in execution["steps"]) != 1:
+            return "unverifiable_evaluation_evidence"
         ready = receipt("ready")
-        if (
-            precheck.get("passed") is not True
-            or precheck.get("status") != "completed"
-            or ready.get("status") != "completed"
-        ):
+        if not allowed or ready.get("status") != "completed":
             return "unverifiable_evaluation_evidence"
         if execution.get("evaluation_path") == "box":
             if cold:
@@ -606,7 +640,6 @@ def evaluation_reason(root, plan, record, *, operator=None):
                 or any(owner.get(k) != v for k, v in expected.items())
             ):
                 return "unverifiable_evaluation_evidence"
-        settings = plan["evaluation_settings"]
         role = record["role"]
         sampling = settings["sampling"][role]
         if not matches:

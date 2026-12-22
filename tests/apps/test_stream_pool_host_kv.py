@@ -1,0 +1,403 @@
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from stream_pool_cpu import host_kv as kv
+from stream_pool_cpu import prepare_kv, task
+
+from inferrsi.harness.manager.stream_pool import admission
+from tests.fixtures.service_reuse import begin, settings, submit
+from tests.fixtures.service_reuse import campaign as campaign
+
+INPUTS = os.environ.get("INFERRSI_KV_CPU_INPUTS")
+CUSTOM_MODULES = (
+    "vllm/v1/core/sched/scheduler.py",
+    "vllm/v1/core/kv_cache_manager.py",
+    "vllm/v1/core/kv_cache_coordinator.py",
+)
+
+
+def edit(project, file, before, after):
+    target = project / "kv_cache" / (file + ".py")
+    text = target.read_text()
+    assert text.count(before) == 1
+    target.write_text(text.replace(before, after))
+
+
+def optimize(project):
+    edit(project, "scheduler", "    def schedule(",
+         "    def _eligible_count(self, running: int, waiting: int) -> int:\n"
+         "        return running + waiting\n\n    def schedule(")
+    edit(project, "scheduler", "num_eligible_reqs = num_running + num_waiting",
+         "num_eligible_reqs = self._eligible_count(num_running, num_waiting)")
+    edit(project, "scheduler", "        blocks, num_local, shared_prefix_boundary = (\n"
+         "            self.kv_cache_manager.get_computed_blocks(request)",
+         "        cache = self.kv_cache_manager\n"
+         "        blocks, num_local, shared_prefix_boundary = (\n"
+         "            cache.get_computed_blocks(request)")
+    edit(project, "kv_cache_manager",
+         "return self.enable_caching and not request.skip_reading_prefix_cache",
+         "return not request.skip_reading_prefix_cache and self.enable_caching")
+    edit(project, "single_type_kv_cache_manager", "return cow_blocks + new_blocks",
+         "cow_blocks.extend(new_blocks)\n            return cow_blocks")
+    edit(project, "block_pool",
+         "ret: list[KVCacheBlock] = self.free_block_queue.popleft_n(num_blocks)",
+         "queue = self.free_block_queue\n        ret = queue.popleft_n(num_blocks)")
+    edit(project, "kv_cache_utils", "if n == 0:", "if not n:")
+
+
+def inject(project, fault):
+    manager = "single_type_kv_cache_manager"
+    if fault == "resume_mapping":
+        cursor = "req.num_output_tokens + req.num_output_placeholders"
+        edit(project, "scheduler", cursor, "0 if idx >= num_running_reqs else " + cursor)
+    elif fault == "missing_resume":
+        loop = "for idx, req in enumerate(itertools.chain(running_reqs, resumed_reqs)):"
+        edit(project, "scheduler", loop, loop + "\n            if idx >= num_running_reqs:\n"
+             "                continue")
+    elif fault == "batch_budget":
+        build = "        scheduler_output = SchedulerOutput("
+        edit(project, "scheduler", build, "        total_num_scheduled_tokens += 1\n" + build)
+    elif fault == "runner_mapping":
+        progress = "num_computed_tokens.append(req.num_computed_tokens)"
+        edit(project, "scheduler", progress,
+             "num_computed_tokens.append(req.num_computed_tokens + 1)")
+    elif fault == "stale_cache":
+        evict = "                self._maybe_evict_cached_block(block)"
+        edit(project, "block_pool", evict, "                if num_blocks != 1:\n    " + evict)
+    elif fault in {"double_release", "free_queue_leak"}:
+        tail = "        self.fake_free_list_tail.prev_free_block = last_block\n\n"
+        if fault == "double_release":
+            edit(project, "kv_cache_utils", tail,
+                 tail + "        last_block.next_free_block = last_block\n")
+        else:
+            connect = "        last_block.next_free_block = self.fake_free_list_tail"
+            edit(project, "kv_cache_utils", connect,
+                 "        last_block = last_block.prev_free_block\n" + connect)
+    elif fault == "active_block_reclaimed":
+        free = "self.block_pool.free_blocks(reversed(self.pop_blocks_for_free(request_id)))"
+        edit(project, manager, free,
+             free + '\n        if request_id == "A" and self.req_to_blocks.get("B"):\n'
+             '            self.block_pool.free_blocks([self.req_to_blocks["B"][0]])')
+    elif fault in {"block_alias", "shared_prefix_write"}:
+        wrong = 'self.req_to_blocks["A"][1]' if fault == "block_alias" else "req_blocks[0]"
+        site = "\n            req_blocks.extend(new_blocks)\n"
+        edit(project, manager, site, site + '            if request_id == "B":\n'
+             '                req_blocks[-1] = ' + wrong + "\n")
+
+
+@pytest.fixture
+def trees(tmp_path):
+    source, project = tmp_path / "original", tmp_path / "project"
+    overlay = project / "kv_cache"
+    overlay.mkdir(parents=True)
+    for path in kv.SCOPE:
+        owner = Path(path).stem.title().replace("_", "")
+        text = f"class {owner}:\n    def allocate(self, blocks):\n        return blocks\n"
+        if owner == "Scheduler":
+            text = ("from vllm.v1.core.kv_cache_manager import KvCacheManager\n"
+                    "class Scheduler:\n"
+                    "    def __init__(self):\n        self.manager = KvCacheManager()\n"
+                    "    def schedule(self, blocks):\n        return blocks\n"
+                    "    def runner(self, req):\n        return req.all_token_ids.copy()\n")
+        target = source / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        shutil.copyfile(target, overlay / target.name)
+    return source, project
+
+
+def test_multi_admission_freezes_all_changed_bytes(trees):
+    source, project = trees
+    assert not kv.admit(source, project)
+    for filename in ("kv_cache_manager", "block_pool"):
+        edit(project, filename, "return blocks", "return list(blocks)")
+    changed = kv.admit(source, project)
+    assert set(changed) == {"vllm/v1/core/block_pool.py", "vllm/v1/core/kv_cache_manager.py"}
+    edit(project, "block_pool", "list(blocks)", "blocks")
+    assert all(b"list(blocks)" in data for data in changed.values())
+    assert all(b"list(blocks)" not in (source / name).read_bytes() for name in changed)
+
+
+def test_plan_selects_host_modules_from_the_archive(trees, tmp_path, monkeypatch):
+    source, _ = trees
+    extra = "vllm/v1/core/kv_cache_coordinator.py"
+    (source / extra).write_text("def merge(blocks):\n    return blocks\n")
+    archive = tmp_path / "vllm.tar.gz"
+    with tarfile.open(archive, "w:gz") as files:
+        for path in set(kv.SCOPE) | set(task.load(task.HERE / "profile.json")["sources"]) | {extra}:
+            data = (source / path).read_bytes() if (source / path).exists() else b""
+            item = tarfile.TarInfo("vllm-example/" + path)
+            item.size = len(data)
+            files.addfile(item, io.BytesIO(data))
+    root = tmp_path / "prepared"
+    modules = CUSTOM_MODULES
+    prepare_kv.prepare(root, archive, "example", multi=True, host_modules=modules)
+    monkeypatch.setattr(task, "HERE", root / "protocol")
+    profile = task.load(task.HERE / "profile.json")
+    assert profile["host_modules"] == sorted(modules)
+    project = root / "project"
+    edit(project, "kv_cache_coordinator", "return blocks",
+         "return _copy(blocks)\n\ndef _copy(blocks):\n    return list(blocks)")
+    edit(project, "scheduler", "return blocks",
+         "pool = self.manager\n        return pool._take(blocks)")
+    edit(project, "kv_cache_manager", "return blocks",
+         "return blocks\n\n    def _take(self, blocks):\n        return tuple(blocks)")
+    assert set(kv.admit(source, project, profile["host_modules"])) == set(modules)
+    edit(project, "kv_cache_manager", "tuple(blocks)", "blocks.cuda()")
+    with pytest.raises(admission.MissingEvidence):
+        kv.admit(source, project, profile["host_modules"])
+
+
+@pytest.mark.parametrize("module", [
+    "/tmp/scheduler.py", "vllm/v1/core/../worker.py", "vllm/v1/core/__init__.py",
+    "vllm/v1/worker/model.py", "vllm/v1/core/missing.py", "vllm/v1/core/sched/scheduler.py",
+])
+def test_invalid_or_ambiguous_frozen_module(trees, module):
+    source, _ = trees
+    with pytest.raises(admission.MissingEvidence):
+        kv.host_modules(source, [*kv.SCOPE, module])
+
+
+@pytest.mark.parametrize("bad", [
+    "extra", "missing", "link", "hardlink", "import torch", "blocks[0].free_blocks(blocks)",
+    "self.kv_cache_manager.allocate_slots(blocks)", "itertools()",
+    "sorted(blocks, key=self.connector)", "sorted(blocks, **{'key': self.connector})",
+    "req = self.connector\n        req.all_token_ids.copy()", "len = blocks[0]\n        len()",
+    "self.manager.missing(blocks)", "self.manager = blocks", "self.__dict__",
+    "manager = self.manager\n        manager = blocks[0]\n        manager.allocate(blocks)",
+    "self.manager.allocate(blocks.cuda())", "self.manager.allocate(blocks, **blocks[0])",
+    "[len() for len in blocks]", "manager = self.manager\n        manager.__class__()",
+])
+def test_mixed_or_unverified_edit_stops_before_replay(trees, tmp_path, monkeypatch, bad):
+    source, project = trees
+    edit(project, "kv_cache_manager", "return blocks", "return list(blocks)")
+    path = project / "kv_cache/scheduler.py"
+    if bad == "extra":
+        (project / "kernel.cu").touch()
+    elif bad in {"link", "hardlink", "missing"}:
+        path.unlink()
+        original = source / "vllm/v1/core/sched/scheduler.py"
+        if bad == "link":
+            path.symlink_to(original)
+        elif bad == "hardlink":
+            path.hardlink_to(original)
+    else:
+        edit(project, "scheduler", "return blocks", bad + "\n        return blocks")
+    load = task.load
+    monkeypatch.setattr(task, "load", lambda *args: load(*args) | {"host_modules": kv.SCOPE})
+    monkeypatch.setattr(task, "unpack", lambda _, dest, __: shutil.copytree(source, dest))
+    monkeypatch.setattr(kv.replay, "inventory", lambda *_: pytest.fail("unexpected worker setup"))
+    result = tmp_path / "result.json"
+    assert kv.precheck(project, tmp_path, result, continue_on_coverage=True) == 2
+    raw = json.loads((tmp_path / "kv-observations.json").read_bytes())
+    assert (raw["S2"], raw["dispatch"]) == ("INCONCLUSIVE", "stop")
+    assert "S0" not in raw and not result.exists()
+
+
+@pytest.mark.parametrize("addition", [
+    "@staticmethod\n    def _extra():\n        return 1",
+    "def _extra(self, data=load()):\n        return data",
+    "def _extra(self, data):\n        return data[0]()",
+    "def _extra(self, data):\n        return self.manager.cuda(data)",
+    "def _extra(self, data):\n        return getattr(self, data)",
+    "def _extra(self, data):\n        return data.__class__",
+    "def _extra(self, data):\n        return self.connector",
+    "def __getattr__(self, data):\n        return data",
+])
+def test_unverified_helpers_stop_even_if_not_yet_called(trees, addition):
+    source, project = trees
+    edit(project, "scheduler", "return blocks", "return blocks\n\n    " + addition)
+    with pytest.raises(admission.MissingEvidence):
+        kv.admit(source, project)
+
+
+def test_runner_receiver_cannot_be_rebound(trees):
+    source, project = trees
+    edit(project, "scheduler", "return req.all_token_ids.copy()",
+         "req = self.connector\n        return req.all_token_ids.copy()")
+    with pytest.raises(admission.MissingEvidence, match="receiver bindings"):
+        kv.admit(source, project)
+
+
+@pytest.mark.skipif(not INPUTS, reason="opt-in isolated vLLM CPU environment")
+def test_real_custom_host_modules(tmp_path):
+    profile = task.load(task.HERE / "profile.json")
+    modules = CUSTOM_MODULES
+    root = tmp_path / "task"
+    prepare_kv.prepare(root, Path(INPUTS) / "vllm.tar.gz", profile["revision"],
+                       multi=True, host_modules=modules)
+    project = root / "project"
+    edit(project, "scheduler", "            self.kv_cache_manager.get_computed_blocks(request)\n",
+         "            self.kv_cache_manager._lookup_prefix(request)\n")
+    edit(project, "kv_cache_manager", "    def get_computed_blocks(",
+         "    def _lookup_prefix(self, request):\n"
+         "        return self.get_computed_blocks(request)\n\n    def get_computed_blocks(")
+    edit(project, "kv_cache_coordinator",
+         "if self.retention_interval != 0:", "if self.retention_interval:")
+    result = tmp_path / "result.json"
+    run = subprocess.run([sys.executable, "-I", "-B", root / "protocol/host_kv.py",
+                          project, INPUTS, result], timeout=600)
+    raw = json.loads((tmp_path / "kv-observations.json").read_text())
+    assert run.returncode == 0 and raw["S2"] == "PASS", raw["reason"]
+    assert raw["S0"]["modules"] == raw["S0"]["changed"] == sorted(modules)
+    for role in ("reference", "candidate"):
+        assert {f"/source/{name}" for name in modules} <= set(raw[role]["opened"])
+
+
+@pytest.mark.parametrize("reason", ["missing runner rows", "missing computed count",
+                                    "stage_timeout", "untriggered", "missing block evidence"])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_dispatch_requires_verified_coverage_gap(tmp_path, monkeypatch, reason, enabled):
+    cases = [{"id": key, "trigger": "order"} for key in ("serial", "pressure")]
+    rows = [dict(case=case["id"], drained=True, coverage=["order"], verdict="PASS",
+                 trace=[{"outputs": {"A": [1]}}]) for case in cases]
+    if reason == "untriggered":
+        rows[0].update(verdict="INCONCLUSIVE", coverage=[], reason="trigger not exercised")
+    else:
+        rows[-1] = dict(case="pressure", verdict="INCONCLUSIVE", reason=reason)
+    monkeypatch.setattr(kv, "evaluate", lambda *_: kv.assess(cases, rows))
+    result = tmp_path / "result.json"
+    proceed = enabled and reason != "missing block evidence"
+    assert kv.precheck(tmp_path, tmp_path, result, continue_on_coverage=enabled) == (
+        0 if proceed else 2
+    )
+    raw = json.loads((tmp_path / "kv-observations.json").read_bytes())
+    assert raw["S2"] == "INCONCLUSIVE"
+    assert raw["dispatch"] == ("continue" if proceed else "stop")
+    if proceed:
+        assert json.loads(result.read_text()) == dict(
+            status="completed", screening="INCONCLUSIVE", dispatch="continue",
+            reason="insufficient_coverage" if reason.startswith("missing") else reason,
+        )
+    else:
+        assert not result.exists()
+
+
+@pytest.mark.parametrize("mapping,gap,reason", [
+    ("alias", "rows", "block_alias"),
+    ("alias", "computed", "block_alias"),
+    ("alias", "rows,computed", "block_alias"),
+    ("reserved", "rows,computed", "invalid_block"),
+    ("foreign", "rows,computed", "invalid_block"),
+    ("refs", "rows,computed", "block_accounting"),
+    ("free", "rows,computed", "block_accounting"),
+    ("queue", "rows,computed", "free_queue_leak"),
+    ("resume", "rows", "unverified resume"),
+    ("resume", "rows,computed", "unverified resume"),
+    ("distinct", "rows,computed", "unverified write extent"),
+    ("distinct", "rows", "insufficient_coverage"),
+    ("distinct", "computed", "insufficient_coverage"),
+])
+def test_managed_gap_checks_logical_ownership(tmp_path, campaign, mapping, gap, reason):
+    protocol = tmp_path / "protocol"
+    for name in ("host_kv", "kv_scope", "kv_precheck", "pressure", "replay", "task"):
+        shutil.copy(task.HERE / f"{name}.py", protocol)
+    shutil.copy(Path(__file__).parents[1] / "fixtures/stream_pool/host_ownership.py", protocol)
+    config = settings()
+    config["commands"]["precheck"] = [
+        "{python}", "-I", "-B", "{protocol}/host_ownership.py", "{candidate}", "{baseline}",
+        "{result}", mapping, gap, "--continue-on-coverage",
+    ]
+    campaign["config"].write_text(json.dumps(config))
+    begin(campaign)
+    proceed = reason == "insufficient_coverage"
+    pending = reason in {"unverified write extent", "unverified resume"}
+    result = submit(campaign, version="candidate", a=82, expected=2 if pending else 0)
+    attempt = result["latest_observation"]
+    directory = campaign["root"] / attempt["path"]
+    evidence = json.loads((directory / "execution/precheck/kv-observations.json").read_bytes())
+    assert evidence["reason"] == reason
+    assert evidence["S2"] == ("INCONCLUSIVE" if pending or proceed else "FAIL")
+    assert result["allocated_rounds"] == 1 and result["completed_rounds"] == int(not pending)
+    assert attempt["assessment"]["verdict"] == ("PASS" if proceed else evidence["S2"])
+    assert (directory / "coverage-dispatch.json").exists() == proceed
+    assert (directory / "service/owner.json").exists() == proceed
+    assert (attempt["execution"]["measurements"] is not None) == proceed
+
+
+def test_worker_observes_reachable_queue_nodes_and_cache_entries():
+    head, first, second, tail = [
+        SimpleNamespace(block_id=i, prev_free_block=None, next_free_block=None)
+        for i in (-1, 0, 1, -1)
+    ]
+    for left, right in ((head, first), (first, second), (second, tail)):
+        left.next_free_block, right.prev_free_block = right, left
+    pool = SimpleNamespace(
+        blocks=[first, second],
+        free_block_queue=SimpleNamespace(fake_free_list_head=head, fake_free_list_tail=tail),
+        cached_block_hash_to_block=SimpleNamespace(_cache={"a": first, "b": {1: second}}),
+    )
+    assert kv.pressure.physical(pool) == dict(free_ids=[0, 1], linked=True, cached_ids=[0, 1])
+    tail.prev_free_block = first
+    assert not kv.pressure.physical(pool)["linked"]
+    second.next_free_block = first
+    cycle = kv.pressure.physical(pool)
+    assert not cycle["linked"] and cycle["free_ids"] == [0, 1, 0]
+
+
+@pytest.fixture(scope="module")
+def prepared(tmp_path_factory):
+    root = tmp_path_factory.mktemp("multi") / "task"
+    profile = task.load(task.HERE / "profile.json")
+    prepare_kv.prepare(root, Path(INPUTS) / "vllm.tar.gz", profile["revision"], multi=True)
+    return root
+
+
+@pytest.mark.skipif(not INPUTS, reason="opt-in isolated vLLM CPU environment")
+@pytest.mark.parametrize("fault", [
+    None, "block_alias", "shared_prefix_write", "active_block_reclaimed", "resume_mapping",
+    "double_release", "free_queue_leak", "stale_cache", "batch_budget", "runner_mapping",
+    "missing_resume", "stage_timeout",
+])
+def test_real_host_project(tmp_path, prepared, fault):
+    project = shutil.copytree(prepared / "project", tmp_path / "candidate")
+    optimize(project)
+    inject(project, fault)
+    result = tmp_path / "result.json"
+    args = [sys.executable, "-I", "-B", prepared / "protocol/host_kv.py", project, INPUTS, result]
+    if fault == "stage_timeout":
+        args += ["--seconds", "1"]
+    run = subprocess.run([*args, "--continue-on-coverage"], timeout=600)
+    raw = json.loads((tmp_path / "kv-observations.json").read_text())
+    assert run.returncode == (2 if fault == "missing_resume" else 0), raw["reason"]
+    assert raw["S0"]["changed"] == sorted(kv.SCOPE)
+    for role in ("reference", "candidate"):
+        audit = raw[role]["audit"]
+        assert audit["complete"] and audit["unchanged"] and audit["returncode"] == 0
+        assert audit["events"] == dict(devices=0, leases=0, session_writes=0)
+    if fault == "missing_resume":
+        assert (raw["S2"], raw["dispatch"], raw["reason"]) == (
+            "INCONCLUSIVE", "stop", "unverified resume",
+        )
+        assert not result.exists()
+        return
+    receipt = json.loads(result.read_text())
+    assert raw["reason"] == (fault or "all host KV checks observed")
+    if fault == "stage_timeout":
+        assert receipt == dict(status="completed", screening="INCONCLUSIVE",
+                               dispatch="continue", reason=fault)
+    else:
+        assert raw["S2"] == ("PASS" if fault is None else "FAIL")
+        assert receipt == dict(status="completed", passed=fault is None)
+    if fault is None:
+        for role in ("reference", "candidate"):
+            rows = raw[role]["observations"]["cases"]
+            assert [row["case"] for row in rows] == [
+                "chunk", "release", "shared", "cancel", "priority", "arrival", "mixed", "reuse",
+                "eviction", "serial", "pressure",
+            ]
+            by_case = {row["case"]: row for row in rows}
+            assert by_case["priority"]["first"] == by_case["arrival"]["first"] == "B"
+            assert "mixed" in by_case["mixed"]["coverage"]
+            assert "prefix_hit" in by_case["reuse"]["coverage"]
+            assert "eviction" in by_case["eviction"]["coverage"]
+            assert "resume" in rows[-1]["coverage"]
+            assert rows[-2]["trace"][-1]["outputs"] == rows[-1]["trace"][-1]["outputs"]
