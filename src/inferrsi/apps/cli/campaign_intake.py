@@ -474,9 +474,17 @@ def _freeze_box_round(args, staged, plan):
     config = {"registration": (settings["box_adapter"].get("qualified_registration")
                                if dynamic else profile.registration)}
     if profile.native_serve is not None:
-        config["native_tensor_parallel_size"] = profile.native_serve["engine_args"].get(
-            "tensor_parallel_size", 1,
-        )
+        if "pd" in profile.native_serve:
+            from ...harness.executor.serving.pd_search import normalize_pd_plan
+
+            config["pd_ranks"] = {
+                name: {"role": role, "ranks": len(row["devices"])}
+                for name, role, row in normalize_pd_plan(profile.native_serve["pd"])
+            }
+        else:
+            config["native_tensor_parallel_size"] = profile.native_serve["engine_args"].get(
+                "tensor_parallel_size", 1,
+            )
     if dynamic:
         config["adapter"] = json.loads(json.dumps(asdict(profile)))
         for name in ("modules", "conditions_digest", "protocol_digest"):

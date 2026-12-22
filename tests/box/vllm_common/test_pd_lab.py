@@ -378,3 +378,1154 @@ def test_start_seeds_sources_and_rejects_cross_role_divergence():
         bad_lab.start(deadline)
     assert bad_lab.isolated
     assert bad_lab.cleanup(deadline)
+
+
+def _make_fake_pd_side(
+    role_name,
+    engine_id,
+    loaded,
+    hashes,
+    *,
+    engine_args=None,
+    graphs_enabled=None,
+    prepare_refusal=None,
+    commit_fail=False,
+    omit_graph_receipt=False,
+):
+    from inferrsi.box.protocol import Identity, encode, receipt, source_hash
+    from inferrsi.box.repos.vllm_common.participants import _identity_next
+
+    identity = Identity(f"inst-{role_name}", "lease", "worker-0", 0, f"act-{role_name}")
+    state = {
+        "hashes": dict(hashes),
+        "stack": [],
+        "prepared": [],
+        "aborted": [],
+        "committed": [],
+        "finalized": [],
+    }
+    side_box = {}
+
+    class FakeParticipants:
+        def source(self, cmd):
+            mod = cmd.payload["module"]
+            digest = state["hashes"][mod]
+            doc = receipt(
+                cmd,
+                side_box["side"]._identity,
+                "ok",
+                phase="observed",
+                details={
+                    "registered": True,
+                    "source_hash": digest,
+                    "bindings": {f"{mod}:f": {"code_hash": digest}},
+                    "patch_stack": list(state["stack"]),
+                    "participants": {
+                        "workers/rank0": {
+                            "rank": 0,
+                            "pid": 100,
+                            "activation_id": side_box["side"]._identity.activation_id,
+                        }
+                    },
+                },
+            )
+            return encode(doc), side_box["side"]._identity
+
+        def prepare(self, cmd):
+            state["prepared"].append(cmd)
+            if prepare_refusal is not None:
+                return b"refused", frozenset({"workers/rank0"})
+            return None, frozenset()
+
+        def abort_prepare(self, cmd, rejected):
+            state["aborted"].append((cmd, rejected))
+
+        def commit(self, cmd, _cache_enabled):
+            state["committed"].append(cmd)
+            if commit_fail:
+                raise BoxError("in_doubt", "injected decode graph capture failure")
+            next_id = _identity_next(cmd)
+            details = {
+                "reset_items": ["requests"],
+                "participants": {
+                    "workers/rank0": {
+                        "rank": 0,
+                        "pid": 100,
+                        "activation_id": next_id.activation_id,
+                    }
+                },
+            }
+            if cmd.operation == "install":
+                patch_id = cmd.payload["patch_id"]
+                for edit in cmd.payload["edits"]:
+                    state["hashes"][edit["module"]] = source_hash(edit["source"])
+                state["stack"] = [patch_id]
+                if graphs_enabled and not omit_graph_receipt:
+                    sizes = cmd.payload.get("sizes") or [1, 2]
+                    graphs = {
+                        "captured_sizes": sorted(sizes),
+                        "eager_sizes": [s for s in (1, 2) if s not in sizes],
+                        **({"release_old": True} if cmd.payload.get("release_old") else {}),
+                    }
+                    details["graphs"] = graphs
+                    details["participants"]["workers/rank0"]["graphs"] = graphs
+            elif cmd.operation == "uninstall":
+                details["removed_patch_ids"] = list(state["stack"])
+                state["hashes"] = dict(hashes)
+                state["stack"] = []
+                if graphs_enabled and not omit_graph_receipt:
+                    sizes = cmd.payload.get("sizes") or [1, 2]
+                    graphs = {
+                        "captured_sizes": sorted(sizes),
+                        "eager_sizes": [s for s in (1, 2) if s not in sizes],
+                        **({"release_old": True} if cmd.payload.get("rebuild") else {}),
+                    }
+                    details["graphs"] = graphs
+                    details["participants"]["workers/rank0"]["graphs"] = graphs
+            details["patch_stack"] = list(state["stack"])
+            details["source_hashes"] = dict(state["hashes"])
+            details["bindings"] = {
+                mod: {f"{mod}:f": {"code_hash": digest}}
+                for mod, digest in state["hashes"].items()
+            }
+            doc = receipt(cmd, next_id, "ok", phase="committed", details=details)
+            return encode(doc), next_id
+
+        def finalize(self, cmd):
+            state["finalized"].append(cmd)
+
+    worker_entry = {"rank": 0, "pid": 100, "managed_modules": list(loaded)}
+    if graphs_enabled is not None:
+        worker_entry["graphs_enabled"] = graphs_enabled
+
+    side = SimpleNamespace(
+        config=SimpleNamespace(
+            model="m",
+            allowed_modules=("vllm_ascend.p", "vllm_ascend.d", "vllm_ascend.s"),
+            allowed_targets=("vllm_ascend.p:f", "vllm_ascend.d:f", "vllm_ascend.s:f"),
+            engine_args=dict(engine_args or {}),
+            prefix_caching_enabled=False,
+            reset_items=("requests",),
+        ),
+        _identity=identity,
+        _process=SimpleNamespace(pid=100),
+        _owner={"pid": 100},
+        _uds_path=None,
+        _participants=FakeParticipants(),
+        engine_id=engine_id,
+        startup={"workers": [worker_entry]},
+        start=lambda _deadline: identity,
+        pause=lambda _deadline: {"engine_id": engine_id, "requests": {}, "clean": True},
+        workers=lambda _deadline, *args: {},
+        resume=lambda _deadline: None,
+        healthy=lambda: True,
+        cleanup=lambda _deadline: None,
+        cleanup_proof={"domain_empty": True},
+        state=state,
+    )
+    side_box["side"] = side
+    return side
+
+
+def test_disaggregated_pd_lab_forwards_recapture_only_to_decode_and_fails_closed():
+    from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
+    from inferrsi.box.protocol import Command, decode, source_hash
+
+    resources = dict(hbm_released=True, transport_closed=True)
+    p_mods = ("vllm_ascend.p", "vllm_ascend.s")
+    d_mods = ("vllm_ascend.d", "vllm_ascend.s")
+    p_hashes = {"vllm_ascend.p": "hp", "vllm_ascend.s": "hs"}
+    d_hashes = {"vllm_ascend.d": "hd", "vllm_ascend.s": "hs"}
+    decode_args = {
+        "enforce_eager": False,
+        "compilation_config": {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
+    }
+    deadline = monotonic() + 10
+
+    # 1. Start rejects illegal prefill non-eager or worker graphs_enabled mismatch.
+    bad_p = _make_fake_pd_side(
+        P, "eng-p", p_mods, p_hashes, engine_args=decode_args, graphs_enabled=False
+    )
+    ok_d = _make_fake_pd_side(
+        D, "eng-d", d_mods, d_hashes, engine_args=decode_args, graphs_enabled=True
+    )
+    bad_lab = DisaggregatedPDLab(
+        bad_p, ok_d, "lease", timeout=5, cleanup_resources=lambda _: {P: resources, D: resources}
+    )
+    with pytest.raises(BoxError, match="PD preflight rejected"):
+        bad_lab.start(deadline)
+    assert bad_lab.isolated and bad_lab.cleanup(deadline)
+
+    p_ok = _make_fake_pd_side(
+        P, "eng-p", p_mods, p_hashes, engine_args={"enforce_eager": True}, graphs_enabled=False
+    )
+    for bad_flag in (False, None):
+        d_mismatch = _make_fake_pd_side(
+            D, "eng-d", d_mods, d_hashes, engine_args=decode_args, graphs_enabled=bad_flag
+        )
+        mismatch_lab = DisaggregatedPDLab(
+            p_ok,
+            d_mismatch,
+            "lease",
+            timeout=5,
+            cleanup_resources=lambda _: {P: resources, D: resources},
+        )
+        with pytest.raises(BoxError, match="PD preflight rejected"):
+            mismatch_lab.start(deadline)
+        assert mismatch_lab.isolated and mismatch_lab.cleanup(deadline)
+
+    # Also reject eager prefill reporting graphs_enabled=True or mixed-rank decode omission.
+    p_claiming_graph = _make_fake_pd_side(
+        P, "eng-p", p_mods, p_hashes, engine_args={"enforce_eager": True}, graphs_enabled=True
+    )
+    d_ok_graph = _make_fake_pd_side(
+        D, "eng-d", d_mods, d_hashes, engine_args=decode_args, graphs_enabled=True
+    )
+    bad_p_flag_lab = DisaggregatedPDLab(
+        p_claiming_graph,
+        d_ok_graph,
+        "lease",
+        timeout=5,
+        cleanup_resources=lambda _: {P: resources, D: resources},
+    )
+    with pytest.raises(BoxError, match="PD preflight rejected"):
+        bad_p_flag_lab.start(deadline)
+    assert bad_p_flag_lab.isolated and bad_p_flag_lab.cleanup(deadline)
+
+    d_mixed = _make_fake_pd_side(
+        D, "eng-d", d_mods, d_hashes, engine_args=decode_args, graphs_enabled=True
+    )
+    d_mixed.startup["workers"].append({"rank": 1, "pid": 101, "managed_modules": list(d_mods)})
+    mixed_rank_lab = DisaggregatedPDLab(
+        p_ok,
+        d_mixed,
+        "lease",
+        timeout=5,
+        cleanup_resources=lambda _: {P: resources, D: resources},
+    )
+    with pytest.raises(BoxError, match="PD preflight rejected"):
+        mixed_rank_lab.start(deadline)
+    assert mixed_rank_lab.isolated and mixed_rank_lab.cleanup(deadline)
+
+    # 2. Mixed eager-Prefill + ACLGraph-Decode lifecycle.
+    p_side = _make_fake_pd_side(
+        P, "eng-p", p_mods, p_hashes, engine_args={"enforce_eager": True}, graphs_enabled=False
+    )
+    d_side = _make_fake_pd_side(
+        D, "eng-d", d_mods, d_hashes, engine_args=decode_args, graphs_enabled=True
+    )
+    lab = DisaggregatedPDLab(
+        p_side, d_side, "lease", timeout=5, cleanup_resources=lambda _: {P: resources, D: resources}
+    )
+    try:
+        lab.start(deadline)
+        assert lab.graph_sides == frozenset({D})
+        lab._parent_output = ("ok", [1])
+
+        def send(op, payload):
+            op_id = f"op-{op}-{len(p_side.state['committed'])}-{len(d_side.state['committed'])}"
+            cmd = Command(op, op_id, f"tx-{op}", deadline, lab._identity, payload)
+            return decode(lab.exchange(cmd.wire(), deadline, None))
+
+        def make_patch(patch_id, module, src, base_hash):
+            return CompoundPatchSpec(
+                patch_id,
+                (
+                    PatchSpec(
+                        patch_id,
+                        module,
+                        lab._identity.instance_id,
+                        lab._identity.generation,
+                        base_hash,
+                        ("f",),
+                        src,
+                    ),
+                ),
+            ).payload()
+
+        # 2a. Decode-touching edit WITHOUT rebuild fails closed without isolating.
+        no_rebuild = send("install", make_patch("p1", "vllm_ascend.s", "def f(): return 2\n", "hs"))
+        assert no_rebuild["code"] == "restart_required" and no_rebuild["phase"] == "rejected"
+        assert not lab.isolated and not p_side.state["prepared"] and not d_side.state["prepared"]
+
+        # 2b. Invalid rebuild syntax fails closed with invalid_request without isolating.
+        bad_syntax = send(
+            "install",
+            {
+                **make_patch("p1b", "vllm_ascend.s", "def f(): return 2\n", "hs"),
+                "release_old": True,
+            },
+        )
+        assert bad_syntax["code"] == "invalid_request" and bad_syntax["phase"] == "rejected"
+        assert not lab.isolated
+
+        # 2c. Shared edit WITH rebuild + sizes + release_old forwards recapture ONLY to decode.
+        shared_src = "def f(): return 2\n"
+        shared_res = send(
+            "install",
+            {
+                **make_patch("p2", "vllm_ascend.s", shared_src, "hs"),
+                "rebuild": ["recapture"],
+                "sizes": [1],
+                "release_old": True,
+            },
+        )
+        assert shared_res["code"] == "ok" and shared_res["phase"] == "committed"
+        assert shared_res["details"]["source_hashes"]["vllm_ascend.s"] == source_hash(shared_src)
+        assert shared_res["details"]["graphs"] == {
+            "captured_sizes": [1],
+            "eager_sizes": [2],
+            "release_old": True,
+        }
+        p_install_payload = p_side.state["committed"][-1].payload
+        d_install_payload = d_side.state["committed"][-1].payload
+        assert not (set(p_install_payload) & {"rebuild", "sizes", "release_old"})
+        assert d_install_payload["rebuild"] == ["recapture"]
+        assert d_install_payload["sizes"] == [1]
+        assert d_install_payload["release_old"] is True
+
+        # 2d. Shared uninstall WITH rebuild + sizes forwards recapture ONLY to decode.
+        un_shared = send("uninstall", {"patch_id": "p2", "rebuild": ["recapture"], "sizes": [1]})
+        assert un_shared["code"] == "ok" and un_shared["phase"] == "committed"
+        assert un_shared["details"]["graphs"]["captured_sizes"] == [1]
+        assert p_side.state["committed"][-1].payload == {"patch_id": "p2"}
+        assert d_side.state["committed"][-1].payload == {
+            "patch_id": "p2",
+            "rebuild": ["recapture"],
+            "sizes": [1],
+        }
+
+        # 2e. Prefill-only edit while profile passes rebuild/sizes/release_old: prefill strips them,
+        # decode abstains, and uninstall with rebuild fails closed on the non-graph patch.
+        d_commits_before = len(d_side.state["committed"])
+        p_only = send(
+            "install",
+            {
+                **make_patch("p3", "vllm_ascend.p", "def f(): return 3\n", "hp"),
+                "rebuild": ["recapture"],
+                "sizes": [1],
+                "release_old": True,
+            },
+        )
+        assert p_only["code"] == "ok"
+        assert "graphs" not in p_only["details"]
+        assert len(d_side.state["committed"]) == d_commits_before
+        p_only_payload = p_side.state["committed"][-1].payload
+        assert not (set(p_only_payload) & {"rebuild", "sizes", "release_old"})
+
+        bad_un_p = send("uninstall", {"patch_id": "p3", "rebuild": ["recapture"]})
+        assert bad_un_p["code"] == "invalid_request" and not lab.isolated
+        ok_un_p = send("uninstall", {"patch_id": "p3"})
+        assert ok_un_p["code"] == "ok" and "graphs" not in ok_un_p["details"]
+    finally:
+        assert lab.cleanup(deadline)
+
+
+def test_disaggregated_pd_lab_pure_eager_rejects_rebuild_and_decode_capture_fault_isolates():
+    from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
+    from inferrsi.box.protocol import Command, decode
+
+    resources = dict(hbm_released=True, transport_closed=True)
+    p_mods = ("vllm_ascend.p", "vllm_ascend.s")
+    d_mods = ("vllm_ascend.d", "vllm_ascend.s")
+    p_hashes = {"vllm_ascend.p": "hp", "vllm_ascend.s": "hs"}
+    d_hashes = {"vllm_ascend.d": "hd", "vllm_ascend.s": "hs"}
+    deadline = monotonic() + 10
+
+    # 1. Pure eager PD keeps rejecting rebuild/sizes/release_old on install & uninstall.
+    ep = _make_fake_pd_side(P, "eng-p", p_mods, p_hashes)
+    ed = _make_fake_pd_side(D, "eng-d", d_mods, d_hashes)
+    eager_lab = DisaggregatedPDLab(
+        ep, ed, "lease", timeout=5, cleanup_resources=lambda _: {P: resources, D: resources}
+    )
+    try:
+        eager_lab.start(deadline)
+        assert eager_lab.graph_sides == frozenset()
+        eager_lab._parent_output = ("ok", [1])
+        patch_payload = CompoundPatchSpec(
+            "p-eager",
+            (
+                PatchSpec(
+                    "p-eager",
+                    "vllm_ascend.s",
+                    eager_lab._identity.instance_id,
+                    eager_lab._identity.generation,
+                    "hs",
+                    ("f",),
+                    "def f(): return 2\n",
+                ),
+            ),
+        ).payload()
+        cmd = Command(
+            "install", "op-eager-rb", "tx-1", deadline, eager_lab._identity,
+            {**patch_payload, "rebuild": ["recapture"]},
+        )
+        res = decode(eager_lab.exchange(cmd.wire(), deadline, None))
+        assert res["code"] == "restart_required" and res["phase"] == "rejected"
+        assert not eager_lab.isolated
+
+        # Normal eager install works, then uninstall with rebuild is rejected cleanly.
+        cmd_ok = Command(
+            "install", "op-eager-ok", "tx-2", deadline, eager_lab._identity, patch_payload
+        )
+        assert decode(eager_lab.exchange(cmd_ok.wire(), deadline, None))["code"] == "ok"
+        cmd_un_rb = Command(
+            "uninstall", "op-eager-un-rb", "tx-3", deadline, eager_lab._identity,
+            {"patch_id": "p-eager", "rebuild": ["recapture"]},
+        )
+        un_res = decode(eager_lab.exchange(cmd_un_rb.wire(), deadline, None))
+        assert un_res["code"] == "restart_required" and not eager_lab.isolated
+    finally:
+        assert eager_lab.cleanup(deadline)
+
+    # 2. Decode prepare refusal aborts BOTH sides cleanly without isolating.
+    decode_args = {
+        "enforce_eager": False,
+        "compilation_config": {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
+    }
+    ap = _make_fake_pd_side(
+        P, "eng-p", p_mods, p_hashes, engine_args={"enforce_eager": True}, graphs_enabled=False
+    )
+    ad = _make_fake_pd_side(
+        D,
+        "eng-d",
+        d_mods,
+        d_hashes,
+        engine_args=decode_args,
+        graphs_enabled=True,
+        prepare_refusal=True,
+    )
+    abort_lab = DisaggregatedPDLab(
+        ap, ad, "lease", timeout=5, cleanup_resources=lambda _: {P: resources, D: resources}
+    )
+    try:
+        abort_lab.start(deadline)
+        abort_lab._parent_output = ("ok", [1])
+        patch_payload = CompoundPatchSpec(
+            "p-abort",
+            (
+                PatchSpec(
+                    "p-abort",
+                    "vllm_ascend.s",
+                    abort_lab._identity.instance_id,
+                    abort_lab._identity.generation,
+                    "hs",
+                    ("f",),
+                    "def f(): return 2\n",
+                ),
+            ),
+        ).payload()
+        cmd = Command(
+            "install", "op-abort", "tx-abort", deadline, abort_lab._identity,
+            {**patch_payload, "rebuild": ["recapture"]},
+        )
+        res = decode(abort_lab.exchange(cmd.wire(), deadline, None))
+        assert res["code"] == "restart_required" and res["details"]["aborted"] is True
+        assert len(ap.state["aborted"]) == 1 and len(ad.state["aborted"]) == 1
+        assert not ap.state["committed"] and not ad.state["committed"] and not abort_lab.isolated
+    finally:
+        assert abort_lab.cleanup(deadline)
+
+    # 3. Decode commit capture failure or missing graphs proof isolates the entire PD group.
+    for fault_kwargs in ({"commit_fail": True}, {"omit_graph_receipt": True}):
+        fp = _make_fake_pd_side(
+            P, "eng-p", ("vllm_ascend.p", "vllm_ascend.s"),
+            {"vllm_ascend.p": "hp", "vllm_ascend.s": "hs"},
+            engine_args={"enforce_eager": True}, graphs_enabled=False,
+        )
+        fd = _make_fake_pd_side(
+            D, "eng-d", ("vllm_ascend.d", "vllm_ascend.s"),
+            {"vllm_ascend.d": "hd", "vllm_ascend.s": "hs"},
+            engine_args=decode_args, graphs_enabled=True, **fault_kwargs,
+        )
+        fault_lab = DisaggregatedPDLab(
+            fp, fd, "lease", timeout=5, cleanup_resources=lambda _: {P: resources, D: resources}
+        )
+        try:
+            fault_lab.start(deadline)
+            fault_lab._parent_output = ("ok", [1])
+            patch_payload = CompoundPatchSpec(
+                "p-fail",
+                (
+                    PatchSpec(
+                        "p-fail",
+                        "vllm_ascend.s",
+                        fault_lab._identity.instance_id,
+                        fault_lab._identity.generation,
+                        "hs",
+                        ("f",),
+                        "def f(): return 2\n",
+                    ),
+                ),
+            ).payload()
+            cmd = Command(
+                "install", "op-fail", "tx-fail", deadline, fault_lab._identity,
+                {**patch_payload, "rebuild": ["recapture"]},
+            )
+            with pytest.raises(BoxError):
+                fault_lab.exchange(cmd.wire(), deadline, None)
+            assert fault_lab.isolated
+            assert not fp.state["finalized"] and not fd.state["finalized"]
+        finally:
+            assert fault_lab.cleanup(deadline)
+
+
+def test_pd_proxy_xpyd_round_robin_arm_and_health():
+    for p_count, d_count in ((1, 2), (2, 1), (2, 2), (2, 3)):
+        prefills = {f"prefill-{i}": None for i in range(p_count)}
+        decodes = {f"decode-{j}": None for j in range(d_count)}
+        producers = {name: f"eng-{name}" for name in prefills}
+        proxy = PDProxy(prefills, decodes, producers, 3, lambda: True)
+        seen = [proxy._next_serving_pair() for _ in range(p_count * d_count)]
+        assert len(seen) == len(set(seen)) == p_count * d_count
+        assert {p for p, _ in seen} == set(prefills)
+        assert {d for _, d in seen} == set(decodes)
+
+    class HealthSide:
+        def __init__(self, status=200):
+            self.status = status
+
+        def _request_raw(self, method, path, *, deadline):
+            return self.status, b"{}"
+
+    p0, p1 = HealthSide(200), HealthSide(200)
+    d0, d1 = HealthSide(200), HealthSide(200)
+    proxy = PDProxy(
+        {"prefill-0": p0, "prefill-1": p1},
+        {"decode-0": d0, "decode-1": d1},
+        {"prefill-0": "eng-p0", "prefill-1": "eng-p1"},
+        3,
+        lambda: True,
+    )
+    deadline = monotonic() + 5
+    url = proxy.listen()
+    try:
+        # Probe targeting selects explicit (prefill_name, decode_name) and rejects unknown names.
+        with pytest.raises(BoxError, match="unknown instance"):
+            proxy.arm("prefill-9", "decode-0")
+        key = proxy.arm("prefill-1", "decode-0")
+        proxy.resume(1)
+        routed = []
+
+        def fake_transfer_pair(p_name, d_name, path, body, dl, deliver, req_key, gen):
+            routed.append((p_name, d_name, req_key))
+            return {
+                "ext_id": req_key,
+                "group_generation": gen,
+                "prefill_name": p_name,
+                "decode_name": d_name,
+            }
+
+        proxy._transfer_pair = fake_transfer_pair
+        proxy.forward(COMPLETION, {}, deadline, lambda *_: None, probe=key)
+        assert routed == [("prefill-1", "decode-0", key)]
+
+        # /health requires all prefill and decode instances to return 200.
+        proxy.drain(deadline)
+        proxy.resume(1, serving=True)
+        with urlopen(url + "/health", timeout=4) as resp:
+            assert resp.status == 200
+        d1.status = 503
+        with pytest.raises(HTTPError) as caught:
+            urlopen(url + "/health", timeout=4)
+        assert caught.value.code == 503
+        d1.status = 200
+        p1.status = 503
+        with pytest.raises(HTTPError) as caught:
+            urlopen(url + "/health", timeout=4)
+        assert caught.value.code == 503
+    finally:
+        assert proxy.close(deadline)
+
+
+def test_verify_transfers_xpyd_and_fault_rejection():
+    p_names = ("prefill-0", "prefill-1")
+    d_names = ("decode-0", "decode-1")
+    records = [
+        dict(
+            p_req_id="p0-1",
+            d_prefix="d0-1",
+            remote_engine_id="eng-p0",
+            remote_block_ids=[[1]],
+            prefill_name="prefill-0",
+            decode_name="decode-0",
+        ),
+        dict(
+            p_req_id="p1-1",
+            d_prefix="d1-1",
+            remote_engine_id="eng-p1",
+            remote_block_ids=[[2]],
+            prefill_name="prefill-1",
+            decode_name="decode-1",
+        ),
+    ]
+    receipts = {
+        "prefill-0": {
+            "engine_id": "eng-p0",
+            "requests": {"p0-1": dict(finished_sending=True, offered_blocks=1)},
+        },
+        "prefill-1": {
+            "engine_id": "eng-p1",
+            "requests": {"p1-1": dict(finished_sending=True, offered_blocks=1)},
+        },
+        "decode-0": {
+            "requests": {
+                "d0-1-00000001": dict(
+                    remote_request_id="p0-1",
+                    consumed=True,
+                    failed=False,
+                    status="FINISHED_STOPPED",
+                    external_tokens=4,
+                )
+            }
+        },
+        "decode-1": {
+            "requests": {
+                "d1-1-00000002": dict(
+                    remote_request_id="p1-1",
+                    consumed=True,
+                    failed=False,
+                    status="FINISHED_STOPPED",
+                    external_tokens=4,
+                )
+            }
+        },
+    }
+    _verify_transfers(
+        [dict(r) for r in records], receipts, prefill_names=p_names, decode_names=d_names
+    )
+
+    # Missing instance names in multi-instance mode must fail closed.
+    unnamed = [dict(r) for r in records]
+    unnamed[0].pop("prefill_name")
+    with pytest.raises(BoxError, match="unknown PD transfer instance"):
+        _verify_transfers(unnamed, receipts, prefill_names=p_names, decode_names=d_names)
+
+    # Cross-instance engine_id mismatch must fail closed.
+    wrong_engine = [dict(r) for r in records]
+    wrong_engine[0]["remote_engine_id"] = "eng-p1"
+    with pytest.raises(BoxError, match="stale PD transfer"):
+        _verify_transfers(wrong_engine, receipts, prefill_names=p_names, decode_names=d_names)
+
+    # Unaccounted request on decode-1 must fail closed.
+    extra_receipts = {
+        **receipts,
+        "decode-1": {
+            "requests": {
+                **receipts["decode-1"]["requests"],
+                "d1-extra-00000003": dict(
+                    remote_request_id="p1-extra",
+                    consumed=True,
+                    failed=False,
+                    status="FINISHED_STOPPED",
+                    external_tokens=4,
+                ),
+            }
+        },
+    }
+    with pytest.raises(BoxError, match="unaccounted"):
+        _verify_transfers(
+            [dict(r) for r in records], extra_receipts, prefill_names=p_names, decode_names=d_names
+        )
+
+
+def test_disaggregated_pd_lab_xpyd_recapture_and_failure_isolation():
+    from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
+    from inferrsi.box.protocol import Command, decode
+
+    resources = dict(hbm_released=True, transport_closed=True)
+    p_mods = ("vllm_ascend.p", "vllm_ascend.s")
+    d_mods = ("vllm_ascend.d", "vllm_ascend.s")
+    p_hashes = {"vllm_ascend.p": "hp", "vllm_ascend.s": "hs"}
+    d_hashes = {"vllm_ascend.d": "hd", "vllm_ascend.s": "hs"}
+    decode_args = {
+        "enforce_eager": False,
+        "compilation_config": {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
+    }
+    deadline = monotonic() + 10
+
+    # 1. Start rejects mixed eager/graph across decode instances.
+    mixed_d_lab = DisaggregatedPDLab(
+        {
+            "prefill": _make_fake_pd_side(
+                "prefill", "eng-p", p_mods, p_hashes,
+                engine_args={"enforce_eager": True}, graphs_enabled=False,
+            )
+        },
+        {
+            "decode-0": _make_fake_pd_side(
+                "decode-0", "eng-d0", d_mods, d_hashes,
+                engine_args=decode_args, graphs_enabled=True,
+            ),
+            "decode-1": _make_fake_pd_side(
+                "decode-1", "eng-d1", d_mods, d_hashes,
+                engine_args={"enforce_eager": True}, graphs_enabled=False,
+            ),
+        },
+        "lease",
+        timeout=5,
+        cleanup_resources=lambda _: {
+            "prefill": resources, "decode-0": resources, "decode-1": resources
+        },
+    )
+    with pytest.raises(BoxError, match="PD preflight rejected"):
+        mixed_d_lab.start(deadline)
+    assert mixed_d_lab.isolated and mixed_d_lab.cleanup(deadline)
+
+    # 2. Start rejects divergent loaded modules within the same role (2P1D).
+    div_p_lab = DisaggregatedPDLab(
+        {
+            "prefill-0": _make_fake_pd_side("prefill-0", "eng-p0", p_mods, p_hashes),
+            "prefill-1": _make_fake_pd_side(
+                "prefill-1", "eng-p1", ("vllm_ascend.p",), {"vllm_ascend.p": "hp"}
+            ),
+        },
+        {"decode": _make_fake_pd_side("decode", "eng-d", d_mods, d_hashes)},
+        "lease",
+        timeout=5,
+        cleanup_resources=lambda _: {
+            "prefill-0": resources, "prefill-1": resources, "decode": resources
+        },
+    )
+    with pytest.raises(BoxError, match="PD preflight rejected"):
+        div_p_lab.start(deadline)
+    assert div_p_lab.isolated and div_p_lab.cleanup(deadline)
+
+    # 3. 1P2D Decode ACLGraph forwards recapture to BOTH decode-0 and decode-1, not prefill.
+    p = _make_fake_pd_side(
+        "prefill", "eng-p", p_mods, p_hashes,
+        engine_args={"enforce_eager": True}, graphs_enabled=False,
+    )
+    d0 = _make_fake_pd_side(
+        "decode-0", "eng-d0", d_mods, d_hashes, engine_args=decode_args, graphs_enabled=True
+    )
+    d1 = _make_fake_pd_side(
+        "decode-1", "eng-d1", d_mods, d_hashes, engine_args=decode_args, graphs_enabled=True
+    )
+    lab = DisaggregatedPDLab(
+        {"prefill": p},
+        {"decode-0": d0, "decode-1": d1},
+        "lease",
+        timeout=5,
+        cleanup_resources=lambda _: {
+            "prefill": resources, "decode-0": resources, "decode-1": resources
+        },
+    )
+    try:
+        lab.start(deadline)
+        assert lab.graph_sides == frozenset({"decode-0", "decode-1"})
+        assert lab._probe_pairs() == (("prefill", "decode-0"), ("prefill", "decode-1"))
+        lab._parent_output = ("ok", [1])
+        patch_payload = CompoundPatchSpec(
+            "p-1p2d",
+            (
+                PatchSpec(
+                    "p-1p2d",
+                    "vllm_ascend.s",
+                    lab._identity.instance_id,
+                    lab._identity.generation,
+                    "hs",
+                    ("f",),
+                    "def f(): return 2\n",
+                ),
+            ),
+        ).payload()
+        cmd = Command(
+            "install", "op-1p2d-in", "tx-1p2d-in", deadline, lab._identity,
+            {**patch_payload, "rebuild": ["recapture"], "sizes": [1], "release_old": True},
+        )
+        res = decode(lab.exchange(cmd.wire(), deadline, None))
+        assert res["code"] == "ok" and res["phase"] == "committed"
+        assert res["details"]["graphs"] == {
+            "captured_sizes": [1],
+            "eager_sizes": [2],
+            "release_old": True,
+        }
+        assert not (set(p.state["committed"][-1].payload) & {"rebuild", "sizes", "release_old"})
+        for d_side in (d0, d1):
+            assert d_side.state["committed"][-1].payload["rebuild"] == ["recapture"]
+            assert d_side.state["committed"][-1].payload["sizes"] == [1]
+            assert d_side.state["committed"][-1].payload["release_old"] is True
+
+        un_cmd = Command(
+            "uninstall", "op-1p2d-un", "tx-1p2d-un", deadline, lab._identity,
+            {"patch_id": "p-1p2d", "rebuild": ["recapture"], "sizes": [1]},
+        )
+        un_res = decode(lab.exchange(un_cmd.wire(), deadline, None))
+        assert un_res["code"] == "ok"
+        assert p.state["committed"][-1].payload == {"patch_id": "p-1p2d"}
+        for d_side in (d0, d1):
+            assert d_side.state["committed"][-1].payload == {
+                "patch_id": "p-1p2d",
+                "rebuild": ["recapture"],
+                "sizes": [1],
+            }
+    finally:
+        assert lab.cleanup(deadline)
+
+    # 4. Commit failure on decode-1 isolates entire 1P2D group and verifies full cleanup.
+    fp = _make_fake_pd_side(
+        "prefill", "eng-p", p_mods, p_hashes,
+        engine_args={"enforce_eager": True}, graphs_enabled=False,
+    )
+    fd0 = _make_fake_pd_side(
+        "decode-0", "eng-d0", d_mods, d_hashes, engine_args=decode_args, graphs_enabled=True
+    )
+    fd1 = _make_fake_pd_side(
+        "decode-1", "eng-d1", d_mods, d_hashes,
+        engine_args=decode_args, graphs_enabled=True, commit_fail=True,
+    )
+    fault_lab = DisaggregatedPDLab(
+        {"prefill": fp},
+        {"decode-0": fd0, "decode-1": fd1},
+        "lease",
+        timeout=5,
+        cleanup_resources=lambda _: {
+            "prefill": resources, "decode-0": resources, "decode-1": resources
+        },
+    )
+    try:
+        fault_lab.start(deadline)
+        fault_lab._parent_output = ("ok", [1])
+        patch_payload = CompoundPatchSpec(
+            "p-1p2d-fail",
+            (
+                PatchSpec(
+                    "p-1p2d-fail",
+                    "vllm_ascend.s",
+                    fault_lab._identity.instance_id,
+                    fault_lab._identity.generation,
+                    "hs",
+                    ("f",),
+                    "def f(): return 2\n",
+                ),
+            ),
+        ).payload()
+        cmd = Command(
+            "install", "op-1p2d-fail", "tx-1p2d-fail", deadline, fault_lab._identity,
+            {**patch_payload, "rebuild": ["recapture"]},
+        )
+        with pytest.raises(BoxError):
+            fault_lab.exchange(cmd.wire(), deadline, None)
+        assert fault_lab.isolated
+        assert not fp.state["finalized"]
+        assert not fd0.state["finalized"]
+        assert not fd1.state["finalized"]
+    finally:
+        assert fault_lab.cleanup(deadline)
+        assert fault_lab.cleanup_proof["domain_empty"]
+
+
+def test_disaggregated_pd_lab_auto_bind_stacked_patches_and_instrumentation():
+    from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
+    from inferrsi.box.protocol import Command, decode, encode, receipt, source_hash
+    from inferrsi.box.repos.vllm_common.participants import _identity_next
+
+    resources = dict(hbm_released=True, transport_closed=True)
+    decode_args = {
+        "enforce_eager": False,
+        "compilation_config": {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
+    }
+    deadline = monotonic() + 10
+
+    def make_auto_side(role_name, engine_id, available_hashes, *, engine_args=None, graphs=False):
+        from inferrsi.box.protocol import Identity
+
+        identity = Identity(f"inst-{role_name}", "lease", "worker-0", 0, f"act-{role_name}")
+        state = {
+            "available": dict(available_hashes),
+            "bound": set(),
+            "hashes": {},
+            "stack": [],
+            "first_bindings_history": {},
+            "committed": [],
+            "instrumentation": [],
+        }
+        side_box = {}
+
+        class FakeAutoParticipants:
+            def source(self, cmd):
+                mod = cmd.payload["module"]
+                if mod not in state["available"]:
+                    doc = receipt(
+                        cmd,
+                        side_box["side"]._identity,
+                        "restart_required",
+                        phase="rejected",
+                        details={"reason": f"module {mod!r} is not loaded in the worker"},
+                    )
+                    return encode(doc), side_box["side"]._identity
+                digest = state["hashes"].get(mod, state["available"][mod])
+                doc = receipt(
+                    cmd,
+                    side_box["side"]._identity,
+                    "ok",
+                    phase="observed",
+                    details={
+                        "registered": mod in state["bound"],
+                        "source_hash": digest,
+                        "bindings": {f"{mod}:f": {"code_hash": digest}},
+                        "patch_stack": list(state["stack"]),
+                        "participants": {
+                            "workers/rank0": {
+                                "rank": 0,
+                                "pid": 200 if role_name == P else 201,
+                                "activation_id": side_box["side"]._identity.activation_id,
+                            }
+                        },
+                    },
+                )
+                return encode(doc), side_box["side"]._identity
+
+            def prepare(self, cmd):
+                return None, frozenset()
+
+            def abort_prepare(self, cmd, rejected):
+                pass
+
+            def commit(self, cmd, _cache_enabled):
+                state["committed"].append(cmd)
+                next_id = _identity_next(cmd)
+                pid_val = 200 if role_name == P else 201
+                details = {
+                    "reset_items": ["requests"],
+                    "participants": {
+                        "workers/rank0": {
+                            "rank": 0,
+                            "pid": pid_val,
+                            "activation_id": next_id.activation_id,
+                        }
+                    },
+                }
+                if cmd.operation == "install":
+                    patch_id = cmd.payload["patch_id"]
+                    fb = []
+                    rt = {}
+                    for edit in cmd.payload["edits"]:
+                        mod = edit["module"]
+                        if mod not in state["bound"]:
+                            state["bound"].add(mod)
+                            fb.append(mod)
+                        state["hashes"][mod] = source_hash(edit["source"])
+                        rt[mod] = ["f"]
+                    state["first_bindings_history"][patch_id] = list(fb)
+                    state["stack"].append(patch_id)
+                    details["first_bindings"] = sorted(fb)
+                    details["runtime_targets"] = rt
+                    if graphs:
+                        sizes = cmd.payload.get("sizes") or [1, 2]
+                        g = {
+                            "captured_sizes": sorted(sizes),
+                            "eager_sizes": [s for s in (1, 2) if s not in sizes],
+                            **({"release_old": True} if cmd.payload.get("release_old") else {}),
+                        }
+                        details["graphs"] = g
+                        details["participants"]["workers/rank0"]["graphs"] = g
+                elif cmd.operation == "uninstall":
+                    target_pid = cmd.payload["patch_id"]
+                    keep = (
+                        len(state["stack"]) - 1
+                        if target_pid is None
+                        else state["stack"].index(target_pid)
+                    )
+                    removed = list(reversed(state["stack"][keep:]))
+                    state["stack"] = state["stack"][:keep]
+                    for rpid in removed:
+                        for mod in state["first_bindings_history"].pop(rpid, ()):
+                            state["bound"].discard(mod)
+                            state["hashes"].pop(mod, None)
+                    for mod in state["bound"]:
+                        state["hashes"][mod] = state["available"][mod]
+                    details["removed_patch_ids"] = removed
+                    if graphs:
+                        sizes = cmd.payload.get("sizes") or [1, 2]
+                        g = {
+                            "captured_sizes": sorted(sizes),
+                            "eager_sizes": [s for s in (1, 2) if s not in sizes],
+                            **({"release_old": True} if cmd.payload.get("rebuild") else {}),
+                        }
+                        details["graphs"] = g
+                        details["participants"]["workers/rank0"]["graphs"] = g
+                details["patch_stack"] = list(state["stack"])
+                details["source_hashes"] = {m: state["hashes"][m] for m in state["bound"]}
+                details["bindings"] = {
+                    m: {f"{m}:f": {"code_hash": state["hashes"][m]}} for m in state["bound"]
+                }
+                doc = receipt(cmd, next_id, "ok", phase="committed", details=details)
+                return encode(doc), next_id
+
+            def finalize(self, cmd):
+                pass
+
+        def collective_rpc(method, args, *, deadline, cancellation=None):
+            assert method == "box_set_instrumentation_json"
+            payload = json.loads(args[0])
+            state["instrumentation"].append(payload["enabled"])
+            return [
+                {
+                    "identity": payload["identity"],
+                    "rank": 0,
+                    "pid": 200 if role_name == P else 201,
+                    "enabled": payload["enabled"],
+                    "reset_items": ["requests"],
+                }
+            ]
+
+        side = SimpleNamespace(
+            config=SimpleNamespace(
+                model="m",
+                allowed_modules=None,
+                allowed_targets=None,
+                auto_bind_modules=True,
+                engine_args=dict(engine_args or {"enforce_eager": True}),
+                prefix_caching_enabled=False,
+                reset_items=("requests",),
+            ),
+            _identity=identity,
+            _process=SimpleNamespace(pid=200 if role_name == P else 201),
+            _owner={"pid": 200 if role_name == P else 201},
+            _uds_path=None,
+            _participants=FakeAutoParticipants(),
+            _collective_rpc=collective_rpc,
+            managed_modules=None,
+            engine_id=engine_id,
+            startup={
+                "workers": [
+                    {
+                        "rank": 0,
+                        "pid": 200 if role_name == P else 201,
+                        "device": "npu:0" if role_name == P else "npu:1",
+                        "managed_modules": [],
+                        "graphs_enabled": graphs,
+                    }
+                ]
+            },
+            start=lambda _deadline: identity,
+            pause=lambda _deadline: {"engine_id": engine_id, "requests": {}, "clean": True},
+            workers=lambda _deadline, *args: {},
+            resume=lambda _deadline: None,
+            healthy=lambda: True,
+            cleanup=lambda _deadline: None,
+            cleanup_proof={"domain_empty": True},
+            state=state,
+        )
+        side_box["side"] = side
+        return side
+
+    p = make_auto_side(P, "eng-p", {"vllm_ascend.p": "hp", "vllm_ascend.s": "hs"})
+    d = make_auto_side(
+        D, "eng-d", {"vllm_ascend.d": "hd", "vllm_ascend.s": "hs"},
+        engine_args=decode_args, graphs=True,
+    )
+    lab = DisaggregatedPDLab(
+        p, d, "lease", timeout=5, cleanup_resources=lambda _: {P: resources, D: resources}
+    )
+    try:
+        lab.start(deadline)
+        assert lab._auto_bind_modules is True
+        assert lab.loaded == {P: set(), D: set()}
+        assert p.managed_modules == set() and d.managed_modules == set()
+        lab._parent_output = ("ok", [1])
+
+        def send(op, payload):
+            op_id = f"op-{op}-{len(p.state['committed'])}-{len(d.state['committed'])}"
+            cmd = Command(op, op_id, f"tx-{op_id}", deadline, lab._identity, payload)
+            return decode(lab.exchange(cmd.wire(), deadline, None))
+
+        def auto_patch(patch_id, module, src, base_hash):
+            return CompoundPatchSpec(
+                patch_id,
+                (
+                    PatchSpec(
+                        patch_id,
+                        module,
+                        lab._identity.instance_id,
+                        lab._identity.generation,
+                        base_hash,
+                        (),
+                        src,
+                    ),
+                ),
+            ).payload()
+
+        # Forbidden kv_transfer module or unloaded module fails closed without isolating.
+        for bad_mod in ("vllm_ascend.distributed.kv_transfer.mooncake", "vllm_ascend.missing"):
+            bad_res = send(
+                "install",
+                {
+                    **auto_patch("p-bad", bad_mod, "def f(): return 9\n", "hx"),
+                    "rebuild": ["recapture"],
+                },
+            )
+            assert bad_res["code"] == "restart_required" and bad_res["phase"] == "rejected"
+            assert not lab.isolated
+
+        # 1. Install p1 on shared module (first-bound on both P and D).
+        p1_src = "def f(): return 2\n"
+        r1 = send(
+            "install",
+            {
+                **auto_patch("p1", "vllm_ascend.s", p1_src, "hs"),
+                "rebuild": ["recapture"],
+                "sizes": [1],
+                "release_old": True,
+            },
+        )
+        assert r1["code"] == "ok"
+        assert r1["details"]["first_bindings"] == ["vllm_ascend.s"]
+        assert r1["details"]["runtime_targets"] == {"vllm_ascend.s": ["f"]}
+        assert lab.loaded == {P: {"vllm_ascend.s"}, D: {"vllm_ascend.s"}}
+        assert p.managed_modules == {"vllm_ascend.s"} and d.managed_modules == {"vllm_ascend.s"}
+
+        # 2. Stack p2 on decode-only module: P cleanly abstains keeping patch_stack=['p1']!
+        p2_src = "def f(): return 3\n"
+        p_commits_before = len(p.state["committed"])
+        r2 = send(
+            "install",
+            {
+                **auto_patch("p2", "vllm_ascend.d", p2_src, "hd"),
+                "rebuild": ["recapture"],
+                "sizes": [1],
+                "release_old": True,
+            },
+        )
+        assert r2["code"] == "ok"
+        assert r2["details"]["patch_stack"] == ["p1", "p2"]
+        assert r2["details"]["first_bindings"] == ["vllm_ascend.d"]
+        assert r2["details"]["runtime_targets"] == {"vllm_ascend.d": ["f"]}
+        assert len(p.state["committed"]) == p_commits_before
+        assert lab.loaded == {P: {"vllm_ascend.s"}, D: {"vllm_ascend.s", "vllm_ascend.d"}}
+
+        # 3. set_witness_instrumentation preserves proxy SERVING state across all ranks.
+        lab.proxy.drain(deadline)
+        lab.proxy.resume(lab._identity.generation, serving=True)
+        switches = lab.set_witness_instrumentation(False, lab._identity, deadline=deadline)
+        assert [(s["side"], s["rank"], s["enabled"]) for s in switches] == [
+            (P, 0, False),
+            (D, 0, False),
+        ]
+        assert lab.proxy.state == "SERVING"
+        switches_on = lab.set_witness_instrumentation(True, lab._identity, deadline=deadline)
+        assert all(s["enabled"] is True for s in switches_on)
+        assert lab.proxy.state == "SERVING"
+
+        # 4. Partial uninstall("p2") mutates ONLY decode and reverts vllm_ascend.d first-binding.
+        p.state["available"]["vllm_ascend.s"] = source_hash(p1_src)
+        d.state["available"]["vllm_ascend.s"] = source_hash(p1_src)
+        u2 = send("uninstall", {"patch_id": "p2", "rebuild": ["recapture"], "sizes": [1]})
+        assert u2["code"] == "ok"
+        assert u2["details"]["removed_patch_ids"] == ["p2"]
+        assert u2["details"]["patch_stack"] == ["p1"]
+        assert len(p.state["committed"]) == p_commits_before
+        assert lab.loaded == {P: {"vllm_ascend.s"}, D: {"vllm_ascend.s"}}
+        assert d.managed_modules == {"vllm_ascend.s"}
+
+        # 5. Uninstall("p1") clears both sides back to empty auto-bound state.
+        u1 = send("uninstall", {"patch_id": "p1", "rebuild": ["recapture"], "sizes": [1]})
+        assert u1["code"] == "ok"
+        assert u1["details"]["removed_patch_ids"] == ["p1"]
+        assert u1["details"]["patch_stack"] == []
+        assert lab.loaded == {P: set(), D: set()}
+        assert p.managed_modules == set() and d.managed_modules == set()
+    finally:
+        assert lab.cleanup(deadline)

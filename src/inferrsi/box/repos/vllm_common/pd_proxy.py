@@ -1,8 +1,9 @@
-"""Single admission point for one generation of a private 1P1D pair."""
+"""Single admission point for one generation of a private xPyD serving group."""
 
 from __future__ import annotations
 
 import json
+import math
 import re
 from contextlib import suppress
 from http.client import HTTPException
@@ -58,13 +59,45 @@ class PDProxy:
     """Finish already admitted requests across both legs. Never replay a leg."""
 
     def __init__(self, prefill, decode, producer, timeout, healthy):
-        self.prefill, self.decode = prefill, decode
-        self.producer, self.timeout, self.healthy = producer, timeout, healthy
+        if isinstance(prefill, dict):
+            require(bool(prefill), "PDProxy requires at least one prefill instance")
+            self.prefills = dict(prefill)
+        else:
+            self.prefills = {"prefill": prefill}
+        if isinstance(decode, dict):
+            require(bool(decode), "PDProxy requires at least one decode instance")
+            self.decodes = dict(decode)
+        else:
+            self.decodes = {"decode": decode}
+        if isinstance(producer, dict):
+            require(
+                set(producer) == set(self.prefills),
+                "PDProxy producer keys differ from prefills",
+            )
+            self.producers = dict(producer)
+        else:
+            require(len(self.prefills) == 1, "PDProxy multi-prefill requires producer mapping")
+            self.producers = {next(iter(self.prefills)): producer}
+        require(
+            set(self.prefills).isdisjoint(self.decodes),
+            "PDProxy prefill and decode instance names must be disjoint",
+        )
+        self._prefill_names = tuple(self.prefills)
+        self._decode_names = tuple(self.decodes)
+        self._is_legacy_1p1d = (
+            self._prefill_names == ("prefill",) and self._decode_names == ("decode",)
+        )
+        self.prefill = self.prefills[self._prefill_names[0]]
+        self.decode = self.decodes[self._decode_names[0]]
+        self.producer = self.producers[self._prefill_names[0]]
+        self.timeout, self.healthy = timeout, healthy
         self.epoch = uuid4().hex
         self.condition = Condition()
         self.generation = 0
         self.state = "QUIESCED"
         self.stage = self.probe = None
+        self._probe_target: tuple[str, str] | None = None
+        self._rr_seq = 0
         self.active = self.completed = self.handlers = 0
         self.records = []
         self.server = self.thread = None
@@ -96,9 +129,30 @@ class PDProxy:
                     self.send_error(503)
                     return
                 try:
-                    status, data = proxy.decode._request_raw(
-                        "GET", self.path, deadline=monotonic() + proxy.timeout
-                    )
+                    deadline = monotonic() + proxy.timeout
+                    if self.path == "/health":
+                        for side in proxy.prefills.values():
+                            if side is None:
+                                continue
+                            side_status, _ = side._request_raw("GET", self.path, deadline=deadline)
+                            if side_status != 200:
+                                self.send_error(503)
+                                return
+                        status = 200
+                        data = b""
+                        for idx, side in enumerate(proxy.decodes.values()):
+                            side_status, side_data = side._request_raw(
+                                "GET", self.path, deadline=deadline
+                            )
+                            if side_status != 200:
+                                self.send_error(503)
+                                return
+                            if idx == 0:
+                                status, data = side_status, side_data
+                    else:
+                        status, data = proxy.decode._request_raw(
+                            "GET", self.path, deadline=deadline
+                        )
                 except (OSError, HTTPException, BoxError):
                     self.send_error(503)
                     return
@@ -210,14 +264,32 @@ class PDProxy:
             require(self.state == "SERVING", "PD stage lost its generation")
             return self.completed
 
-    def arm(self):
+    def arm(self, prefill_name: str | None = None, decode_name: str | None = None):
+        p_name = self._prefill_names[0] if prefill_name is None else prefill_name
+        d_name = self._decode_names[0] if decode_name is None else decode_name
+        require(
+            p_name in self.prefills and d_name in self.decodes,
+            "PD probe target names unknown instance",
+        )
         with self.condition:
             require(self.state == "QUIESCED" and self.probe is None, "overlapping PD probe")
             self.probe = self._request_id()
+            self._probe_target = (p_name, d_name)
             return self.probe
 
     def _request_id(self):
         return f"pd-g{self.generation}-{self.epoch}-{uuid4().hex}"
+
+    def _next_serving_pair(self) -> tuple[str, str]:
+        seq = self._rr_seq
+        self._rr_seq += 1
+        p_count = len(self._prefill_names)
+        d_count = len(self._decode_names)
+        lcm = math.lcm(p_count, d_count)
+        shift = (seq // lcm) % math.gcd(p_count, d_count)
+        p_idx = seq % p_count
+        d_idx = (seq + shift) % d_count
+        return self._prefill_names[p_idx], self._decode_names[d_idx]
 
     def forward(self, path, body, deadline, deliver, *, probe=None, stage=None):
         with self.condition:
@@ -227,14 +299,23 @@ class PDProxy:
                     "PD admission closed",
                 )
                 key = self._request_id()
+                p_name, d_name = self._next_serving_pair()
             else:
                 require(self.state == "PROBING" and self.probe == probe, "unarmed PD probe")
                 key, self.probe = self.probe, None
+                target = self._probe_target
+                self._probe_target = None
+                p_name, d_name = target or (self._prefill_names[0], self._decode_names[0])
             require(self.healthy(), "lost PD participant")
             self.active += 1
             generation = self.generation
         try:
-            record = self._transfer(path, body, deadline, deliver, key, generation)
+            if len(self._prefill_names) == 1 and len(self._decode_names) == 1:
+                record = self._transfer(path, body, deadline, deliver, key, generation)
+            else:
+                record = self._transfer_pair(
+                    p_name, d_name, path, body, deadline, deliver, key, generation
+                )
             with self.condition:
                 require(
                     self.state != "ISOLATED" and self.generation == generation, "late PD result"
@@ -252,6 +333,21 @@ class PDProxy:
                 self.condition.notify_all()
 
     def _transfer(self, path, body, deadline, deliver, key, generation):
+        return self._transfer_pair(
+            self._prefill_names[0],
+            self._decode_names[0],
+            path,
+            body,
+            deadline,
+            deliver,
+            key,
+            generation,
+        )
+
+    def _transfer_pair(self, p_name, d_name, path, body, deadline, deliver, key, generation):
+        prefill_side = self.prefills[p_name]
+        decode_side = self.decodes[d_name]
+        producer = self.producers[p_name]
         prefill = dict(
             body,
             request_id=key,
@@ -262,7 +358,7 @@ class PDProxy:
         )
         prefill.pop("stream_options", None)
         prefill.pop("max_completion_tokens", None)
-        status, reply = self.prefill._request_json("POST", path, payload=prefill, deadline=deadline)
+        status, reply = prefill_side._request_json("POST", path, payload=prefill, deadline=deadline)
         require(status == 200 and isinstance(reply, dict), "PD prefill failed")
         params = reply.get("kv_transfer_params") or {}
         blocks = params.get("remote_block_ids")
@@ -270,7 +366,7 @@ class PDProxy:
         prefix = native_id(path, key)
         require(
             matches(p_id, prefix)
-            and params.get("remote_engine_id") == self.producer
+            and params.get("remote_engine_id") == producer
             and isinstance(blocks, list)
             and any(blocks)
             and all(
@@ -289,7 +385,7 @@ class PDProxy:
             "late prefill response",
         )
         payload = json.dumps(dict(body, request_id=key, kv_transfer_params=params)).encode()
-        with _uds_http_connection(self.decode._uds_path, deadline) as channel:
+        with _uds_http_connection(decode_side._uds_path, deadline) as channel:
             channel.request("POST", path, payload, {"Content-Type": "application/json"})
             with channel.getresponse() as response:
                 require(response.status == 200, "PD decode failed")
@@ -309,11 +405,15 @@ class PDProxy:
                         "invalid PD completion",
                     )
                     deliver(raw, False)
-        return dict(
+        record = dict(
             ext_id=key,
             group_generation=generation,
             p_req_id=p_id,
             d_prefix=prefix,
-            remote_engine_id=self.producer,
+            remote_engine_id=producer,
             remote_block_ids=blocks,
         )
+        if not self._is_legacy_1p1d:
+            record["prefill_name"] = p_name
+            record["decode_name"] = d_name
+        return record
