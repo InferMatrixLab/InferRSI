@@ -57,8 +57,10 @@ class _CleanupFailureError(RuntimeError):
     pass
 
 
-class _LauncherExited(RuntimeError):
-    pass
+class _ServiceFailure(RuntimeError):
+    def __init__(self, message: str, *, log_offset: int = 0):
+        super().__init__(message)
+        self.log_offset = log_offset
 
 
 _EN_SECTORS = (
@@ -2427,7 +2429,7 @@ def _measure_trial(
                     except ValueError:
                         pass
                 if proc.poll() is not None:
-                    raise _LauncherExited(
+                    raise _ServiceFailure(
                         f"{arm} launcher exited before ready (rc={proc.returncode}); "
                         f"see {log_path}"
                     )
@@ -2439,6 +2441,8 @@ def _measure_trial(
                 serving_pgids = (ready_ident["launch_pid"],)
             probe = _probe_host(host)
             endpoint = f"http://{_url_host(probe)}:{chosen_port}/v1/chat/completions"
+            # A handled exception during startup cannot explain a later failed request.
+            request_log_offset = os.fstat(log_stream.fileno()).st_size
             collected = collect(
                 prepared,
                 output / arm,
@@ -2448,11 +2452,12 @@ def _measure_trial(
                 service_identity=identity,
                 tokenizer_path=tokenizer_path or model_path,
             )
-            if collected.get("status") != "collected":
-                raise RuntimeError(
-                    f"{arm} collection failed: "
-                    + str(collected.get("error") or collected.get("status"))
-                )
+            status = collected.get("status")
+            if status != "collected":
+                message = f"{arm} collection failed: {collected.get('error') or status}"
+                if arm == "candidate" and status == "request_failure":
+                    raise _ServiceFailure(message, log_offset=request_log_offset)
+                raise RuntimeError(message)
             collected_ok = True
         finally:
             try:
@@ -2809,13 +2814,15 @@ def main(argv=None) -> int:
         except _CleanupFailureError as exc:
             print(str(exc), file=sys.stderr)
             return CLEANUP_FAILURE_EXIT_CODE
-        except _LauncherExited as exc:
+        except _ServiceFailure as exc:
             # _measure_trial's finally block has confirmed launcher cleanup.
             from inferrsi.benchmark.candidate_errors import startup_failure
 
             output = args.output_dir.resolve()
-            failure = startup_failure(output, (output / "engine.patch").read_bytes(),
-                                      _PATCH_ALLOWED_SCOPE, ("server.log",))
+            failure = startup_failure(
+                output, (output / "engine.patch").read_bytes(), _PATCH_ALLOWED_SCOPE,
+                ("server.log",), log_offset=exc.log_offset,
+            )
             if not failure:
                 raise
             write(output / "result.json", failure)

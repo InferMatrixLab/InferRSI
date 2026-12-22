@@ -1393,6 +1393,40 @@ def test_ttft_iterative_static_rejections_and_tamper_guards(tmp_path, monkeypatc
     (fx["prepared"] / "policy.json").write_bytes(orig_policy)
 
 
+def test_ttft_request_timeout_ignores_handled_startup_error(tmp_path, monkeypatch):
+    fx = _build_ttft_fixture(tmp_path, monkeypatch)
+    patch = _make_patch_from_repo(
+        fx["repo"], fx["commit"],
+        {"vllm_ascend/tune.py": (
+            "import traceback\n"
+            "try:\n"
+            "    object().optional_backend\n"
+            "except AttributeError:\n"
+            "    traceback.print_exc()\n"
+            "class Delay:\n"
+            "    def __float__(self):\n"
+            "        raise RuntimeError('HCCL operation timed out')\n"
+            "PREFILL_DELAY_S = Delay()\n"
+        )},
+    )
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text(repr(patch), encoding="utf-8")
+    output = tmp_path / "measurement"
+    bench = runpy.run_path(str(fx["task_dir"] / "benchmark.py"))
+    with pytest.raises(RuntimeError, match="candidate collection failed: request_failure"):
+        bench["main"]([
+            "evaluate", "--candidate", str(candidate), "--output-dir", str(output),
+            "--prepared", str(fx["prepared"]), "--repo", str(fx["repo"]),
+            "--model-path", str(fx["model"]), "--reference-trial", str(fx["base_trial"]),
+            "--reference-identity", str(fx["base_ident"]),
+        ])
+    log = (output / "server.log").read_text(encoding="utf-8")
+    assert "AttributeError:" in log and "RuntimeError: HCCL operation timed out" in log
+    trial = json.loads((output / "candidate/result.json").read_bytes())
+    assert trial["status"] == "request_failure"
+    assert not (output / "result.json").exists()
+
+
 @pytest.mark.parametrize("startup_error", [
     None, "AttributeError", "ModuleNotFoundError", "KeyError", "ZeroDivisionError",
 ])
@@ -1408,6 +1442,7 @@ def test_ttft_full_managed_iterative_session_and_final(
     )
 
     session = tmp_path / "session-ttft"
+    rounds = 3 if startup_error else 4
     eval_args = shlex.join(
         [
             "--prepared",
@@ -1432,7 +1467,7 @@ def test_ttft_full_managed_iterative_session_and_final(
                 "--session",
                 str(session),
                 "--rounds",
-                "3",
+                str(rounds),
                 "--max-minutes",
                 "10",
                 "--evaluation-timeout-seconds",
@@ -1525,7 +1560,32 @@ def test_ttft_full_managed_iterative_session_and_final(
     assert r2_status["best"]["kind"] == "candidate"
     assert r2_status["best"]["score"] > 1.0
 
-    r3_patch = _make_patch_from_repo(
+    if not startup_error:
+        # The server starts successfully, then the first request reaches a broken edit.
+        broken_patch = _make_patch_from_repo(
+            fx["repo"], fx["commit"],
+            {"vllm_ascend/tune.py": (
+                "class QwenGatedDeltaNetAttention:\n"
+                "    def __float__(self):\n"
+                "        return self._get_gdn_decay_scale()\n"
+                "PREFILL_DELAY_S = QwenGatedDeltaNetAttention()\n"
+            )},
+        )
+        candidate = session / "work/candidate.py"
+        candidate.write_text(repr(broken_patch), encoding="utf-8")
+        assert cli_main([
+            "session", "round", "--session", str(session), "--candidate", str(candidate),
+            "--hypothesis", "Reuse the GDN decay scale during prefill",
+        ]) == 0
+        failed = json.loads(capsys.readouterr().out)
+        assert failed["state"] == "active"
+        assert failed["best"]["candidate_id"] == r2_status["best"]["candidate_id"]
+        assessment = failed["latest_observation"]["assessment"]
+        assert assessment["reason"] == "candidate_code_error"
+        assert assessment["diagnostic"] == "AttributeError at vllm_ascend/tune.py:3"
+        assert assessment["score"] is None and not assessment["eligible"]
+
+    last_patch = _make_patch_from_repo(
         fx["repo"],
         fx["commit"],
         {
@@ -1534,7 +1594,7 @@ def test_ttft_full_managed_iterative_session_and_final(
             )
         },
     )
-    (session / "work/candidate.py").write_text(repr(r3_patch), encoding="utf-8")
+    (session / "work/candidate.py").write_text(repr(last_patch), encoding="utf-8")
     assert (
         cli_main(
             [
@@ -1550,9 +1610,9 @@ def test_ttft_full_managed_iterative_session_and_final(
         )
         == 0
     )
-    r3_status = json.loads(capsys.readouterr().out)
-    assert r3_status["best"]["candidate_id"] == "candidate-003"
-    assert r3_status["best"]["score"] > r2_status["best"]["score"]
+    last_status = json.loads(capsys.readouterr().out)
+    assert last_status["best"]["candidate_id"] == f"candidate-{rounds:03d}"
+    assert last_status["best"]["score"] > r2_status["best"]["score"]
 
     assert cli_main(["session", "final", "--session", str(session)]) == 0
     final_status = json.loads(capsys.readouterr().out)
@@ -1566,7 +1626,7 @@ def test_ttft_full_managed_iterative_session_and_final(
     )
     assert state["rounds"][1]["assessment"]["verdict"] == "FAIL"
     assert state["rounds"][1]["selection"]["outcome"] == "adopted"
-    assert state["rounds"][2]["assessment"]["verdict"] == "PASS"
+    assert state["rounds"][-1]["assessment"]["verdict"] == "PASS"
     assert state["final"]["assessment"]["verdict"] == "PASS"
 
 

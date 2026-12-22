@@ -48,13 +48,14 @@ def _code_failure(kind, message):
 
 
 def candidate_diagnostic(log, scope, added_line, *, allow_device_mismatch=False,
-                         observations=None):
+                         observations=None, log_offset=0):
     """Find an edited call site, or retain comparable failures for a second launch."""
     if not log.is_file() or log.resolve() != log.absolute():
         return None
     location = re.compile(rf'(?:.*/)?({re.escape(scope)}[\w./-]+\.py)')
     site = leaf = None
     with log.open(encoding="utf-8", errors="replace") as stream:
+        stream.seek(log_offset)
         for index, line in enumerate(stream):
             if allow_device_mismatch and _MISMATCH.search(line) and not _ENVIRONMENT.search(line):
                 return "tensor device mismatch"
@@ -114,16 +115,18 @@ def _added_lines(patch):
             row += 1
 
 
-def startup_failure(output, patch, scope, logs):
-    """The worker may request a scoreless rejection only with evidence from this attempt."""
+def startup_failure(output, patch, scope, logs, *, log_offset=0):
+    """Attribute a service failure within the failing phase, hashing the entire log."""
     added = dict(_added_lines(patch))
     changed = {path for path, _ in added}
     previous = {}
     for name in logs:
         log = output / name
         frames = set()
-        diagnostic = candidate_diagnostic(log, scope, lambda path, row: added.get((path, row)),
-                                          observations=frames)
+        diagnostic = candidate_diagnostic(
+            log, scope, lambda path, row: added.get((path, row)),
+            observations=frames, log_offset=log_offset,
+        )
         extra = {}
         if not diagnostic:
             # An edited producer can break an unchanged consumer. Match the
