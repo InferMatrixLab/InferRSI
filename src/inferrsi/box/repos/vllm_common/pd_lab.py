@@ -111,12 +111,23 @@ def _merge_witness_sample(previous, sample):
         hit=calls > 0,
         policy_satisfied=previous["policy_satisfied"] and sample["policy_satisfied"],
     )
+    if "total_calls" in sample or "total_calls" in previous:
+        merged["total_calls"] = previous.get("total_calls", previous["calls"]) + sample.get(
+            "total_calls", sample["calls"]
+        )
     if "replay_calls" in sample or "replay_calls" in previous:
         merged["eager_calls"] = previous.get("eager_calls", previous["calls"]) + sample.get(
             "eager_calls", sample["calls"]
         )
         merged["replay_calls"] = previous.get("replay_calls", 0) + sample.get("replay_calls", 0)
         merged["capture_calls"] = previous.get("capture_calls", 0) + sample.get("capture_calls", 0)
+    if "triton_launches" in sample or "triton_launches" in previous:
+        merged["triton_launches"] = previous.get("triton_launches", 0) + sample.get(
+            "triton_launches", 0
+        )
+        merged["compiled_cache_entries"] = previous.get(
+            "compiled_cache_entries", 0
+        ) + sample.get("compiled_cache_entries", 0)
     return merged
 
 
@@ -1145,7 +1156,7 @@ class DisaggregatedPDLab:
             details,
             bindings=bindings,
             source_hashes=hashes,
-            **({"structure_hashes": structures} if want_structures and structures else {}),
+            **({"structure_hashes": structures} if want_structures else {}),
             participants=ranks,
             patch_stack=list(self.active),
             reset_items=list(self.reset_items),
@@ -1297,29 +1308,86 @@ class DisaggregatedPDLab:
                             prev["witnesses"][target] = sample
         ranks, witnesses, hashes = {}, {}, {}
         accepted = all_handoffs_ok and bool(all_proofs)
+        role_samples: dict[str, dict[str, list[tuple[dict, bool]]]] = {}
         for s_name in self.sides:
             require(s_name in side_obs, "PD probe missed an enrolled instance")
             item = side_obs[s_name]
+            role = self.side_roles[s_name]
             ranks.update(
                 _ranks(
                     s_name,
                     item,
-                    role=None if self._is_legacy_1p1d else self.side_roles[s_name],
+                    role=None if self._is_legacy_1p1d else role,
                 )
             )
             for mod, digest in item["source_hashes"].items():
                 hashes[mod] = digest
             graph_replayed = item["graph_replayed"]
             for target, sample in item["witnesses"].items():
-                if target in self.targets and not graph_replayed:
-                    accepted &= sample["policy_satisfied"] is True
+                role_samples.setdefault(target, {}).setdefault(role, []).append(
+                    (sample, graph_replayed)
+                )
                 previous = witnesses.get(target)
                 witnesses[target] = (
-                    _merge_witness_sample(previous, sample) if previous else sample
+                    _merge_witness_sample(previous, sample) if previous else dict(sample)
                 )
             for target in self.targets:
                 if target.partition(":")[0] in self.loaded[s_name]:
                     accepted &= target in item["witnesses"]
+        for target, by_role in role_samples.items():
+            # Each role that loaded the target must either prove all_ranks on every
+            # instance (or baseline graph_replayed before any patch is active), or be
+            # cleanly unreached (0 calls across all instances and ranks, e.g. a
+            # decode-only or prefill-only branch in a shared module). Partial hits
+            # or missing side witnesses within any role fail closed, and at least
+            # one role must prove execution.
+            mod_name = target.partition(":")[0]
+            expected_by_role: dict[str, int] = {}
+            for s_name in self.sides:
+                if mod_name in self.loaded[s_name]:
+                    r = self.side_roles[s_name]
+                    expected_by_role[r] = expected_by_role.get(r, 0) + 1
+            all_roles = dict.fromkeys((*expected_by_role, *by_role))
+            proved_roles = [
+                r
+                for r in all_roles
+                if len(by_role.get(r, ())) == expected_by_role.get(r, len(by_role.get(r, ())))
+                and by_role.get(r)
+                and all(sample["policy_satisfied"] is True for sample, _ in by_role[r])
+            ]
+            replayed_roles = [
+                r
+                for r in all_roles
+                if len(by_role.get(r, ())) == expected_by_role.get(r, len(by_role.get(r, ())))
+                and by_role.get(r)
+                and all(gr for _, gr in by_role[r])
+            ]
+            unreached_roles = [
+                r
+                for r in all_roles
+                if len(by_role.get(r, ())) == expected_by_role.get(r, len(by_role.get(r, ())))
+                and by_role.get(r)
+                and all(
+                    not gr
+                    and sample["hit"] is False
+                    and sample["calls"] == 0
+                    and not sample.get("witness_uneven", False)
+                    for sample, gr in by_role[r]
+                )
+            ]
+            any_partial = any(
+                r not in proved_roles and r not in replayed_roles and r not in unreached_roles
+                for r in all_roles
+            )
+            satisfied = bool(proved_roles) and not any_partial
+            witnesses[target]["policy_satisfied"] = satisfied
+            if target in self.targets:
+                all_roles_replayed = bool(all_roles) and len(replayed_roles) == len(all_roles)
+                if not all_roles_replayed:
+                    accepted &= satisfied
+        for target in self.targets:
+            if target not in role_samples:
+                accepted = False
         if not self.active:
             actual = first_output["text"], first_output["token_ids"]
             if self._parent_output is None:
