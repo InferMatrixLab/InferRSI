@@ -68,13 +68,13 @@ metadata:
         ]
       },
       "recommendations": [
-        "Use SMPartition.from_device().split(...) and GreenContext(sm_partition=...) for disjoint SM partitioning, and wrap any returned partition or remainder in a GreenContext before subdividing it further via ctx.sm_partition.split(...) because CUDA drivers can reject raw split outputs as already partitioned (torch/cuda/green_contexts.py:356-360, 678-720).",
+        "Use a single common SMPartition.from_device().split(...) call (or subdivide its returned partitions/remainder via GreenContext(sm_partition=rest).sm_partition.split(...)) to guarantee disjoint SM ownership: sibling partitions and the remainder from one split are disjoint, whereas separate splits of the same or overlapping input resources can overlap even with matching sm_count (torch/cuda/green_contexts.py:356-363, 678-720).",
         "Submit work on GreenContext.Stream() inside torch.cuda.stream(stream) with explicit CUDA events rather than deprecated set_context()/pop_context(); note that GreenContext.Stream() draws from a bounded pool of 32 CU_STREAM_NON_BLOCKING streams reused across calls rather than exclusively leased (torch/cuda/green_contexts.py:35, 42-46, 501-503, 869-895).",
         "Use workqueue_scope='balanced' when non-overlapping hardware workqueues are needed across sibling green contexts, and query is_localization_supported() again after attaching to an MPS server because the pre-init NVML heuristic cannot predict later MPS attachment (torch/cuda/green_contexts.py:99-115, 528-535).",
         "Respect k8s-device-plugin node-wide sharing boundaries: time-slicing and CUDA MPS are mutually exclusive, apply uniformly to all GPUs on a node, and MPS is unsupported on MIG-enabled devices (only full nvidia.com/gpu resources are supported for MPS, each client capped to 1/replicas of device memory and compute) (NVIDIA/k8s-device-plugin README.md:368-386, 522-606)."
       ],
       "validation_plan": [
-        "Verify disjoint GreenContext SM counts via ctx.sm_count and coscheduled_sm_count after SMPartition.split(), and confirm no driver error when subdividing via rest_ctx.sm_partition.split().",
+        "Confirm that all isolated contexts originate from one common SMPartition.split() call or from subdividing its returned partitions via GreenContext(sm_partition=rest).sm_partition.split(); use ctx.sm_count and ctx.sm_partition.coscheduled_sm_count only to validate partition size and cluster grouping (counts alone do not prove SM disjointness across separate splits).",
         "Verify cross-stream ordering with CUDA events between GreenContext.Stream() and default streams under concurrent multi-threaded launches.",
         "In Kubernetes, verify kubectl describe node advertises expected nvidia.com/gpu, nvidia.com/gpu.shared, or nvidia.com/mig-<slice>g.<mem>gb capacities matching the chosen sharing or MIG_STRATEGY config."
       ],
@@ -117,9 +117,14 @@ exact API rules, version gates, and caveats.
    - `num_sms=0` requests discovery of the largest remaining group; combining
      `num_sms=0` with `backfill=True` consumes all remaining SMs and is only
      valid on the last group (`green_contexts.py:351-352, 442-447`).
-   - **Subdividing rule (`green_contexts.py:356-360`):** to subdivide a
-     returned partition or remainder, construct `GreenContext(sm_partition=rest)`
-     first and split `rest_ctx.sm_partition`; CUDA drivers can reject raw split
+   - **Single-split disjointness and subdividing (`green_contexts.py:356-363`):**
+     disjointness is guaranteed only among siblings (including the remainder) of
+     **one** split, or subdivisions of those returned partitions. Separate splits
+     on the same or overlapping input resources may overlap even when both report
+     the requested `ctx.sm_count` (and `ctx.sm_partition.coscheduled_sm_count`
+     reports cluster grouping, not SM identity). To subdivide a returned
+     partition or remainder, construct `GreenContext(sm_partition=rest)` first
+     and split `rest_ctx.sm_partition`; CUDA drivers can reject raw split
      outputs as already partitioned.
 2. **Stream submission over context stack (`green_contexts.py:35, 42-46, 501-503, 813-895`):**
    - `GreenContext.set_context()` and `pop_context()` are deprecated
