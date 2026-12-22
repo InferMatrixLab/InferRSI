@@ -637,7 +637,10 @@ def _evidence_actions(actions, *, legacy_capture=False):
 
 _CAMPAIGN_REPLACEMENTS = {
     "start": "session start project",
-    "capture-context": "knowledge read --archive DIR --capture-id ID --id REF",
+    "capture-context": (
+        "knowledge read --archive DIR --capture-id ID --id REF\n"
+        "With installed Knowledge, add --skill-root PATH or --store PATH to capture a local source."
+    ),
     "knowledge-read": "read --session DIR --search-ref REF --locator LOCATOR [--page N]",
     "knowledge": "find QUERY --session DIR",
     **{action: f"session {action}" for action in (

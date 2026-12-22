@@ -319,8 +319,10 @@ On a sealed installation this uses the pinned generation. For a Record decision,
 add `--purpose` and any known `--conditions`. Explicit local sources stay separate
 from the sealed catalog. Follow the hit's scoped `read` to retain the selected
 body. For an inventory, use `knowledge read --archive DIR --capture-id ID`.
-To assemble known items, add `--id REF` for each one. Captures can be imported
-with a rollout or on their own. Each verified capture supplies the recorded request,
+To assemble known items, add `--id REF` for each one. With installed Knowledge,
+captures require a local source. Add `--skill-root PATH` for a skill library or
+`--store PATH` for a local store. Captures can be imported with a rollout or on
+their own. Each verified capture supplies the recorded request,
 returned refs, revisions and resource paths. A tool return with the body
 establishes visibility. A later decision citation identifies declared use.
 
