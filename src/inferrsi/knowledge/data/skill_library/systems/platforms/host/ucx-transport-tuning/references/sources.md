@@ -11,7 +11,7 @@ OpenMPI, or OSU bandwidth benchmark was executed
    - **Commit:** `4a6df22c6d4a228b9db06ac5b1905c89f7dce202` (2026-12)
    - **License:** BSD-3-Clause (`LICENSE`)
    - **Inspected paths:** `LICENSE`, `docs/source/running.md`,
-     `docs/source/faq.md`, `docs/source/ucx_features.rst`.
+     `docs/source/faq.md`.
 
 ## Overlap and external boundaries
 

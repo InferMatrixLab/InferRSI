@@ -32,8 +32,7 @@ metadata:
           "paths": [
             "LICENSE",
             "docs/source/running.md",
-            "docs/source/faq.md",
-            "docs/source/ucx_features.rst"
+            "docs/source/faq.md"
           ],
           "readset": "references/sources.md",
           "license": "BSD-3-Clause",
@@ -46,7 +45,7 @@ metadata:
         "workload": "Distributed inference, KV-cache exchange, and HPC/MPI workloads using UCX as the underlying point-to-point transport",
         "prerequisites": [
           "Run ucx_info -d to enumerate available devices, transports, and GPU memory modules (cuda/rocm) before setting UCX_TLS or UCX_NET_DEVICES",
-          "Verify container flags (--cap-add CAP_SYS_PTRACE, --shm-size or --ipc host, /dev/infiniband/* devices, ulimit -l >= 128MB) when running inside Docker",
+          "Inside Docker containers, first confirm the active transport (ucx_info -d and effective UCX_TLS) and grant only the minimum flags that transport needs: TCP-only needs no extra capabilities, host IPC, or RDMA devices; shared memory needs --cap-add CAP_SYS_PTRACE with --shm-size=\"8g\" (or --ipc host across containers); RDMA needs rdma-core/libibverbs/MLNX_OFED, /dev/infiniband/{rdma_cm,uverbsX}, and a raised ulimit -l (128MB recommended, higher for large working sets)",
           "Capture baseline protocol selection with UCX_LOG_LEVEL=info or UCX_PROTO_ENABLE=y UCX_PROTO_INFO=y before tuning rails or transports"
         ],
         "refusal_point": "Refuse to set UCX_TLS to RDMA-only (e.g. rc_mlx5) without including ud/ud_mlx5 bootstrap and cuda/rocm GPU transports when GPU buffers are used, enable OpenMPI btl/uct alongside pml/ucx (risks data corruption from OPAL/UCM malloc-hook conflict), or assume UCX RMA/atomic APIs have full GPU memory support.",
@@ -61,7 +60,7 @@ metadata:
         "Inspect active devices and protocols with ucx_info -d, UCX_LOG_LEVEL=info, and UCX_PROTO_ENABLE=y UCX_PROTO_INFO=y before overriding UCX_TLS or UCX_NET_DEVICES; remember that rc_verbs/rc_mlx5 require ud_verbs/ud_mlx5 for bootstrap (UCX_TLS=^ud still leaves ud:aux unless ^ud,ud:aux is specified) and GPU workloads must include cuda or rocm in explicit UCX_TLS lists.",
         "Tune multi-rail and RoCE/IB fabric controls explicitly: UCX defaults to 2 rails for large rendezvous messages (configurable up to 4 via UCX_MAX_RNDV_RAILS, or 1 for single closest NUMA device), enable adaptive routing with UCX_IB_AR_ENABLE=try (or yes to fail fast on unsupported fabrics), and set RoCE QoS/addressing via UCX_IB_SL, UCX_IB_TRAFFIC_CLASS (DSCP), and UCX_IB_GID_INDEX (from show_gids).",
         "Verify GPU memory and zero-copy prerequisites carefully: UCX Tag, Stream, and Active Messages APIs have full GPU support while RMA (ucp_put/get) and Atomics have partial support; zero-copy GPU RDMA requires a peer-memory driver or dmabuf (UCX >= 1.14.0, Linux >= 5.12, CUDA >= 11.7 with -m=kernel-open, uniform across GPUs), and GPU-pointer segfaults from memtype misdetection can be diagnosed with ucx_info -d | grep cuda and UCX_MEMTYPE_CACHE=n.",
-        "Avoid known OpenMPI and container deployment traps: disable OpenMPI btl/uct (--enable-mca-no-build=btl-uct or -mca btl ^uct) to prevent OPAL/UCM malloc-hook data corruption, build UCX with ../contrib/configure-release for performance, and grant Docker containers --cap-add CAP_SYS_PTRACE, --shm-size=8g (or --ipc host), /dev/infiniband/{rdma_cm,uverbsX}, and ulimit -l >= 128MB."
+        "Avoid known OpenMPI and container deployment traps: disable OpenMPI btl/uct (--enable-mca-no-build=btl-uct or -mca btl ^uct) to prevent OPAL/UCM malloc-hook data corruption, build UCX with ../contrib/configure-release for performance, and in Docker containers scope privileges to the actual transport confirmed via ucx_info -d (TCP-only requires no extra capabilities, host IPC, or RDMA devices; shared memory uses --cap-add CAP_SYS_PTRACE with --shm-size=8g or --ipc host across containers; RDMA uses /dev/infiniband/{rdma_cm,uverbsX} and a raised ulimit -l, with 128MB recommended and higher for large working sets)."
       ],
       "validation_plan": [
         "Run ucx_info -d and confirm expected NICs, transports, and cuda/rocm modules are loaded.",
@@ -146,20 +145,29 @@ environment variables, API support levels, and caveats.
   `ucx_info -d | grep cuda` and test disabling the cache with
   `UCX_MEMTYPE_CACHE=n`.
 
-## 4. OpenMPI and Docker container rules (`running.md:30-165`)
+## 4. OpenMPI and Docker container rules (`running.md:43, 105-115, 159-174`)
 
-- **Release build:** configure UCX with `../contrib/configure-release` rather
-  than plain `../configure` to strip debugging/profiling overhead.
-- **OpenMPI `btl/uct` data-corruption hazard:** disable `btl/uct` either at
-  build time (`--enable-mca-no-build=btl-uct`) or runtime (`-mca pml ucx -mca btl ^uct`)
-  to avoid OPAL/UCM `malloc` hook conflicts; optionally disable unused BTLs
-  (`--mca btl ^vader,tcp,openib,uct`) to reduce progress overhead.
-- **Docker containers:**
-  - Shared memory: `--cap-add CAP_SYS_PTRACE --shm-size="8g"` (or `--ipc host`
-    across containers).
-  - RDMA: install `rdma-core`/`libibverbs`/`MLNX_OFED`, expose
-    `--device=/dev/infiniband/rdma_cm --device=/dev/infiniband/uverbsX`, and
-    raise `ulimit -l` (at least `128MB`, higher for large working sets).
+- **Release build (`running.md:43`):** configure UCX with
+  `../contrib/configure-release` rather than plain `../configure` to strip
+  debugging/profiling overhead.
+- **OpenMPI `btl/uct` data-corruption hazard (`running.md:105-115`):** disable
+  `btl/uct` either at build time (`--enable-mca-no-build=btl-uct`) or runtime
+  (`-mca pml ucx -mca btl ^uct`) to avoid OPAL/UCM `malloc` hook conflicts;
+  optionally disable unused BTLs (`--mca btl ^vader,tcp,openib,uct`) to reduce
+  progress overhead.
+- **Docker containers (`running.md:159-174`) — scope privileges to the active
+  transport (`ucx_info -d`, effective `UCX_TLS`):**
+  - **TCP-only:** requires no extra Linux capability, no `--ipc host`, and no
+    RDMA device passthrough.
+  - **Intra-container shared memory (`running.md:165`):**
+    `--cap-add CAP_SYS_PTRACE --shm-size="8g"` (8 GB recommended).
+  - **Inter-container shared memory (`running.md:167`):**
+    `--cap-add CAP_SYS_PTRACE --ipc host`.
+  - **RDMA (`running.md:169-174`):** install `rdma-core`/`libibverbs`/`MLNX_OFED`,
+    expose `--device=/dev/infiniband/rdma_cm --device=/dev/infiniband/uverbsX`,
+    and set `ulimit -l` high enough for transport resources and send/receive
+    buffers (`128MB` is recommended; higher may be needed for large working
+    sets).
 
 ## 5. Refusal points
 
