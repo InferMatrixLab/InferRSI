@@ -29,6 +29,14 @@ def test_dsv41_accounting():
     assert summary["evaluations"]["invalid_credits"] == 568
     assert summary["evaluations"]["runs_with_invalid_credits"] == 17
     assert summary["short_load_requests"] == 1280
+    for name, expected in (
+        ("E022", (1048400, 176)),
+        ("E029", (1048400, 176)),
+        ("I073", (231216, 9)),
+        ("I074", (None, None)),
+    ):
+        ctx = summary["context"][name]
+        assert (ctx["prompt_tokens"], ctx["completion_tokens"]) == expected
     assert summary["context"]["I074"]["total_tokens"] is None
 
 
@@ -39,6 +47,9 @@ def test_dsv41_accounting():
         ("duplicate_note", "missing or duplicate observation"),
         ("wrong_tree", "launch-final"),
         ("long_request_tree", "history-I074"),
+        ("unknown_variant", "history-I074"),
+        ("wrong_pool", "perf-F099.5"),
+        ("moved_token", "index and retained summary differ"),
         ("failure_credit", "eval-20261111_142454"),
         ("changed_score", "v21 totals"),
         ("overlap", "output length intervals"),
@@ -62,6 +73,14 @@ def test_dsv41_rejects_inconsistent_evidence(tmp_path, fault, reason):
         rows["history-I074"]["configuration"]["tree_sha256"] = rows["launch-final"][
             "configuration"
         ]["tree_sha256"]
+    elif fault == "unknown_variant":
+        rows["history-I074"]["configuration"]["variant"] = "unknown"
+    elif fault == "wrong_pool":
+        rows["perf-F099.5"]["configuration"]["indexer"] = "history_switch"
+    elif fault == "moved_token":
+        usage = rows["history-E029"]["usage"]
+        usage["prompt_tokens"] -= 1
+        usage["completion_tokens"] += 1
     elif fault == "failure_credit":
         rows["eval-20261111_142454"]["failure_text_credited"] -= 1
     elif fault == "changed_score":

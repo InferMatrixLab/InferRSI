@@ -63,11 +63,16 @@
     },
     "dsv41-flash-ascend950-history-20261126": {
       "kind": "campaign",
-      "manifests": [],
+      "manifests": [
+        {
+          "path": "results/core-integrity.json",
+          "schema": "bundle-sha256"
+        }
+      ],
       "external": [
         "Historical adaptation record for Issue #1655. The campaign verdict remains INCONCLUSIVE.",
         "The compact index supports local accounting and arithmetic checks. No external archive is required.",
-        "Original requests, labels, timings, source snapshots, sessions and runtime logs remain controlled."
+        "This record omits original requests, option labels, raw timing traces, source snapshots, sessions and runtime logs."
       ]
     },
     "h3-ref2va-ascend-history-20261118": {

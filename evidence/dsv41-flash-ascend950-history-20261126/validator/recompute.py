@@ -6,6 +6,7 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+POOLS = {"F099.5": ("F099.1", "F099.4"), "F099.6": ("F099.2", "F099.3")}
 
 
 def require(ok, context):
@@ -128,15 +129,18 @@ def recompute():
     require(sum("tree_sha256" in r["configuration"] for r in rows) == 57, "source links")
     for row in rows:
         cfg = row["configuration"]
-        version = cfg["version"] if row["id"].startswith("launch-") else None
-        if row["id"].startswith("eval-"):
-            version = cfg.get("candidate")
-        if row["id"].startswith("history-") and "tree_sha256" in cfg:
-            version = variants[cfg["variant"]]
-        if row["id"].startswith("diagnostics-") and "tree_sha256" in cfg:
-            version = "v21"
-        if version is not None or "tree_sha256" in cfg:
-            require(by_version.get(version) == cfg["tree_sha256"], row["id"])
+        family = row["id"].split("-", 1)[0]
+        if family == "launch" or (family == "eval" and cfg.get("candidate")):
+            require("tree_sha256" in cfg, row["id"])
+        if "tree_sha256" not in cfg:
+            continue
+        version = {
+            "launch": cfg.get("version"),
+            "eval": cfg.get("candidate"),
+            "history": variants.get(cfg.get("variant")),
+            "diagnostics": "v21",
+        }.get(family)
+        require(version in by_version and by_version[version] == cfg["tree_sha256"], row["id"])
 
     plan = read("plan/effective.json")
     evaluations, gpqa = evaluation_stats(
@@ -179,16 +183,23 @@ def recompute():
             )
         context[name] = {
             "dspark": cfg["dspark"],
+            "prompt_tokens": usage["prompt_tokens"],
+            "completion_tokens": usage["completion_tokens"],
             "total_tokens": usage["total_tokens"],
             "finish_reason": usage["finish_reason"],
         }
 
     runs = {k: r["timing"] for k, r in index.items() if "timing" in r}
-    single = [x for k, x in runs.items() if k not in ("perf-F099.5", "perf-F099.6")]
+    single = [x for k, x in runs.items() if k.removeprefix("perf-") not in POOLS]
     require(len(single) == 10 and all(x["observations"] == 128 for x in single), "timing runs")
-    for pooled, pair in (("5", "14"), ("6", "23")):
-        total = sum(runs["perf-F099." + n]["observations"] for n in pair)
-        require(runs["perf-F099." + pooled]["observations"] == total, "pool size")
+    for pool, pair in POOLS.items():
+        key = "perf-" + pool
+        source_keys = ["perf-" + name for name in pair]
+        config = index[key]["configuration"]
+        require(config["sources"] == source_keys, key)
+        for source in source_keys:
+            require(index[source]["configuration"]["indexer"] == config["indexer"], key)
+        require(runs[key]["observations"] == sum(runs[k]["observations"] for k in source_keys), key)
     require(
         all(math.isfinite(x["tpot_p50_ms"]) and x["tpot_p50_ms"] > 0 for x in runs.values()),
         "invalid latency",

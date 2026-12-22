@@ -2,23 +2,31 @@
   "campaign_verdict": "INCONCLUSIVE",
   "context": {
     "E022": {
+      "completion_tokens": 176,
       "dspark": 0,
       "finish_reason": "length",
+      "prompt_tokens": 1048400,
       "total_tokens": 1048576
     },
     "E029": {
+      "completion_tokens": 176,
       "dspark": 0,
       "finish_reason": "length",
+      "prompt_tokens": 1048400,
       "total_tokens": 1048576
     },
     "I073": {
+      "completion_tokens": 9,
       "dspark": 5,
       "finish_reason": "stop",
+      "prompt_tokens": 231216,
       "total_tokens": 231225
     },
     "I074": {
+      "completion_tokens": null,
       "dspark": 5,
       "finish_reason": null,
+      "prompt_tokens": null,
       "total_tokens": null
     }
   },

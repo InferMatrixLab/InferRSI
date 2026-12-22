@@ -11,7 +11,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import median
 
-from recompute import ROOT, require, verify
+from recompute import POOLS, ROOT, require, verify
 
 
 def rows(path):
@@ -74,9 +74,15 @@ def check_timing(root, index):
     require(
         len(runs) == 10 and all(set(xs) == set(range(128)) for xs in runs.values()), "load runs"
     )
+    expected = {
+        key.removeprefix("perf-")
+        for key, row in index.items()
+        if key.startswith("perf-") and "timing" in row
+    } - POOLS.keys()
+    require(set(runs) == expected, "timing run IDs")
     sets = {k: list(v.values()) for k, v in runs.items()}
-    sets["F099.5"] = sets["F099.1"] + sets["F099.4"]
-    sets["F099.6"] = sets["F099.2"] + sets["F099.3"]
+    for pool, (left, right) in POOLS.items():
+        sets[pool] = sets[left] + sets[right]
     for name, values in sets.items():
         first, rest = zip(*values)
         recorded = index["perf-" + name]["timing"]
