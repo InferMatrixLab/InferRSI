@@ -304,8 +304,9 @@ omission, never a partial procedure marked complete. No imported code is execute
 
 Catalog checkout skill revisions include declared references, provenance readsets,
 third-party notices and applicable ancestor license/notice files up to the
-declared root. This larger closure applies only to catalog selection; ordinary
-`read`/`resource` retain their existing revisions for unchanged checkout sources.
+declared root. This larger closure applies only to catalog selection. For unchanged
+checkout sources, `knowledge read` keeps the same revisions for both entries
+and individual files (`--resource`).
 A change to any required byte changes the catalog revision. Malformed optional
 URLs produce an unresolved edge and allow other entries to be read. Invalid or
 non-UTF-8 optional resource closures produce a resource-level omission without

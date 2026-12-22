@@ -637,7 +637,7 @@ def _evidence_actions(actions, *, legacy_capture=False):
 
 _CAMPAIGN_REPLACEMENTS = {
     "start": "session start project",
-    "capture-context": "collect --archive DIR --capture-id ID (select material with --id)",
+    "capture-context": "knowledge read --archive DIR --capture-id ID --id REF",
     "knowledge-read": "read --session DIR --search-ref REF --locator LOCATOR [--page N]",
     "knowledge": "find QUERY --session DIR",
     **{action: f"session {action}" for action in (

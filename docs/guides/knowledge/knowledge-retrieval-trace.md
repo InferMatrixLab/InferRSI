@@ -113,8 +113,9 @@ of a queryless inventory is an inventory operation. Both retain their items and
 revisions in the round record. The search and hit totals count text discovery.
 
 Previously saved catalog search observations have `items` and `retrieval`.
-Python's `list_knowledge(..., explain=True)` also produces a catalog envelope. `collect` includes a `retrieval` member outside its
-budgeted item and resource payloads.
+Python's `list_knowledge(..., explain=True)` also produces a catalog envelope.
+For collections, `knowledge read --id REF --json` returns `retrieval` outside the
+budgeted item and resource payloads. Its recorded `entrypoint` remains `collect`.
 
 | `retrieval` field | Meaning |
 | --- | --- |
