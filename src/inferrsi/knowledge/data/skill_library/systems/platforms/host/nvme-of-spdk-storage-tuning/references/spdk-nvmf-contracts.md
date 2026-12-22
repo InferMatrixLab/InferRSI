@@ -19,7 +19,7 @@ Source-derived contracts from `spdk/spdk@c9c171ad11fcb0630c34436fdf1e3ca37540966
 | --- | --- | --- |
 | Lockless `spdk_nvme_qpair` | No locks or atomics; single-thread ownership only (multi-thread use is undefined behavior). | `nvme.md:158-165` |
 | Threading model | Dedicate 1 queue pair and 1 pinned CPU core per thread with message passing. | `nvme.md:176-189` |
-| Tracker & ring memory | Trackers: `(MQES + 1) * 4 KiB` per I/O queue; SQE/CQE rings: `(MQES + 1) * (64 + 16)` bytes. | `nvme.md:191-209` |
+| Tracker & ring memory (upper bounds) | Maximum bounds per I/O queue: trackers `(MQES + 1) * 4 KiB`, SQE/CQE rings `(MQES + 1) * (64 + 16)` bytes. Actual host memory depends on configured queue size, MQES, and whether SQ is placed in host memory or Controller Memory Buffer (CMB). | `nvme.md:191-209` |
 
 ## 3. NVMe-oF target & host (`doc/nvmf.md`)
 

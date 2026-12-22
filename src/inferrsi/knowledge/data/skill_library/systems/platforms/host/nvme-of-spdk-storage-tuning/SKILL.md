@@ -59,7 +59,7 @@ metadata:
       "recommendations": [
         "Match the kernel driver to IOMMU state: use vfio-pci when IOMMU is enabled (auto-selected by scripts/setup.sh); if uio_pci_generic is required, disable IOMMU or set passthrough (intel_iommu=off, amd_iommu=off, intel_iommu=on iommu=pt, or iommu.passthrough=1 on arm64), or override with igb_uio via DRIVER_OVERRIDE when uio_pci_generic fails to bind (doc/system_configuration.md:5-22).",
         "For non-root VFIO deployments, grant RW access to a dedicated hugetlbfs mount (--huge-dir), chown the entire /dev/vfio/<iommu_group>, and raise RLIMIT_MEMLOCK to unlimited before the first device attach to avoid vfio_pin_pages: RLIMIT_MEMLOCK failures (doc/system_configuration.md:24-135).",
-        "Dedicate one lockless struct spdk_nvme_qpair and one pinned CPU core to each I/O thread: queue pairs contain no locks or atomics and concurrent multi-thread access causes undefined behavior; budget (MQES + 1) * 4 KiB per I/O queue for trackers plus (MQES + 1) * 80 B for SQE/CQE rings (doc/nvme.md:158-209).",
+        "Dedicate one lockless struct spdk_nvme_qpair and one pinned CPU core to each I/O thread: queue pairs contain no locks or atomics and concurrent multi-thread access causes undefined behavior; treat (MQES + 1) * 4 KiB per I/O queue (trackers) and (MQES + 1) * 80 B per I/O queue pair (SQE/CQE rings) as maximum upper bounds—actual host memory depends on configured queue size, MQES, and whether the submission queue is placed in host memory or Controller Memory Buffer (doc/nvme.md:158-209).",
         "Avoid RDMA NIC memory-region exhaustion on NVMe-oF targets (e.g., 2048 MRs x 2 MB hugepages = 4 GB cap) by using 1 GB hugepages or pre-reserving memory at startup with -s/--mem-size so all pre-reserved memory registers as a single MR, and co-locate NICs, NVMe drives, and -m reactor cores on the same NUMA node (doc/nvmf.md:106-116, 267-280)."
       ],
       "validation_plan": [
@@ -118,11 +118,14 @@ line citations, memory formulas, and caveats.
    no locks or atomics; concurrent multi-thread access causes undefined
    behavior. Dedicate one queue pair and one pinned CPU core per thread using a
    message-passing architecture.
-2. **Zero-copy I/O and internal queue memory (`nvme.md:191-209`):**
+2. **Zero-copy I/O and internal queue memory upper bounds (`nvme.md:191-209`):**
    - I/O commands are zero-copy (no internal data buffers).
-   - Per I/O queue tracker memory: `(MQES + 1) * 4 KiB`.
-   - Per I/O queue pair ring memory: `(MQES + 1) * (64 + 16)` bytes (64 B SQE +
-     16 B CQE).
+   - Per I/O queue tracker memory **upper bound**: `(MQES + 1) * 4 KiB` (4096 B
+     per tracker; actual tracker count depends on requested queue size and MQES).
+   - Per I/O queue pair ring memory **upper bound**: `(MQES + 1) * (64 + 16)`
+     bytes (64 B SQE + 16 B CQE). For actual host memory budgeting, account for
+     configured queue depth and ring placement (host memory vs Controller Memory
+     Buffer when SQ is placed in PCI BAR space).
 
 ## 3. NVMe-oF target and Linux host (`doc/nvmf.md`)
 
