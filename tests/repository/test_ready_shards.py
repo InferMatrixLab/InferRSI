@@ -13,13 +13,16 @@ from tests.repository.test_ci_pytest_reports import _bash
 
 EXAMPLES = {
     "apps": ["tests/apps/test_cli.py::test_app[::]", "tests/repository/test_layout.py::test_repo"],
-    "runtime": ["tests/harness/test_main.py::test_harness", "tests/benchmark/test_a.py::test_x"],
+    "runtime": [
+        "tests/harness/test_main.py::test_harness",
+        "tests/benchmark/test_a.py::test_x",
+        "tests/benchmark/test_benchmark_compare.py::test_compare",
+    ],
     "other": [
         "tests/new/test_future.py::test_y",
         "tests/test_top.py::test_z",
         "tests/apps/test_indexer_compare.py::test_compare",
         "tests/apps/test_project_service_reuse.py::test_reuse",
-        "tests/benchmark/test_benchmark_compare.py::test_compare",
     ],
 }
 
