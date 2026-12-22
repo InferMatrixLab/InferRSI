@@ -8,7 +8,7 @@ validation is `not_run`.
 
 | API / Control | Verified Semantics | Caveats / Limits | Source |
 | --- | --- | --- | --- |
-| `register_fd` / `deregister_fd` | Registers an open OS file descriptor with the 3FS USRBIO client before `ioring.prepare(...)` and deregisters it before `os.close(fd)`. | Always deregister and close `fd`, `ior`, `iov`, and `shm` in `finally`. | `hf3fs_fuse/io.py:2-3, 113-165` |
+| `register_fd` / `deregister_fd` | Registers an open OS file descriptor with the 3FS USRBIO client before `ioring.prepare(...)` and deregisters it before `os.close(fd)`. | `ioring` and `iovec` wrappers have no `close()` method. Follow `read_file()` cleanup in `finally`: (1) `deregister_fd(fd)` then `os.close(fd)`; (2) release `ior` and wrapped/shared `iov` via `del` (call `iov.destroy()` only on `make_owner_iovec` owner handles, never on shared/wrapped handles); (3) the shared-memory creator calls `shm.close()` and `shm.unlink()`. | `hf3fs_fuse/io.py:2-3, 10-54, 152-165` |
 | `make_owner_iovec` vs `make_iovec` | `make_owner_iovec(mount, size, block_size=0, numa=-1)` creates an owner `iovec` owning its shm (`iov.destroy()` releases it). `make_iovec(shm, mount, block_size=0, numa=-1, use_dev_shm=True)` symlinks `/dev/shm/<shm.name>` into `<mount>/3fs-virt/iovs/<uuid>[.b<block_size>]`. | Never call `iov.destroy()` on shared/wrapped handles. Set `block_size > 0` for large buffers to avoid IB memory-registration driver issues. | `hf3fs_fuse/io.py:10-35, 59-88` |
 | `make_ioring` (`io_depth`, `priority`, `flags`) | `io_depth == 0` submits all queued IOs; `io_depth > 0` submits `io_depth` IOs per batch; `io_depth < 0` submits up to `-io_depth` IOs per poll. `IorPriority`: `HIGH=-1`, `NORMAL=0`, `LOW=1`. | With `io_depth > 0`, failing to enqueue at least `io_depth` operations causes `wait()` to block. `flags=2` returns an error on file holes instead of zero-filling. | `hf3fs_fuse/io.py:54-57, 90-109` |
 
@@ -26,5 +26,5 @@ validation is `not_run`.
 
 | Requirement | Verified Rule | Source |
 | --- | --- | --- |
-| `io_uring` & seccomp | Storage services and `io_uring` tests require `sysctl kernel.io_uring_disabled=0`; Docker default seccomp blocks `io_uring_setup`, `io_uring_enter`, and `io_uring_register`. | `README.md:181` |
+| `io_uring` & seccomp (storage/test scope) | Storage test suites (`test_storage_store`, `test_storage*`), `TestLibUring` (`test_common`), and integration suites that start storage services require `sysctl kernel.io_uring_disabled=0`; Docker default seccomp blocks `io_uring_setup`, `io_uring_enter`, and `io_uring_register` (allow those specific syscalls via a custom seccomp profile; `--security-opt seccomp=unconfined` is only for disposable test containers). | Scoped to storage services and those test suites — does not require FUSE/USRBIO/native clients to change host sysctl or container seccomp policy. | `README.md:179-182` |
 | Install prefix | Install into a dedicated prefix (e.g., `/opt/hf3fs`) rather than `/usr` or `/usr/local` so bundled `libjemalloc.so.2`, `libfdb_c.so`, and `fusermount3` do not shadow system packages. | `README.md:119` |
