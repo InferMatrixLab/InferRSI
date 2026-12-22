@@ -529,7 +529,7 @@ def _candidate_error(log, snapshot, retained):
             return lines[row - 1].decode("utf-8", errors="replace")
         return None
 
-    return candidate_diagnostic(log, "vllm_omni/", added_line, allow_device_mismatch=True)
+    return candidate_diagnostic(log, "vllm_omni/", added_line, label_device_mismatch=True)
 
 
 def _resume_error(status, campaign, project):

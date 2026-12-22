@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -133,7 +134,12 @@ def run(args):
     (output / "engine.patch").write_bytes(patch)
     proc = measure(repo, model, output / "ci", patch, cpu_offload=args.cpu_offload)
     if proc.returncode == 1 and not (output / "ci/receipt.json").exists():
-        from inferrsi.benchmark.candidate_errors import startup_failure
+        # Standalone launches use the package. Managed trials replay the frozen code.
+        helper = Path(__file__).with_name("candidate_errors.py")
+        if helper.is_file():
+            startup_failure = runpy.run_path(str(helper))["startup_failure"]
+        else:
+            from inferrsi.benchmark.candidate_errors import startup_failure
 
         failure = startup_failure(output, patch, SPEC["scope"], (
             "ci/performance/server.log", "ci/accuracy/native/server.log",

@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import runpy
 import statistics
 import subprocess
 import sys
@@ -649,12 +650,20 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
 
     if execution.get("returncode") == 3 and execution.get("status") == "failed":
         files = _collect_tree_hashes(output, prefix="measurement/")
-        if (recorded["log"] != "server.log" or (output / "checkout-receipt.json").exists()
+        offset = recorded.get("log_offset", 0)
+        if ((output / "checkout-receipt.json").exists()
                 or not _check_inputs(output, candidate, settings)
-                or recorded["patch_sha256"] != files["measurement/engine.patch"]
-                or recorded["log_sha256"] != files["measurement/server.log"]
-                or not re.fullmatch(r"\w+Error at vllm_ascend/[\w./-]+\.py:\d+",
-                                    recorded["diagnostic"])):
+                or type(offset) is not int or offset < 0
+                or not (output / "server.log").is_file()
+                or offset >= (output / "server.log").stat().st_size):
+            raise ValueError("Invalid candidate failure evidence")
+        # Ignore handled startup exceptions when replaying a request failure.
+        replay = runpy.run_path(str(Path(__file__).with_name("candidate_errors.py")))
+        expected = replay["startup_failure"](
+            output, (output / "engine.patch").read_bytes(), "vllm_ascend/",
+            ("server.log",), log_offset=offset,
+        )
+        if not expected or recorded != expected:
             raise ValueError("Invalid candidate failure evidence")
         return {**candidate_failure_result(candidate, "candidate_code_error"),
                 "diagnostic": recorded["diagnostic"], "quality_passed": None,

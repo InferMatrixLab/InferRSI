@@ -76,7 +76,8 @@ def test_turbo_accuracy_leaves_output_creation_to_upstream(tmp_path, monkeypatch
         (report.parent / "native/server.log").write_text("unused")
         report.write_text(json.dumps({
             "case": "t2i", "model": "Qwen/Qwen-Image-2.1-Turbo",
-            "accuracy_passed": True, "metrics": {}, "thresholds": {},
+            "accuracy_passed": True, "metrics": {"ssim": 1, "psnr_db": "inf"},
+            "thresholds": {"ssim": 0.99, "psnr": 40},
         }))
 
     def run(argv, **kwargs):
@@ -94,7 +95,8 @@ def test_turbo_accuracy_leaves_output_creation_to_upstream(tmp_path, monkeypatch
     assert not artifact.with_name("artifact-server.log").exists()
 
 
-@pytest.mark.parametrize("failure", ["startup", "timeout", "quality", "missing", "symlink"])
+@pytest.mark.parametrize("failure", ["startup", "timeout", "quality", "missing", "symlink",
+                                     "empty", "contradiction"])
 def test_failed_accuracy_preserves_only_current_redacted_server_log(tmp_path, monkeypatch, failure):
     suite = tmp_path / "suite"
     (suite / "tests").mkdir(parents=True)
@@ -117,10 +119,18 @@ def test_failed_accuracy_preserves_only_current_redacted_server_log(tmp_path, mo
             )
         if failure == "timeout":
             raise subprocess.TimeoutExpired(argv, 60)
+        if failure in ("empty", "contradiction"):
+            (root / "accuracy.json").write_text(json.dumps({
+                "case": "t2i", "model": "Qwen/Qwen-Image-2.1-Turbo",
+                "accuracy_passed": True, "metrics": {"ssim": 0.98, "psnr_db": 42},
+                "thresholds": {} if failure == "empty" else {"ssim": 0.99, "psnr": 40},
+            }))
+            return CompletedProcess(argv, 0)
         if failure == "quality":
             (root / "accuracy.json").write_text(json.dumps({
                 "case": "t2i", "model": "Qwen/Qwen-Image-2.1-Turbo",
-                "accuracy_passed": False, "metrics": {}, "thresholds": {},
+                "accuracy_passed": False, "metrics": {"ssim": 0.98, "psnr_db": 42},
+                "thresholds": {"ssim": 0.99, "psnr": 40},
             }))
         return CompletedProcess(argv, 1)
 
@@ -816,6 +826,17 @@ def test_timing_excludes_nested_measurements_and_survives_timeout(tmp_path, monk
     assert timing["events"][-1] == {"stage": "final", "seconds": 4}
 
 
+def test_device_error_requires_edited_frame(tmp_path):
+    log = tmp_path / "server.log"
+    log.write_text("RuntimeError: Expected all tensors to be on the same device")
+    assert agent_measurement._candidate_error(log, tmp_path, tmp_path) is None
+    model = tmp_path / "vllm_omni/model.py"
+    model.parent.mkdir()
+    model.write_text("x = 1")
+    log.write_text('File "vllm_omni/model.py", line 1\n' + log.read_text())
+    assert agent_measurement._candidate_error(log, tmp_path, tmp_path) is None
+
+
 def test_resume_after_candidate_device_error_keeps_parent_and_round_budget(one_shot, tmp_path):
     c = one_shot
     evaluator = tmp_path / "protocol/evaluate.py"
@@ -823,10 +844,14 @@ def test_resume_after_candidate_device_error_keeps_parent_and_round_budget(one_s
 if mode == 'measure' and data['name'] == 'broken':
     log = Path(result).parent / 'test_t2i' / 'pytest.log'
     log.parent.mkdir()
-    log.write_text('RuntimeError: Expected all tensors to be on the same device')
+    log.write_text('File "/engine/vllm_omni/model.py", line 1\\n'
+                   'RuntimeError: Expected all tensors to be on the same device')
     sys.exit(1)
 if mode == 'short':"""))
-    c.start(rounds=4)
+    model = tmp_path / "source/vllm_omni/model.py"
+    model.parent.mkdir()
+    model.write_text("x = 1")
+    c.start(rounds=4, include=["engine.json", "vllm_omni"])
     c.run(manager.BaselineSession)
     c.diagnose()
     c.submit("retained", 12)
@@ -834,6 +859,7 @@ if mode == 'short':"""))
     engine = repo / "engine.json"
     retained = engine.read_bytes()
     c.diagnose()
+    model.write_text("x = 2")
     c.submit("broken", 14)
     cli = [sys.executable, "-m", "inferrsi"]
     env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2] / "src"))
@@ -841,6 +867,7 @@ if mode == 'short':"""))
     assert status["state"] == "blocked"
     assert "Restore" in agent_measurement._resume_error(status, c.root, repo)
     engine.write_bytes(retained)
+    model.write_text("x = 1")
     assert agent_measurement._resume_error(status, c.root, repo) is None
     for guard in ("pending", "cleanup_unconfirmed", "reference_block_reason", "read_only"):
         assert agent_measurement._resume_error({**status, guard: True}, c.root, repo)

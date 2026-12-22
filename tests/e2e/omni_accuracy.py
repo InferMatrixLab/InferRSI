@@ -1,6 +1,7 @@
 """Run frozen image accuracy tests against the final Omni engine snapshot."""
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -17,6 +18,22 @@ def _accuracy_env(runner):
     )}
     env.update(PYTHONPATH=str(runner), PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTEST_ADDOPTS="")
     return env
+
+
+def _validate_quality(report):
+    metrics, bounds = report["metrics"], report["thresholds"]
+    ssim, psnr = metrics["ssim"], metrics["psnr_db"]
+    for value in (ssim, bounds["ssim"], bounds["psnr"]):
+        if type(value) not in (float, int) or not math.isfinite(value):
+            raise ValueError("Invalid Turbo metric or threshold")
+    if not -1 <= ssim <= 1 or not -1 <= bounds["ssim"] <= 1:
+        raise ValueError("Invalid SSIM")
+    # The pinned upstream runner encodes identical images as the string "inf".
+    if psnr != "inf" and (type(psnr) not in (float, int) or not math.isfinite(psnr)):
+        raise ValueError("Invalid PSNR")
+    passed = ssim >= bounds["ssim"] and float(psnr) >= bounds["psnr"]
+    if report["accuracy_passed"] is not passed:
+        raise ValueError("Turbo verdict contradicts measured quality")
 
 
 def check_turbo(snapshot, model, work, artifact, timeout, *,
@@ -55,13 +72,15 @@ def check_turbo(snapshot, model, work, artifact, timeout, *,
             raise ValueError("Unexpected reference case or model")
         # Upstream owns the quality gates. A skipped or incomplete run cannot pass.
         evidence = {key: report[key] for key in ("metrics", "thresholds")}
+        _validate_quality(report)
         json.dumps(evidence, allow_nan=False)
         result.update(evidence)
         if report["accuracy_passed"] is False:
             result["verdict"] = "FAIL"
         elif report["accuracy_passed"] is True and proc.returncode == 0:
             result["verdict"] = "PASS"
-    except (OSError, KeyError, ValueError, TypeError, subprocess.TimeoutExpired) as error:
+    except (OSError, KeyError, ValueError, TypeError, OverflowError,
+            subprocess.TimeoutExpired) as error:
         result["error"] = type(error).__name__
     return _record_accuracy(result, artifact, server_log)
 

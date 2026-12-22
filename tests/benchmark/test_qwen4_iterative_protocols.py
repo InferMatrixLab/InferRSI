@@ -21,7 +21,7 @@ import pytest
 from inferrsi.apps.cli import main as cli_main
 from inferrsi.apps.cli.arguments import _session_parser, parser
 from inferrsi.benchmark import registry
-from inferrsi.harness.executor import run_task_protocol
+from inferrsi.harness.executor import prepare_task_protocol, run_task_protocol
 from inferrsi.harness.executor._ordinary import execute_ordinary
 from tests.benchmark.engineering_task_support import load_task_module
 from tests.benchmark.test_qwen4_pd_decode_benchmark import _set_trial_timings
@@ -1375,6 +1375,30 @@ def test_ttft_iterative_static_rejections_and_tamper_guards(tmp_path, monkeypatc
     with pytest.raises(ValueError, match="cannot be reused"):
         mod["assess"](tamper_dir, settings, {"status": "completed", "returncode": 0})
     (out / "candidate-identity.json").write_bytes(orig_cand_id)
+
+    # A matching digest plus a plausible diagnostic is insufficient: the logged
+    # fault must resolve to a line added by the submitted patch.
+    fake = tmp_path / "unrelated-error"
+    measurement = fake / "measurement"
+    shutil.copytree(out, measurement)
+    shutil.copyfile(cand, fake / "candidate.py")
+    (measurement / "checkout-receipt.json").unlink()
+    log = measurement / "server.log"
+    log.write_text('File "vllm_ascend/other.py", line 1\nKeyError: missing\n')
+    _write_json(measurement / "result.json", {
+        "log": "server.log", "diagnostic": "KeyError at vllm_ascend/tune.py:1",
+        "patch_sha256": _sha256(measurement / "engine.patch"), "log_sha256": _sha256(log),
+    })
+    frozen = tmp_path / "frozen"
+    plan = prepare_task_protocol(
+        fx["task_dir"], frozen, eval_args,
+        shared_resources=registry.protocol_resources(TTFT_TASK_DIR.name),
+    )
+    with pytest.raises(ValueError, match="Invalid candidate failure evidence"):
+        run_task_protocol(
+            frozen, plan["frozen_files"]["optimization.py"], "assess",
+            directory=fake, settings=settings, execution={"status": "failed", "returncode": 3},
+        )
 
     forged_fail = tmp_path / "forged-fail"
     forged_fail.mkdir()

@@ -120,7 +120,7 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
 
 def run_session(
     request: SessionRequest, *, ranking_policy_for, assess_packaged,
-    task_source: Path | None = None,
+    task_source: Path | None = None, shared_resources: tuple[Path, ...] = (),
     knowledge_reader=None, assemble_text=None,
     external_knowledge=None, external_provider=None,
     external_project=None, external_provider_for=None, report_metadata=None,
@@ -341,7 +341,8 @@ def run_session(
             if task_source is None:
                 raise ValueError("A resolved task resource directory is required to start")
             settings = prepare_task_protocol(
-                task_source, root / "frozen", shlex.split(request.evaluation_args)
+                task_source, root / "frozen", shlex.split(request.evaluation_args),
+                shared_resources=shared_resources,
             )
             (root / "work").mkdir()
             (root / "work/candidate.py").write_bytes((root / "frozen/baseline.py").read_bytes())

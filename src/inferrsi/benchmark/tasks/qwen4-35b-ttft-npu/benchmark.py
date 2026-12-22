@@ -17,6 +17,7 @@ import math
 import os
 import random
 import re
+import runpy
 import secrets
 import shutil
 import signal
@@ -2816,7 +2817,12 @@ def main(argv=None) -> int:
             return CLEANUP_FAILURE_EXIT_CODE
         except _ServiceFailure as exc:
             # _measure_trial's finally block has confirmed launcher cleanup.
-            from inferrsi.benchmark.candidate_errors import startup_failure
+            # Standalone launches use the package. Managed trials replay the frozen code.
+            helper = Path(__file__).with_name("candidate_errors.py")
+            if helper.is_file():
+                startup_failure = runpy.run_path(str(helper))["startup_failure"]
+            else:
+                from inferrsi.benchmark.candidate_errors import startup_failure
 
             output = args.output_dir.resolve()
             failure = startup_failure(

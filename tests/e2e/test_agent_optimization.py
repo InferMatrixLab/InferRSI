@@ -403,7 +403,7 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
     staged.mkdir(exist_ok=True)
     if profiling is not None:
         (staged / "diagnostic-profiling.json").write_text(
-            json.dumps({**profiling, "cadence": "before_each_round"}), encoding="utf-8",
+            json.dumps(profiling), encoding="utf-8",
         )
     if contributor_intent:
         (staged / "contributor-intent.md").write_text(
@@ -546,13 +546,9 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
         summary = json.loads(profile_result.read_text(encoding="utf-8"))
         summary.update(evidence_id=evidence_id, snapshot_sha256=retained["sha256"],
                        retained_score=retained["score"])
-        summary_text = json.dumps(summary, indent=2) + "\n"
         (artifact_directory / f"{metrics_prefix}round-profile-{evidence_id}.json").write_text(
-            summary_text, encoding="utf-8",
+            json.dumps(summary, indent=2) + "\n", encoding="utf-8",
         )
-        baseline_profile = artifact_directory / f"{metrics_prefix}baseline-profile-summary.json"
-        if retained["kind"] == "baseline" and not baseline_profile.exists():
-            baseline_profile.write_text(summary_text, encoding="utf-8")
         return summary
     prompt = (
         f"{task_prompt.strip()}\n\n"

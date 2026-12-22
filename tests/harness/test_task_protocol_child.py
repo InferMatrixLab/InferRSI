@@ -375,3 +375,18 @@ def test_prepare_freezes_exactly_the_validated_protocol(tmp_path):
     settings = prepare_task_protocol(source, tmp_path / "frozen", QWEN_ARGUMENTS)
     assert settings["evaluation_settings"] == SETTINGS
     assert settings["frozen_files"]["optimization.py"] == digest
+
+
+def test_shared_protocol_resource_is_frozen_and_cannot_shadow_task(tmp_path):
+    root = tmp_path / "task"
+    write_protocol(root, "def validate_arguments(arguments): return {}")
+    helper = tmp_path / "shared.py"
+    helper.write_bytes(b"VALUE = 42")
+    frozen = tmp_path / "frozen"
+    plan = prepare_task_protocol(root, frozen, [], shared_resources=(helper,))
+    helper.write_bytes(b"VALUE = 0")
+    assert (frozen / helper.name).read_bytes() == b"VALUE = 42"
+    assert plan["frozen_files"][helper.name] == hashlib.sha256(b"VALUE = 42").hexdigest()
+    (root / helper.name).write_bytes(b"local")
+    with pytest.raises(ValueError, match="Duplicate task resource"):
+        prepare_task_protocol(root, tmp_path / "conflict", [], shared_resources=(helper,))

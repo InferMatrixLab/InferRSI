@@ -12,7 +12,8 @@ import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.apps.workflows import benchmark_compare
-from inferrsi.harness.executor import run_task_protocol
+from inferrsi.benchmark.registry import protocol_resources
+from inferrsi.harness.executor import prepare_task_protocol, run_task_protocol
 
 NAME = "vllm-omni-qwen-image-npu"
 TASK = Path(__file__).resolve().parents[2] / "src/inferrsi/benchmark/tasks" / NAME
@@ -124,6 +125,9 @@ def test_inferrsi_compare_freezes_qwen_protocol_and_budget(tmp_path, protocol, c
     assert [t["condition"] for t in plan["trials"]] == ["inferrsi", "plain"]
     assert plan["task_settings"][NAME]["settings"]["reference_files"] == {
         name: digest(tmp_path / "clean" / name) for name in SPEC["reference_files"]}
+    assert plan["task_settings"][NAME]["files"]["candidate_errors.py"] == digest(
+        TASK.parents[1] / "candidate_errors.py"
+    )
     for trial in plan["trials"]:
         task = root / trial["workspace"] / "runtime/inferrsi/benchmark/tasks" / NAME
         assert digest(task / "optimization.py") == digest(TASK / "optimization.py")
@@ -149,6 +153,9 @@ def test_managed_task_and_round_ceiling(tmp_path, protocol, capsys):
     assert main([*command, "4"]) == 0
     plan = json.loads((target / "plan.json").read_bytes())
     assert plan["task_source"] == "benchmark" and plan["round_limit"] == 4
+    shared = TASK.parents[1] / "candidate_errors.py"
+    assert plan["frozen_files"]["candidate_errors.py"] == digest(shared)
+    assert digest(target / "frozen/candidate_errors.py") == digest(shared)
     assert plan["knowledge_allowed"] is True
     assert plan["selection"]["metric"] == "speedup"
     assert (target / "work/candidate.py").read_bytes() == (TASK / "baseline.py").read_bytes()
@@ -261,8 +268,11 @@ def test_malformed_patch_is_a_candidate_failure(tmp_path, protocol, source):
     "OutOfMemoryError", "unrelated_runtime", "unmodified", "other", "external_key_error",
 ])
 def test_broken_engine_requires_matching_startup_evidence(tmp_path, protocol, monkeypatch, fault):
-    mod, args = protocol
-    settings = mod["validate_arguments"](args)
+    _, args = protocol
+    frozen = tmp_path / "frozen"
+    plan = prepare_task_protocol(TASK, frozen, args, shared_resources=protocol_resources(NAME))
+    mod = runpy.run_path(str(frozen / "optimization.py"))
+    settings = plan["evaluation_settings"]
     monkeypatch.syspath_prepend(str(TASK))
     bench = runpy.run_path(str(TASK / "benchmark.py"))
     output = tmp_path / "measurement"
@@ -309,13 +319,17 @@ def test_broken_engine_requires_matching_startup_evidence(tmp_path, protocol, mo
         bench["run"](parsed)
     assert exc.value.code == 3
     execution = {"status": "failed", "returncode": 3}
-    assessment = run_task_protocol(TASK, digest(TASK / "optimization.py"), "assess",
+    assessment = run_task_protocol(frozen, plan["frozen_files"]["optimization.py"], "assess",
                                    directory=tmp_path, settings=settings, execution=execution)
     assert assessment["status"] == "candidate_failure" and not assessment["eligible"]
     assert assessment["score"] is None and assessment["verdict"] == "FAIL"
     assert assessment["diagnostic"] == f"{fault} at vllm_omni/a.py:2"
     assert "private" not in json.dumps(assessment)
+    # Matching hashes cannot turn an unrelated log into candidate evidence.
     log.write_text("different failure")
+    record = json.loads((output / "result.json").read_bytes())
+    record["log_sha256"] = digest(log)
+    (output / "result.json").write_text(json.dumps(record))
     with pytest.raises(ValueError, match="Invalid candidate failure evidence"):
         mod["assess"](tmp_path, settings, execution)
 
@@ -327,8 +341,11 @@ def test_broken_engine_requires_matching_startup_evidence(tmp_path, protocol, mo
 def test_unchanged_consumer_needs_same_failure_in_two_launches(
     tmp_path, protocol, monkeypatch, case,
 ):
-    mod, args = protocol
-    settings = mod["validate_arguments"](args)
+    _, args = protocol
+    frozen = tmp_path / "frozen"
+    plan = prepare_task_protocol(TASK, frozen, args, shared_resources=protocol_resources(NAME))
+    mod = runpy.run_path(str(frozen / "optimization.py"))
+    settings = plan["evaluation_settings"]
     monkeypatch.syspath_prepend(str(TASK))
     bench = runpy.run_path(str(TASK / "benchmark.py"))
     output = tmp_path / "measurement"
@@ -381,7 +398,7 @@ def test_unchanged_consumer_needs_same_failure_in_two_launches(
         bench["run"](parsed)
     assert exc.value.code == 3
     execution = {"status": "failed", "returncode": 3}
-    assessment = run_task_protocol(TASK, digest(TASK / "optimization.py"), "assess",
+    assessment = run_task_protocol(frozen, plan["frozen_files"]["optimization.py"], "assess",
                                    directory=tmp_path, settings=settings, execution=execution)
     assert assessment["status"] == "candidate_failure" and assessment["score"] is None
     kind = "IndexError" if case == "index" else "RuntimeError"
@@ -390,6 +407,9 @@ def test_unchanged_consumer_needs_same_failure_in_two_launches(
     for log in logs:
         assert assessment["evidence_files"][log.relative_to(tmp_path).as_posix()] == digest(log)
     logs[0].write_text("tampered")
+    record = json.loads((output / "result.json").read_bytes())
+    record["corroborating_log_sha256"] = digest(logs[0])
+    (output / "result.json").write_text(json.dumps(record))
     with pytest.raises(ValueError, match="Invalid candidate failure evidence"):
         mod["assess"](tmp_path, settings, execution)
 

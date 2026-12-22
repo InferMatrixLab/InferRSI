@@ -56,8 +56,8 @@ WORKDIR /workspace/inferrsi
 # MiniCPM Code2Wav loads the speaker model with ONNX Runtime's CPU provider.
 RUN --mount=type=cache,id=inferrsi-pip-omni,target=/root/.cache/pip \
     --mount=type=secret,id=pipconf,target=/etc/pip.conf set -eu; \
-    set -- diffusers==0.42.1 'accelerate>=1.13.0,<2' 'soundfile>=0.12,<1' scipy; \
-    python3 -m pip install "$@" \
+    python3 -m pip install \
+        diffusers==0.42.1 'accelerate>=1.13.0,<2' 'soundfile>=0.12,<1' scipy \
         'pytest>=7.4' 'pytest-asyncio==1.4.0' 'PyYAML>=6.0' 'tomli>=2.0; python_version < "3.11"' \
         'aenum==3.1.16' 'omegaconf>=2.3.0' 'janus>=1.0.0' 'prettytable>=3.8.0' \
         'cache-dit==1.5.0' 'onnxruntime>=1.23.2' \
@@ -95,7 +95,6 @@ ARG QWEN_REVISION
 ARG VLLM_OMNI_COMMIT
 ARG VLLM_OMNI_TRACK_MAIN=0
 ARG VLLM_OMNI_BRANCH=main
-ENV VLLM_OMNI_BRANCH=$VLLM_OMNI_BRANCH
 ARG VLLM_OMNI_GIT_URL=https://github.com/vllm-project/vllm-omni.git
 RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh set -eu; \
     if [ -n "$VLLM_OMNI_COMMIT" ]; then \

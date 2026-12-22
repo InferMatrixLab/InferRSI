@@ -23,7 +23,9 @@ def configure_container(step, preset):
     sandbox_security = preset.pop("sandbox_security", None)
     if step.pop("agent_sandbox", False):
         docker["security-opts"] = sandbox_security
-    env = step.get("env", {})
+    # Keep the suffix on the host for image selection and post-command cleanup.
+    env = step.get("env", {}).copy()
+    suffix = env.pop("INFERRSI_E2E_IMAGE_SUFFIX", "")
     image_from = step.pop("image_from", None)
     if image_from:
         if not re.fullmatch(r"[A-Z_][A-Z0-9_]*", image_from):
@@ -32,7 +34,6 @@ def configure_container(step, preset):
         docker["expand-image-vars"] = True
         docker["environment"].append(image_from)
     else:
-        suffix = env.get("INFERRSI_E2E_IMAGE_SUFFIX", "")
         if suffix and not re.fullmatch(r"-[a-z0-9][a-z0-9._-]{0,90}", suffix):
             raise ValueError("Invalid image suffix")
         docker["image"] += suffix

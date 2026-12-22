@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+import runpy
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -205,26 +206,21 @@ def assess(directory, settings, execution):
     candidate = directory / "candidate.py"
     recorded = json.loads(result.read_bytes())
     if execution["returncode"] == 3 and execution["status"] == "failed":
-        log = recorded["log"]
-        if (log not in ("ci/performance/server.log", "ci/accuracy/native/server.log")
-                or (output / "ci/receipt.json").exists()
-                or not _check_inputs(output, candidate, settings)
-                or recorded["patch_sha256"] != sha(output / "engine.patch")
-                or (output / log).resolve() != (output / log).absolute()
-                or recorded["log_sha256"] != sha(output / log)
-                or not re.fullmatch(r"\w+Error at vllm_omni/[\w./-]+\.py:\d+",
-                                    recorded["diagnostic"])):
+        logs = ("ci/performance/server.log", "ci/accuracy/native/server.log")
+        if ((output / "ci/receipt.json").exists()
+                or not _check_inputs(output, candidate, settings)):
             raise ValueError("Invalid candidate failure evidence")
-        files = ["result.json", "engine.patch", log, *["baseline/" + name for name in FILES]]
-        if "corroborating_log_sha256" in recorded:
-            other = "ci/performance/server.log"
-            first = output / other
-            if (log != "ci/accuracy/native/server.log"
-                    or not first.is_file() or first.resolve() != first.absolute()
-                    or first.samefile(output / log)
-                    or sha(first) != recorded["corroborating_log_sha256"]):
-                raise ValueError("Invalid candidate failure evidence")
-            files.append(other)
+        # Replay both launches from the frozen task, including any corroborating trace.
+        replay = runpy.run_path(str(Path(__file__).with_name("candidate_errors.py")))
+        expected = replay["startup_failure"](
+            output, (output / "engine.patch").read_bytes(), SPEC["scope"], logs,
+        )
+        if not expected or recorded != expected:
+            raise ValueError("Invalid candidate failure evidence")
+        files = ["result.json", "engine.patch", expected["log"],
+                 *["baseline/" + name for name in FILES]]
+        if "corroborating_log_sha256" in expected:
+            files.append(logs[0])
         return {**rejection(candidate, "candidate_code_error"),
                 "diagnostic": recorded["diagnostic"],
                 "evidence_files": {"measurement/" + name: sha(output / name) for name in files}}

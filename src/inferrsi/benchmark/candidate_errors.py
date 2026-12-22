@@ -47,7 +47,7 @@ def _code_failure(kind, message):
     return isinstance(error, type) and issubclass(error, _CODE_ERRORS)
 
 
-def candidate_diagnostic(log, scope, added_line, *, allow_device_mismatch=False,
+def candidate_diagnostic(log, scope, added_line, *, label_device_mismatch=False,
                          observations=None, log_offset=0):
     """Find an edited call site, or retain comparable failures for a second launch."""
     if not log.is_file() or log.resolve() != log.absolute():
@@ -57,8 +57,6 @@ def candidate_diagnostic(log, scope, added_line, *, allow_device_mismatch=False,
     with log.open(encoding="utf-8", errors="replace") as stream:
         stream.seek(log_offset)
         for index, line in enumerate(stream):
-            if allow_device_mismatch and _MISMATCH.search(line) and not _ENVIRONMENT.search(line):
-                return "tensor device mismatch"
             if "Traceback (most recent call last)" in line:
                 site = leaf = None
             if 'File "' in line:
@@ -92,6 +90,8 @@ def candidate_diagnostic(log, scope, added_line, *, allow_device_mismatch=False,
                     or (direct and source and _failed_import(source, message))):
                 continue
             if source:
+                if label_device_mismatch and _MISMATCH.match(message):
+                    return "tensor device mismatch"
                 return f"{kind} at {path}:{row}"
             if observations is not None:
                 fingerprint = hashlib.sha256(message.encode()).digest()
@@ -142,6 +142,8 @@ def startup_failure(output, patch, scope, logs, *, log_offset=0):
                     extra["corroborating_log_sha256"] = digest
                     break
         if diagnostic:
+            if log_offset:
+                extra["log_offset"] = log_offset
             return {"diagnostic": diagnostic, "log": name,
                     "patch_sha256": hashlib.sha256(patch).hexdigest(),
                     "log_sha256": hashlib.sha256(log.read_bytes()).hexdigest(), **extra}
