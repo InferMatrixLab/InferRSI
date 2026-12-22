@@ -321,6 +321,28 @@ def _overlap(experiments, spans, calls, issues):
     }, details
 
 
+def _delegations(decisions, spans, artifacts):
+    """Keep a request, observed helper work and owner-reported reuse distinct."""
+    counts = Counter(d["work_id"] for d in decisions)
+    unique = {d["work_id"]: d for d in decisions
+              if d["action"] == "delegate" and counts[d["work_id"]] == 1}
+    observed = Counter(s["work_id"] for s in spans
+                       if s["actor"] == "subagent" and s["kind"] == "work"
+                       and s["action"] == "delegate" and s["end"] and not s.get("excluded_reason"))
+    outcomes = defaultdict(Counter)
+    for item in artifacts:
+        work = item["work_id"]
+        decision = unique.get(work)
+        if (decision and decision["clock_id"] == item["clock_id"]
+                and recorded_time(decision["time"]) <= recorded_time(item["time"])):
+            outcomes[work][item["outcome"]] += 1
+    return [
+        {"work_id": work, "task": decision["task"], "observed_spans": observed[work],
+         "accepted": outcomes[work]["accepted"], "discarded": outcomes[work]["discarded"]}
+        for work, decision in unique.items()
+    ]
+
+
 def agent_trace_report(session_dir: Path) -> dict[str, Any]:
     """Summarize a saved trace without running, mutating or assessing the session."""
     events, invalid = read_events(session_dir)
@@ -328,6 +350,7 @@ def agent_trace_report(session_dir: Path) -> dict[str, Any]:
     if invalid:
         issues["invalid_event_files"] = invalid
     decisions = [e for e in events if e["type"] == "decision"]
+    artifacts = [e for e in events if e["type"] == "artifact"]
     calls = list(_pairs(events, "cli", "call_id", issues))
     spans = list(_pairs(events, "span", "span_id", issues))
     experiments = _experiments(session_dir, events, issues)
@@ -376,7 +399,7 @@ def agent_trace_report(session_dir: Path) -> dict[str, Any]:
         "overlap_by_scope": by_scope,
         "decisions": decisions,
         "decision_counts": dict(Counter(e["action"] for e in decisions)),
-        "artifacts": [e for e in events if e["type"] == "artifact"],
+        "artifacts": artifacts, "delegations": _delegations(decisions, spans, artifacts),
         "calls": calls, "call_counts": dict(Counter(c["command"] for c in calls)),
         "spans": spans, "experiments": experiments, "issues": dict(issues),
         "overlap": overlap, "overlap_intervals": intervals,

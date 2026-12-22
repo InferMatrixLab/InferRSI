@@ -39,20 +39,57 @@ target and this run's evidence. Never retrieve by proxy.
   changing the diagnosis, request a fresh directory before citing again.
   A missing directory grants no permission to inspect the installed runtime.
   Follow the existing protocol for mandatory cards and service sessions.
-- The packaged benchmark execution chat never delegates. For ordinary projects,
+- For ordinary projects,
   consider a helper only when the assignment allows it and the host can isolate
   its workspace, tools, data and CPU. For research, give the helper only the
   permitted directory and request relative paths. Keep citations, integration, device
   access and session control with the owner. If the host cannot provide scoped
   access or retain the evidence, research locally.
 
+## Benchmark research
+
+Use a single execution agent by default. Only include `--research-subagents`
+on `session start benchmark` when the user explicitly authorizes research,
+the task permits it, and the host can isolate helpers. Record this condition
+and the model and budget in the fresh assignment. The host supplies
+`INFERRSI_AGENT_TASK_DELEGATION=1` and `INFERRSI_AGENT_ISOLATED=1` on each
+call. Never set these attestations yourself. The assignment cannot be
+expanded on resume. Single-agent comparisons stay single-agent.
+
+After diagnosis, check `agent_guidance.before_wait.delegation`. Require
+`delegation_allowed: true`, scope `read_only_research` and a listed task.
+Recheck host permission and isolation at dispatch. If any check fails, work
+locally. Never hand over a session or an evaluation.
+
+| Task | Material the host may expose | Useful result |
+|---|---|---|
+| `knowledge_research` | Already delivered read-only directory for this diagnosis | Applicable experience, relative file paths and caveats |
+| `performance_analysis` | Approved target excerpts and previously delivered metrics, logs or profiles | A bottleneck hypothesis, evidence and a way to disprove it |
+
+Send a focused question to a fresh, isolated helper using the host's native
+mechanism. The host must enforce the input boundary, with no tools outside
+that scope, network research, device, live workspace, write access or further
+delegation. An instruction to ignore other files is insufficient. Keep helpers
+off the measurement host. Never pass prior solutions or the parent history.
+Review the answer against the current candidate. Only the owner may retrieve,
+cite, edit, submit or finalize. Discard stale or unsupported answers. Count
+helper usage in the assignment budget and report unknown usage explicitly.
+
+Record a `delegate` decision with a distinct work ID and task `knowledge` or
+`analysis`. Link observed helper work and the owner's `accepted` or
+`discarded` artifact to that ID. A request-to-reply interval may include
+queueing. Never turn it into a work span without execution evidence.
+
 ## Decide before waiting
 
 Consider independent work only if it can change your next decision without
 disturbing the measurement. For example, while a kernel change is being
 measured, previously delivered logs may already show enough HTTP overhead
-to justify investigating response encoding. If the next choice depends on
-the result, wait. There is no quota or polling requirement.
+to justify investigating response encoding. Even with a draft ready, consider
+whether a different mechanism or a check of prior failures could change
+the choice within the remaining time. Compare local work with an authorized
+helper's startup and review cost. If the next choice depends on the result,
+wait. There is no quota or polling requirement.
 
 `agent_guidance.before_wait` reports limits, host delegation permission
 and, when available, an `evaluation_window` based on up to five comparable

@@ -77,6 +77,40 @@ def diagnose(root, capsys):
     capsys.readouterr()
 
 
+def test_research_subagents_require_host_at_start_and_status(task, tmp_path, capsys, monkeypatch):
+    root = tmp_path / "research"
+    start = ["session", "start", "benchmark", task.name, "--session", str(root),
+             "--rounds", "3", "--max-minutes", "5", "--evaluation-timeout-seconds", "15",
+             "--condition", "synthetic-research", "--evaluation-args", "", "--research-subagents"]
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TASK_DELEGATION", "1")
+    monkeypatch.delenv("INFERRSI_AGENT_ISOLATED", raising=False)
+    with pytest.raises(SystemExit) as error:
+        main(start)
+    assert error.value.code == 2
+    assert "explicit host permission" in capsys.readouterr().err
+    assert not (root / "plan.json").exists()
+    monkeypatch.setenv("INFERRSI_AGENT_ISOLATED", "1")
+    assert main(start) == 0
+    assert json.loads((root / "plan.json").read_bytes())["research_subagents"] is True
+    assert "before_wait" not in json.loads(capsys.readouterr().out)["agent_guidance"]
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+    assert main(["session", "status", "--session", str(root)]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["agent_guidance"]["before_wait"]["delegation"]["scope"] == "read_only_research"
+    assert "delegation" not in view["receipt"]
+    events = [json.loads(line) for line in (root / "agent_trace.jsonl").read_bytes().splitlines()]
+    assert events[-1]["constraints"]["research_scope"] == "analysis_and_knowledge"
+    before = (root / "state.json").read_bytes()
+    monkeypatch.delenv("INFERRSI_AGENT_TASK_DELEGATION")
+    assert main(["session", "status", "--session", str(root)]) == 0
+    revoked = json.loads(capsys.readouterr().out)["agent_guidance"]["before_wait"]
+    assert not revoked["delegation_allowed"] and "delegation" not in revoked
+    assert (root / "state.json").read_bytes() == before
+
+
 def test_opted_in_cli_and_dashboard_share_report(session, capsys, monkeypatch):
     from inferrsi.apps.views.agent_trace import agent_trace_report
     from inferrsi.apps.views.dashboard import dashboard_snapshot, render_dashboard

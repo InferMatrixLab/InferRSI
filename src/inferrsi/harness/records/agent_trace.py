@@ -99,7 +99,7 @@ def _valid(event: object) -> bool:
                 and type(event["version"]) is int and event["version"] == 1
                 and isinstance(limits, dict)
                 and limits.keys() <= {"managed_find_read", "new_indexer_ticket", "device_work",
-                                      "submitted_files", "materials"}
+                                      "submitted_files", "materials", "research_scope"}
                 and all(valid_code(v) for v in limits.values())
                 and valid_code(event["action"])
                 and isinstance(event["suggestions"], list)
@@ -215,7 +215,11 @@ def observe_guidance(root: Path, action: str, hint: dict) -> None:
     try:
         before = hint.get("before_wait", {})
         options = hint.get("suggestions", []) + before.get("suggestions", [])
-        limits = before.get("while_evaluating", {})
+        limits = dict(before.get("while_evaluating", {}))
+        if delegation := before.get("delegation"):
+            limits["research_scope"] = ("analysis_and_knowledge"
+                                        if "knowledge_research" in delegation["tasks"]
+                                        else "analysis_only")
         record_event(
             root, "guidance", action=action, version=hint["schema_version"],
             suggestions=options, sources=hint["sources"], constraints=limits,

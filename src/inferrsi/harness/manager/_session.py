@@ -138,6 +138,8 @@ def run_session(
     root = request.session.resolve()
     if isinstance(request, (StartProjectSession, StartBenchmarkSession)):
         project = isinstance(request, StartProjectSession)
+        if not project and type(request.research_subagents) is not bool:
+            raise ValueError("Expected a boolean research_subagents setting")
         static_check = configuration(
             request.candidate_static_check,
             request.static_check_timeout_seconds,
@@ -362,6 +364,9 @@ def run_session(
                 "runtime_identity": session_runtime_identity(), **candidate, **settings,
                 **static_settings}
         plan["comparison"] = {"protocol": comparison}
+        if not project and request.research_subagents:
+            # A ceiling on the assignment, never a runtime grant or a scoring input.
+            plan["research_subagents"] = True
         if guard is not None:
             plan["comparison"]["reference_guard"] = guard
         elif project:

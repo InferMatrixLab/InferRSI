@@ -7,7 +7,7 @@ import os
 import re
 from pathlib import Path
 
-from ...harness.records import agent_trace
+from ...harness.records import agent_trace, service_io
 from ...harness.records.evidence import bounded_record_bytes
 from . import evaluation_window
 from .guidance import guidance as component_guidance
@@ -15,17 +15,24 @@ from .guidance import search_available
 from .plugin import TRACE_REFERENCE
 
 
-def _can_delegate(plan: dict) -> bool:
+def _isolated_assignment() -> bool:
     # Both facts must come from the invoking host. A mode switch grants no rights.
-    return (plan.get("task_source") == "project"
-            and os.getenv("INFERRSI_AGENT_TASK_DELEGATION") == "1"
+    return (os.getenv("INFERRSI_AGENT_TASK_DELEGATION") == "1"
             and os.getenv("INFERRSI_AGENT_ISOLATED") == "1")
+
+
+def check_research_host() -> None:
+    if not (agent_trace.enabled() and _isolated_assignment()):
+        raise ValueError("--research-subagents requires autonomous guidance, Trace, explicit "
+                         "host permission and isolation")
 
 
 def _before_wait(plan: dict) -> dict:
     """Describe the execution boundary. The agent chooses whether to use the time."""
-    return {
-        "delegation_allowed": _can_delegate(plan),
+    source = plan.get("task_source")
+    isolated = _isolated_assignment()
+    before = {
+        "delegation_allowed": source == "project" and isolated,
         "while_evaluating": {
             "device_work": "blocked", "managed_find_read": "blocked",
             "new_indexer_ticket": "blocked", "submitted_files": "read_only",
@@ -33,6 +40,18 @@ def _before_wait(plan: dict) -> dict:
                           else "target_and_run_only"),
         },
     }
+    if (source == "benchmark" and plan.get("research_subagents") is True
+            and isolated and agent_trace.enabled() and not plan.get("grading_job")
+            and not service_io.is_service_record(plan)):
+        tasks = ["performance_analysis"]
+        if plan.get("knowledge_allowed") is True:
+            tasks.append("knowledge_research")
+        before["delegation_allowed"] = True
+        before["delegation"] = {
+            "scope": "read_only_research", "tasks": tasks, "inputs": "delivered_only",
+            "may_delegate_again": False, "owner_only": ["edit", "cite", "submit", "finalize"],
+        }
+    return before
 
 
 def _bound_wait(receipt: dict, expected: str | None) -> dict:

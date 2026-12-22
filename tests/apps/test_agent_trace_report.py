@@ -65,6 +65,10 @@ def test_ordinary_process_union_and_concurrent_wait(ordinary):
     report = agent_trace_report(ordinary)
     assert report["decision_counts"] == {"local": 1, "delegate": 1, "wait": 1, "skip": 1}
     assert report["artifacts"][0]["outcome"] == "discarded"
+    assert report["delegations"] == [
+        {"work_id": "delegate", "task": "analysis", "observed_spans": 1,
+         "accepted": 0, "discarded": 1},
+    ]
     assert report["issues"] == {}
     assert report["experiments"][0]["source"].endswith("execution/launch-task.json")
     assert report["experiments"][0]["attempt_id"] == _ATTEMPT
@@ -171,6 +175,26 @@ def test_box_requires_install_through_settlement_not_just_measure(tmp_path):
     assert result["overlap"]["experiment_seconds"] == 21
     assert result["overlap"]["work_overlap_seconds"] == 12
     assert [w["work_overlap_seconds"] for w in result["experiments"]] == [1, 11, 0, 0]
+
+
+def test_delegation_does_not_imply_work_or_reuse(ordinary):
+    for t, work in enumerate(["one", "two", "two", "three"], start=1):
+        _event(ordinary, t, "decision", work_id=work, task="knowledge", action="delegate",
+               reason="check")
+    _event(ordinary, 0, "artifact", work_id="one", artifact_id="stale",
+           outcome="accepted", reason="early")
+    _event(ordinary, 6, "artifact", work_id="three", artifact_id="hit",
+           outcome="accepted", reason="adopted")
+    _span(ordinary, "one", 11, 13, kind="control", actor="subagent")
+    result = agent_trace_report(ordinary)
+    assert result["decision_counts"] == {"delegate": 4}
+    assert result["delegations"] == [
+        {"work_id": "one", "task": "knowledge", "observed_spans": 0,
+         "accepted": 0, "discarded": 0},
+        {"work_id": "three", "task": "knowledge", "observed_spans": 0,
+         "accepted": 1, "discarded": 0},
+    ]
+    assert result["overlap"]["work_overlap_seconds"] is None
 
 
 def test_wait_by_parent_preserves_delegated_work(ordinary):

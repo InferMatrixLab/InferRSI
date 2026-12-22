@@ -206,7 +206,33 @@ In an ordinary project, the host can attest explicit assignment permission with
 `INFERRSI_AGENT_TASK_DELEGATION=1` and actual subtask isolation with
 `INFERRSI_AGENT_ISOLATED=1`. Both are required for `delegation_allowed` to be true.
 These are advisory inputs only. They do not grant access, start processes or
-relax managed knowledge checks. Packaged tasks always report false.
+relax managed knowledge checks.
+
+Packaged benchmarks default to a single execution agent. An explicitly
+authorized, isolated host can freeze a narrower assignment using
+`session start benchmark --research-subagents` with both attestations and
+the two autonomous flags. Missing prerequisites reject that option before
+creation. The optional `research_subagents: true` is part of the digested plan.
+Existing sessions cannot opt in later. Dropping either host attestation
+withdraws the offer. Host isolation and authorization must still hold at use.
+
+Only use a benchmark offer together with its
+`before_wait.delegation.scope == "read_only_research"` and task allowlist.
+`performance_analysis` uses delivered evidence and approved target excerpts.
+`knowledge_research` additionally requires knowledge enabled and a directory
+already delivered for the current diagnosis. The list describes permissible
+work, not the presence of those inputs. No helper may control the session,
+change candidates, contact devices, retrieve new material or delegate.
+The CLI does not launch a provider. The host must enforce these restrictions
+and retain usage and dispatch receipts. See the [handoff guide](../../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md#benchmark-research).
+
+Trace records the offered `research_scope` as a code. The activity report
+groups delegation decisions with unique work IDs under `delegations`.
+`observed_spans` counts paired helper work intervals. `accepted` and
+`discarded` count recorded artifact outcomes, independent of a verdict.
+Ambiguous work IDs remain in the raw events only. No activity is inferred
+from a delegation decision.
+
 Unset `INFERRSI_AGENT_GUIDANCE` or set it to `0` to return to the default
 procedure, responses and Dashboard without Agent activity. The ordinary
 Case Trace still follows `INFERRSI_AUTO_TRACE`. Neither a

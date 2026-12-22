@@ -16,6 +16,39 @@ _ACTIVE = {"state": "active", "pending": None, "diagnosis": {"id": "one"},
 _A, _B = "a" * 32, "b" * 32
 
 
+@pytest.mark.parametrize("missing", [
+    "INFERRSI_AGENT_TASK_DELEGATION", "INFERRSI_AGENT_ISOLATED",
+    "INFERRSI_AGENT_TRACE", "INFERRSI_AGENT_GUIDANCE", None,
+])
+def test_benchmark_research_requires_frozen_scope_and_live_host(tmp_path, monkeypatch, missing):
+    for key in ("INFERRSI_AGENT_TASK_DELEGATION", "INFERRSI_AGENT_ISOLATED",
+                "INFERRSI_AGENT_TRACE", "INFERRSI_AGENT_GUIDANCE"):
+        monkeypatch.setenv(key, "0" if key == missing else "1")
+
+    def before(**settings):
+        plan = {**_PLAN, "task_source": "benchmark", **settings}
+        receipt = {**_ACTIVE, "evaluation_mode": "abba"}
+        return guidance(tmp_path, "status", receipt, plan)["before_wait"]
+
+    for override in ({}, {"research_subagents": 1},
+                     {"research_subagents": True, "grading_job": "bound"},
+                     {"research_subagents": True, "service_lifetime": {"scope": "attempt"}}):
+        assert before(**override)["delegation_allowed"] is False
+        assert "delegation" not in before(**override)
+    for knowledge in (False, True):
+        info = before(research_subagents=True, knowledge_allowed=knowledge)
+        assert info["delegation_allowed"] is (missing is None)
+        assert info["while_evaluating"]["device_work"] == "blocked"
+        if missing:
+            assert "delegation" not in info
+        else:
+            roles = ["performance_analysis"] + (["knowledge_research"] if knowledge else [])
+            assert info["delegation"] == {
+                "scope": "read_only_research", "tasks": roles, "inputs": "delivered_only",
+                "may_delegate_again": False, "owner_only": ["edit", "cite", "submit", "finalize"],
+            }
+
+
 @pytest.mark.parametrize("source,grant,isolation,offer", [
     ("benchmark", "1", "1", False), ("project", "", "1", False),
     ("project", "1", "", False), ("project", "1", "1", True),

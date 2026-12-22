@@ -327,7 +327,13 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
     if typed_start:
         sources = start.add_subparsers(dest="session_source", required=True)
         _optimization_start(sources.add_parser("project"), project=True)
-        _optimization_start(sources.add_parser("benchmark"), project=False)
+        benchmark = sources.add_parser("benchmark")
+        _optimization_start(benchmark, project=False)
+        benchmark.add_argument(
+            "--research-subagents", action="store_true",
+            help="Freeze permission for isolated read-only research in an autonomous benchmark. "
+                 "Requires separate host authorization and isolation. No automatic dispatch.",
+        )
     else:
         _optimization_start(start, project=project)
     actions = ("status", "diagnose", "round", "final", "recover")

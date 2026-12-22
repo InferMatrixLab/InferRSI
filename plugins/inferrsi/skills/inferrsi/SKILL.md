@@ -270,7 +270,10 @@ workspace and host/model. Bind the native ID and creation receipt via
 `agents bind`. Monitor with native tools, cancel there if needed and retain outputs
 with `agents record`. If creation is unavailable or uncertain, report it and
 verify any existing session before proceeding. The execution chat owns
-measurement and final reporting and runs without delegating again.
+measurement and final reporting. It runs without delegating again by default.
+The only exception is [isolated read-only research](references/agent-trace.md#benchmark-research)
+explicitly authorized in the frozen autonomous assignment. Keep single-agent
+comparisons and any stricter task instructions intact.
 
 In that chat, use `session start benchmark` with the assigned controls and
 read the frozen `TASK.md`. When the frozen knowledge condition allows retrieval,

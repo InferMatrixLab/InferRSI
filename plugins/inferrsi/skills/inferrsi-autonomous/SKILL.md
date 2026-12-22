@@ -17,6 +17,12 @@ Set `INFERRSI_AGENT_TRACE=0` to request only the original component view.
 Pass the selected mode to the fresh benchmark execution session. For source
 CLI calls set the corresponding variables on each invocation.
 
+If the user explicitly permits benchmark research helpers, check the
+[research requirements](../inferrsi/references/agent-trace.md#benchmark-research)
+before preparing the execution prompt. Only an isolating host can offer
+`session start benchmark --research-subagents`. Otherwise keep a single
+execution agent and disclose that limitation.
+
 Check `plugin capabilities --json` for protocol 1.1 and the recognized
 `cli_actions` before using the [component guide](../inferrsi/references/optimization-components.md).
 If unavailable, report the missing capability. For default runs, use the
