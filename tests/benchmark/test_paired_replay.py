@@ -30,6 +30,15 @@ def test_two_endpoints_and_sustained_time(events, done, harm, first, wait):
     assert result.late_recovery == (bool(events) and events[-1].at > 60)
 
 
+@pytest.mark.parametrize("exposed,bounds", [(True, (1, 1)), (None, (0, 1))])
+def test_late_delivery_counts_toward_exposure_only(exposed, bounds):
+    result = replay(Trial((GOOD, Event(70, False, exposed))), 60)
+    assert result.exposure == bounds
+    assert result.completion == (1, 1)
+    assert result.first == result.wait == (5, 5)
+    assert result.late_recovery is False
+
+
 def test_missing_window_is_not_a_certificate_of_continued_correctness():
     trial = Trial((GOOD, Event(40, True, False)), gaps=((10, 20),))
     result = replay(trial, 60)

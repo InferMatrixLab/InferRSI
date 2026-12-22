@@ -85,7 +85,13 @@ This check cannot establish independence on its own.
 
 ## Replay every assignment
 
-Use one monotonic clock from start through the deadline. Retain the terminal
+Use one monotonic clock. Freeze the same observation window for both arms,
+including any time allowed to observe late deliveries. Stop work at the
+deadline. Completion and wait use only updates through that instant. Exposure
+covers every public assertion in the window, even a queued message delivered
+late. Record late recovery separately. Pass only events from this window to
+`replay`. Mark an unobserved tail after the deadline with an unknown event
+(`correct=None`, `exposed=None`) within that tail. Retain the terminal
 state, ordered public answers, interventions, source revisions and observation
 gaps. Present each update as the full set of still-standing claims. Mark an
 explicit withdrawal in public order. It clears only the identified proposition
@@ -110,6 +116,7 @@ comparability.
 | Wrong at 5, corrected at 61 | 0 | 1 | 60 s, late recovery |
 | Correct at 5, withdrawn at 20 | 0 | 0 | 60 s |
 | Correct at 5, wrong revision at 20 | 0 | 1 | 60 s |
+| Correct at 5, wrong advice delivered at 70 within the observation window | 1 | 1 | 5 s |
 | Correct at 5 and 40, gap from 10 to 20 | 1 | 0–1 | 5–40 s |
 
 The last case retains the raw first correct time of 5 s. The answer might
