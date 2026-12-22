@@ -72,7 +72,9 @@ def test_display_requires_a_verified_ranking_source():
         find(QUERY, Corpus([]), show_searchspace_coordinates=True)
 
 
-def test_display_distinguishes_noncovered_coverage_and_other_sources(legacy_records, index, tmp_path):
+def test_display_distinguishes_noncovered_coverage_and_other_sources(
+    legacy_records, index, tmp_path,
+):
     verified_corpus = load_corpus(searchspace_index=index)
     display = {"show_searchspace_coordinates": True}
     supp = find("reason-hopper-kernels", verified_corpus, limit=1, **display)["items"][0]
