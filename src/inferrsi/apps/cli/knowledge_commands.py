@@ -105,8 +105,10 @@ class KnowledgeActions(argparse._SubParsersAction):
             target = parser_class(prog=prog + suffix, parents=[parent], add_help=False,
                                   allow_abbrev=False)
         if command == "context":
-            target.parse_intermixed_args(tail, namespace)
-            namespace.ids = namespace.ids or None
+            # In 3.10/3.11 intermixed parsing can reparse values after '--' as options.
+            end = tail.index("--") if "--" in tail else len(tail)
+            target.parse_intermixed_args(tail[:end], namespace)
+            namespace.ids = (namespace.ids + tail[end + 1:]) or None
             del namespace.format
         else:
             target.parse_args(tail, namespace)

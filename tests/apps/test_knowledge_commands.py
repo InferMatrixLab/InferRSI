@@ -44,6 +44,14 @@ def test_same_operation(cli, modern, legacy):
     assert cli.parse_args(["knowledge", *modern]) == cli.parse_args(legacy)
 
 
+def test_markdown_literal_ids_are_not_reparsed(cli):
+    # Python 3.10 also misparses the legacy --id=--, so check literal IDs directly.
+    args = cli.parse_args(["knowledge", "read", "a", "--format=markdown", "b", "--",
+                           "--output", "--", "--catalog"])
+    assert args.ids == ["a", "b", "--output", "--", "--catalog"]
+    assert args.output is None
+
+
 @pytest.mark.parametrize("args", (
     "export", "search Q", "research Q", "read --catalog Q", "find --catalog Q --selection a",
     "find --records --catalog Q", "read A --metadata --id B", "read A --metadata --format markdown",
