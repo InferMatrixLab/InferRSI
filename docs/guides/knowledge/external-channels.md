@@ -165,7 +165,7 @@ with `--allow-query-export`.
 Only an explicit `session assist knowledge --search-public` consultation
 registers these sources. Ordinary Find, backend selection and the vendor
 Read commands never select them. A public result is an unverified lead,
-kept separate from citable local results. See [approved public sources](../../../examples/session_assist.md#search-approved-public-sources)
+kept separate from citable local results. See [approved public sources](../../../trace/session_assist/README.md#search-approved-public-sources)
 for setup, permissions and limits.
 
 ## Using it

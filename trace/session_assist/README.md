@@ -62,6 +62,9 @@ project sessions with unsealed Knowledge.
 Repository and documentation searches use local ripgrep (`rg`).
 arXiv and web searches use the service's ranking. The assistant does not
 download papers, visit result links or retry with a different service.
+For a pinned-only deployment, list only Git repositories and documentation
+pages. An export flag cannot add a service missing from the grant. Live
+search results can change. A fingerprint alone cannot reproduce them.
 
 Add `--public-sources` to both the intake preview and the approved
 `inferrsi session start project` command. Omit it to stay local. With one
@@ -111,7 +114,8 @@ set `recipient` to the exact model and final endpoint including
 `/chat/completions`. For Codex set `{"adapter":"codex","model":"gpt-6.2-sol"}`
 only on a host where the administrator controls the CLI installation and its
 routing. The grant verifies the local Codex adapter and model. The CLI's
-downstream routing is outside that check.
+downstream routing is outside that check. If the deployment requires an
+exact downstream URL, approve only an explicit Chat Completions endpoint.
 `--public-sources` rejects a missing or malformed recipient at intake.
 At consultation time, a different model or endpoint blocks public lookup
 and leaves local Find available. Changing a list grant requires renewed
@@ -133,7 +137,7 @@ requires the following fields.
 | --- | --- |
 | `uid` | Numeric non-root user ID permitted to run the lookup |
 | `project` | Absolute resolved project checkout path |
-| `checkout` | Object returned by [checkout_identity(root)](../src/inferrsi/apps/integrations/project_binding.py) |
+| `checkout` | Object returned by [checkout_identity(root)](../../src/inferrsi/apps/integrations/project_binding.py) |
 | `recipient` | For example `{"adapter":"chat","model":"my-model","endpoint":"https://models.example.org/v1/chat/completions"}` |
 | `allow_model_previews` | Boolean `true` after approval of model access |
 
@@ -187,7 +191,7 @@ settings separately. The grant controls this lookup only.
 ### Search, limits and receipts
 
 Only `--search-public` creates an assistant view of the existing
-[channel registry](../src/inferrsi/knowledge/atomic/channels.py). Apps
+[channel registry](../../src/inferrsi/knowledge/atomic/channels.py). Apps
 registers one discovery adapter per approved source. These sources are
 invisible to ordinary Find and cannot be opened by a managed Read.
 
