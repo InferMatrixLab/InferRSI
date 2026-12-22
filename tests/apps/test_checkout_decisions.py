@@ -117,6 +117,55 @@ def test_release_is_default_and_explicit_checkout_never_falls_back(
     assert json.loads(capsys.readouterr().out) == release
 
 
+def test_source_decisions_are_offline_data_only(checkout, monkeypatch, capsys):
+    import socket
+
+    from inferrsi.apps import cli
+
+    root, request, _ = checkout
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Checkout decisions must not open an external source")
+
+    def tree():
+        return {p: p.read_bytes() if p.is_file() else None for p in root.rglob("*")}
+
+    monkeypatch.setattr(cli, "_channels", forbidden)
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    # The fixture also raises if the target package's __init__.py is executed.
+    before = tree()
+    assert main([*request, "--checkout", str(root)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert main(result["items"][0]["read_args"]) == 0
+    assert json.loads(capsys.readouterr().out)["knowledge_source"] == "checkout"
+    assert tree() == before
+
+
+def test_broken_release_or_denied_record_does_not_switch_source(checkout, monkeypatch, capsys):
+    from inferrsi.knowledge.atomic import checkout as local
+    from inferrsi.knowledge.atomic import generation
+
+    root, request, basis = checkout
+    package = root / "src/inferrsi"
+    monkeypatch.setattr(local, "__file__", str(package / "knowledge/atomic/checkout.py"))
+    monkeypatch.setattr(generation, "__file__", str(package / "knowledge/atomic/generation.py"))
+    marker = package / generation.RELEASE_INTAKE_PIN
+    marker.write_bytes(b"invalid\n")
+    assert "Invalid release" in rejected(capsys, request)
+    marker.write_bytes(b"sha256:" + b"0" * 64 + b"\n")
+    rejected(capsys, request)
+    marker.unlink()
+    read = Path.read_bytes
+
+    def deny(path):
+        if path == basis:
+            raise PermissionError("denied")
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", deny)
+    assert "Invalid InferRSI checkout" in rejected(capsys, request)
+
+
 def test_auto_source_uses_the_loaded_tree_only(checkout, tmp_path, monkeypatch, capsys):
     from inferrsi.knowledge.atomic import checkout as local
 
