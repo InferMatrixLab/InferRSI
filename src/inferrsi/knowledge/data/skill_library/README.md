@@ -37,11 +37,17 @@ inferrsi skills show ascend-graph-mode
 inferrsi skills resource inference-optimization-casebook cases/qwen-ascend-rejected-directions.md
 ```
 
-The runtime catalog links each registered procedure through
-`skill_documents.original`. In a sealed release, `inferrsi knowledge find`
-browses Tasks and references. To inspect a registration, list records, open
-its metadata by ID and read the material. These catalog reads need no YAML
-parser.
+**Sealed release.** Run `inferrsi knowledge find` for the L0 directory.
+Choose a Skill in `materials[].items[]` and pass its complete `read_args`
+to the same launcher. A reference beginning with `checkout:` can identify a
+Skill in the sealed generation. Keep the returned revision and layer.
+To read the procedure, use the same Skill's `ref` and `revision` with
+`inferrsi read REF --revision REV --layer L2`.
+
+**Unsealed source checkout.** The source catalog links each registered
+procedure through `skill_documents.original`. These examples use Skill
+records generated from `skill-index.json`. They need no YAML parser.
+The sealed Record inventory excludes those generated entries.
 
 ```bash
 inferrsi knowledge find --records --repo-type inferrsi --backend ascend
@@ -49,9 +55,9 @@ inferrsi knowledge read inferrsi.ascend.skills.ascend_graph_mode --metadata
 inferrsi knowledge read inferrsi.ascend.skills.ascend_graph_mode --material
 ```
 
-Use `inferrsi find QUERY` and `inferrsi read REF` for ranked search and
-single reads. Follow the chosen hit's complete `read_args` to keep its source
-and revision. For local Skills and Cases, `--skill-root` points to the library.
+Use `inferrsi find QUERY` for ranked search and `inferrsi read` for a single
+read with the returned arguments. For local Skills and Cases, `--skill-root`
+points to the library.
 For [Record decisions](records/README.md), `--checkout` points to the
 InferRSI repository root.
 
@@ -100,14 +106,27 @@ operator development, HCCL, precision and explicit compiler selection.
 Both are source-derived candidates; installed CPU observations do not qualify
 the pinned source build or the required accelerator and distributed backends.
 
-Their registered IDs are `pytorch` and `torch-npu`. Nested SKILL.md files carry their own procedure and metadata and are packaged resources of those roots:
+Their registered IDs are `pytorch` and `torch-npu`. Each nested SKILL.md
+has its own procedure and metadata. To locate the files in either library,
+use the registered root.
 
 ```bash
 inferrsi skills resource pytorch sub-skills/compiler-and-export/SKILL.md
 inferrsi skills resource torch-npu sub-skills/distributed-and-hccl/SKILL.md
+```
+
+**Unsealed source checkout.** Read the generated catalog records by ID.
+
+```bash
 inferrsi read inferrsi.common.skills.pytorch --material
 inferrsi read inferrsi.ascend.skills.torch_npu --material
 ```
+
+**Sealed release.** Run
+`inferrsi knowledge find PyTorch --kinds skill --no-external --json`.
+Choose a matching hit and run its `read_args` unchanged. To find both
+registrations independently of rank, use the [L0 directory](#read-registered-skills).
+Direct `--material` reads by source catalog ID do not apply here.
 
 Choose by the affected responsibility within `pytorch/pytorch`. The compiler
 dependency card and DCP procedure retain different source snapshots and
@@ -201,21 +220,25 @@ with their original inspection dates and source pins.
 See the [collection overview](workflows/research/inference-engine-research/references/overview.md),
 [import boundaries](workflows/research/inference-engine-research/references/import.md) and
 [Strata design-space analysis](systems/engines/strata/references/design-space-analysis.md).
-Catalog records link detailed procedures through `skill_documents.en`.
-Inspect these package-relative pointers with `knowledge read ID --metadata`
-or export cited Markdown with `knowledge read --format markdown`.
+Source catalog records link detailed procedures through `skill_documents.en`.
+Use an ID from the current Record inventory with `knowledge read ID --metadata`.
+Search results and filtered Markdown exports depend on the selected catalog.
+An empty filter result can produce a Markdown header without any records.
 
 ```bash
-inferrsi knowledge find Radix --repo-type sglang
+inferrsi knowledge find Radix --no-external --json
 inferrsi knowledge read --format markdown --repo-type vllm --backend cuda --scenario llm.serving
 ```
 
-For an installed wheel, locate a document without assuming a checkout path:
+**Unsealed source checkout or ordinary wheel with the source library.**
+Locate a document without assuming a checkout path. Sealed wheels omit this
+directory. Use their [Knowledge directory](#read-registered-skills) to see
+which materials are available.
 
 ```python
 from importlib.resources import files
 library = files("inferrsi").joinpath("knowledge", "data", "skill_library")
-router = library.joinpath("workflows", "inference-engine-research", "SKILL.md")
+router = library.joinpath("workflows", "research", "inference-engine-research", "SKILL.md")
 print(router.read_text(encoding="utf-8"))
 ```
 

@@ -1,9 +1,10 @@
 # Finding and reading knowledge
 
 This is the K2 read slice of the [knowledge base contract](knowledge-base.md).
-Existing imported engine catalog IDs remain unchanged; the migrated skill catalog
-uses backend-scoped `inferrsi.<backend>.skills.*` IDs. The standalone CLI
-and the Python reader below work without a conversation or workflow object.
+Existing imported engine catalog IDs remain unchanged. The unsealed source
+catalog uses backend-scoped `inferrsi.<backend>.skills.*` IDs for generated
+Skill records. The standalone CLI and Python reader work without a conversation
+or workflow object. Run this example at the root of an InferRSI source checkout.
 
 ```python
 from pathlib import Path
@@ -21,7 +22,7 @@ source = reader.resource(item["ref"], "playbooks/measurement/calibrate-serving-s
 Use `inferrsi knowledge find` to discover material and `inferrsi knowledge read`
 to open or write it. The Agent chooses the query, hits and files to read.
 For ranked search and single reads, `inferrsi find QUERY` and
-`inferrsi read REF` remain stable short forms. Pass a chosen hit's
+`inferrsi read` remain stable short forms. Pass a chosen hit's
 `read_args` unchanged to the same launcher. For optional file browsing and
 citation in a session, see [`knowledge directory`](#ranked-discovery-and-budgeted-context).
 
@@ -31,24 +32,24 @@ citation in a session, see [`knowledge directory`](#ranked-discovery-and-budgete
 | Open the full Task procedure | `knowledge read --task TASK` |
 | List records in ID order or inspect one entry | `knowledge find --records --backend ascend --json` or `knowledge read ID --metadata` |
 | Rank hits for a question | `knowledge find QUERY --json` |
-| Assemble known items in the requested order | `knowledge read --id REF1 --id REF2 --json` |
-| Write cited Markdown | `knowledge read ID1 ID2 --format markdown --output notes.md` |
-| Write the exact bytes of a pinned resource | `knowledge read REF --resource PATH --revision REV --output FILE` |
+| Request inventory for known items in caller order | `knowledge read --id REF1 --id REF2 --json` |
+| Write cited Markdown for records in the current catalog | `knowledge read ID1 ID2 --format markdown --output notes.md` |
+| Write exact bytes from a source bundle or Store | `knowledge read REF --resource PATH --revision REV --output FILE` |
 
 For Markdown, use positional record IDs or supply both `--repo-type` and
 `--backend` with optional filters. Omit `--output` to print the text.
-For a UTF-8 attachment in a single read, use `read REF --revision REV --resource PATH`.
-Keep the source options and revision from the original read for raw output.
+For a named UTF-8 attachment, keep the reference, revision, path and source
+from the read that exposed it. For raw file output use the same pins with
+`--output` on a source bundle or Store.
 
-The package catalog is available by default. For Skill and Case reads,
-batches and raw files, use `--skill-root DIR` for a custom
-library or `--installed-library` for the bundled one. A read-only `--store`
-requires the store's recorded Skills root if one was configured. See the
-[operation guide](guides/operations.md) for flags and the
+For local Skills and Cases, `--skill-root DIR` selects a custom library.
+On an unsealed installation, `--installed-library` selects the bundled Skill
+tree. A read-only `--store` requires the store's recorded Skills root if one
+was configured. See the [operation guide](guides/operations.md) for flags and
 [knowledge README](../src/inferrsi/knowledge/README.md) for source layout.
 
 ```bash
-inferrsi knowledge find 'Ascend OOM after caching per-step masks' --kinds case
+inferrsi knowledge find 'Ascend OOM after caching per-step masks' --kinds case --no-external --json
 ```
 
 Older scripts can still call `knowledge navigation`, `knowledge list`,
@@ -60,6 +61,36 @@ Direct reads of checkout Skill bodies require PyYAML, a core dependency (the
 `skills` extra remains a compatibility alias). On an install without PyYAML, `find`
 opens a matching indexed installed Skill through its package projection.
 Package-only operations and direct Case reads also work without it.
+
+### Reading a sealed release
+
+Run `inferrsi knowledge find` to browse `tasks` and `materials` in the
+installed generation. Use `task_read_args` for a Task. For ranked search,
+this example chooses a matching Skill and opens its returned layer.
+
+```python
+import json
+import subprocess
+
+def cli(*args):
+    return json.loads(subprocess.check_output(["inferrsi", *args]))
+
+result = cli("knowledge", "find", "PyTorch", "--kinds", "skill", "--no-external", "--json")
+for hit in result["items"]:
+    if hit["id"] == "pytorch" and hit.get("read_args"):
+        page = cli(*hit["read_args"])
+        print(page["ref"], page["revision"], page["status"])
+        break
+else:
+    print("No matching Skill in these results")
+```
+
+An ordinary Skill's L0 read opens navigation. To request the procedure,
+pass its returned `ref` and `revision` to `inferrsi read REF --revision REV --layer L2`.
+For a Record marked `requires_decision`, follow the scoped workflow below.
+`knowledge find --records` lists Records in the current catalog. A source
+Skill filter can return no rows here. Use `--metadata` with an ID from the
+current Record inventory.
 
 ### Ask which Record items apply
 
@@ -84,7 +115,8 @@ inferrsi knowledge find 'MiniMax-H3 reference KV placement across Ulysses ranks'
 Choose one use from `observation`, `mechanism`, `effect`, `quality`, `procedure`
 and `action`. To ask what to do, use `--purpose action`. Omit unknown facts
 or set them to null. A supplied `--backend` must agree with the file.
-The reader supplies the clock.
+The reader supplies the clock. To check the installed release instead,
+run the same query with the installed CLI and omit `--checkout .`.
 
 A standalone CLI loaded from an unsealed source tree can infer that tree
 for a decision. An installed release defaults to its sealed generation.
@@ -132,7 +164,7 @@ hit and to each displayed Case finding. For example, this query shows three
 findings from the existing Sarathi Case in query-relevance order.
 
 ```bash
-inferrsi find 'Sarathi chunked prefill' --kinds case --limit 1 --decision-cards --json
+inferrsi find 'Sarathi chunked prefill' --kinds case --limit 1 --decision-cards --no-external --json
 ```
 
 Follow the selected link's `open_argv` (executable and arguments) or pass its
@@ -228,17 +260,17 @@ options and selector. In Python, pass `compact=True` to
 `reader.read_decision_card(**result["full_read"])` on that reader. Both
 routes are available even when `over_budget` omits the compact card.
 
-Every item has an owning `authority` (`package`, `checkout` or `store`) and a qualified
-`ref` of the form `<authority>:<id>`. Public IDs are unchanged and may be used
-unqualified while they resolve to exactly one authority. An ID owned by more than
-one authority is never resolved by precedence: `read` raises an ambiguous-identity
-error naming the qualified choices, explicit Collect reports it as an omission, and
-a full Collect returns each qualified item and lists the ID under `collisions`.
+For the unsealed bundle reader, every item has an owning `authority`
+(`package`, `checkout` or `store`) and a qualified `ref` of the form
+`<authority>:<id>`. Public IDs may be used unqualified while they resolve
+to exactly one authority. For an ambiguous ID, `read` names the qualified
+choices. Explicit Collect reports an omission. A full Collect returns each
+qualified item and lists the ID under `collisions`.
 
-Omitting `skill_root` gives exact inventory and reads over the installed
-package, including procedures such as
-`inferrsi.ascend.skills.ascend_graph_mode`. A reader loads the installed catalog
-and complete skill library once per snapshot. Inventory and exact selection apply
+In this reader, omitting `skill_root` gives inventory and reads over the
+source package, including `inferrsi.ascend.skills.ascend_graph_mode`.
+It loads the catalog and complete Skill library once per snapshot.
+Inventory and exact selection apply
 the `repo`, `tier`, `backend` and `scenario` filters to package items.
 Filters apply before output limits. Package metadata filters run before loading
 resource bytes. Each item omission has a reason code such as
@@ -253,9 +285,10 @@ include a skill registration whose path disagrees with its name and a missing
 or duplicate Case ID.
 
 ## Ranked discovery and budgeted context
-
-Use `knowledge find QUERY` to rank Cases, Skills and Records. Its result contains
-hits and commands to open them. Following an ordinary hit's `read_args` returns
+Use `knowledge find QUERY` to rank Cases, Skills and Records. Follow the
+selected hit's `read_args`. A standalone source Skill read opens its body.
+A [sealed Skill read](#reading-a-sealed-release) starts at L0. A decision
+hit returns only the scoped view.
 the primary body. A decision hit returns only the scoped view.
 A linked procedure, example or data file can be read separately by its exact
 resource path and revision. An ordinary search or body read does not request
@@ -313,10 +346,10 @@ can read. `next_byte_range` also exposes the continuation coordinates for
 callers using `--byte-range START LENGTH`. Use `--byte-range 0 3900` to
 request at most the first 3,900 UTF-8 bytes. Each receipt identifies the
 bytes in that page. A scoped read serves one selected body or linked resource.
-For an exact L1 decision card use standalone `read --layer L1`. Use explicit
-bundle assembly when the required files need to be delivered as a group.
-Content responses omit the full resource inventory. To inspect that inventory,
-run `read ID --revision REVISION` without `--material` or `--resource`.
+For an exact L1 decision card, follow the card's pinned `read_args`.
+For the unsealed bundle reader, use explicit bundle assembly to deliver
+files as a group. To inspect its resource inventory, run
+`read ID --revision REVISION` without `--material` or `--resource`.
 
 A benchmark plan can require a particular card under a fixed query, scenario
 and byte allowance. Run its supplied Find request and open the card before
@@ -336,13 +369,38 @@ and search reference under that campaign’s fingerprint-free protocol. Historic
 receipts remain readable; a search made before source retention must be repeated
 before it can supply new reads.
 
-Use `knowledge read --id REF` to assemble a batch of known materials.
-Pin an item with `--revision REF=REV`. Without IDs, `knowledge read --json`
-enumerates available items in qualified identity order. Explicit IDs
-retain caller order, subject to filters, revision availability and `--limit`.
-`--relevance` with explicit IDs can prioritize optional files within those
-bundles. A store attached to this reader supplies its retained revisions. See
-the [store read and revision rules](knowledge-store.md).
+### Inventory and batch reads
+
+**Sealed release.** For ordinary Skills, `knowledge read --json` returns
+inventory. You can narrow it with `--id`, `--revision REF=REV`, `--kind`,
+`--limit` or `--max-bytes`. Use the returned pins for each selected item.
+This example opens up to two Skills from the current installation.
+
+```python
+import json
+import subprocess
+
+def cli(*args):
+    return json.loads(subprocess.check_output(["inferrsi", *args]))
+
+inventory = cli("knowledge", "read", "--kind", "skill", "--limit", "2", "--json")
+for item in inventory["items"]:
+    page = cli(*item["read_args"])
+    print(item["ref"], item["revision"], page["status"])
+```
+
+This inventory has no `--context-bytes` or `--material` mode. Keep the
+returned references and revisions together. If a pin is unavailable,
+repeat Find. For Record decisions, use the [scoped query](#ask-which-record-items-apply).
+
+**Unsealed source checkout.** Use `knowledge read --id REF` to assemble a
+batch of known materials. Pin an item with `--revision REF=REV`. Without IDs,
+`knowledge read --json` enumerates items in qualified identity order.
+Explicit IDs retain caller order, subject to filters, revision availability
+and `--limit`. Use `--relevance` with explicit IDs to prioritize optional
+files within those bundles. A Store can supply retained revisions under
+the [store read and revision rules](knowledge-store.md). This example uses
+two Skill records generated from the source registry.
 
 ```sh
 inferrsi knowledge read --id package:inferrsi.ascend.skills.ascend_graph_mode \
@@ -424,7 +482,9 @@ establish skill efficacy.
 
 ## Identity and resources
 
-`Bundle` contains normalized metadata, content bytes and dependency revisions.
+The following `Bundle` examples use the unsealed source reader or a Store.
+For a sealed Skill, follow the [generation's read arguments](#reading-a-sealed-release).
+A `Bundle` contains normalized metadata, content bytes and dependency revisions.
 Its SHA256 revision covers metadata, every included resource hash and every
 resolved dependency revision. Resource-only changes change the revision.
 Selected resource reads require the exact returned revision. A changed checkout
@@ -480,8 +540,9 @@ supplied code never runs it or grants permissions.
 
 ## Retrieve diagnostic options
 
-Use `find --kinds case` to locate rejected directions. Given the identity and
-revision of a hit, reopen the exact Case through the same library:
+Use `find QUERY --kinds case` to locate rejected directions. In a sealed
+release, follow the selected hit's `read_args`. In a source checkout, use
+the identity and revision from that library to reopen the exact Case.
 
 ```python
 reader = KnowledgeReader(skill_root=Path("src/inferrsi/knowledge/data/skill_library"))
@@ -505,7 +566,8 @@ These commands return a `path` for your file reader; they do not load the body
 or execute it. The Python `read` example above returns the selected case bundle.
 
 Read observations, limitations and suggested revisit conditions before acting.
-The case files ship inside the packaged library and are retained as resources of
-its catalog bundles. To read an individual `checkout:case.*` identity, select
-the bundled library with `--installed-library` or a custom checkout with
-`--skill-root <path>`. Cases retain their recorded verdict and verification scope.
+In an unsealed package, case files ship inside the library and are retained
+as resources of its catalog bundles. To read an individual `checkout:case.*`
+identity there, select the bundled library with `--installed-library` or a
+custom checkout with `--skill-root <path>`. Cases retain their recorded
+verdict and verification scope.

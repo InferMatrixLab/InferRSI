@@ -420,18 +420,27 @@ retained Apple feasibility/header-inventory research. Its source-derived
 candidate state and imported header observations remain separate from native
 execution, media quality, target memory and performance qualification.
 
-In a sealed release, `inferrsi knowledge find` browses Tasks and references.
-Use `inferrsi knowledge find --records --repo-type inferrsi --limit 100` for
-inventory in stable ID order and `inferrsi knowledge read ID --metadata` for
-one catalog entry. To rank eligible hits, use `inferrsi knowledge find QUERY`
-and choose which to read. The short forms `inferrsi find QUERY` and
-`inferrsi read REF` remain available for search and single reads.
-Decision-only Records require a [scoped decision](#scoped-decisions-for-record-v2)
-to deliver content.
+**Sealed release.** Run `inferrsi knowledge find` to browse Tasks and
+materials or `inferrsi knowledge find QUERY --json` to rank hits. Choose a
+material and pass its complete `read_args` to `inferrsi`. The returned
+reference, revision and layer belong to this generation. Use `task_read_args`
+for a Task. A Record marked `requires_decision` needs a
+[scoped decision](#scoped-decisions-for-record-v2). To inspect Record metadata, use
+an ID returned by `inferrsi knowledge find --records --json` in this release.
+That inventory excludes the Skill records generated from the source registry.
 
-Catalog JSON and full package bundle reads need no YAML parser.
+**Unsealed source checkout.** The command
+`inferrsi knowledge find --records --repo-type inferrsi --limit 100`
+lists generated records in stable ID order. Inspect one with
+`inferrsi knowledge read ID --metadata`. For example,
 `inferrsi knowledge read inferrsi.ascend.skills.ascend_graph_mode --material`
-opens the record with its retained library dependency resources. Frontmatter-based
+opens a source catalog record with its retained library dependency resources.
+For a sealed installation, follow the [pinned read example](knowledge-operations.md#reading-a-sealed-release)
+instead of supplying a source ID and `--material`.
+
+The short forms `inferrsi find QUERY` and `inferrsi read` accept the same
+search and single-read arguments as their Knowledge counterparts.
+Catalog JSON and full package bundle reads need no YAML parser. Frontmatter-based
 `skills list`, `show`, `resource` and `reference` use PyYAML, a core dependency.
 The `skills` extra remains available as a compatibility alias.
 An explicit `--skill-root src/inferrsi/knowledge/data/skill_library` exposes the checkout
