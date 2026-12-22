@@ -62,7 +62,7 @@ metadata:
       ],
       "validation_plan": [
         "Inspect sysctl net.core.somaxconn, net.ipv4.tcp_rmem, net.ipv4.tcp_wmem, net.ipv4.tcp_slow_start_after_idle, and net.ipv4.tcp_congestion_control inside the target network namespace.",
-        "Verify ss -ti shows expected congestion control algorithm and growing cwnd/rcv_space without listen-overflow resets.",
+        "Under the target connection burst, measure before/after deltas of TcpExtListenOverflows and TcpExtListenDrops in the target netns together with client connect/reset outcomes to verify absence of accept-queue overflow; use ss -ti only for established-flow state (congestion control, cwnd, rcv_space) and do not infer absence of listen overflow from it.",
         "Verify RSS RX queue distribution across CPUs via ethtool -x and per-queue counters under concurrent connections."
       ],
       "provenance_readsets": [
