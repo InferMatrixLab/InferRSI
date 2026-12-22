@@ -13,6 +13,7 @@ import pytest
 from stream_pool_cpu import kv_precheck as kv
 from stream_pool_cpu import kv_scope, prepare_kv, task
 
+from inferrsi.harness.evaluator import service_precheck_passed
 from inferrsi.harness.executor.trials.external import execute_trial
 from inferrsi.harness.manager.stream_pool import admission
 from inferrsi.harness.records.artifact_primitives import sha256
@@ -39,8 +40,12 @@ EDIT = BASELINE.replace(
 @pytest.mark.parametrize("edit", [
     EDIT, BASELINE + b"# Clarify host behavior\n",
     EDIT.replace(b"return out", b"return [block for block in out]"),
+    EDIT.replace(b"return out", b"return [out[i] for i in range(len(out))]"),
     EDIT.replace(b"self.block_pool.free_blocks(",
                  b"pool = self.block_pool\n        pool.free_blocks("),
+    EDIT.replace(b"self.block_pool.free_blocks(self.req_to_blocks.pop(request_id))",
+                 b"requests = self.req_to_blocks\n"
+                 b"        self.block_pool.free_blocks(requests.pop(request_id))"),
     EDIT.replace(b"self.block_pool.free_blocks(self.req_to_blocks.pop(request_id))",
                  b"live = self.req_to_blocks.pop(request_id)\n"
                  b"        self.block_pool.free_blocks(live)"),
@@ -80,6 +85,20 @@ def test_host_implementations_do_not_need_enrollment(tmp_path, edit):
 def test_unclassified_edits_do_not_enter_replay(invalid):
     with pytest.raises(admission.MissingEvidence):
         kv_scope.validate(BASELINE, invalid)
+
+
+def test_parameter_cannot_authorize_a_builtin_call():
+    original = BASELINE.replace(b"blocks):", b"len):").replace(b"return blocks", b"return len")
+    with pytest.raises(admission.MissingEvidence, match="unclassified KV call"):
+        kv_scope.validate(original, original.replace(b"return len", b"return len()"))
+
+
+def test_reference_pool_alias_preserves_only_pool_operations():
+    original = BASELINE.replace(b"self.block_pool.free_blocks(",
+                                b"pool = self.block_pool\n        pool.free_blocks(")
+    kv_scope.validate(original, BASELINE)
+    with pytest.raises(admission.MissingEvidence, match="unclassified KV call"):
+        kv_scope.validate(original, BASELINE.replace(b"self.block_pool.", b"self.req_to_blocks."))
 
 
 def test_overlay_is_explicit_and_must_be_the_entire_candidate(tmp_path):
@@ -149,16 +168,42 @@ def test_ambiguity_is_never_a_boolean_rejection(tmp_path, monkeypatch, verdict, 
     if expected is None:
         assert not result.exists()
     else:
-        assert json.loads(result.read_text()) == {"status": "completed", "passed": expected}
+        receipt = json.loads(result.read_text())
+        assert receipt == {"status": "completed", "passed": expected}
+        assert service_precheck_passed(receipt) is expected
 
 
-def test_out_of_scope_change_does_not_start_a_worker(tmp_path, project):
-    (project / kv.OVERLAY).write_bytes(EDIT.replace(b"return out", b"import torch"))
+@pytest.mark.parametrize("body,reason", [
+    (b"import torch", "unclassified KV operation"),
+    (b"len = blocks[0]\n        return len()", "unclassified KV call"),
+    (b"return [len() for len in blocks], len(blocks)", "unclassified KV call"),
+    (b"return (cdiv() for cdiv in blocks)", "unclassified KV call"),
+    (b"str = blocks[0]\n        return str", "shadowed KV global"),
+    (b"KVCacheBlock = blocks[0]\n        return KVCacheBlock", "shadowed KV global"),
+    (b"blocks[0].free_blocks(blocks)", "unclassified KV call"),
+    (b"pool = blocks[0]\n        pool.free_blocks(blocks)", "unclassified KV call"),
+    (b"self.req_to_blocks.free_blocks(blocks)", "unclassified KV call"),
+    (b"blocks[0].extend(blocks)", "unclassified KV call"),
+    (b"self = blocks[0]\n        self.block_pool.free_blocks(blocks)", "unclassified KV call"),
+    (b"pool = self.block_pool\n        pool = blocks[0]\n        pool.free_blocks(blocks)",
+     "unclassified KV call"),
+    (b"pool = self.block_pool\n        return [pool.free_blocks([]) for pool in blocks]",
+     "unclassified KV call"),
+])
+def test_out_of_scope_change_does_not_start_a_worker(tmp_path, project, monkeypatch, body, reason):
+    def unexpected_worker(*args, **kwargs):
+        pytest.fail("S0 must reject the candidate before isolation checks or replay")
+
+    monkeypatch.setattr(kv.replay, "inventory", lambda *_: {})
+    monkeypatch.setattr(kv.host, "verify_isolation", unexpected_worker)
+    monkeypatch.setattr(kv.host, "replay", unexpected_worker)
+    (project / kv.OVERLAY).write_bytes(BASELINE.replace(b"return blocks", body))
     result = tmp_path / "result.json"
     assert kv.precheck(project, tmp_path, result, overlay=True) == 2
     raw = json.loads((tmp_path / "kv-observations.json").read_text())
-    assert raw["reason"] == "unclassified KV operation"
-    assert raw["S2"] == "INCONCLUSIVE" and "controls" not in raw and not result.exists()
+    assert raw["reason"] == reason
+    assert raw["S2"] == "INCONCLUSIVE" and "S0" not in raw and "controls" not in raw
+    assert not result.exists()
 
 
 @pytest.fixture

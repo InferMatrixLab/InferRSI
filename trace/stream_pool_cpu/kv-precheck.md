@@ -42,9 +42,14 @@ retained file set with the task layout. [The host policy](kv_scope.py) allows
 changes inside the listed allocation, sharing and release methods of
 `SingleTypeKVCacheManager`. It compares the rest of the Python syntax tree,
 including signatures and decorators, and checks names, calls and attributes in
-changed methods against the host operations. Local variables, branches, loops,
-collection operations, comments and formatting can change without registering
-candidate digests. New imports, dynamic calls, device access and changes to
+changed methods against the host operations. Approved global names must retain
+their global binding, including inside comprehensions. Each method call must
+match its reference receiver or an allowed operation on a known collection.
+For example, `pool = self.block_pool` preserves the pool's operations, while
+`pool = blocks[0]` does not establish a pool. A second binding anywhere in
+the method invalidates that alias. Local variables, branches, loops, comments
+and formatting can change without registering candidate digests.
+New imports, dynamic calls, device access and changes to
 other files or interfaces stop admission. Unclassified changes remain
 `INCONCLUSIVE`. The worker receives the verified snapshot. Its file digests
 bind observations to the actual candidate.
@@ -67,8 +72,11 @@ task command once. No separate submission or round is created.
 
 The worker receives no lease, model weights or service session. An independent
 ledger checks prefix identity, writes and release while another reader is live.
-For a completed check the public result contains only `status` and `passed`.
-Only an observed violation returns false. A missing trigger, incomplete audit,
+For a completed check the command exits zero and writes `status` and `passed`
+to `result.json`. The [service executor](../../src/inferrsi/harness/executor/serving/_attempt.py)
+reads this document and skips service startup and measurement when
+`passed` is false. Only an observed violation returns false.
+A missing trigger, incomplete audit,
 unknown edit or runtime failure exits nonzero without a boolean result, so
 Harness retains an inconclusive attempt. The sibling `kv-observations.json`
 holds the reason and available raw observations. If the outer deadline kills
