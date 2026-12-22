@@ -44,68 +44,45 @@ _GPU_RE = re.compile(
     r"^GPU-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
 
-def _load_model_assets():
-    document = json.loads((TASK_DIR / MODEL_ASSETS).read_bytes())
-    if not isinstance(document, dict) or not document:
-        raise ValueError("model-assets.json must be a non-empty object")
-    for name, digest in document.items():
-        parts = Path(name).parts
-        if (not isinstance(name, str) or not name or Path(name).is_absolute()
-                or ".." in parts or "\\" in name
-                or not isinstance(digest, str) or not _HEX64_RE.fullmatch(digest)):
-            raise ValueError(f"invalid model asset entry {name!r}")
-    return document
-
-
-SPEC["model_sha256"] = _load_model_assets()
-
-
 def _validate_spec():
-    if not _GIT_SHA_RE.fullmatch(str(SPEC.get("revision", ""))):
-        raise ValueError("task.json lacks a pinned engine revision")
-    if not _GIT_SHA_RE.fullmatch(str(SPEC.get("model_revision", ""))):
-        raise ValueError("task.json lacks a pinned model revision")
-    if SPEC.get("devices") != 4:
-        raise ValueError("task.json must pin exactly four devices")
-    backends = SPEC.get("serve_by_backend")
-    if not isinstance(backends, dict) or set(backends) != {"cuda", "ascend"}:
-        raise ValueError("serve_by_backend must define cuda and ascend")
-    sections = [("serve_defaults", SPEC.get("serve_defaults")), *backends.items()]
-    for name, defaults in sections:
-        if not isinstance(defaults, dict):
-            raise ValueError(f"{name} must be an object of CLI option strings")
-        for key, value in defaults.items():
-            if not isinstance(value, str):
-                raise ValueError(f"{name}.{key} must be a string")
-    allowed = set(SPEC.get("serve_overridable", []))
-    if allowed & SERVE_FIXED_KEYS:
-        raise ValueError("serve_overridable cannot change card topology")
-    if not allowed <= (set(SPEC["serve_defaults"])
-                       | {key for defaults in backends.values() for key in defaults}):
-        raise ValueError("serve_overridable lists an option absent from the defaults")
-    for name, thresholds in SPEC["quality"]["tiers"].items():
-        values = (thresholds["psnr_db"], thresholds["ssim"])
-        if any(type(value) not in (int, float) or not math.isfinite(value) for value in values):
-            raise ValueError(f"quality tier {name} has non-finite thresholds")
+    assets = json.loads((TASK_DIR / MODEL_ASSETS).read_bytes())
+    if not isinstance(assets, dict) or not assets:
+        raise ValueError("Missing model asset digests")
+    for name, digest in assets.items():
+        if (not name.startswith("FL2VA/") or ".." in Path(name).parts or "\\" in name
+                or not isinstance(digest, str) or not _HEX64_RE.fullmatch(digest)):
+            raise ValueError(f"Invalid model asset: {name!r}")
+    for key in ("revision", "model_revision"):
+        if not _GIT_SHA_RE.fullmatch(SPEC[key]):
+            raise ValueError(f"Invalid {key}")
+    backends = SPEC["serve_by_backend"]
+    if SPEC["devices"] != 4 or set(backends) != {"cuda", "ascend"}:
+        raise ValueError("Expected a four-device Ascend or CUDA task")
+    defaults = [SPEC["serve_defaults"], *backends.values()]
+    if any(not isinstance(v, str) for options in defaults for v in options.values()):
+        raise ValueError("Serve defaults must be strings")
+    if not set(SPEC["serve_overridable"]) <= set().union(*defaults) - SERVE_FIXED_KEYS:
+        raise ValueError("Only non-topology serve options may be overridden")
+    for tier in SPEC["quality"]["tiers"].values():
+        for value in (tier["psnr_db"], tier["ssim"]):
+            if type(value) not in (int, float) or not math.isfinite(value):
+                raise ValueError("Quality thresholds must be finite")
+    return assets
 
 
-_validate_spec()
+SPEC["model_sha256"] = _validate_spec()
+SCENARIOS = {item["id"]: item for item in SPEC["scenarios"]}
 
 
 class PatchError(ValueError):
-    """A submitted patch cannot be turned into a measurable engine checkout."""
-
-    def __init__(self, reason):
-        super().__init__(reason)
+    def __init__(self, reason, message=None):
+        super().__init__(message or reason)
         self.reason = reason
 
 
-class ServeOverrideError(ValueError):
-    """A submitted .h3-serve.json asks for a launch flag outside the frozen whitelist."""
-
-
-def sha_bytes(data):
-    return hashlib.sha256(data).hexdigest()
+class ServeOverrideError(PatchError):
+    def __init__(self, message):
+        super().__init__("invalid_serve_override", message)
 
 
 def sha_file(path):
@@ -114,17 +91,6 @@ def sha_file(path):
         for chunk in iter(lambda: stream.read(8 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
-
-
-def scenario_ids():
-    return [item["id"] for item in SPEC["scenarios"]]
-
-
-def scenario(name):
-    for item in SPEC["scenarios"]:
-        if item["id"] == name:
-            return item
-    raise ValueError(f"unknown scenario '{name}'; task.json declares {scenario_ids()}")
 
 
 def workload_sha256():
@@ -141,12 +107,10 @@ def serve_defaults(backend):
     table = SPEC["serve_by_backend"]
     if backend not in table:
         raise ValueError(f"unknown backend '{backend}'; task.json declares {sorted(table)}")
-    merged = {key: str(value) for key, value in SPEC["serve_defaults"].items()}
-    for key, value in table[backend].items():
-        if key in SERVE_FIXED_KEYS and merged.get(key) != str(value):
-            raise ValueError(f"backend '{backend}' changes the frozen card topology key {key}")
-        merged[key] = str(value)
-    return merged
+    defaults, overrides = SPEC["serve_defaults"], table[backend]
+    if any(defaults.get(k) != overrides[k] for k in SERVE_FIXED_KEYS & overrides.keys()):
+        raise ValueError(f"backend {backend} changes the frozen card topology")
+    return defaults | overrides
 
 
 SERVE_OVERRIDE_CHOICES = {
@@ -182,12 +146,6 @@ def effective_serve_args(backend, overrides=None):
     return args
 
 
-def _canonical_device(item):
-    if item.startswith("npu:"):
-        return ("ascend", str(int(item[4:])))
-    return ("cuda", item.lower())
-
-
 def validate_devices(devices):
     """Require exactly SPEC['devices'] unique same-backend identities, in order."""
     if not isinstance(devices, list) or len(devices) != SPEC["devices"]:
@@ -195,13 +153,12 @@ def validate_devices(devices):
     if any(not isinstance(item, str) or not item for item in devices):
         raise ValueError("device identities must be non-empty strings")
     if all(_NPU_RE.fullmatch(item) for item in devices):
-        backend = "ascend"
+        backend, keys = "ascend", {int(d[4:]) for d in devices}
     elif all(_GPU_RE.fullmatch(item) for item in devices):
-        backend = "cuda"
+        backend, keys = "cuda", {d.lower() for d in devices}
     else:
         raise ValueError("devices must all be npu:<id> or all be GPU UUIDs from nvidia-smi")
-    keys = [_canonical_device(item) for item in devices]
-    if len(set(keys)) != len(keys):
+    if len(keys) != len(devices):
         raise ValueError("device identities must be unique")
     return backend
 
@@ -237,12 +194,7 @@ def read_patch(path):
             return patch.encode("utf-8")
     except (UnicodeDecodeError, SyntaxError, ValueError, RecursionError):
         pass
-    raise ValueError("Expected a Git patch encoded as one string literal")
-
-
-def invalid_patch_result(candidate):
-    return {"status": "candidate_failure", "verdict": "FAIL", "reason": "invalid_patch_encoding",
-            "candidate_sha256": sha_file(candidate), "eligible": False, "score": None}
+    raise PatchError("invalid_patch_encoding", "Expected a Git patch encoded as one string literal")
 
 
 def static_patch_result(candidate, reason):
@@ -250,18 +202,10 @@ def static_patch_result(candidate, reason):
             "candidate_sha256": sha_file(candidate), "eligible": False, "score": None}
 
 
-def _has_disallowed_path(rel):
-    parts = Path(rel).parts
-    if any(part == ".." for part in parts):
-        return True
-    return rel.endswith(DISALLOWED_SUFFIXES) or any(
-        part.endswith(".egg-info") for part in parts)
-
-
 def _allowed_patch_path(rel):
-    if rel == SERVE_OVERRIDE:
-        return True
-    return rel.startswith(PATCH_SCOPE) and not _has_disallowed_path(rel)
+    return rel == SERVE_OVERRIDE or (
+        rel.startswith(PATCH_SCOPE) and not rel.endswith(DISALLOWED_SUFFIXES)
+        and not any(p == ".." or p.endswith(".egg-info") for p in Path(rel).parts))
 
 
 def checkout_engine(repo, commit, patch, engine):
@@ -290,32 +234,20 @@ def checkout_engine(repo, commit, patch, engine):
         applied = git("apply", "--index", "--whitespace=nowarn", "-", data=patch)
         if applied.returncode != 0:
             raise PatchError("patch_apply_failed")
-        names_proc = git("diff", "--cached", "--no-renames", "--name-only", "-z")
-        if names_proc.returncode != 0:
-            raise RuntimeError("git diff --cached failed")
-        names = [os.fsdecode(item) for item in names_proc.stdout.split(b"\0") if item]
-        if not names:
-            raise PatchError("patch_apply_failed")
-        for rel in names:
-            if not _allowed_patch_path(rel):
-                raise PatchError("patch_scope_violation")
+        # Raw records already include both file modes and the name. Do not diff twice.
         raw = git("diff", "--cached", "--no-renames", "--raw", "-z")
-        if raw.returncode != 0:
+        if raw.returncode:
             raise RuntimeError("git diff --cached --raw failed")
-        tokens = raw.stdout.split(b"\0")
-        for index in range(0, len(tokens) - 1, 2):
-            meta = os.fsdecode(tokens[index])
-            rel = os.fsdecode(tokens[index + 1])
-            if not meta.startswith(":"):
-                continue
-            fields = meta[1:].split()
-            if len(fields) >= 2 and ("120000" in fields[:2] or "160000" in fields[:2]):
-                raise PatchError("patch_scope_violation")
+        if not raw.stdout:
+            raise PatchError("patch_apply_failed")
+        fields = iter(raw.stdout.rstrip(b"\0").split(b"\0"))
+        for header, name in zip(fields, fields, strict=True):
+            rel = os.fsdecode(name)
             target = engine / rel
-            if target.is_symlink():
+            modes = header.removeprefix(b":").split()[:2]
+            if (not _allowed_patch_path(rel) or target.is_symlink()
+                    or not set(modes) <= {b"000000", b"100644", b"100755"}):
                 raise PatchError("patch_scope_violation")
-        for rel in names:
-            target = engine / rel
             if rel.endswith(".py") and target.is_file():
                 try:
                     ast.parse(target.read_bytes(), filename=rel)
@@ -354,77 +286,46 @@ def collect_tree_hashes(root):
 
 
 def reference_static(reference):
-    """Check the frozen reference directory structure and workload binding."""
-    reference = Path(reference)
-    path = reference / "reference.json"
+    """Validate the reference and recompute its medians without device libraries."""
+    path = Path(reference) / "reference.json"
     if not path.is_file() or path.is_symlink():
         raise ValueError("Missing reference.json in the reference directory")
-    try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        raise ValueError("reference.json is not valid JSON") from None
-    if not isinstance(document, dict):
-        raise ValueError("reference.json must be an object")
-    table = document.get("e2e")
-    if not isinstance(table, dict):
-        raise ValueError("reference.json has no e2e table")
-    declared = set(scenario_ids())
-    extra = sorted(name for name in table if name not in declared)
-    if extra:
-        raise ValueError(
-            f"reference.json carries scenarios {extra} that task.json does not declare")
-    for name in scenario_ids():
-        value = table.get(name)
-        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
-            raise ValueError(f"reference.json needs a finite positive e2e value for {name}")
+    doc = json.loads(path.read_bytes())
+    if not isinstance(doc, dict) or doc.get("schema_version") != 1:
+        raise ValueError("Invalid reference schema")
     for key in ("host", "runtime_id", "workload_sha256", "model_revision"):
-        if not isinstance(document.get(key), str) or not document[key]:
+        if not isinstance(doc.get(key), str) or not doc[key]:
             raise ValueError(f"reference.json lacks provenance field {key}")
-    if document["model_revision"] != SPEC["model_revision"]:
+    if doc["model_revision"] != SPEC["model_revision"]:
         raise ValueError("reference.json was produced for another model revision")
-    try:
-        backend = validate_devices(document.get("devices"))
-    except ValueError as error:
-        raise ValueError(f"reference.json {error}") from None
-    if document["workload_sha256"] != workload_sha256():
-        raise ValueError(
-            "reference.json was produced for another workload; measure the reference again")
-    if document.get("serve_args") != serve_defaults(backend):
-        raise ValueError(
-            "reference.json serve_args disagree with the frozen defaults for this backend")
-    build = document.get("build")
-    if (not isinstance(build, dict)
-            or not isinstance(build.get("commit"), str)
-            or not _GIT_SHA_RE.fullmatch(build["commit"])
-            or build["commit"] != SPEC["revision"]
+    if doc["workload_sha256"] != workload_sha256():
+        raise ValueError("reference.json was produced for another workload")
+    if doc.get("serve_args") != serve_defaults(validate_devices(doc.get("devices"))):
+        raise ValueError("reference.json serve_args disagree with the frozen defaults")
+    build = doc.get("build")
+    if (not isinstance(build, dict) or build.get("commit") != SPEC["revision"]
             or not isinstance(build.get("describe"), str)):
         raise ValueError("reference.json lacks the pinned baseline build commit")
-    audio = document.get("audio_sha256")
-    if not isinstance(audio, dict) or set(audio) != declared:
-        raise ValueError("reference.json must record decoded audio for every scenario")
-    for name, digest in audio.items():
+    for key in ("e2e", "audio_sha256", "reference_videos"):
+        if not isinstance(doc.get(key), dict) or doc[key].keys() != SCENARIOS.keys():
+            raise ValueError(f"reference.json needs {key} for exactly the declared scenarios")
+    doc["layouts"] = {}
+    for name in SCENARIOS:
+        value, digest = doc["e2e"][name], doc["audio_sha256"][name]
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"reference.json needs a finite positive e2e value for {name}")
         if not isinstance(digest, str) or not _HEX64_RE.fullmatch(digest):
             raise ValueError(f"reference.json needs a decoded PCM sha256 for {name}")
-    videos = document.get("reference_videos")
-    if not isinstance(videos, dict):
-        raise ValueError("reference.json has no reference_videos map")
-    for name in scenario_ids():
-        rel = videos.get(name)
-        if (not isinstance(rel, str) or not rel or Path(rel).is_absolute()
-                or ".." in Path(rel).parts):
-            raise ValueError(f"reference.json needs a relative reference video for {name}")
-        target = reference / rel
-        if not target.is_file() or target.is_symlink():
-            raise ValueError(f"missing retained reference video {target}")
-    document["layouts"] = {}
-    for name in scenario_ids():
-        document["layouts"][name] = reference_layout(reference, name, audio[name])
-        measured = scenario_measurement(reference, name, document)
+        rel = doc["reference_videos"][name]
+        if (not isinstance(rel, str) or Path(rel).is_absolute() or ".." in Path(rel).parts
+                or (reference / rel).is_symlink() or not (reference / rel).is_file()):
+            raise ValueError(f"missing retained reference video for {name}")
+        measured, doc["layouts"][name] = read_measurement(reference, name, digest)
         if measured is None:
             raise ValueError(f"Incomplete or unstable reference measurement for {name}")
-        if measured["median_s"] != table[name]:
+        if measured["median_s"] != value:
             raise ValueError(f"Recorded reference timing disagrees with samples for {name}")
-    return document
+    return doc
 
 
 def parser(*, require_reference=True):
@@ -440,36 +341,32 @@ def parser(*, require_reference=True):
     return cli
 
 
+def check_inputs(args):
+    if not 1 <= args.port <= 65534 or args.health_timeout <= 0:
+        raise ValueError("--port must be in 1..65534 and --health-timeout must be positive")
+    for key in ("repo", "model", "reference"):
+        path = getattr(args, key)
+        if path is not None and not path.is_dir():
+            raise ValueError(f"--{key} must be an existing directory")
+    commit = SPEC["revision"]
+    rev = subprocess.run(["git", "-C", args.repo, "rev-parse", "--verify", f"{commit}^{{commit}}"],
+                         capture_output=True, text=True, timeout=30)
+    if rev.returncode or rev.stdout.strip() != commit:
+        raise ValueError(f"--repo does not contain the pinned baseline commit {commit}")
+    if args.reference:
+        return reference_static(args.reference)
+
+
 def validate_arguments(arguments):
     args = parser().parse_args(arguments)
-    repo = args.repo.resolve(strict=True)
-    model = args.model.resolve(strict=True)
-    reference = args.reference.resolve(strict=True)
-    if not repo.is_dir():
-        raise ValueError("--repo must be an existing vLLM-Omni checkout directory")
-    if not model.is_dir():
-        raise ValueError("--model must be an existing local MiniMax-H3 model directory")
-    missing = sorted(name for name in SPEC["model_sha256"] if not (model / name).is_file())
-    if missing:
-        raise ValueError(
-            f"--model lacks {len(missing)} pinned asset(s), e.g. {missing[:3]}")
-    if not reference.is_dir():
-        raise ValueError("--reference must be an existing reference directory")
-    if not 1 <= args.port <= 65534:
-        raise ValueError("--port must be in 1..65534")
-    if args.health_timeout <= 0:
-        raise ValueError("--health-timeout must be positive")
-    document = reference_static(reference)
-    commit = document["build"]["commit"]
-    rev = subprocess.run(
-        ["git", "-C", str(repo), "rev-parse", "--verify", f"{commit}^{{commit}}"],
-        capture_output=True, text=True, timeout=30, check=False)
-    if rev.returncode != 0 or rev.stdout.strip() != commit:
-        raise ValueError(f"--repo does not contain the pinned baseline commit {commit}")
-    reference_files = collect_tree_hashes(reference)
-    return {"repo": str(repo), "model": str(model), "reference": str(reference),
-            "tier": args.tier, "port": args.port, "health_timeout": args.health_timeout,
-            "reference_files": reference_files}
+    check_inputs(args)
+    for name in SPEC["model_sha256"]:
+        if not (args.model / name).is_file():
+            raise ValueError(f"--model lacks pinned asset {name}")
+    return {"repo": str(args.repo.resolve()), "model": str(args.model.resolve()),
+            "reference": str(args.reference.resolve()), "tier": args.tier, "port": args.port,
+            "health_timeout": args.health_timeout,
+            "reference_files": collect_tree_hashes(args.reference)}
 
 
 def arguments(candidate, output, settings):
@@ -481,22 +378,15 @@ def arguments(candidate, output, settings):
 
 
 def _verify_snapshot(output, candidate):
-    snapshot = output / "snapshot"
-    identity_path = output / "identity.json"
-    if not identity_path.is_file():
+    identity = json.loads((output / "identity.json").read_bytes())
+    if not isinstance(identity, dict) or set(identity) != {"candidate.py", *TASK_FILES}:
         raise ValueError("Missing evaluated source identities")
-    identity = json.loads(identity_path.read_text(encoding="utf-8"))
-    required = {"candidate.py", *TASK_FILES}
-    if not isinstance(identity, dict) or not required <= identity.keys():
-        raise ValueError("Missing evaluated source identities")
-    if identity.get("candidate.py") != sha_file(candidate):
+    if identity["candidate.py"] != sha_file(candidate):
         raise ValueError("Task result is bound to another candidate")
-    for name, expected in identity.items():
-        path = snapshot / name
-        if path.parent != snapshot or not path.is_file() or sha_file(path) != expected:
-            raise ValueError("Evaluated source snapshot changed")
-        if name != "candidate.py" and sha_file(TASK_DIR / name) != expected:
-            raise ValueError("Evaluated task differs from the frozen task")
+    if collect_tree_hashes(output / "snapshot") != identity:
+        raise ValueError("Evaluated source snapshot changed")
+    if any(sha_file(TASK_DIR / name) != identity[name] for name in TASK_FILES):
+        raise ValueError("Evaluated task differs from the frozen task")
 
 
 def audio_digest(mp4):
@@ -522,33 +412,12 @@ def audio_digest(mp4):
     return digest
 
 
-def reference_layout(reference, name, digest):
-    """Use the retained first timed run, not a candidate's claimed dimensions."""
-    raw = Path(reference) / "raw" / f"{name}_measure.json"
-    try:
-        data = json.loads(raw.read_bytes())
-        first = data["runs"][0]["mp4"]
-    except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
-        raise ValueError(f"Missing or invalid reference measurement for {name}") from error
-    if data.get("scenario") != name or audio_digest(first) != digest:
-        raise ValueError(f"Invalid reference media for {name}")
-    layout = first["layout"]
-    request = SPEC["request"]
-    if (layout.get("width") != request["width"] or layout.get("height") != request["height"]
-            or layout.get("fps") != str(scenario(name)["fps"] or 24)
-            or type(layout.get("frames")) is not int or layout["frames"] <= 0
-            or scenario(name)["num_frames"] not in (None, layout["frames"])):
-        raise ValueError(f"Wrong reference video layout for {name}")
-    return layout
-
-
-def scenario_measurement(output, name, reference):
-    layout = reference["layouts"][name]
-    reference_audio = reference["audio_sha256"]
+def read_measurement(output, name, digest, layout=None):
+    """Validate both phases against the same evidence; derive layout only for a reference."""
     path = output / "raw" / f"{name}_measure.json"
     if not path.is_file():
         raise ValueError(f"Missing measurement evidence for scenario {name}")
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_bytes())
     if not isinstance(data, dict) or data.get("scenario") != name:
         raise ValueError(f"Measurement evidence does not belong to scenario {name}")
     measurement = SPEC["measurement"]
@@ -556,112 +425,109 @@ def scenario_measurement(output, name, reference):
     if (not isinstance(warmups, list) or not isinstance(runs, list)
             or len(warmups) != measurement["warmups"]
             or len(runs) != measurement["runs"]):
-        return None
+        return None, layout
+    if layout is None:
+        first = runs[0].get("mp4") if isinstance(runs[0], dict) else None
+        if audio_digest(first) != digest:
+            raise ValueError(f"Invalid reference media for {name}")
+        layout = first["layout"]
+        request, spec = SPEC["request"], SCENARIOS[name]
+        if (layout.get("width") != request["width"] or layout.get("height") != request["height"]
+                or layout.get("fps") != str(spec["fps"] or 24)
+                or type(layout.get("frames")) is not int or layout["frames"] <= 0
+                or layout["frames"] != SPEC["quality"]["expected_frames"][name]):
+            raise ValueError(f"Wrong reference video layout for {name}")
     for record in (*warmups, *runs):
         mp4 = record.get("mp4") if isinstance(record, dict) else None
-        if not isinstance(mp4, dict) or mp4.get("valid_decode") is not True:
-            return None
+        if audio_digest(mp4) != digest or mp4.get("layout") != layout:
+            return None, layout
         if record.get("rc") != 0 or record.get("http_code") != 200:
             raise ValueError(f"Timing evidence for {name} has an invalid response")
-        if audio_digest(mp4) != reference_audio[name] or mp4.get("layout") != layout:
-            return None
-    samples = []
-    for record in runs:
-        value = record.get("e2e_s")
-        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
-            raise ValueError(f"Invalid timing sample for {name}")
-        samples.append(float(value))
-    return {"median_s": statistics.median(samples), "samples_s": samples}
+    samples = [metric_value(r.get("e2e_s")) for r in runs]
+    if min(samples) <= 0:
+        raise ValueError(f"Invalid timing sample for {name}")
+    return {"median_s": statistics.median(samples), "samples_s": samples}, layout
 
 
-def _quality_runs(output, name):
-    """Read the consecutive quality runs retained by the measurement process."""
-    runs = {}
-    for index in (1, 2):
-        path = output / "raw" / f"{name}_quality{index}.json"
-        if not path.is_file():
-            break
-        record = json.loads(path.read_text(encoding="utf-8"))
-        entries = record.get("runs") if isinstance(record, dict) else None
-        if (not isinstance(entries, list) or len(entries) != 1
-                or not isinstance(entries[0], dict)
-                or record.get("scenario") != name):
-            raise ValueError(f"Invalid quality run {index} for {name}")
-        runs[index] = entries[0]
-    return runs
+def quality_decision(thresholds, name, reference, records, metrics):
+    """Use identical media and metric rules during measurement and offline replay."""
+    layout = reference["layouts"][name]
+    valid = [r["mp4"].get("valid_decode") is True and r["mp4"].get("layout") == layout
+             for r in records]
+    if valid in ([False], [True, False]):
+        return {"failure": "candidate_failure", "determinism_psnr_db": None, "psnr_db": None,
+                "ssim": None, "passed": False, "reasons": ["invalid_output"]}
+    if valid != [True, True] or metrics.get("failure"):
+        raise ValueError(f"Quality rejection for {name} disagrees with run evidence")
+    if any(r.get("rc") != 0 or r.get("http_code") != 200 for r in records):
+        raise ValueError(f"Invalid quality response for {name}")
+    scores = {k: metrics.get(k) for k in ("determinism_psnr_db", "psnr_db", "ssim")}
+    try:
+        for key, value in scores.items():
+            number = metric_value(value, allow_inf=key != "ssim")
+            if not (-1 <= number <= 1 if key == "ssim" else number >= 0):
+                raise ValueError(f"{key} out of range")
+    except ValueError as error:
+        raise ValueError(f"Invalid quality metric for {name}: {error}") from None
+    audio_ok = all(audio_digest(r["mp4"]) == reference["audio_sha256"][name] for r in records)
+    reasons = quality_reasons(thresholds, **scores, audio_ok=audio_ok)
+    return {**scores, "passed": not reasons, "reasons": reasons}
 
 
 def _evaluate_quality(output, tier, reference):
-    path = output / "quality.json"
-    if not path.is_file():
-        raise ValueError("Missing quality evidence")
-    document = json.loads(path.read_text(encoding="utf-8"))
-    tiers = SPEC["quality"]["tiers"]
-    if tier not in tiers:
-        raise ValueError(f"unknown quality tier '{tier}'")
-    thresholds = tiers[tier]
-    if (document.get("dataset") != SPEC["quality"]["dataset"]
-            or document.get("tier") != tier
-            or document.get("thresholds") != thresholds):
+    doc = json.loads((output / "quality.json").read_bytes())
+    policy = {"dataset": SPEC["quality"]["dataset"], "tier": tier,
+              "thresholds": SPEC["quality"]["tiers"][tier]}
+    if any(doc.get(k) != v for k, v in policy.items()):
         raise ValueError("Quality evidence does not match the frozen policy")
-    scenarios = document.get("scenarios")
-    if not isinstance(scenarios, dict) or set(scenarios) != set(scenario_ids()):
+    scenarios = doc.get("scenarios")
+    if not isinstance(scenarios, dict) or set(scenarios) != set(SCENARIOS):
         raise ValueError("Quality evidence does not cover every scenario")
-    result = {}
-    for name in scenario_ids():
-        entry = scenarios[name]
-        if not isinstance(entry, dict):
-            raise ValueError(f"Invalid quality evidence for {name}")
-        runs = _quality_runs(output, name)
-        if entry.get("failure") == "candidate_failure":
-            if entry.get("passed") is not False or entry.get("reasons") != ["invalid_output"]:
-                raise ValueError(f"Quality rejection for {name} is inconsistent")
-            valid = [r["mp4"].get("valid_decode") is True
-                     and r["mp4"].get("layout") == reference["layouts"][name]
-                     for r in runs.values()]
-            if valid not in ([False], [True, False]):
-                raise ValueError(f"Quality rejection for {name} disagrees with run evidence")
-            result[name] = {"determinism_psnr_db": None, "psnr_db": None, "ssim": None,
-                            "passed": False, "reasons": ["invalid_output"]}
-            continue
-        if set(runs) != {1, 2}:
-            raise ValueError(f"Missing quality runs for {name}")
-        for index, run in runs.items():
-            if (run.get("mp4", {}).get("valid_decode") is not True
-                    or run["mp4"].get("layout") != reference["layouts"][name]):
+    results = {}
+    for name, entry in scenarios.items():
+        records = []
+        for index in (1, 2):
+            path = output / "raw" / f"{name}_quality{index}.json"
+            if not path.exists():
+                continue
+            raw = json.loads(path.read_bytes())
+            runs = raw.get("runs")
+            if (raw.get("scenario") != name or not isinstance(runs, list) or len(runs) != 1
+                    or len(records) != index - 1 or not isinstance(runs[0], dict)):
                 raise ValueError(f"Invalid quality run {index} for {name}")
-            if run.get("rc") != 0 or run.get("http_code") != 200:
-                raise ValueError(f"Invalid quality response for {name} run {index}")
-        audio_ok = all(audio_digest(run["mp4"]) == reference["audio_sha256"][name]
-                       for run in runs.values())
-        determinism = entry.get("determinism_psnr_db")
-        psnr = entry.get("psnr_db")
-        ssim = entry.get("ssim")
-        try:
-            determinism_value = metric_value(determinism, allow_inf=True)
-            psnr_value = metric_value(psnr, allow_inf=True)
-            ssim_value = metric_value(ssim)
-        except ValueError as error:
-            raise ValueError(f"Invalid quality metric for {name}: {error}") from None
-        if determinism_value < 0:
-            raise ValueError(f"Invalid determinism PSNR for {name}")
-        if psnr_value < 0:
-            raise ValueError(f"Invalid PSNR for {name}")
-        if not -1 <= ssim_value <= 1:
-            raise ValueError(f"Invalid SSIM for {name}")
-        reasons = quality_reasons(
-            thresholds, determinism_psnr_db=determinism, psnr_db=psnr, ssim=ssim,
-            audio_ok=audio_ok)
-        passed = not reasons
-        if entry.get("passed") is not passed or entry.get("reasons") != reasons:
+            records.extend(runs)
+        if not isinstance(entry, dict) or type(entry.get("passed")) is not bool:
+            raise ValueError(f"Invalid quality decision for {name}")
+        decision = quality_decision(policy["thresholds"], name, reference, records, entry)
+        if not decision.items() <= entry.items():
             raise ValueError(f"Quality decision for {name} disagrees with its metrics")
-        result[name] = {"determinism_psnr_db": determinism, "psnr_db": psnr, "ssim": ssim,
-                        "passed": passed, "reasons": reasons}
-    passed = all(entry["passed"] for entry in result.values())
-    if document.get("passed") is not passed:
+        decision.pop("failure", None)
+        results[name] = decision
+    passed = all(entry["passed"] for entry in results.values())
+    if doc.get("passed") is not passed:
         raise ValueError("Overall quality decision disagrees with scenario evidence")
-    return {"dataset": document["dataset"], "tier": tier, "thresholds": thresholds,
-            "scenarios": result, "passed": passed}
+    return {**policy, "scenarios": results, "passed": passed}
+
+
+def timing_gate(output, reference):
+    scenarios, failed = {}, []
+    for name in SCENARIOS:
+        sample, _ = read_measurement(output, name, reference["audio_sha256"][name],
+                                     reference["layouts"][name])
+        if not sample:
+            failed.append(name)
+            scenarios[name] = {"failure": "candidate_failure"}
+            continue
+        ratio = sample["median_s"] / reference["e2e"][name]
+        scenarios[name] = {**sample, "ratio": ratio, "over_cap": ratio / SPEC["measurement"]["cap"]}
+    if failed:
+        return {"scenarios": scenarios, "reason": "invalid_output_" + ",".join(sorted(failed)),
+                "speedup": None, "gate_ratio": None, "violations": []}
+    gate = max(s["over_cap"] for s in scenarios.values())
+    violations = sorted(n for n, entry in scenarios.items() if entry["over_cap"] > 1)
+    return {"scenarios": scenarios, "gate_ratio": gate, "speedup": 1 / gate,
+            "violations": violations,
+            "reason": "cap_exceeded_" + ",".join(violations) if violations else None}
 
 
 def evaluate(output, candidate, settings):
@@ -679,49 +545,21 @@ def evaluate(output, candidate, settings):
         raise ValueError("Missing frozen reference files")
     if collect_tree_hashes(reference) != reference_files:
         raise ValueError("Frozen reference changed")
-    reference_e2e = reference_doc["e2e"]
-    cap = SPEC["measurement"]["cap"]
-    scenarios = {}
-    failed = []
-    for name in scenario_ids():
-        measured = scenario_measurement(output, name, reference_doc)
-        if measured is None:
-            failed.append(name)
-            scenarios[name] = {"failure": "candidate_failure"}
-            continue
-        ratio = measured["median_s"] / reference_e2e[name]
-        scenarios[name] = {**measured, "ratio": ratio, "over_cap": ratio / cap}
-    base = {"revision": reference_doc["build"]["commit"],
-            "candidate_sha256": sha_file(candidate),
-            "patch_sha256": sha_bytes(patch),
-            "reference_sha256": reference_files["reference.json"],
-            "scenarios": scenarios}
-    if failed:
-        return {**base, "status": "candidate_failure", "verdict": "FAIL",
-                "reason": "invalid_output_" + ",".join(sorted(failed)), "score": None,
-                "speedup": None, "gate_ratio": None, "eligible": False,
-                "quality_passed": None, "violations": []}
-    gate_ratio = max(scenarios[name]["over_cap"] for name in scenario_ids())
-    violations = sorted(name for name in scenario_ids()
-                        if scenarios[name]["over_cap"] > 1.0)
-    speedup = 1.0 / gate_ratio
-    if violations:
-        return {**base, "status": "candidate_failure", "verdict": "FAIL",
-                "reason": "cap_exceeded_" + ",".join(violations), "score": None,
-                "speedup": speedup, "gate_ratio": gate_ratio, "eligible": False,
-                "quality_passed": None, "violations": violations}
-    quality = _evaluate_quality(output, settings["tier"], reference_doc)
-    if not quality["passed"]:
-        failed_quality = sorted(name for name, entry in quality["scenarios"].items()
-                                if not entry["passed"])
-        return {**base, "status": "candidate_failure", "verdict": "FAIL",
-                "reason": "quality_rejected_" + ",".join(failed_quality), "score": None,
-                "speedup": speedup, "gate_ratio": gate_ratio, "eligible": False,
-                "quality_passed": False, "violations": [], "quality": quality}
-    return {**base, "status": "completed", "verdict": "PASS", "reason": "completed",
-            "score": speedup, "speedup": speedup, "gate_ratio": gate_ratio,
-            "eligible": bool(patch) and speedup > 1.0, "quality_passed": True,
-            "violations": [], "quality": quality}
+    result = {"revision": reference_doc["build"]["commit"], "candidate_sha256": sha_file(candidate),
+              "patch_sha256": hashlib.sha256(patch).hexdigest(),
+              "reference_sha256": reference_files["reference.json"], "quality_passed": None,
+              **timing_gate(output, reference_doc)}
+    if not result["reason"]:
+        quality = _evaluate_quality(output, settings["tier"], reference_doc)
+        result.update(quality=quality, quality_passed=quality["passed"])
+        rejected = sorted(n for n, item in quality["scenarios"].items() if not item["passed"])
+        if rejected:
+            result["reason"] = "quality_rejected_" + ",".join(rejected)
+    if result["reason"]:
+        return {**result, "status": "candidate_failure", "verdict": "FAIL",
+                "score": None, "eligible": False}
+    return {**result, "status": "completed", "verdict": "PASS", "reason": "completed",
+            "score": result["speedup"], "eligible": bool(patch) and result["speedup"] > 1}
 
 
 def _reproduce_static_failure(candidate, settings):
@@ -738,8 +576,6 @@ def _reproduce_static_failure(candidate, settings):
             serve_overrides(engine)
     except PatchError as error:
         return error.reason
-    except ServeOverrideError:
-        return "invalid_serve_override"
     return None
 
 

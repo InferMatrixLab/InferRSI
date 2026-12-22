@@ -81,6 +81,7 @@
   "quality": {
     "dataset": "minimax-h3-t2va-8step-209f-20261204",
     "default_tier": "strict",
+    "expected_frames": {"8step": 209, "50step": 124},
     "tiers": {
       "strict": {
         "psnr_db": 40.0,

@@ -1,13 +1,13 @@
 """Device-free contract tests for the MiniMax-H3 T2VA benchmark package."""
 
 import hashlib
-import importlib.util
 import json
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -19,7 +19,6 @@ NAME = "minimax-h3-t2va"
 TASK = Path(str(task_resources(NAME)))
 SPEC = json.loads((TASK / "task.json").read_bytes())
 PROTOCOL = load_task_module(NAME, "optimization")
-TASK_DIGEST = hashlib.sha256((TASK / "optimization.py").read_bytes()).hexdigest()
 SCENARIOS = [item["id"] for item in SPEC["scenarios"]]
 AUDIO = {name: hashlib.sha256(("pcm-" + name).encode()).hexdigest() for name in SCENARIOS}
 NPU_DEVICES = ["npu:0", "npu:1", "npu:2", "npu:3"]
@@ -28,22 +27,10 @@ FIXED_REVISION = "ddb644a2d157af48fbddad33ca4e112cd8918763"
 FIXED_MODEL_REVISION = "12253298adb81e36757eabebb81d2ba1c0cc70cc"
 
 
-def load_benchmark(task):
-    """Load benchmark.py against its own directory, isolated from other optimization modules."""
-    path = task / "benchmark.py"
-    saved_path = list(sys.path)
-    saved = sys.modules.pop("optimization", None)
-    try:
-        sys.path.insert(0, str(task))
-        spec = importlib.util.spec_from_file_location("minimax_h3_t2va_benchmark_test", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    finally:
-        sys.path[:] = saved_path
-        sys.modules.pop("optimization", None)
-        if saved is not None:
-            sys.modules["optimization"] = saved
-    return module
+@pytest.fixture
+def bench(monkeypatch):
+    monkeypatch.setitem(sys.modules, "optimization", PROTOCOL)
+    return load_task_module(NAME, "benchmark")
 
 
 def sha(path):
@@ -73,44 +60,15 @@ def git_repo(path):
 
 def repo_patch(repo, edits):
     for rel, content in edits.items():
-        target = repo / rel
-        if content is None:
-            target.unlink()
-        else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-    diff = subprocess.check_output(
-        ["git", "-C", str(repo), "diff", "--cached", "--no-renames"], text=True)
-    subprocess.run(["git", "-C", str(repo), "reset", "-q", "--hard"], check=True)
-    subprocess.run(["git", "-C", str(repo), "clean", "-qfd"], check=True)
-    return diff
+        (repo / rel).write_text(content, encoding="utf-8")
+    subprocess.run(["git", "add", "--", *edits], cwd=repo, check=True)
+    return subprocess.check_output(["git", "diff", "--cached", "--no-renames"], cwd=repo, text=True)
 
 
-def task_copy(root, commit):
-    """A frozen copy of the task pinned to a synthetic repository commit."""
-    target = root / "task"
-    target.mkdir(parents=True)
-    for name in PROTOCOL.TASK_FILES:
-        shutil.copyfile(TASK / name, target / name)
-    document = json.loads((target / "task.json").read_bytes())
-    document["revision"] = commit
-    write_json(target / "task.json", document)
-    return target
-
-
-def make_model(root):
-    for name in PROTOCOL.SPEC["model_sha256"]:
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"weights")
-    return root
-
-
-def make_reference(root, task, commit, *, e2e=None, **overrides):
+def make_reference(root, commit):
     reference = root / "reference"
     videos = {}
-    e2e = e2e or {"8step": 100.0, "50step": 200.0}
+    e2e = {"8step": 100.0, "50step": 200.0}
     for name in SCENARIOS:
         rel = f"reference/{name}_run1.mp4"
         (reference / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -133,26 +91,19 @@ def make_reference(root, task, commit, *, e2e=None, **overrides):
         "reference_videos": videos,
         "audio_sha256": dict(AUDIO),
     }
-    document.update(overrides)
     write_json(reference / "reference.json", document)
     return reference
 
 
 def run_record(e2e, scenario, valid=True, audio_sha256=None):
-    record = {"e2e_s": e2e, "rc": 0, "http_code": 200, "stderr": "",
-              "mp4": {"exists": True, "size_bytes": 10, "valid_decode": valid,
-                      "streams": [], "error": None, "has_video": True, "has_audio": valid,
-                      "audio_sha256": None, "audio": None, "layout": None}}
-    if valid:
-        audio = {"channels": 1, "sample_rate": 48000, "layout": "mono",
-                 "samples": 48000, "complete": True}
-        record["mp4"].update({
-            "audio_sha256": audio_sha256 or AUDIO[scenario],
-            "audio": audio,
-            "layout": {"width": 1344, "height": 768, "fps": "24", "frames": 209,
-                       "sample_rate": 48000, "channels": 1, "channel_layout": "mono"},
-        })
-    return record
+    media = {"valid_decode": valid, "has_video": True, "has_audio": valid,
+             "audio_sha256": audio_sha256 or AUDIO[scenario],
+             "audio": {"channels": 1, "sample_rate": 48000, "layout": "mono",
+                       "samples": 48000, "complete": True},
+             "layout": {"width": 1344, "height": 768, "fps": "24",
+                        "frames": 209 if scenario == "8step" else 124,
+                        "sample_rate": 48000, "channels": 1, "channel_layout": "mono"}}
+    return {"e2e_s": e2e, "rc": 0, "http_code": 200, "mp4": media}
 
 
 def quality_entry(psnr=45.0, ssim=0.995, determinism="inf", audio_ok=True):
@@ -169,51 +120,6 @@ def invalid_quality_entry():
             "ssim": None, "passed": False, "reasons": ["invalid_output"]}
 
 
-def build_measurement(task, directory, candidate_text, patch, medians, *, quality=None,
-                      raw_runs=None, quality_runs=None):
-    directory.mkdir(parents=True, exist_ok=True)
-    candidate = directory / "candidate.py"
-    candidate.write_text(candidate_text, encoding="utf-8")
-    measurement = directory / "measurement"
-    snapshot = measurement / "snapshot"
-    snapshot.mkdir(parents=True)
-    shutil.copyfile(candidate, snapshot / "candidate.py")
-    for name in PROTOCOL.TASK_FILES:
-        shutil.copyfile(task / name, snapshot / name)
-    identity = {path.name: sha(path) for path in sorted(snapshot.iterdir())}
-    write_json(measurement / "identity.json", identity)
-    (measurement / "engine.patch").write_bytes(patch)
-    raw = measurement / "raw"
-    raw.mkdir()
-    for name in SCENARIOS:
-        runs = raw_runs.get(name) if raw_runs else None
-        if runs is None:
-            runs = [run_record(value, name) for value in medians[name]]
-        document = {"scenario": name, "warmups": [run_record(30.0, name)], "runs": runs}
-        if not all(run.get("mp4", {}).get("valid_decode") for run in runs):
-            document["failure"] = "candidate_failure"
-        write_json(raw / f"{name}_measure.json", document)
-    scenarios = {}
-    for name in SCENARIOS:
-        entry = dict((quality or {}).get(name) or quality_entry())
-        if quality_runs is not None:
-            records = quality_runs.get(name) or [run_record(1.0, name), run_record(1.0, name)]
-        elif entry.get("failure") == "candidate_failure":
-            entry = invalid_quality_entry()
-            records = [run_record(1.0, name, valid=False)]
-        else:
-            records = [run_record(1.0, name), run_record(1.0, name)]
-        for index, record in enumerate(records, 1):
-            write_json(raw / f"{name}_quality{index}.json",
-                       {"scenario": name, "runs": [record]})
-        scenarios[name] = {"reference_video": f"reference/{name}_run1.mp4", **entry}
-    write_json(measurement / "quality.json", {
-        "dataset": SPEC["quality"]["dataset"], "tier": "strict",
-        "thresholds": SPEC["quality"]["tiers"]["strict"], "scenarios": scenarios,
-        "passed": all(entry["passed"] for entry in scenarios.values())})
-    return candidate
-
-
 def settings_for(task, reference, repo, model, *extra):
     digest = sha(task / "optimization.py")
     return run_task_protocol(
@@ -225,11 +131,19 @@ def settings_for(task, reference, repo, model, *extra):
 @pytest.fixture
 def engine(tmp_path, monkeypatch):
     repo, commit = git_repo(tmp_path / "repo")
-    task = task_copy(tmp_path, commit)
+    task = tmp_path / "task"
+    task.mkdir()
+    for name in PROTOCOL.TASK_FILES:
+        shutil.copyfile(TASK / name, task / name)
+    write_json(task / "task.json", {**SPEC, "revision": commit})
     monkeypatch.setitem(PROTOCOL.SPEC, "revision", commit)
     monkeypatch.setattr(PROTOCOL, "TASK_DIR", task)
-    model = make_model(tmp_path / "model")
-    reference = make_reference(tmp_path, task, commit)
+    model = tmp_path / "model"
+    for name in PROTOCOL.SPEC["model_sha256"]:
+        path = model / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"weights")
+    reference = make_reference(tmp_path, commit)
     return tmp_path, repo, commit, task, model, reference
 
 
@@ -307,332 +221,220 @@ def test_validate_arguments_freezes_the_reference_and_arguments(engine):
     assert "--output-dir" in argv and "--reference" in argv and "--tier" in argv
 
 
-@pytest.mark.parametrize("damage,message", [
-    ("workload", "another workload"),
-    ("video", "missing retained reference video"),
-    ("commit", "pinned baseline build commit"),
-    ("e2e", "finite positive e2e"),
-    ("inflated", "reference timing"),
-    ("incomplete", "reference measurement"),
-    ("model_revision", "another model revision"),
-    ("devices", "exactly 4"),
-    ("runtime", "provenance field runtime_id"),
-    ("audio", "decoded PCM sha256"),
-    ("serve_args", "serve_args disagree"),
+@pytest.mark.parametrize("key,value,message", [
+    ("workload_sha256", "0" * 64, "another workload"),
+    ("build.commit", "1" * 40, "pinned baseline build commit"),
+    ("e2e.50step", 0, "finite positive e2e"),
+    ("e2e.50step", 2000, "reference timing"),
+    ("model_revision", "0" * 40, "another model revision"),
+    ("devices", NPU_DEVICES[:3], "exactly 4"),
+    ("runtime_id", None, "provenance field runtime_id"),
+    ("audio_sha256.8step", "not-a-digest", "decoded PCM sha256"),
+    ("serve_args.num-gpus", "2", "serve_args disagree"),
 ])
-def test_validate_arguments_rejects_a_broken_reference(engine, damage, message):
-    _, repo, commit, task, model, reference = engine
-    document = json.loads((reference / "reference.json").read_bytes())
-    if damage == "workload":
-        document["workload_sha256"] = "0" * 64
-    elif damage == "video":
-        (reference / "reference/8step_run1.mp4").unlink()
-    elif damage == "commit":
-        document["build"]["commit"] = "1" * 40
-    elif damage == "e2e":
-        document["e2e"]["50step"] = 0
-    elif damage == "inflated":
-        document["e2e"]["50step"] *= 10
-    elif damage == "incomplete":
-        path = reference / "raw/50step_measure.json"
-        raw = json.loads(path.read_bytes())
-        raw["runs"].pop()
-        write_json(path, raw)
-    elif damage == "model_revision":
-        document["model_revision"] = "0" * 40
-    elif damage == "devices":
-        document["devices"] = NPU_DEVICES[:3]
-    elif damage == "runtime":
-        del document["runtime_id"]
-    elif damage == "audio":
-        document["audio_sha256"]["8step"] = "not-a-digest"
-    elif damage == "serve_args":
-        document["serve_args"] = {**document["serve_args"], "num-gpus": "2"}
-    if damage != "video":
-        write_json(reference / "reference.json", document)
+def test_invalid_reference(engine, key, value, message):
+    _, repo, _, task, model, reference = engine
+    path = reference / "reference.json"
+    original = path.read_bytes()
+    document = json.loads(original)
+    section, _, field = key.rpartition(".")
+    target = document[section] if section else document
+    target[field] = value
+    write_json(path, document)
     with pytest.raises(ValueError, match=message):
         settings_for(task, reference, repo, model)
-    if damage == "commit":
-        # The pinned commit must be the task revision, not just any commit.
-        document["build"]["commit"] = commit
-        write_json(reference / "reference.json", document)
-        assert settings_for(task, reference, repo, model)["repo"] == str(repo.resolve())
+    path.write_bytes(original)
+    assert settings_for(task, reference, repo, model)["repo"] == str(repo.resolve())
 
 
-def test_complete_candidate_is_recomputed_and_assessed(engine):
-    tmp_path, repo, commit, task, model, reference = engine
+def test_missing_reference_inputs(engine):
+    _, repo, _, task, model, reference = engine
+    path = reference / "raw/50step_measure.json"
+    raw = json.loads(path.read_bytes())
+    raw["runs"].pop()
+    write_json(path, raw)
+    with pytest.raises(ValueError, match="reference measurement"):
+        settings_for(task, reference, repo, model)
+    (reference / "reference/8step_run1.mp4").unlink()
+    with pytest.raises(ValueError, match="missing retained reference video"):
+        settings_for(task, reference, repo, model)
+
+
+def test_wrong_frame_count_cannot_become_the_reference(engine):
+    _, repo, _, task, model, reference = engine
+    path = reference / "raw/50step_measure.json"
+    raw = json.loads(path.read_bytes())
+    for record in raw["warmups"] + raw["runs"]:
+        record["mp4"]["layout"]["frames"] = 1
+    write_json(path, raw)
+    with pytest.raises(ValueError, match="Wrong reference video layout for 50step"):
+        settings_for(task, reference, repo, model)
+
+
+@pytest.fixture
+def measured(engine, bench):
+    root, repo, commit, task, model, reference = engine
     settings = settings_for(task, reference, repo, model)
-    patch = "diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
-    candidate = build_measurement(
-        task, tmp_path / "attempt", repr(patch), patch.encode(),
-        {"8step": [90.0, 90.0, 90.0], "50step": [180.0, 180.0, 180.0]})
-    result = PROTOCOL.evaluate(tmp_path / "attempt" / "measurement", candidate, settings)
+    attempt = root / "attempt"
+    output = attempt / "measurement"
+
+    def make(*, patch="diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n", medians=(90., 180.),
+             quality=None, repeats=None, runs=None):
+        output.mkdir(parents=True)
+        candidate = attempt / "candidate.py"
+        candidate.write_text(repr(patch), encoding="utf-8")
+        bench.write_snapshot(output, candidate)
+        (output / "engine.patch").write_bytes(patch.encode())
+        raw, entries = output / "raw", {}
+        for name, value in zip(SCENARIOS, medians, strict=True):
+            samples = runs if name == "8step" and runs else [run_record(value, name)] * 3
+            write_json(raw / f"{name}_measure.json", {
+                "scenario": name, "warmups": [run_record(30., name)], "runs": samples})
+            records = repeats if name == "50step" and repeats else [run_record(1., name)] * 2
+            for i, record in enumerate(records, 1):
+                write_json(raw / f"{name}_quality{i}.json", {"scenario": name, "runs": [record]})
+            entries[name] = quality if name == "50step" and quality else quality_entry()
+        write_json(output / "quality.json", {
+            "dataset": SPEC["quality"]["dataset"], "tier": "strict", "scenarios": entries,
+            "thresholds": SPEC["quality"]["tiers"]["strict"],
+            "passed": all(entry["passed"] for entry in entries.values())})
+        return candidate
+
+    def assess(result):
+        write_json(output / "result.json", result)
+        accepted = result["status"] == "completed"
+        execution = {"status": "completed" if accepted else "failed",
+                     "returncode": 0 if accepted else 2}
+        return run_task_protocol(task, sha(task / "optimization.py"), "assess", directory=attempt,
+                                 settings=settings, execution=execution)
+
+    return make, lambda c: PROTOCOL.evaluate(output, c, settings), assess, commit
+
+
+@pytest.mark.parametrize("patch,medians,ratio,eligible", [
+    ("change", (90, 180), .9, True), ("change", (65, 190), .95, True),
+    ("change", (100, 180), 1., False), ("", (95, 190), .95, False)])
+def test_scoring_replay(measured, patch, medians, ratio, eligible):
+    make, evaluate, assess, commit = measured
+    options = {} if patch else {"patch": ""}
+    result = evaluate(make(medians=medians, **options))
     assert result["status"] == "completed" and result["verdict"] == "PASS"
-    assert result["revision"] == commit
-    assert result["gate_ratio"] == pytest.approx(0.9)
-    assert result["score"] == pytest.approx(1 / 0.9)
-    assert result["speedup"] == pytest.approx(1 / 0.9)
-    assert result["quality_passed"] is True and result["eligible"] is True
-    write_json(tmp_path / "attempt/measurement/result.json", result)
-    assessed = run_task_protocol(
-        task, sha(task / "optimization.py"), "assess", directory=tmp_path / "attempt",
-        settings=settings, execution={"status": "completed", "returncode": 0})
-    assert assessed["status"] == "completed"
-    assert assessed["score"] == pytest.approx(1 / 0.9)
-    assert "measurement/result.json" in assessed["evidence_files"]
-    assert "measurement/raw/8step_measure.json" in assessed["evidence_files"]
+    assert result["revision"] == commit and result["gate_ratio"] == pytest.approx(ratio)
+    assert result["score"] == result["speedup"] == pytest.approx(1 / ratio)
+    assert result["quality_passed"] is True and result["eligible"] is eligible
+    checked = assess(result)
+    assert checked["status"] == "completed" and checked["score"] == result["score"]
+    assert {"measurement/result.json", "measurement/raw/8step_measure.json"} <= set(
+        checked["evidence_files"])
 
 
-def test_empty_baseline_patch_is_completed_but_not_eligible(engine):
-    tmp_path, repo, _, task, model, reference = engine
-    settings = settings_for(task, reference, repo, model)
-    candidate = build_measurement(
-        task, tmp_path / "attempt", '""', b"",
-        {"8step": [95.0, 95.0, 95.0], "50step": [190.0, 190.0, 190.0]})
-    result = PROTOCOL.evaluate(tmp_path / "attempt" / "measurement", candidate, settings)
-    assert result["status"] == "completed" and result["score"] == pytest.approx(1 / 0.95)
-    assert result["eligible"] is False
-
-
-def test_cap_exceeded_and_quality_rejected_are_candidate_failures(engine):
-    tmp_path, repo, _, task, model, reference = engine
-    settings = settings_for(task, reference, repo, model)
-    patch = "diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
-    candidate = build_measurement(
-        task, tmp_path / "cap", repr(patch), patch.encode(),
-        {"8step": [101.0, 101.0, 101.0], "50step": [180.0, 180.0, 180.0]})
-    result = PROTOCOL.evaluate(tmp_path / "cap" / "measurement", candidate, settings)
-    assert result["status"] == "candidate_failure"
-    assert result["reason"] == "cap_exceeded_8step"
-    assert result["violations"] == ["8step"]
-    assert result["gate_ratio"] == pytest.approx(1.01)
+@pytest.mark.parametrize("medians,failed", [((101, 180), "8step"), ((80, 202), "50step")])
+def test_either_slow_scenario_rejects_the_patch(measured, medians, failed):
+    make, evaluate, assess, _ = measured
+    result = evaluate(make(medians=medians))
+    assert result["violations"] == [failed] and result["gate_ratio"] == pytest.approx(1.01)
     assert result["score"] is None and result["quality_passed"] is None
-    write_json(tmp_path / "cap/measurement/result.json", result)
-    assessed = run_task_protocol(
-        task, sha(task / "optimization.py"), "assess", directory=tmp_path / "cap",
-        settings=settings, execution={"status": "failed", "returncode": 2})
-    assert assessed["status"] == "candidate_failure"
-    assert assessed["reason"] == "cap_exceeded_8step"
-
-    quality = {name: quality_entry() for name in SCENARIOS}
-    quality["50step"] = quality_entry(psnr=35.0)
-    candidate = build_measurement(
-        task, tmp_path / "quality", repr(patch), patch.encode(),
-        {"8step": [90.0, 90.0, 90.0], "50step": [180.0, 180.0, 180.0]}, quality=quality)
-    result = PROTOCOL.evaluate(tmp_path / "quality" / "measurement", candidate, settings)
-    assert result["status"] == "candidate_failure"
-    assert result["reason"] == "quality_rejected_50step"
-    assert result["quality_passed"] is False and result["score"] is None
+    checked = assess(result)
+    assert checked["status"] == "candidate_failure"
+    assert checked["reason"] == "cap_exceeded_" + failed
 
 
-def test_invalid_output_is_a_candidate_failure(engine):
-    tmp_path, repo, _, task, model, reference = engine
-    settings = settings_for(task, reference, repo, model)
-    patch = "diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
-    runs = {"8step": [run_record(90.0, "8step"), run_record(90.0, "8step"),
-                      run_record(90.0, "8step", valid=False)]}
-    candidate = build_measurement(
-        task, tmp_path / "attempt", repr(patch), patch.encode(),
-        {"8step": [90.0] * 3, "50step": [180.0] * 3}, raw_runs=runs)
-    result = PROTOCOL.evaluate(tmp_path / "attempt" / "measurement", candidate, settings)
-    assert result["status"] == "candidate_failure"
+@pytest.mark.parametrize("field,bad", [("frames", 1), ("fps", "12"), ("sample_rate", 8000),
+                                       ("valid_decode", False), ("audio_sha256", "0" * 64)])
+def test_invalid_output_rejected_even_in_last_timed_run(measured, field, bad):
+    make, evaluate, _, _ = measured
+    runs = [run_record(90., "8step") for _ in range(3)]
+    mp4 = runs[-1]["mp4"]
+    target = mp4 if field in mp4 else mp4["layout"]
+    target[field] = bad
+    result = evaluate(make(runs=runs))
+    assert result["status"] == "candidate_failure" and result["score"] is None
     assert result["reason"] == "invalid_output_8step"
 
 
-def test_measurement_audio_mismatch_is_a_candidate_failure(engine):
-    tmp_path, repo, _, task, model, reference = engine
-    settings = settings_for(task, reference, repo, model)
-    patch = "diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
-    wrong = hashlib.sha256(b"other-pcm").hexdigest()
-    runs = {"8step": [run_record(90.0, "8step", audio_sha256=wrong)] * 3}
-    candidate = build_measurement(
-        task, tmp_path / "attempt", repr(patch), patch.encode(),
-        {"8step": [90.0] * 3, "50step": [180.0] * 3}, raw_runs=runs)
-    result = PROTOCOL.evaluate(tmp_path / "attempt" / "measurement", candidate, settings)
-    assert result["status"] == "candidate_failure"
-    assert result["reason"] == "invalid_output_8step"
-
-
-@pytest.mark.parametrize("field,bad", [("frames", 1), ("fps", "12"), ("sample_rate", 8000)])
-def test_layout_drift_fails_even_with_identical_pcm(engine, field, bad):
-    tmp_path, repo, _, task, model, reference = engine
-    settings = settings_for(task, reference, repo, model)
-    record = run_record(90.0, "8step")
-    record["mp4"]["layout"][field] = bad
-    candidate = build_measurement(
-        task, tmp_path / "attempt", '""', b"", {"8step": [90.0] * 3, "50step": [180.0] * 3},
-        raw_runs={"8step": [record] * 3})
-    result = PROTOCOL.evaluate(tmp_path / "attempt/measurement", candidate, settings)
-    assert result["reason"] == "invalid_output_8step" and result["score"] is None
-
-
-def test_swapped_scenario_evidence_is_rejected(engine):
-    tmp_path, repo, _, task, model, reference = engine
-    settings = settings_for(task, reference, repo, model)
-    patch = "diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
-    candidate = build_measurement(
-        task, tmp_path / "attempt", repr(patch), patch.encode(),
-        {"8step": [90.0] * 3, "50step": [180.0] * 3})
-    swapped = tmp_path / "attempt/measurement/raw/8step_measure.json"
-    document = json.loads(swapped.read_bytes())
-    document["scenario"] = "50step"
-    write_json(swapped, document)
+def test_swapped_scenario_evidence_is_rejected(measured):
+    make, evaluate, _, _ = measured
+    candidate = make()
+    path = candidate.parent / "measurement/raw/8step_measure.json"
+    write_json(path, {**json.loads(path.read_bytes()), "scenario": "50step"})
     with pytest.raises(ValueError, match="does not belong to scenario 8step"):
-        PROTOCOL.evaluate(tmp_path / "attempt" / "measurement", candidate, settings)
+        evaluate(candidate)
 
 
-def test_second_quality_failure_is_a_candidate_failure_not_conflict(engine):
-    tmp_path, repo, _, task, model, reference = engine
-    settings = settings_for(task, reference, repo, model)
-    patch = "diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
-    quality = {"50step": invalid_quality_entry()}
-    quality_runs = {"50step": [run_record(1.0, "50step"),
-                               run_record(1.0, "50step", valid=False)]}
-    candidate = build_measurement(
-        task, tmp_path / "attempt", repr(patch), patch.encode(),
-        {"8step": [90.0] * 3, "50step": [180.0] * 3},
-        quality=quality, quality_runs=quality_runs)
-    result = PROTOCOL.evaluate(tmp_path / "attempt" / "measurement", candidate, settings)
-    assert result["status"] == "candidate_failure"
-    assert result["reason"] == "quality_rejected_50step"
-    assert result["quality"]["scenarios"]["50step"]["reasons"] == ["invalid_output"]
-    write_json(tmp_path / "attempt/measurement/result.json", result)
-    assessed = run_task_protocol(
-        task, sha(task / "optimization.py"), "assess", directory=tmp_path / "attempt",
-        settings=settings, execution={"status": "failed", "returncode": 2})
-    assert assessed["status"] == "candidate_failure"
-
-
-def test_quality_rejection_requires_exactly_one_legal_failure_pattern(engine):
-    tmp_path, repo, _, task, model, reference = engine
-    settings = settings_for(task, reference, repo, model)
-    patch = "diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
-    quality = {"50step": invalid_quality_entry()}
-    (tmp_path / "both-valid").mkdir()
-    candidate = build_measurement(
-        task, tmp_path / "both-valid", repr(patch), patch.encode(),
-        {"8step": [90.0] * 3, "50step": [180.0] * 3},
-        quality=quality,
-        quality_runs={"50step": [run_record(1.0, "50step"), run_record(1.0, "50step")]})
-    with pytest.raises(ValueError, match="disagrees with run evidence"):
-        PROTOCOL.evaluate(tmp_path / "both-valid" / "measurement", candidate, settings)
-    (tmp_path / "after-first").mkdir()
-    candidate = build_measurement(
-        task, tmp_path / "after-first", repr(patch), patch.encode(),
-        {"8step": [90.0] * 3, "50step": [180.0] * 3},
-        quality=quality,
-        quality_runs={"50step": [run_record(1.0, "50step", valid=False),
-                                 run_record(1.0, "50step", valid=False)]})
-    with pytest.raises(ValueError, match="disagrees with run evidence"):
-        PROTOCOL.evaluate(tmp_path / "after-first" / "measurement", candidate, settings)
-
-
-def test_quality_audio_mismatch_is_reported_by_shared_reasons(engine):
-    tmp_path, repo, _, task, model, reference = engine
-    settings = settings_for(task, reference, repo, model)
-    patch = "diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
-    wrong = hashlib.sha256(b"other-pcm").hexdigest()
-    quality = {"50step": quality_entry(audio_ok=False)}
-    quality_runs = {"50step": [run_record(1.0, "50step"),
-                               run_record(1.0, "50step", audio_sha256=wrong)]}
-    candidate = build_measurement(
-        task, tmp_path / "attempt", repr(patch), patch.encode(),
-        {"8step": [90.0] * 3, "50step": [180.0] * 3},
-        quality=quality, quality_runs=quality_runs)
-    result = PROTOCOL.evaluate(tmp_path / "attempt" / "measurement", candidate, settings)
-    assert result["status"] == "candidate_failure"
-    assert result["reason"] == "quality_rejected_50step"
-    assert result["quality"]["scenarios"]["50step"]["reasons"] == ["audio_mismatch"]
-
-
-@pytest.mark.parametrize("field,value,message", [
-    ("psnr_db", float("inf"), "Invalid quality metric"),
-    ("psnr_db", float("nan"), "Invalid quality metric"),
-    ("determinism_psnr_db", float("inf"), "Invalid quality metric"),
-    ("determinism_psnr_db", "nan", "Invalid quality metric"),
-    ("ssim", float("inf"), "Invalid quality metric"),
-    ("psnr_db", "inf", None),
-])
-def test_quality_metrics_accept_only_string_inf(engine, field, value, message):
-    tmp_path, repo, _, task, model, reference = engine
-    settings = settings_for(task, reference, repo, model)
-    patch = "diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
-    entry = quality_entry()
-    entry[field] = value
-    entry["reasons"] = []
-    entry["passed"] = True
-    candidate = build_measurement(
-        task, tmp_path / "attempt", repr(patch), patch.encode(),
-        {"8step": [90.0] * 3, "50step": [180.0] * 3}, quality={"50step": entry})
-    if message is None:
-        result = PROTOCOL.evaluate(tmp_path / "attempt" / "measurement", candidate, settings)
-        assert result["status"] == "completed" and result["quality_passed"] is True
+@pytest.mark.parametrize("reason", ["psnr_below_threshold", "audio_mismatch", "invalid_output"])
+def test_quality_rejection_is_reproducible(measured, reason):
+    make, evaluate, assess, _ = measured
+    first, second = run_record(1., "50step"), run_record(1., "50step")
+    if reason == "audio_mismatch":
+        second["mp4"]["audio_sha256"] = "a" * 64
+        entry = quality_entry(audio_ok=False)
+    elif reason == "invalid_output":
+        second = run_record(1., "50step", valid=False)
+        entry = invalid_quality_entry()
     else:
-        with pytest.raises(ValueError, match=message):
-            PROTOCOL.evaluate(tmp_path / "attempt" / "measurement", candidate, settings)
+        entry = quality_entry(psnr=35.)
+    result = evaluate(make(quality=entry, repeats=[first, second]))
+    assert result["status"] == "candidate_failure" and result["score"] is None
+    assert result["quality_passed"] is False and result["reason"] == "quality_rejected_50step"
+    assert result["quality"]["scenarios"]["50step"]["reasons"] == [reason]
+    assert assess(result)["status"] == "candidate_failure"
 
 
-def test_tampered_evidence_cannot_be_assessed(engine):
-    tmp_path, repo, _, task, model, reference = engine
-    settings = settings_for(task, reference, repo, model)
-    patch = "diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
-    candidate = build_measurement(
-        task, tmp_path / "attempt", repr(patch), patch.encode(),
-        {"8step": [90.0, 90.0, 90.0], "50step": [180.0, 180.0, 180.0]})
-    result = PROTOCOL.evaluate(tmp_path / "attempt" / "measurement", candidate, settings)
-    write_json(tmp_path / "attempt/measurement/result.json", result)
-    (tmp_path / "attempt" / "candidate.py").write_text(repr(patch + "#x") + "\n")
+@pytest.mark.parametrize("valid", [True, False])
+def test_rejection_requires_one_terminal_invalid_run(measured, valid):
+    make, evaluate, _, _ = measured
+    repeats = [run_record(1., "50step", valid=valid)] * 2
+    candidate = make(quality=invalid_quality_entry(), repeats=repeats)
+    with pytest.raises(ValueError, match="disagrees with run evidence"):
+        evaluate(candidate)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("psnr_db", float("inf")), ("psnr_db", float("nan")), ("determinism_psnr_db", float("inf")),
+    ("determinism_psnr_db", "nan"), ("ssim", float("inf")), ("ssim", 1.1), ("passed", 1)])
+def test_invalid_quality_evidence(measured, field, value):
+    make, evaluate, _, _ = measured
+    candidate = make(quality={**quality_entry(), field: value})
+    with pytest.raises(ValueError, match="Invalid quality"):
+        evaluate(candidate)
+
+
+def test_tampered_candidate_cannot_be_assessed(measured):
+    make, evaluate, assess, _ = measured
+    candidate = make(quality=quality_entry(psnr="inf"))
+    result = evaluate(candidate)
+    assert result["quality_passed"] is True
+    candidate.write_text(repr("diff --git a/b b/b\n"))
     with pytest.raises(ValueError, match="bound to another candidate"):
-        run_task_protocol(
-            task, sha(task / "optimization.py"), "assess", directory=tmp_path / "attempt",
-            settings=settings, execution={"status": "completed", "returncode": 0})
+        assess(result)
 
 
-def test_static_patch_failures_are_classified_and_reproduced(engine):
-    tmp_path, repo, _, task, model, reference = engine
+@pytest.mark.parametrize("edits,reason", [
+    ({"README.md": "changed\n"}, "patch_scope_violation"),
+    ({"vllm_omni/a.py": "def broken(:\n"}, "patch_syntax_error"),
+    ({".h3-serve.json": '{"not-allowed":"1"}\n'}, "invalid_serve_override"),
+    ({"vllm_omni/a.so": "binary"}, "patch_scope_violation"),
+    (None, "invalid_patch_encoding"), ({}, "patch_apply_failed"),
+])
+def test_static_patch_failures_are_reproduced(engine, edits, reason):
+    root, repo, _, task, model, reference = engine
     settings = settings_for(task, reference, repo, model)
-
-    def attempt(name, edits, expected, execution):
-        candidate = tmp_path / name / "candidate.py"
-        candidate.parent.mkdir()
-        if edits is None:
-            candidate.write_text(repr("diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n"
-                                      "--- a/vllm_omni/a.py\n+++ b/vllm_omni/a.py\n"
-                                      "@@ -1 +1 @@\n-OLD\n+NEW\n"), encoding="utf-8")
-        else:
-            candidate.write_text(repr(repo_patch(repo, edits)), encoding="utf-8")
-        result = PROTOCOL.static_patch_result(candidate, expected)
-        write_json(tmp_path / name / "measurement/result.json", result)
-        assessed = run_task_protocol(
-            task, sha(task / "optimization.py"), "assess", directory=tmp_path / name,
-            settings=settings, execution=execution)
-        assert assessed["status"] == "candidate_failure" and assessed["reason"] == expected
-
-    candidate = tmp_path / "invalid" / "candidate.py"
-    candidate.parent.mkdir()
-    candidate.write_text("not a literal", encoding="utf-8")
-    write_json(tmp_path / "invalid/measurement/result.json",
-               PROTOCOL.invalid_patch_result(candidate))
-    assessed = run_task_protocol(
-        task, sha(task / "optimization.py"), "assess", directory=tmp_path / "invalid",
-        settings=settings, execution={"status": "failed", "returncode": 2})
-    assert assessed["reason"] == "invalid_patch_encoding"
-
-    attempt("scope", {"README.md": "changed\n"}, "patch_scope_violation",
-            {"status": "failed", "returncode": 2})
-    attempt("syntax", {"vllm_omni/a.py": "def broken(:\n"}, "patch_syntax_error",
-            {"status": "failed", "returncode": 2})
-    attempt("override", {".h3-serve.json": '{"not-allowed": "1"}\n'},
-            "invalid_serve_override", {"status": "failed", "returncode": 2})
-    attempt("apply", None, "patch_apply_failed", {"status": "failed", "returncode": 2})
-
+    candidate = root / "candidate.py"
+    text = "not a literal"
+    if edits is not None:
+        text = repr(repo_patch(repo, edits) if edits else "diff --git a/absent b/absent\n")
+    candidate.write_text(text, encoding="utf-8")
+    write_json(root / "measurement/result.json", PROTOCOL.static_patch_result(candidate, reason))
+    args = (task, sha(task / "optimization.py"), "assess")
+    result = run_task_protocol(*args, directory=root, settings=settings,
+                               execution={"status": "failed", "returncode": 2})
+    assert result["status"] == "candidate_failure" and result["reason"] == reason
     with pytest.raises(ValueError, match="process status mismatch"):
-        run_task_protocol(
-            task, sha(task / "optimization.py"), "assess", directory=tmp_path / "scope",
-            settings=settings, execution={"status": "completed", "returncode": 0})
+        run_task_protocol(*args, directory=root, settings=settings,
+                          execution={"status": "completed", "returncode": 0})
 
 
-def test_static_checkout_allows_scoped_patch_and_serve_override(engine):
+def test_static_checkout_allows_scoped_patch_and_serve_override(engine, bench):
     tmp_path, repo, commit, task, model, _ = engine
     patch = repo_patch(repo, {
         "vllm_omni/a.py": "VALUE = 2\n",
@@ -644,23 +446,20 @@ def test_static_checkout_allows_scoped_patch_and_serve_override(engine):
     assert PROTOCOL.serve_overrides(engine_dir) == {
         "vae-parallel-mode": "batch", "enforce-eager": True}
 
-    bench = load_benchmark(task)
     argv, effective = bench.serve_argv(
-        sys.executable, engine_dir, model, 19700, backend="ascend", devices=NPU_DEVICES)
+        sys.executable, engine_dir, model, 19700, backend="ascend")
     assert effective["vae-parallel-mode"] == "batch"
     assert "--enforce-eager" in argv
     assert "--vae-use-tiling" in argv
     assert argv[argv.index("--num-gpus") + 1] == "4"
     cuda_argv, _ = bench.serve_argv(
-        sys.executable, engine_dir, model, 19700, overrides={}, backend="cuda",
-        devices=GPU_DEVICES)
+        sys.executable, engine_dir, model, 19700, overrides={}, backend="cuda")
     assert "--cache-config" in cuda_argv and "--enforce-eager" not in cuda_argv
     assert "--diffusion-offload-config" not in cuda_argv
 
 
-def test_reference_and_candidate_cli_run_with_stubbed_service(engine, monkeypatch):
+def test_reference_and_candidate_cli_run_with_stubbed_service(engine, bench, monkeypatch):
     tmp_path, repo, commit, task, model, _ = engine
-    bench = load_benchmark(task)
     first = next(iter(bench.SPEC["model_sha256"]))
     monkeypatch.setitem(bench.SPEC, "model_sha256", {
         first: sha(model / first)})
@@ -672,13 +471,7 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(engine, monkeypatc
 
     def fake_probe(path):
         name = next((item for item in SCENARIOS if item in str(path)), SCENARIOS[0])
-        return {"exists": True, "size_bytes": 8, "valid_decode": True, "streams": [],
-                "error": None, "has_video": True, "has_audio": True,
-                "audio_sha256": AUDIO[name],
-                "audio": {"channels": 1, "sample_rate": 48000, "layout": "mono",
-                          "samples": 48000, "complete": True},
-                "layout": {"width": 1344, "height": 768, "fps": "24", "frames": 209,
-                           "sample_rate": 48000, "channels": 1, "channel_layout": "mono"}}
+        return run_record(1, name)["mp4"]
 
     def fake_request(port, out_path, spec, timeout=3600):
         out_path = Path(out_path)
@@ -698,9 +491,15 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(engine, monkeypatc
     reference_dir = tmp_path / "frozen-reference"
     times.update({"8step": [100.0, 100.0, 100.0, 100.0],
                   "50step": [200.0, 200.0, 200.0, 200.0]})
+    monkeypatch.setattr(sys, "argv", [])
     sys.argv = ["benchmark.py", "--repo", str(repo), "--model", str(model),
                 "--output-dir", str(reference_dir), "--python", sys.executable]
+
+    checkout = Mock(wraps=bench.checkout_engine)
+    monkeypatch.setattr(bench, "checkout_engine", checkout)
     assert bench.main() == 0
+    checkout.assert_called_once()
+    assert checkout.call_args.args[:3] == (repo.resolve(), commit, b"")
     document = json.loads((reference_dir / "reference.json").read_bytes())
     assert document["e2e"] == {"8step": 100.0, "50step": 200.0}
     assert document["build"]["commit"] == commit
@@ -731,8 +530,7 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(engine, monkeypatc
     assert assessed["score"] == pytest.approx(1 / 0.9)
 
 
-def test_device_identity_accepts_ascend_lease_in_assigned_order(monkeypatch):
-    bench = load_benchmark(TASK)
+def test_device_identity_accepts_ascend_lease_in_assigned_order(monkeypatch, bench):
     monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "3,1,0,2")
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     physical = ["npu:7", "npu:5", "npu:4", "npu:6"]

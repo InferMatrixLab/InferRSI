@@ -10,7 +10,6 @@ ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = Path("inferrsi/benchmark/tasks/minimax-h3-t2va")
 TASK = ROOT / "src" / PACKAGE
 RUNNER = ROOT / "tools/experiments/minimax_h3_container.sh"
-CHECK_IMAGE = ROOT / "tests/e2e/minimax_h3/check_image.sh"
 
 
 def test_model_assets_cover_fl2va_snapshot():
@@ -34,9 +33,17 @@ def bash():
     return command
 
 
-@pytest.mark.parametrize("path", [RUNNER, CHECK_IMAGE])
-def test_shell_syntax(bash, path):
-    subprocess.run([bash, "-n", str(path)], check=True)
+def test_shell_syntax(bash):
+    subprocess.run([bash, "-n", str(RUNNER)], check=True)
+
+
+def test_image_check_without_allocation(bash):
+    command = 'docker() { printf "%s\\n" "$*"; }; source "$1" --check-image "$2"'
+    image = "image@sha256:" + "a" * 64
+    result = subprocess.run([bash, "-c", command, "test", RUNNER, image],
+                            text=True, capture_output=True, check=True)
+    assert result.stdout.startswith(f"run --rm --network=none --entrypoint bash {image} -ec")
+    assert "pcm_f64le" in result.stdout and "npu run" not in result.stdout
 
 
 @pytest.fixture

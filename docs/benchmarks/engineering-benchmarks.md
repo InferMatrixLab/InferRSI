@@ -7,10 +7,10 @@ All packages live directly under
 
 For a complete optimization benchmark driven by the current Agent, use the
 [iterative session workflow](optimization-benchmarks.md) with
-`qwen21-denoise-npu`, `vllm-omni-qwen-image-npu`, `minimax-h3-t2va`,
-`moe-forward-npu`, `qwen4-35b-ttft-npu`, or `qwen4-35b-pd-decode-npu`. It binds knowledge delivery, candidate
+`qwen21-denoise-npu`, `vllm-omni-qwen-image-npu`, `moe-forward-npu`,
+`qwen4-35b-ttft-npu`, or `qwen4-35b-pd-decode-npu`. It binds knowledge delivery, candidate
 snapshots, round feedback, selection, independent final evaluation and cumulative
-usage exports.
+usage exports. For `minimax-h3-t2va`, see the [four-device walkthrough](minimax-h3-t2va-benchmark.md).
 The entries in the table below are the individual task measurement operations.
 Tasks from public suites such as Φ-Bench are not packaged here; run them with
 the [public benchmark adapter](public-benchmarks.md).

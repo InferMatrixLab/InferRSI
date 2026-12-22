@@ -1,7 +1,28 @@
 #!/usr/bin/env bash
 # On an ARM64 Ascend A2 Docker host, measure a MiniMax-H3 T2VA snapshot or open an isolated session workspace.
-# Arguments: OUTPUT [CANDIDATE.py|--shell BASELINE]. See docs/benchmarks/engineering-benchmarks.md.
+# Arguments: OUTPUT [CANDIDATE.py|--shell BASELINE] or --check-image IMAGE.
 set -euo pipefail
+check_image='
+    for command in git curl ffmpeg ffprobe python3; do command -v "$command"; done
+    ffprobe -version >/dev/null
+    filters=$(ffmpeg -hide_banner -filters)
+    grep -qw psnr <<< "$filters"
+    grep -qw ssim <<< "$filters"
+    ffmpeg -hide_banner -encoders | grep -w pcm_f64le
+    python3 -c "import importlib.metadata as m; print(m.version(\"PyYAML\"), m.version(\"vllm\"))"
+'
+if [[ ${1:-} == --check-image ]]; then
+    [[ $# == 2 ]] || { echo 'Expected --check-image IMAGE' >&2; exit 2; }
+    H3_IMAGE=$2
+fi
+[[ ${H3_IMAGE:-} =~ ^[^-[:space:]][^[:space:]]*@sha256:[0-9a-f]{64}$ || ${H3_IMAGE:-} =~ ^sha256:[0-9a-f]{64}$ ]] || {
+    echo 'Expected H3_IMAGE with an @sha256:... digest or a sha256:... image ID' >&2
+    exit 2
+}
+if [[ ${1:-} == --check-image ]]; then
+    docker run --rm --network=none --entrypoint bash "$H3_IMAGE" -ec "$check_image"
+    exit 0
+fi
 if [[ -n ${H3_DEADLINE:-} ]]; then
     # Keep a device-side deadline even if a remote controller disconnects.
     if [[ ! $H3_DEADLINE =~ ^[0-9]+$ || ! ${H3_RUN_ID:-} =~ ^[0-9a-f]{32}$ ]]; then
@@ -19,10 +40,6 @@ fi
 : "${H3_HOST_ID:?Set the stable non-sensitive host id}"
 [[ $H3_HOST_ID =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || {
     echo 'Expected H3_HOST_ID to be a lowercase DNS label' >&2
-    exit 2
-}
-[[ $H3_IMAGE =~ @sha256:[0-9a-f]{64}$ || $H3_IMAGE =~ ^sha256:[0-9a-f]{64}$ ]] || {
-    echo 'Expected H3_IMAGE with an @sha256:... digest or a sha256:... image ID' >&2
     exit 2
 }
 timeout_budget=${H3_TIMEOUT:-90m}
@@ -155,14 +172,7 @@ docker inspect --format '{{.HostConfig.Privileged}}' "$cid" > "$out/privileged"
 docker exec "$cid" git config --system --add safe.directory /opt/source
 docker exec "$cid" git config --system --add safe.directory /opt/source/.git
 docker exec "$cid" mkdir -p /work
-docker exec "$cid" bash -ec '
-    for command in git curl ffmpeg ffprobe python3; do
-        command -v "$command" >/dev/null
-    done
-    ffmpeg -hide_banner -filters 2>/dev/null | grep -qw psnr
-    ffmpeg -hide_banner -filters 2>/dev/null | grep -qw ssim
-    python3 -c "import importlib.metadata as m; print(m.version(\"vllm\"), m.version(\"PyYAML\"))"
-'
+docker exec "$cid" bash -ec "$check_image"
 identity=(setpriv --no-new-privs)
 if [[ $privileged == 0 ]]; then
     driver_gid=$(stat -c %g /dev/davinci_manager)

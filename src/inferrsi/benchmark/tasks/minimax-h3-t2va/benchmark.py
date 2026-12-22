@@ -1,16 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Measure a MiniMax-H3 T2VA vLLM-Omni candidate against a frozen reference.
-
-With --candidate and --reference the entry applies one cumulative Git patch (encoded as a
-single Python string literal in candidate.py) to a clean checkout of the pinned baseline
-revision, times every scenario in task.json through POST /v1/videos/sync, runs the
-determinism and retained-video quality gate, and writes result.json.
-
-Without --candidate and --reference it measures a clean checkout of the pinned baseline
-revision in --repo and writes a frozen reference directory (reference.json and the
-retained reference videos) to --output-dir. No device libraries are imported at module
-load or for --help.
-"""
+"""Measure a MiniMax-H3 reference, or pass --candidate and --reference to test a patch."""
 
 import datetime
 import hashlib
@@ -29,34 +18,32 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from fractions import Fraction
 from importlib import metadata
 from pathlib import Path
 
 from optimization import (
+    SCENARIOS,
     SERVE_FLAG_KEYS,
     SPEC,
     TASK_DIR,
     TASK_FILES,
     PatchError,
-    ServeOverrideError,
     audio_digest,
+    check_inputs,
     checkout_engine,
     collect_tree_hashes,
     effective_serve_args,
     evaluate,
-    invalid_patch_result,
     parser,
-    quality_reasons,
+    quality_decision,
+    read_measurement,
     read_patch,
-    reference_layout,
-    reference_static,
-    scenario,
-    scenario_ids,
-    scenario_measurement,
     serve_overrides,
     sha_file,
     static_patch_result,
+    timing_gate,
     validate_devices,
     workload_sha256,
 )
@@ -92,25 +79,10 @@ def _write_json(path, document):
     path.write_text(json.dumps(document, indent=2, allow_nan=False), encoding="utf-8")
 
 
-def _validated_devices(devices):
-    try:
-        return validate_devices(devices)
-    except ValueError as error:
-        raise InfrastructureError(str(error)) from None
-
-
-def _lease_tokens(raw, name):
-    tokens = [part.strip() for part in raw.split(",")]
-    if any(not token for token in tokens):
-        raise InfrastructureError(f"{name} contains an empty device entry")
-    return tokens
-
-
 def _cuda_uuids(tokens):
     if all(token.startswith("GPU-") for token in tokens):
         return list(tokens)
-    indices = [token for token in tokens if token.isdigit()]
-    if len(indices) != len(tokens):
+    if not all(token.isdigit() for token in tokens):
         raise InfrastructureError("CUDA_VISIBLE_DEVICES mixes device indices and UUIDs")
     if not shutil.which("nvidia-smi"):
         raise InfrastructureError("nvidia-smi is required to resolve CUDA device indices")
@@ -124,12 +96,10 @@ def _cuda_uuids(tokens):
         cells = [cell.strip() for cell in line.split(",")]
         if len(cells) == 2 and cells[0].isdigit():
             table[cells[0]] = cells[1]
-    uuids = []
-    for token in tokens:
-        if token not in table:
-            raise InfrastructureError(f"CUDA device index {token} is not present on this host")
-        uuids.append(table[token])
-    return uuids
+    try:
+        return [table[token] for token in tokens]
+    except KeyError as error:
+        raise InfrastructureError(f"Unknown CUDA device index {error.args[0]}") from None
 
 
 def _ascend_devices():
@@ -160,21 +130,19 @@ def device_uuids():
     if ascend and cuda:
         raise InfrastructureError(
             "ASCEND_RT_VISIBLE_DEVICES and CUDA_VISIBLE_DEVICES are both set; choose one backend")
-    if ascend:
-        tokens = _lease_tokens(ascend, "ASCEND_RT_VISIBLE_DEVICES")
-        if any(not token.isdigit() for token in tokens):
-            raise InfrastructureError("ASCEND_RT_VISIBLE_DEVICES must name numeric NPU ids")
-        _validated_devices([f"npu:{token}" for token in tokens])
-        devices = _ascend_devices()
-    elif cuda:
-        tokens = _lease_tokens(cuda, "CUDA_VISIBLE_DEVICES")
-        devices = _cuda_uuids(tokens)
-    else:
-        raise InfrastructureError(
-            "ASCEND_RT_VISIBLE_DEVICES or CUDA_VISIBLE_DEVICES must name the assigned devices; "
-            "refusing to use every visible device")
-    _validated_devices(devices)
-    return devices
+    if not (ascend or cuda):
+        raise InfrastructureError("ASCEND_RT_VISIBLE_DEVICES or CUDA_VISIBLE_DEVICES must be set")
+    tokens = [token.strip() for token in (ascend or cuda).split(",")]
+    try:
+        if ascend:
+            validate_devices([f"npu:{token}" for token in tokens])
+            devices = _ascend_devices()
+        else:
+            devices = _cuda_uuids(tokens)
+        validate_devices(devices)
+        return devices
+    except ValueError as error:
+        raise InfrastructureError(str(error)) from None
 
 
 def host_name():
@@ -191,72 +159,25 @@ def runtime_id():
     fixed = os.environ.get("H3_RUNTIME_ID", "").strip()
     if fixed:
         return fixed
-    distributions = set()
-    for distribution in metadata.distributions():
-        name = distribution.metadata.get("Name") if distribution.metadata else None
-        if name and distribution.version:
-            distributions.add(f"{name}=={distribution.version}")
-    material = [
-        sys.implementation.name,
-        ".".join(str(part) for part in sys.version_info[:3]),
-        *sorted(distributions),
-    ]
-    digest = hashlib.sha256("\n".join(material).encode("utf-8")).hexdigest()
-    return "native:" + digest[:32]
-
-
-def verify_model(root):
-    """Check every pinned model asset by bytes before any server starts."""
-    root = Path(root).resolve(strict=True)
-    assets = SPEC.get("model_sha256")
-    if not isinstance(assets, dict) or not assets:
-        raise InfrastructureError("task.json lacks pinned model_sha256 assets")
-    for name in sorted(assets):
-        expected = assets[name]
-        try:
-            target = root / name
-            if not target.is_file():
-                raise InfrastructureError(f"model asset is missing: {name}")
-            digest = sha_file(target)
-        except OSError as error:
-            raise InfrastructureError(f"cannot read model asset {name}: {error}") from None
-        if digest != expected:
-            raise InfrastructureError(f"model asset digest mismatch: {name}")
-    return root
+    packages = {f"{d.name}=={d.version}" for d in metadata.distributions() if d.name and d.version}
+    version = ".".join(map(str, sys.version_info[:3]))
+    material = [sys.implementation.name, version, *sorted(packages)]
+    return "native:" + hashlib.sha256("\n".join(material).encode()).hexdigest()[:32]
 
 
 def model_revision(root):
-    verify_model(root)
-    revision = SPEC.get("model_revision")
-    if not isinstance(revision, str) or not revision:
-        raise InfrastructureError("task.json lacks a pinned model revision")
-    return revision
+    for name, expected in SPEC["model_sha256"].items():
+        try:
+            if sha_file(Path(root) / name) != expected:
+                raise InfrastructureError(f"model asset digest mismatch: {name}")
+        except OSError as error:
+            raise InfrastructureError(f"cannot read model asset {name}: {error}") from None
+    return SPEC["model_revision"]
 
 
 def reference_identity(root):
     return {"devices": device_uuids(), "host": host_name(), "runtime_id": runtime_id(),
             "workload_sha256": workload_sha256(), "model_revision": model_revision(root)}
-
-
-def verify_reference(document, root):
-    """Refuse a reference produced for another host, runtime, device set, workload or model."""
-    keys = ("host", "runtime_id", "workload_sha256", "model_revision", "devices")
-    recorded = {key: document.get(key) for key in keys}
-    missing = [key for key, value in recorded.items() if not value]
-    if missing:
-        fail(f"reference.json lacks provenance fields {missing}; measure the reference again")
-    current = reference_identity(root)
-    mismatched = [key for key, value in recorded.items() if value != current[key]]
-    if mismatched:
-        details = "; ".join(f"{key}: reference={recorded[key]!r} current={current[key]!r}"
-                            for key in mismatched)
-        fail(f"reference provenance mismatch ({details}); measure the reference again")
-
-
-def _media_tool(tool):
-    if shutil.which(tool) is None:
-        raise InfrastructureError(f"{tool} is not installed")
-    return tool
 
 
 def _media_run(argv, timeout, description):
@@ -270,53 +191,32 @@ def _media_run(argv, timeout, description):
 
 def require_media_tools():
     """Fail before model loading when ffmpeg/ffprobe or the metric filters are absent."""
-    _media_tool("curl")
-    _media_tool("ffmpeg")
-    _media_tool("ffprobe")
-    version = _media_run(["ffprobe", "-version"], 30, "ffprobe version")
-    if version.returncode != 0:
-        raise InfrastructureError("ffprobe could not report its version")
-    filters = _media_run(["ffmpeg", "-hide_banner", "-filters"], 60, "ffmpeg filters")
-    if filters.returncode != 0:
-        raise InfrastructureError("ffmpeg could not list its filters")
-    listing = filters.stdout.decode("utf-8", "replace")
-    if not re.search(r"\bpsnr\b", listing) or not re.search(r"\bssim\b", listing):
-        raise InfrastructureError("ffmpeg lacks the psnr or ssim filter required for quality")
-    encoders = _media_run(["ffmpeg", "-hide_banner", "-encoders"], 60, "ffmpeg encoders")
-    if encoders.returncode or b"pcm_f64le" not in encoders.stdout.split():
-        raise InfrastructureError("ffmpeg lacks the pcm_f64le audio encoder")
+    for tool in ("curl", "ffprobe", "ffmpeg"):
+        if not shutil.which(tool):
+            raise InfrastructureError(f"{tool} is not installed")
+    for command, required in [(["ffprobe", "-version"], set()),
+                              (["ffmpeg", "-hide_banner", "-filters"], {b"psnr", b"ssim"}),
+                              (["ffmpeg", "-hide_banner", "-encoders"], {b"pcm_f64le"})]:
+        result = _media_run(command, 60, command[-1])
+        if result.returncode or not required.issubset(result.stdout.split()):
+            raise InfrastructureError(f"{command[0]} {command[-1]} check failed: {required}")
 
 
-def serve_model_path(root):
-    """Serve the FL2VA partition when the model root keeps native partition folders."""
-    root = Path(root)
-    partition = root / "FL2VA"
-    return str(partition if partition.is_dir() else root)
-
-
-def serve_argv(python, engine, root, port, overrides=None, backend=None, devices=None):
-    """Compose the serve command from the frozen backend defaults and validated overrides."""
-    if backend is None:
-        devices = devices if devices is not None else device_uuids()
-        backend = _validated_devices(devices)
+def serve_argv(python, engine, root, port, overrides=None, *, backend):
     if overrides is None:
         overrides = serve_overrides(engine)
     args = effective_serve_args(backend, overrides)
-    argv = [python, "-m", "vllm_omni.entrypoints.cli.main", "serve", serve_model_path(root),
+    argv = [python, "-m", "vllm_omni.entrypoints.cli.main", "serve", str(Path(root) / "FL2VA"),
             "--omni", "--host", "127.0.0.1", "--port", str(port),
             "--trust-remote-code", "--task-type", "fl2va",
             "--stage-init-timeout", "1800", "--init-timeout", "1800"]
     for key, value in args.items():
-        text = str(value)
-        if key in SERVE_FLAG_KEYS:
-            if text.lower() in ("1", "true", "yes"):
-                argv.append(f"--{key}")
-            elif text.lower() in ("0", "false", "no", ""):
-                continue
-            else:
-                raise InfrastructureError(f"serve option {key} is not a flag value: {text!r}")
-            continue
-        argv.extend([f"--{key}", text])
+        if key not in SERVE_FLAG_KEYS:
+            argv.extend([f"--{key}", value])
+        elif value.lower() in ("1", "true", "yes"):
+            argv.append(f"--{key}")
+        elif value.lower() not in ("0", "false", "no"):
+            raise InfrastructureError(f"Invalid flag value for {key}: {value}")
     log(f"launching {backend} server with {args}")
     return argv, args
 
@@ -330,10 +230,8 @@ def server_environment(engine, log_path, backend, ipc_root):
     env["HOME"] = str(home)
     env["XDG_CACHE_HOME"] = str(home / ".cache")
     env.setdefault("FLASHINFER_WORKSPACE_DIR", str(home / "flashinfer"))
-    env["TMPDIR"] = str(ipc_root)
-    env["TMP"] = str(ipc_root)
-    env["TEMP"] = str(ipc_root)
-    env["VLLM_RPC_BASE_PATH"] = str(ipc_root)
+    for key in ("TMPDIR", "TMP", "TEMP", "VLLM_RPC_BASE_PATH"):
+        env[key] = str(ipc_root)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     if backend == "ascend":
         env.setdefault("MINDIE_SD_FA_TYPE", "ascend_laser_attention")
@@ -349,10 +247,8 @@ def verify_engine_import(python, engine, env):
     script = ("import importlib.util;"
               "s=importlib.util.find_spec('vllm_omni');"
               "print(s.origin if s and s.origin else '')")
-    probe_env = dict(env)
-    probe_env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
-        proc = subprocess.run([python, "-B", "-c", script], cwd=str(engine), env=probe_env,
+        proc = subprocess.run([python, "-B", "-c", script], cwd=str(engine), env=env,
                               capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise InfrastructureError(f"cannot probe the candidate import: {error}") from None
@@ -364,8 +260,8 @@ def verify_engine_import(python, engine, env):
 
 
 def require_free_port(port):
-    if not 1 <= port <= 65534:
-        raise InfrastructureError("--port must be in 1..65534")
+    if not 1 <= port <= 65535:
+        raise InfrastructureError("invalid server port")
     try:
         with socket.socket() as holder:
             # Match the server: reuse closed connections in TIME_WAIT, never a live listener.
@@ -401,46 +297,20 @@ def _wait_group(pgid, proc, seconds):
 
 
 def stop_server(proc):
-    if proc is None:
-        return
-    pgid = getattr(proc, "_h3_pgid", None)
-    ipc_root = getattr(proc, "_h3_ipc_root", None)
-    if pgid is None and proc.poll() is None:
+    # The service starts a new session: its children can outlive the leader.
+    for sig, timeout in ((signal.SIGTERM, 60), (signal.SIGKILL, 10)):
         try:
-            pgid = os.getpgid(proc.pid)
+            os.killpg(proc.pid, sig)
         except ProcessLookupError:
-            pgid = None
-    if pgid is not None:
-        if proc.poll() is None or _group_exists(pgid):
-            if _group_exists(pgid):
-                try:
-                    os.killpg(pgid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-            if not _wait_group(pgid, proc, 60):
-                if _group_exists(pgid):
-                    try:
-                        os.killpg(pgid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                if not _wait_group(pgid, proc, 10):
-                    raise InfrastructureError("server process group did not exit")
-        if proc.poll() is None:
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                raise InfrastructureError("server process did not exit") from None
-        if _group_exists(pgid):
-            raise InfrastructureError("server process group is still alive")
-    if ipc_root is not None:
-        shutil.rmtree(ipc_root, ignore_errors=True)
+            pass
+        if _wait_group(proc.pid, proc, timeout):
+            if hasattr(proc, "_h3_ipc_root"):
+                shutil.rmtree(proc._h3_ipc_root, ignore_errors=True)
+            return
+    raise InfrastructureError("server process group did not exit")
 
 
-def start_server(python, engine, root, port, log_path, timeout_s=1800, overrides=None, *,
-                 backend=None, devices=None):
-    devices = devices if devices is not None else device_uuids()
-    if backend is None:
-        backend = _validated_devices(devices)
+def start_server(python, engine, root, port, log_path, timeout_s=1800, *, backend, overrides):
     require_free_port(port)
     ipc_root = _short_ipc_root()
     try:
@@ -448,18 +318,12 @@ def start_server(python, engine, root, port, log_path, timeout_s=1800, overrides
         verify_engine_import(python, engine, env)
         argv, effective = serve_argv(python, engine, root, port, overrides, backend=backend)
         Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-        handle = open(log_path, "w", encoding="utf-8")
-        try:
+        with open(log_path, "w", encoding="utf-8") as handle:
             proc = subprocess.Popen(argv, stdout=handle, stderr=subprocess.STDOUT,
-                                    env=env, cwd=str(engine), start_new_session=True)
-        except OSError as error:
-            raise InfrastructureError(f"cannot start the server: {error}") from None
-        finally:
-            handle.close()
+                                    env=env, cwd=engine, start_new_session=True)
     except BaseException:
         shutil.rmtree(ipc_root, ignore_errors=True)
         raise
-    proc._h3_pgid = proc.pid
     proc._h3_ipc_root = ipc_root
     log(f"server pid {proc.pid}, log {log_path}")
     try:
@@ -500,26 +364,16 @@ def _ffprobe_json(path):
         raise MediaDecodeError("ffprobe returned invalid JSON") from None
 
 
-def _decode_video(path):
+def _decode(path, channels):
+    # One demux, two mapped outputs. Only PCM reaches stdout.
     proc = _media_run(
         ["ffmpeg", "-nostdin", "-xerror", "-v", "error", "-protocol_whitelist", "file",
          "-err_detect", "explode", "-f", "mov", "-i", str(path),
-         "-map", "0:v:0", "-an", "-f", "null", "-"],
-        300, "video decode")
-    if proc.returncode != 0 or proc.stderr.strip():
-        detail = proc.stderr.decode("utf-8", "replace").strip()[:300]
-        raise MediaDecodeError(f"video decode failed: {detail}")
-
-
-def _decode_audio(path, channels):
-    proc = _media_run(
-        ["ffmpeg", "-nostdin", "-xerror", "-v", "error", "-protocol_whitelist", "file",
-         "-err_detect", "explode", "-f", "mov", "-i", str(path),
+         "-map", "0:V:0", "-an", "-f", "null", "-",
          "-map", "0:a:0", "-vn", "-c:a", "pcm_f64le", "-f", "f64le", "pipe:1"],
-        300, "audio decode")
-    if proc.returncode != 0 or proc.stderr.strip():
-        detail = proc.stderr.decode("utf-8", "replace").strip()[:300]
-        raise MediaDecodeError(f"audio decode failed: {detail}")
+        300, "audio/video decode")
+    if proc.returncode or proc.stderr.strip():
+        raise MediaDecodeError(proc.stderr.decode("utf-8", "replace")[:300] or "decode failed")
     pcm = proc.stdout
     if not pcm:
         raise MediaDecodeError("decoded audio is empty")
@@ -566,22 +420,13 @@ def probe_mp4(path):
                   "sample_rate": sample_rate, "channels": channels,
                   "channel_layout": channel_layout}
         info["layout"] = layout
-        _decode_video(path)
-        pcm, samples = _decode_audio(path, channels)
+        pcm, samples = _decode(path, channels)
         info["audio_sha256"] = hashlib.sha256(pcm).hexdigest()
         info["audio"] = {"channels": channels, "sample_rate": sample_rate,
                          "layout": channel_layout, "samples": samples, "complete": True}
         info["valid_decode"] = True
-    except MediaDecodeError as error:
+    except (MediaDecodeError, KeyError, TypeError, ValueError, ZeroDivisionError) as error:
         info["error"] = str(error)[:500]
-        info["audio_sha256"] = None
-        info["audio"] = None
-        info["valid_decode"] = False
-    except (KeyError, TypeError, ValueError, ZeroDivisionError) as error:
-        info["error"] = str(error)[:500]
-        info["audio_sha256"] = None
-        info["audio"] = None
-        info["valid_decode"] = False
     return info
 
 
@@ -604,30 +449,22 @@ def run_request(port, out_path, spec, timeout=3600):
         "-F", f"extra_params={json.dumps(extra_params)}",
         "-o", str(out_path),
     ]
-    if spec.get("num_frames") is not None:
-        cmd.extend(["-F", f"num_frames={spec['num_frames']}"])
-    if spec.get("fps") is not None:
-        cmd.extend(["-F", f"fps={spec['fps']}"])
-    if spec.get("quality") is not None:
-        cmd.extend(["-F", f"quality={spec['quality']}"])
+    for key in ("num_frames", "fps", "quality"):
+        if spec.get(key) is not None:
+            cmd.extend(["-F", f"{key}={spec[key]}"])
     t0 = time.perf_counter()
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True)
     except FileNotFoundError:
         raise InfrastructureError("curl is not installed") from None
     elapsed = time.perf_counter() - t0
-    http_code = None
-    for line in proc.stdout.splitlines():
-        if line.startswith("__HTTP_CODE__:"):
-            try:
-                http_code = int(line.split(":", 1)[1].strip())
-            except ValueError:
-                pass
-    if proc.returncode != 0:
+    if proc.returncode:
         raise InfrastructureError(
             f"HTTP request failed with curl exit {proc.returncode}: {proc.stderr.strip()[:300]}")
-    if http_code is None:
+    status = re.search(r"^__HTTP_CODE__:(\d{3})$", proc.stdout, re.MULTILINE)
+    if not status:
         raise InfrastructureError("HTTP response did not report a status code")
+    http_code = int(status[1])
     record = {"e2e_s": round(elapsed, 4), "rc": proc.returncode, "http_code": http_code,
               "stderr": proc.stderr.strip()[:500]}
     if http_code == 200:
@@ -639,47 +476,23 @@ def run_request(port, out_path, spec, timeout=3600):
     return record
 
 
-def run_scenario(name, port, out_dir, tag, timeout=3600):
-    """Invoke one scenario with the frozen warmup and timed run counts."""
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    spec = scenario(name)
+def run_scenario(name, port, out_dir):
+    spec = SCENARIOS[name]
     document = {"scenario": name, "warmups": [], "runs": []}
-
-    def fire(label):
-        output = out_dir / f"{tag}_{name}_{label}.mp4"
-        log(f"{tag} {name} {label} start (steps={spec['steps']})")
-        record = run_request(port, output, spec, timeout=timeout)
-        ok = bool(record.get("mp4", {}).get("valid_decode"))
-        log(f"{tag} {name} {label} done e2e={record.get('e2e_s')}s "
-            f"http={record.get('http_code')} valid_mp4={ok}")
-        return record, ok
-
-    for index in range(SPEC["measurement"]["warmups"]):
-        record, ok = fire(f"warmup{index + 1}")
-        document["warmups"].append(record)
-        if not ok:
-            document["failure"] = "candidate_failure"
-            return document
-    for index in range(SPEC["measurement"]["runs"]):
-        record, ok = fire(f"run{index + 1}")
-        document["runs"].append(record)
-        if not ok:
-            document["failure"] = "candidate_failure"
-            return document
+    for group in ("warmups", "runs"):
+        for index in range(1, SPEC["measurement"][group] + 1):
+            label = f"{group[:-1]}{index}"
+            log(f"measure {name} {label} start (steps={spec['steps']})")
+            record = run_request(port, out_dir / f"measure_{name}_{label}.mp4", spec)
+            document[group].append(record)
+            log(f"measure {name} {label} done e2e={record['e2e_s']}s http={record['http_code']}")
+            if not record["mp4"]["valid_decode"]:
+                document["failure"] = "candidate_failure"
+                return document
     samples = [record["e2e_s"] for record in document["runs"]]
-    document["summary"] = {"e2e_list_s": samples,
-                           "mean_e2e_s": round(statistics.mean(samples), 4),
-                           "median_e2e_s": round(statistics.median(samples), 4)}
+    document["summary"] = {"e2e_list_s": samples, "mean_e2e_s": round(statistics.mean(samples), 4),
+                           "median_e2e_s": statistics.median(samples)}
     return document
-
-
-def run_scenario_once(name, port, out_dir, tag, timeout=3600):
-    """One request without warmup, used by the quality check."""
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    output = out_dir / f"{tag}_{name}_run1.mp4"
-    return run_request(port, output, scenario(name), timeout=timeout)
 
 
 def ffmpeg_metric(reference, candidate, filter_name, pattern):
@@ -705,76 +518,34 @@ def ffmpeg_metric(reference, candidate, filter_name, pattern):
     return number
 
 
-def _json_metric(value, *, allow_inf):
-    if allow_inf and value == "inf":
-        return "inf"
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        if allow_inf and math.isinf(value) and value > 0:
-            return "inf"
-        if math.isfinite(value):
-            return float(value)
-    raise InfrastructureError(f"invalid media score: {value!r}")
-
-
-def quality_check(output, engine, model, port, tier, reference_doc, reference_dir,
-                  health_timeout, python, *, backend=None, devices=None):
-    """Run every scenario twice and gate determinism plus fidelity against the reference."""
+def quality_check(output, port, tier, reference, reference_dir):
     thresholds = SPEC["quality"]["tiers"][tier]
-    document = {"dataset": SPEC["quality"]["dataset"], "tier": tier,
-                "thresholds": thresholds, "scenarios": {}}
-    reference_audio = reference_doc.get("audio_sha256")
-    if not isinstance(reference_audio, dict):
-        raise InfrastructureError("reference.json lacks audio_sha256")
-    server = None
-    try:
-        server, _ = start_server(
-            python, engine, model, port, output / "logs" / "quality_server.log",
-            timeout_s=health_timeout, backend=backend, devices=devices)
-        for name in scenario_ids():
-            records = []
-            paths = []
-            failed = False
-            for index in (1, 2):
-                tag = f"quality{index}"
-                record = run_scenario_once(name, port, output / "mp4", tag)
-                raw_path = output / "raw" / f"{name}_quality{index}.json"
-                _write_json(raw_path, {"scenario": name, "runs": [record]})
-                if (not record.get("mp4", {}).get("valid_decode")
-                        or record["mp4"].get("layout") != reference_doc["layouts"][name]):
-                    failed = True
-                    break
-                records.append(record)
-                paths.append(output / "mp4" / f"{tag}_{name}_run1.mp4")
-            if failed:
-                document["scenarios"][name] = {
-                    "failure": "candidate_failure", "passed": False, "reasons": ["invalid_output"],
-                    "determinism_psnr_db": None, "psnr_db": None, "ssim": None}
-                continue
-            reference_video = Path(reference_dir) / reference_doc["reference_videos"][name]
-            reference_media = probe_mp4(reference_video)
-            reference_sha = reference_audio.get(name)
-            if (not isinstance(reference_sha, str)
-                    or audio_digest(reference_media) != reference_sha
-                    or reference_media["layout"] != reference_doc["layouts"][name]):
-                raise InfrastructureError(
-                    f"reference video for {name} is missing, undecodable or inconsistent")
-            audio_ok = all(audio_digest(r["mp4"]) == reference_sha for r in records)
-            determinism = _json_metric(
-                ffmpeg_metric(paths[0], paths[1], "psnr", PSNR_RE), allow_inf=True)
-            psnr = _json_metric(
-                ffmpeg_metric(reference_video, paths[0], "psnr", PSNR_RE), allow_inf=True)
-            ssim = _json_metric(
-                ffmpeg_metric(reference_video, paths[0], "ssim", SSIM_RE), allow_inf=False)
-            reasons = quality_reasons(thresholds, determinism_psnr_db=determinism,
-                                      psnr_db=psnr, ssim=ssim, audio_ok=audio_ok)
-            document["scenarios"][name] = {
-                "reference_video": reference_doc["reference_videos"][name],
-                "determinism_psnr_db": determinism,
-                "psnr_db": psnr, "ssim": ssim, "passed": not reasons, "reasons": reasons}
-        document["passed"] = all(entry["passed"] for entry in document["scenarios"].values())
-        return document
-    finally:
-        stop_server(server)
+    results = {}
+    for name in SCENARIOS:
+        rel = reference["reference_videos"][name]
+        source = reference_dir / rel
+        media = probe_mp4(source)
+        layout = reference["layouts"][name]
+        if audio_digest(media) != reference["audio_sha256"][name] or media["layout"] != layout:
+            raise InfrastructureError(f"missing or inconsistent reference for {name}")
+        records, paths, metrics = [], [], {}
+        for index in (1, 2):
+            path = output / "mp4" / f"quality{index}_{name}_run1.mp4"
+            record = run_request(port, path, SCENARIOS[name])
+            records.append(record)
+            paths.append(path)
+            _write_json(output / "raw" / f"{name}_quality{index}.json",
+                        {"scenario": name, "runs": [record]})
+            if not record["mp4"]["valid_decode"] or record["mp4"]["layout"] != layout:
+                break
+        else:
+            metrics = {"determinism_psnr_db": ffmpeg_metric(*paths, "psnr", PSNR_RE),
+                       "psnr_db": ffmpeg_metric(source, paths[0], "psnr", PSNR_RE),
+                       "ssim": ffmpeg_metric(source, paths[0], "ssim", SSIM_RE)}
+        result = quality_decision(thresholds, name, reference, records, metrics)
+        results[name] = {"reference_video": rel, **result}
+    return {"dataset": SPEC["quality"]["dataset"], "tier": tier, "thresholds": thresholds,
+            "scenarios": results, "passed": all(r["passed"] for r in results.values())}
 
 
 def write_snapshot(output, candidate):
@@ -783,216 +554,115 @@ def write_snapshot(output, candidate):
     shutil.copyfile(candidate, snapshot / "candidate.py")
     for name in TASK_FILES:
         shutil.copyfile(TASK_DIR / name, snapshot / name)
-    identity = {path.name: sha_file(path) for path in sorted(snapshot.iterdir())}
-    _write_json(output / "identity.json", identity)
+    _write_json(output / "identity.json", collect_tree_hashes(snapshot))
 
 
-def write_result(output, document):
-    _write_json(output / "result.json", document)
-
-
-def run_candidate(args):
-    output = args.output_dir.resolve()
-    repo = args.repo.resolve(strict=True)
-    model = args.model.resolve(strict=True)
-    reference = args.reference.resolve(strict=True)
-    if not 1 <= args.port <= 65534:
-        fail("--port must be in 1..65534")
-    if args.health_timeout <= 0:
-        fail("--health-timeout must be positive")
-    require_media_tools()
-    try:
-        reference_doc = reference_static(reference)
-    except ValueError as error:
-        fail(str(error))
-    if reference_doc["build"]["commit"] != SPEC["revision"]:
-        fail("reference.json was measured for another baseline revision")
-    verify_reference(reference_doc, model)
-    devices = reference_doc["devices"]
-    backend = _validated_devices(devices)
-    try:
-        output.mkdir(parents=True)
-    except FileExistsError:
-        fail(f"output directory already exists: {output}")
-    candidate = args.candidate.resolve(strict=True)
-    write_snapshot(output, candidate)
-    try:
-        patch = read_patch(candidate)
-    except ValueError as error:
-        write_result(output, invalid_patch_result(candidate))
-        print(error, file=sys.stderr)
-        raise SystemExit(2) from None
-    (output / "engine.patch").write_bytes(patch)
-    settings = {"repo": str(repo), "model": str(model), "reference": str(reference),
-                "tier": args.tier, "port": args.port,
-                "health_timeout": args.health_timeout,
-                "reference_files": collect_tree_hashes(reference)}
-    commit = SPEC["revision"]
-    with tempfile.TemporaryDirectory(prefix="h3-engine-") as temporary:
-        engine = Path(temporary) / "engine"
-        try:
-            checkout_engine(repo, commit, patch, engine)
-        except PatchError as error:
-            write_result(output, static_patch_result(candidate, error.reason))
-            print(f"candidate patch rejected: {error.reason}", file=sys.stderr)
-            raise SystemExit(2) from None
-        except RuntimeError as error:
-            fail(str(error))
-        try:
-            overrides = serve_overrides(engine)
-        except ServeOverrideError as error:
-            write_result(output, static_patch_result(candidate, "invalid_serve_override"))
-            print(str(error), file=sys.stderr)
-            raise SystemExit(2) from None
-        server = None
-        try:
-            server, _ = start_server(
-                args.python, engine, model, args.port,
-                output / "logs" / "measure_server.log",
-                timeout_s=args.health_timeout, overrides=overrides,
-                backend=backend, devices=devices)
-            (output / "raw").mkdir()
-            for name in scenario_ids():
-                document = run_scenario(name, args.port, output / "mp4", "measure")
-                _write_json(output / "raw" / f"{name}_measure.json", document)
-        finally:
-            stop_server(server)
-        cap = SPEC["measurement"]["cap"]
-        needs_quality = all(
-            (measured := scenario_measurement(output, name, reference_doc)) is not None
-            and measured["median_s"] / reference_doc["e2e"][name] <= cap
-            for name in scenario_ids()
-        )
-        if needs_quality:
-            quality = quality_check(output, engine, model, args.port + 1, args.tier,
-                                    reference_doc, reference, args.health_timeout,
-                                    args.python, backend=backend, devices=devices)
-            _write_json(output / "quality.json", quality)
-        result = evaluate(output, candidate, settings)
-        write_result(output, result)
-        print(json.dumps(result, allow_nan=False), flush=True)
-        return 0 if result["status"] == "completed" else 2
-
-
-def _git_output(repo, *args):
-    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
-    return proc.returncode, proc.stdout.strip()
-
-
-def run_reference(args):
-    repo = args.repo.resolve(strict=True)
-    model = args.model.resolve(strict=True)
-    output = args.output_dir.resolve()
-    if not 1 <= args.port <= 65534:
-        fail("--port must be in 1..65534")
-    if args.health_timeout <= 0:
-        fail("--health-timeout must be positive")
-    require_media_tools()
-    commit = SPEC["revision"]
-    code, _ = _git_output(repo, "cat-file", "-e", f"{commit}^{{commit}}")
-    if code != 0:
-        fail(f"--repo does not contain the pinned baseline commit {commit}")
-    identity = reference_identity(model)
-    devices = identity["devices"]
-    backend = _validated_devices(devices)
-    if output.exists():
-        if not output.is_dir() or any(output.iterdir()):
-            fail(f"output directory is not empty: {output}")
-    else:
-        output.mkdir(parents=True)
-    with tempfile.TemporaryDirectory(prefix="h3-engine-") as temporary:
-        engine = Path(temporary) / "engine"
-        try:
-            checkout_engine(repo, commit, b"", engine)
-        except RuntimeError as error:
-            fail(str(error))
-        try:
-            overrides = serve_overrides(engine)
-        except ServeOverrideError as error:
-            fail(str(error))
-        server = None
-        try:
-            try:
-                server, serve_args = start_server(
-                    args.python, engine, model, args.port,
-                    output / "logs" / "measure_server.log",
-                    timeout_s=args.health_timeout, overrides=overrides,
-                    backend=backend, devices=devices)
-            except ServiceStartError as error:
-                fail(str(error))
-            (output / "raw").mkdir(exist_ok=True)
-            for name in scenario_ids():
-                document = run_scenario(name, args.port, output / "mp4", "measure")
-                _write_json(output / "raw" / f"{name}_measure.json", document)
-                if (document.get("failure")
-                        or len(document["runs"]) != SPEC["measurement"]["runs"]):
-                    fail(f"baseline measurement failed for scenario {name}")
-        finally:
-            stop_server(server)
-    e2e = {}
-    videos = {}
-    audio = {}
-    (output / "reference").mkdir(exist_ok=True)
-    for name in scenario_ids():
-        document = json.loads(
-            (output / "raw" / f"{name}_measure.json").read_text(encoding="utf-8"))
-        e2e[name] = statistics.median(record["e2e_s"] for record in document["runs"])
-        source = output / "mp4" / f"measure_{name}_run1.mp4"
-        if not source.is_file():
-            fail(f"missing retained baseline video for scenario {name}")
+def write_reference(output, identity, serve_args, describe):
+    videos, audio, e2e = {}, {}, {}
+    (output / "reference").mkdir()
+    for name in SCENARIOS:
         rel = f"reference/{name}_run1.mp4"
-        shutil.copyfile(source, output / rel)
-        retained = output / rel
-        media = probe_mp4(retained)
-        if not media.get("valid_decode") or media.get("has_audio") is not True:
+        shutil.copyfile(output / "mp4" / f"measure_{name}_run1.mp4", output / rel)
+        media = probe_mp4(output / rel)
+        audio[name] = audio_digest(media)
+        if not audio[name]:
             fail(f"retained baseline video for {name} has no complete decoded audio")
-        if not isinstance(media.get("audio_sha256"), str):
-            fail(f"retained baseline video for {name} has no audio digest")
-        audio[name] = media["audio_sha256"]
-        layout = reference_layout(output, name, audio[name])
-        if any(audio_digest(run["mp4"]) != audio[name] or run["mp4"]["layout"] != layout
-               for run in (*document["warmups"], *document["runs"])):
+        sample, layout = read_measurement(output, name, audio[name])
+        if sample is None or layout != media["layout"]:
             fail(f"unstable baseline audio or media layout for {name}")
-        videos[name] = rel
-    code, describe = _git_output(repo, "describe", "--always", commit)
-    if code != 0 or not describe:
-        describe = commit[:12]
-    document = {
-        "schema_version": 1,
-        "e2e": e2e,
-        "measured_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-        "host": identity["host"],
-        "runtime_id": identity["runtime_id"],
-        "workload_sha256": identity["workload_sha256"],
-        "model_revision": identity["model_revision"],
-        "devices": identity["devices"],
-        "build": {"commit": commit, "describe": describe},
-        "serve_args": serve_args,
-        "reference_videos": videos,
-        "audio_sha256": audio,
-        "note": ("Produced by benchmark.py on the target machine; pass this directory as "
-                 "--reference to measure candidates."),
-    }
+        e2e[name], videos[name] = sample["median_s"], rel
+    now = datetime.datetime.now(datetime.timezone.utc)
+    document = {**identity, "schema_version": 1, "e2e": e2e,
+                "measured_at": now.isoformat(timespec="seconds"),
+                "build": {"commit": SPEC["revision"], "describe": describe},
+                "serve_args": serve_args, "reference_videos": videos, "audio_sha256": audio}
     _write_json(output / "reference.json", document)
     print(json.dumps(document, indent=2, allow_nan=False), flush=True)
     return 0
 
 
+@contextmanager
+def serving(args, engine, backend, overrides, *, quality=False):
+    phase = "quality" if quality else "measure"
+    port = args.port + int(quality)
+    proc, options = start_server(args.python, engine, args.model, port,
+                                 args.output_dir / "logs" / f"{phase}_server.log",
+                                 timeout_s=args.health_timeout, backend=backend,
+                                 overrides=overrides)
+    try:
+        yield port, options
+    finally:
+        stop_server(proc)
+
+
+def run(args):
+    output = args.output_dir = args.output_dir.resolve()
+    candidate = args.candidate
+    reference = check_inputs(args)
+    if output.exists() and (candidate or not output.is_dir() or any(output.iterdir())):
+        fail(f"output must be new (or empty for a reference): {output}")
+    require_media_tools()
+    repo = args.repo.resolve(strict=True)
+    args.model = args.model.resolve(strict=True)
+    commit = SPEC["revision"]
+    identity = reference_identity(args.model)
+    backend = validate_devices(identity["devices"])
+    if candidate:
+        changed = [key for key in identity if identity[key] != reference[key]]
+        if changed:
+            fail(f"reference provenance mismatch: {', '.join(changed)}")
+        settings = {"reference": str(args.reference.resolve()), "tier": args.tier,
+                    "reference_files": collect_tree_hashes(args.reference)}
+    output.mkdir(parents=True, exist_ok=not candidate)
+    with tempfile.TemporaryDirectory(prefix="h3-engine-") as temporary:
+        engine = Path(temporary) / "engine"
+        try:
+            patch = b""
+            if candidate:
+                write_snapshot(output, candidate)
+                patch = read_patch(candidate)
+                (output / "engine.patch").write_bytes(patch)
+            checkout_engine(repo, commit, patch, engine)
+            overrides = serve_overrides(engine)
+        except PatchError as error:
+            if not candidate:
+                raise
+            _write_json(output / "result.json", static_patch_result(candidate, error.reason))
+            print(error, file=sys.stderr)
+            return 2
+        (output / "mp4").mkdir()
+        with serving(args, engine, backend, overrides) as (port, options):
+            for name in SCENARIOS:
+                data = run_scenario(name, port, output / "mp4")
+                _write_json(output / "raw" / f"{name}_measure.json", data)
+                if not candidate and data.get("failure"):
+                    fail(f"baseline measurement failed for scenario {name}")
+        if not candidate:
+            desc = subprocess.run(["git", "-C", repo, "describe", "--always", commit],
+                                  capture_output=True, text=True)
+            return write_reference(output, identity, options, desc.stdout.strip() or commit[:12])
+        if not timing_gate(output, reference).get("reason"):
+            with serving(args, engine, backend, overrides, quality=True) as (port, _):
+                quality = quality_check(output, port, args.tier, reference, args.reference)
+            _write_json(output / "quality.json", quality)
+        result = evaluate(output, candidate, settings)
+        _write_json(output / "result.json", result)
+        print(json.dumps(result, allow_nan=False), flush=True)
+        return 0 if result["status"] == "completed" else 2
+
+
 def main():
     cli = parser(require_reference=False)
     cli.description = __doc__
-    cli.add_argument("--candidate", type=Path,
-                     help="Encoded cumulative patch with --reference")
+    cli.add_argument("--candidate", type=Path, help="Encoded cumulative patch with --reference")
     cli.add_argument("--output-dir", type=Path, required=True)
     cli.add_argument("--python", default=sys.executable)
     args = cli.parse_args()
     if bool(args.candidate) != bool(args.reference):
         cli.error("Supply both --candidate and --reference, or omit both to measure a reference")
     try:
-        if args.candidate:
-            return run_candidate(args)
-        return run_reference(args)
-    except (InfrastructureError, ServiceStartError) as error:
+        return run(args)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         fail(str(error))
 
 
