@@ -1,0 +1,59 @@
+"""Synthetic host implementation of the device boundary for the managed service tests."""
+
+import math
+import struct
+import sys
+import time
+from contextlib import contextmanager
+
+
+class CleanupError(RuntimeError):
+    pass
+
+
+@contextmanager
+def load(image, config):
+    service = sys.argv[1] == "service"
+    reads = 0
+
+    def readback():
+        nonlocal reads
+        reads += 1
+        if image == b"unstable" and reads > 1:
+            return b"mismatch"
+        if image == b"stale" and service:
+            return b"older"
+        if image == b"missing" and service:
+            return b""
+        return image
+
+    def invoke(buffers, offset):
+        data = [struct.unpack("<4f", v[offset:-offset]) for v in buffers[:2]]
+        x, weights = data
+        if config["operator"] == "rmsnorm":
+            denom = math.sqrt(sum(v ** 2 for v in x) / 4 + config["epsilon"])
+            values = [v * w / denom for v, w in zip(x, weights, strict=True)]
+        elif config["operator"] == "swiglu":
+            values = [v * w * math.exp(v) / (1 + math.exp(v))
+                      for v, w in zip(x, weights, strict=True)]
+        else:
+            a, b, c, d = x
+            u, v, s, t = weights
+            values = [a * u - c * s, b * v - d * t, c * u + a * s, d * v + b * t]
+        if image == b"value":
+            values[0] += 1.0
+        out = bytearray(buffers[2])
+        struct.pack_into("<4f", out, offset, *values)
+        if image == b"guard":
+            out[-1] ^= 1
+        if image == b"input":
+            buffers = [buffers[0], bytes(len(buffers[1])), buffers[2]]
+        if image == b"partial":
+            out.pop()
+        if image in (b"late", b"late-unclean") and not service:
+            time.sleep(config["probe_seconds"] * 2)
+        return (2.0 if image == b"baseline" else 1.0), [*buffers[:2], bytes(out)]
+
+    yield [9, 1, 0], readback, invoke
+    if image == b"late-unclean" or (image == b"unclean-service" and service):
+        raise CleanupError("Cleanup unverified")

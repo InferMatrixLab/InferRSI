@@ -3,6 +3,8 @@
 This opt-in task runs a single FP32 OpenCL kernel. The default device is a
 PoCL CPU. The example verifies functional behavior and process ownership.
 Its single repetition and synthetic inputs do not establish a speedup.
+The [Ascend task](ascend.md) reuses this cold service for a profiled
+RMSNorm, SwiGLU or split-half RoPE kernel.
 
 ## Run the controls
 

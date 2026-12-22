@@ -464,6 +464,17 @@ def _box_warmup_skipped(root, plan) -> bool:
     return type(data.get("warmup_requests")) is int and data["warmup_requests"] == 0
 
 
+def cold_operator_matches(settings, ready):
+    if "verify_cold_operator" not in settings:
+        return True
+    match = ready.get("operator_match")
+    lease = settings.get("cold_device_lease")
+    if (settings["verify_cold_operator"] is not True or type(match) is not bool
+            or not lease or settings["conditions"]["effective_config"]["lease"] != lease):
+        raise ValueError("Unverified cold operator load")
+    return match
+
+
 def evaluation_reason(root, plan, record):
     """Recheck the required receipts and gates for a reference, candidate or final run."""
     execution, assessed = record["execution"], record["assessment"]
@@ -553,6 +564,7 @@ def evaluation_reason(root, plan, record):
         ):
             return "unverifiable_evaluation_evidence"
         if execution.get("evaluation_path") == "box":
+            matches = True
             if not _box_ready(root, plan, record, execution, ready, receipt):
                 return "unverifiable_box_activation"
         else:
@@ -565,8 +577,10 @@ def evaluation_reason(root, plan, record):
                     return "unverifiable_evaluation_evidence"
             else:
                 owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
+            matches = cold_operator_matches(plan["evaluation_settings"], ready)
             if (
-                not service.service_ready(ready, revision=expected["revision"], pid=owner["pid"])
+                not service.service_ready(ready, revision=expected["revision"], pid=owner["pid"],
+                                          expected=matches)
                 or ready.get("loaded_root") != owner["cwd"]
                 or any(owner.get(k) != v for k, v in expected.items())
             ):
@@ -574,6 +588,22 @@ def evaluation_reason(root, plan, record):
         settings = plan["evaluation_settings"]
         role = record["role"]
         sampling = settings["sampling"][role]
+        if not matches:
+            steps = {s["id"]: s for s in execution["steps"]}
+            if (assessed["reason"] != "cold_operator_mismatch" or assessed["verdict"] != "FAIL"
+                    or execution["cleanup_verified"] is not True
+                    or owner["pid"] != steps["service"]["pid"]
+                    or steps["ready"]["result"] != ready
+                    or steps["precheck"]["result"] != precheck
+                    or execution["measurements"] is not None
+                    or steps["stop"]["result"] != receipt("stop")
+                    or steps["stop"]["result"]["cleanup_complete"] is not True
+                    or any(s["status"] != "skipped" for s in steps.values()
+                           if s["id"].startswith(("warmup", "measure", "quality", "profile")))):
+                return "unverifiable_evaluation_evidence"
+            return None
+        if assessed["reason"] == "cold_operator_mismatch":
+            return "unverifiable_evaluation_evidence"
         for i in range(sampling["warmups"]):
             if receipt(f"warmup-{i + 1:03d}").get("status") != "completed":
                 return "unverifiable_evaluation_evidence"
