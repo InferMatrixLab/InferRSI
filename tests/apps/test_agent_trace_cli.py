@@ -48,7 +48,8 @@ def test_cli_records_while_pending_and_report_is_read_only(session, capsys):
     assert (session / "state.json").read_bytes() == state
 
 
-def test_opt_in_only_and_observed_errors_exclude_raw_input(session, monkeypatch, capsys):
+@pytest.mark.parametrize("prefix", [[], ["knowledge"]], ids=["short", "namespaced"])
+def test_opt_in_only_and_observed_errors_exclude_raw_input(session, monkeypatch, capsys, prefix):
     argv = ["session", "round", "--session", str(session), "--candidate", "private-path",
             "--hypothesis", "private-hypothesis"]
     monkeypatch.setattr(cli, "_session_command", lambda args: 0)
@@ -72,12 +73,12 @@ def test_opt_in_only_and_observed_errors_exclude_raw_input(session, monkeypatch,
 
     monkeypatch.setattr(cli, "_session_find", fail)
     with pytest.raises(SystemExit) as error:
-        cli.main(["find", "private-query", "--session", str(session)])
+        cli.main([*prefix, "find", "private-query", "--session", str(session)])
     assert error.value.code == 2
     capsys.readouterr()
     monkeypatch.setenv("INFERRSI_TRACE_WORK_ID", "private@example.org")
     monkeypatch.setattr(cli, "_session_read", lambda args: {"text": "private-response"})
-    assert cli.main(["read", "private-document", "--session", str(session)]) == 0
+    assert cli.main([*prefix, "read", "private-document", "--session", str(session)]) == 0
     events, invalid = agent_trace.read_events(session)
     assert not invalid and len(events) == 7
     starts = {e["command"]: e for e in events if e["type"] == "cli_start"}

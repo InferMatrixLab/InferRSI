@@ -260,8 +260,10 @@ duration or file modification time cannot establish either endpoint.
 
 Box observation starts at `install_check` and ends at `settled`, excluding
 admission and queue time. Each following marker names the preceding stage,
-even if that stage's trace write failed. A restarted worker continues from
-saved progress. For example, if the trace lost `measuring` after `warming`,
+even if that stage's trace write failed. The worker saves progress before
+attempting to append the stage marker. On restart it reads the saved stage
+from `progress.json` for the same attempt. Using the last visible Trace
+marker instead would hide a gap. If the trace lost `measuring` after `warming`,
 `measured` still names `measuring`. The report flags `incomplete_box` and
 excludes the whole attempt. Independently recorded work stays visible, but
 its overlap with that attempt is unknown.
@@ -348,8 +350,10 @@ handoff. Review returns a local diff and a digest over the work ID, base,
 current, proposed and merged bytes. Synchronous evaluation holds the session
 lock. Prepare, review and discard use a separate draft lock so they can
 operate on snapshots during evaluation. Accept requires that preview and the
-same inputs under the session lock after settlement. Conflicts never change
-the owner file. Only the working copy changes, and the next round still
+same inputs under the session lock after settlement. An independent owner
+edit invalidates the preview and requires another review of the merged diff.
+Conflicts and a changed assignment base block acceptance. The submitted
+snapshot stays frozen. Only the working copy changes, and the next round still
 requires normal admission. Drafts are UTF-8 files up to 1 MiB. The CLI
 never launches a helper. See the [owner procedure](../../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md#candidate-drafts).
 

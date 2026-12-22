@@ -174,7 +174,13 @@ def test_reject_path_escape_links_and_forged_approval(start, tmp_path):
     assert (root / "work/candidate.py").read_bytes() == original
 
 
-def test_real_pending_round_allows_review_but_blocks_apply(task, start, capsys, tmp_path):
+@pytest.mark.parametrize(("change", "rejection"), [
+    ("unchanged", None), ("owner", "Review again"), ("conflict", "conflicts"),
+    ("base", "base changed"),
+])
+def test_real_pending_round_allows_review_but_blocks_apply(
+    task, start, capsys, tmp_path, change, rejection,
+):
     """A separate evaluation process must see the original candidate throughout."""
     ready = tmp_path / "started"
     release = tmp_path / "release"
@@ -194,6 +200,9 @@ def test_real_pending_round_allows_review_but_blocks_apply(task, start, capsys, 
         return json.loads(capsys.readouterr().out)
 
     command = round_arguments(root, 2)
+    owner = root / "work/candidate.py"
+    submitted = b"FACTOR = 2\nMIDDLE = 0\nTAIL = 0\n"
+    owner.write_bytes(submitted)
     env = {**os.environ, "PYTHONPATH": str(Path(manager.__file__).resolve().parents[3])}
     proc = subprocess.Popen([sys.executable, "-m", "inferrsi", *command], cwd=tmp_path,
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -202,17 +211,43 @@ def test_real_pending_round_allows_review_but_blocks_apply(task, start, capsys, 
         while not ready.exists() and proc.poll() is None and time.monotonic() < end:
             time.sleep(.02)
         assert ready.exists()
+        pending = json.loads((root / "state.json").read_bytes())["pending"]
+        attempt = root / pending["path"]
+        retained = attempt / json.loads((root / "plan.json").read_bytes())["candidate_name"]
+        assert retained.read_bytes() == submitted
         draft = Path(call("prepare", "--reason", "independent")["workspace"]) / "candidate.py"
-        draft.write_bytes(b"FACTOR = 3\n")
+        draft.write_bytes(submitted.replace(b"FACTOR = 2", b"FACTOR = 3"))
         review = call("review")
         assert review["pending"] is True
+        if change == "owner":
+            owner.write_bytes(submitted.replace(b"TAIL = 0", b"TAIL = 1"))
+        elif change == "conflict":
+            owner.write_bytes(submitted.replace(b"FACTOR = 2", b"FACTOR = 4"))
+        elif change == "base":
+            (draft.parents[1] / "base.py").write_bytes(b"FACTOR = 4\n")
+        current = owner.read_bytes()
         with pytest.raises(ValueError, match="settle"):
             _accept(root, "next", review)
-        assert (root / "work/candidate.py").read_text() == "FACTOR = 2\n"
+        assert owner.read_bytes() == current
+        assert retained.read_bytes() == submitted
     finally:
         release.touch()
         _, errors = proc.communicate(timeout=60)
     assert proc.returncode == 0, errors
+    if rejection:
+        state = (root / "state.json").read_bytes()
+        record, = json.loads(state)["rounds"]
+        assert record["candidate_sha256"] == pending["candidate_sha256"]
+        assert record["assessment"]["score"] == 2
+        with pytest.raises(ValueError, match=rejection):
+            _accept(root, "next", review)
+        assert not (draft.parents[1] / "outcome.json").exists()
+        assert owner.read_bytes() == current
+        assert retained.read_bytes() == submitted
+        assert (root / "state.json").read_bytes() == state
+        assert json.loads((attempt / "measurement/result.json").read_bytes())["score"] == 2
+        assert (root / "calls.log").read_text().splitlines() == ["2"]
+        return
     receipt = call("accept", "--review-sha256", review["review_sha256"], "--reason", "validated")
     assert receipt["outcome"] == "accepted"
     assert (root / "calls.log").read_text().splitlines() == ["2"]

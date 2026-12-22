@@ -372,6 +372,7 @@ def test_worker_progress_remains_independent_of_stage_events(tmp_path, monkeypat
 
                 during_measure.setattr(agent_trace, "_append", contend)
             emitter.enter("measuring", window_started_at=10)
+        assert read_progress(tmp_path, _PATH, _ATTEMPT)["stage"] == "measuring"
         if mode == "resume_busy":
             emitter = ProgressEmitter(tmp_path, pending)
         emitter.record_measured(
@@ -397,9 +398,12 @@ def test_worker_progress_remains_independent_of_stage_events(tmp_path, monkeypat
         assert events == []
     elif mode in ("busy", "resume_busy"):
         assert "measuring" not in [e["stage"] for e in events]
+        measured, = (e for e in events if e["stage"] == "measured")
+        assert measured["previous_stage"] == "measuring"
         assert events[-1]["stage"] == "settled"
         report = agent_trace_report(tmp_path)
         assert report["issues"]["incomplete_box"] == 1
+        assert report["experiments"] == []
         assert report["overlap"]["experiment_seconds"] is None
     else:
         assert [e["stage"] for e in events] == expected + ["settling", "settled"]
