@@ -1,5 +1,3 @@
-"""Offline caller capture, import, dashboard and Knowledge isolation."""
-
 import json
 import socket
 import subprocess
@@ -20,7 +18,6 @@ TARGET = "trial-1"
 
 
 def output(op="op_0123456789abcdef"):
-    """Sanitized step fixture. The guide has the real command and observed values."""
     return {
         "schema": "mindie.result/1", "outcome": "succeeded", "op_id": op,
         "submission": "not_sent", "is_error": False, "exit_code": 0, "error_code": None,
@@ -117,10 +114,9 @@ def test_dashboard_exposes_a_diagnosis_but_no_gain(tmp_path, monkeypatch, capsys
     (True, {"unconsumed_flags": ["--tp"]}),
     (True, {"degraded_warnings": ["partial"]}),
     (True, {"digests": {}}),
-    # A successful TP 2 result bound by mistake to a TP 4 launch.
-    (True, {"digests": {
+    pytest.param(True, {"digests": {
         "spec_digest": "adf7d254eaa3a2224333b8c5a5ba087bacc890b1f8efbfc8d308cb42d59a1f7d",
-    }}),
+    }}, id="tp2-result-for-tp4-launch"),
 ])
 def test_matching_hash_does_not_make_an_invalid_result_usable(tmp_path, payload, change):
     data = output()
@@ -130,7 +126,7 @@ def test_matching_hash_does_not_make_an_invalid_result_usable(tmp_path, payload,
     assert not list(tmp_path.iterdir())
 
 
-def test_mismatched_request_and_receipt(tmp_path):
+def test_mismatched_request_and_receipt_even_after_rehashing(tmp_path):
     invocation, capture, raw = captured()
     data = decode(capture)
     request = data["request"]
@@ -138,7 +134,6 @@ def test_mismatched_request_and_receipt(tmp_path):
         ("revision", "a" * 40), ("version", "other"),
         ("argv", [*example.COMMAND, "--other"]), ("candidate_id", "trial-2"),
     ]:
-        # Even with recomputed request hashes this isn't the expected launch.
         original = encode({**request, field: value})
         with pytest.raises(ValueError):
             example.publish(tmp_path / "new", TARGET, invocation,
@@ -174,7 +169,7 @@ def test_failure_does_not_reuse_a_previous_prediction(tmp_path, monkeypatch):
     argv = list(example.COMMAND)
     argv[argv.index("--tp") + 1] = "0"
     failed = captured(bad, code=2, argv=argv)
-    for invalid in (failed, captured(code=2), (failed[0], good[1], good[2])):
+    for invalid in (failed, captured(code=2), captured(code=False), (failed[0], good[1], good[2])):
         for root in (previous, tmp_path / "second"):
             with pytest.raises(ValueError):
                 example.publish(root, TARGET, *invalid)
@@ -217,7 +212,6 @@ def test_dashboard_drops_changed_evidence_or_wrong_candidate(tmp_path, change):
 def test_prediction_and_knowledge_have_separate_authority(
     enabled_navigation, tmp_path, monkeypatch, capsys, enabled,
 ):
-    # Disposable offline library, real project grants, reader processes and CLI entry points.
     checkout, _, engine = enabled_navigation
     if not enabled:
         assert main(["mindie", "disable"]) == 0

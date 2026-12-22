@@ -30,7 +30,6 @@ def digest(data):
 
 
 def begin(candidate, version, revision, argv):
-    """Persist these bytes before running exactly the recorded argv."""
     return encode({"candidate_id": candidate, "invocation_id": uuid4().hex,
                    "version": version, "revision": revision, "argv": argv})
 
@@ -68,7 +67,6 @@ def binding(request, returncode, stdout, op_id):
 
 
 def finish(request, returncode, stdout):
-    """Call once with the return code and unmodified stdout of that same invocation."""
     return binding(request, returncode, stdout, response(stdout).get("op_id"))
 
 
@@ -79,7 +77,6 @@ def diagnosis(candidate, invocation, capture, raw):
         raise ValueError("invalid invocation ID")
     request = encode({"candidate_id": candidate, "invocation_id": invocation,
                       "version": VERSION, "revision": REVISION, "argv": COMMAND})
-    # Check every byte against the independent target, pinned request and actual stdout.
     result = response(raw)
     if capture != binding(request, 0, raw, result.get("op_id")):
         raise ValueError("wrong candidate, invocation, version, command, exit code or response")
@@ -120,7 +117,6 @@ def artifact(root, folder, data):
 
 
 def publish(campaign, candidate, invocation, capture, raw):
-    """Validate everything before writing. A failure cannot update an earlier campaign."""
     summary = diagnosis(candidate, invocation, capture, raw)
     campaign = Path(campaign)
     with TemporaryDirectory(dir=campaign.parent) as work:

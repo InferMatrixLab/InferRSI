@@ -129,6 +129,9 @@ dashboard read. An already exported HTML report is a static snapshot.
 ## Check rejection and isolation
 
 Run this in the same shell. Expect a converter error and no new campaign.
+The pinned TP 0 command exits 2 with a JSON error envelope. If stdout is
+empty or malformed, `finish()` raises before saving a capture. Keep the raw
+files for inspection and skip the import in that case.
 Discard the failed invocation for diagnosis. Do not fall back to a prior one.
 
 ```sh
