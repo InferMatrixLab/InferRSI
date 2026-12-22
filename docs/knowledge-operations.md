@@ -289,7 +289,6 @@ Use `knowledge find QUERY` to rank Cases, Skills and Records. Follow the
 selected hit's `read_args`. A standalone source Skill read opens its body.
 A [sealed Skill read](#reading-a-sealed-release) starts at L0. A decision
 hit returns only the scoped view.
-the primary body. A decision hit returns only the scoped view.
 A linked procedure, example or data file can be read separately by its exact
 resource path and revision. An ordinary search or body read does not request
 the owner's attachment bundle.
