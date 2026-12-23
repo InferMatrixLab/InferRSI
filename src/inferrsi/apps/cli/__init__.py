@@ -1065,6 +1065,10 @@ def main(
 
             _print(report(args))
             return 0
+        if args.command == "corsi":
+            from .corsi import dispatch
+
+            return dispatch(args)
         if args.command == "evaluate":
             from .evaluate import dispatch
 

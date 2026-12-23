@@ -1,130 +1,111 @@
-# CO-RSI reads a CPU correctness decision
+# Evaluate a CPU answer with CO-RSI
 
-A CO-RSI `SnapshotTarget` selects only `answer.txt`. The trusted caller supplies a
-fixed `p1-cpu-smoke@1` worker, evaluates those bytes with InferRSI, and checks
-the execution and the independent `p1/C` assessment. CO-RSI's `Evaluator` passes
-that receipt to `Benchmark.grade`. The local score is 1 for PASS and 0 for FAIL
-on a completed execution. An uncertain execution or inconclusive assessment
-provides no score. The score is only a check that the caller consumed the result.
+Use an installed InferRSI wheel and the **corsi** bundle in the same Linux
+x86-64 CPython 3.11 environment. This example uses the pinned
+[CO-RSI 0.0.1 revision](https://github.com/openJiuwen-ai/co-rsi/tree/2b6556770586e130d79762999679bf1f0e49e21b).
+A **base** installation can verify existing receipts. No credentials, model,
+GPU or NPU are needed. Execution and verification are offline.
 
-## Reproduce on Linux
+## Run from an empty directory
 
-Use an isolated Python 3.11 environment from the root of this InferRSI checkout.
-The example starts each `python -m inferrsi` child from the checkout's `src/`
-directory. A child can therefore load the same CLI without inheriting pytest's
-import path.
-This example was exercised on Linux x86-64, Python 3.11.2, with InferRSI based on
-`b7d286cce89440395487bea5a7313c5337552a87` plus the
-[caller](../../tools/experiments/corsi_evaluation.py) and
-[CO-RSI at 2b655677](https://github.com/openJiuwen-ai/co-rsi/tree/2b6556770586e130d79762999679bf1f0e49e21b).
-Use a trusted checkout of each. Only the CO-RSI modules used here need to be on
-the import path. No model service or credentials are needed. The checkout and
-package installation need network access or an equivalent local cache.
+Follow the [bundle installation](verified-wheels.md#user-installation) with
+`profile=corsi`. Keep the virtual environment on PATH for the following blocks.
+Create one **new absolute state path per candidate and context** under a
+trusted local directory. Keep it at the original location on disk.
 
 ```sh
 set -eu
+unset PYTHONPATH
 work=$(mktemp -d)
-git clone --no-checkout https://github.com/openJiuwen-ai/co-rsi.git "$work/co-rsi"
-git -C "$work/co-rsi" checkout --detach 2b6556770586e130d79762999679bf1f0e49e21b
-python -m pip install 'PyYAML>=6,<7' 'filelock==3.32.7' 'python-dotenv==1.2.4' pytest
-export PYTHONPATH="$PWD/src:$work/co-rsi/src:$PWD"
-python -m tools.experiments.corsi_evaluation --help
 printf '2921\n' > "$work/pass"
 printf '0\n' > "$work/fail"
-example() {
-    python -m tools.experiments.corsi_evaluation "$work/state" --answer "$work/$1" --context "$2"
-}
-example pass first > "$work/pass.json"
-example fail first > "$work/fail.json"
-example pass other > "$work/other.json"
-example pass first > "$work/repeat.json"
-RUN_CORSI=1 python -m pytest -q tests/examples/test_corsi_evaluation.py
+inferrsi corsi evaluate --state "$work/a" --answer "$work/pass" --context first > "$work/a.json"
+inferrsi corsi evaluate --state "$work/b" --answer "$work/fail" --context first > "$work/b.json"
+inferrsi corsi evaluate --state "$work/c" --answer "$work/pass" --context other > "$work/c.json"
+cat "$work/a.json" "$work/b.json"
 ```
 
-Execution is offline. Keep CO-RSI's process-scope preflight enabled. It must
-observe, terminate and reap its probe. Native Windows can run the InferRSI
-tests without `RUN_CORSI`. It cannot run this pinned CO-RSI preflight.
+CO-RSI captures the answer and a context note. Only `answer.txt` reaches
+the trusted CPU worker. The Target calls InferRSI `prepare`, `execute` and
+`assess`. The Evaluator passes the receipt to `Benchmark.grade`, which
+checks the installed module paths, versions and original records before
+consuming `p1/C`. The JSON score comes from the upstream report. It checks
+this one integration and has no standing as a benchmark or performance claim.
 
-## Retained inputs and output
-
-Both files end in one LF. The caller captures the file and a context note,
-changes the source and removes it before evaluation. The second passing
-snapshot differs only in its note. These prefixes are from one Linux run.
-Compare full fields locally since attempts and artifact locations vary.
-
-| Input | Snapshot | Answer SHA-256 | Attempt | Record SHA-256 | Assessment ID | C | Score |
+| File | Answer | Context | execute_exit | assess_exit | C | Eligibility | Score |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `2921\n` | `d88e86b2f796` | `b6899661828d` | `att-d499bfc3` | `531b2add24a0` | `bcd26d2371bf` | PASS | 1 |
-| `0\n` | `1f0a6747353b` | `9a271f2a916b` | `att-dff17fa2` | `8cf34cdcee81` | `e10695c62f45` | FAIL | 0 |
-| `2921\n`, other | `0da2ad562a8c` | `b6899661828d` | `att-610099c4` | `f3a2ff1647d7` | `c69bf3e1205f` | PASS | 1 |
-| `2921\n`, repeat | `d88e86b2f796` | `b6899661828d` | `att-d499bfc3` | `531b2add24a0` | `bcd26d2371bf` | PASS | 1 |
+| a.json | `2921\n` | first | 0 | 0 | PASS | eligible | 1 |
+| b.json | `0\n` | first | 0 | 8 | FAIL, `response_mismatch` | ineligible | 0 |
+| c.json | `2921\n` | other | 0 | 0 | PASS | eligible | 1 |
 
-Check the two successful CO-RSI calls and their payloads in the same shell.
+All three return outer exit 0, `status=completed`, and exactly one successful
+`execute` and `grade` in `stages`. `runtime` reports the modules seen in the
+grader. Compare `output` in a and c. They share a candidate SHA-256, but
+their snapshot, attempt and execution record differ. Mixing their receipts
+must fail even when the answers match.
+
+## Verify after losing stdout
+
+Use your independently retained state location and original frozen inputs.
+`expected.json` is saved **before** execution from the selected snapshot,
+task, content, repetition, context and candidate bytes. `receipt.json` is
+the v1 `output` object saved before the CLI prints. Preserve both files as
+canonical inferrsi-json-v1 bytes. The full CLI response is a different
+document. Treat the state, store and expected identity as trusted inputs.
+A matching receipt establishes consistency within that boundary.
 
 ```sh
-python - "$work" <<'PY'
-import json, pathlib, sys
-
-root = pathlib.Path(sys.argv[1])
-def read(name):
-    result = json.loads((root / f"{name}.json").read_bytes())
-    assert result["stages"] == ["execute", "grade"] and result["status"] == "completed"
-    out = result["output"]
-    assert out["execute_exit"] == 0 and out["record_ref"]["attempt_id"] == out["attempt_id"]
-    print(name, out["claims"]["C"]["reasons"], out["eligibility"], result["score"])
-    return out
-a, b, c, d = map(read, ("pass", "fail", "other", "repeat"))
-assert (a["claims"]["C"]["verdict"], a["assess_exit"]) == ("PASS", 0)
-assert (b["claims"]["C"]["verdict"], b["assess_exit"]) == ("FAIL", 8)
-assert a["candidate_sha256"] == c["candidate_sha256"] and a["snapshot_id"] != c["snapshot_id"]
-assert a["attempt_id"] != c["attempt_id"] and a["record_ref"] == d["record_ref"]
-PY
+mkdir "$work/consumer"
+cd "$work/consumer"
+inferrsi corsi verify --state "$work/a" \
+    --expected "$work/a/expected.json" --receipt "$work/a/receipt.json"
 ```
 
-## Failure and recovery
+This opens the original store read-only. It returns `verified` with the
+verified output and no score. It needs neither CO-RSI nor a working directory
+from the producer. It checks the namespace, original request bytes, bound
+request digest, prepared, record and assessment references, attempt and
+candidate against the committed execution and archived assessment. Outcomes,
+exit codes, reasons and eligibility must match in full. A missing field,
+unknown schema version or incoherent reference gives `rejected`.
 
-Use one private, durable local directory and a single writer. The caller owns
-that directory, the task, the worker and all configuration. Candidate bytes
-are data. The example does not execute a supplied program. Keep the checkout
-and the workspace trusted. Anyone who can rewrite the entire store and its
-bindings could replace the evidence.
+## Interpret failures and recover
 
-1. `evaluate prepare` freezes the protocol. Before `evaluate execute --capture-evidence`
-   the caller saves the full request and a binding under `state/host/c-*/`.
-   It includes snapshot, task, content, repetition, candidate SHA-256, full
-   `prepared_ref`, attempt, namespace and the bound execution request digest.
-2. A lost reply requires inspecting that original directory. Re-run the same
-   command with the same inputs and state. `RunStoreReader` must confirm the
-   original attempt, `phase=finished`, known effects and matching binding.
-   Only then can the original request and a new output ID recover the receipt.
-   A missing, running, uncertain or unreadable attempt stays unresolved.
-   Keep its files for investigation. Do not start a new attempt to recover it.
-   If setup stopped before `execute.json` was saved, a retry reports the
-   missing file and never reconstructs the request. Exit 2 signals rejection:
-   inspect the arguments, configuration and references before acting. It
-   supplies no usable receipt, so the caller still withholds a score.
-3. `evaluate assess` reads that record. Before grading `p1/C` the caller
-   rebuilds the receipt from the committed record and archived assessment
-   with `execution_result` and `assessment_result`. The entire canonical
-   payload must match, including both exit codes and outcomes, process
-   outcome, reasons and eligibility. Reusing valid references with a changed
-   outcome or substituting `false` for zero cannot reach scoring. A CLI exit
-   8 or 9 below is the **assess** exit, independent of the outer process.
+Read the JSON on stdout and diagnostic on stderr. The outer exit describes
+the caller. The inner exits describe execution and independent assessment.
 
-The [offline tests](../../tests/examples/test_corsi_evaluation.py) retain these
-counterexamples. The last row is a synthetic adapter input. The worker fault
-uses a test-only trusted worker. The tests also inject a lost publication
-(exit 6) after a real commit and swap equal-answer receipts in both directions.
+| Outer exit | Status | Next step |
+| --- | --- | --- |
+| 0 | `completed` or `verified` | Check the verdict. A completed FAIL has score 0. Verification issues no score. |
+| 2 | `not_run` or `rejected` | Fix the input or use a fresh verified installation. Missing or mismatched packages and unsupported platforms fail before a new state or attempt. |
+| 3 | `failed` | Keep the receipt. A missing controller input (3) or failed worker (7) yields assessment 9, INCONCLUSIVE, no score. |
+| 4 | `unconfirmed` | Keep this state and its references. Inspect the original attempt before recovery. No score. |
 
-| Case | Execute | Assess | C and reason | Eligibility |
-| --- | --- | --- | --- | --- |
-| `2921\n` | 0 | 0 | PASS | eligible |
-| `0\n`, `wrong\n`, `\xff\n` | 0 | 8 | FAIL, `response_mismatch` | ineligible |
-| Controller input missing | 3 | 9 | INCONCLUSIVE, `required_evidence_missing` | unknown |
-| Worker exits 17 | 7 | 9 | INCONCLUSIVE, missing evidence | unknown |
-| Contradictory proofs | 0 | 9 | INCONCLUSIVE, `conflicting_evidence` | ineligible |
+If only stdout was lost, use `verify`. If a publication was interrupted
+before `receipt.json` was saved, preserve `host/execute.json` and
+`host/binding.json`. Repeat the **identical** `evaluate` command for that
+state, candidate and context. The reader first checks the original store.
+Only `phase=finished`, `side_effect_unknown=false` and a fully matching
+binding allow the original request with a fresh output ID. This includes
+failed terminal records. The attempt and `record_ref` stay unchanged.
+An existing complete receipt is rechecked and reused. An unreadable,
+in-flight, unknown or mismatched attempt stays unresolved. Never submit a
+fresh attempt as recovery.
 
-Apps maintains this checkout example. Retain these inputs and rejection cases
-when replacing the entry point. Run both paths against them before retiring
-the old caller. No optimizer loop, official score, hardware result or automatic
-retry is implied. See the [evaluation CLI](../guides/apps-evaluate-cli.md).
+## Migration and regression checks
+
+The [old checkout module](../../tools/experiments/corsi_evaluation.py)
+prints a migration notice and exits 2. Its multi-candidate directories use
+different identities. Keep that checkout with existing runs for recovery.
+Apps can retire the notice after one release cycle without regressions.
+
+[CPU and real Evaluator tests](../../tests/examples/test_corsi_evaluation.py)
+retain the two original answers, invalid bytes, missing input, worker exit
+17, contradictory evidence, swapped contexts and a lost execution reply.
+[CLI tests](../../tests/examples/test_corsi_cli.py) check missing dependencies,
+cross-process verification, changed fields and recovery. To include the real
+upstream, copy both test files into an empty directory outside any checkout,
+install pytest in the **corsi** environment, and run
+`RUN_CORSI=1 python -Im pytest -q test_corsi*.py` there with `PYTHONPATH`
+unset. Otherwise the optional cases skip. See also the
+[evaluation CLI](../guides/apps-evaluate-cli.md).
