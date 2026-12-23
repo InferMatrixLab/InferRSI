@@ -201,7 +201,12 @@ revocation cannot retract text already sent to a model.
 - **Repository scope.** A pinned directory limits retrieval to Markdown under
   it. Without one, only the root `README.md`, Markdown under `docs/` and any
   `SKILL.md` qualify. Files are fetched in path order, up to 128 KiB each, and
-  checked against their Git blob IDs.
+  checked against their Git blob IDs. A verified file containing NUL bytes or
+  invalid UTF-8 consumes its budget and is skipped with `truncated` set.
+  GitLab lists up to eight pages of 100 entries under the approved path.
+  If the licence is absent from that listing, the worker checks up to eight
+  pages of its parent directory at the same revision. Both listings share
+  the 8 MiB metadata budget. An unverified licence blocks the lookup.
 - **Documentation scope.** Pages must be exact HTTPS URLs on the named host,
   without a query or fragment. A changed page needs a newly reviewed digest.
 - **Budget.** A lookup takes at most 20 seconds within the session's pre-final

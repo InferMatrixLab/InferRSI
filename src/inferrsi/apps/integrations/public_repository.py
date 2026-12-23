@@ -165,7 +165,9 @@ def _snapshot(spec, project_id, expected):
 
     if channel == "docs":
         return sources.documentation(entry, fetch)
-    tree, directory, read, base, truncated = sources.git_listing(spec, fetch)
+    tree, directory, read, base, truncated = sources.git_listing(
+        spec, fetch, license_path=entry["license_path"],
+    )
     if not any(
         row["path"] == entry["license_path"] and row["type"] == "blob"
         and row["mode"] in ("100644", "100755") for row in tree
@@ -212,13 +214,21 @@ def _snapshot(spec, project_id, expected):
             continue
         blob = b"blob %d\0" % len(raw) + raw
         if ((size is not None and len(raw) != size) or len(raw) > min(_MAX_FILE_BYTES, remaining)
-                or b"\0" in raw
                 or hashlib.sha1(blob, usedforsecurity=False).hexdigest() != row["sha"]):
             raise ValueError("Unexpected public document content")
         remaining -= len(raw)
+        # Only skip unreadable text after verifying and charging the blob.
+        try:
+            body = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            truncated = True
+            continue
+        if "\0" in body:
+            truncated = True
+            continue
         documents.append({"path": path, "url": f"{base}/{quote(path)}",
                           "sha256": hashlib.sha256(raw).hexdigest(),
-                          "body": raw.decode("utf-8")})
+                          "body": body})
     return {"documents": documents, "truncated": truncated or len(candidates) > len(documents),
             "selection": {"method": "snapshot", "eligible": len(candidates),
                           "fetched": len(documents)}}

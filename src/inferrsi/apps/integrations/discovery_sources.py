@@ -100,7 +100,7 @@ def public_https(url, limit):
                 return raw
 
 
-def git_listing(name, fetch):
+def git_listing(name, fetch, *, license_path):
     """Expose the three forge APIs through one tree and file reader."""
     host, repo, revision, directory = _GIT.fullmatch(name).groups()
     if host is None:  # Unprefixed Git pins refer to GitHub.
@@ -122,20 +122,40 @@ def git_listing(name, fetch):
 
     if host == "gitlab":
         api = f"https://gitlab.com/api/v4/projects/{quote(repo, safe='')}/repository"
-        tree = []
         remaining = _MAX_TREE_BYTES
-        for page in range(1, 9):
-            params = urlencode({"ref": revision, "recursive": "true",
-                                "per_page": 100, "page": page})
-            raw = fetch(f"{api}/tree?{params}", remaining)
-            remaining -= len(raw)
-            rows = json.loads(raw)
-            if not isinstance(rows, list) or len(rows) > 100:
-                raise ValueError("Unexpected GitLab tree")
+
+        def pages(path, *, recursive):
+            nonlocal remaining
+            params = {"ref": revision, "recursive": str(recursive).lower(), "per_page": 100}
+            if path:
+                params["path"] = path
+            for page in range(1, 9):
+                if remaining <= 0:
+                    raise ValueError("GitLab listing exceeded its byte budget")
+                query = urlencode({**params, "page": page})
+                raw = fetch(f"{api}/tree?{query}", remaining)
+                remaining -= len(raw)
+                rows = json.loads(raw)
+                if not isinstance(rows, list) or len(rows) > 100:
+                    raise ValueError("Unexpected GitLab tree")
+                yield rows
+                if len(rows) < 100:
+                    break
+
+        tree = []
+        for rows in pages(directory, recursive=True):
             tree.extend({**row, "sha": row["id"], "size": None} for row in rows)
-            if len(rows) < 100:
-                break
         truncated = len(rows) == 100
+
+        # A directory pin usually excludes the repository licence. Check its
+        # parent at the same commit without searching unrelated subtrees.
+        if not any(row["path"] == license_path for row in tree):
+            parent = license_path.rpartition("/")[0]
+            for rows in pages(parent, recursive=False):
+                license_row = next((row for row in rows if row["path"] == license_path), None)
+                if license_row:
+                    tree.append({**license_row, "sha": license_row["id"], "size": None})
+                    break
 
         def blob(sha, limit):
             return fetch(f"{api}/blobs/{sha}/raw", limit)
@@ -170,24 +190,34 @@ class _Text(HTMLParser):
 
     hidden = {"script", "style", "noscript", "svg", "template", "nav"}
 
+    blocks = {"p", "div", "pre", "li", "section", "h1", "h2", "h3", "h4", "h5", "h6",
+              "tr", "td", "th", "br", "dl", "dt", "dd", "blockquote", "article"}
+
     def __init__(self):
         super().__init__()
+        self.preformatted = False
         self.parts = []
         self.depth = 0
 
     def handle_starttag(self, tag, attrs):
         if tag in self.hidden:
             self.depth += 1
+        elif not self.depth and tag in self.blocks:
+            self.parts.append("\n")
+            if tag == "pre":
+                self.preformatted = True
 
     def handle_endtag(self, tag):
         if tag in self.hidden:
             self.depth = max(0, self.depth - 1)
-        elif tag in {"p", "div", "pre", "li", "section", "h1", "h2", "tr"}:
+        elif not self.depth and tag in self.blocks:
+            if tag == "pre":
+                self.preformatted = False
             self.parts.append("\n")
 
     def handle_data(self, data):
         if not self.depth:
-            self.parts.append(data)
+            self.parts.append(data if self.preformatted else re.sub(r"\s+", " ", data))
 
 
 def _text(value):

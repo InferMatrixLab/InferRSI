@@ -98,8 +98,13 @@ def _transport(monkeypatch, chosen):
             assert parsed.hostname == "gitlab.com"
             repo = "/api/v4/projects/group%2Feng%2Fruntime/repository"
             if parsed.path == repo + "/tree":
-                assert args["ref"] == [_SHA] and args["recursive"] == ["true"]
-                data = [{**r, "id": r["sha"]} for r in rows]
+                assert args["ref"] == [_SHA]
+                if args["recursive"] == ["true"]:
+                    assert args["path"] == ["docs"]
+                    data = [{**doc, "id": doc["sha"]}]
+                else:
+                    assert "path" not in args
+                    data = [{**rows[0], "id": rows[0]["sha"]}]
             else:
                 assert parsed.path == f"{repo}/blobs/{doc['sha']}/raw"
                 data = _TEXT
@@ -157,7 +162,7 @@ def test_assistant_uses_only_one_selected_provider(project, monkeypatch, capsys,
     result = json.loads(capsys.readouterr().out)
     assert stages == ["plan", "public_source", "public_shortlist"]
     status = result["public_search"]
-    assert len(requests) == [3, 2, 2, 1][chosen]
+    assert len(requests) == [3, 3, 2, 1][chosen]
     assert all("private" not in url for url in requests)
     assert status["state"] == "ok" and status["source"] == _SOURCES[chosen]
     assert status["provider"] == sources.kind(_SOURCES[chosen])
@@ -219,3 +224,73 @@ def test_document_safety(monkeypatch, tmp_path, address):
     monkeypatch.setattr(socket, "socket", _no_network)
     with pytest.raises(ValueError, match="public unicast"):
         sources.public_https(_PAGE, 1024)
+
+@pytest.mark.parametrize("licensed", [True, False])
+def test_gitlab_directory_and_licence_paginate_independently(monkeypatch, tmp_path, licensed):
+    entry = {**_entries()[1], "license_path": "legal/LICENSE"}
+    project = _policy(monkeypatch, tmp_path, [entry]).stem
+    policy = public.approved_sources(tmp_path)
+    doc = _blob("docs/guide.md", _TEXT)
+    calls = []
+
+    def fetch(url, limit):
+        if "/tree?" not in url:
+            assert licensed and doc["sha"] in url
+            return _TEXT
+        args = parse_qs(urlsplit(url).query)
+        assert args["ref"] == [_SHA]
+        path, page = args["path"][0], int(args["page"][0])
+        calls.append((path, page))
+        assert args["recursive"] == ["true" if path == "docs" else "false"]
+        if page == 1:
+            entries = [_blob(f"{path}/{i}.txt", b"x") for i in range(100)]
+        elif path == "docs":
+            entries = [doc]
+        else:
+            entries = [_blob("legal/LICENSE", b"terms")] if licensed else []
+        return json.dumps([{**row, "id": row["sha"]} for row in entries]).encode()
+
+    monkeypatch.setattr(public, "_get", fetch)
+    if licensed:
+        snapshot = public._snapshot(_GITLAB, project, policy["grant_sha256"])
+        assert [d["path"] for d in snapshot["documents"]] == ["docs/guide.md"]
+    else:
+        with pytest.raises(ValueError, match="licence"):
+            public._snapshot(_GITLAB, project, policy["grant_sha256"])
+    assert calls == [("docs", 1), ("docs", 2), ("legal", 1), ("legal", 2)]
+
+
+def test_gitlab_capped_subtree_can_still_check_root_licence(monkeypatch, tmp_path):
+    project = _policy(monkeypatch, tmp_path).stem
+    policy = public.approved_sources(tmp_path)
+    calls = []
+
+    def fetch(url, limit):
+        args = parse_qs(urlsplit(url).query)
+        calls.append(args.get("path"))
+        if "path" in args:
+            page = args["page"][0]
+            rows = [_blob(f"docs/{page}-{i}.txt", b"unused") for i in range(100)]
+        else:
+            rows = [_blob("LICENSE", b"terms")]
+        return json.dumps([{**row, "id": row["sha"]} for row in rows]).encode()
+
+    monkeypatch.setattr(public, "_get", fetch)
+    snapshot = public._snapshot(_GITLAB, project, policy["grant_sha256"])
+    assert calls == [["docs"]] * 8 + [None]
+    assert snapshot["truncated"] and not snapshot["documents"]
+
+
+def test_document_text_preserves_boundaries_and_wrapped_prose():
+    html = ("<h4>Notes</h4><p>buffer\n release<br>next</p><table><tr><td>one</td>"
+            "<td>two</td></tr></table><pre>a\nb</pre>")
+    text = sources._text(html)
+    assert text.split() == ["Notes", "buffer", "release", "next", "one", "two", "a", "b"]
+    assert "buffer release" in text
+    assert "a\nb" in text
+
+
+def test_document_definition_list_keeps_terms_and_definitions_separate():
+    html = ("<article><dl><dt>flag</dt><dd>description</dd></dl></article>"
+            "<blockquote>note</blockquote>")
+    assert sources._text(html).split() == ["flag", "description", "note"]

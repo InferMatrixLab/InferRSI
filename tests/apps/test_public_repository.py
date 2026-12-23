@@ -282,6 +282,22 @@ def test_cannot_add_grant_after_approval_or_reuse_it_for_advice(project, capsys,
         assert error in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("vendor", [
+    ["--cannbot-platform", "a3"],
+    ["--external-source", "mindie-agent"],
+])
+def test_public_and_managed_vendor_sources_are_exclusive(project, monkeypatch, capsys, vendor):
+    _grant(monkeypatch, project[0])
+    monkeypatch.setattr(public, "_run_until", _no_network)
+    monkeypatch.setattr("inferrsi.apps.integrations.external_channels.freeze_project",
+                        lambda root, *, source: {"root": str(root)})
+    args = start_arguments(project, extra=[*_ARGS, *vendor])
+    with pytest.raises(SystemExit):
+        cli.main(preparation_arguments(args))
+    assert "no other external channel" in capsys.readouterr().err.splitlines()[-1]
+    assert not project[3].exists()
+
+
 def test_knowledge_off_rejects_public_grant(project, capsys, monkeypatch):
     _grant(monkeypatch, project[0])
     args = start_arguments(project, extra=[*_ARGS, "--knowledge", "off"])
@@ -864,3 +880,18 @@ def test_recipient_binding_permits_only_approved_previews(project, capsys, monke
         finally:
             server.shutdown()
             thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("invalid", [b"binary\0bytes", b"\xff"])
+def test_unreadable_verified_blob_charged_and_skipped(monkeypatch, tmp_path, invalid):
+    path = _grant(monkeypatch, tmp_path)
+    grant = json.loads(path.read_text())
+    grant["sources"][0].update(max_files=2)
+    path.write_text(json.dumps(grant))
+    files = {"docs/a.md": invalid, "docs/b.md": b"valid", "docs/c.md": b"extra"}
+    rows = [_blob("LICENSE", b"terms"), *[_blob(k, v) for k, v in files.items()]]
+    _source(monkeypatch, rows, files)
+    policy = public.approved_sources(tmp_path)
+    snapshot = public._snapshot(_SPEC, path.stem, policy["grant_sha256"])
+    assert snapshot["truncated"]
+    assert [doc["path"] for doc in snapshot["documents"]] == ["docs/b.md"]
