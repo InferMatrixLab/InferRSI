@@ -1,9 +1,11 @@
 """Synthetic contract data, not a hardware result."""
 
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
+from inferrsi.harness.manager.stream_pool import admission
 from inferrsi.harness.manager.stream_pool.admission import (
     Ledger,
     MissingEvidence,
@@ -201,6 +203,69 @@ def test_count_conservation_cannot_authorize_reserved_or_absent_blocks(block):
         Ledger(_case()).schedule(event)
 
 
+def _physical(**changes):
+    return dict(free_ids=[1, 2, 3, 4], linked=True, cached_ids=[]) | changes
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"refs": {"1": -1}}, "double_release"),
+    ({"free_ids": [2, 2, 4]}, "double_release"),
+    ({"free_ids": [2, 3]}, "free_queue_leak"),
+    ({"free_ids": [1, 3, 4]}, "free_queue_leak"),
+    ({"free_ids": [2, 3, 0]}, "free_queue_leak"),
+    ({"linked": False}, "free_queue_links"),
+    ({"cached_ids": [1, 1]}, "invalid_cache_inventory"),
+    ({"cached_ids": [0]}, "invalid_cache_inventory"),
+    ({"cached_ids": [2]}, "stale_cache"),
+])
+def test_balanced_counts_do_not_certify_physical_inventory(changes, reason):
+    initial = _inventory() | _physical()
+    schedule = _schedule(initial=initial) | _physical(free_ids=[2, 3, 4], cached_ids=[1])
+    channel = Channel({}, schedule | changes)
+    row, = check(channel, [_case(physical=True)], {})["cases"]
+    assert (row["verdict"], row["reason"]) == ("FAIL", reason)
+    assert channel.commands[1:] == [None]
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"cached_ids": [1]}, "cache_not_restored"),
+    ({"free_ids": [1, 2, 3]}, "free_queue_leak"),
+    ({"linked": False}, "free_queue_links"),
+])
+def test_reset_rechecks_actual_queue_and_cache(changes, reason):
+    initial = _inventory() | _physical()
+    schedule = _single() | _physical(free_ids=[2, 3, 4], cached_ids=[1]) | dict(initial=initial)
+    output = _event(1, "output", emitted={"A": [[9], "length"]}, cancel=None)
+    drained = _event(1, "drained", restored=initial | changes)
+    channel = Channel({}, schedule, output | _physical(cached_ids=[1]),
+                      drained | _physical(cached_ids=[1]))
+    case = _case(trigger="order", first="A", requests={"A": _request([1, 2])}, physical=True)
+    row, = check(channel, [case], {})["cases"]
+    assert (row["verdict"], row["reason"]) == ("FAIL", reason)
+    assert channel.commands[-1] is True
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"first": "B"}, "first_admission"),
+    ({"budget": 1}, "batch_budget"),
+])
+def test_order_and_budget_checks_precede_feedback(changes, reason):
+    case = _case(requests={"A": _request([1, 2, 3]), "B": _request([3, 4])}, **changes)
+    channel = Channel({}, _schedule(waiting=["B"]))
+    row, = check(channel, [case], {})["cases"]
+    assert (row["verdict"], row["reason"]) == ("FAIL", reason)
+    assert channel.commands[1:] == [None]
+
+
+def test_chunk_progress_cannot_rewind_even_if_runner_and_scheduler_agree():
+    ledger = Ledger(_case())
+    ledger.accept(_output(), ledger.schedule(_schedule()))
+    rewind = _schedule(batch=2, counts={"A": 1}, total=1, admitted=[],
+                       rows={"A": dict(start=1, cursor=0, added=[])})
+    with pytest.raises(Violation, match="prefix_discontinuity"):
+        ledger.schedule(rewind)
+
+
 @pytest.mark.parametrize("changes,reason", [
     ({"states": {"A": "error"}}, "request_state"),
     ({"emitted": {"A": [[9], "error"]}}, "delivery_mismatch"),
@@ -223,8 +288,10 @@ def test_correct_tokens_do_not_hide_an_unexpected_terminal_reason(changes, reaso
 def test_drain_checks_late_tokens_and_restoration(changes, reason):
     case = _case(trigger="cancel", cancel="A", requests={"A": _request([1, 2])})
     final = _event(1, "drained", outputs={"A": []}, states={"A": "abort"}) | changes
-    row, = check(Channel({}, _single(), _cancelled(), final), [case], {})["cases"]
+    channel = Channel({}, _single(), _cancelled(), final)
+    row, = check(channel, [case], {})["cases"]
     assert (row["verdict"], row["reason"]) == ("FAIL", reason)
+    assert channel.commands[-1] is True
 
 
 @pytest.mark.parametrize("fault", [None, "alias", "different", "overwrite", "reclaim"])
@@ -305,6 +372,148 @@ def test_load_identity_missing_trigger_and_incomplete_drain():
         assert row["verdict"] == "INCONCLUSIVE"
         assert row["reason"] == ("outstanding requests" if live else "trigger not exercised")
         assert row.get("drained", False) is (not live)
+
+
+@pytest.mark.parametrize("allow,live,ran_next", [
+    (True, [], True), (False, [], False), (True, ["A"], False),
+])
+def test_only_a_verified_drain_can_continue_an_untriggered_case(allow, live, ran_next):
+    case = _case(allow_untriggered=allow, requests={"A": _request([1, 2])})
+    output = _event(1, "output", emitted={"A": [[9], "length"]}, cancel=None)
+    events = Channel({}, _single(), output, _event(1, "drained", live=live),
+                     _single() | {"case": "order"}, output | {"case": "order"},
+                     _event(1, "drained", case="order"))
+    cases = [case, case | {"id": "order", "trigger": "order", "first": "A"}]
+    rows = check(events, cases, {})["cases"]
+    assert rows[0]["verdict"] == "INCONCLUSIVE"
+    assert [row["verdict"] for row in rows[1:]] == (["PASS"] if ran_next else [])
+
+
+@pytest.mark.parametrize("gap,reason", [
+    ({"rows": {}}, "missing runner rows"), ({"computed": {}}, "missing computed count"),
+])
+def test_coverage_gap_does_not_mask_unverified_blocks(gap, reason):
+    case = _case(allow_untriggered=True)
+    for evidence, expected in [
+        ({}, reason),
+        ({"blocks": {}, "computed": {}}, "missing active request"),
+        ({"blocks": None}, "missing block evidence"),
+    ]:
+        channel = Channel({}, _schedule(**(gap | evidence)))
+        row, = check(channel, [case], {})["cases"]
+        assert (row["verdict"], row["reason"]) == ("INCONCLUSIVE", expected)
+        assert channel.commands[-1] is None
+
+
+def test_batch_limit_stops_at_the_last_verified_output():
+    case = _case(allow_untriggered=True, max_steps=1)
+    channel = Channel({}, _schedule(), _output(),
+                      _event(1, "drained", live=["A"], pending=True))
+    row, = check(channel, [case], {})["cases"]
+    assert (row["verdict"], row["reason"]) == ("INCONCLUSIVE", "batch limit exceeded")
+    assert channel.commands[-1] is None
+    assert row["trace"][-1]["stage"] == "output"
+
+
+@pytest.mark.parametrize("expired_at", [None, "schedule", "output", "drained"])
+def test_coverage_deadline_applies_to_the_final_batch_and_drain(monkeypatch, expired_at):
+    case = _case(allow_untriggered=True, requests={"A": _request([1, 2])},
+                 first="A", trigger="order")
+    output = _event(1, "output", emitted={"A": [[9], "length"]}, cancel=None)
+    channel = Channel({}, _single(), output, _event(1, "drained"))
+    limit = {"schedule": 1, "output": 2, "drained": 3, None: 4}[expired_at]
+    clock = SimpleNamespace(monotonic=lambda: 1 if len(channel.commands) < limit else 2)
+    monkeypatch.setattr(admission, "time", clock)
+    row, = check(channel, [case], {}, coverage_deadline=2)["cases"]
+    if expired_at is None:
+        assert row["verdict"] == "PASS" and row["drained"]
+    else:
+        assert (row["verdict"], row["reason"]) == ("INCONCLUSIVE", "stage_timeout")
+        assert row["trace"][-1]["stage"] == expired_at
+        assert channel.commands[-1] is (True if expired_at == "drained" else None)
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"blocks": {"A": [0]}, "refs": {"0": 1}}, "invalid_block"),
+    ({"blocks": {"A": [999]}, "refs": {"999": 1}}, "invalid_block"),
+    ({"refs": {"1": 2}}, "block_accounting"),
+    ({"free": 4}, "block_accounting"),
+    ({"free_ids": [1, 2, 3]}, "free_queue_leak"),
+])
+def test_unknown_write_extent_cannot_mask_physical_violations(changes, reason):
+    event = _schedule(initial=_inventory() | _physical(), rows={}, computed={})
+    channel = Channel({}, event | _physical(free_ids=[2, 3, 4]) | changes)
+    row, = check(channel, [_case(allow_untriggered=True, physical=True)], {})["cases"]
+    assert (row["verdict"], row["reason"]) == ("FAIL", reason)
+    assert channel.commands[1:] == [None]
+
+
+@pytest.mark.parametrize("missing", ["rows", "computed"])
+def test_balanced_refcounts_cannot_hide_alias_during_a_coverage_gap(missing):
+    case = _case(allow_untriggered=True, requests={
+        "A": _request([1, 2]), "B": _request([3, 4]),
+    })
+    event = _schedule(counts={"A": 2, "B": 2}, total=4, computed={"A": 2, "B": 2},
+                      admitted=["A", "B"], blocks={"A": [1], "B": [1]}, refs={"1": 2},
+                      rows={"A": dict(start=0, prompt=[1, 2], added=[1]),
+                            "B": dict(start=0, prompt=[3, 4], added=[1])})
+    del event[missing]["B"]
+    with pytest.raises(Violation, match="block_alias"):
+        Ledger(case).schedule(event)
+
+
+def test_recomputation_cannot_mask_cursor_regression_in_ordinary_cases():
+    ledger = Ledger(_case(requests={"A": _request([1, 2]) | {"tokens": [5, 6]}}))
+    ledger.outputs["A"] = [5]
+    with pytest.raises(Violation, match="invalid_cursor"):
+        ledger.schedule(_single())
+
+
+@pytest.mark.parametrize("change,verdict,reason", [
+    ({}, "PASS", None),
+    (None, "INCONCLUSIVE", "unverified resume"),
+    ({"cursor": 0}, "FAIL", "resume_mapping"),
+    ({"resume": [3, 4, 9]}, "FAIL", "resume_mapping"),
+    ({"added": [1, 2]}, "FAIL", "runner_mapping"),
+    ({"start": 2}, "FAIL", "invalid_cached_prefix"),
+    ({"resume": None}, "INCONCLUSIVE", "missing ID list"),
+    ({"cursor": True}, "INCONCLUSIVE", "invalid counter"),
+])
+def test_resume_reconstructs_evicted_prefix_and_retains_outputs(change, verdict, reason):
+    case = _case(trigger="resume", capacity=2, allow_untriggered=True, requests={
+        "A": _request([1, 2]) | {"tokens": [5, 6]},
+        "B": _request([3, 4]) | {"tokens": [7, 8]},
+    })
+    inventory = dict(usable=[1, 2], reserved=[0], free=2)
+    full = dict(initial=inventory, free=0, refs={"1": 1, "2": 1})
+    start = _schedule(**full, counts={"A": 2, "B": 2}, total=4, computed={"A": 2, "B": 2},
+                      admitted=["A", "B"], blocks={"A": [1], "B": [2]},
+                      rows={"A": dict(start=0, prompt=[1, 2], added=[1]),
+                            "B": dict(start=0, prompt=[3, 4], added=[2])})
+    first = _output(blocks=start["blocks"], refs=full["refs"], free=0,
+                    emitted={"A": [[5], None], "B": [[7], None]},
+                    outputs={"A": [5], "B": [7]}, states={"A": "active", "B": "active"})
+    evict = _schedule(**full, batch=2, counts={"A": 1}, total=1, computed={"A": 3},
+                      admitted=[], waiting=["B"], preempted=["B"], blocks={"A": [1, 2]},
+                      rows={"A": dict(start=2, cursor=1, added=[2])})
+    second = _event(2, "output", cancel=None, free=2, emitted={"A": [[6], "length"]},
+                    outputs={"A": [5, 6], "B": [7]}, states={"A": "length", "B": "preempted"})
+    row = dict(start=0, cursor=1, added=[2, 1], resume=[3, 4, 7]) | (change or {})
+    count = 3 - row["start"]
+    resume = _schedule(**full, batch=3, counts={"B": count}, total=count, computed={"B": 3},
+                       admitted=[], blocks={"B": [2, 1]}, rows={} if change is None else {"B": row})
+    done = dict(free=2, outputs={"A": [5, 6], "B": [7, 8]}, states={"A": "length", "B": "length"})
+    third = _event(3, "output", **done, cancel=None, emitted={"B": [[8], "length"]})
+    drain = _event(3, "drained", **done, restored=inventory)
+    channel = Channel({}, start, first, evict, second, resume, third, drain)
+    result, = check(channel, [case], {})["cases"]
+    assert result["verdict"] == verdict and result.get("reason") == reason
+    assert result["trace"][2]["blocks"]["B"] == [2]
+    if verdict == "PASS":
+        assert result["coverage"] == ["resume"]
+        assert channel.commands[-2]["tokens"] == {"B": [8]}
+    else:
+        assert channel.commands[-1] is None
 
 
 @pytest.fixture
