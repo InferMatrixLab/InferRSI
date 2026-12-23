@@ -524,6 +524,7 @@ def evaluation_reason(root, plan, record, *, operator=None):
             frozen = plan["evaluation_settings"]["conditions"]["effective_config"]
             if operator is None or config != frozen:
                 return "unverifiable_evaluation_evidence"
+            operator.verify_protocol(plan["evaluation_settings"])
             protocol = service_io.safe_path(root, record["protocol_path"])
 
         def receipt(stage):

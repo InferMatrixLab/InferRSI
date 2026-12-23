@@ -31,6 +31,7 @@ def select(profile):
         raise ValueError("Invalid operator or precision")
     config = {k: profile.get(k) for k in (*fields, "probe_seconds")}
     config["visible_device"] = profile.get("visible_device", profile["lease"])
+    config["output_initialization"] = "aa55"
     config.update({k: selected.get(k) for k in
                    ("operator", "precision", "arguments", "atol", "rtol", "duration_us")})
     validate_config(config)
@@ -41,7 +42,7 @@ def prepare(root, profile, baseline, compiler):
     config = select(profile)
     name = config["operator"]
     policy = settings(config["lease"])
-    policy.update(protocol_id="ascend-hotspot-cold-v1", verify_cold_operator=True)
+    policy.update(protocol_id="ascend-hotspot-cold-v2", verify_cold_operator=True)
     policy["conditions"].update(
         id="cold-ascend", model=config["model"], workload=config["workload"],
         precision=config["precision"], runtime="CANN", effective_config=config,

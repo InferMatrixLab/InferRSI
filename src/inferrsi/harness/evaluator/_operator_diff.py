@@ -2,16 +2,26 @@
 
 import math
 import struct
+from typing import NamedTuple
 
 from ..records import service_io
 
 SEEDS = (257, 389, 513)
 GUARD = bytes(range(64))
 _FORMAT = {"fp16": "e", "bf16": "H", "fp32": "f", "int32": "i", "int64": "q"}
+_LIMITS = {
+    "fp16": (2**-14, 65504.0),
+    "bf16": (2**-126, float.fromhex("0x1.fep127")),
+    "fp32": (2**-126, float.fromhex("0x1.fffffep127")),
+}
 
 
 class IncorrectResult(ValueError):
     """A complete candidate readback contradicts a valid baseline observation."""
+
+
+class BoundaryViolation(IncorrectResult):
+    """A forbidden write is conclusive without another kernel invocation."""
 
 
 def pack(values, precision):
@@ -58,6 +68,8 @@ def validate(arguments):
                 mode != "output" and dtype.startswith("int") and not samples):
             raise ValueError("Index inputs require explicit values and outputs must be empty")
         for sample in samples:
+            if "samples" in arg and sample == "boundary" and dtype in _LIMITS:
+                continue
             if (not isinstance(sample, list) or len(sample) != math.prod(shape)
                     or not all(map(service_io.finite_number, sample))):
                 raise ValueError("Invalid captured input")
@@ -75,26 +87,35 @@ def validate_config(config):
     """Enforce the same numerical contract on the selected profile and the frozen request."""
     if not service_io.positive_number(config.get("probe_seconds")):
         raise ValueError("Invalid probe budget")
+    if "output_initialization" in config and config["output_initialization"] != "aa55":
+        raise ValueError("Invalid output initialization")
     for key in ("atol", "rtol"):
         if not service_io.finite_number(config.get(key)) or config[key] < 0:
             raise ValueError(f"Invalid operator tolerance: {key}")
     validate(config.get("arguments"))
 
 
-def buffers(arguments, seed):
+def buffers(arguments, seed, fill=None):
     """Materialize identical input bytes, including alignment and both red zones."""
     result = []
     for position, arg in enumerate(arguments):
         dtype, size = arg["dtype"], math.prod(arg["shape"])
         if arg["mode"] == "output":
             width = struct.calcsize(_FORMAT[dtype])
-            empty = ((b"\x00" * (width - 1) + b"\x80") if dtype.startswith("int")
-                     else b"\xff" * width)
+            if fill is not None:
+                empty = bytes([fill]) * width
+            else:
+                empty = ((b"\x00" * (width - 1) + b"\x80") if dtype.startswith("int")
+                         else b"\xff" * width)
             data = empty * size
         else:
             values = arg.get("values")
             if "samples" in arg:
                 values = arg["samples"][SEEDS.index(seed)]
+                if values == "boundary":
+                    small, large = _LIMITS[dtype]
+                    edges = (0.0, -0.0, 1.0, -1.0, small, -small, large, -large)
+                    values = [edges[i % len(edges)] for i in range(size)]
             if values is None:
                 values = [math.sin(seed + 17 * position + i * 0.7) for i in range(size)]
             data = pack(values, dtype)
@@ -119,6 +140,13 @@ def _tolerance(config, ref):
     return tolerance
 
 
+def _check_access(arg, before, after, reference):
+    if (not after.startswith(GUARD) or not after.endswith(GUARD)
+            or (arg["mode"] == "input" and before != after)):
+        error = ValueError if reference else BoundaryViolation
+        raise error("Write outside output range")
+
+
 def check(config, initial, observed, expected=None):
     """Only a validated reference can turn a candidate discrepancy into a rejection."""
     args = config["arguments"]
@@ -126,12 +154,9 @@ def check(config, initial, observed, expected=None):
                                             for a, b in zip(observed, initial, strict=True))):
         raise ValueError("Incomplete buffer readback")
     reference = expected is None
-    error = ValueError if reference else IncorrectResult
     inner = slice(len(GUARD), -len(GUARD))
     for index, (arg, before, after) in enumerate(zip(args, initial, observed, strict=True)):
-        if (not after.startswith(GUARD) or not after.endswith(GUARD)
-                or (arg["mode"] == "input" and before != after)):
-            raise error("Write outside output range")
+        _check_access(arg, before, after, reference)
         if arg["mode"] == "input":
             continue
         dtype = arg["dtype"]
@@ -141,15 +166,87 @@ def check(config, initial, observed, expected=None):
                 raise ValueError("Nonfinite reference output")
             if not dtype.startswith("int"):
                 _tolerance(config, max(map(abs, actual)))
-            if dtype.startswith("int") and arg["mode"] == "output":
+            if (dtype.startswith("int") and arg["mode"] == "output"
+                    and "output_initialization" not in config):
                 if -(1 << (struct.calcsize(_FORMAT[dtype]) * 8 - 1)) in actual:
                     raise ValueError("Unwritten reference output")
         elif dtype.startswith("int"):
             if after != expected[index]:
-                raise error("Incorrect operator output")
+                raise IncorrectResult("Incorrect operator output")
         else:
             target = unpack(expected[index][inner], dtype)
             for y, ref in zip(actual, target, strict=True):
                 tolerance = _tolerance(config, ref)
                 if not math.isfinite(y) or abs(y - ref) > tolerance:
-                    raise error("Incorrect operator output")
+                    raise IncorrectResult("Incorrect operator output")
+
+
+class _ReferencePair(NamedTuple):
+    first: list[bytes]
+    second: list[bytes]
+
+
+def _matches(config, initial, observed, expected):
+    """Check all remaining bounds after a numerical discrepancy before allowing a repeat."""
+    if isinstance(expected, _ReferencePair):
+        first = _matches(config, initial, observed, expected.first)
+        if first != _matches(config, initial, observed, expected.second):
+            raise ValueError("Ambiguous reference tolerance")
+        return first
+    try:
+        check(config, initial, observed, expected)
+    except BoundaryViolation:
+        raise
+    except IncorrectResult:
+        for arg, before, after in zip(config["arguments"], initial, observed, strict=True):
+            _check_access(arg, before, after, False)
+        return False
+    return True
+
+
+def _check_written(arguments, first, second):
+    """Detect aligned elements that reproduced both fills even under broad tolerances."""
+    for arg, left, right in zip(arguments, first, second, strict=True):
+        if arg["mode"] != "output" or left == right:
+            continue
+        width = struct.calcsize(_FORMAT[arg["dtype"]])
+        a, b = b"\xaa" * width, b"\x55" * width
+        for offset in range(len(GUARD), len(left) - len(GUARD), width):
+            if left.startswith(a, offset) and right.startswith(b, offset):
+                raise ValueError("Output retained both initial values")
+
+
+def paired_outputs(config):
+    return (config.get("output_initialization") == "aa55"
+            and any(arg["mode"] == "output" for arg in config["arguments"]))
+
+
+def check_probe(config, seed, capture, expected=None, *, timed=False):
+    """Validate each readback before another launch and preserve both reference decisions."""
+    args = config["arguments"]
+    paired = paired_outputs(config)
+    initial = buffers(args, seed, 0xAA if paired else None)
+    first = capture(initial, "")
+    if not paired:
+        check(config, initial, first, expected)
+        return first
+    matches = _matches(config, initial, first, expected)
+    if timed:
+        if not matches:
+            raise IncorrectResult("Incorrect operator output")
+        return first
+    initial = buffers(args, seed, 0x55)
+    second = capture(initial, "-repeat")
+    repeated = _matches(config, initial, second, expected)
+    _check_written(args, first, second)
+    if expected is None:
+        if not _matches(config, initial, second, first):
+            raise ValueError("Unstable reference output")
+        if first != second:
+            return _ReferencePair(first, second)
+    elif not (matches and repeated):
+        if (matches != repeated
+                or (first != second and not _matches(config, initial, second, first))):
+            raise ValueError("Unstable candidate output")
+        raise IncorrectResult("Incorrect operator output")
+    return first

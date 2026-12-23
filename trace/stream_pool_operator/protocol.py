@@ -76,6 +76,10 @@ def serve(workspace, attempt, request, receipt, resources):
                     elapsed = probe(count=513) if phase == "quality" else probe()
                 except kernel.IncorrectResult as exc:
                     body.update(status="candidate_failure", message=str(exc))
+                except ValueError as exc:
+                    if not name:
+                        raise
+                    body.update(status="inconclusive", message=str(exc))
                 else:
                     if phase == "quality":
                         body.update(dataset=name or "relu-513",

@@ -51,12 +51,23 @@ reads two indices can use this layout.
 
 Each contiguous tensor has a unique name, positive dimensions, a dtype
 and a mode (`input`, `output`, `inout`). Integer inputs require explicit
-data. Supply either flat `values` for all probes or three flat arrays in
+data. Supply either flat `values` for all probes or three entries in
 `samples` for the two precheck probes and the quality probe, respectively.
 Use only inputs approved for retention in the task and its receipts.
-Floating inputs default to deterministic values in [-1, 1]. Pure outputs
-start as NaN or the minimum signed integer, which is reserved for detecting
-unwritten elements. Use an `inout` buffer to express a destructive update.
+Floating inputs default to deterministic values in [-1, 1]. A floating
+`input` or `inout` sample accepts a flat capture or the string `"boundary"`.
+The latter cycles through positive and negative zero, one, the smallest
+normal magnitude and the largest finite magnitude in the declared dtype.
+Use this option only when the original operation is defined on those inputs.
+For example, this layout includes two captured vectors and a boundary
+probe with a one-element tail.
+
+```json
+{"name": "x", "mode": "input", "shape": [9], "dtype": "fp16",
+ "samples": [[1, 2, 0, -1, 3, -3, 4, 0, 1], "boundary", [0, 0, 1, 2, -2, 3, 3, 0, -1]]}
+```
+
+Use an `inout` buffer to express a destructive update.
 Shared storage across pointer arguments, strides and scalar arguments are
 outside this ABI. Constants such as epsilon belong to the original source.
 
@@ -128,11 +139,35 @@ It compares `int32` and `int64` outputs exactly. Any candidate change to a
 read-only input or either 64-byte guard fails. The checks cover only changes
 visible in those allocations at readback. A broken reference, incomplete
 readback or unverified cleanup stops sampling with `INCONCLUSIVE`.
-Warmup and measurement reuse the first input. A missing measurement
-receipt stops later repetitions and still requires service cleanup.
-Quality uses the third input.
-An observed mismatch at any stage is a candidate failure. Settlement
-rechecks the original source, build, device payload and captured buffers,
+
+New `ascend-hotspot-cold-v2` plans freeze `output_initialization` as
+`aa55`. When a pure output is present, each reference, precheck and
+quality probe starts with its bytes set to `0xAA`, then repeats with
+`0x55`. Inputs and initial in-place contents stay identical. The second
+readback has a `-repeat.bin` suffix. A forbidden write stops execution
+immediately. No additional launch is needed to confirm that violation.
+Operators with only in-place writes retain one invocation per probe.
+Historical plans without the field replay the original single capture
+with its NaN or minimum signed integer sentinel.
+
+A valid reference agrees across the pair within the frozen tolerances.
+Both reference readbacks must agree on each candidate comparison. A
+candidate that meets only one of the two tolerances remains inconclusive
+regardless of readback order. Variation within both allowances is permitted.
+A stable mismatch against both rejects the candidate. Inconsistent outcomes,
+an aligned element that reproduces both fills, or a missing required
+readback leave the result `INCONCLUSIVE`. These observations alone cannot
+distinguish incomplete writes from other forms of nondeterminism.
+Any single integer value, including the minimum signed value or either
+fill pattern, is legal when written consistently.
+
+Warmup and measurement reuse the first input with one timed launch each.
+A complete readback outside tolerance fails even when the observed value
+equals the initial fill. A missing measurement receipt stops later
+repetitions and still requires service cleanup. Quality uses the third
+input.
+
+Settlement rechecks the original source, build, device payload and captured buffers,
 including for candidates rejected before service startup. For every service
 launch, the retained stop receipt must match the attempt and confirm cleanup.
 Replay checks the frozen configuration, the service process domain and each
@@ -151,6 +186,8 @@ image controls on the authorized host and verify device release.
 
 ## Reproduce the 910B2 controls
 
+The hardware observations below used the earlier single-initialization
+protocol. Paired initialization still requires independent hardware validation.
 The [compiler driver](controls/build.py) and [example layouts](controls/cases.json)
 target CANN 9.1.0 on 910B2. Use the driver only with the reviewed sources on
 an isolated host. Copy the array keyed by the source basename into the

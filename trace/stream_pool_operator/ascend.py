@@ -14,8 +14,7 @@ from inferrsi.harness.evaluator._operator_diff import (
     GUARD,
     SEEDS,
     IncorrectResult,
-    buffers,
-    check,
+    check_probe,
     readback,
     validate_config,
 )
@@ -34,19 +33,25 @@ def _capture(path, data):
 
 def probe(operator, count=257):
     config, invoke, attempt, phase = operator
-    initial = buffers(config["arguments"], count)
-    reference = attempt / f"reference-{count}.bin"
-    expected = None
-    if phase != "reference":
-        expected = list(readback(initial, reference.read_bytes()))
-        check(config, initial, expected)
-    elapsed, observed = invoke(initial, len(GUARD))
-    if phase != "service" or count == SEEDS[-1]:
-        _capture(attempt / f"{phase}-{count}.bin", b"".join(observed))
+    timed = phase == "service" and count != SEEDS[-1]
+    elapsed = observed = None
+
+    def reference(initial, suffix):
+        path = attempt / f"reference-{count}{suffix}.bin"
+        return list(readback(initial, path.read_bytes()))
+
+    def capture(initial, suffix):
+        nonlocal elapsed, observed
+        elapsed, observed = invoke(initial, len(GUARD))
+        if not timed:
+            _capture(attempt / f"{phase}-{count}{suffix}.bin", b"".join(observed))
+        return observed
+
+    expected = None if phase == "reference" else check_probe(config, count, reference)
     try:
-        check(config, initial, observed, expected)
+        check_probe(config, count, capture, expected, timed=timed)
     except IncorrectResult:
-        if phase == "service" and count != SEEDS[-1]:
+        if timed:
             _capture(attempt / f"{phase}-{count}.bin", b"".join(observed))
         raise
     return elapsed
@@ -130,6 +135,8 @@ def prepare(phase, workspace, attempt, request, resources=None):
     durable_write_json(raw, witness)
     try:
         validate_config(config)
+        if "output_initialization" not in config:
+            raise ValueError("Missing output initialization")
         allocation("npu")
         if (config["lease"] != os.environ.get("INFERRSI_COLD_DEVICE")
                 or config["visible_device"] != os.environ["ASCEND_RT_VISIBLE_DEVICES"]):

@@ -109,17 +109,22 @@ def test_encoding(dtype):
     assert list(diff.unpack(diff.pack(x, dtype), dtype)) == x
 
 
+@pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("atol,rtol", [(0.0, 1e308), (1e308, 5e307)])
-def test_unrepresentable_tolerance_stops_reference_and_replay(tmp_path, atol, rtol):
+def test_unrepresentable_tolerance_stops_reference_and_replay(tmp_path, atol, rtol, legacy):
     data = profile()
     args = [dict(name="out", mode="output", dtype="fp32", shape=[2])]
     data["hotspots"][1].update(arguments=args, atol=atol, rtol=rtol)
     config = prepare_ascend.select(data)
+    if legacy:
+        del config["output_initialization"]
+    suffixes = ("",) if legacy else ("", "-repeat")
     initial = diff.buffers(args, 257)
     original = diff.GUARD + diff.pack([0.0, 2.0], "fp32") + diff.GUARD
     candidate = diff.GUARD + diff.pack([0.0, -100.0], "fp32") + diff.GUARD
-    (tmp_path / "reference-257.bin").write_bytes(original)
-    (tmp_path / "precheck-257.bin").write_bytes(candidate)
+    for suffix in suffixes:
+        (tmp_path / f"reference-257{suffix}.bin").write_bytes(original)
+        (tmp_path / f"precheck-257{suffix}.bin").write_bytes(candidate)
     for run in (lambda: diff.check(config, initial, [original]),
                 lambda: diff.check(config, initial, [candidate], [original]),
                 lambda: _cold_operator._replay(tmp_path, config, 257, "precheck")):
@@ -128,9 +133,10 @@ def test_unrepresentable_tolerance_stops_reference_and_replay(tmp_path, atol, rt
         assert not isinstance(error.value, diff.IncorrectResult)
     config.update(atol=0.0, rtol=0.5)
     assert _cold_operator._replay(tmp_path, config, 257, "precheck") == "Incorrect operator output"
-    (tmp_path / "precheck-257.bin").write_bytes(
-        diff.GUARD + diff.pack([0.0, 3.0], "fp32") + diff.GUARD
-    )
+    for suffix in suffixes:
+        (tmp_path / f"precheck-257{suffix}.bin").write_bytes(
+            diff.GUARD + diff.pack([0.0, 3.0], "fp32") + diff.GUARD
+        )
     assert _cold_operator._replay(tmp_path, config, 257, "precheck") is None
 
 
@@ -149,6 +155,7 @@ def test_invalid_layout(change):
 @pytest.mark.parametrize("change", [
     {"atol": True}, {"rtol": -1}, {"atol": 10**400},
     {"probe_seconds": False}, {"probe_seconds": -1}, {"probe_seconds": 0},
+    {"output_initialization": False}, {"output_initialization": "single"},
     {"arguments": [dict(name="x", mode="input", shape=[1], dtype="fp32")]},
     {"arguments": [dict(name="i", mode="output", shape=[0], dtype="int32")]},
     {"arguments": [dict(name="x", mode="inout", shape=[2], dtype="fp32", values=[1])]},
@@ -204,6 +211,159 @@ def test_control_layouts_are_data_only():
         config = prepare_ascend.select(data)
         assert config["operator"] == name and config["arguments"] == args
         assert len(diff.buffers(args, 513)) == len(args)
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "bf16", "fp32"])
+def test_boundary_sample_preserves_captured_neighbors_and_tail(dtype):
+    args = [dict(name="x", mode="inout", shape=[9], dtype=dtype,
+                 samples=[[1] * 9, "boundary", [-1] * 9])]
+    diff.validate(args)
+    left, middle, right = [diff.buffers(args, seed)[0][64:-64] for seed in diff.SEEDS]
+    assert left == diff.pack([1] * 9, dtype) and right == diff.pack([-1] * 9, dtype)
+    assert middle.startswith(diff.pack([0.0, -0.0, 1, -1], dtype))
+    values = diff.unpack(middle, dtype)
+    assert 0 < values[4] == -values[5] < 1 < values[6] == -values[7] < float("inf")
+    assert values[-1] == 0
+    with pytest.raises(ValueError):
+        diff.validate([args[0] | {"dtype": "int32"}])
+
+
+@pytest.mark.parametrize("dtype,minimum", [("int32", -(2**31)), ("int64", -(2**63))])
+def test_both_fills_allow_every_signed_output(tmp_path, dtype, minimum):
+    config = prepare_ascend.select(profile())
+    config["arguments"] = [dict(name="z", mode="output", shape=[3], dtype=dtype)]
+    width = struct.calcsize(diff._FORMAT[dtype])
+    data = diff.pack([minimum], dtype) + b"\xaa" * width + b"\x55" * width
+    output = diff.GUARD + data + diff.GUARD
+    for stage in ("reference", "precheck"):
+        for suffix in ("", "-repeat"):
+            (tmp_path / f"{stage}-257{suffix}.bin").write_bytes(output)
+    assert _cold_operator._replay(tmp_path, config, 257, "precheck") is None
+    (tmp_path / "precheck-257-repeat.bin").unlink()
+    with pytest.raises(ValueError, match="Missing"):
+        _cold_operator._replay(tmp_path, config, 257, "precheck")
+    del config["output_initialization"]
+    with pytest.raises(ValueError, match="Unexpected repeated"):
+        _cold_operator._replay(tmp_path, config, 257, "precheck")
+    (tmp_path / "reference-257-repeat.bin").unlink()
+    with pytest.raises(ValueError, match="Unwritten reference"):
+        _cold_operator._replay(tmp_path, config, 257, "precheck")
+
+
+def test_output_initialization_is_frozen_with_protocol_version(tmp_path):
+    controls = prepare_ascend.HERE / "controls"
+    policy = prepare_ascend.prepare(tmp_path / "plan", profile(), controls / "rmsnorm.cpp",
+                                    controls / "build.py")
+    assert policy["protocol_id"] == "ascend-hotspot-cold-v2"
+    config = policy["conditions"]["effective_config"]
+    assert config["output_initialization"] == "aa55"
+    _cold_operator.verify_protocol(policy)
+    legacy = policy | {"protocol_id": "ascend-hotspot-cold-v1"}
+    with pytest.raises(ValueError):
+        _cold_operator.verify_protocol(legacy)
+    del config["output_initialization"]
+    with pytest.raises(ValueError):
+        _cold_operator.verify_protocol(policy)
+    _cold_operator.verify_protocol(legacy)
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_timed_probe_compares_one_complete_read_even_at_the_fill_value(tmp_path, matches):
+    config = prepare_ascend.select(profile())
+    config["arguments"] = [dict(name="y", mode="output", shape=[1], dtype="int32")]
+    data = diff.GUARD + (b"\xaa" if matches else b"\xff") * 4 + diff.GUARD
+    for suffix in ("", "-repeat"):
+        (tmp_path / f"reference-257{suffix}.bin").write_bytes(data)
+    invoke = Mock(side_effect=lambda initial, _: (1.0, initial))
+    operator = config, invoke, tmp_path, "service"
+    if matches:
+        assert ascend.probe(operator) == 1.0
+        assert not (tmp_path / "service-257.bin").exists()
+    else:
+        with pytest.raises(diff.IncorrectResult, match="Incorrect operator output"):
+            ascend.probe(operator)
+        assert _cold_operator._replay(tmp_path, config, 257, "service") == (
+            "Incorrect operator output"
+        )
+        (tmp_path / "service-257-repeat.bin").write_bytes(data)
+        with pytest.raises(ValueError, match="Unexpected repeated"):
+            _cold_operator._replay(tmp_path, config, 257, "service")
+    invoke.assert_called_once()
+
+
+def test_guard_damage_after_numeric_mismatch_stops_before_repeat():
+    config = prepare_ascend.select(profile())
+    config["arguments"].reverse()
+    initial = diff.buffers(config["arguments"], 257)
+    output = diff.GUARD + diff.pack([0.0] * 4, "fp32") + diff.GUARD
+    expected = [output, *initial[1:]]
+    observed = [*initial[:-1], bytes(len(initial[-1]))]
+    capture = Mock(return_value=observed)
+    with pytest.raises(diff.BoundaryViolation):
+        diff.check_probe(config, 257, capture, expected)
+    capture.assert_called_once()
+    del config["output_initialization"]
+    with pytest.raises(diff.IncorrectResult, match="Incorrect operator output"):
+        diff.check_probe(config, 257, capture, expected)
+
+
+@pytest.mark.parametrize("reference,candidate,reason", [
+    ((1, 1), (0.75, 1.25), None),
+    ((1, 1.25), (1, 1), None),
+    ((1, 1.25), (1.5, 1.5), "Ambiguous reference tolerance"),
+    ((1.25, 1), (1.5, 1.5), "Ambiguous reference tolerance"),
+    ((1, 1.25), (2, 2), "Incorrect operator output"),
+    ((1, 1), (2, 2), "Incorrect operator output"),
+    ((1, 1), (1, 2), "Unstable candidate"),
+    ((1, 1), (2, 3), "Unstable candidate"),
+    ((1, 2), (1, 1), "Unstable reference"),
+    ((None, None), (1, 1), "Output retained"),
+    ((1, 1), (None, None), "Output retained"),
+])
+@pytest.mark.parametrize("phase,seed", [("precheck", 257), ("service", 513)])
+def test_output_initialization_and_replay(tmp_path, reference, candidate, reason, phase, seed):
+    config = prepare_ascend.select(profile())
+    config.update(atol=0.25, rtol=0)
+    config["arguments"][0]["mode"] = "inout"
+    assert config["output_initialization"] == "aa55"
+
+    def run(stage, values):
+        calls = []
+
+        def invoke(initial, offset):
+            if calls:
+                assert initial[:2] == calls[0][:2]
+            expected = (b"\xaa", b"\x55")[len(calls)]
+            assert initial[-1][offset:-offset] == expected * 16
+            value = values[len(calls)]
+            calls.append(initial)
+            out = initial[-1] if value is None else (
+                diff.GUARD + diff.pack([value] * 4, "fp32") + diff.GUARD
+            )
+            return 1.0, [*initial[:2], out]
+
+        ascend.probe((config, invoke, tmp_path, stage), seed)
+        assert len(calls) == 2
+
+    def observe():
+        run("reference", reference)
+        run(phase, candidate)
+
+    def replay():
+        return _cold_operator._replay(tmp_path, config, seed, phase)
+
+    if reason is None:
+        observe()
+        assert replay() is None
+    elif reason == "Incorrect operator output":
+        with pytest.raises(diff.IncorrectResult, match=reason):
+            observe()
+        assert replay() == reason
+    else:
+        for call_probe in (observe, replay):
+            with pytest.raises(ValueError, match=reason) as exc:
+                call_probe()
+            assert not isinstance(exc.value, diff.IncorrectResult)
 
 
 @pytest.mark.parametrize("fault", ["invalid_reference", "short_read", "missing_image", "overflow"])
@@ -359,6 +519,7 @@ def cold(campaign, tmp_path, monkeypatch, request):
     ("rope", "candidate", "PASS"), ("swiglu", "value", "FAIL"), ("rope", "value", "FAIL"),
     ("rmsnorm", "guard", "FAIL"), ("rmsnorm", "value", "FAIL"), ("rmsnorm", "input", "FAIL"),
     ("rmsnorm", "partial", "INCONCLUSIVE"), ("rmsnorm", "unstable", "INCONCLUSIVE"),
+    ("rmsnorm", "unwritten", "INCONCLUSIVE"),
     ("rmsnorm", "missing", "INCONCLUSIVE"), ("rmsnorm", "stale", "FAIL"),
     ("rmsnorm", "late-unclean", "INCONCLUSIVE"),
     ("unregistered", "quality", "FAIL"), ("unregistered", "candidate", "PASS"),
@@ -406,6 +567,8 @@ def test_cold_round(cold, fault, verdict):
         if fault == "candidate":
             execution = row["execution"]
             items = execution["steps"]
+            with patch.dict(plan["evaluation_settings"], protocol_id="ascend-hotspot-cold-v1"):
+                assert verify()
             with patch.dict(execution, client_cleanup_verified=False):
                 assert verify()
             with patch.dict(execution, steps=[*items, {"id": "measure-999", "status": "failed"}]):

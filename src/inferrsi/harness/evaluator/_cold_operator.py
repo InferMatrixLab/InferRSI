@@ -53,15 +53,37 @@ def _load(directory, stage, binding, pid, image):
     return doc, loaded
 
 
+def verify_protocol(settings):
+    """Keep single-capture and paired evidence bound to their frozen protocol versions."""
+    config = settings["conditions"]["effective_config"]
+    protocol = settings["protocol_id"]
+    if not ((protocol == "ascend-hotspot-cold-v1" and "output_initialization" not in config)
+            or (protocol == "ascend-hotspot-cold-v2"
+                and config.get("output_initialization") == "aa55")):
+        raise ValueError("Inconsistent output initialization protocol")
+
+
 def _replay(directory, config, seed, phase):
     diff.validate_config(config)
-    initial = diff.buffers(config["arguments"], seed)
-    expected = list(diff.readback(initial, _bytes(directory, f"reference-{seed}.bin")))
-    diff.check(config, initial, expected)
+
+    def capture(stage):
+        if not diff.paired_outputs(config) and service_io.safe_path(
+            directory, f"{stage}-{seed}-repeat.bin",
+        ).exists():
+            raise ValueError("Unexpected repeated operator capture")
+
+        def load(initial, suffix):
+            data = _bytes(directory, f"{stage}-{seed}{suffix}.bin")
+            return list(diff.readback(initial, data))
+        return load
+
+    expected = diff.check_probe(config, seed, capture("reference"))
     if phase:
-        actual = list(diff.readback(initial, _bytes(directory, f"{phase}-{seed}.bin")))
+        timed = phase == "service" and seed != diff.SEEDS[-1]
+        if timed and service_io.safe_path(directory, f"{phase}-{seed}-repeat.bin").exists():
+            raise ValueError("Unexpected repeated measurement")
         try:
-            diff.check(config, initial, actual, expected)
+            diff.check_probe(config, seed, capture(phase), expected, timed=timed)
         except diff.IncorrectResult as exc:
             return str(exc)
     return None
@@ -85,7 +107,8 @@ def verify_probes(directory, config, execution, receipt, sampling, *, failed):
         names = names[:sum(s.startswith(("warmup-", "measure-")) for s in stages)]
     capture = service_io.safe_path(directory, f"service-{diff.SEEDS[0]}.bin")
     if (not names or stages != ["precheck", "service", "ready", *names, "quality", "stop"]
-            or capture.exists() is not failed):
+            or capture.exists() is not failed
+            or service_io.safe_path(directory, f"service-{diff.SEEDS[0]}-repeat.bin").exists()):
         raise ValueError("Unverified operator execution")
     if not failed:
         return
