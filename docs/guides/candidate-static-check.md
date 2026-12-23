@@ -83,7 +83,13 @@ aliases and macros, build flags, launch arguments, environment settings and
 JSON, YAML and TOML service settings. Examples include `--quantization`,
 `--kv-cache-dtype`, `--max-model-len`, `ACL_PRECISION_MODE`, `accum_dtype`
 and `num_experts_per_tok`. The Python scanner follows simple literal bindings
-at model and service settings. A bare local variable named `dtype` may
+at model and service settings. It matches controls within their enclosing
+function or class path, using the assignment target or call site where
+available. Reordering independent functions leaves their controls unchanged.
+If a control moves to another owner or repeated sites make a changed value
+ambiguous, the comparison remains unresolved.
+
+A bare local variable named `dtype` may
 describe a temporary index tensor and does not establish a model setting.
 The scanner pairs literal unpacking targets and reads fixed launch arguments
 in f-strings and `.format()` calls without executing substitutions. Unknown

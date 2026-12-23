@@ -192,6 +192,36 @@ def test_unknown_baseline_is_not_an_absent_control(key, new, before):
     assert finding["setting"] == key and finding["severity"] == "UNRESOLVED"
 
 
+@pytest.mark.parametrize("template", [
+    "def {name}():\n    compute_dtype = '{dtype}'\n",
+    "def {name}():\n    return LLM(dtype='{dtype}')\n",
+    "class {name}:\n    def load(self):\n        self.accum_dtype = '{dtype}'\n",
+    "def {name}():\n    def inner():\n        config = {{'dtype': '{dtype}'}}\n",
+    "def {name}():\n    args = ['--kv-cache-dtype', '{dtype}']\n",
+    "{name} = LLM(dtype='{dtype}')\n",
+])
+def test_python_control_owners_survive_reordering(template):
+    a = template.format(name="a", dtype="float32")
+    b = template.format(name="b", dtype="float16")
+    assert not inspect("model.py", a + b, b + a)
+    finding, = inspect("model.py", a + b, b + a.replace("float32", "float16"))
+    assert finding["severity"] == "BLOCK"
+    assert finding["baseline_value"] == "float32" and finding["candidate_value"] == "float16"
+    assert finding["line"] > b.count("\n")
+
+
+@pytest.mark.parametrize("before, after", [
+    ("def a(): compute_dtype = 'float32'", "def b(): compute_dtype = 'float16'"),
+    ("def a(): return LLM(quantization=None)", "def b(): return LLM(quantization='awq')"),
+    ("def a(): return LLM(dtype='float32')\ndef a(): return LLM(dtype='float16')",
+     "def a(): return LLM(dtype='float16')\ndef a(): return LLM(dtype='float32')"),
+    ("LLM(dtype='float32')\nLLM(dtype='float16')", "LLM(dtype='float16')"),
+])
+def test_unproven_python_control_correspondence_is_unresolved(before, after):
+    findings = inspect("model.py", before, after)
+    assert {item["severity"] for item in findings} == {"UNRESOLVED"}
+
+
 @pytest.mark.parametrize("old, expected", [("", "INCONCLUSIVE"), ("highest", "FAIL")])
 def test_matmul_precision_requires_evidence_before_rejection(tmp_path, old, expected):
     c = _make_harness(tmp_path, sequential=True)

@@ -189,22 +189,26 @@ def _assignments(node):
         yield from unpack(target, value)
 
 
-def _literal_references(tree):
-    """Resolve a single preceding literal binding within its lexical scope.
-
-    A model argument and a temporary tensor may both use a name such as dtype.
-    Keep the binding local to its function and reject ambiguous reassignments.
-    """
+def _python_context(tree):
+    """Index lexical paths and single preceding literal bindings independently of line order."""
     owners = {tree: tree}
+    paths = {tree: ""}
     bindings = {}
     for node in ast.walk(tree):
         owner = owners[node]
+        path = paths[node]
         if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
                              ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp,
                              ast.GeneratorExp)):
             owner = node
+            if node is not tree:
+                path += f"{type(node).__name__}({getattr(node, 'name', '')})/"
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            path += ",".join(ast.dump(target) for target in targets) + "/"
         for child in ast.iter_child_nodes(node):
             owners[child] = owner
+            paths[child] = path
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             key = (owner, node.id)
             bindings[key] = bindings.get(key, 0) + 1
@@ -230,14 +234,14 @@ def _literal_references(tree):
         value = literals.get((owner, node.id))
         if value is not None and (value.lineno, value.col_offset) < (node.lineno, node.col_offset):
             references[node] = value
-    return references
+    return references, paths
 
 
 def _python(source: bytes):
     """Keep dynamic expressions distinct so an unchanged binding remains neutral."""
     tree = ast.parse(source)
     result = []
-    references = _literal_references(tree)
+    references, paths = _python_context(tree)
 
     def record(name, value, scope=""):
         key = _key(name)
@@ -260,6 +264,7 @@ def _python(source: bytes):
 
     replaced_collections = set()
     for node in ast.walk(tree):
+        start = len(result)
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and node.value is not None:
             for target, rhs in _assignments(node):
                 # A scalar named dtype may describe an index tensor. Inspect uses
@@ -358,6 +363,10 @@ def _python(source: bytes):
                         result.append(Setting(key, "true", node.lineno, role))
                     else:
                         result.append(Setting(key, None, node.lineno, role, ast.dump(part)))
+        if paths[node]:
+            for index in range(start, len(result)):
+                fact = result[index]
+                result[index] = replace(fact, scope=paths[node] + fact.scope)
     return result
 
 

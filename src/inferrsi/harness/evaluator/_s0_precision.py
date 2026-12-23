@@ -1,6 +1,6 @@
 """Compare precision and workload controls against the original task baseline."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from . import _static_check
 from ._s0_settings import (
@@ -127,15 +127,20 @@ def _finding(path: str, current: Setting, previous: Setting | None, reduced: boo
 
 def compare(path: str, baseline: list[Setting], candidate: list[Setting],
             policy: dict) -> list[dict]:
-    """Pair controls by semantic location and occurrence, independently of line offsets."""
+    """Require a unique correspondence before attributing a change to one control."""
     allowed = {(item["setting"], normalize(item["value"])) for item in policy["allow"]
                if item["path"] == path}
     prior = defaultdict(list)
     for record in reversed(baseline):
         prior[record.scope, record.key].append(record)
+    incoming = Counter((item.scope, item.key) for item in candidate)
+    ambiguous = {site for site, records in prior.items()
+                 if len(records) > 1 or incoming[site] > 1}
+    displaced = {site[1] for site in prior if site not in incoming}
     findings = []
     for current in candidate:
-        matches = prior[current.scope, current.key]
+        site = current.scope, current.key
+        matches = prior[site]
         previous = matches.pop() if matches else None
         if previous and (previous.value, previous.expression) == (
             current.value, current.expression
@@ -143,6 +148,9 @@ def compare(path: str, baseline: list[Setting], candidate: list[Setting],
             continue
         key, value = current.key, current.value
         if value is not None and (key, value) in allowed:
+            continue
+        if site in ambiguous or (previous is None and key in displaced):
+            findings.append(_finding(path, current, None, False))
             continue
         reduced = _reduction(key, previous, value)
         if reduced is False:
