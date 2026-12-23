@@ -6,6 +6,15 @@ from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
 from ..records import service_io
 
 
+def operator_verifier(plan):
+    """Bind offline replay only for campaigns that require cold operator evidence."""
+    if plan["evaluation_settings"].get("verify_cold_operator") is True:
+        from ..evaluator import _cold_operator
+
+        return _cold_operator
+    return None
+
+
 def execute_attempt(root, directory, plan, pending, deadline, **options):
     """Bind opt-in device ownership at the campaign boundary, outside CPU execution."""
     if "cold_device_lease" in plan["evaluation_settings"]:
@@ -220,7 +229,9 @@ def references(root, plan, state, pending, *, deadline=None):
                 result = execute_attempt(root, directory, plan, job, deadline)
             else:
                 continue
-            verified, valid = evaluator.service_reference_result(root, directory, plan, job, result)
+            verified, valid = evaluator.service_reference_result(
+                root, directory, plan, job, result, operator=operator_verifier(plan),
+            )
             if valid:
                 references.append(evaluator.service_choice(job, result))
                 runs.append(result)

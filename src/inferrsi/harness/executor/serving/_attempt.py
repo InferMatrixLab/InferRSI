@@ -228,6 +228,9 @@ def _execute_stages(
 
     screening_unsettled = False
 
+    class OperatorRejected(Exception):
+        pass
+
     def stage(name, *, bound=True, argv=None):
         nonlocal screening_unsettled
         screening = name.startswith("screening-")
@@ -358,8 +361,10 @@ def _execute_stages(
                     if screening:
                         screening_unsettled = True
                     raise
-        candidate_failure = document.get("status") == "candidate_failure" and name.startswith(
-            ("precheck", "quality")
+        operator_probe = (settings.get("verify_cold_operator") is True
+                          and name.startswith(("warmup-", "measure-")))
+        candidate_failure = document.get("status") == "candidate_failure" and (
+            operator_probe or name.startswith(("precheck", "quality"))
         )
         if not candidate_failure and document.get("status") != "completed":
             detail = document.get("error") or document.get("message")
@@ -369,6 +374,8 @@ def _execute_stages(
         if name != "profile" and not standalone:
             definition["result"] = document
             save()
+        if operator_probe and candidate_failure:
+            raise OperatorRejected
         return document
 
     def skipped(names, reason):
@@ -464,7 +471,7 @@ def _execute_stages(
             try:
                 docs.append(stage(name))
             except (ValueError, TypeError, KeyError, OSError) as error:
-                if searching and managed_search:
+                if settings.get("verify_cold_operator") is True or (searching and managed_search):
                     raise
                 if first_failure is None:
                     first_failure = (name, error)
@@ -961,19 +968,28 @@ def _execute_stages(
                     loaded_root = (
                         managed_search.loaded_root if managed_search else workspace.resolve()
                     )
+                    matches = service_evidence.cold_operator_matches(settings, ready)
                     if (
                         not evaluator.service_ready(
-                            ready, revision=loaded_revision, pid=process.pid
+                            ready, revision=loaded_revision, pid=process.pid, expected=matches
                         )
                         or ready.get("loaded_root") != str(loaded_root)
                     ):
                         raise ValueError("Service readiness/ownership unverified")
                     role = pending["role"]
-                    if progress is not None and sampling[role]["warmups"] > 0:
+                    warmups = sampling[role]["warmups"] if matches else 0
+                    if progress is not None and warmups:
                         progress.enter("warming")
-                    for index in range(sampling[role]["warmups"]):
+                    for index in range(warmups):
                         stage(f"warmup-{index + 1:03d}")
-                    if standalone:
+                    if not matches:
+                        if progress is not None:
+                            progress.fail_early(quality_state="skipped")
+                        skipped(("measurement", "quality", "profile"), "cold_operator_mismatch")
+                        record["assessment"] = evaluator.service_assessment(
+                            "FAIL", "cold_operator_mismatch"
+                        )
+                    elif standalone:
                         capture_profile()
                         record["assessment"] = evaluator.service_assessment(
                             "PASS" if profile else "INCONCLUSIVE", "profile_only", eligible=False
@@ -1006,6 +1022,13 @@ def _execute_stages(
                         save()
                         managed_search.restored(record["box"])
                         restore_step.update(status="completed", ended_at=time.time())
+                except OperatorRejected:
+                    if progress is not None:
+                        progress.fail_early(quality_state="skipped")
+                    skipped(("quality", "profile"), "cold_operator_incorrect")
+                    record["assessment"] = evaluator.service_assessment(
+                        "FAIL", "cold_operator_incorrect"
+                    )
                 except BaseException:
                     record.setdefault("failed_stage", record["steps"][-1]["id"])
                     raise
@@ -1084,7 +1107,11 @@ def _execute_stages(
                 and record.get("client_cleanup_verified") is not False
             )
         elif failed == "short-check" or (device and failed == "precheck"):
-            record["cleanup_verified"] = record["steps"][-1].get("cleanup_verified")
+            step = record["steps"][-1]
+            record["cleanup_verified"] = step.get("cleanup_verified")
+            if (failed == "precheck" and settings.get("verify_cold_operator") is True
+                    and step.get("execution_status") != "completed"):
+                record["cleanup_verified"] = False
         elif (
             (standalone or searching) and record.get("client_cleanup_verified") is not False
             and (launch_rejected or not any(step["id"] == "service" for step in record["steps"]))

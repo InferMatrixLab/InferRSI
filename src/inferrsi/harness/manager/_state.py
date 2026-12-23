@@ -2685,7 +2685,9 @@ def _service_continuation_block_reason(root, plan, state, reference_reason, *, b
         return "round_budget_exhausted"
     if budget_time >= _service_deadline(state) - plan["final_reserve_seconds"]:
         return "search_time_exhausted"
-    return evaluator.service_settlement_reason(root, plan, state, final)
+    return evaluator.service_settlement_reason(
+        root, plan, state, final, operator=stages.operator_verifier(plan),
+    )
 
 
 def _service_final_attempts(state):
@@ -2716,7 +2718,7 @@ def _service_selected_evidence_reason(root, plan, state, *, starting_epoch=False
         return "unverifiable_selected_attempt_binding"
     return evaluator.service_references_reason(
         root, plan, state, None if plan.get("stage_parent_only") else state["initial_reference"],
-        state["comparison_parent"], state["best"],
+        state["comparison_parent"], state["best"], operator=stages.operator_verifier(plan),
     )
 
 
@@ -3178,7 +3180,9 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
         record.update(execution=execution, assessment=execution["assessment"])
     if transactions and "box_recovery" not in record:
         record["box_recovery"] = attempt_recovery.capture_box(root, pending, transactions)
-    reason = evaluator.service_settlement_reason(root, plan, state, record)
+    reason = evaluator.service_settlement_reason(
+        root, plan, state, record, operator=stages.operator_verifier(plan),
+    )
     if reason:
         record["assessment_before_settlement"] = record["assessment"]
         record["assessment"] = evaluator.service_assessment(
@@ -3360,7 +3364,9 @@ def _service_execute(
         child = service_io.safe_path(root, job["path"])
         child.mkdir()
         run = stages.execute_attempt(root, child, plan, job, deadline)
-        cleaned, valid = evaluator.service_reference_result(root, child, plan, job, run)
+        cleaned, valid = evaluator.service_reference_result(
+            root, child, plan, job, run, operator=stages.operator_verifier(plan),
+        )
         if not valid:
             return {
                 "assessment": evaluator.service_assessment(
@@ -3412,7 +3418,9 @@ def _service_execute(
         }
         result = stages.execute_attempt(root, subdir, plan, job, deadline)
         runs.append(result)
-        cleaned, valid = evaluator.service_reference_result(root, subdir, plan, job, result)
+        cleaned, valid = evaluator.service_reference_result(
+            root, subdir, plan, job, result, operator=stages.operator_verifier(plan),
+        )
         if not valid or result["assessment"]["verdict"] != "PASS":
             reason = result["assessment"]["reason"]
             return {
