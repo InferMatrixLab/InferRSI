@@ -1092,6 +1092,12 @@ def main(
             _print(result)
             return 0
         if args.command == "mindie":
+            if args.mindie_action in {"request", "bind", "import"}:
+                from .mindie import prediction_action
+
+                _print(prediction_action(args))
+                return 0
+
             from ..integrations.mindie.project import dispatch
 
             result = dispatch(args)

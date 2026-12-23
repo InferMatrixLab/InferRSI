@@ -14,7 +14,7 @@ from subprocess import SubprocessError
 from ... import evaluator
 from ...evaluator import service_evidence
 from ...records import service_io
-from ...records.atomic_json import atomic_write_json
+from ...records.atomic_json import atomic_write_json, durable_write_json
 from ..candidates import members, private_git_environment, retain
 from ..launch_records import LaunchRecord, observe
 from ._plan import cold_device, is_private_service_snapshot, retain_service_revision
@@ -101,6 +101,7 @@ def _execute_stages(
     from ..trials.external import execute_trial
 
     settings = plan["evaluation_settings"]
+    coverage = service_evidence.coverage_enabled(settings)
     conditions = pending["conditions"]
     config = conditions["effective_config"]
     source = directory / "candidate"
@@ -120,14 +121,7 @@ def _execute_stages(
     atomic_write_json(directory / "request.json", expected)
     atomic_write_json(directory / "effective-config.json", config)
     receipt = managed_search.service_receipt if managed_search else directory / "service.json"
-    values = {
-        "python": plan["python"],
-        "candidate": str(workspace),
-        "baseline": str(root / plan["baseline_path"]),
-        "service_receipt": str(receipt),
-        "effective_config": str(directory / "effective-config.json"),
-        "attempt_dir": str(directory),
-    }
+    values = service_evidence.command_values(root, directory, plan, workspace, receipt)
     environment = runtime_environment()
     environment.pop("INFERRSI_COLD_DEVICE", None)
     if device:
@@ -213,9 +207,9 @@ def _execute_stages(
         save()
 
     def command(argv, replacements=None):
-        for key, val in (values if replacements is None else replacements).items():
-            argv = [arg.replace("{" + key + "}", val) for arg in argv]
-        return argv
+        return service_evidence.expand_command(
+            argv, values if replacements is None else replacements,
+        )
 
     def binding(document):
         if document.get("binding") != expected:
@@ -225,6 +219,12 @@ def _execute_stages(
         record["client_cleanup_verified"] = False
         if managed_search:
             managed_search.client_cleanup_verified = False
+
+    def check_coverage_budget():
+        if time.monotonic() >= end or time.time() >= deadline:
+            raise TimeoutError("Coverage continuation exceeded the attempt deadline")
+        if cancellation is not None and cancellation.is_set():
+            raise ValueError("Coverage continuation cancelled")
 
     screening_unsettled = False
 
@@ -296,11 +296,12 @@ def _execute_stages(
                 before_runtime()
             trial_started = True
 
+        verify_client = searching or managed_search or device or (coverage and name == "precheck")
         options = {
             "include_cleanup": True,
             "cancellation": cancellation if name != "stop" else None,
             "before_spawn": before_spawn,
-        } if searching or managed_search or device else {}
+        } if verify_client else {}
         try:
             executed = execute_trial(
                 tuple(command(argv or settings["commands"][name.split("-")[0]])),
@@ -319,7 +320,7 @@ def _execute_stages(
             elif isinstance(error, Exception):
                 close_screening_stage("failed")
             raise
-        if (searching or managed_search or device) and executed["cleanup_verified"] is not True:
+        if verify_client and executed["cleanup_verified"] is not True:
             unverified_client_cleanup()
             if screening:
                 screening_unsettled = True
@@ -336,6 +337,10 @@ def _execute_stages(
                 raise KeyboardInterrupt(service_io.error_excerpt(f"{name}: {detail}"))
             close_screening_stage(executed["status"])
             raise ValueError(service_io.error_excerpt(f"{name}: {executed['status']}: {detail}"))
+        if coverage and name == "precheck":
+            if managed_search:
+                definition["service_receipt"] = str(receipt)
+            service_evidence.verify_coverage_process(root, directory, plan, pending, record)
         try:
             document = service_io.read(output / name / "result.json")
             if bound:
@@ -898,9 +903,16 @@ def _execute_stages(
             retain(workspace, source, fingerprint=False)
         if progress is not None:
             progress.enter("precheck")
+        dispatch = directory / "coverage-dispatch.json"
+        if coverage and dispatch.exists():
+            raise ValueError("Coverage continuation already dispatched for this attempt")
         precheck = stage("precheck", bound=False)
+        continuation = service_evidence.coverage_dispatch(settings, precheck, expected)
+        if continuation:
+            check_coverage_budget()
+            durable_write_json(dispatch, continuation, exclusive=True)
         probe = service_evidence.service_short_check(plan, pending) if not standalone else None
-        if not evaluator.service_precheck_passed(precheck):
+        if not continuation and not evaluator.service_precheck_passed(precheck):
             if progress is not None:
                 progress.fail_early(quality_state="skipped")
             skipped(("service", "measurement", "quality", "profile"), "precheck_rejected")
@@ -944,6 +956,8 @@ def _execute_stages(
                 launch_rejected = True
                 service_step.update(launch_status="not_spawned", owner_path=owner_path.as_posix())
 
+            if continuation:
+                check_coverage_budget()
             if managed_search:
                 provider = nullcontext(managed_search.open(
                     workspace, service_argv, environment, expected, pending, end,
