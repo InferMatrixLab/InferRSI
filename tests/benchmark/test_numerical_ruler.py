@@ -23,7 +23,6 @@ from inferrsi.harness.evaluator import inspect_project_step
 CONTRACT = TensorContract(dtype="bfloat16", ndim=2, nan_policy="forbid")
 CONTROL = {"core_precision": "bf16", "shape_case": "m65_n128_k256", "backend": "cpu"}
 MULTIPLIERS = {name: 2.0 for name in METRICS}
-# Test bounds only; campaigns freeze their own explicit multipliers and limits.
 GATE = NumericalRulerGate(
     matched_controls=("core_precision", "shape_case", "backend"),
     multipliers=MULTIPLIERS,
@@ -221,7 +220,6 @@ def test_legal_tiled_accumulation_order_passes_while_core_downgrade_fails():
     a = torch.randn((65, 256), generator=gen, dtype=torch.bfloat16)
     b = torch.randn((256, 128), generator=gen, dtype=torch.bfloat16)
 
-    # Strict high-precision ruler vs untiled BF16 reference vs tiled BF16 candidate.
     ruler_t = a.double() @ b.double()
     ref_t = (a.float() @ b.float()).to(torch.bfloat16)
 
@@ -245,7 +243,6 @@ def test_legal_tiled_accumulation_order_passes_while_core_downgrade_fails():
     assert report_good["verdict"] == "PASS" and report_good["passed"] is True
     assert json.loads(json.dumps(report_good, allow_nan=False))["verdict"] == "PASS"
 
-    # Silent precision downgrade: quantizing BF16 operands to 3-bit mantissa (FP8-like).
     def fake_fp8_quant(x):
         xf = x.float()
         exp = torch.floor(torch.log2(xf.abs().clamp_min(1e-12)))
@@ -263,10 +260,8 @@ def test_legal_tiled_accumulation_order_passes_while_core_downgrade_fails():
 def test_round_toward_zero_truncation_is_caught_by_signed_bias():
     torch = pytest.importorskip("torch")
     gen = torch.Generator().manual_seed(7)
-    # Positive shifted values where RZ bit-truncation systematically biases downward.
     ruler_t = (torch.rand((128, 256), generator=gen, dtype=torch.float64) + 2.0)
     ref_t = ruler_t.to(torch.float32).to(torch.bfloat16)
-    # Simulate cvt.rz.bf16.f32 via upper-16-bit mask truncation on positive float32.
     bits = ruler_t.to(torch.float32).view(torch.int32) & (-65536)
     rz_cand_t = bits.view(torch.float32).to(torch.bfloat16)
 
@@ -285,8 +280,6 @@ def test_round_toward_zero_truncation_is_caught_by_signed_bias():
 
 def test_missing_prescale_underflow_is_caught_by_norm_ratio():
     torch = pytest.importorskip("torch")
-    # Dominant slot + many small slots: losing background slots collapses total L2 norm
-    # while max_abs on any single slot remains tiny.
     ruler_t = torch.full((64, 512), 2.0**-11, dtype=torch.float64)
     ruler_t[:, 0] = 0.02
     ref_t = ruler_t.to(torch.bfloat16)
@@ -338,8 +331,6 @@ def test_dual_mode_nan_and_padded_tail_isolation():
     prop_contract = TensorContract(dtype="float32", ndim=2, nan_policy="propagate")
     ruler_t = torch.ones((16, 8), dtype=torch.float64)
     ruler_t[2, 3] = float("nan")
-    # Inactive padding rows [12:16] contain poisoned garbage in candidate, which must not
-    # affect valid_tokens=12 when properly isolated.
     ref_t = ruler_t.to(torch.float32)
     cand_ok = ref_t.clone()
     cand_ok[12:, :] = float("nan")
@@ -357,7 +348,6 @@ def test_dual_mode_nan_and_padded_tail_isolation():
     )
     assert rep_ok["verdict"] == "PASS"
 
-    # Bug 1: Split-KV reduction swallows active NaN at [2, 3] into 0.0.
     cand_swallow = cand_ok.clone()
     cand_swallow[2, 3] = 0.0
     res_swallow = measure_sample(
@@ -371,7 +361,6 @@ def test_dual_mode_nan_and_padded_tail_isolation():
     assert res_swallow["status"] == "FAIL"
     assert res_swallow["reasons"][0].startswith("candidate_nan_swallowed")
 
-    # Bug 2: Padding NaN leaks into active row 11.
     cand_leak = cand_ok.clone()
     cand_leak[11, 0] = float("nan")
     res_leak = measure_sample(
@@ -384,6 +373,43 @@ def test_dual_mode_nan_and_padded_tail_isolation():
     )
     assert res_leak["status"] == "FAIL"
     assert res_leak["reasons"][0].startswith("candidate_nan_contamination")
+
+    forbid_contract = TensorContract(dtype="float32", ndim=2, nan_policy="forbid")
+    both_bad = measure_sample(
+        "forbid_both_nonfinite",
+        r_art,
+        p_art,
+        TensorArtifact(cand_leak, CONTROL, valid_tokens=12, padding_dim=0),
+        forbid_contract,
+        GATE,
+    )
+    assert both_bad["status"] == "FAIL"
+    assert both_bad["reasons"] == ["candidate_nonfinite: 2 non-finite active elements"]
+
+    bad_ctrl = {**CONTROL, "backend": "cuda"}
+    cand_vs_bad_ref = measure_sample(
+        "forbid_cand_nan_with_bad_ref_control",
+        TensorArtifact(ruler_t, bad_ctrl, valid_tokens=12, padding_dim=0),
+        p_art,
+        TensorArtifact(cand_leak, CONTROL, valid_tokens=12, padding_dim=0),
+        forbid_contract,
+        GATE,
+    )
+    assert cand_vs_bad_ref["status"] == "FAIL"
+    assert cand_vs_bad_ref["reasons"] == ["candidate_nonfinite: 2 non-finite active elements"]
+
+    finite_cand = torch.ones((16, 8), dtype=torch.float32)
+    finite_cand[12:, :] = float("nan")
+    ref_only_bad = measure_sample(
+        "forbid_ref_only_nonfinite",
+        r_art,
+        p_art,
+        TensorArtifact(finite_cand, CONTROL, valid_tokens=12, padding_dim=0),
+        forbid_contract,
+        GATE,
+    )
+    assert ref_only_bad["status"] == "INCONCLUSIVE"
+    assert ref_only_bad["reasons"] == ["nonfinite_ruler", "nonfinite_precision_ref"]
 
 
 def test_propagate_infinity_respects_format_infinity_capability():
@@ -466,7 +492,6 @@ def test_zero_ulp_power_of_two_metamorphic_rule_catches_double_scaling():
         == "PASS"
     )
 
-    # Candidate accidentally multiplied descale twice on one branch (off by 1+ ULP).
     broken_scaled = (cand_t.float() * 1.015625).to(torch.bfloat16)
     bad = measure_sample(
         "double_scaled",
@@ -482,7 +507,6 @@ def test_zero_ulp_power_of_two_metamorphic_rule_catches_double_scaling():
 
 
 def test_aggregate_limit_and_harness_quality_step_mapping(tmp_path):
-    # Per-sample ratios (0.95) pass per-sample bar (<= 1.0), but breach tighter aggregate 0.85.
     tight_gate = NumericalRulerGate(
         matched_controls=GATE.matched_controls,
         multipliers=MULTIPLIERS,
@@ -499,7 +523,26 @@ def test_aggregate_limit_and_harness_quality_step_mapping(tmp_path):
     assert agg_fail["verdict"] == "FAIL" and agg_fail["passed"] is False
     assert agg_fail["reasons"][0].startswith("aggregate: ")
 
-    # Observed candidate FAIL dominates INCONCLUSIVE on another sample.
+    mixed_agg_fail = summarize(
+        [_measured_record("s1", ratio=0.95), _missing_record("missing")],
+        CONTRACT,
+        tight_gate,
+        dataset=DATASET,
+    )
+    assert [s["status"] for s in mixed_agg_fail["samples"]] == ["PASS", "INCONCLUSIVE"]
+    assert mixed_agg_fail["aggregate"]["median"]["max_abs"] == 0.95
+    assert mixed_agg_fail["verdict"] == "FAIL" and mixed_agg_fail["passed"] is False
+    assert any(r.startswith("aggregate: ") for r in mixed_agg_fail["reasons"])
+
+    mixed_agg_inc = summarize(
+        [_measured_record("s1", ratio=0.5), _missing_record("missing")],
+        CONTRACT,
+        tight_gate,
+        dataset=DATASET,
+    )
+    assert mixed_agg_inc["aggregate"]["violations"] == []
+    assert mixed_agg_inc["verdict"] == "INCONCLUSIVE" and mixed_agg_inc["passed"] is None
+
     mixed = summarize(
         [_measured_record("bad", max_abs=1.4), _missing_record("missing")],
         CONTRACT,
@@ -819,10 +862,25 @@ def test_compare_tensors_verifies_file_hashes_and_weights_only_loading(tmp_path)
     assert statuses["clean"] == ("PASS", [])
     assert statuses["tampered_ruler"] == ("INCONCLUSIVE", ["ruler_hash_mismatch"])
     assert statuses["missing_cand"] == ("INCONCLUSIVE", ["candidate_missing"])
-    # Candidate breaking TensorContract fails even when ruler hash mismatched.
     assert statuses["bad_contract"][0] == "FAIL"
     assert statuses["bad_contract"][1][0].startswith("candidate_tensor_contract: dtype")
     assert mixed_report["verdict"] == "FAIL"
+
+    nan_cand_pt = tmp_path / "nan_cand.pt"
+    nan_cand_t = cand_t.clone()
+    nan_cand_t[0, 0] = float("nan")
+    torch.save(nan_cand_t, nan_cand_pt)
+    nan_with_bad_ruler = compare_tensors(
+        [make_entry("nan_cand_bad_ruler", nan_cand_pt, ruler_sha="0" * 64)],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+    )
+    assert nan_with_bad_ruler["samples"][0]["status"] == "FAIL"
+    assert nan_with_bad_ruler["samples"][0]["reasons"] == [
+        "candidate_nonfinite: 1 non-finite active elements"
+    ]
+    assert nan_with_bad_ruler["verdict"] == "FAIL"
 
     step_dir = tmp_path / "execution" / "quality-candidate"
     step_tensors = step_dir / "tensors"

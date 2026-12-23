@@ -1,8 +1,3 @@
-# Paired operator and layer tensor check against an explicit high-precision ruler,
-# a same-class precision reference, and an unavoidable output-dtype writeback floor.
-# Every multiplier and aggregate budget bound comes from the campaign's frozen plan;
-# PyTorch is imported lazily only when tensors are loaded or measured.
-
 import ctypes
 import hashlib
 import math
@@ -52,8 +47,6 @@ _INF_CAPABLE_DTYPES = frozenset({
     "float16",
     "float8_e5m2",
 })
-# Effective explicit mantissa bits per supported format, used for ULP distance and
-# to verify that a ruler format is never narrower than the output contract.
 _MANTISSA_BITS = {
     "float64": 52,
     "float32": 23,
@@ -309,7 +302,6 @@ class TensorArtifact:
         if self.key is not None and (not isinstance(self.key, str) or not self.key):
             raise ValueError("TensorArtifact key must be None or a nonempty string")
         if self.sha256 is None:
-            # In-memory digest over raw buffer bytes; file-backed step evidence uses load_tensor().
             cpu_t = self.tensor.detach().cpu().contiguous()
             raw = ctypes.string_at(cpu_t.data_ptr(), int(cpu_t.numel()) * int(cpu_t.element_size()))
             header = f"{dtype_name}:{tuple(int(d) for d in shape)}:".encode("utf-8")
@@ -432,7 +424,6 @@ def _round_to_dtype(torch, values64, dtype_name: str):
     dt = _torch_dtype(torch, dtype_name)
     if dt in (torch.float64, torch.float32, torch.float16, torch.bfloat16):
         return values64.to(dt).to(torch.float64)
-    # PyTorch CPU float8 conversions pass through float32 cleanly.
     finfo = torch.finfo(dt)
     clamped = values64.to(torch.float32).clamp(-finfo.max, finfo.max)
     return clamped.to(dt).to(torch.float64)
@@ -550,7 +541,6 @@ def _check_metamorphic(
 
         scaled_active64 = _active_flat64(torch, scaled)
         expected_unrounded = cand_active64 * rule.output_factor
-        # Positions where exact power-of-two scaling stays finite and within format range.
         in_range = torch.isfinite(cand_active64) & (expected_unrounded.abs() <= dtype_max)
         checked_count = int(in_range.sum().item())
         if checked_count == 0:
@@ -613,7 +603,6 @@ def measure_sample(
         }
     record = {"id": sample_id, "artifacts": artifacts_meta}
 
-    # Observed candidate contract violations fail before reference qualification.
     cand_defects = _candidate_contract_errors(candidate, contract)
     if cand_defects:
         return {
@@ -639,7 +628,6 @@ def measure_sample(
         if scale.shape_tuple != candidate.shape_tuple or scale_slice != cand_slice:
             inc_reasons.append("scale_shape_or_slice_mismatch")
 
-    # Deduplicate control diagnostics while preserving field order.
     ctrl_reasons = []
     for prefix, other in (
         ("", precision_ref.control),
@@ -651,22 +639,27 @@ def measure_sample(
                 ctrl_reasons.append(item)
     inc_reasons.extend(ctrl_reasons)
 
-    ruler64 = _active_flat64(torch, ruler)
-    ref64 = _active_flat64(torch, precision_ref) if not inc_reasons else None
     cand64 = _active_flat64(torch, candidate)
+    cand_fin = torch.isfinite(cand64)
+    fail_reasons = []
+    if contract.nan_policy == "forbid" and not bool(cand_fin.all()):
+        bad = int((~cand_fin).sum().item())
+        fail_reasons.append(f"candidate_nonfinite: {bad} non-finite active elements")
 
     meta_fails, meta_incs, meta_diag = _check_metamorphic(
         torch, candidate, cand64, metamorphic, contract, gate
     )
+    fail_reasons.extend(meta_fails)
     if inc_reasons:
-        if meta_fails:
-            return {**record, "status": "FAIL", "reasons": meta_fails}
+        if fail_reasons:
+            return {**record, "status": "FAIL", "reasons": fail_reasons}
         return {**record, "status": "INCONCLUSIVE", "reasons": [*inc_reasons, *meta_incs]}
 
-    assert ref64 is not None
+    ruler64 = _active_flat64(torch, ruler)
+    ref64 = _active_flat64(torch, precision_ref)
     if ruler64.numel() == 0:
-        if meta_fails:
-            return {**record, "status": "FAIL", "reasons": meta_fails}
+        if fail_reasons:
+            return {**record, "status": "FAIL", "reasons": fail_reasons}
         return {
             **record,
             "status": "INCONCLUSIVE",
@@ -674,20 +667,14 @@ def measure_sample(
         }
 
     ruler_fin = torch.isfinite(ruler64)
-    cand_fin = torch.isfinite(cand64)
     ref_fin = torch.isfinite(ref64)
 
-    fail_reasons = []
     if contract.nan_policy == "forbid":
         if not bool(ruler_fin.all()):
             inc_reasons.append("nonfinite_ruler")
         if not bool(ref_fin.all()):
             inc_reasons.append("nonfinite_precision_ref")
-        if not inc_reasons and not bool(cand_fin.all()):
-            bad = int((~cand_fin).sum().item())
-            fail_reasons.append(f"candidate_nonfinite: {bad} non-finite active elements")
     else:
-        # Under IEEE propagation, finite ruler slots must stay finite in precision_ref.
         if not bool(ref_fin[ruler_fin].all()):
             inc_reasons.append("nonfinite_precision_ref_on_finite_ruler")
         extra_nonfin = int((ruler_fin & ~cand_fin).sum().item())
@@ -714,7 +701,6 @@ def measure_sample(
                     f"candidate_inf_mismatch: {inf_mismatch} signed infinity elements differed"
                 )
 
-    fail_reasons.extend(meta_fails)
     if fail_reasons:
         return {**record, "status": "FAIL", "reasons": fail_reasons}
 
@@ -755,23 +741,23 @@ def measure_sample(
         return {**record, "status": "INCONCLUSIVE", "reasons": overflow_bars}
 
     cand_m = _error_metrics(torch, c_fin, r_fin, s_fin)
-    zero_bar_violations = []
+    ratio_violations = []
     ratios = {}
     for name in METRICS:
         b_val, c_val = bar_m[name], cand_m[name]
         if not math.isfinite(c_val):
-            zero_bar_violations.append(f"{name} candidate error overflow against bar {b_val:.6g}")
+            ratio_violations.append(f"{name} candidate error overflow against bar {b_val:.6g}")
         elif b_val <= 0.0:
             if c_val <= 0.0:
                 ratios[name] = 0.0
             else:
-                zero_bar_violations.append(
+                ratio_violations.append(
                     f"{name} {c_val:.6g} > exact zero bar 0"
                 )
         else:
             ratio = c_val / b_val
             if not math.isfinite(ratio):
-                zero_bar_violations.append(f"{name} ratio overflow against bar {b_val:.6g}")
+                ratio_violations.append(f"{name} ratio overflow against bar {b_val:.6g}")
             else:
                 ratios[name] = ratio
 
@@ -788,11 +774,11 @@ def measure_sample(
     if meta_diag:
         diagnostics["metamorphic"] = meta_diag
 
-    if zero_bar_violations:
+    if ratio_violations:
         return {
             **record,
             "status": "FAIL",
-            "reasons": zero_bar_violations,
+            "reasons": ratio_violations,
             "controls": {field: ruler.control[field] for field in gate.matched_controls},
             "diagnostics": diagnostics,
         }
@@ -945,9 +931,10 @@ def summarize(
     checked_retained = _validate_retained_evidence(retained_evidence, recorded_digests)
 
     aggregate = None
-    if all("metrics" in sample for sample in samples):
+    measured = [sample for sample in samples if "metrics" in sample]
+    if measured:
         med = {
-            name: float(statistics.median(s["metrics"][name] for s in samples))
+            name: float(statistics.median(s["metrics"][name] for s in measured))
             for name in METRICS
         }
         aggregate = {
@@ -1197,16 +1184,28 @@ def compare_tensors(
             "id": sample["id"],
             "artifacts": artifacts_record,
         }
-        defects = (
-            _candidate_contract_errors(loaded["candidate"], contract)
-            if "candidate" in loaded
-            else []
-        )
-        if defects:
+        cand_fails = []
+        if "candidate" in loaded:
+            defects = _candidate_contract_errors(loaded["candidate"], contract)
+            if defects:
+                cand_fails = ["candidate_tensor_contract: " + d for d in defects]
+            else:
+                import torch
+
+                cand64 = _active_flat64(torch, loaded["candidate"])
+                cand_fin = torch.isfinite(cand64)
+                if contract.nan_policy == "forbid" and not bool(cand_fin.all()):
+                    bad = int((~cand_fin).sum().item())
+                    cand_fails.append(f"candidate_nonfinite: {bad} non-finite active elements")
+                meta_fails, _, _ = _check_metamorphic(
+                    torch, loaded["candidate"], cand64, loaded_meta, contract, gate
+                )
+                cand_fails.extend(meta_fails)
+        if cand_fails:
             records.append({
                 **record,
                 "status": "FAIL",
-                "reasons": ["candidate_tensor_contract: " + d for d in defects],
+                "reasons": cand_fails,
             })
         else:
             records.append({"status": "INCONCLUSIVE", **record, "reasons": reasons})
