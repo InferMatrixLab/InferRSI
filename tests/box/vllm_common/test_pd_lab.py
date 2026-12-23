@@ -329,7 +329,7 @@ def test_start_seeds_sources_and_rejects_cross_role_divergence():
             workers=lambda _deadline: {},
             resume=lambda _deadline: None,
             healthy=lambda: True,
-            cleanup=lambda _deadline: None,
+            cleanup=lambda _deadline: True,
             cleanup_proof={"domain_empty": True},
         )
 
@@ -1405,7 +1405,7 @@ def test_disaggregated_pd_lab_auto_bind_stacked_patches_and_instrumentation():
             workers=lambda _deadline, *args: {},
             resume=lambda _deadline: None,
             healthy=lambda: True,
-            cleanup=lambda _deadline: None,
+            cleanup=lambda _deadline: True,
             cleanup_proof={"domain_empty": True},
             state=state,
         )
@@ -1525,7 +1525,473 @@ def test_disaggregated_pd_lab_auto_bind_stacked_patches_and_instrumentation():
         assert u1["code"] == "ok"
         assert u1["details"]["removed_patch_ids"] == ["p1"]
         assert u1["details"]["patch_stack"] == []
+        assert "structure_hashes" not in u1["details"]
         assert lab.loaded == {P: set(), D: set()}
         assert p.managed_modules == set() and d.managed_modules == set()
     finally:
         assert lab.cleanup(deadline)
+
+
+def test_pd_lab_box_uninstall_sole_first_bound_preserves_empty_structure_hashes():
+    from inferrsi.box.control import Box
+    from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
+    from inferrsi.box.protocol import Identity, encode, receipt, source_hash
+    from inferrsi.box.repos.vllm_common.participants import _identity_next
+
+    resources = dict(hbm_released=True, transport_closed=True)
+    decode_args = {
+        "enforce_eager": False,
+        "compilation_config": {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
+    }
+    base_src = "def f(): return 1\n"
+    cand_src = "def f(): return 2\n"
+    base_hash = source_hash(base_src)
+    struct_hash = source_hash("struct:vllm_ascend.s")
+
+    def make_side(
+        role_name,
+        engine_id,
+        *,
+        engine_args=None,
+        graphs=False,
+        uninstall_structure_mode="present",
+    ):
+        identity = Identity(f"inst-{role_name}", "lease", "worker-0", 0, f"act-{role_name}")
+        state = {"bound": set(), "hashes": {}, "stack": [], "fb": {}}
+        side_box = {}
+
+        class FakeParticipants:
+            def source(self, cmd):
+                mod = cmd.payload["module"]
+                if mod != "vllm_ascend.s":
+                    doc = receipt(
+                        cmd, side_box["side"]._identity, "restart_required",
+                        phase="rejected", details={"reason": "unloaded"},
+                    )
+                    return encode(doc), side_box["side"]._identity
+                digest = state["hashes"].get(mod, base_hash)
+                doc = receipt(
+                    cmd, side_box["side"]._identity, "ok", phase="observed",
+                    details={
+                        "registered": mod in state["bound"],
+                        "source_hash": digest,
+                        "structure_hash": struct_hash,
+                        "bindings": {
+                            "f": {
+                                "binding_id": "b1",
+                                "code_hash": digest,
+                                "verified_aliases": 0,
+                            }
+                        },
+                        "patch_stack": list(state["stack"]),
+                        "participants": {
+                            "workers/rank0": {
+                                "rank": 0,
+                                "pid": 300 if role_name == P else 301,
+                                "activation_id": side_box["side"]._identity.activation_id,
+                            }
+                        },
+                    },
+                )
+                return encode(doc), side_box["side"]._identity
+
+            def prepare(self, cmd):
+                return None, frozenset()
+
+            def abort_prepare(self, cmd, rejected):
+                pass
+
+            def commit(self, cmd, _cache_enabled):
+                next_id = _identity_next(cmd)
+                details = {
+                    "reset_items": ["requests"],
+                    "participants": {
+                        "workers/rank0": {
+                            "rank": 0,
+                            "pid": 300 if role_name == P else 301,
+                            "activation_id": next_id.activation_id,
+                        }
+                    },
+                }
+                if cmd.operation == "install":
+                    pid = cmd.payload["patch_id"]
+                    edit = cmd.payload["edits"][0]
+                    mod = edit["module"]
+                    state["bound"].add(mod)
+                    state["hashes"][mod] = source_hash(edit["source"])
+                    state["fb"][pid] = [mod]
+                    state["stack"].append(pid)
+                    details["first_bindings"] = [mod]
+                    details["runtime_targets"] = {mod: ["f"]}
+                    if graphs:
+                        g = {"captured_sizes": [1], "eager_sizes": [2], "release_old": True}
+                        details["graphs"] = g
+                        details["participants"]["workers/rank0"]["graphs"] = g
+                elif cmd.operation == "uninstall":
+                    pid = cmd.payload["patch_id"]
+                    state["stack"].remove(pid)
+                    for mod in state["fb"].pop(pid, ()):
+                        state["bound"].discard(mod)
+                        state["hashes"].pop(mod, None)
+                    details["removed_patch_ids"] = [pid]
+                    if graphs:
+                        g = {"captured_sizes": [1], "eager_sizes": [2], "release_old": True}
+                        details["graphs"] = g
+                        details["participants"]["workers/rank0"]["graphs"] = g
+                details["patch_stack"] = list(state["stack"])
+                details["source_hashes"] = {m: state["hashes"][m] for m in state["bound"]}
+                if cmd.operation == "uninstall" and uninstall_structure_mode == "omit":
+                    pass
+                elif cmd.operation == "uninstall" and uninstall_structure_mode == "none":
+                    details["structure_hashes"] = None
+                else:
+                    details["structure_hashes"] = {m: struct_hash for m in state["bound"]}
+                details["bindings"] = {
+                    m: {
+                        "f": {
+                            "binding_id": "b1",
+                            "code_hash": state["hashes"][m],
+                            "verified_aliases": 0,
+                        }
+                    }
+                    for m in state["bound"]
+                }
+                doc = receipt(cmd, next_id, "ok", phase="committed", details=details)
+                return encode(doc), next_id
+
+            def finalize(self, cmd):
+                pass
+
+        side = SimpleNamespace(
+            config=SimpleNamespace(
+                model="m",
+                allowed_modules=None,
+                allowed_targets=None,
+                auto_bind_modules=True,
+                engine_args=dict(engine_args or {"enforce_eager": True}),
+                prefix_caching_enabled=False,
+                reset_items=("requests",),
+            ),
+            _identity=identity,
+            _process=SimpleNamespace(pid=300 if role_name == P else 301),
+            _owner={"pid": 300 if role_name == P else 301},
+            _uds_path=None,
+            _participants=FakeParticipants(),
+            managed_modules=None,
+            engine_id=engine_id,
+            startup={
+                "workers": [
+                    {
+                        "rank": 0,
+                        "pid": 300 if role_name == P else 301,
+                        "device": "npu:0" if role_name == P else "npu:1",
+                        "managed_modules": [],
+                        "graphs_enabled": graphs,
+                    }
+                ]
+            },
+            start=lambda _deadline: identity,
+            pause=lambda _deadline: {"engine_id": engine_id, "requests": {}, "clean": True},
+            workers=lambda _deadline, *args: {},
+            resume=lambda _deadline: None,
+            healthy=lambda: True,
+            cleanup=lambda _deadline: True,
+            cleanup_proof={"domain_empty": True},
+        )
+        side_box["side"] = side
+        return side
+
+    def run_uninstall_case(p_mode, d_mode):
+        lab = DisaggregatedPDLab(
+            make_side(P, "eng-p", uninstall_structure_mode=p_mode),
+            make_side(
+                D, "eng-d", engine_args=decode_args, graphs=True, uninstall_structure_mode=d_mode
+            ),
+            "lease",
+            timeout=5,
+            cleanup_resources=lambda _: {P: resources, D: resources},
+        )
+        box = Box(lab, timeout=5)
+        try:
+            patch = CompoundPatchSpec(
+                "p1",
+                (
+                    PatchSpec(
+                        "p1",
+                        "vllm_ascend.s",
+                        box.identity.instance_id,
+                        box.identity.generation,
+                        base_hash,
+                        (),
+                        cand_src,
+                    ),
+                ),
+            )
+            installed = box.install(patch, rebuild=("recapture",), sizes=(1,), release_old=True)
+            assert installed["code"] == "ok"
+            assert installed["details"]["structure_hashes"] == {"vllm_ascend.s": struct_hash}
+            return box, lab, box.uninstall("p1", rebuild=("recapture",), sizes=(1,))
+        finally:
+            assert box.close(), lab.cleanup_proof
+
+    # 1. Both mutating sides emit explicit structure_hashes={} -> Box.uninstall succeeds.
+    _box_ok, _lab_ok, undone = run_uninstall_case("present", "present")
+    assert undone["code"] == "ok"
+    assert undone["phase"] == "committed"
+    assert undone["details"]["patch_stack"] == []
+    assert undone["details"]["structure_hashes"] == {}
+
+    # 2. All ranks of one mutating side omit structure_hashes -> MUST fail closed (in_doubt).
+    box_one, lab_one, undone_one = run_uninstall_case("present", "omit")
+    assert undone_one["code"] == "in_doubt"
+    assert box_one.isolated and lab_one.isolated
+
+    # 3. Both mutating sides omit structure_hashes -> PD must NOT synthesize {}, Box fails closed.
+    box_none, _lab_none, undone_none = run_uninstall_case("omit", "omit")
+    assert undone_none["code"] == "in_doubt"
+    assert box_none.isolated
+
+    # 4. One mutating side sends structure_hashes=None -> MUST fail closed.
+    box_bad, lab_bad, undone_bad = run_uninstall_case("present", "none")
+    assert undone_bad["code"] == "in_doubt"
+    assert box_bad.isolated and lab_bad.isolated
+
+
+def test_pd_lab_check_role_scoped_witness_satisfaction():
+    from inferrsi.box.protocol import Command, Identity, decode, encode, receipt, source_hash
+
+    deadline = monotonic() + 5
+    resources = dict(hbm_released=True, transport_closed=True)
+    mod = "vllm_ascend.s"
+    target = f"{mod}:decode_kernel"
+    digest = source_hash("def decode_kernel(): return 1\n")
+
+    def run_check(side_specs):
+        # side_specs: list of (name, role, engine_id, witness_sample)
+        sides = {}
+        side_roles = {}
+        prefill_names, decode_names = [], []
+        for idx, (name, role, engine_id, sample) in enumerate(side_specs):
+            identity = Identity(f"inst-{name}", "lease", "worker-0", 1, f"act-{name}")
+            side_roles[name] = role
+            (prefill_names if role == P else decode_names).append(name)
+
+            class FakeParticipants:
+                def __init__(self, s_sample, s_idx):
+                    self._sample = s_sample
+                    self._idx = s_idx
+
+                def arm(self, cmd, external_ids, *, allow_unobserved=False):
+                    return None
+
+                def finish(self, cmd, output, policy):
+                    doc = receipt(
+                        cmd,
+                        cmd.expected,
+                        "ok",
+                        phase="observed",
+                        details={
+                            "output": output,
+                            "source_hashes": {mod: digest},
+                            "witnesses": (
+                                {}
+                                if self._sample is None
+                                else {target: dict(self._sample)}
+                            ),
+                            "participants": {
+                                "workers/rank0": {
+                                    "rank": 0,
+                                    "pid": 400 + self._idx,
+                                    "witnesses": (
+                                        {}
+                                        if self._sample is None
+                                        else {target: self._sample["calls"]}
+                                    ),
+                                }
+                            },
+                        },
+                    )
+                    return encode(doc), cmd.expected
+
+            def make_workers_fn(eng_id):
+                def _workers(_deadline, action="status", prefix=None):
+                    if action == "finish":
+                        return {
+                            0: {
+                                "kv_handoff_witness": [
+                                    {
+                                        "request_id": f"{prefix}-d",
+                                        "remote_request_id": f"{prefix}-p",
+                                        "remote_engine_id": "eng-p",
+                                        "tp_rank": 0,
+                                        "num_blocks": 2,
+                                        "bytes_transferred": 4096,
+                                        "failed": False,
+                                    }
+                                ]
+                            }
+                        }
+                    return {}
+
+                return _workers
+
+            sides[name] = SimpleNamespace(
+                config=SimpleNamespace(
+                    model="m",
+                    allowed_modules=(mod,),
+                    allowed_targets=(target,),
+                    auto_bind_modules=False,
+                    engine_args={"enforce_eager": True},
+                    default_sampling_params={},
+                    prefix_caching_enabled=False,
+                    reset_items=("requests",),
+                ),
+                _identity=identity,
+                _process=SimpleNamespace(pid=400 + idx),
+                _owner={"pid": 400 + idx},
+                _uds_path=None,
+                _participants=FakeParticipants(sample, idx),
+                engine_id=engine_id,
+                startup={"workers": [{"rank": 0, "pid": 400 + idx, "managed_modules": [mod]}]},
+                pause=lambda _d, eid=engine_id: {"engine_id": eid, "requests": {}, "clean": True},
+                workers=make_workers_fn(engine_id),
+                resume=lambda _d: None,
+                healthy=lambda: True,
+                cleanup=lambda _d: None,
+                cleanup_proof={"domain_empty": True},
+            )
+
+        lab = DisaggregatedPDLab(
+            sides[prefill_names[0]]
+            if len(prefill_names) == 1
+            else {n: sides[n] for n in prefill_names},
+            sides[decode_names[0]]
+            if len(decode_names) == 1
+            else {n: sides[n] for n in decode_names},
+            "lease",
+            timeout=5,
+            cleanup_resources=lambda _: {n: resources for n in sides},
+        )
+        lab._identity = Identity("inst-pd", "lease", "pd", 1, "act-pd")
+        lab.loaded = {n: {mod} for n in sides}
+        lab._sources = {(n, mod): (digest, {}) for n in sides}
+        lab.active = {"p1": tuple(sides)}
+        lab.targets = {target}
+
+        class FakeProxy:
+            state = "DRAINED"
+            epoch = "ep-1"
+            _seq = 0
+            records: list = []
+            thread = SimpleNamespace(is_alive=lambda: True)
+
+            def drain(self, _d):
+                self.state = "DRAINED"
+                return []
+
+            def clear_records(self):
+                self.records = []
+
+            def resume(self, _g, *, serving=True):
+                self.state = "SERVING" if serving else "DRAINED"
+
+            def isolate(self):
+                self.state = "ISOLATED"
+
+            def arm(self, p_name, d_name):
+                self._seq += 1
+                self._pair = (p_name, d_name)
+                return f"k{self._seq}"
+
+            def forward(self, _route, _payload, _d, deliver, probe):
+                p_name, d_name = self._pair
+                deliver(
+                    json.dumps(
+                        {
+                            "id": f"cmpl-{probe}-0",
+                            "choices": [{"text": "ok", "token_ids": [1]}],
+                        }
+                    ).encode(),
+                    False,
+                )
+                return {
+                    "prefill_name": p_name,
+                    "decode_name": d_name,
+                    "p_req_id": f"cmpl-{probe}-0-p",
+                    "d_req_id": f"cmpl-{probe}-0-d",
+                    "d_prefix": f"cmpl-{probe}-0",
+                    "remote_engine_id": "eng-p",
+                    "remote_block_ids": [[0, 1]],
+                }
+
+        lab.proxy = FakeProxy()
+        cmd = Command(
+            "check",
+            "op-chk",
+            "tx-chk",
+            deadline,
+            lab._identity,
+            {"workload": "generate", "input": {"prompt": "hi", "witness_policy": "all_ranks"}},
+        )
+        return decode(lab.exchange(cmd.wire(), deadline, None))
+
+    def mk(calls, *, policy_satisfied):
+        return {
+            "code_hash": digest,
+            "calls": calls,
+            "hit": calls > 0,
+            "policy_satisfied": policy_satisfied,
+        }
+
+    # 1. Decode-only kernel in a shared module: prefill cleanly unreached (0), decode all ranks hit.
+    res_decode_only = run_check([
+        (P, P, "eng-p", mk(0, policy_satisfied=False)),
+        (D, D, "eng-d", mk(26, policy_satisfied=True)),
+    ])
+    assert res_decode_only["code"] == "ok" and res_decode_only["phase"] == "observed"
+    assert res_decode_only["details"]["completed"] is True
+    assert res_decode_only["details"]["witnesses"][target]["policy_satisfied"] is True
+    assert res_decode_only["details"]["witnesses"][target]["calls"] == 26
+
+    # 2. Prefill-only kernel in a shared module: prefill hits all ranks, decode unreached (0).
+    res_prefill_only = run_check([
+        (P, P, "eng-p", mk(4, policy_satisfied=True)),
+        (D, D, "eng-d", mk(0, policy_satisfied=False)),
+    ])
+    assert res_prefill_only["code"] == "ok" and res_prefill_only["phase"] == "observed"
+    assert res_prefill_only["details"]["witnesses"][target]["policy_satisfied"] is True
+
+    # 3. Dead code (0 calls on both prefill and decode) MUST fail closed.
+    res_dead = run_check([
+        (P, P, "eng-p", mk(0, policy_satisfied=False)),
+        (D, D, "eng-d", mk(0, policy_satisfied=False)),
+    ])
+    assert res_dead["code"] == "workload_error"
+    assert res_dead["details"]["completed"] is False
+    assert res_dead["details"]["witnesses"][target]["policy_satisfied"] is False
+
+    # 4. Partial TP rank hit on prefill even when decode hit all ranks MUST fail closed.
+    res_partial_tp = run_check([
+        (P, P, "eng-p", mk(1, policy_satisfied=False)),
+        (D, D, "eng-d", mk(26, policy_satisfied=True)),
+    ])
+    assert res_partial_tp["code"] == "workload_error"
+    assert res_partial_tp["details"]["witnesses"][target]["policy_satisfied"] is False
+
+    # 5. Partial instance hit in same role (1P2D: decode-0 hit, decode-1 0) MUST fail closed.
+    res_partial_xpyd = run_check([
+        ("prefill", P, "eng-p", mk(0, policy_satisfied=False)),
+        ("decode-0", D, "eng-d0", mk(26, policy_satisfied=True)),
+        ("decode-1", D, "eng-d1", mk(0, policy_satisfied=False)),
+    ])
+    assert res_partial_xpyd["code"] == "workload_error"
+    assert res_partial_xpyd["details"]["witnesses"][target]["policy_satisfied"] is False
+
+    # 6. Missing witness on one xPyD instance in a role MUST fail closed (policy_satisfied=False).
+    res_missing_xpyd = run_check([
+        ("prefill", P, "eng-p", mk(0, policy_satisfied=False)),
+        ("decode-0", D, "eng-d0", mk(26, policy_satisfied=True)),
+        ("decode-1", D, "eng-d1", None),
+    ])
+    assert res_missing_xpyd["code"] == "workload_error"
+    assert res_missing_xpyd["details"]["witnesses"][target]["policy_satisfied"] is False

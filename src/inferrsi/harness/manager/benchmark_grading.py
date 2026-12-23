@@ -21,7 +21,8 @@ def runtime_identity():
     return {**session_runtime_identity(), SOURCE: sha256(Path(__file__))}
 
 
-def start(root: Path, *, settings: dict, task_source: Path, arguments: list[str]):
+def start(root: Path, *, settings: dict, task_source: Path, arguments: list[str],
+          shared_resources: tuple[Path, ...] = ()):
     """Create the comparison's bound ledger once, before any submission is accepted."""
     job = settings["grading_job"]
     budget = settings["max_seconds"]
@@ -36,7 +37,9 @@ def start(root: Path, *, settings: dict, task_source: Path, arguments: list[str]
     if settings["runtime_identity"] != runtime_identity():
         raise ValueError("Plain grading runtime differs from the frozen comparison")
     root.mkdir()
-    protocol = executor.prepare_task_protocol(task_source, root / "frozen", arguments)
+    protocol = executor.prepare_task_protocol(
+        task_source, root / "frozen", arguments, shared_resources=shared_resources,
+    )
     if any(settings[key] != value for key, value in protocol.items()):
         raise ValueError("Plain grading task differs from the frozen comparison")
     baseline = "frozen/baseline.py"

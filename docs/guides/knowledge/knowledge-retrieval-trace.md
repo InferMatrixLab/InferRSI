@@ -102,7 +102,7 @@ To capture an installed Case at its observed revision, select the bundled
 library and use the ID and revision from the read:
 
 ```sh
-inferrsi collect --archive '<CAMPAIGN_DIRECTORY>' --capture-id r1-case \
+inferrsi knowledge read --archive '<CAMPAIGN_DIRECTORY>' --capture-id r1-case \
   --installed-library --id 'checkout:<CASE_ID>' \
   --revision 'checkout:<CASE_ID>=<REVISION_FROM_READ>'
 ```
@@ -113,8 +113,9 @@ of a queryless inventory is an inventory operation. Both retain their items and
 revisions in the round record. The search and hit totals count text discovery.
 
 Previously saved catalog search observations have `items` and `retrieval`.
-Python's `list_knowledge(..., explain=True)` also produces a catalog envelope. `collect` includes a `retrieval` member outside its
-budgeted item and resource payloads.
+Python's `list_knowledge(..., explain=True)` also produces a catalog envelope.
+For collections, `knowledge read --id REF --json` returns `retrieval` outside the
+budgeted item and resource payloads. Its recorded `entrypoint` remains `collect`.
 
 | `retrieval` field | Meaning |
 | --- | --- |

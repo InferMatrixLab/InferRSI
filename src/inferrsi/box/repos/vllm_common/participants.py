@@ -458,7 +458,7 @@ class Participants:
                 if graph
                 else None,
                 {name: _fingerprints(items) for name, items in proof["bindings"].items()},
-                proof.get("structure_hashes", {}),
+                proof.get("structure_hashes"),
                 proof.get("runtime_targets"),
                 proof.get("first_bindings"),
                 proof.get("class_branches", {}),
@@ -467,7 +467,7 @@ class Participants:
             participants[label].update(
                 source_hashes=sig[0],
                 code_hashes=sig[2],
-                structure_hashes=sig[3],
+                structure_hashes=sig[3] or {},
                 abstain=proof.get("abstain", False),
             )
             if role in groups:
@@ -482,16 +482,17 @@ class Participants:
                     bindings[module_key(role, name)] = item
                 for name, item in proof["source_hashes"].items():
                     hashes[module_key(role, name)] = item
-                for name, item in sig[3].items():
+                for name, item in (sig[3] or {}).items():
                     structures[module_key(role, name)] = item
                 for key, proofs in class_proofs.items():
                     proofs.update({module_key(role, name): item
                                    for name, item in proof.get(key, {}).items()})
+        has_structures = any(sig[3] is not None for sig in groups.values())
         details = {
             **canonical,
             "bindings": bindings,
             "source_hashes": hashes,
-            **({"structure_hashes": structures} if structures else {}),
+            **({"structure_hashes": structures} if has_structures else {}),
             **{key: proof for key, proof in class_proofs.items() if proof},
             "participants": participants,
         }

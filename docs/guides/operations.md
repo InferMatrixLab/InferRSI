@@ -22,14 +22,16 @@ retained diagnostic evidence and can produce a draft for `session diagnose`.
 See the [profiler contract](profiler.md).
 
 Open a Task procedure with `inferrsi read --task <task>`. Use
-`inferrsi knowledge navigation` for the installed Task and reference directory.
+`inferrsi knowledge find` for the installed Task and reference directory.
 For authoring, see [preview a local Knowledge contribution](knowledge/knowledge-contribution-workflow.md#preview-a-local-contribution).
 
 ## Intent map
 
-Use `find "<question>"` to look up inference knowledge. Run the `read_args`
-from a relevant hit to read its body. A normal read brings back the selected
-body. Open any supporting file you need by its resource path and revision.
+Use `find "<question>"` to look up inference knowledge. If a relevant hit
+includes `read_args`, pass them unchanged to `inferrsi` to open the body.
+If they are absent, check the hit's limitations and any `unreadable` reason
+before choosing another entry. Open supporting files by resource path and
+revision.
 
 In a managed project or benchmark, run `find "<question>" --session <dir>`
 when the frozen plan permits knowledge. A manual campaign uses the same command.
@@ -59,6 +61,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 
 | Intent | Entry | Effect class | Boundary |
 | --- | --- | --- | --- |
+| Inspect one saved Omni diffusion summary | Python [`read_omni_report`](#offline-omni-summary-python) | Read-only local file | Facts and evidence gaps only. No session, service or scoring |
 | Compare the same agent with and without InferRSI, or vary knowledge, Indexer or Analyzer policy | CLI `benchmarks compare [--focus knowledge\|inferrsi\|indexer\|analyzer]`; [comparison workflow](../benchmarks/benchmark-comparison.md); [rule slots](rule-slots.md) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (InferRSI vs plain agent with host scoring via `--action grade`, knowledge on/off, Indexer `--candidate-ranking-policy-file`, or Analyzer `--candidate-analysis-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and frozen policy receipts, and reports Benchmark comparisons; no hidden Agent launch |
 | Compare two Indexer ranking rules on CPU | CLI `benchmarks indexer-compare`; Python `apps.workflows.indexer_comparison.compare_indexer_policies`; [Indexer guide](indexer-evolution.md#offline-cpu-comparison-benchmarks-indexer-compare) | Read-only (optional new JSON report via `--output`) | Deterministic CPU retrieval and byte-budgeted delivery comparison over a pinned corpus and frozen query suite; enforces split isolation and optional `RankingSpace` checks; descriptive offline retrieval only, never a task or service `PASS` |
 | Compare two Analyzer paired ranking rules on CPU | CLI `benchmarks analyzer-compare`; Python `apps.workflows.analyzer_comparison.compare_analyzer_policies`; [rule slots](rule-slots.md) | Read-only (optional new JSON report via `--output`) | Deterministic CPU paired stage-hotspot comparison over a frozen paired-Profile suite using `compare_manifest`; scores `top_k_hit_rate` plus hard `unavailable_preservation_rate == 1.0` and `exact_replay_consistent == True` gates; descriptive offline feedback only, never a task or service `PASS` |
@@ -78,16 +81,17 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Execute one packaged task | CLI `benchmarks run`; Python `apps.workflows.benchmark_operations.run_task` | Experiment-executing | Application launches the task entry, supplies the execution callback and preserves arguments and exit status. The task owns its device, measurement and assessment protocol |
 | Run and grade a public-suite task | CLI `benchmarks external list` / `run` / `selfcheck`; Python `apps.workflows.external_benchmark` | Experiment-executing / local records | Lands a reference control, candidate patch or agent command in a [Φ-Bench task](../benchmarks/public-benchmarks.md) and scores it with the suite's own grader. Docker delegates to the suite runner; `rootless` replays the image layout under proot and records its fidelity. `--suite openrsi` delegates [OpenRSI oracle and agent runs](../benchmarks/public-benchmarks.md#openrsi-ai-infra-bench) to RSI-Harness |
 | Inspect [RSIBench-Infra Lite](../benchmarks/public-benchmarks.md#rsibench-infra-lite) | `benchmarks external list` / `run --print-config` with `--suite rsibench-infra`; Python `benchmark.external.rsibench_infra.read_result` | Local read / preview file | List a pinned checkout, compile a config in a network namespace, or inspect an existing trial. No cloud job or formal score. |
+| Run [one approved RSIBench-Infra trial](../benchmarks/public-benchmarks.md#authorize-one-codex-score-trial) | `benchmarks external run --suite rsibench-infra --live`, Python `benchmark.external.rsibench_trial.summarize` for offline rechecks | Billable Modal job and model calls, private files | Requires an explicit task, Codex, a built plugin and one-use runner approval. Retain the controlled trial and verify resource cleanup. |
 | Find relevant cases, skills and records | CLI `find` | Read-only standalone / local records with `--session` | Find returns hits with read commands. A scoped read records a delivery for the round |
-| Browse the L0 Knowledge directory | CLI `knowledge navigation` | Read-only | Lists the seven Task entries and supporting material grouped on the installed generation |
-| Inspect catalog records | CLI `knowledge list` / `knowledge show`; catalog API | Read-only | Filtered inventory and ID lookup in the current checkout or installed snapshot |
+| Browse the L0 Knowledge directory | CLI `knowledge find` | Read-only | Lists the seven Task entries and supporting material grouped on the installed generation |
+| Inspect catalog records | CLI `knowledge find --records` / `knowledge read ID --metadata`; catalog API | Read-only | Filtered inventory and ID lookup in the current checkout or installed snapshot |
 | Enter an inference task or discover/read skills | CLI `read --task` / `list` / `show` / `resource` / `reference` | Read-only | `read --task` loads one primary owner's complete procedure before evidence search. `list`/ `show` inspect skill metadata and instructions. `resource`/`reference` resolve paths for your file reader. |
 | Consult a knowledge subagent | CLI `session assist knowledge` | Three scoped searches return up to five ranked readable hits; `--advice` requests a pinned quotation | Select a Codex model with `--model` or supply an OpenAI-compatible `--provider-base-url` and model ID. The default is Codex with Sol high. See [commands and examples](../../trace/session_assist/README.md). |
 | Retrieve and cite external session knowledge | CLI `find --session`, then execute the hit's `read_args` with `inferrsi` | Local evidence-writing | Select an external source at session start from an approved Git project. Cite a delivered receipt with `round --knowledge-ref`. [External knowledge in a session](../benchmarks/optimization-benchmarks.md#include-external-knowledge-in-a-session) |
-| Collect selected knowledge | CLI `collect`; Python `KnowledgeReader.collect` | Read-only | Inventory or batch assembly of known IDs, with revision pins, resources and omissions |
-| Select from a frozen catalog | CLI `catalog-select`; Python `select_catalog_evidence` | Read-only | Presents scoped entries for agent selection, then delivers pinned evidence and optional decision cards within the requested budgets. See [catalog selection](../catalog-selection.md) |
-| Read exact material/resources | CLI `read` / `resource`; Python `KnowledgeReader.read` / `KnowledgeReader.resource` | Read-only | Returns the requested revision or an explicit unavailable/stale error; never substitutes newer bytes |
-| Export legacy cited material | CLI `context` | Read-only | Markdown export of package records selected by filters or explicit IDs |
+| Collect selected knowledge | CLI `knowledge read --id`; Python `KnowledgeReader.collect` | Read-only | Inventory or batch assembly of known IDs, with revision pins, resources and omissions |
+| Select from a frozen catalog | CLI `knowledge find Q --catalog` then `knowledge read --catalog Q --selection FILE`; Python `select_catalog_evidence` | Read-only | Presents scoped entries for agent selection, then delivers pinned evidence and optional decision cards within the requested budgets. See [catalog selection](../catalog-selection.md) |
+| Read exact material/resources | CLI `knowledge read` / `knowledge read --resource ... --output`; Python `KnowledgeReader.read` / `KnowledgeReader.resource` | Read-only | Returns the requested revision or an explicit unavailable/stale error; never substitutes newer bytes |
+| Export legacy cited material | CLI `knowledge read --format markdown` | Read-only | Markdown export of package records selected by filters or explicit IDs |
 | Create/update a store candidate | Python `KnowledgeStore.create` / `KnowledgeStore.update` | Candidate-writing | One explicitly authorized local store; expected-revision updates with reason and evidence; retained history; no promotion and no edits to package/checkout content |
 | Inspect a store candidate's history | Python `open_knowledge_store(...).history` | Read-only | Opens an existing store and reads the revision lineage for one store ID |
 | Amend repository-owned knowledge | Scoped repository PR | — | Repository review and integration authority apply; this is not a runtime store Update |
@@ -116,7 +120,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Seal a generation with frozen feedback authorization | Python `harness.executor.prepare_generation`; [opt-in feedback profile](../contracts/generation-feedback-policy.md) | Local context / policy / generation-plan retention | Optional fixed policy and source record Refs authorize original scope/check proofs before provider calls. Absent-policy calls remain a trusted-host path; no automatic execution or policy-approval authentication |
 | Seal host-approved generation context without a policy Ref | Python `harness.executor.prepare_generation`; [feedback boundary](../contracts/generation-feedback.md) | Local context / generation-plan retention | The trusted host authorizes feedback and excludes final-only results before handoff. Without the opt-in policy Ref, H seals supplied material and does not prove feedback-policy enforcement or execute a worker |
 | Visualize a recorded run or campaign | CLI `dashboard`; [dashboard](../dashboard.md) | Report-generating / local read-only serving | Writes an offline HTML snapshot or serves an optional live view on loopback; does not run an agent or validate a claim |
-| Capture a knowledge context | CLI `collect --archive DIR --capture-id ID`; [offline dashboard](../dashboard.md#record-the-optimization-story-campaign-trace) | Local evidence-writing | Archives an exact-ID assembly or inventory in a manual campaign. For an observed search, use `find QUERY --session DIR` |
+| Capture a knowledge context | CLI `knowledge read --archive DIR --capture-id ID`; [offline dashboard](../dashboard.md#record-the-optimization-story-campaign-trace) | Local evidence-writing | Archives an exact-ID assembly or inventory in a manual campaign. For an observed search, use `find QUERY --session DIR` |
 | Retain an executed retrieval | Python `apps.workflows.campaign.save_retrieval`; [capture contract](knowledge/knowledge-retrieval-trace.md#retain-a-standalone-result) | Local evidence-writing | Saves an existing catalog/collect result under a fresh campaign capture ID; no new search or automatic publication |
 | Import one round of knowledge searches | CLI `evidence import-search`; [round import](../dashboard.md#import-one-rounds-searches) | Local evidence-writing | Reads a Codex rollout window or context captures. With `--archive-review`, retains excerpts of attributable tool returns and reviewed decisions for readers of the evidence bundle. |
 | Record the optimization log | CLI `evidence log`; [offline dashboard](../dashboard.md#record-the-optimization-story-campaign-trace) | Local evidence-writing | Validates and stores a new numbered evidence log version; the dashboard cross-checks it against captures and runs |
@@ -140,8 +144,8 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Recover goal progress and the next proposal | [Offline goal checkpoints](goal-checkpoints.md), `python -m tools.skill_eval.goal_checkpoint` | Read-only | Explicit scope/criteria, pinned owner decisions and existing comparison receipts; a disposable view, never execution or acceptance authority |
 | Summarize campaign gains | `tools/evidence/campaign_summary_chart.py`; `report`/`run` figure | Figure-generating | Renders recorded values into one gain figure plus a matching table; validates the specification and computes nothing new |
 
-`knowledge list` enumerates the installed package catalog by tier, repository,
-backend and scenario. `collect`, `read` and `resource` can also open known IDs
+`knowledge find --records` enumerates the installed package catalog by tier, repository,
+backend and scenario. `knowledge read --id`, `read` and `knowledge read --resource ... --output` can also open known IDs
 in a selected checkout or store.
 
 ## Discovery and reading
@@ -187,9 +191,55 @@ The default plugin and session commands keep their original output.
   backend, engine or kernel path is compatible. compatibility stays unverified.
 - **Example:** inferrsi doctor --repo . --repo-type vllm_omni --backend ascend --device-ids 0 --device-model 910B3
 
+### Choose a Knowledge operation
+
+| Need | Command after `inferrsi` |
+| --- | --- |
+| Browse installed Tasks and supporting entries | `knowledge find` |
+| Filter the record inventory | `knowledge find --records --backend ascend` |
+| Search for a question | `knowledge find "KV cache"` or `find "KV cache"` |
+| Inspect a catalog header | `knowledge read ID --metadata` |
+| Open a pinned hit or Task | `knowledge read ID --revision REV` or `read --task TASK` |
+| Assemble known IDs | `knowledge read --id ID --revision ID=REV --json` |
+| Select from the full catalog | `knowledge find Q --catalog` then `knowledge read --catalog Q --selection picks.json` |
+| Export cited Markdown | `knowledge read ID1 ID2 --format markdown --output out.md` |
+| Save exact bytes | `knowledge read ID --resource PATH --revision REV --output FILE` |
+| Browse a session's files and retain one citation | `knowledge directory --session S` then `knowledge directory --session S --cite ID/FILE` |
+
+When returned, use `read_args` and `next_read_args` unchanged. The short
+`find` and `read` forms remain stable. The [migration table](../../CHANGELOG.md)
+lists the compatibility spellings. Each mode uses the original output format.
+The optional directory command still requires Agent guidance. Pass its file
+citation receipt to `session round ... --knowledge-ref RECEIPT`. Browsing and
+exporting a file cannot supply that receipt. The delegated Indexer and
+`session assist knowledge` keep their existing ownership and session checks.
+
+#### Evaluate Record items from source
+
+A standalone source CLI uses its own unsealed checkout for local Record
+decisions. An installation uses its sealed release by default. To select an
+InferRSI tree explicitly, run the following from its root.
+
+```bash
+inferrsi knowledge find "KV cache" --purpose mechanism --checkout . --json
+inferrsi knowledge find --records --purpose mechanism --checkout . --json
+inferrsi knowledge read ID --metadata --purpose mechanism --checkout .
+inferrsi knowledge read ID --purpose mechanism --checkout . --format markdown --output items.md
+```
+
+Supply `--conditions facts.json` for known target facts. Use the Record ID
+from the inventory for `ID`. Check `knowledge_source` and the item decisions.
+The command reads the selected tree's data, including uncommitted edits.
+It cannot grant session access, original history or release status. Use the
+pinned read arguments to keep the same tree, purpose and facts, even from
+another working directory. A changed Record or dependency requires another
+Find. Read rechecks expiry. Explicit `--checkout` requires a purpose or a
+matching pinned read, and excludes managed sessions and other sources.
+Ordinary searches never deliver decision-only Record bodies.
+
 ### Browse the installed Knowledge directory
 
-Run `inferrsi knowledge navigation` in an installation with a sealed Knowledge
+Run `inferrsi knowledge find` in an installation with a sealed Knowledge
 generation. The JSON includes the generation ID, each Task's `task_read_args`
 and each supporting entry's pinned `read_args`. Use
 `inferrsi read --task task-performance` for the full Task procedure as JSON.
@@ -198,16 +248,17 @@ navigation together before switching scripts.
 
 ### List and inspect catalog records
 
-`knowledge list` lists records in ID order from the source checkout or installed
+`knowledge find --records` lists records in ID order from the source checkout or installed
 snapshot. `--tier`, `--repo-type`,
 `--backend` and `--scenario` restrict that inventory. Use `--limit` for the
-number of rows, `--json` for the complete records, and `knowledge show ID` for
+number of rows, `--json` for the complete records, and `knowledge read ID --metadata` for
 one record. `--explain` reports the applied filters, counts and inventory
 selection state (`not_requested` for ranking). An empty list is a successful inventory result. An unknown ID or
-invalid filter exits with status 2.
+invalid filter exits with status 2. The following example assumes a release
+snapshot with vLLM Omni records for Ascend.
 
 ```sh
-inferrsi knowledge list --repo-type vllm_omni --backend ascend --json
+inferrsi knowledge find --records --repo-type vllm_omni --backend ascend --json
 ```
 
 For a ranked question over knowledge use `find`. The [catalog guide](../../src/inferrsi/knowledge/data/skill_library/records/README.md)
@@ -271,14 +322,16 @@ checkout and wait for the matching checkout or a confirmed target change.
 Reading instructions does not authorize their commands. The catalog links full
 packaged bodies; the two matrices remain authoritative.
 
-### Export legacy cited material — `context`
+<a id="export-legacy-cited-material--context"></a>
 
-Select package records with `--repo-type` and `--backend` filters, or supply `--id` for each known package record. Use `--output` to write the cited Markdown to a file.
-- **Scope:** cited catalog material from the installed package.
+### Export cited material with `knowledge read --format markdown`
+
+Select package records with `--repo-type` and `--backend` filters, or pass the package record IDs as positional arguments. Use `--output` to write the cited Markdown to a file.
+- **Scope:** cited package records or purpose-scoped decisions from the selected source.
 - **Output:** a Markdown reference bundle at the chosen path (the resolved path and record count are reported), or to stdout without `--output` (text only).
 - **Side effects:** writes only the caller-chosen output file.
 - **Failure behavior:** no match produces an empty export (header only), not an error; unsupported filter values exit 2.
-- **Example:** `inferrsi context --repo-type vllm_omni --backend cuda --output context.md`
+- **Example:** `inferrsi knowledge read --format markdown --repo-type vllm_omni --backend cuda --output context.md`
 
 Imported source text is data for your agent, not authorization to execute
 upstream instructions.
@@ -290,7 +343,7 @@ upstream instructions.
 One ranked list for one question, across packaged skills, imported records,
 checkout cases and an explicitly selected store. Run a result's `open` command
 to read its primary body and receive a revision. Use that revision with the same ID and source selection
-for a pinned `read` or `resource` call.
+for a pinned `read` or `knowledge read --resource ... --output` call.
 
 Cases are ranked alongside skills, so prior rejected directions can surface
 directly. One matching term is enough to rank an entry, and `--limit` caps the
@@ -445,19 +498,40 @@ before enabling default queries in a project. Existing grants still support
   reason in `withheld`. These counts describe the native domain gate before ranking.
 - **Side effects:** none on this repository. A channel reads an external
   checkout that the person approved; nothing is copied into the package, a
-  wheel or `evidence/`.
+  wheel or `trace/evidence/`.
 - **Determinism:** `--no-external` reproduces the pre-channel output exactly.
 
-### Collect — `collect` / `KnowledgeReader.collect`
+<a id="collect--collect--knowledgereadercollect"></a>
 
-Use `collect --id REF --revision REF=REV` to assemble known material in
-caller-specified order. `--context-bytes N` requests a complete context bundle
-within a UTF-8 resource budget and reports omissions. A standalone `read` of
-the primary body needs no such bundle. For an exact-ID manual capture, use
-`collect --archive DIR --capture-id ID --installed-library --id REF --revision REF=REV`.
-For either exact-ID assembly, `--relevance WORDS` guides optional file selection
-inside the specified bundles.
-See the [assembly rules](../knowledge-operations.md#ranked-discovery-and-budgeted-context).
+### Collect — `knowledge read --id` / `KnowledgeReader.collect`
+
+With a sealed Knowledge generation, `inferrsi knowledge read --limit 2 --json`
+returns inventory by default. Filter with `--id`, `--revision REF=REV` or `--kind`
+and bound the result with `--limit` or `--max-bytes`. To open L0, pass the chosen
+item's `read_args` unchanged to `inferrsi`. This inventory does not accept
+`--context-bytes` or `--decision-card`. The separate `--purpose` path evaluates
+record applicability.
+
+For a local library, select `--skill-root PATH` even with a release wheel.
+Read the entry there first and reuse that source, qualified ref and revision
+for a manual capture in an initialized evidence directory. Set `REV` to the first
+command's returned `revision` before running the second.
+
+```sh
+inferrsi read "$REF" --skill-root "$LIB" --material
+inferrsi knowledge read --archive "$DIR" --capture-id case --skill-root "$LIB" \
+  --id "$REF" --revision "$REF=$REV"
+```
+
+For a Store entry, use `--store PATH` with its recorded skills root if configured.
+A sealed generation alone cannot supply a manual capture.
+
+With a local source or an unsealed build, use `knowledge read --id REF
+--revision REF=REV` to assemble known material in caller-specified order.
+`--context-bytes N` requests complete bundles within a UTF-8 resource budget
+and reports omissions. `--relevance WORDS` guides optional file selection
+inside the specified bundles. A standalone `read` of the primary body needs no
+bundle. See the [assembly rules](../knowledge-operations.md#ranked-discovery-and-budgeted-context).
 
 When bounded Collect assembles zero bytes, the CLI and verified archive view
 show the number of returned items and the empty delivery. The JSON response
@@ -469,13 +543,14 @@ required byte budget. Retry that item alone with its source flags and set
 
 #### Collect a pinned body and its L1 decision card
 
+The examples below use a source build without a sealed Knowledge generation.
 Keep the qualified ref, revision and source options from Find or a known read.
 Repeat `--decision-card` for each selected body that needs a full L1 card. For
 a Case, append one original finding selector, such as `id:trace-loss` or
 `case.json#/findings/1`, to the ref with `=`.
 
 ```sh
-inferrsi collect --installed-library --id "$REF" --revision "$REF=$REV" \
+inferrsi knowledge read --installed-library --id "$REF" --revision "$REF=$REV" \
   --context-bytes 65536 --decision-card "$REF" --json
 ```
 
@@ -495,26 +570,26 @@ or `body_resource`.
 
 - **Inputs:** `--kind`, repeatable `--id` and `--revision ID=REV`, `--limit`, `--max-bytes`, `--material`. With explicit IDs, `--relevance` can guide selection of optional files inside their bundles. Select a library with `--skill-root` or `--installed-library`. An existing store opened read-only with `--store` requires its recorded skills root.
 - **Scope:** installed package records, the selected library and any explicitly opened store.
-- **Output:** with `--json`, the complete **normalized** envelope — items carrying the bundle's normalized metadata, resources and dependencies, plus `no_match`, `omissions`, `collisions`, `material_bytes` and the recorded limitations; fields that exist only in a package record's original entrypoint document are not projected into the normalized metadata and are read via `--material` or `resource`. Without `--json`, the envelope's selection is projected line-wise: one tab-separated line per item (`ref`, `revision`, `kind`, `state`, recorded `applicability`; free-text fields are control-character-escaped so one item stays one line), `collision` lines for multi-authority IDs, `omitted` lines with reason codes, an explicit `no_match` line when nothing was selected (query, filters or limits; when items were skipped the `omitted` lines above it carry the per-item causes), and — with `--material` — the entrypoint content in delimited blocks. The text mode does not print `material_bytes` or the envelope limitations; use `--json` for the complete envelope. The recorded `state` and applicability are printed as recorded and no validation status is invented. Exit 0 covers a result envelope, including no-match and omissions.
+- **Output:** with `--json`, the complete **normalized** envelope — items carrying the bundle's normalized metadata, resources and dependencies, plus `no_match`, `omissions`, `collisions`, `material_bytes` and the recorded limitations; fields that exist only in a package record's original entrypoint document are not projected into the normalized metadata and are read via `--material` or `knowledge read --resource ... --output`. Without `--json`, the envelope's selection is projected line-wise: one tab-separated line per item (`ref`, `revision`, `kind`, `state`, recorded `applicability`; free-text fields are control-character-escaped so one item stays one line), `collision` lines for multi-authority IDs, `omitted` lines with reason codes, an explicit `no_match` line when nothing was selected (query, filters or limits; when items were skipped the `omitted` lines above it carry the per-item causes), and — with `--material` — the entrypoint content in delimited blocks. The text mode does not print `material_bytes` or the envelope limitations; use `--json` for the complete envelope. The recorded `state` and applicability are printed as recorded and no validation status is invented. Exit 0 covers a result envelope, including no-match and omissions.
 - **Side effects:** none; both adapters and the read-only store connection are read-only.
 - **Failure behavior:** discovery-wide invalid identities fail the call. Per-item omissions are reported individually. Repository, tier and scenario filters use the package catalog. A backend filter admits package records for the requested backend and shared material.
-- **Example:** `inferrsi collect --id package:inferrsi.ascend.skills.ascend_graph_mode --id package:inferrsi.ascend.skills.ascend_device_health --context-bytes 65536 --json`
+- **Example:** `inferrsi knowledge read --id package:inferrsi.ascend.skills.ascend_graph_mode --id package:inferrsi.ascend.skills.ascend_device_health --context-bytes 65536 --json`
 
 ### Migrate old knowledge queries
 
-`find` is the only CLI command that takes a knowledge question. This is a
+Use `knowledge find QUERY` or `find QUERY` to rank hits for a question. This is a
 breaking change for scripts that run the previous query commands. They now
 exit with status 2 and a migration hint. Update scripts when upgrading the
 CLI. Update installed plugin bundles to get the matching instructions and runtime.
 
 | Previous command | Replacement |
 | --- | --- |
-| `knowledge search QUERY` | `find QUERY` with the same catalog filters. To list records without a question, use `knowledge list`. |
+| `knowledge search QUERY` | `find QUERY` with the same catalog filters. To list records without a question, use `knowledge find --records`. |
 | `knowledge research MODEL`, `find --model MODEL` | Ask each research question with `find QUERY` and follow its read command. Model profiles and inventories are resources of their owning procedure. |
-| `context QUERY` | `find QUERY`, then `context --id ID` for each selected package record to export cited Markdown. A filtered export still accepts `context --repo-type REPO --backend BACKEND`. |
-| `collect QUERY` or `collect --relevance QUERY` | `find QUERY`, then the selected hit's read command. To assemble a group, use `collect --id REF` with a flag for each selected identity and its revision. |
+| `context QUERY` | `find QUERY`, then `knowledge read ID --format markdown` for each selected package record to export cited Markdown. A filtered export still accepts `knowledge read --format markdown --repo-type REPO --backend BACKEND`. |
+| `collect QUERY` or `collect --relevance QUERY` | `find QUERY`, then the selected hit's read command. To assemble a group, use `knowledge read --id REF` with a flag for each selected identity and its revision. |
 | `campaign knowledge` or `benchmarks session knowledge` | `find QUERY --session DIR`, then the returned scoped read. One-shot projects and benchmarks accept its delivery receipt with `round --knowledge-ref`. |
-| `campaign capture-context` with a question | `find QUERY --session DIR`, then the scoped read. Use `collect --archive DIR --capture-id ID --id REF` to retain a known bundle. |
+| `campaign capture-context` with a question | `find QUERY --session DIR`, then the scoped read. Use `knowledge read --archive DIR --capture-id ID --id REF` to retain a known bundle. |
 | `cannbot search QUERY` | `find QUERY --backend ascend` with the project grant. Set the upstream cap with `--external-limit N` and use the returned locator for a card read. |
 | `mindie query --input FILE` | `find --input FILE` with the same native request and project grant. |
 
@@ -531,17 +606,20 @@ To import a historical round, give `evidence import-search` its original
 tool returns and retained captures. This preserves what that round actually
 received, even when the current search returns different results.
 
-### Read exact material/resources — `read` / `resource` / `KnowledgeReader.read` / `.resource`
+<a id="read-exact-materialresources--read--resource--knowledgereaderread--resource"></a>
 
-- Use `read` with a qualified or unambiguous public ID and an optional `--revision`.
+### Read exact material/resources — `read` / `knowledge read --resource ... --output` / `KnowledgeReader.read` / `.resource`
+
+- For a sealed generation, use the returned `read_args` including `--revision`.
+  For a local source, use `read` with a qualified or unambiguous ID and an optional `--revision`.
   Use `--material` for the entrypoint or `--resource` with an exact key or a Markdown link
   relative to the primary body.
-  The `resource` command takes the ID, full key, exact revision and output path.
+  For exact bytes use `knowledge read ID --resource PATH --revision REV --output FILE`.
 - **Scope:** one selected bundle from the package, checkout or store adapter.
-- **Output:** `read` returns the bundle view at the requested revision. With `--resource`, it identifies the returned text with `content_resource`. The `resource` command writes raw bytes to the requested output path. Use the same source flag when following up with either command.
-- **Side effects:** `resource` writes only the caller-chosen output file.
+- **Output:** `read` returns the bundle view at the requested revision. With `--resource`, it identifies the returned text with `content_resource`. Adding `--output FILE` writes the raw bytes. Use the same source flag when following up with either command.
+- **Side effects:** raw export writes only the caller-chosen output file.
 - **Failure behavior:** ambiguous identity names the qualified choices; unavailable/stale revisions and missing/unsafe resources fail explicitly — no fallback to newer bytes.
-- **Example:** `inferrsi read checkout:case.qwen-ascend-rejected-directions --installed-library --material`
+- **Example (source build without a sealed generation):** `inferrsi read checkout:case.qwen-ascend-rejected-directions --installed-library --material`
 
 ## Store candidates (Python)
 
@@ -563,6 +641,44 @@ CLI/API availability does not itself grant write authority. Adapting read-only
 material into a store uses a distinct ID and records `derived_from` lineage; it
 never overwrites the original. Amending repository-owned knowledge follows the
 normal scoped PR path.
+
+## Offline Omni summary (Python)
+
+Pass the physical path to a local file. The reader checks every component of
+the absolute path, including parent directories and the working directory for
+relative paths. A symbolic link or Windows junction at any level gives
+`unreadable_report`. On macOS, use the physical directory behind a linked
+`/tmp` or `/var`.
+
+Use `read_omni_report("summary.json")` for raw observations. Only declare
+sources you know independently. For a matching Omni client and server, use
+
+```python
+from inferrsi.apps.workflows.omni_report import read_omni_report
+
+report = read_omni_report(
+    "summary.json",
+    client={"script": "diffusion_benchmark_serving.py", "revision": "30fd6e65"},
+    server={"pipeline": "Wan22I2VPipeline", "method": "diffuse", "revision": "30fd6e65"},
+)
+rows = report.to_dict()["observations"]
+```
+
+Each row identifies the input bytes by SHA-256 and a JSON pointer. Read
+`observed` for absent, null, zero or nonzero values and `missing`, `cannot_infer`
+and `next` for gaps. Unrecognized fields contribute only direct key counts.
+Interpretations depend on caller declarations. The client alone can explain
+counts and successful request latency. Stage seconds require both declarations
+and a positive success count. A diffuse mean of 4 with two successes could
+come from one shared timing, two timings or just one reporting request.
+Check per-request spans and batch membership before attributing time or gains.
+
+Select one regular local UTF-8 JSON file on a trusted local filesystem. The
+reader rejects links, detectable changes during the read, duplicate keys,
+unsupported declarations and invalid metrics with a `ValueError` reason code.
+Limits are 8 MiB, 32 nested containers and 100,000 JSON values including the
+root and ignored branches. The checks cannot guarantee an atomic snapshot.
+The report supplies no trial receipt, grade or promotion evidence.
 
 ## Experiments
 
@@ -660,6 +776,24 @@ negative control changes only the attempt ID. The bound request returns
 `0 / observed`, the uncommitted attempt returns `2 / pending`, and the
 corresponding native wait rejects the unknown attempt. Synthetic contract data,
 not a hardware result. No pool promotion, Final or publication occurs.
+
+### Rehearse a single CPU Final
+
+The [Slice 2.3 example](../../trace/stream_pool_cpu/final.md) creates one
+CPU search, reserves one Final under the search ID and verifies the result
+through the existing two-slot projection. The second slot stays idle.
+
+```bash
+python trace/stream_pool_cpu/rehearse.py "$new_root" --case lost-reply
+python trace/stream_pool_cpu/rehearse.py "$new_root" --reconcile
+```
+
+Use a fresh private directory for each search. Supply every other existing
+pool, work and session root with repeated `--exclude-root` arguments in the
+same order on both commands. Readback never dispatches a Final. Check
+`report.json` and the current `final-pool/control/final/<search_id>/operation.json`
+before interpreting a missing response. Synthetic contract data, not a hardware
+result. The independent holdouts are simulated and publication is disabled.
 
 ### Collect settled service records
 

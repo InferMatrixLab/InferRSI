@@ -79,7 +79,7 @@ def test_segments_and_subpaths_are_unchanged(tmp_path: Path) -> None:
     assert EVIDENCE_SEGMENTS == ("plan", "results", "patch", "validator")
     assert type(EVIDENCE_SEGMENTS) is tuple
     root = campaign_evidence_root(tmp_path, "demo-campaign")
-    assert root == tmp_path / "evidence" / "demo-campaign"
+    assert root == tmp_path / "trace" / "evidence" / "demo-campaign"
     paths = evidence_subpaths(root)
     assert type(paths) is dict
     assert list(paths) == list(EVIDENCE_SEGMENTS)
@@ -103,7 +103,7 @@ def test_segments_and_subpaths_are_unchanged(tmp_path: Path) -> None:
     ids=str,
 )
 def test_path_rules_keep_relative_pure_and_pathlike_inputs(repo_root, campaign_id) -> None:
-    expected = repo_root / "evidence" / campaign_id
+    expected = repo_root / "trace" / "evidence" / campaign_id
     root = campaign_evidence_root(repo_root, campaign_id)
     assert root == expected and type(root) is type(expected)
     # A relative root stays relative: nothing is resolved against the working directory.
@@ -147,9 +147,9 @@ def test_path_rules_emit_no_filesystem_event_and_directory_creation_does(tmp_pat
     # Positive control: the same hook saw the Apps half create directories.
     assert "os.mkdir" in payload["seen"]["layout"]
     assert payload["same"] is True
-    assert payload["relative"] == [f"evidence/demo/{name}" for name in EVIDENCE_SEGMENTS]
-    assert _tree(tmp_path) == ["evidence/", "evidence/demo/"] + sorted(
-        f"evidence/demo/{name}/" for name in EVIDENCE_SEGMENTS
+    assert payload["relative"] == [f"trace/evidence/demo/{name}" for name in EVIDENCE_SEGMENTS]
+    assert _tree(tmp_path) == ["trace/", "trace/evidence/", "trace/evidence/demo/"] + sorted(
+        f"trace/evidence/demo/{name}/" for name in EVIDENCE_SEGMENTS
     )
 
 
@@ -265,7 +265,7 @@ def test_campaign_acceptance_template_lists_the_canonical_segments() -> None:
     text = (SRC.parent / ".github" / "ISSUE_TEMPLATE" / "campaign-acceptance.yml").read_text(
         encoding="utf-8"
     )
-    lines = [f"{name}: evidence/<campaign-id>/{name}/" for name in EVIDENCE_SEGMENTS]
+    lines = [f"{name}: trace/evidence/<campaign-id>/{name}/" for name in EVIDENCE_SEGMENTS]
     assert [line.strip() for line in text.splitlines() if line.strip() in lines] == lines
     assert ", ".join(f"`{name}/`" for name in EVIDENCE_SEGMENTS) in text
     assert "inferrsi." not in text
