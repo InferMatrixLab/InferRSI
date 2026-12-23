@@ -52,13 +52,16 @@ task, content, repetition, context and candidate bytes. `receipt.json` is
 the v1 `output` object saved before the CLI prints. Preserve both files as
 canonical inferrsi-json-v1 bytes. The full CLI response is a different
 document. Treat the state, store and expected identity as trusted inputs.
-A matching receipt establishes consistency within that boundary.
+A matching receipt establishes consistency within that boundary. Save
+copies outside the state directory while the producer is trusted. Use
+those same copies later, even if stdout has been lost.
 
 ```sh
 mkdir "$work/consumer"
+cp "$work/a/expected.json" "$work/a/receipt.json" "$work/consumer/"
 cd "$work/consumer"
 inferrsi corsi verify --state "$work/a" \
-    --expected "$work/a/expected.json" --receipt "$work/a/receipt.json"
+    --expected expected.json --receipt receipt.json
 ```
 
 This opens the original store read-only. It returns `verified` with the
@@ -107,9 +110,21 @@ Apps can retire the notice after one release cycle without regressions.
 retain the two original answers, invalid bytes, missing input, worker exit
 17, contradictory evidence, swapped contexts and a lost execution reply.
 [CLI tests](../../tests/examples/test_corsi_cli.py) check missing dependencies,
-cross-process verification, changed fields and recovery. To include the real
-upstream, copy both test files into an empty directory outside any checkout,
-install pytest in the **corsi** environment, and run
-`RUN_CORSI=1 python -Im pytest -q test_corsi*.py` there with `PYTHONPATH`
-unset. Otherwise the optional cases skip. See also the
+cross-process verification, changed fields and recovery.
+
+For this optional regression, use a fresh **corsi** environment. The
+runtime bundle excludes pytest. Supply a separate trusted test wheel
+directory (`TEST_WHEELS`) with a hash-pinned `pytest.txt` for pytest and
+its dependencies on Python 3.11. Copy both test files into an empty
+directory outside any checkout and run there:
+
+```sh
+unset PYTHONPATH
+python -Im pip install --no-index --only-binary=:all: --find-links "$TEST_WHEELS" \
+    --require-hashes -r "$TEST_WHEELS/pytest.txt"
+python -Im pip check
+RUN_CORSI=1 python -Im pytest -q test_corsi*.py
+```
+
+Without `RUN_CORSI=1` the optional cases skip. See also the
 [evaluation CLI](../guides/apps-evaluate-cli.md).
