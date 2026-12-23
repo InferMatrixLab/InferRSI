@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import subprocess
@@ -8,18 +9,126 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import test_direct_codex_optimization as direct
-from agent_measurement import _ready_for_retest
+from agent_measurement import _ready_for_retest, stream_measurement_logs
 from optimization_artifacts import metric_prefix
-from test_agent_optimization import _check_image_policy
-from test_direct_codex_optimization import (
-    _authorized_ci_revision,
-    _check_direct_image,
-    _retest_verdict,
-)
 
-from inferrsi.benchmark.omni_http import omni_profile, trial, upstream_omni
+from inferrsi.benchmark.omni_http import omni_profile, omni_server_logs, trial, upstream_omni
 from inferrsi.benchmark.omni_http.trial import compare_metrics, performance_gate
+
+
+def _quality_protocol(root, task_name, repetitions=1):
+    from test_agent_optimization import _managed_session_options
+
+    task = json.loads((Path(__file__).parent / "task" / task_name).read_bytes())
+    options = _managed_session_options(task)
+    assert options["--quality-order"] == "after_performance"
+    config = task["omni_bench"]
+    (root / "omni-bench.json").write_text(json.dumps({**config, "repetitions": repetitions}))
+    params = {"num_prompts": [2], **config.get("expected_params", {}),
+              "max_concurrency": [config["concurrency"]]}
+    cases = [{"test_name": name, "benchmark_params": [params]} for name in config["upstream_cases"]]
+    (root / "upstream-omni").mkdir()
+    (root / "upstream-omni/cases.json").write_text(json.dumps(cases))
+    return config, options["--quality-key"]
+
+
+@pytest.mark.parametrize("wer,similarity,expected", [
+    (0, 0.9, True), (0, 0.95, True), (0.01, 0.9, False), (0, 0.89, False),
+])
+def test_audio_quality_checks_every_scored_sample(tmp_path, monkeypatch, wer, similarity, expected):
+    config, key = _quality_protocol(tmp_path, "minicpmo-4-5-agent.json", repetitions=2)
+    assert key == "quality.seed_tts_passed"
+    load = config["upstream_cases"][0] + ".c64"
+    report = {
+        **dict.fromkeys(config["metrics"], 1), "seed_tts_content_error_mean": 0,
+        "seed_tts_sim_mean": 0.9, "seed_tts_content_evaluated": 1088,
+        "seed_tts_sim_evaluated": 1088, "max_concurrency": 64, "num_prompts": 1088,
+        "completed": 1088, "failed": 0,
+    }
+    reference = tmp_path / "baseline"
+    candidate = tmp_path / "candidate"
+    calls = []
+
+    def measure(snapshot, *args, **kwargs):
+        calls.append(snapshot)
+        return {load: report.copy()}
+
+    monkeypatch.setattr(trial, "run_upstream", measure)
+    for side in (reference, candidate):
+        evidence = {}
+        for i in (1, 2):
+            if side == candidate and i == 2:
+                report.update(seed_tts_content_error_mean=wer, seed_tts_sim_mean=similarity)
+            path = tmp_path / "execution" / f"measurement-{i:03d}-{side.name}" / "result.json"
+            path.parent.mkdir(parents=True)
+            trial.run_trial(side, path, tmp_path, reference=reference, campaign=tmp_path)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            evidence[path.relative_to(tmp_path).as_posix()] = digest
+        result = tmp_path / "execution" / f"quality-{side.name}" / "result.json"
+        result.parent.mkdir()
+        trial.validate_snapshot(side, result, tmp_path, reference, tmp_path)
+        quality = json.loads(result.read_bytes())["quality"]
+        assert len(quality["measurements"]) == 2
+        if side == reference:
+            assert quality["seed_tts_passed"]
+            observation = json.dumps({"assessment": {"evidence_files": evidence}}).encode()
+            (tmp_path / "observation.json").write_bytes(observation)
+            (tmp_path / "state.json").write_text(json.dumps({
+                "initial_reference": {"observation": "observation.json", "attempt_id": "base"},
+                "attempts": [{"attempt_id": "base",
+                              "observation_sha256": hashlib.sha256(observation).hexdigest()}],
+            }))
+        else:
+            assert quality["seed_tts_passed"] is expected
+            assert bool(quality["regressions"]) is not expected
+    assert calls == [reference, reference, candidate, candidate]
+
+
+@pytest.mark.parametrize("damage", ["coverage", "failed", "missing", "dataset", "score"])
+def test_audio_quality_rejects_incomplete_evidence(tmp_path, damage):
+    config, _ = _quality_protocol(tmp_path, "minicpmo-4-5-agent.json")
+    load = config["upstream_cases"][0] + ".c64"
+    report = {"seed_tts_content_error_mean": 0, "seed_tts_sim_mean": 0.9,
+              "seed_tts_content_evaluated": 1088, "seed_tts_sim_evaluated": 1088,
+              "max_concurrency": 64, "num_prompts": 1088, "completed": 1088, "failed": 0}
+    if damage == "coverage":
+        report["seed_tts_sim_evaluated"] = 1087
+    if damage == "failed":
+        report["seed_tts_asr_failed"] = 1
+    if damage == "score":
+        report["seed_tts_content_error_mean"] = None
+    sample = {"dataset": "wrong" if damage == "dataset" else config["dataset_id"],
+              "benchmark_metrics": {load: report}, "metrics": {load: report}}
+    path = tmp_path / "measurement-001-baseline" / "result.json"
+    path.parent.mkdir()
+    if damage != "missing":
+        path.write_text(json.dumps(sample))
+    result = tmp_path / "quality-baseline" / "result.json"
+    result.parent.mkdir()
+    with pytest.raises((ValueError, FileNotFoundError)):
+        trial.validate_snapshot(tmp_path, result, tmp_path, tmp_path, tmp_path)
+    assert not result.exists()
+
+
+def test_image_quality_needs_both_scenarios_and_uses_current_parent(tmp_path):
+    config, key = _quality_protocol(tmp_path, "qwen-image-21-turbo-agent.json")
+    assert key == "quality.requests_complete"
+    reports = {name + ".c1": {"completed": 2, "num_prompts": 2, "failed": 0, "max_concurrency": 1}
+               for name in config["upstream_cases"]}
+    sample = {"dataset": config["dataset_id"], "benchmark_metrics": reports}
+    result = tmp_path / "parent-quality-candidate" / "result.json"
+    result.parent.mkdir()
+    path = tmp_path / "parent-measurement-001-candidate" / "result.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(sample))
+    trial.validate_snapshot(tmp_path / "candidate", result, tmp_path, tmp_path, tmp_path)
+    assert json.loads(result.read_bytes())["quality"]["requests_complete"]
+    result.unlink()
+    reports.popitem()
+    path.write_text(json.dumps(sample))
+    with pytest.raises(upstream_omni.UpstreamReportError):
+        trial.validate_snapshot(tmp_path / "candidate", result, tmp_path, tmp_path, tmp_path)
+    assert not result.exists()
 
 
 def test_metric_prefix_uses_beijing_start_date_and_step(monkeypatch):
@@ -39,14 +148,23 @@ def test_metric_prefix_rejects_unsafe_step_keys(monkeypatch, key):
 
 def test_profile_retry_log_redacts_and_preserves_diagnostics(tmp_path):
     output = tmp_path / "profile.log"
+    archive = tmp_path / "task_server.log"
+    first = tmp_path / "edit/pytest.log"
+    first.parent.mkdir()
     retry = tmp_path / "retry/edit/pytest.log"
     retry.parent.mkdir(parents=True)
-    with direct._stream_measurement_logs(
-        tmp_path, ["retry/*/pytest.log"], ["private-marker"], profile_errors=output,
+    with stream_measurement_logs(
+        tmp_path, ["*/pytest.log", "retry/*/pytest.log"], ["private-marker"], profile_errors=output,
+        server_log=archive,
     ):
+        first.write_text("[omni-profile] stage-2 worker-1 [ERROR] CANN fault private-marker\n")
         retry.write_text("Failed to start service: private-marker")
+        retry.with_name("server.log").write_text("worker replay private-marker")
     text = output.read_text()
+    assert "stage-2 worker-1 [ERROR] CANN fault [redacted]" in text
     assert "Failed to start service" in text and "private-marker" not in text
+    assert "worker replay [redacted]" in archive.read_text()
+    assert "Failed to start service" not in archive.read_text()
 
 
 @pytest.mark.parametrize("failure", [
@@ -61,9 +179,9 @@ def test_profile_retries_only_incomplete_scenario(tmp_path, monkeypatch, failure
     now = 100
     monkeypatch.setattr(trial, "time", SimpleNamespace(monotonic=lambda: now))
 
-    def replay(snapshot, output, protocol, *, collect_only, profile, deadline, profile_case):
+    def replay(snapshot, output, protocol, *, profile, deadline, profile_case):
         nonlocal now
-        assert deadline == 123 and profile["requests"] == 2 and not collect_only
+        assert deadline == 123 and profile["requests"] == 2
         calls.append(profile_case)
         traces = output / profile_case / "traces"
         traces.mkdir(parents=True)
@@ -79,7 +197,7 @@ def test_profile_retries_only_incomplete_scenario(tmp_path, monkeypatch, failure
                 raise TimeoutError("Transient timeout")
             if failure != "partial":
                 return
-            (traces.parent / "pytest.log").write_text(
+            (traces.parent / "server.log").write_text(
                 "[ERROR] profiler.py: Task [KernelViewParser] run failed."
             )
         duration = "nan" if profile_case == "edit" and failure == "persistent" else "12"
@@ -123,6 +241,8 @@ def test_profile_runner_retries_only_collection_failures(tmp_path, monkeypatch, 
     def pytest_run(command, *, env, check, **kwargs):
         assert check and "omni_profile" in command
         case = Path(env["INFERRSI_OMNI_RECEIPTS"])
+        args = json.loads((case / "case.json").read_bytes())[0]["server_params"]["extra_cli_args"]
+        assert args[0] == "--profiler-config" and "--stage-overrides" not in args
         calls.append(case.name)
         first = len(calls) == 1
         if first and failure == "programming":
@@ -160,66 +280,189 @@ def test_profile_runner_retries_only_collection_failures(tmp_path, monkeypatch, 
     assert set(summary["scenarios"]) == {"edit", "t2i"}
 
 
-def test_direct_retry_reuses_profile_and_remembers_previous_turns(tmp_path, monkeypatch):
-    session = json.loads(direct.TASK.read_text(encoding="utf-8"))["session"]
-    limit = session["evaluation_timeout_seconds"]
-    search = session["max_minutes"] * 60 - session["final_reserve_seconds"]
-    clock = [0]
-    monkeypatch.setattr(direct, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    for key in ("BUILDKITE", "BUILDKITE_BUILD_ID", "INFERRSI_CODEX_BASE_URL",
-                "INFERRSI_CODEX_MODEL", "INFERRSI_CODEX_API_KEY", "YIBU_API_KEY"):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("INFERRSI_TEST_DIRECT_CODEX_COMMIT", "a" * 40)
-    monkeypatch.setenv("TEST_SECRET", "private-marker")
-    monkeypatch.setattr(direct, "_find_omni_checkout", lambda: tmp_path)
-    monkeypatch.setattr(direct, "_checkout", lambda repo, rev, dst, *args: dst)
-    monkeypatch.setattr(direct, "freeze_runner", lambda _, dst, *a, **kw: dst.mkdir(parents=True))
-    monkeypatch.setattr(direct, "_model_environment",
-                        lambda _: {"INFERRSI_E2E_MODEL_SNAPSHOT": "mock"})
-    prompts, profiles = [], []
-    monkeypatch.setattr(direct, "_candidate_patch",
-                        lambda *_: b"patch" if len(prompts) >= 2 else b"")
+@pytest.mark.parametrize("incomplete", [
+    None, "missing", "duplicate", "empty", "zero", "persistent", "report", "parser", "no_csv",
+])
+def test_minicpm_scopes_profiler_to_stages_only_during_replay(
+    tmp_path, monkeypatch, capsys, incomplete,
+):
+    task = json.loads((Path(__file__).parent / "task/minicpmo-4-5-agent.json").read_bytes())
+    bench = task["omni_bench"]
+    (name,) = bench["upstream_cases"]
+    frozen = tmp_path / "upstream-omni"
+    (frozen / "tests").mkdir(parents=True)
+    (frozen / "pyproject.toml").touch()
+    server = {
+        "extra_cli_args": ["--deploy-config", "deploy.yaml"],
+        "update": {"platforms.npu.stages.0.kv_cache_memory_bytes": 12 * 1024**3},
+    }
+    params = {**bench["expected_params"], "max_concurrency": [bench["concurrency"]]}
+    case = {"test_name": name, "server_params": server, "benchmark_params": [params]}
+    (frozen / "cases.json").write_text(json.dumps([case]))
+    (tmp_path / "diagnostic-profiling.json").write_text(json.dumps(task["profiling"]))
+    monkeypatch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", "fixture")
+    if sys.platform == "win32":
+        monkeypatch.setattr(Path, "symlink_to", lambda self, *a, **kw: self.mkdir())
+    attempts = []
+    parsed = []
+    monkeypatch.setenv("ASCEND_WORK_PATH", "inherited")
 
-    def run(command, **kwargs):
-        if command[0] == "codex":
-            clock[0] = search - 30
-            prompts.append(kwargs["input"].decode())
-            event = {"type": "item.completed", "item": {
-                "type": "agent_message", "text": f"idea-{len(prompts)} private-marker",
-            }}
-            kwargs["stdout"].write(json.dumps(event).encode() + b"\n")
+    def pytest_run(command, *, env=None, **kwargs):
+        if "-I" in command:
+            assert "max_process_number=1" in command[-2]
+            worker = Path(command[-1])
+            assert (attempts[-1] / "pytest.xml").is_file()
+            assert worker.is_relative_to(attempts[-1] / "traces")
+            stage = worker.parent.parent.name
+            parsed.append(stage)
+            row = "MatMul,5\n"
+            if len(attempts) == 1 and stage == "stage-1" and worker.name.startswith("host_2_"):
+                if incomplete == "no_csv":
+                    return
+                if incomplete == "parser":
+                    kwargs["stdout"].write(b"Task [CANNTimelineParser] run failed\n")
+                    (worker / "logs").mkdir()
+                    (worker / "logs/profiler.log").write_text("[ERROR] missing flow events\n")
+                if incomplete in ("empty", "zero"):
+                    row = "" if incomplete == "empty" else "MatMul,0\n"
+            output = worker / "ASCEND_PROFILER_OUTPUT"
+            output.mkdir()
+            (output / "kernel_details.csv").write_text("Name,Duration(us)\n" + row)
             return
-        path = Path(command[command.index("--snapshot") - 1])
-        assert float(command[command.index("--timeout-seconds") + 1]) == kwargs["timeout"]
-        remaining = (session["max_minutes"] * 60 if path.parent.name.startswith("final-")
-                     else search) - clock[0]
-        if "profile-snapshot" in command:
-            profiles.append(path.parent.name)
-            assert kwargs["timeout"] == remaining
-        else:
-            assert kwargs["timeout"] == min(remaining, limit)
-        latency = 100 if "baseline" in path.parent.name else 90
-        metrics = {"case": {"mean_e2el_ms": latency, "request_throughput": 1}}
-        path.write_text(json.dumps({"metrics": metrics, "benchmark_metrics": metrics}))
+        directory = Path(env["INFERRSI_OMNI_RECEIPTS"])
+        (config,) = json.loads((directory / "case.json").read_bytes())
+        launch = config["server_params"]
+        args = launch["extra_cli_args"]
+        assert launch["update"] == server["update"]
+        if "omni_profile" not in command:
+            assert env["ASCEND_WORK_PATH"] == "inherited"
+            assert args == server["extra_cli_args"]
+            assert config["benchmark_params"] == [params]
+            assert params["require_speculative_stage"] == 0
+            assert "--collect-only" not in command
+            (directory / "pytest.xml").write_text("<testsuite><testcase /></testsuite>")
+            (directory / "service-source-1.json").write_text("{}")
+            (directory / "reports/result_1.json").write_text(json.dumps({
+                "max_concurrency": 64, "completed": 1088, "num_prompts": 1088, "failed": 0,
+                "seed_tts_content_evaluated": 1088, "seed_tts_sim_evaluated": 1088,
+            }))
+            return
+        attempts.append(directory)
+        assert Path(env["ASCEND_WORK_PATH"]) == directory / "traces"
+        assert [arg for arg in command if arg.startswith("--inferrsi-profile-stage=")] == [
+            f"--inferrsi-profile-stage={stage}" for stage in (0, 1, 2)
+        ]
+        assert args[:-1] == [*server["extra_cli_args"], "--stage-overrides"]
+        overrides = json.loads(args[-1])
+        assert set(overrides) == {"0", "1", "2"}
+        for stage, options in overrides.items():
+            trace = directory / "traces" / f"stage-{stage}"
+            assert options["profiler_config"]["torch_profiler_dir"] == str(trace)
+            assert options["profiler_config"]["profiler"] == "torch"
+            reports = directory / "reports" / f"stage-{stage}"
+            reports.mkdir()
+            if not (stage == "0" and incomplete == "report" and len(attempts) == 1):
+                (reports / "result_1.json").write_text(
+                    '{"max_concurrency":64,"completed":8,"num_prompts":8,"failed":0}'
+                )
+            (trace / "raw/host_1_100_ascend_pt").mkdir(parents=True)
+            if stage != "0":
+                if stage == "2" and (incomplete == "persistent" or (
+                        len(attempts) == 1 and incomplete == "missing")):
+                    continue
+                pid = 1 if incomplete == "duplicate" and len(attempts) == 1 else 2
+                (trace / f"raw/host_{pid}_101_ascend_pt").mkdir()
+        (replay,) = config["benchmark_params"]
+        assert replay["num_prompts"] == [8] and replay["max_concurrency"] == [64]
+        assert "seed_tts_wer_eval" not in replay
+        assert "require_speculative_stage" not in replay
+        (directory / "pytest.xml").write_text("<testsuite><testcase /></testsuite>")
+        (directory / "service-source-1.json").write_text("{}")
 
-    monkeypatch.setattr(direct, "subprocess", SimpleNamespace(
-        run=run, STDOUT=subprocess.STDOUT, TimeoutExpired=subprocess.TimeoutExpired,
-        CalledProcessError=subprocess.CalledProcessError,
-    ))
-    direct.test_direct_codex_optimization(tmp_path, monkeypatch)
-    assert profiles == ["round-profile-1", "round-profile-2"]
-    assert len(prompts) == 2 + direct.MAX_AGENT_ATTEMPTS
-    assert "idea-1" in prompts[1] and "private-marker" not in prompts[1]
-    assert "idea-2" in prompts[2] and '"outcome": "retained"' in prompts[2]
-    summaries = list(tmp_path.glob(f"{direct.TASK.stem}_????????_*optimization-metrics.json"))
-    assert len(summaries) == 1
-    prefix = summaries[0].name.removesuffix("optimization-metrics.json")
-    for name in (
-        "agent-usage", "direct-final", "direct-metrics-initial-baseline", "round-profile-1",
-    ):
-        assert (tmp_path / f"{prefix}{name}.json").is_file()
-    result = json.loads(summaries[0].read_text())
-    assert result["benchmark_summary"]["submitted_steps"] == 1
+    monkeypatch.setattr(upstream_omni.subprocess, "run", pytest_run)
+    if incomplete == "persistent":
+        with pytest.raises(ValueError, match="after retry"):
+            trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
+        assert len(attempts) == 2
+        assert "stage-2" in capsys.readouterr().out
+        return
+    summary = trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
+    assert len(attempts) == (2 if incomplete else 1)
+    assert parsed[-5:] == ["stage-0", "stage-1", "stage-1", "stage-2", "stage-2"]
+    if incomplete == "parser":
+        log = (attempts[0] / "pytest.log").read_text()
+        assert "[omni-profile] stage-1 worker-1 [ERROR] missing flow events" in log
+    assert summary["kernels"] == [{"name": "MatMul", "count": 5, "total_us": 25}]
+    upstream_omni.run_upstream(tmp_path, tmp_path / "normal", frozen)
+
+
+def test_offline_analysis_respects_remaining_deadline(tmp_path, monkeypatch):
+    raw = tmp_path / "traces/stage-1/raw"
+    for pid in (1, 2):
+        (raw / f"host_{pid}_100_ascend_pt").mkdir(parents=True)
+    (tmp_path / "pytest.log").touch()
+    now = iter((100, 105))
+    monkeypatch.setattr(omni_profile, "time", SimpleNamespace(monotonic=lambda: next(now)))
+
+    def analyse(command, *, cwd, timeout, **kwargs):
+        assert timeout == 5 and cwd.name == "host_1_100_ascend_pt"
+        output = cwd / "ASCEND_PROFILER_OUTPUT"
+        output.mkdir()
+        (output / "kernel_details.csv").write_text("Name,Duration(us)\nMatMul,5\n")
+
+    monkeypatch.setattr(omni_profile.subprocess, "run", analyse)
+    with pytest.raises(TimeoutError, match="deadline expired"):
+        omni_profile.read_kernels(tmp_path, {"stages": [1], "replicas": {"1": 2}}, 105)
+
+
+@pytest.mark.parametrize("fail_stage", [None, 1])
+def test_profile_windows_isolate_devices_and_restore_reports(tmp_path, monkeypatch, fail_stage):
+    events = []
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    monkeypatch.setenv("BENCHMARK_DIR", str(reports))
+    traces = tmp_path / "traces"
+    monkeypatch.setenv("ASCEND_WORK_PATH", str(traces))
+
+    def control(request, *, timeout):
+        payload = json.loads(request.data)
+        stage, = payload.pop("stages")
+        action = request.full_url.rsplit("/", 1)[-1]
+        events.append((action, stage))
+        if action == "start_profile":
+            assert payload == {"profiler_kwargs": {"on_trace_ready": None}}
+            assert not (traces / "profiling_data").exists()
+        else:
+            assert payload == {}
+            (traces / f"profiling_data/host_{stage}_100_ascend_pt").mkdir(parents=True)
+        return nullcontext(SimpleNamespace(status=200))
+
+    def measure(**kwargs):
+        stage = events[-1][1]
+        assert Path(os.environ["BENCHMARK_DIR"]) == reports / f"stage-{stage}"
+        events.append(("measure", stage))
+        if stage == fail_stage:
+            raise ValueError("replay failed")
+        return {"completed": 2}
+
+    monkeypatch.setattr(omni_profile, "urlopen", control)
+    module = SimpleNamespace(run_benchmark=measure)
+    item = SimpleNamespace(module=module, addfinalizer=lambda fn: None,
+                           config=SimpleNamespace(getoption=lambda _: [0, 1, 2]))
+    omni_profile.pytest_runtest_call(item)
+    args = ["--host", "127.0.0.1", "--port", "8091"]
+    if fail_stage is None:
+        assert module.run_benchmark(args=args) == {"completed": 2}
+    else:
+        with pytest.raises(ValueError, match="replay failed"):
+            module.run_benchmark(args=args)
+    assert events == [
+        (action, stage) for stage in range(3 if fail_stage is None else fail_stage + 1)
+        for action in ("start_profile", "measure", "stop_profile")
+    ]
+    assert os.environ["BENCHMARK_DIR"] == str(reports)
+    for stage in range(3 if fail_stage is None else fail_stage):
+        assert (traces / f"stage-{stage}/raw/host_{stage}_100_ascend_pt").is_dir()
 
 
 @pytest.mark.parametrize(("latency", "throughput", "score", "passed"), [
@@ -246,100 +489,15 @@ def test_search_score_and_final_gate(latency, throughput, score, passed):
     assert _ready_for_retest(status, 1.05) is (score > 1)
 
 
-def test_retest_requires_both_gains_to_exceed_large_baseline_spread():
-    rows = [{"edit": {"ms": n}, "generation": {"ms": 100}} for n in [97, 100, 103]]
-    gains = {"generation": 6, "edit": 8}
-    gate = {"primary_metric": "ms", "min_improvement_pct": 5,
-            "primary_improvement_pct": gains, "passed": True}
-    assert _retest_verdict(rows, gate) == ("INCONCLUSIVE", {"edit": 6, "generation": 0})
-    gains["generation"] = 7
-    assert _retest_verdict(rows, gate)[0] == "PASS"
+def test_project_rejects_missing_job_identity(monkeypatch, tmp_path):
+    import test_agent_optimization as driver
 
-
-def test_image_branch_must_match_the_selected_policy():
-    policy = json.dumps({"rules": {"nightly": {}, "test": {"upstream_ref": "refs/heads/a/b"}}})
-    _check_image_policy(policy, "nightly", "main", None)
-    _check_image_policy(policy, "test", "a/b", "a" * 40)
-    with pytest.raises(ValueError, match="upstream_ref"):
-        _check_image_policy(policy, "test", "main", "a" * 40)
-    with pytest.raises(ValueError, match="pinned"):
-        _check_image_policy(policy, "test", "a/b", None)
-    with pytest.raises(ValueError, match="missing-rule"):
-        _check_image_policy(policy, "missing-rule", "main", None)
-
-
-def test_direct_image_requires_shared_source_and_honors_explicit_restrictions():
-    url = "https://example.org/omni.git"
-    baseline = {"enabled": True, "upstream_repository": url, "upstream_ref": "refs/heads/a/b"}
-    direct = {}
-
-    def check(origin=url, branch="a/b"):
-        policy = {"rules": {"direct": direct, "qwen-a2-baseline": baseline}}
-        _check_direct_image({"INFERRSI_E2E_CI_RULE": "direct",
-                             "INFERRSI_E2E_CI_POLICY_JSON": json.dumps(policy)}, origin, branch)
-
-    check()
-    with pytest.raises(ValueError, match="upstream_repository"):
-        check(origin=url + ".other")
-    with pytest.raises(ValueError, match="upstream_ref"):
-        check(branch="main")
-    for key in ("upstream_repository", "upstream_ref"):
-        direct[key] = "different"
-        with pytest.raises(ValueError, match=key):
-            check()
-        direct[key] = baseline[key]
-    check()
-    baseline["enabled"] = False
-    with pytest.raises(ValueError, match="enabled"):
-        check()
-
-
-def test_direct_policy_only_authorizes_the_selected_rule():
-    head, upstream = "a" * 40, "b" * 40
-    direct = {"enabled": True, "expires_at": None, "inferrsi_commit": head}
-    rules = {
-        "direct": direct,
-        "disabled": {**direct, "enabled": False},
-        "expired": {**direct, "expires_at": "2020-01-01T00:00:00Z"},
-        "rsi": {"enabled": True, "expires_at": None, "launch_scope_sha256": "a" * 64},
-    }
-    env = {
-        "BUILDKITE_COMMIT": head,
-        "INFERRSI_E2E_OMNI_COMMIT": upstream,
-        "INFERRSI_E2E_CI_POLICY_JSON": json.dumps({"schema_version": 1, "rules": rules}),
-    }
-    with pytest.raises(ValueError, match="authorization"):
-        _authorized_ci_revision(env, head)
-    for key in ("disabled", "expired", "rsi", "missing"):
-        env["INFERRSI_E2E_CI_RULE"] = key
-        with pytest.raises(ValueError, match="authorization"):
-            _authorized_ci_revision(env, head)
-    env["INFERRSI_E2E_CI_RULE"] = "direct"
-    assert _authorized_ci_revision(env, head) == upstream
-    with pytest.raises(ValueError, match="authorization"):
-        _authorized_ci_revision(env, "c" * 40)
-
-
-def test_direct_policy_authorizes_branch_and_job_selects_upstream():
-    head, upstream = "a" * 40, "b" * 40
-    env = {"BUILDKITE_COMMIT": head, "BUILDKITE_BRANCH": "main",
-           "INFERRSI_E2E_OMNI_COMMIT": upstream,
-           "INFERRSI_E2E_CI_RULE": "direct",
-           "INFERRSI_E2E_CI_POLICY_JSON": json.dumps({
-               "schema_version": 1, "rules": {"direct": {
-                   "enabled": True, "expires_at": None, "inferrsi_branch": "main",
-               }},
-           })}
-    assert _authorized_ci_revision(env, head) == upstream
-    env["INFERRSI_E2E_OMNI_COMMIT"] = "c" * 40
-    assert _authorized_ci_revision(env, head) == "c" * 40
-    env["BUILDKITE_BRANCH"] = "unapproved"
-    with pytest.raises(ValueError, match="authorization"):
-        _authorized_ci_revision(env, head)
-    env["BUILDKITE_BRANCH"] = "main"
-    env["INFERRSI_E2E_OMNI_COMMIT"] = "main"
-    with pytest.raises(ValueError, match="fixed vLLM-Omni commit"):
-        _authorized_ci_revision(env, head)
+    task = tmp_path / "task.json"
+    task.write_text("{}")
+    monkeypatch.setenv("INFERRSI_TEST_AGENT_TASK", str(task))
+    monkeypatch.delenv("INFERRSI_JOB_OIDC", raising=False)
+    with pytest.raises(ValueError, match="signed Buildkite job"):
+        driver.test_agent_optimization(tmp_path)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Nightly runner requires Linux symlinks")
@@ -388,9 +546,113 @@ def test_vllm_shim_loads_candidate_and_records_source(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(upstream_omni.subprocess, "run", run_pytest)
-    assert "t2i.c1" in upstream_omni.run_upstream(candidate, output, frozen, collect_only=False)
+    assert "t2i.c1" in upstream_omni.run_upstream(candidate, output, frozen)
     receipt, = (output / "t2i").glob("service-source-*.json")
     assert json.loads(receipt.read_text(encoding="utf-8"))["snapshot"] == str(candidate.resolve())
+
+
+def test_server_diagnostics_are_best_effort_and_only_run_on_failed_start(tmp_path, monkeypatch):
+    calls = []
+
+    def unavailable():
+        calls.append(1)
+        raise FileNotFoundError()
+
+    class Server:
+        def __enter__(self):
+            if self.fail:
+                raise RuntimeError("original startup error")
+            return self
+
+    monkeypatch.setattr(omni_server_logs, "_memory_snapshot", unavailable)
+    monkeypatch.setattr(omni_server_logs, "_cann_errors", unavailable)
+    path = tmp_path / "server.log"
+    with path.open("w") as stream:
+        server = omni_server_logs._logged_server(Server, stream)()
+        server.fail = False
+        assert server.__enter__() is server and not calls
+        server.fail = True
+        with pytest.raises(RuntimeError, match="original startup error"):
+            server.__enter__()
+    assert path.read_text().count("unavailable (FileNotFoundError)") == 2
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Nightly runner requires Linux symlinks")
+def test_server_startup_failure_preserves_first_error_and_redacts_artifact(
+    tmp_path, monkeypatch, capsys,
+):
+    from test_agent_optimization import _stream_upstream_logs
+
+    frozen = tmp_path / "frozen"
+    runner = frozen / upstream_omni.RUNNER
+    runner.parent.mkdir(parents=True)
+    (frozen / "pyproject.toml").touch()
+    (frozen / "cases.json").write_text('[{"test_name":"t2i","server_params":{}}]')
+    (frozen / "tests/conftest.py").write_text(
+        'def pytest_addoption(parser):\n'
+        '    parser.addoption("--test-config-file")\n'
+        '    parser.addoption("--run-level")\n'
+    )
+    runner.write_text("""
+import subprocess
+from collections import deque
+
+class OmniServer:
+    def _record_server_stderr_line(self, line):
+        self.tail.append(line)
+
+    def __enter__(self):
+        self.tail = deque(maxlen=100)
+        server = subprocess.run(["vllm", "serve"], stderr=subprocess.PIPE, text=True)
+        for line in server.stderr.splitlines(keepends=True):
+            self._record_server_stderr_line(line)
+        assert len(self.tail) == 100
+        raise RuntimeError("worker failed before ready")
+
+def test_start():
+    print("pytest-only marker")
+    OmniServer().__enter__()
+""")
+    candidate = tmp_path / "candidate"
+    cli = candidate / "vllm_omni/entrypoints/cli"
+    cli.mkdir(parents=True)
+    (candidate / "vllm_omni/__init__.py").touch()
+    (cli / "main.py").write_text("""
+import os, sys
+from pathlib import Path
+print("service stdout")
+print("first worker error private-marker", file=sys.stderr)
+for i in range(120):
+    print(f"later line {i}", file=sys.stderr)
+plog = Path(os.environ["ASCEND_PROCESS_LOG_PATH"]) / "plog"
+plog.mkdir()
+(plog / "worker.log").write_text("[INFO] unrelated\\n[ERROR] CANN fault private-marker\\n")
+""")
+    smi = tmp_path / "npu-smi"
+    smi.write_text("#!/bin/sh\necho '| 5  910B | OK | 0 |'\n"
+                   "echo '| 0 | 0000:00:00.0 | 0   0 / 0   1024 / 32768 |'\n"
+                   "echo 'Process table unrelated'\n")
+    smi.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", "fixture-model")
+    monkeypatch.setenv("TEST_API_KEY", "private-marker")
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    archive = tmp_path / "task_server.log"
+    output = tmp_path / "baseline/attempt-test/execution/measurement-001-baseline"
+    with _stream_upstream_logs(tmp_path, "baseline/attempt-*", server_log=archive):
+        with pytest.raises(subprocess.CalledProcessError):
+            upstream_omni.run_upstream(candidate, output, frozen)
+    console = capsys.readouterr().out
+    assert "worker failed before ready" in console, console
+    assert "pytest-only marker" in console
+    saved = archive.read_text()
+    assert "pytest-only marker" not in saved and "unrelated" not in saved
+    for text in (console, saved):
+        assert "service stdout" in text
+        assert "first worker error [redacted]" in text and "private-marker" not in text
+        assert "later line 119" in text
+        assert "device 5 memory at failure (MB) used=1024 total=32768" in text
+        assert "[startup failure][CANN] [ERROR] CANN fault [redacted]" in text
 
 
 @pytest.mark.parametrize("stop_fails", [False, True])
@@ -404,6 +666,7 @@ def test_diagnostic_profile_brackets_upstream_benchmark(monkeypatch, stop_fails)
 
     def control(request, *, timeout):
         assert request.get_method() == "POST"
+        assert json.loads(request.data) == {}
         action = request.full_url.rsplit("/", 1)[-1]
         events.append(action)
         if stop_fails and action == "stop_profile":
@@ -412,7 +675,8 @@ def test_diagnostic_profile_brackets_upstream_benchmark(monkeypatch, stop_fails)
 
     monkeypatch.setattr(omni_profile, "urlopen", control)
     module = SimpleNamespace(run_benchmark=measure)
-    item = SimpleNamespace(module=module, addfinalizer=finalizers.append)
+    item = SimpleNamespace(module=module, addfinalizer=finalizers.append,
+                           config=SimpleNamespace(getoption=lambda _: []))
     omni_profile.pytest_runtest_call(item)
     with pytest.raises(ValueError, match="request failed") as error:
         module.run_benchmark(args=["--host", "127.0.0.1", "--port", "8091"])

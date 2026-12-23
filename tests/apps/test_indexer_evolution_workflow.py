@@ -288,7 +288,7 @@ def test_cli_dev_session_ingests_service_reuse_session_end_to_end(tmp_path, caps
             "--dev-queries", str(DEV_FIXTURE),
             "--space-file", str(space_file),
             "--mode", "deterministic",
-            "--max-rounds", "2",
+            "--max-rounds", "3",
             "--budget-units", "5",
             "--installed-library",
             "--output", str(out_dir),

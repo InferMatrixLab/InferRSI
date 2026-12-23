@@ -13,6 +13,10 @@
     exit 0
   fi
   image="$repository:$build_id$suffix"
+  if [[ ${BENCHMARK_TASK:-} == qwen4-35b-ttft-npu ]]; then
+    [[ ${QWEN4_TTFT_IMAGE:-} == "$repository@"* ]] || exit 0
+    image=$QWEN4_TTFT_IMAGE
+  fi
   if ! image_id=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null); then
     exit 0
   fi

@@ -1276,6 +1276,18 @@ def test_launcher_asset_verification_and_dry_run_profiles(tmp_path):
         assert not ident_path.exists()
 
 
+@pytest.mark.parametrize("profile", ["a2", "a3", "a5"])
+def test_managed_baseline_rejects_experimental_opt_in_before_launch(tmp_path, monkeypatch, profile):
+    plan = _prepare_synthetic(tmp_path, profile=profile, allow_unverified_profile=True)
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail("An unverified baseline must never start a trial")
+
+    monkeypatch.setattr(qwen4, "_measure_trial", unexpected_launch)
+    with pytest.raises(ValueError, match="Unverified hardware profile"):
+        qwen4.measure_baseline(plan, tmp_path / "repo", tmp_path / "model", tmp_path)
+
+
 @pytest.mark.parametrize(("profile", "vis"), [("a3", "0,1"), ("a5", "2")])
 def test_reserved_unverified_profiles_fail_closed_without_opt_in(tmp_path, profile, vis):
     with pytest.raises(ValueError, match="reserved_unverified"):

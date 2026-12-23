@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_reconstructed_h3_preserves_unselected_options_without_inventing_retrievals():
-    _, files = load_record(ROOT / "evidence/records/20261203T135346Z-bb5499bd8788")
+    _, files = load_record(ROOT / "trace/evidence/records/20261203T135346Z-bb5499bd8788")
     raw = files[CAMPAIGN_TRACE_ARTIFACTS["optimization_log"]]
     result = from_log(raw)
     assert result == from_log(json.loads(raw))

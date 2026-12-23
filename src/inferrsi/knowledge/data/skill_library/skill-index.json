@@ -165,10 +165,6 @@
       "path": "workflows/governance/draft-acceptance-issue",
       "backend": "common"
     },
-    "dwarfstar": {
-      "path": "systems/engines/dwarfstar",
-      "backend": "common"
-    },
     "evaluate-elastic-serving-placement": {
       "path": "playbooks/planning/evaluate-elastic-serving-placement",
       "backend": "common"
@@ -188,10 +184,6 @@
     "host-overhead-profiling": {
       "path": "systems/platforms/cuda/host-overhead-profiling",
       "backend": "cuda"
-    },
-    "husky": {
-      "path": "systems/engines/husky",
-      "backend": "common"
     },
     "inference-benchmark-design": {
       "path": "playbooks/measurement/inference-benchmark-design",
@@ -217,28 +209,8 @@
       "path": "systems/frameworks/mlx/lazy-evaluation-stream-lifetimes",
       "backend": "common"
     },
-    "lily": {
-      "path": "systems/engines/lily",
-      "backend": "common"
-    },
     "lithos-metal": {
       "path": "systems/engines/lithos-metal",
-      "backend": "common"
-    },
-    "local-dream": {
-      "path": "systems/engines/local-dream",
-      "backend": "common"
-    },
-    "mistral-rs": {
-      "path": "systems/engines/mistral-rs",
-      "backend": "common"
-    },
-    "mlc-llm": {
-      "path": "systems/engines/mlc-llm",
-      "backend": "common"
-    },
-    "mlx-swift-lm": {
-      "path": "systems/engines/mlx-swift-lm",
       "backend": "common"
     },
     "model-sol-analysis": {
@@ -263,10 +235,6 @@
     },
     "plan-activation-residency": {
       "path": "playbooks/planning/plan-activation-residency",
-      "backend": "common"
-    },
-    "project-maya": {
-      "path": "systems/engines/project-maya",
       "backend": "common"
     },
     "pytorch": {
@@ -299,10 +267,6 @@
     },
     "skill-evolution-playbook": {
       "path": "workflows/maintenance/skill-evolution-playbook",
-      "backend": "common"
-    },
-    "splash": {
-      "path": "systems/engines/splash",
       "backend": "common"
     },
     "storage-io-measurement": {
@@ -364,10 +328,6 @@
     "vllm-ascend": {
       "path": "systems/engines/vllm-ascend",
       "backend": "ascend"
-    },
-    "vllm-metal": {
-      "path": "systems/engines/vllm-metal",
-      "backend": "common"
     },
     "weight-loading-optimization": {
       "path": "playbooks/optimization/weight-loading-optimization",

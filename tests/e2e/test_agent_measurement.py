@@ -1,19 +1,840 @@
+import ast
+import json
 import os
+import runpy
+import shlex
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from subprocess import CalledProcessError, CompletedProcess
 
 import agent_measurement
+import benchmark_profile
+import optimization_artifacts
 import pytest
+import test_agent_optimization as omni
+import test_benchmark_optimization as packaged
 from agent_measurement import _measurement_args
 from test_agent_optimization import _turn_summary
+from test_benchmark_optimization import _settle, _validated_reply, ask
 
 from inferrsi.apps.cli.arguments import parser
 from inferrsi.harness import manager
+from inferrsi.harness.analyzer import diagnosis_draft
 from inferrsi.harness.executor import candidates
 from tests.harness.test_sequential_project import one_shot as one_shot
+
+
+@pytest.mark.parametrize("verdict,kind,verified,expected", [
+    ("FAIL", "candidate", True, "PASS"),
+    ("PASS", "candidate", True, "PASS"),
+    ("FAIL", "baseline", True, "INCONCLUSIVE"),
+    ("FAIL", "candidate", False, "INCONCLUSIVE"),
+    ("INCONCLUSIVE", "candidate", True, "INCONCLUSIVE"),
+])
+def test_accuracy_after_verified_retest(tmp_path, monkeypatch, verdict, kind, verified, expected):
+    snapshot = tmp_path / "selected"
+    snapshot.mkdir()
+    report = {
+        "selected_candidate": {"kind": kind, "verified": True, "path": snapshot.name},
+        "final": {"binding": {"verified": verified}},
+        "acceptance": {"verdict": verdict, "delivery_accepted": verdict == "PASS"},
+    }
+    calls = []
+
+    def check(source, *args):
+        calls.append(source)
+        return "PASS"
+
+    monkeypatch.setattr(omni, "check_turbo", check)
+    result = omni._final_accuracy(
+        {"final_accuracy": "turbo-t2i"}, report, tmp_path,
+        {"INFERRSI_E2E_MODEL_SNAPSHOT": "model"}, tmp_path / "work",
+        tmp_path / "accuracy.json", time.monotonic() + 60, nullcontext,
+    )
+    assert result == expected
+    assert calls == ([snapshot.resolve()] if expected == "PASS" else [])
+    assert report["acceptance"]["delivery_accepted"] == (verdict == "PASS")
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_turbo_accuracy_leaves_output_creation_to_upstream(tmp_path, monkeypatch, stale):
+    suite = tmp_path / "suite"
+    (suite / "tests").mkdir(parents=True)
+    (suite / "revision").write_text("test")
+    (tmp_path / "vllm_omni").mkdir()
+    work = tmp_path / "work"
+    output = work / "results"
+    report = output / "accuracy/accuracy.json"
+    artifact = tmp_path / "artifact.json"
+
+    def write_report():
+        report.parent.mkdir(parents=True)
+        (report.parent / "native").mkdir()
+        (report.parent / "native/server.log").write_text("unused")
+        report.write_text(json.dumps({
+            "case": "t2i", "model": "Qwen/Qwen-Image-2.1-Turbo",
+            "accuracy_passed": True, "metrics": {"ssim": 1, "psnr_db": "inf"},
+            "thresholds": {"ssim": 0.99, "psnr": 40},
+        }))
+
+    def run(argv, **kwargs):
+        assert not stale and not output.exists()
+        assert argv[-2:] == [str(output), "accuracy"]
+        write_report()
+        return CompletedProcess(argv, 0)
+
+    if stale:
+        write_report()
+    monkeypatch.setattr(subprocess, "run", run)
+    result = omni.check_turbo(tmp_path, "model", work, artifact, 60, suite=suite)
+    assert result == ("INCONCLUSIVE" if stale else "PASS")
+    assert json.loads(artifact.read_bytes())["verdict"] == result
+    assert not artifact.with_name("artifact-server.log").exists()
+
+
+@pytest.mark.parametrize("failure", ["startup", "timeout", "quality", "missing", "symlink",
+                                     "empty", "contradiction"])
+def test_failed_accuracy_preserves_only_current_redacted_server_log(tmp_path, monkeypatch, failure):
+    suite = tmp_path / "suite"
+    (suite / "tests").mkdir(parents=True)
+    (suite / "revision").write_text("test")
+    (tmp_path / "vllm_omni").mkdir()
+    artifact = tmp_path / "task_20261218_step_accuracy.json"
+    monkeypatch.setenv("HF_TOKEN", "fake-credential")
+
+    def run(argv, **kwargs):
+        assert "HF_TOKEN" not in kwargs["env"]
+        root = Path(argv[-2]) / "accuracy"
+        root.mkdir(parents=True)
+        if failure == "symlink":
+            (tmp_path / "server.log").write_text("not from this run")
+            (root / "native").symlink_to(tmp_path, target_is_directory=True)
+        elif failure != "missing":
+            (root / "native").mkdir()
+            (root / "native/server.log").write_text(
+                "fake-credential /private/model\nRuntimeError: server failed\n"
+            )
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, 60)
+        if failure in ("empty", "contradiction"):
+            (root / "accuracy.json").write_text(json.dumps({
+                "case": "t2i", "model": "Qwen/Qwen-Image-2.1-Turbo",
+                "accuracy_passed": True, "metrics": {"ssim": 0.98, "psnr_db": 42},
+                "thresholds": {} if failure == "empty" else {"ssim": 0.99, "psnr": 40},
+            }))
+            return CompletedProcess(argv, 0)
+        if failure == "quality":
+            (root / "accuracy.json").write_text(json.dumps({
+                "case": "t2i", "model": "Qwen/Qwen-Image-2.1-Turbo",
+                "accuracy_passed": False, "metrics": {"ssim": 0.98, "psnr_db": 42},
+                "thresholds": {"ssim": 0.99, "psnr": 40},
+            }))
+        return CompletedProcess(argv, 1)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    verdict = omni.check_turbo(tmp_path, "model", tmp_path / "work", artifact, 60, suite=suite)
+    result = json.loads(artifact.read_bytes())
+    assert verdict == result["verdict"] == ("FAIL" if failure == "quality" else "INCONCLUSIVE")
+    log = artifact.with_name("task_20261218_step_accuracy-server.log")
+    if failure in ("missing", "symlink"):
+        assert not log.exists() and result["server_log_error"] == "unavailable"
+    else:
+        assert result["server_log"] == log.name
+        text = log.read_text()
+        assert "RuntimeError: server failed" in text
+        assert "fake-credential" not in text and "/private/model" not in text
+
+
+def test_query_retry_keeps_deadline_and_redacts_log(tmp_path, monkeypatch):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(kwargs)
+        kwargs["stdout"].write(b"test-secret\n")
+        reply = {"bottleneck": "prefill", "query": "  " if len(calls) == 1 else "prefill tiling"}
+        Path(argv[-2]).write_text(json.dumps(reply))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    result = ask(tmp_path, tmp_path, "diagnose", ["bottleneck", "query"], ["codex"], {},
+                 time.monotonic() + 60)
+    assert result["query"] == "prefill tiling"
+    assert len(calls) == 2
+    assert b"non-blank string for query" in calls[1]["input"]
+    assert 0 < calls[1]["timeout"] <= calls[0]["timeout"] <= 60
+    output = tmp_path / "redacted.log"
+    agent_measurement.save_redacted_log(tmp_path / "agent.jsonl", output,
+                                        private_values=["test-secret"])
+    assert "test-secret" not in output.read_text()
+    assert "query" in output.read_text()
+
+
+@pytest.mark.parametrize("fields", [["bottleneck"], ["bottleneck", "query"]])
+def test_diagnosis_retries_before_submission(tmp_path, monkeypatch, fields):
+    limit = "r1" + "算" * 4094
+    answers = iter([limit + "x", "r1\ndiff --git a/x b/x", limit])
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(kwargs)
+        schema = json.loads(Path(argv[argv.index("--output-schema") + 1]).read_bytes())
+        assert schema["properties"]["bottleneck"]["maxLength"] == 4096
+        reply = {"bottleneck": next(answers)}
+        if "query" in fields:
+            reply["query"] = "prefill tiling"
+        Path(argv[-2]).write_text(json.dumps(reply))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    result = ask(tmp_path, tmp_path, "diagnose", fields, ["codex"], {},
+                 time.monotonic() + 60, evidence_id="r1")
+    assert b"Shorten" in calls[1]["input"]
+    assert b"without code blocks or patches" in calls[2]["input"]
+    assert 0 < calls[2]["timeout"] <= calls[1]["timeout"] <= calls[0]["timeout"] <= 60
+    evidence = tmp_path / "measurement.txt"
+    evidence.write_text("r1 MatMul 12 us")
+    assert diagnosis_draft(result["bottleneck"], evidence)["bottleneck"] == limit
+
+
+@pytest.mark.skipif(os.name != "posix", reason="The relay requires POSIX file flags")
+def test_omni_preflight_and_agent_use_same_staged_relay(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    campaign = tmp_path / "campaign"
+    project.mkdir()
+    campaign.mkdir()
+    env = {"PATH": os.environ["PATH"], "YIBU_API_KEY": "test-only"}
+    run = subprocess.run
+    probes = []
+
+    def sandbox(argv, **kwargs):
+        assert argv[0] == "codex" and argv[-1] == "check"
+        assert kwargs["cwd"] == project
+        assert "YIBU_API_KEY" not in kwargs["env"]
+        probes.append(argv)
+        return run(argv[argv.index("--") + 1:], **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", sandbox)
+        command, relay = omni._prepare_agent_relay(["codex", "exec", "-"], project, campaign, env)
+    client = shlex.split(relay)
+    assert probes == [[*command[:command.index("exec")], "sandbox", "--", *client, "check"]]
+    assert Path(client[-2]).parent == Path(env["HOME"]) == tmp_path / "agent-home"
+    assert not any((tmp_path / "agent-measurement").iterdir())
+
+    monkeypatch.setattr(agent_measurement, "_profile_key", lambda *_: (0, 0, "retained"))
+    monkeypatch.setattr(agent_measurement, "_unchanged_candidate", lambda *_: True)
+    monkeypatch.setattr(agent_measurement, "_session_status", lambda *_: {"state": "completed"})
+    prompt, log = tmp_path / "prompt", tmp_path / "agent.log"
+    prompt.write_text("profile", encoding="utf-8")
+    agent_measurement.run_agent(
+        [*client, "profile"], prompt, log, project, {}, env, 15, [], campaign,
+        profile=lambda eid, deadline: {"evidence_id": eid, "snapshot_sha256": "retained"},
+    )
+    response = json.loads(log.read_bytes())
+    assert response["evidence_id"] and response["snapshot_sha256"] == "retained"
+
+
+def test_omni_preflight_rejects_inaccessible_relay(tmp_path, monkeypatch):
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: CompletedProcess(
+        a[0], 2, "", "Permission denied",
+    ))
+    with pytest.raises(RuntimeError, match="before baseline.*Permission denied"):
+        omni._prepare_agent_relay(["codex", "exec", "-"], tmp_path, tmp_path / "campaign", {})
+
+
+def test_benchmark_jobs_share_omni_sandbox():
+    uploader = Path(__file__).resolve().parents[2] / ".buildkite/upload_pipeline.py"
+    pipeline = runpy.run_path(str(uploader))["pipeline_for"]({})
+    jobs = [job for group in pipeline["steps"] for job in group["steps"]]
+
+    def options(job):
+        assert "agent_sandbox" not in job
+        return next(config["security-opts"] for plugin in job["plugins"]
+                    for name, config in plugin.items() if name.startswith("docker#"))
+
+    expected = options(next(job for job in jobs if job["key"] == "qwen-image-agent-a2"))
+    arms = [job for job in jobs if "BENCHMARK_MODE" in job.get("env", {})]
+    assert expected and len(arms) == 8
+    assert all(options(job) == expected for job in arms)
+
+
+@pytest.fixture
+def patch_repo(tmp_path):
+    repo = tmp_path / "engine"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / "engine").mkdir()
+    (repo / "engine/file").write_bytes(b"original\n")
+    subprocess.run(["git", "-c", "core.autocrlf=false", "add", "engine/file"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "base"], cwd=repo, check=True)
+    return repo
+
+
+def test_proposal_retries_in_fresh_workspace_and_retains_changes(tmp_path, monkeypatch, patch_repo):
+    real_run = subprocess.run
+    calls = []
+
+    def run(argv, **kwargs):
+        if argv[0] == "git":
+            return real_run(argv, **kwargs)
+        calls.append(kwargs)
+        work = kwargs["cwd"]
+        assert work != patch_repo
+        assert (work / "engine/file").read_bytes() == b"original\n"
+        if len(calls) == 1:
+            (work / "engine/file").write_bytes(b"discarded\n")
+            raise CalledProcessError(1, argv)
+        if len(calls) == 3:
+            (work / "engine/file").write_bytes(b"updated\n")
+        # Hand-written diff headers or placeholder replies cannot override the actual edits.
+        Path(argv[-2]).write_text(json.dumps({"source": "diff --git a/x b/x", "strategy": "s"}))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    result = ask(tmp_path, patch_repo, "propose", ["strategy"], ["codex"], {},
+                 time.monotonic() + 60, retained=b"", scope="engine/")
+    assert b"No new engine changes" in calls[2]["input"]
+    assert 0 < calls[2]["timeout"] <= calls[1]["timeout"] <= calls[0]["timeout"] <= 60
+    patch = ast.literal_eval(result["source"]).encode()
+    assert b"+updated" in patch and b"discarded" not in patch
+    assert all(not c["cwd"].exists() for c in calls)
+
+    def edit(work):
+        assert (work / "engine/file").read_bytes() == b"updated\n"
+        (work / "engine/second").write_bytes(b"new\n")
+
+    cumulative = packaged._propose(patch_repo, patch, "engine/", edit, time.monotonic() + 60)
+    diff = ast.literal_eval(cumulative).encode()
+    assert b"+updated" in diff and b"+new" in diff
+    subprocess.run(["git", "apply", "--check", "--index", "-"], cwd=patch_repo,
+                   input=diff, check=True)
+    assert (patch_repo / "engine/file").read_bytes() == b"original\n"
+    assert not subprocess.check_output(["git", "status", "--porcelain"], cwd=patch_repo)
+
+
+def test_proposal_rejects_unrelated_changes_and_baseline_reversion(patch_repo):
+    def propose(retained, path, value):
+        return packaged._propose(
+            patch_repo, retained, "engine/", lambda w: (w / path).write_bytes(value),
+            time.monotonic() + 60,
+        )
+
+    with pytest.raises(ValueError, match="Only change"):
+        propose(b"", "unrelated", b"outside\n")
+    retained = ast.literal_eval(propose(b"", "engine/file", b"updated\n")).encode()
+    for data in (b"original\n", b"updated\n"):
+        with pytest.raises(ValueError, match="No new engine changes"):
+            propose(retained, "engine/file", data)
+
+
+def test_failed_knowledge_preflight_stops_before_baseline(tmp_path, monkeypatch):
+    monkeypatch.setenv("YIBU_API_KEY", "test")
+    monkeypatch.setenv("QWEN4_TTFT_REPO", str(tmp_path))
+    monkeypatch.setattr(packaged, "_check_sandbox", lambda *args: None)
+    monkeypatch.setattr(packaged, "prepare", lambda *args: pytest.fail("started baseline"))
+
+    def fail_find(argv, **kwargs):
+        assert argv[3:5] == ["find", "qwen4-35b-ttft-npu"]
+        assert "--no-external" in argv and "--session" not in argv
+        assert kwargs["check"] and kwargs["stdout"] == subprocess.DEVNULL
+        raise CalledProcessError(2, argv)
+
+    monkeypatch.setattr(subprocess, "run", fail_find)
+    report = {"status": "inconclusive"}
+    output = tmp_path / "metrics.json"
+    with pytest.raises(CalledProcessError), optimization_artifacts.record_metrics(
+        output, report
+    ) as stage:
+        packaged.search("qwen4-35b-ttft-npu", "rsi", tmp_path, report, stage,
+                        str(tmp_path), tmp_path, "test_")
+    saved = json.loads(output.read_text(encoding="utf-8"))
+    assert saved["stop_reason"] == "knowledge_preflight_failed"
+    assert saved["timing"]["baseline_seconds"] == 0
+
+
+@pytest.mark.parametrize("mode,edits", [("direct", True), ("rsi", True), ("direct", False)])
+def test_empty_proposals_replan_before_submitting_a_round(tmp_path, monkeypatch, patch_repo,
+                                                        mode, edits):
+    monkeypatch.setenv("YIBU_API_KEY", "test")
+    monkeypatch.setenv("INFERRSI_CODEX_BASE_URL", "http://localhost")
+    monkeypatch.setenv("INFERRSI_CODEX_MODEL", "test")
+    monkeypatch.setenv("QWEN4_TTFT_REPO", str(patch_repo))
+    monkeypatch.setattr(packaged, "_check_sandbox", lambda *args: None)
+    monkeypatch.setattr(packaged, "prepare", lambda *args: ("--repo /src", "timing", patch_repo))
+    monkeypatch.setattr(packaged, "profile_retained", lambda *args: {
+        "evidence_id": "r1", "kernels": [{"name": "MatMul", "total_us": 123}],
+    })
+    baseline = tmp_path / "base.py"
+    baseline.write_text("''")
+    candidate = tmp_path / "candidate.py"
+    report, actions, proposals, diagnoses, timeouts = {}, [], [], [], []
+    real_run = subprocess.run
+
+    def run(argv, **kwargs):
+        if argv[3:4] == ["find"]:
+            actions.append("preflight")
+            return CompletedProcess(argv, 0)
+        if argv[3:5] == ["session", "final"]:
+            actions.append("final")
+            return CompletedProcess(argv, 0, b'{"state":"completed"}')
+        if argv[0] != "codex":
+            return real_run(argv, **kwargs)
+        prompt = kwargs["input"].decode()
+        assert "MatMul" in prompt and "r1" in prompt
+        if proposals or "workspace-write" in argv:
+            timeouts.append(kwargs["timeout"])
+        if "read-only" in argv:
+            diagnoses.append(prompt)
+            reply = {"bottleneck": f"r1 MatMul 123 us, direction {len(diagnoses)}"}
+            if mode == "rsi":
+                reply["query"] = f"idea-{len(diagnoses)}"
+        else:
+            proposals.append(prompt)
+            reply = {"hypothesis": "fewer launches", "strategy": "unused idea"}
+            if edits and len(proposals) == 4:
+                source = kwargs["cwd"] / "vllm_ascend"
+                source.mkdir()
+                (source / "model.py").write_text("fused = True\n")
+                reply["strategy"] = "fuse"
+        Path(argv[-2]).write_text(json.dumps(reply))
+
+    def execute(argv, **kwargs):
+        command = argv[3:]
+        action = command[1] if command[0] == "session" else command[0]
+        actions.append(action)
+        if action == "start":
+            return json.dumps({"task_instructions": str(baseline), "round_limit": 1,
+                               "completed_rounds": 0,
+                               "working_candidate": str(candidate),
+                               "best": {"kind": "baseline", "path": str(baseline)}})
+        if action == "find":
+            assert command[1] == f"idea-{len(diagnoses)}"
+            return json.dumps({"items": [{"read_args": ["read", command[1]]}]})
+        if action == "read":
+            return json.dumps({"reference": {"path": command[1]}, "content": command[1]})
+        if action == "round":
+            assert "fused = True" in ast.literal_eval(candidate.read_text())
+            assert command[command.index("--strategy") + 1] == "fuse"
+            if mode == "rsi":
+                assert command[command.index("--knowledge-ref") + 1] == "idea-2"
+        return b"{}"
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "check_output", execute)
+    monkeypatch.setattr(packaged, "_settle", lambda *args: {
+        "can_finalize": False, "completed_rounds": 1 if edits else 0,
+        "latest_observation": {"assessment": {}},
+    })
+    monkeypatch.setattr(packaged, "read_session_records",
+                        lambda _: ({}, {"final": {"assessment": {"verdict": "PASS"}}}, {}))
+    monkeypatch.setattr(packaged, "_export_metrics",
+                        lambda *args: report.update(outcome={"kind": "improved"}))
+    expected = nullcontext() if edits else pytest.raises(packaged.NoEngineChanges)
+    output = tmp_path / "metrics.json"
+    with expected, optimization_artifacts.record_metrics(output, report) as stage:
+        packaged.search("qwen4-35b-ttft-npu", mode, tmp_path, report, stage,
+                        str(tmp_path), tmp_path, "test_")
+    assert len(proposals) == (4 if edits else 9)
+    assert actions.count("preflight") == int(mode == "rsi")
+    assert actions.count("diagnose") == (2 if edits else 3)
+    assert actions.count("find") == actions.count("read") == (2 if mode == "rsi" else 0)
+    assert actions.count("round") == actions.count("final") == int(edits)
+    assert report["profiles"] == ["r1"]
+    assert "unused idea" in diagnoses[1] and "different optimization direction" in diagnoses[1]
+    assert "unused idea" not in json.dumps(report)
+    assert report["empty_proposals"][0] == {
+        "round": 1, "direction": 1, "attempts": 3, "profile_id": "r1",
+    }
+    assert timeouts == sorted(timeouts, reverse=True) and timeouts[0] <= 3600
+    if not edits:
+        assert report["stop_reason"] == "no_engine_changes" and not candidate.exists()
+
+
+def test_static_errors_retry_before_measurement(tmp_path, monkeypatch, patch_repo):
+    real_run = subprocess.run
+    prompts = []
+    edits = iter(["def broken(:", "cached = getattr(object(), _cache, None)  # noqa: F821",
+                  "cached = getattr(object(), '_cache', None)"])
+
+    def run(argv, **kwargs):
+        if argv[0] != "codex":
+            return real_run(argv, **kwargs)
+        prompts.append(kwargs["input"])
+        (kwargs["cwd"] / "engine/test.py").write_text(next(edits), encoding="utf-8")
+        Path(argv[-2]).write_text('{"strategy":"cache"}')
+
+    monkeypatch.setattr(subprocess, "run", run)
+    result = ask(tmp_path, patch_repo, "fix", ["strategy"], ["codex"], {},
+                 time.monotonic() + 60, retained=b"", scope="engine/")
+    assert b"engine/test.py:1" in prompts[1] and b"syntax" in prompts[1]
+    assert b"F821" in prompts[2] and b"_cache" in prompts[2]
+    assert "'_cache'" in ast.literal_eval(result["source"])
+
+
+def test_check_new_vllm_imports_without_loading_engine(tmp_path, monkeypatch):
+    vllm = tmp_path / "vllm"
+    vllm.mkdir()
+    (vllm / "__init__.py").write_text("raise AssertionError('engine imported')")
+    (vllm / "available.py").write_text("raise AssertionError('submodule imported')")
+    (vllm / "namespace").mkdir()
+    (vllm / "namespace/backend.py").touch()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    deadline = time.monotonic() + 60
+    missing = b"from vllm.attention import AttentionMetadata\n"
+    check = agent_measurement.check_python_change
+    with pytest.raises(ValueError, match=r"model.py:1.*vllm\.attention"):
+        check("model.py", missing, None, deadline)
+    check("model.py", b"import vllm.available\n", missing, deadline)
+    check("model.py", b"import vllm.namespace.backend\n", None, deadline)
+    check("model.py", b"# unchanged import\n" + missing, missing, deadline)
+    check("model.py", b"try:\n    import vllm.attention\nexcept ImportError:\n    pass\n",
+          None, deadline)
+
+
+def test_omni_static_check_uses_retained_scope_and_includes_new_files(tmp_path, monkeypatch):
+    parent, work = tmp_path / "parent", tmp_path / "work"
+    for source in (parent, work):
+        (source / "engine").mkdir(parents=True)
+        (source / "engine/existing.py").write_text("x = dynamic_symbol")
+    monkeypatch.setattr(manager, "read_session_records", lambda _: (
+        {"candidate_includes": ["engine"]}, {"comparison_parent": {"path": "parent"}}, {},
+    ))
+    new = work / "engine/new.py"
+    (work / "engine/existing.py").write_text("# edited\nx = dynamic_symbol")
+    new.write_text("cached = getattr(object(), _cache, None)")
+    deadline = time.monotonic() + 60
+    error = agent_measurement._check_project_changes(tmp_path, work, deadline)
+    assert "engine/new.py:1" in error and "F821" in error
+    new.write_text("cached = getattr(object(), '_cache', None)")
+    assert agent_measurement._check_project_changes(tmp_path, work, deadline) is None
+
+
+@pytest.mark.parametrize("task", ["qwen4-35b-ttft-npu", "vllm-omni-qwen-image-npu"])
+def test_retained_profile_retries_in_isolation_and_requires_citation(tmp_path, monkeypatch, task):
+    retained = tmp_path / "best.py"
+    retained.write_text("''")
+    artifact = tmp_path / "profile.json"
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        assert command[0] == "msprof"
+        assert ("evaluate" in command) == task.startswith("qwen4")
+        assert command[command.index("--candidate") + 1] == str(retained)
+        output = Path(command[-1])
+        output.mkdir()
+        (output / "result.json").write_text("{}")
+        if len(calls) == 2:
+            trace = Path(command[1].split("=", 1)[1]) / "op_summary_1.csv"
+            trace.write_text("Op Name,Task Duration(us)\nMatMul,5\nMatMul,7\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    profile = benchmark_profile.profile_retained(
+        task, "--repo /source", retained, 2, artifact, time.monotonic() + 60)
+    assert calls[0][-1] != calls[1][-1]
+    assert json.loads(artifact.read_bytes())["kernels"][0]["total_us"] == 12
+    response = tmp_path / "diagnosis.json"
+    response.write_text('{"bottleneck":"old trace"}')
+    with pytest.raises(ValueError, match="Cite"):
+        _validated_reply(response, ["bottleneck"], profile["evidence_id"])
+
+
+def test_recovery_checks_committed_state_without_replaying_round(tmp_path):
+    calls = []
+    state = {"state": "active", "completed_rounds": 0, "pending": {"id": 1}}
+
+    def cli(_, action, *args):
+        calls.append(action)
+        if action == "recover":
+            state.update(pending=None, completed_rounds=1)
+        return state
+
+    report = {}
+    _settle(cli, tmp_path / "session", nullcontext, report)
+    assert calls == ["status", "recover", "status"]
+    assert report["rounds"] == 1
+    state.update(state="blocked", cleanup_unconfirmed=True)
+    with pytest.raises(RuntimeError, match="cannot safely continue"):
+        _settle(cli, tmp_path / "session", nullcontext, report)
+    assert calls[-2:] == ["status", "status"]
+
+
+@pytest.mark.parametrize("export_fails", [False, True])
+def test_packaged_round_measurements_survive_failure_without_duplicates(tmp_path, export_fails):
+    path = tmp_path / "test_optimization-metrics.json"
+    session = tmp_path / "session"
+    report = {"profiles": ["profile-1"]}
+    assessment = {
+        "status": "candidate_failure", "reason": "accuracy_rejected", "verdict": "FAIL",
+        "baseline_s": 12.0, "candidate_s": 9.0, "reduction_pct": 25.0, "speedup": 12 / 9,
+        "ssim": 0.8, "psnr_db": 32.0, "quality_passed": False, "target_met": False,
+        "evidence_files": {"measurement/result.json": "a" * 64, "private-path": "unused"},
+    }
+    state = {
+        "state": "active", "completed_rounds": 1,
+        "latest_observation": {"candidate_id": "candidate-001", "elapsed_seconds": 51.0,
+                               "selection": {"outcome": "not_eligible"}, "assessment": assessment},
+    }
+
+    def cli(*args):
+        if args[0] == "export":
+            delivery = tmp_path / "delivery"
+            assert args == ("export", "--input", str(session), "--output", str(delivery))
+            if export_fails:
+                raise CalledProcessError(1, args)
+            delivery.mkdir()
+            (delivery / "campaign-result.json").write_text(json.dumps({
+                "benchmark_metrics": {"assessed_steps": 1, "step_acceptance_rate": 0.0},
+                "outcome": {"kind": "inconclusive"},
+            }))
+            return
+        assert args[:2] == ("session", "status")
+        return state
+
+    with pytest.raises(RuntimeError, match="cannot safely continue"):
+        with optimization_artifacts.record_metrics(path, report) as stage:
+            _settle(cli, session, stage, report)
+            report["profiles"].append("profile-2")
+            _settle(cli, session, stage, report)
+            state.update(state="blocked", completed_rounds=2, latest_observation={
+                "assessment": {"verdict": "INCONCLUSIVE", "status": "infrastructure_failure",
+                               "reason": "RuntimeError: private-path"},
+            })
+            _settle(cli, session, stage, report)
+    saved = json.loads(path.read_bytes())
+    assert saved["session_state"] == "blocked" and "final" not in saved
+    if export_fails:
+        assert "benchmark_metrics" not in saved
+    else:
+        assert saved["benchmark_metrics"] == {"assessed_steps": 1, "step_acceptance_rate": 0.0}
+    first, second = saved["attempts"]
+    assert first["round"] == 1 and first["profile_id"] == "profile-1"
+    assert first["elapsed_seconds"] == 51.0 and first["selected"] is False
+    assert first["reason"] == "accuracy_rejected"
+    sample, = first["measurements"]
+    assert sample["receipt_sha256"] == "a" * 64
+    assert sample["benchmark_metrics"] == {
+        key: value for key, value in assessment.items()
+        if key not in {"status", "reason", "evidence_files"}
+    }
+    assert second["round"] == 2 and second["measurements"] == []
+    assert second["reason"] == "infrastructure_failure"
+    assert "private-path" not in path.read_text()
+
+
+@pytest.mark.parametrize(("interrupted", "rejected", "final_failure"), [
+    (True, False, None), (False, False, None), (False, True, None),
+    ("no_engine_changes", False, None),
+    (False, False, "quality_or_guardrail_rejected"),
+    (False, False, "target_not_reached"),
+    (False, False, "invalid_response"),
+])
+def test_packaged_full_search_after_target_or_agent_exit(tmp_path, monkeypatch, interrupted,
+                                                        rejected, final_failure):
+    monkeypatch.setenv("YIBU_API_KEY", "test")
+    monkeypatch.setenv("QWEN4_TTFT_REPO", str(tmp_path))
+    monkeypatch.setenv("INFERRSI_CODEX_BASE_URL", "http://localhost")
+    monkeypatch.setenv("INFERRSI_CODEX_MODEL", "test")
+    monkeypatch.setattr(packaged, "prepare", lambda *args: ("--repo /src", "timing", tmp_path))
+    baseline = tmp_path / "original"
+    baseline.write_text("''")
+    candidate = tmp_path / "candidate.py"
+    profiles = []
+    actions = []
+    report = {}
+    cli = parser()
+    case = {
+        "concurrency": 1,
+        "baseline": {"ttft_median_ms": 1000, "tpot_median_ms": 20, "needle_recall": 1.0},
+        "candidate": {"ttft_median_ms": 800, "tpot_median_ms": 19, "needle_recall": 1.0},
+        "observed_speedup": 1.25, "ttft_improvement_pct": 20,
+    }
+    measured = {"target_met": True, "verdict": "PASS", "speedup": 1.25, "cases": [case]}
+    blocked = final_failure == "quality_or_guardrail_rejected"
+    final = measured
+    if final_failure:
+        retest = {**case, "candidate": {**case["candidate"], "ttft_median_ms": 1000,
+                                        "tpot_median_ms": 21 if blocked else 20},
+                  "observed_speedup": 1.0, "ttft_improvement_pct": 0}
+        final = {"verdict": "FAIL", "target_met": False, "quality_passed": not blocked,
+                 "reason": final_failure, "speedup": 1.0, "cases": [retest]}
+
+    def preflight(command, **kwargs):
+        if command[3:5] == ["session", "status"]:
+            return CompletedProcess(command, 0, execute(command))
+        if command[3:5] == ["session", "final"]:
+            actions.append("final")
+            assert command[-1] == report["stop_reason"]
+            if final_failure == "invalid_response":
+                return CompletedProcess(command, 2, b'{"error":"invalid command"}')
+            state = "blocked" if blocked else "completed"
+            return CompletedProcess(command, 2 if blocked else 0,
+                                    json.dumps({"state": state, "next_action": state}))
+        assert "YIBU_API_KEY" not in kwargs["env"]
+        assert 'shell_environment_policy.inherit="none"' in command
+        assert "sandbox" in command and "python3" in command[-1]
+        setting = next(x for x in command if x.startswith("shell_environment_policy.set.PATH="))
+        path = json.loads(setting.split("=", 1)[1]).split(os.pathsep)
+        assert str(Path(sys.executable).parent) in path and "/usr/bin" in path
+        return CompletedProcess(command, 0)
+
+    def profile(task, args, snapshot, index, output, deadline):
+        profiles.append(snapshot.read_text())
+        return {"evidence_id": f"r{index}", "kernels": []}
+
+    def ask(*args, **kwargs):
+        prompt, fields, command = args[2:5]
+        if rejected and len(profiles) == 2:
+            assert "KeyError at vllm_ascend/model.py:14" in prompt
+            assert "empty-cache" in prompt
+            assert "Do not resubmit" in prompt
+        assert 'shell_environment_policy.inherit="none"' in command
+        assert set(packaged._sandbox_command()).issubset(command)
+        if "bottleneck" in fields:
+            assert "Diagnosis only" in prompt and "4096" in prompt
+            assert "read-only" in command and kwargs["retained"] is None
+        else:
+            assert "workspace-write" in command and "Edit the writable workspace" in prompt
+            assert kwargs["retained"] == (b"" if len(profiles) <= 1 + rejected else b"updated")
+        if interrupted and len(profiles) == 2:
+            if interrupted == "no_engine_changes":
+                if "bottleneck" not in fields:
+                    raise packaged.NoEngineChanges([{}] * 3)
+                return {"bottleneck": "r2"}
+            raise CalledProcessError(1, ["codex"])
+        return {"bottleneck": "r1", "source": repr("updated"), "hypothesis": "h", "strategy": "s"}
+
+    def execute(argv, **kwargs):
+        command = argv[3:]
+        if command[0] == "export":
+            actions.append("export")
+            delivery = tmp_path / "delivery"
+            delivery.mkdir()
+            (delivery / "campaign-result.json").write_text(json.dumps({
+                "outcome": {"kind": "undetermined" if final_failure else "improved"},
+                "benchmark_metrics": {"final_speedup": None if final_failure else 1.25},
+            }))
+            return b"{}"
+        cli.parse_args(command)
+        actions.append(command[1])
+        if command[1] == "start":
+            assert command[command.index("--round-mode") + 1] == "up_to"
+            return json.dumps({"task_instructions": str(baseline), "round_limit": 4,
+                               "working_candidate": str(candidate), "completed_rounds": 0,
+                               "best": {"kind": "baseline", "path": str(baseline)}})
+        if command[1] == "status":
+            if rejected and actions.count("round") == 1:
+                return json.dumps({
+                    "state": "active", "can_finalize": False, "completed_rounds": 1,
+                    "best": {"kind": "baseline", "path": str(baseline)},
+                    "latest_observation": {"assessment": {
+                        "status": "candidate_failure", "reason": "candidate_code_error",
+                        "diagnostic": "KeyError at vllm_ascend/model.py:14",
+                    }},
+                })
+            return json.dumps({
+                "state": "active", "can_finalize": True, "completed_rounds": actions.count("round"),
+                "best": {"kind": "candidate", "path": str(candidate)},
+                "latest_observation": {"selection": {"outcome": "adopted"},
+                                       "assessment": {**measured, "cases": [
+                                           {**case, "prompt": "private-request"}
+                                       ]}},
+            })
+        return b"{}"
+
+    monkeypatch.setattr(packaged, "profile_retained", profile)
+    monkeypatch.setattr(packaged, "ask", ask)
+    monkeypatch.setattr(subprocess, "run", preflight)
+    monkeypatch.setattr(subprocess, "check_output", execute)
+    records = {"final": {"assessment": final}}
+    monkeypatch.setattr(packaged, "read_session_records", lambda _: ({}, records, {}))
+    path = tmp_path / "test_optimization-metrics.json"
+    if final_failure == "invalid_response":
+        expected = pytest.raises(CalledProcessError)
+    elif final_failure:
+        expected = pytest.raises(RuntimeError, match=final_failure)
+    else:
+        expected = nullcontext()
+    with expected, optimization_artifacts.record_metrics(path, report) as stage:
+        packaged.search("qwen4-35b-ttft-npu", "direct", tmp_path, report, stage,
+                        str(tmp_path), tmp_path, "test_")
+    assert actions.count("final") == 1
+    if final_failure == "invalid_response":
+        assert "export" not in actions
+        return
+    assert actions[-2:] == ["final", "export"]
+    report = json.loads(path.read_bytes())
+    assert report["session_state"] == ("blocked" if blocked else "completed")
+    assert report["benchmark_metrics"]["final_speedup"] == (None if final_failure else 1.25)
+    assert actions.count("round") == (1 if interrupted else 4)
+    attempts = report["attempts"]
+    assert [row["round"] for row in attempts] == list(range(1, actions.count("round") + 1))
+    assert attempts[-1]["measurements"][0]["benchmark_metrics"] == measured
+    assert attempts[-1]["selected"] and report["final"] == final
+    assert "private-request" not in json.dumps(report)
+    assert profiles == ["''"] * (1 + rejected) + [repr("updated")] * (
+        1 if interrupted else 3 - rejected)
+    if rejected:
+        assert report["rejected_candidates"][0]["round"] == 1
+        assert attempts[0]["measurements"] == []
+    if not interrupted:
+        assert report["stop_reason"] == "round_budget_exhausted"
+    elif interrupted == "no_engine_changes":
+        assert report["stop_reason"] == "no_engine_changes"
+        assert [item["round"] for item in report["empty_proposals"]] == [2, 2, 2]
+    assert report["status"] == ("FAIL" if final_failure else "improved")
+
+
+def test_invalid_replies_stop_before_measurement(tmp_path, monkeypatch):
+    replies = iter(["{", "{}", '{"bottleneck":" "}'])
+
+    def run(argv, **kwargs):
+        Path(argv[-2]).write_text(next(replies))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(ValueError, match="non-blank"):
+        ask(tmp_path, tmp_path, "diagnose", ["bottleneck"], ["codex"], {},
+            time.monotonic() + 60)
+    assert (tmp_path / "agent.jsonl").read_text().count("rejected") == 3
+
+
+def test_timing_excludes_nested_measurements_and_survives_timeout(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    ticks = iter([0, 1, 3, 4, 7, 9, 10, 15, 16, 20, 21, 22])
+    monkeypatch.setattr(optimization_artifacts, "time", SimpleNamespace(monotonic=ticks.__next__))
+    path = tmp_path / "metrics.json"
+    with pytest.raises(TimeoutError):
+        with optimization_artifacts.record_metrics(path, {"verdict": "INCONCLUSIVE"}) as stage:
+            with stage("baseline"):
+                pass
+            with stage("optimization"):
+                with stage("profile"):
+                    pass
+                with stage("round"):
+                    pass
+                with stage("final"):
+                    raise TimeoutError
+    report = json.loads(path.read_bytes())
+    assert report["verdict"] == "INCONCLUSIVE"
+    timing = report["timing"]
+    assert timing["total_seconds"] == 22
+    assert timing["optimization_seconds"] == 6
+    assert timing["performance_seconds"] == 11
+    assert timing["other_seconds"] == 3
+    assert timing["events"][-1] == {"stage": "final", "seconds": 4}
+
+
+def test_device_error_requires_edited_frame(tmp_path):
+    log = tmp_path / "server.log"
+    log.write_text("RuntimeError: Expected all tensors to be on the same device")
+    assert agent_measurement._candidate_error(log, tmp_path, tmp_path) is None
+    model = tmp_path / "vllm_omni/model.py"
+    model.parent.mkdir()
+    model.write_text("x = 1")
+    log.write_text('File "vllm_omni/model.py", line 1\n' + log.read_text())
+    assert agent_measurement._candidate_error(log, tmp_path, tmp_path) is None
 
 
 def test_resume_after_candidate_device_error_keeps_parent_and_round_budget(one_shot, tmp_path):
@@ -23,10 +844,14 @@ def test_resume_after_candidate_device_error_keeps_parent_and_round_budget(one_s
 if mode == 'measure' and data['name'] == 'broken':
     log = Path(result).parent / 'test_t2i' / 'pytest.log'
     log.parent.mkdir()
-    log.write_text('RuntimeError: Expected all tensors to be on the same device')
+    log.write_text('File "/engine/vllm_omni/model.py", line 1\\n'
+                   'RuntimeError: Expected all tensors to be on the same device')
     sys.exit(1)
 if mode == 'short':"""))
-    c.start(rounds=4)
+    model = tmp_path / "source/vllm_omni/model.py"
+    model.parent.mkdir()
+    model.write_text("x = 1")
+    c.start(rounds=4, include=["engine.json", "vllm_omni"])
     c.run(manager.BaselineSession)
     c.diagnose()
     c.submit("retained", 12)
@@ -34,6 +859,7 @@ if mode == 'short':"""))
     engine = repo / "engine.json"
     retained = engine.read_bytes()
     c.diagnose()
+    model.write_text("x = 2")
     c.submit("broken", 14)
     cli = [sys.executable, "-m", "inferrsi"]
     env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2] / "src"))
@@ -41,6 +867,7 @@ if mode == 'short':"""))
     assert status["state"] == "blocked"
     assert "Restore" in agent_measurement._resume_error(status, c.root, repo)
     engine.write_bytes(retained)
+    model.write_text("x = 1")
     assert agent_measurement._resume_error(status, c.root, repo) is None
     for guard in ("pending", "cleanup_unconfirmed", "reference_block_reason", "read_only"):
         assert agent_measurement._resume_error({**status, guard: True}, c.root, repo)
@@ -75,7 +902,9 @@ def test_only_one_recovery_turn_for_same_failed_attempt(tmp_path, monkeypatch):
         "comparison_parent": {"kind": "candidate"}, "latest_observation": {},
     }
     monkeypatch.setattr(agent_measurement, "_session_status", lambda *args: status)
-    monkeypatch.setattr(agent_measurement, "_recoverable_attempt", lambda *args: "attempt-2")
+    monkeypatch.setattr(agent_measurement, "_recoverable_attempt", lambda *args: {
+        "attempt_id": "attempt-2", "diagnostic": "tensor device mismatch",
+    })
 
     def turn(command, path, *args):
         turns.append(path.read_text())
@@ -89,6 +918,67 @@ def test_only_one_recovery_turn_for_same_failed_attempt(tmp_path, monkeypatch):
     assert len(turns) == 2
     assert "attempt-2" in turns[1] and "2 round slots remain" in turns[1]
     assert "session blocked" in summary
+
+
+def test_diagnostic_feedback_does_not_assume_all_runtime_errors_are_device_failures():
+    feedback = agent_measurement.candidate_feedback("RuntimeError at vllm_omni/model.py:2")
+    assert "shapes" in feedback and "Tensor device mismatch" not in feedback
+    assert "retained source" in feedback
+
+
+@pytest.mark.parametrize("log_name", ["pytest.log", "server.log"])
+@pytest.mark.parametrize(("edit", "error"), [
+    ("broken()", "TypeError: private details"),
+    ("bad_index()", "IndexError: private details"),
+    ("bad_input()", "ValueError: private details"),
+    ("bad_tensor()", '  File "/lib/torch/nn/functional.py", line 3\n'
+                      "RuntimeError: expected scalar type Float but found Long"),
+    ('cached_key = branch_cache["key"]', "KeyError: 'key'"),
+    ("from vllm.attention import AttentionMetadata",
+     "ModuleNotFoundError: No module named 'vllm.attention'"),
+    ("from vllm import Missing", "ImportError: cannot import name 'Missing' from 'vllm'"),
+])
+def test_omni_recovery_requires_failure_in_current_candidate_edit(tmp_path, edit, error, log_name):
+    action = "investigate_then_explicit_retry_or_resume"
+    step = {"id": "measurement-001-candidate", "status": "failed",
+            "returncode": 1, "cleanup_verified": True}
+    status = {
+        "state": "blocked", "next_action": action, "blocked_action": action,
+        "comparison_parent": {"path": "retained"}, "remaining_seconds": 120,
+        "allocated_rounds": 2, "latest_observation": {
+            "kind": "round", "round_number": 2, "attempt_id": "test",
+            "execution": {"steps": [step]},
+            "assessment": {"verdict": "INCONCLUSIVE", "reason": "failed_execution"},
+        },
+    }
+    attempt = tmp_path / "rounds/round-02/attempt-test"
+    log = attempt / "execution/measurement-001-candidate/test_t2i" / log_name
+    log.parent.mkdir(parents=True)
+    path = "vllm_omni/model.py"
+    for root, code in [(tmp_path / "retained", "ok()"), (attempt / "candidate", edit)]:
+        (root / path).parent.mkdir(parents=True)
+        (root / path).write_text("common()\n" + code)
+    for row, unrelated in [
+        (1, error), (2, "OutOfMemoryError: details"), (2, "TimeoutError: details"),
+        (2, "RuntimeError: failed to allocate tensor of shape [64, 4096]"),
+        (2, "RuntimeError: device unavailable"),
+        (2, "ModuleNotFoundError: No module named 'driver'"),
+        (2, "ImportError: cannot import name 'Other' from 'vllm'"),
+        (2, "ImportError: shared library failed to load"),
+    ]:
+        log.write_text(f'  File "/work/{path}", line {row}, in call\n{unrelated}')
+        assert not agent_measurement._recoverable_attempt(status, tmp_path)
+    log.write_text(f'  File "/work/{path}", line 2, in call\n{error}')
+    assert agent_measurement._recoverable_attempt(status, tmp_path) == {
+        "attempt_id": "test",
+        "diagnostic": f"{error.splitlines()[-1].split(':')[0]} at vllm_omni/model.py:2",
+    }
+    for guard in ("pending", "cleanup_unconfirmed", "reference_block_reason", "read_only"):
+        assert not agent_measurement._recoverable_attempt({**status, guard: True}, tmp_path)
+    for change in ({"id": "measurement-002-candidate"}, {"cleanup_verified": False},
+                   {"status": "timeout"}, {"returncode": -9}):
+        status["latest_observation"]["execution"]["steps"] = [{**step, **change}]
+        assert not agent_measurement._recoverable_attempt(status, tmp_path)
 
 
 def test_profile_cache_requires_same_round_reference_and_source(tmp_path, monkeypatch):
@@ -210,6 +1100,73 @@ def test_final_retest_provenance_retains_original_initiator(tmp_path, monkeypatc
     attempts.append({"kind": "final", "attempt_id": "second"})
     agent_measurement._record_final_initiator(initiators, tmp_path, "pytest_fallback")
     assert initiators == {"first": "agent", "second": "pytest_fallback"}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="The relay requires POSIX file flags")
+@pytest.mark.parametrize("action", ["idle", "profile", "final", "early_timeout"])
+def test_search_deadline_protects_retest_budget(tmp_path, monkeypatch, action):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    prompt = tmp_path / "prompt"
+    prompt.write_text("Optimize")
+    now = 100
+    mailbox = tmp_path / "agent-measurement"
+    calls = []
+
+    def start(*args, **kwargs):
+        if action != "idle":
+            request = {"action": "final" if action == "final" else "profile", "reason": "ready"}
+            (mailbox / "one.request.json").write_text(json.dumps(request))
+        return agent
+
+    def advance(_):
+        nonlocal now
+        now = 110
+
+    def profile(evidence_id, deadline):
+        assert deadline == 110
+        if action != "early_timeout":
+            advance(None)
+        raise subprocess.TimeoutExpired(["profile"], 10)
+
+    def finalize(command, **kwargs):
+        assert command[1:3] == ["session", "final"]
+        calls.append(kwargs["timeout"])
+        return CompletedProcess(command, 0, "", "")
+
+    agent = MagicMock()
+    agent.__enter__.return_value = agent
+    agent.poll.return_value = None
+    monkeypatch.setattr(agent_measurement, "time", SimpleNamespace(
+        monotonic=lambda: now, sleep=advance,
+    ))
+    monkeypatch.setattr(subprocess, "Popen", start)
+    monkeypatch.setattr(subprocess, "run", finalize)
+    monkeypatch.setattr(agent_measurement, "_unchanged_candidate", lambda *args: True)
+    monkeypatch.setattr(agent_measurement, "_profile_key", lambda *_: (1, 0, "snapshot"))
+    monkeypatch.setattr(agent_measurement, "_session_status", lambda *args: {
+        "state": "completed" if calls else "active", "blocked_action": None,
+        "remaining_seconds": 130 - now, "remaining_search_seconds": 110 - now,
+        "can_finalize": True, "no_candidate_selected": False, "round_limit": 4,
+        "allocated_rounds": 1, "best": {"score": 1.05 if action == "final" else 1.01},
+    })
+    monkeypatch.setattr(manager, "read_session_records", lambda _: (
+        {}, {"attempts": [{"kind": "final", "attempt_id": "verified"}]}, {},
+    ))
+    args = (["agent"], prompt, tmp_path / "agent.log", tmp_path, {}, {}, 30,
+            ["inferrsi"], tmp_path / "campaign")
+    options = dict(profile=profile, search_deadline=110, minimum_score=1.05)
+    if action == "early_timeout":
+        with pytest.raises(subprocess.TimeoutExpired):
+            agent_measurement.run_agent(*args, **options)
+        assert not calls
+        return
+    summary, initiators = agent_measurement.run_agent(*args, **options)
+    assert summary is None
+    assert calls == [30 if action == "final" else 20]
+    assert initiators == {"verified": "agent" if action == "final" else "pytest_fallback"}
+    agent.kill.assert_called_once()
 
 
 @pytest.mark.parametrize("exit_code", [0, 2])

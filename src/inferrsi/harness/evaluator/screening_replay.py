@@ -15,7 +15,8 @@ from ..executor.artifact_sandbox import read_regular
 from ..executor.protocol_child import loads_strict
 from ..records import service_io
 from ..records.artifact_primitives import digest
-from . import _diagnostics, _l1_gate, _static_check
+from . import _diagnostics, _l1_gate, _l1_legacy, _static_check
+from . import _l1_timing as timing
 
 _L0_ALLOW = frozenset({"clear", "no_change", "warning", "timeout"})
 _L0_STOPPED = frozenset({"session_ended", "cancelled", "input_changed", "version_changed"})
@@ -723,6 +724,7 @@ def _read_l0_receipt(
     rules_version: str,
     deadline: float,
     started_at: float,
+    exact: bool,
 ) -> dict | None:
     path = service_io.safe_path(root, f".private/precheck-l0-{attempt_id}.json")
     if not _path_present(path):
@@ -751,9 +753,10 @@ def _read_l0_receipt(
             deadline=deadline,
             started_at=started_at,
         )
+        or (exact and not receipt["deadline"] == inner["deadline"] == deadline)
         or not math.isclose(
             float(receipt["completed_at"]), float(inner["completed_at"]),
-            rel_tol=0.0, abs_tol=1e-6,
+            rel_tol=0.0, abs_tol=0.0 if exact else 1e-6,
         )
     ):
         raise ValueError("Retained L0 handoff receipt failed binding verification")
@@ -808,9 +811,9 @@ def _read_l1_device_measurement(
     return result
 
 
-def _load_l1_thresholds(root: Path, config: dict) -> tuple[dict | None, str | None]:
+def _load_l1_thresholds(root: Path, config: dict):
     if "l1_manifest_id" not in config:
-        return config["probe_thresholds"], None
+        return config["probe_thresholds"], None, None
     try:
         path = service_io.safe_path(root, _L1_MANIFEST_PATH)
         frozen = _read_strict_private_object(path)
@@ -818,60 +821,42 @@ def _load_l1_thresholds(root: Path, config: dict) -> tuple[dict | None, str | No
             frozen.get("thresholds"), dict
         ):
             raise ValueError("Frozen L1 probe manifest changed or is missing")
-        return frozen["thresholds"], None
+        return frozen["thresholds"], frozen, None
     except (OSError, ValueError, RecursionError) as exc:
-        return None, str(exc)
+        return None, None, str(exc)
 
 
-def _has_l1_cleanup_confirmation(
-    root: Path, state: dict, attempt_id: str, attempt_path: str,
-) -> bool:
-    confirmed = False
-    events = state.get("recovery_events", ())
-    if not isinstance(events, (list, tuple)):
-        raise ValueError("Invalid recovery_events collection in state")
-    for event in events:
-        if (
-            isinstance(event, dict)
-            and event.get("kind") == "cleanup_inspection"
-            and event.get("attempt_id") == attempt_id
-            and event.get("stage") == "l1"
-        ):
-            proof_path = event.get("path")
-            if not isinstance(proof_path, str) or not proof_path:
-                raise ValueError("Retained L1 cleanup inspection is missing proof path")
-            proof = _read_service_io_object(service_io.safe_path(root, proof_path))
-            if proof.get("attempt_id") != attempt_id or proof.get("cleanup_complete") is not True:
-                raise ValueError("Retained L1 cleanup inspection proof is incomplete")
-            confirmed = True
-    confirmations = state.get("recovery_confirmations", ())
-    if not isinstance(confirmations, (list, tuple)):
-        raise ValueError("Invalid recovery_confirmations collection in state")
-    for ref in confirmations:
-        if isinstance(ref, dict) and ref.get("attempt") == attempt_path:
-            rel = ref.get("path")
-            expected_sha = ref.get("sha256")
-            if (
-                not isinstance(rel, str)
-                or not rel
-                or not isinstance(expected_sha, str)
-                or not expected_sha
-            ):
-                raise ValueError("Retained recovery confirmation reference is malformed")
-            raw = _read_regular_bytes(root, rel, limit=1024 * 1024)
-            if hashlib.sha256(raw).hexdigest() != expected_sha:
-                raise ValueError("Retained recovery record changed")
-            doc = json.loads(raw)
-            if (
-                not isinstance(doc, dict)
-                or doc.get("schema_version") != 1
-                or doc.get("session") != root.name
-                or doc.get("attempt") != attempt_path
-            ):
-                raise ValueError("Retained recovery record belongs to another attempt")
-            confirmed = True
-    return confirmed
-
+def _replay_settlement(
+    root, plan, state, attempt_path, admitted, admission, raw, audit, cancellation,
+    manifest, manifest_error, **inputs,
+):
+    attempt_id = admission["attempt_id"]
+    facts = timing.read_evidence(root, attempt_id, "settlement")
+    manager_at, observed = timing.saved_times(facts)
+    raw.check_retained(facts)
+    proof = None
+    if timing.needs_cleanup(raw):
+        proof = timing.cleanup_proof(root, state, attempt_id, attempt_path)
+    computed, result, receipt = timing.resolve(
+        admitted, admission, raw, manager_at=manager_at, observed_at=observed,
+        cancellation=cancellation, cleanup=proof, manifest=manifest,
+        entry=(plan.get("candidate_target_path") or "candidate.py")
+        if plan.get("candidate_kind") == "file" else None,
+        manifest_error=manifest_error is not None, **inputs,
+    )
+    timing.match(facts, computed, "settlement")
+    if result["basis"] == "input_changed" and (
+        state.get("integrity_error") != _PRECHECK_INTEGRITY_ERRORS["input_changed"]
+    ):
+        raise timing.Refusal("conflicting_l1_input_changed")
+    fields = timing.audit_fields(computed, result, receipt)
+    if not fields.keys() <= audit.keys():
+        raise timing.Refusal("missing_l1_audit")
+    if audit["settlement_id"] != fields["settlement_id"]:
+        raise timing.Refusal("conflicting_l1_settlement_id")
+    if digest(audit["probe_receipt"]) != digest(receipt):
+        raise timing.Refusal("conflicting_l1_probe_receipt")
+    return result
 
 def _replay_l1(
     root: Path,
@@ -911,15 +896,19 @@ def _replay_l1(
     audit = _read_strict_private_object(
         service_io.safe_path(root, f".private/precheck-{attempt_id}.json"),
     )
+    modern = timing.versioned(config)
+    admission = timing.read_admission(root, attempt_id, audit) if modern else None
     recorded_basis = audit.get("basis")
     if not isinstance(recorded_basis, str) or not recorded_basis:
         raise ValueError("Private L1 audit record is missing basis")
 
+    changed = (state.get("integrity_error") == _PRECHECK_INTEGRITY_ERRORS["input_changed"]
+               if admission is not None else recorded_basis == "input_changed")
     verified_snapshot = _verify_snapshots_and_frozen(
         root, directory, plan, state, config, record,
         mode=mode,
-        allow_input_changed=recorded_basis == "input_changed",
-        allow_version_changed=recorded_basis == "version_changed",
+        allow_input_changed=changed,
+        allow_version_changed=admission is None and recorded_basis == "version_changed",
     )
     if mode == "service":
         expected_snapshot = (
@@ -933,7 +922,7 @@ def _replay_l1(
         raise ValueError("Private L1 audit record does not match attempt bindings")
 
     cand_files = _candidate_files_for(
-        directory, plan, allow_missing=recorded_basis == "input_changed",
+        directory, plan, allow_missing=changed,
     )
     cancelled_at = _read_cancellation_at(directory, attempt_id)
     effective_cancelled_at = (
@@ -949,6 +938,7 @@ def _replay_l1(
         rules_version=config["rules_version"],
         deadline=l0_deadline,
         started_at=started_at_f,
+        exact=modern,
     )
     audit_handoff = audit.get("handoff")
     if l0_receipt_handoff is not None:
@@ -977,45 +967,26 @@ def _replay_l1(
     )
     device_result = _read_l1_device_measurement(root, attempt_id, expected_snapshot)
 
-    probe_status: str | None = None
-    receipt: dict | None = None
-    expected_audit_receipt: dict | None = None
-    if finished_receipt is not None:
-        if "measurement_id" in finished_receipt["evidence"]:
-            expected_id = finished_receipt["evidence"]["measurement_id"]
-            if device_result is None or digest(device_result) != expected_id:
-                raise ValueError("L1 device measurement changed after completion")
-            receipt = {
-                **finished_receipt,
-                "measurement_id": expected_id,
-                "evidence": device_result["evidence"],
-            }
-            expected_audit_receipt = {k: v for k, v in receipt.items() if k != "evidence"}
-        else:
-            receipt = finished_receipt
-            expected_audit_receipt = finished_receipt
-        probe_status = finished_receipt["status"]
-    elif accepted_receipt is not None:
-        if device_result is not None:
-            ev_status = device_result["evidence"].get("status")
-            probe_status = (
-                ev_status if ev_status in ("timeout", "expired", "input_changed") else "finished"
-            )
-            receipt = {
-                **device_result,
-                "measurement_id": digest(device_result),
-                "status": probe_status,
-                "cleanup_verified": False,
-            }
-            expected_audit_receipt = {k: v for k, v in receipt.items() if k != "evidence"}
-        else:
-            probe_status = "unconfirmed_cleanup"
-    elif device_result is not None:
-        raise ValueError("Orphaned L1 device measurement without worker receipt")
+    raw = timing.Receipts(accepted_receipt, finished_receipt, device_result)
+    if modern and admission is None and (
+        any(item is not None for item in (accepted_receipt, finished_receipt, device_result))
+        or _path_present(timing.evidence_path(root, attempt_id, "settlement"))
+    ):
+        raise timing.Refusal("missing_l1_admission")
+    probe_status, receipt = (None, None) if modern else _l1_legacy.project(raw)
+    expected_audit_receipt = timing.audit_receipt(receipt)
 
     admitted = None
     completed_at = None
-    if handoff is not None:
+    if admission is not None:
+        admitted, expected = timing.admission(
+            l0_receipt_handoff, attempt_id=attempt_id, snapshot_id=expected_snapshot,
+            baseline_id=expected_baseline, workload_id=workload_id, config=config,
+            started_at=started_at_f, outer=outer_deadline,
+            at=timing.clock(admission, "admitted_at"),
+        )
+        timing.check_admission(admission, expected, audit)
+    elif handoff is not None:
         admitted = _l1_gate.admit_handoff(
             handoff,
             attempt_id=attempt_id,
@@ -1045,11 +1016,20 @@ def _replay_l1(
     )
 
     recomputed_l1_plan: dict | None = None
-    thresholds, manifest_error = _load_l1_thresholds(root, config)
-    if manifest_error is not None and recorded_basis != "input_changed":
+    thresholds, manifest, manifest_error = _load_l1_thresholds(root, config)
+    if manifest_error is not None and not changed:
         raise ValueError(manifest_error)
 
-    if (
+    inverted = False
+    if admission is not None:
+        recomputed_l1_plan = admitted["l1_plan"]
+        recomputed = _replay_settlement(
+            root, plan, state, attempt_path, admitted, admission, raw, audit,
+            effective_cancelled_at, manifest, manifest_error,
+            candidate_files=cand_files, candidate_root=directory / plan["candidate_name"],
+            thresholds=thresholds,
+        )
+    elif (
         recorded_basis in _PRECHECK_INTEGRITY_ERRORS
         and audit.get("l1_plan") is None
         and accepted_receipt is None
@@ -1155,6 +1135,8 @@ def _replay_l1(
             "device_executed": False,
             "allow_downstream": True,
         }
+    elif modern and admitted and admitted.get("l1_plan") is not None:
+        raise timing.Refusal("missing_l1_admission")
     elif admitted is not None and admitted["action"] == "settle":
         if (
             accepted_receipt is not None
@@ -1197,81 +1179,35 @@ def _replay_l1(
                 raise ValueError(manifest_error)
             if audit.get("probe_receipt") != expected_audit_receipt:
                 raise ValueError("Private L1 audit probe_receipt differs from retained receipts")
-            if receipt is not None:
-                if (
-                    receipt.get("cleanup_verified") is not True
-                    and not _has_l1_cleanup_confirmation(root, state, attempt_id, attempt_path)
-                ):
-                    raise ValueError("Settled L1 probe receipt lacks confirmed cleanup")
-                finished_at = float(receipt["finished_at"])
-                earliest_l1_deadline = (
-                    max(started_at_f, float(completed_at or started_at_f))
-                    + float(config["l1_timeout_seconds"])
-                )
-                if finished_at >= outer_deadline_f:
-                    evidence = {"status": "expired"}
-                elif recorded_basis == "l1_timeout" and finished_at >= earliest_l1_deadline:
-                    evidence = {"status": "timeout"}
-                else:
-                    evidence = dict(receipt["evidence"])
-                    if probe_status in ("timeout", "expired"):
-                        evidence["status"] = probe_status
-            elif probe_status == "unconfirmed_cleanup":
-                if not _has_l1_cleanup_confirmation(root, state, attempt_id, attempt_path):
-                    raise ValueError("Interrupted L1 probe lacks confirmed cleanup record")
-                evidence = {
-                    "status": "inconclusive",
-                    "reason": "l1_probe_interrupted_cleanup_confirmed",
-                }
-            elif recorded_basis == "session_ended":
-                evidence = {"status": "expired"}
-            elif recorded_basis == "l1_timeout":
-                evidence = {"status": "timeout"}
-            elif recorded_basis == "cancelled" and effective_cancelled_at is not None:
-                evidence = {
-                    "status": "inconclusive",
-                    "reason": "l1_probe_interrupted_cleanup_confirmed",
-                }
-            else:
-                raise ValueError("Settled L1 probe attempt is missing worker receipts")
-
-            recomputed = _l1_gate.evaluate_probe_evidence(
-                recomputed_l1_plan,
-                evidence,
-                candidate_files=cand_files,
-                candidate_root=directory / plan["candidate_name"],
+            if timing.needs_cleanup(raw) and not timing.cleanup_proof(
+                root, state, attempt_id, attempt_path,
+            ):
+                raise ValueError("Settled L1 probe receipt lacks confirmed cleanup")
+            inverted = accepted_receipt is not None and (
+                accepted_receipt["accepted_at"] < completed_at
+            )
+            inputs = dict(
+                candidate_files=cand_files, candidate_root=directory / plan["candidate_name"],
                 thresholds=thresholds,
             )
-            timely_failure = (
-                recomputed["verdict"] == "FAIL"
-                and receipt is not None
-                and (
-                    effective_cancelled_at is None
-                    or float(receipt["finished_at"]) < effective_cancelled_at
+            if inverted:
+                # Only this historical class retains the prior audit comparison.
+                # No inference about time or new permission follows from it.
+                cutoff = outer_deadline_f
+                if recorded_basis == "l1_timeout":
+                    cutoff = min(cutoff, completed_at + config["l1_timeout_seconds"])
+                recomputed = timing.decide(
+                    recomputed_l1_plan, receipt, deadline=cutoff, outer=outer_deadline_f,
+                    manager_at=(outer_deadline_f if recorded_basis == "session_ended"
+                                else started_at_f),
+                    observed_at=None, cancellation=effective_cancelled_at, **inputs,
                 )
-            )
-            if not timely_failure:
-                if effective_cancelled_at is not None:
-                    recomputed = {
-                        "verdict": "INCONCLUSIVE",
-                        "feedback": _l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
-                        "basis": "cancelled",
-                        "private_reason": "cancelled",
-                        "allow_downstream": False,
-                        "device_executed": evidence.get("device_executed") is True,
-                    }
-                elif (
-                    recorded_basis == "session_ended"
-                    and audit.get("private_reason") == "session_ended"
-                ):
-                    recomputed = {
-                        "verdict": "INCONCLUSIVE",
-                        "feedback": _l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
-                        "basis": "session_ended",
-                        "private_reason": "session_ended",
-                        "allow_downstream": False,
-                        "device_executed": evidence.get("device_executed") is True,
-                    }
+            else:
+                recomputed = _l1_legacy.replay(
+                    recomputed_l1_plan, raw, receipt, completed=completed_at, deadline=l0_deadline,
+                    budget=config["l1_timeout_seconds"], outer=outer_deadline_f,
+                    cancellation=effective_cancelled_at, **inputs,
+                )
     else:
         raise ValueError("Unable to replay L1 screening decision from retained artifacts")
 
@@ -1328,7 +1264,8 @@ def _replay_l1(
         "attempt_id": attempt_id,
         "verdict": verdict,
         "feedback": feedback,
-        "allow_downstream": recomputed["allow_downstream"],
+        "allow_downstream": recomputed["allow_downstream"] and not inverted,
+        **({"timing": "unproven"} if inverted else {}),
         "basis": recomputed["basis"],
         "device_executed": recomputed["device_executed"],
         "public_report": expected_report,
@@ -1358,6 +1295,13 @@ def replay_screening_attempt_evidence(session_root: Path, attempt_path: str) -> 
             return _refuse("Attempt directory missing", attempt_path)
         plan, state, mode = _load_control(root)
         level, config = _effective_level(plan)
+        pending = state.get("pending")
+        if (level == "l1" and timing.versioned(config) and pending
+                and pending.get("path") == attempt_path):
+            attempt_id = pending["attempt_id"]
+            path = service_io.safe_path(root, f".private/precheck-{attempt_id}.json")
+            if _path_present(path):
+                timing.read_admission(root, attempt_id, _read_strict_private_object(path))
         record, is_unrun = _find_settled_attempt(state, attempt_path, mode=mode)
         recorded_assessment = _verify_observation(root, record, attempt_path, mode=mode)
         if level == "l0":

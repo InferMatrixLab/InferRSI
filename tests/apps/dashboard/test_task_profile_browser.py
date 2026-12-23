@@ -12,6 +12,23 @@ from tools.evidence.trace_view import ROOT, build, export
 pytest.importorskip("playwright.sync_api")
 
 
+def test_source_catalog_counts_only_registered_evidence(browser, tmp_path):
+    inventory = json.loads((ROOT / "tools/evidence/evidence_inventory.json").read_bytes())
+    data = build(ROOT)
+    data["sources"].append({"path": "trace/notes", "kind": "note", "files": 1})
+    out = tmp_path / "catalog"
+    export(data, out)
+    page = browser.new_page()
+    try:
+        page.goto((out / "index.html").as_uri())
+        page.locator('nav [data-page="sources"]').click()
+        assert page.locator("#catalog tbody tr").count() == len(data["sources"])
+        count = page.locator(".metric", has_text="证据清单").locator("b")
+        assert count.inner_text() == str(len(inventory["bundles"]))
+    finally:
+        page.close()
+
+
 def test_task_profile_keeps_parallel_reads_and_request_links(browser, tmp_path):
     profile = simulated_profile()
     reads = [s for s in profile["spans"] if s["component"] == "Read" and s["round"] == "R2"]

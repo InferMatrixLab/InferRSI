@@ -251,7 +251,10 @@ def _plan_stages(plan):
 
 
 def _stage_box_state(stage):
-    if not any(key.startswith("box_") for key in stage):
+    box = {key for key in stage if key.startswith("box_")}
+    if not box or (stage.get("cold_device_lease") and box == {"box_zygote", "box_resident"}
+                   and all(isinstance(stage[name], dict) and set(stage[name]) == {"enabled"}
+                           and stage[name]["enabled"] is False for name in box)):
         return None
     raw_mode = stage.get("box_enrollment_mode")
     if "box_adapter" in stage:

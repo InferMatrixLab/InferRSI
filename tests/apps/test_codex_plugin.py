@@ -237,7 +237,8 @@ def test_bundle_contains_all_declared_package_data(distribution):
         if path.is_file()
     }
     assert (
-        "knowledge/data/skill_library/systems/engines/splash/THIRD_PARTY_NOTICES" in expected
+        "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/sm90-sm100-operator-sol.json"
+        in expected
     )
     installed = {
         name.removeprefix("inferrsi/")
