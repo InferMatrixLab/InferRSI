@@ -15,6 +15,7 @@ from stream_pool_cpu import prepare_kv, task
 from inferrsi.harness.manager.stream_pool import admission
 from tests.fixtures.service_reuse import begin, settings, submit
 from tests.fixtures.service_reuse import campaign as campaign
+from tests.fixtures.stream_pool.host_boundary import reset_count
 
 INPUTS = os.environ.get("INFERRSI_KV_CPU_INPUTS")
 CUSTOM_MODULES = (
@@ -208,6 +209,126 @@ def assert_stops_before_replay(source, project, tmp_path, monkeypatch, *, reason
     assert "S0" not in raw and not result.exists()
     if reason is not None:
         assert raw["reason"] == reason
+
+
+@pytest.mark.parametrize("before,after", [
+    ("b or a", "a or b"), ("a and b", "b and a"),
+    ("self.b or self.a", "self.a or self.b"), ("self.a and self.b", "self.b and self.a"),
+])
+def test_boolean_operands_can_select_different_mutable_objects(
+    trees, tmp_path, monkeypatch, before, after,
+):
+    source, project = trees
+    path = source / kv.SCOPE[0]
+    reference = f"""class Scheduler:
+    def schedule(self):
+        a = self.a = [0]
+        b = self.b = [0]
+        alias = self.pick(a, b)
+        alias[0] = 1
+        if a[0]:
+            self.connector.reset_cache()
+
+    def pick(self, a, b) -> bool:
+        return {before}
+"""
+    if not before.startswith("self."):
+        reference = reference.replace("self.a = ", "").replace("self.b = ", "")
+        reference = reference.replace(" -> bool:", ":")
+    candidate = reference.replace(before, after)
+    assert (reset_count(reference), reset_count(candidate)) == (0, 1)
+    path.write_text(reference)
+    (project / "kv_cache" / path.name).write_text(candidate)
+    assert_stops_before_replay(source, project, tmp_path, monkeypatch,
+                               reason="unverified host call guard")
+
+
+def test_negated_plain_flags_allow_reordering_but_not_changed_truth(trees, tmp_path, monkeypatch):
+    source, project = trees
+    path = source / kv.SCOPE[0]
+    reference = """class Scheduler:
+    def __init__(self, enabled: bool, skipped: bool):
+        self.enabled = enabled
+        self.skipped = skipped
+
+    def schedule(self):
+        if not self.pick():
+            self.connector.reset_cache()
+
+    def pick(self) -> bool:
+        return self.enabled and not self.skipped
+"""
+    path.write_text(reference)
+    target = project / "kv_cache" / path.name
+    target.write_text(reference.replace("self.enabled and not self.skipped",
+                                        "not self.skipped and self.enabled"))
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    edit(project, "scheduler", "not self.skipped and", "not self.skipped or")
+    assert_stops_before_replay(source, project, tmp_path, monkeypatch,
+                               reason="unverified host call guard")
+
+
+@pytest.mark.parametrize("params,body", [
+    ("self", "if self.rows:\n            return self.rows\n        return []"),
+    ("self, *args", "return self.rows"),
+    ("self", "return self.nested()"),
+    ("self, n=1", "return self.rows if n == 0 else self.pick(n - 1)"),
+])
+@pytest.mark.parametrize("write", ["alias[0] = 1", "alias[:] = [1]"])
+def test_uncertain_receiver_alias_stops_before_replay(
+    trees, tmp_path, monkeypatch, params, body, write,
+):
+    source, project = trees
+    path = source / kv.SCOPE[0]
+    reference = f"""class Scheduler:
+    def schedule(self):
+        self.rows = [0]
+        alias = self.pick()
+        if self.rows[0]:
+            self.connector.reset_cache()
+
+    def pick({params}):
+        {body}
+
+    def nested(self):
+        if self.rows:
+            return self.rows
+        return []
+"""
+    path.write_text(reference)
+    candidate = reference.replace("alias = self.pick()", f"alias = self.pick()\n        {write}")
+    copied = candidate.replace("alias = self.pick()", "alias = list(self.pick())")
+    assert [reset_count(src) for src in (reference, copied, candidate)] == [0, 0, 1]
+    target = project / "kv_cache" / path.name
+    target.write_text(copied)
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    target.write_text(candidate)
+    assert_stops_before_replay(source, project, tmp_path, monkeypatch,
+                               reason="unverified host call guard")
+
+
+@pytest.mark.parametrize("field", ["self.rows[0]", "self.active"])
+def test_uncertain_helper_may_write_its_receiver(trees, tmp_path, monkeypatch, field):
+    source, project = trees
+    path = source / kv.SCOPE[0]
+    reference = f"""class Scheduler:
+    def schedule(self):
+        self.rows = [0]
+        self.active = 0
+        self.prepare()
+        if {field}:
+            self.connector.reset_cache()
+
+    def prepare(self):
+        if self.rows:
+            {field} = 0
+"""
+    candidate = reference.replace(f"            {field} = 0", f"            {field} = 1")
+    assert (reset_count(reference), reset_count(candidate)) == (0, 1)
+    path.write_text(reference)
+    (project / "kv_cache" / path.name).write_text(candidate)
+    assert_stops_before_replay(source, project, tmp_path, monkeypatch,
+                               reason="unverified host call guard")
 
 
 @pytest.mark.parametrize("call", [

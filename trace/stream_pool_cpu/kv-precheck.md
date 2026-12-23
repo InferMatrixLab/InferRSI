@@ -104,6 +104,18 @@ origins and then to other references to those origins. Passing two inputs
 to the same call does not establish that the inputs alias one another.
 A shallow copy can still share its elements.
 
+Python `and` and `or` can return an operand by identity. S0 preserves
+operand order when comparing helper results. It allows a two-flag swap
+only for a Boolean predicate whose known callers are unchanged and
+immediately negate every result. Both operands must read fields initialized
+once from Boolean parameters or the frozen request record's Boolean
+accessors. A return annotation alone cannot establish this property.
+
+If projection through an existing method is uncertain, its receiver and
+the receiver fields accessed through local helpers remain possible sources
+of aliases and writes. A changed input to a retained call's entry condition
+therefore stops admission even when the method has no explicit arguments.
+
 An unknown target or an unverified entry condition stops S0 before inventory,
 isolation probes or either replay. The controller records `INCONCLUSIVE`
 with `dispatch=stop` and issues no continuation receipt. This can pause

@@ -94,7 +94,9 @@ def admit(source, candidate, modules=SCOPE, *, targets=None):
         if targets is not None and (executable := executable_lines(after, lines)):
             targets[name] = executable
         changes[name] = after
-    kv_scope.validate_host(originals, changes)
+    request = source / "vllm/v1/request.py"
+    kv_scope.validate_host(originals, changes,
+                           request_source=request.read_bytes() if request.is_file() else None)
     return changes
 
 

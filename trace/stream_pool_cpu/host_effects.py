@@ -138,6 +138,29 @@ def _helper_arguments(args, positional, keywords):
     return bound
 
 
+def _receiver_sources(call, helpers):
+    """Include the bound object and the fields accessed by its implementation."""
+    if not isinstance(call.func, ast.Attribute):
+        return
+    receiver = call.func.value
+    yield receiver
+    if not isinstance(receiver, ast.Name) or receiver.id != "self":
+        return
+    pending = [helpers.get(call, helpers.get(_object_name(call.func)))]
+    seen, fields = set(), set()
+    while pending:
+        fn = pending.pop()
+        if fn is None or fn in seen:
+            continue
+        seen.add(fn)
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                    and node.value.id == "self" and node.attr not in fields):
+                fields.add(node.attr)
+                yield node
+                pending.append(helpers.get(_object_name(node)))
+
+
 def helper_returns(nodes, helpers):
     """Propagate argument origins through straight-line assignments on detached expressions.
 
@@ -158,13 +181,18 @@ def helper_returns(nodes, helpers):
             return call
         positional = [results.get(arg, arg) for arg in call.args]
         keywords = {kw.arg: results.get(kw.value, kw.value) for kw in call.keywords}
-        unknown = ast.BoolOp(op=ast.Or(), values=positional + list(keywords.values()))
         if isinstance(call.func, ast.Attribute):
             positional.insert(0, call.func.value)
+
+        def unknown():
+            uncertain.add(origin)
+            sources = [*call.args, *(kw.value for kw in call.keywords)]
+            sources.extend(_receiver_sources(call, helpers))
+            return ast.BoolOp(op=ast.Or(), values=[results.get(x, x) for x in sources])
+
         bound = _helper_arguments(helper.args, positional, keywords)
         if bound is None or helper in seen or len(seen) >= 16:
-            uncertain.add(origin)
-            return unknown
+            return unknown()
         seen.add(helper)
 
         class Resolve(ast.NodeTransformer):
@@ -191,11 +219,9 @@ def helper_returns(nodes, helpers):
             for target in targets:
                 for site, item, member in _alias_sources(target, value):
                     if member or not isinstance(site, ast.Name):
-                        uncertain.add(origin)
-                        return unknown
+                        return unknown()
                     bound[site.id] = item
-        uncertain.add(origin)
-        return unknown
+        return unknown()
 
     calls = [node for node in nodes if isinstance(node, ast.Call)
              and isinstance(node.func, (ast.Name, ast.Attribute, ast.Lambda))]
@@ -206,7 +232,7 @@ def helper_returns(nodes, helpers):
     return results, uncertain
 
 
-def _host_writes(method, returned, uncertain):
+def _host_writes(method, returned, uncertain, helpers):
     """Find aliases sharing a possible origin without merging independent call arguments."""
     parents, aliases, bindings, mutations = {}, {}, {}, []
     unconditional, sequences = set(method.body), set()
@@ -234,6 +260,8 @@ def _host_writes(method, returned, uncertain):
 
     for node in (n for statement in method.body for n in ast.walk(statement)):
         if node in uncertain:
+            for receiver in _receiver_sources(node, helpers):
+                mutate(node.func.value, node, receiver)
             for arg in [*node.args, *(kw.value for kw in node.keywords)]:
                 mutate(arg, node, arg)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
@@ -269,6 +297,9 @@ def _host_writes(method, returned, uncertain):
                     if isinstance(site, ast.Attribute) and isinstance(node, ast.Assign):
                         for owner in roots(site):
                             link(owner, roots(item, member))
+                            for other in targets:
+                                if isinstance(other, ast.Name):
+                                    link(owner, roots(other))
                     if isinstance(site, ast.Subscript) and isinstance(node, ast.Assign):
                         for owner in roots(site.value, True):
                             link(owner, roots(item, member or isinstance(site.slice, ast.Slice)))
@@ -371,17 +402,33 @@ def _conditions(method):
     yield from visit(method, ())
 
 
+def predicate_swap(original, candidate, fields):
+    """Compare two plain flag reads only at call sites consuming a truth value."""
+    def flags(fn):
+        if not isinstance(fn.returns, ast.Name) or fn.returns.id != "bool":
+            return None
+        body = [n for n in fn.body if not isinstance(n, ast.Expr)
+                or not isinstance(n.value, ast.Constant)]
+        if len(body) != 1 or not isinstance(body[0], ast.Return):
+            return None
+        value = body[0].value
+        if not isinstance(value, ast.BoolOp) or len(value.values) != 2:
+            return None
+        for term in value.values:
+            if isinstance(term, ast.UnaryOp) and isinstance(term.op, ast.Not):
+                term = term.operand
+            if not isinstance(term, ast.Attribute) or _object_name(term) not in fields:
+                return None
+        return type(value.op), tuple(map(ast.dump, value.values))
+
+    before, after = flags(original), flags(candidate)
+    return before is not None and after == (before[0], before[1][::-1])
+
+
 def result_key(helper, folded):
     """Summarize return expressions, their branch conditions and local definitions."""
     statements = [n for n in helper.body if not isinstance(n, ast.Expr)
                   or not isinstance(n.value, ast.Constant)]
-    if len(statements) == 1 and isinstance(statements[0], ast.Return):
-        value = statements[0].value
-        if isinstance(value, ast.BoolOp) and all(
-            isinstance(n, (ast.Name, ast.Load, ast.Attribute, ast.Not, ast.UnaryOp))
-            for term in value.values for n in ast.walk(term)
-        ):
-            return type(value.op).__name__, tuple(sorted(map(ast.dump, value.values)))
     if all(isinstance(n, (ast.Assign, ast.AnnAssign, ast.Return)) for n in statements):
         return ast.dump(helper)
     integers = {arg.arg for arg in helper.args.args if isinstance(arg.annotation, ast.Name)
@@ -389,7 +436,7 @@ def result_key(helper, folded):
     keys = []
     for node, path in _conditions(helper):
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Delete)):
-            if not any(isinstance(n, (ast.Name, ast.Subscript))
+            if not any(isinstance(n, (ast.Name, ast.Subscript, ast.Attribute))
                        and isinstance(n.ctx, (ast.Store, ast.Del)) for n in ast.walk(node)):
                 continue
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
@@ -443,7 +490,7 @@ def _guards(method, helpers, canonical, changed):
 
     mutable = uncertain - canonical.keys()
     mutable.update(site for site in uncertain if helpers.get(site) in changed)
-    for name, site, node in _host_writes(method, returned, mutable):
+    for name, site, node in _host_writes(method, returned, mutable, helpers):
         if isinstance(node, (ast.For, ast.comprehension)):
             value = node.iter
         elif isinstance(node, (ast.AnnAssign, ast.Assign)) and isinstance(site, ast.Name):

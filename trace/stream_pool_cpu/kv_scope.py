@@ -419,11 +419,43 @@ def _host_body(method, baseline, scope, functions, peers, fields, helpers,
                 require(name not in functions, "shadowed host function")
 
 
-def _affected_callers(contexts, edits, unchanged, wrappers):
+def _flag_fields(cls, *, frozen=False):
+    """Identify plain Boolean fields initialized once on the trusted record type."""
+    methods = {fn.name: fn for fn in cls.body if isinstance(fn, ast.FunctionDef)}
+    if "__init__" not in methods or "__getattribute__" in methods or cls.decorator_list:
+        return set()
+    init = methods["__init__"]
+    flags = {p.arg for p in init.args.args + init.args.kwonlyargs
+             if isinstance(p.annotation, ast.Name) and p.annotation.id == "bool"}
+    writes = Counter(n.attr for n in ast.walk(cls) if isinstance(n, ast.Attribute)
+                     and isinstance(n.value, ast.Name) and n.value.id == "self"
+                     and not isinstance(n.ctx, ast.Load))
+    result = set()
+    for stmt in init.body:
+        match stmt:
+            case ast.Assign(targets=[ast.Attribute(value=ast.Name(id="self"), attr=attr)]):
+                value = stmt.value
+            case _:
+                continue
+        if writes[attr] != 1 or attr in methods:
+            continue
+        if isinstance(value, ast.Name) and value.id in flags:
+            result.add(attr)
+        elif (frozen and isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+              and isinstance(value.func.value, ast.Name) and value.func.value.id == "self"
+              and (fn := methods.get(value.func.attr)) and isinstance(fn.returns, ast.Name)
+              and fn.returns.id == "bool"):
+            result.add(attr)
+    return result
+
+
+def _affected_callers(contexts, edits, unchanged, wrappers, predicates):
     """Close the reverse call graph before comparing guards, including recursive components."""
-    callers = {}
+    callers, values = {}, set()
     for method, (_, _, _, peers, _, local) in contexts.items():
         aliases = _aliases(method, rows=None)
+        negated = {n.operand for n in _nodes(method) if isinstance(n, ast.UnaryOp)
+                   and isinstance(n.op, ast.Not)}
         for node in _nodes(method):
             if not isinstance(node, ast.Call):
                 continue
@@ -437,6 +469,8 @@ def _affected_callers(contexts, edits, unchanged, wrappers):
                 continue
             if callee is not None:
                 callers.setdefault(callee, set()).add(method)
+                if node not in negated or method in edits:
+                    values.add(callee)
 
     def key(method, context, forwarding):
         _, _, functions, peers, _, _ = contexts[context]
@@ -452,7 +486,8 @@ def _affected_callers(contexts, edits, unchanged, wrappers):
                   if owner and owner.startswith("self.") and name not in used}
         return host_effects.result_key(normalized, folded)
 
-    affected = {fn for fn, old in edits.items() if key(fn, fn, wrappers) != key(old, fn, {})}
+    affected = {fn for fn, old in edits.items() if key(fn, fn, wrappers) != key(old, fn, {})
+                and (fn in values or fn not in callers or fn not in predicates)}
     pending = list(affected)
     while pending:
         for method in callers.get(pending.pop(), ()):
@@ -462,8 +497,13 @@ def _affected_callers(contexts, edits, unchanged, wrappers):
     return {fn: old for fn, old in (edits | unchanged).items() if fn in affected}
 
 
-def validate_host(originals, changes):
+def validate_host(originals, changes, *, request_source=None):
     modules, targets, wrappers = {}, {}, {}
+    predicates, request_flags = set(), set()
+    if request_source is not None:
+        for cls in ast.parse(request_source).body:
+            if isinstance(cls, ast.ClassDef) and cls.name == "Request":
+                request_flags = _flag_fields(cls, frozen=True)
     for path, data in originals.items():
         module = path.removesuffix(".py").replace("/", ".")
         source = ast.parse(data)
@@ -477,6 +517,12 @@ def validate_host(originals, changes):
     for path, (module, source, proposed) in modules.items():
         symbols = symtable.symtable(changes.get(path, originals[path]), path, "exec")
         peers = _host_receivers(source, targets)
+        record_flags = {cls.name: _flag_fields(cls) for cls in source.body
+                        if isinstance(cls, ast.ClassDef)}
+        imports_request = any(isinstance(n, ast.ImportFrom) and n.module == "vllm.v1.request"
+                              and not n.level
+                              and any(a.name == "Request" and not a.asname for a in n.names)
+                              for n in source.body)
         fields = {cls.name: {"self." + n.attr for n in ast.walk(cls)
                              if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
                              and n.value.id == "self" and not n.attr.startswith("__")}
@@ -513,10 +559,17 @@ def validate_host(originals, changes):
                     pending.add(method)
             elif ast.dump(baseline) != ast.dump(method):
                 edits[method] = baseline
+                flags = {"self." + field for field in record_flags.get(owner, ())}
+                if imports_request:
+                    for p in method.args.args:
+                        if isinstance(p.annotation, ast.Name) and p.annotation.id == "Request":
+                            flags.update(f"{p.arg}.{field}" for field in request_flags)
+                if flags and host_effects.predicate_swap(baseline, method, flags):
+                    predicates.add(method)
             else:
                 unchanged[method] = baseline
 
-    affected = _affected_callers(contexts, edits, unchanged, wrappers)
+    affected = _affected_callers(contexts, edits, unchanged, wrappers, predicates)
 
     def verify(method, baseline=None):
         symbols, owner, functions, peers, fields, helpers = contexts[method]
