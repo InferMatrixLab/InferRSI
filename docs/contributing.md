@@ -348,6 +348,12 @@ The ready test and installed-package jobs cover the declared minimum Python
 3.10 alongside Python 3.11. This matrix does not certify later Python releases
 or accelerator runtime compatibility.
 
+Each required Ready `installed-package` job also grades the pinned Φ-Bench
+CPU task in parallel with the pytest shards. After the isolated wheel smoke
+step, the grader uses a separate development environment. Both Python
+versions must execute and pass the task. The combined job has a 40-minute
+timeout. A hard timeout can prevent upload of the grading artifacts.
+
 Ready runs parallel pytest in three module groups per Python version. Each
 `ready-pytest-<python>-parallel-<group>` artifact contains JUnit and log output,
 plus the finished node IDs on success. The two required `full-check` jobs wait
