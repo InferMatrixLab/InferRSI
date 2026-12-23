@@ -4,8 +4,9 @@ import ast
 import json
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from string import Formatter
 
 COUNTS = {
     "num_hidden_layers", "num_layers", "num_attention_heads", "num_key_value_heads",
@@ -124,38 +125,132 @@ def _name(node):
     return ""
 
 
+def _command_settings(value, scope):
+    """Tokenize literal command fragments without applying candidate format operations.
+
+    Each nonliteral field occupies one opaque token. Preserve its expression so two
+    different substitutions cannot compare equal merely because both are dynamic.
+    """
+    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+        parts = [value.value]
+    elif isinstance(value, ast.JoinedStr):
+        parts = []
+        for part in value.values:
+            if isinstance(part, ast.Constant):
+                parts.append(part.value)
+            elif (isinstance(part.value, ast.Constant) and part.conversion == -1
+                  and part.format_spec is None):
+                parts.append(str(part.value.value))
+            else:
+                parts.append("$dynamic")
+    elif (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+          and value.func.attr == "format" and isinstance(value.func.value, ast.Constant)
+          and isinstance(value.func.value.value, str)):
+        parts = []
+        args = {str(i): arg for i, arg in enumerate(value.args)}
+        args.update({kw.arg: kw.value for kw in value.keywords if kw.arg})
+        index = 0
+        for text, field, spec, conversion in Formatter().parse(value.func.value.value):
+            parts.append(text)
+            if field is None:
+                continue
+            if not field:
+                field = str(index)
+                index += 1
+            arg = args.get(field)
+            if isinstance(arg, ast.Constant) and not spec and not conversion:
+                parts.append(str(arg.value))
+            else:
+                parts.append("$dynamic")
+    else:
+        return
+    expression = None
+    for setting in _arguments(shlex.split("".join(parts)), value.lineno, scope):
+        if "$dynamic" in setting.expression:
+            expression = expression or ast.dump(value)
+            setting = replace(setting, expression=expression)
+        yield setting
+
+
+def _assignments(node):
+    """Pair nested unpacking targets only when the positional correspondence is known."""
+    def unpack(target, value):
+        if not isinstance(target, (ast.Tuple, ast.List)):
+            yield target, value
+            return
+        known = (isinstance(value, (ast.Tuple, ast.List)) and len(target.elts) == len(value.elts)
+                 and not any(isinstance(elt, ast.Starred) for elt in target.elts + value.elts))
+        for index, item in enumerate(target.elts):
+            yield from unpack(item, value.elts[index] if known else node)
+
+    # An augmented assignment's operand alone cannot establish the resulting value.
+    value = node if isinstance(node, ast.AugAssign) else node.value
+    for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+        yield from unpack(target, value)
+
+
+def _literal_references(tree):
+    """Resolve a single preceding literal binding within its lexical scope.
+
+    A model argument and a temporary tensor may both use a name such as dtype.
+    Keep the binding local to its function and reject ambiguous reassignments.
+    """
+    owners = {tree: tree}
+    bindings = {}
+    for node in ast.walk(tree):
+        owner = owners[node]
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                             ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp,
+                             ast.GeneratorExp)):
+            owner = node
+        for child in ast.iter_child_nodes(node):
+            owners[child] = owner
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            key = (owner, node.id)
+            bindings[key] = bindings.get(key, 0) + 1
+        elif isinstance(node, ast.arg):
+            bindings[owner, node.arg] = 2
+    literals = {}
+    for owner in set(owners.values()):
+        if not isinstance(owner, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for stmt in owner.body:
+            if not isinstance(stmt, (ast.Assign, ast.AnnAssign)) or stmt.value is None:
+                continue
+            for target, value in _assignments(stmt):
+                if (isinstance(target, ast.Name) and bindings.get((owner, target.id)) == 1
+                        and isinstance(value, (ast.Constant, ast.Attribute))):
+                    literals[owner, target.id] = value
+    references = {}
+    for node, owner in owners.items():
+        if not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load):
+            continue
+        while owner is not tree and (owner, node.id) not in bindings:
+            owner = owners[owner]
+        value = literals.get((owner, node.id))
+        if value is not None and (value.lineno, value.col_offset) < (node.lineno, node.col_offset):
+            references[node] = value
+    return references
+
+
 def _python(source: bytes):
     """Keep dynamic expressions distinct so an unchanged binding remains neutral."""
     tree = ast.parse(source)
     result = []
-    # Only substitute a module-level literal with one syntactic binding. A reference
-    # to a mutable or shadowed name cannot establish the effective control value.
-    bindings = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            bindings[node.id] = bindings.get(node.id, 0) + 1
-        elif isinstance(node, ast.arg):
-            bindings[node.arg] = 2
-    constants = {
-        node.targets[0].id: node.value for node in tree.body
-        if isinstance(node, ast.Assign) and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Name) and bindings[node.targets[0].id] == 1
-        and isinstance(node.value, ast.Constant)
-    }
+    references = _literal_references(tree)
 
     def record(name, value, scope=""):
         key = _key(name)
-        if (key in _COMMANDS and isinstance(value, ast.Constant)
-                and isinstance(value.value, str)):
-            result.extend(_arguments(shlex.split(value.value), value.lineno, scope))
+        if key in _COMMANDS:
+            result.extend(_command_settings(value, scope))
         if key not in SETTINGS:
             return
-        literal = constants.get(value.id) if isinstance(value, ast.Name) else value
+        literal = references.get(value, value)
         if isinstance(literal, ast.Constant):
             fact = _literal(key, literal.value, value.lineno, scope)
-        elif (isinstance(value, ast.Attribute) and key in DTYPES
-              and _name(value.value) in {"torch", "np", "numpy", "tl"}):
-            fact = _literal(key, value.attr, value.lineno, scope)
+        elif (isinstance(literal, ast.Attribute) and key in DTYPES
+              and _name(literal.value) in {"torch", "np", "numpy", "tl"}):
+            fact = _literal(key, literal.attr, value.lineno, scope)
         elif (isinstance(value, (ast.List, ast.Tuple))
               and all(isinstance(item, ast.Constant) for item in value.elts)):
             fact = _literal(key, [item.value for item in value.elts], value.lineno, scope)
@@ -165,16 +260,19 @@ def _python(source: bytes):
 
     replaced_collections = set()
     for node in ast.walk(tree):
-        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and node.value is not None:
+            for target, rhs in _assignments(node):
+                # A scalar named dtype may describe an index tensor. Inspect uses
+                # at known model and service controls instead of the local binding.
+                if isinstance(target, ast.Name) and _key(target.id) == "dtype":
+                    continue
                 scope = ast.dump(target.value) if isinstance(
                     target, (ast.Attribute, ast.Subscript)
                 ) else ""
-                record(_name(target), node.value, scope)
-                if (isinstance(node.value, ast.Subscript)
-                        and ast.unparse(target) == ast.unparse(node.value.value)):
-                    replaced_collections.add(node.value)
+                record(_name(target), rhs, scope)
+                if (isinstance(rhs, ast.Subscript)
+                        and ast.unparse(target) == ast.unparse(rhs.value)):
+                    replaced_collections.add(rhs)
         elif isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values):
                 if isinstance(key, ast.Constant) and isinstance(key.value, str):
@@ -184,6 +282,9 @@ def _python(source: bytes):
             if name in {"system", "run", "Popen", "check_call", "check_output"} and node.args:
                 record("command", node.args[0], name)
             for kw in node.keywords:
+                if name == "set_float32_matmul_precision" and kw.arg == "precision":
+                    record("matmul_precision", kw.value, name)
+                    continue
                 if kw.arg == "dtype" and name not in {
                     "LLM", "EngineArgs", "AsyncEngineArgs", "ModelConfig", "from_pretrained",
                     "load_model", "set_default_dtype", "dict", "update",
@@ -197,6 +298,11 @@ def _python(source: bytes):
             if name in {"putenv", "setenv"} and len(node.args) >= 2:
                 if isinstance(node.args[0], ast.Constant):
                     record(str(node.args[0].value), node.args[1], name)
+            if (name == "setdefault" and isinstance(node.func, ast.Attribute)
+                    and ast.unparse(node.func.value) == "os.environ" and len(node.args) == 2
+                    and isinstance(node.args[0], ast.Constant)):
+                # An inherited variable takes precedence over the proposed default.
+                record(str(node.args[0].value), node, "os.environ")
             if name in {"prune_heads", "prune_experts", "skip_layers"}:
                 if node.args and isinstance(node.args[0], ast.Dict):
                     if node.args[0].keys:
@@ -216,15 +322,18 @@ def _python(source: bytes):
                     for kw in node.keywords:
                         if kw.arg == "dtype":
                             record(role, kw.value, receiver)
-                    if (node.args and isinstance(node.args[0], ast.Attribute)
-                            and _name(node.args[0].value) == "torch"):
+                    if node.args and (
+                        (isinstance(node.args[0], ast.Attribute)
+                         and _name(node.args[0].value) == "torch")
+                        or isinstance(node.args[0], ast.Name) and node.args[0].id == "dtype"
+                    ):
                         record(role, node.args[0], receiver)
         elif isinstance(node, (ast.List, ast.Tuple)):
             if any(isinstance(elt, ast.Constant) and isinstance(elt.value, str)
                    and elt.value.startswith("-") for elt in node.elts):
                 words = []
                 for elt in node.elts:
-                    literal = constants.get(elt.id) if isinstance(elt, ast.Name) else elt
+                    literal = references.get(elt, elt)
                     words.append(str(literal.value) if isinstance(literal, ast.Constant)
                                  else "$" + ast.dump(elt))
                 result.extend(_arguments(words, node.lineno))

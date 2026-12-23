@@ -453,13 +453,16 @@ def scan_handoff(inputs, deadline, cancellation, *, options):
             return {"status": "input_changed"}
     except (OSError, ValueError):
         return {"status": "input_changed"}
-    return {
+    receipt = {
         "handoff_version": l1_gate.HANDOFF_VERSION, "raw_status": "INCOMPLETE",
         "attempt_id": options["attempt_id"], "workload_id": options["workload_id"],
         "baseline_id": baseline_id, "snapshot_id": snapshot_id, "rules_version": version,
         "deadline": deadline, "completed_at": time.time(), "findings": [],
         "status": "scan_incomplete", "cleanup_verified": True,
     }
+    if "precision_policy" in options:
+        receipt.update(passed=False, coverage_errors=["scan_incomplete", "s0_precision_unresolved"])
+    return receipt
 
 
 def reap_abandoned(root):

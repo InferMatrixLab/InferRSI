@@ -66,6 +66,7 @@ def admit(config, handoff, **bindings):
     if decision["action"] == "wait":
         gaps = handoff.get("coverage_errors")
         precision_gap = isinstance(gaps, list) and "s0_precision_unresolved" in gaps
+        interrupted = handoff.get("status") == "scan_incomplete"
         scope = (isinstance(route, dict) and route.get("unclassified_files") == []
                  and isinstance(route.get("matched_buckets"), list)
                  and bool(route["matched_buckets"])
@@ -75,7 +76,8 @@ def admit(config, handoff, **bindings):
         if precision_gap:
             scope = (scope and handoff.get("status") is None
                      and handoff.get("cleanup_verified") is True)
-            decision["private_reason"] = "s0_precision_unresolved"
+            decision["private_reason"] = ("scan_incomplete" if interrupted
+                                          else "s0_precision_unresolved")
             if scope:
                 plan = _precision_probe_plan(config, handoff)
                 if plan is not None:
@@ -85,8 +87,7 @@ def admit(config, handoff, **bindings):
                 **decision, "action": "settle", "verdict": "INCONCLUSIVE",
                 "feedback": gate.L1_FEEDBACK["INCONCLUSIVE"], "device_executed": False,
                 "basis": "s0_coverage", "allow_downstream": scope or (
-                    not precision_gap and handoff.get("status") == "scan_incomplete"
-                    and handoff.get("cleanup_verified") is True
+                    interrupted and handoff.get("cleanup_verified") is True
                 ),
             }
     if "l1_plan" not in decision:

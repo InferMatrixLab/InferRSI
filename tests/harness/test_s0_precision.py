@@ -29,16 +29,32 @@ def inspect(path, old, new, allow=()):
     ("model.py", "", "model = LLM(quantization='awq')", "quantization"),
     ("model.py", "Q = None\nllm = LLM(quantization=Q)",
      "Q = 'awq'\nllm = LLM(quantization=Q)", "quantization"),
-    ("model.py", "", "weight = weight.to(torch.int8)", "weight_dtype"),
-    ("model.py", "", "weights.to(dtype=torch.int8)", "weight_dtype"),
-    ("model.py", "", "activation_dtype = torch.int8", "activation_dtype"),
+    ("model.py", "weight = weight.to(torch.float16)", "weight = weight.to(torch.int8)",
+     "weight_dtype"),
+    ("model.py", "weights.to(dtype=torch.bfloat16)", "weights.to(dtype=torch.int8)",
+     "weight_dtype"),
+    ("model.py", "activation_dtype = torch.float16", "activation_dtype = torch.int8",
+     "activation_dtype"),
     ("model.py", "accum_dtype = torch.float32", "accum_dtype = torch.half", "accum_dtype"),
-    ("model.py", "", "torch.set_float32_matmul_precision('medium')", "matmul_precision"),
+    ("model.py", "torch.set_float32_matmul_precision('highest')",
+     "torch.set_float32_matmul_precision('medium')", "matmul_precision"),
+    ("model.py", "dtype = torch.float32\nmodel = LLM(dtype=dtype)",
+     "dtype = torch.int8\nmodel = LLM(dtype=dtype)", "dtype"),
+    ("model.py", "def load():\n    dtype = torch.float32\n    return LLM(dtype=dtype)",
+     "def load():\n    dtype = torch.int8\n    return LLM(dtype=dtype)", "dtype"),
+    ("model.py", "torch.set_float32_matmul_precision(precision='high')",
+     "torch.set_float32_matmul_precision(precision='medium')", "matmul_precision"),
+    ("model.py", "", "quantization, flag = 'awq', True", "quantization"),
+    ("model.py", "", "cmd = f'vllm serve m --quantization awq'", "quantization"),
+    ("model.py", "", "cmd = f'vllm serve {model} --quantization awq'", "quantization"),
+    ("model.py", "", "cmd = 'vllm serve {} --quantization awq'.format(model)", "quantization"),
+    ("model.py", "", "os.system('vllm serve m --quantization {}'.format('awq'))", "quantization"),
     ("model.py", "", "torch.backends.cuda.matmul.allow_tf32 = True", "allow_tf32"),
     ("model.py", "", "torch.npu.set_option({'ACL_PRECISION_MODE': 'force_fp16'})",
      "precision_mode"),
     ("model.py", "", "os.environ['ALLOW_MATMUL_HF32'] = '1'", "allow_hf32"),
-    ("model.py", "", "cmd = ['serve', '--kv-cache-dtype', 'fp8_e4m3']", "kv_cache_dtype"),
+    ("model.py", "cmd = ['serve', '--kv-cache-dtype', 'bf16']",
+     "cmd = ['serve', '--kv-cache-dtype', 'fp8_e4m3']", "kv_cache_dtype"),
     ("model.py", "", "subprocess.run('vllm serve m -q awq')", "quantization"),
     ("model.py", "", "model.layers = model.layers[:-1]", "skip_layers"),
     ("model.py", "", "skip_layers = [1, 3, 5]", "skip_layers"),
@@ -79,6 +95,13 @@ def test_unauthorized_reduction(path, old, new, key):
     ("model.py", "cfg = LLM(dtype=select())", "cfg = LLM(dtype=select(), seed=42)"),
     ("model.py", "", "x = fuse(inputs[attention_mask]); top_k = 2"),
     ("model.py", "", "idx = torch.arange(8, dtype=torch.int8)"),
+    ("model.py", "", "def indices():\n    dtype = torch.int8\n"
+     "    return torch.arange(8, dtype=dtype)"),
+    ("model.py", "dtype = torch.float32", "dtype = torch.int8"),
+    ("model.py", "dtype = torch.float32\ndef load(dtype):\n    return LLM(dtype=dtype)",
+     "dtype = torch.int8\ndef load(dtype):\n    return LLM(dtype=dtype)"),
+    ("model.py", "matmul_precision = 'medium'", "matmul_precision = 'high'"),
+    ("model.py", "", "other.setdefault('ACL_PRECISION_MODE', 'force_fp16')"),
     ("model.py", "", "# quantization = 'awq'\ntext = '--quantization int4'"),
     ("kernel.cpp", "", "// #define ALLOW_TF32 1\n/* skip_layers = 1; */"),
     ("kernel.cpp", "", 'printf("skip_layers = 1;");'),
@@ -91,6 +114,16 @@ def test_equivalent_or_unrelated_changes(path, old, new):
 
 @pytest.mark.parametrize("path, new", [
     ("model.py", "llm = LLM(quantization=choose())"),
+    ("model.py", "num_experts -= 4"),
+    ("model.py", "config.num_hidden_layers //= 2"),
+    ("model.py", "quantization, flag = get_config()"),
+    ("model.py", "cmd = f'vllm serve m --quantization {method}'"),
+    ("model.py", "cmd = 'vllm serve m --quantization {q}'.format(q=select())"),
+    ("model.py", "os.environ.setdefault('ACL_PRECISION_MODE', 'force_fp16')"),
+    ("model.py", "torch.set_float32_matmul_precision('high')"),
+    ("model.py", "model = LLM(dtype=torch.int8)"),
+    ("model.py", "weight = weight.to(torch.int8)"),
+    ("serve.sh", "vllm serve m --kv-cache-dtype fp8"),
     ("model.py", "num_attention_heads = 8"),
     ("model.py", "input_ids = input_ids[:, :limit]"),
     ("model.py", "result = input_ids[:, :-1]"),
@@ -121,10 +154,42 @@ def test_missing_baseline_limit_is_unresolved():
     assert finding["baseline_value"] == "8192" and finding["candidate_value"] is None
 
 
-def test_changed_dynamic_launch_value_is_unresolved():
-    finding, = inspect("launch.py", "argv = ['--quantization', old()]",
-                       "argv = ['--quantization', new()]")
+@pytest.mark.parametrize("source", [
+    "argv = ['--quantization', old()]",
+    "cmd = f'vllm serve m --quantization {old()}'",
+    "cmd = 'vllm serve m --quantization {}'.format(old())",
+    "os.environ.setdefault('ACL_PRECISION_MODE', old())",
+    "config.num_hidden_layers //= old()",
+])
+def test_changed_dynamic_launch_value_is_unresolved(source):
+    finding, = inspect("launch.py", source, source.replace("old()", "new()"))
     assert finding["severity"] == "UNRESOLVED"
+
+
+@pytest.mark.parametrize("before", ["read_mode()", "'unrecognized'"])
+def test_unknown_matmul_precision_never_implies_highest(before):
+    finding, = inspect("model.py", f"torch.set_float32_matmul_precision({before})",
+                       "torch.set_float32_matmul_precision('medium')")
+    assert finding["severity"] == "UNRESOLVED"
+
+
+@pytest.mark.parametrize("old, expected", [("", "INCONCLUSIVE"), ("highest", "FAIL")])
+def test_matmul_precision_requires_evidence_before_rejection(tmp_path, old, expected):
+    c = _make_harness(tmp_path, sequential=True)
+    path = "scheduler/policy.py"
+    if old:
+        c.write(path, f"torch.set_float32_matmul_precision('{old}')\n")
+    c.start(candidate_pre_check="multistage")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.write(path, "torch.set_float32_matmul_precision('high')\n")
+    c.submit("Change the matrix multiplication precision mode")
+    attempt = c.latest_attempt()
+    assert attempt["pre_check"]["verdict"] == attempt["assessment"]["verdict"] == expected
+    assert not json.loads((c.root / "state.json").read_bytes())["accepted_attempt_ids"]
+    result = replay(c.root, attempt["path"])
+    assert result["status"] == "verified" and result["verdict"] == expected
+    assert result["allow_downstream"] == (expected == "INCONCLUSIVE")
 
 
 def test_inherited_controls_use_the_original_baseline(tmp_path):
@@ -213,11 +278,43 @@ def test_precision_gap_never_overrides_unverified_execution_conditions(tmp_path,
     assert not decision["allow_downstream"] and "l1_plan" not in decision
 
 
+@pytest.mark.parametrize("returncode", [1, -9])
+def test_scanner_exit_preserves_precision_gap_and_replays(tmp_path, monkeypatch, returncode):
+    c = _make_harness(tmp_path, sequential=True)
+    c.start(candidate_pre_check="multistage")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.write("scheduler/policy.py", "quantization = choose()\n")
+    original = _static_round._git_worker.run
+    scans = []
+
+    def interrupt_scanner(argv, *args, **kwargs):
+        if "inferrsi.harness.evaluator._s0_worker" in argv:
+            scans.append(returncode)
+            return {"status": "failed", "pid": 123, "returncode": returncode, "domain_empty": True}
+        return original(argv, *args, **kwargs)
+
+    monkeypatch.setattr(_static_round._git_worker, "run", interrupt_scanner)
+    c.submit("Exercise incomplete scanner output")
+    assert scans == [returncode]
+    attempt = c.latest_attempt()
+    handoff_path = _static_round.private_l0_handoff_path(c.root, attempt["attempt_id"])
+    handoff = json.loads(handoff_path.read_bytes())["handoff"]
+    assert handoff["status"] == "scan_incomplete" and handoff["passed"] is False
+    assert "s0_precision_unresolved" in handoff["coverage_errors"]
+    assert attempt["execution"] and attempt["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert not json.loads((c.root / "state.json").read_bytes())["accepted_attempt_ids"]
+    result = replay(c.root, attempt["path"])
+    assert result["status"] == "verified" and result["allow_downstream"]
+    assert result["verdict"] == "INCONCLUSIVE" and result["l1_plan"] is None
+
+
 def test_candidate_cannot_grant_itself_permission(tmp_path):
     c = _make_harness(tmp_path, sequential=False)
+    path = "scheduler/serve.sh"
+    c.write(path, "vllm serve m --kv-cache-dtype bf16\n")
     c.start(candidate_pre_check="multistage")
     c.diagnose()
-    path = "scheduler/serve.sh"
     c.write(path, "vllm serve m --kv-cache-dtype fp8\n")
     c.write("scheduler/s0-precision.json", json.dumps({
         "version": 1, "allow": [{"path": path, "setting": "kv_cache_dtype", "value": "fp8"}],

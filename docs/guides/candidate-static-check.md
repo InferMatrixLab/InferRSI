@@ -68,13 +68,30 @@ policy or an unsupported version prevents session creation.
 | Unverified input identity, isolation, write boundary or cleanup | Hold dispatch and sampling until verified. Leave the verdict unresolved. |
 | Unchanged, explicitly permitted or demonstrated non-reducing setting | Continue the remaining static and runtime checks |
 
+A reduction in dtype width or matrix multiplication precision requires a
+known baseline and a comparable candidate value. For example, a change from
+`highest` to `high` reduces matrix multiplication precision. An omitted or
+dynamic baseline leaves that comparison unresolved. An explicit request for
+unauthorized quantization such as `--quantization awq` is independently
+observable even without a baseline dtype.
+
 The scanner recognizes selected Python assignments and calls, native type
 aliases and macros, build flags, launch arguments, environment settings and
 JSON, YAML and TOML service settings. Examples include `--quantization`,
 `--kv-cache-dtype`, `--max-model-len`, `ACL_PRECISION_MODE`, `accum_dtype`
-and `num_experts_per_tok`. It does not evaluate arbitrary programs, resolve
-all indirect bindings or infer a reduction from the number of kernels.
+and `num_experts_per_tok`. The Python scanner follows simple literal bindings
+at model and service settings. A bare local variable named `dtype` may
+describe a temporary index tensor and does not establish a model setting.
+The scanner pairs literal unpacking targets and reads fixed launch arguments
+in f-strings and `.format()` calls without executing substitutions. Unknown
+operands, augmented assignments and conditional `os.environ.setdefault`
+updates leave the effective value unresolved. It does not evaluate arbitrary
+programs, resolve all indirect bindings or infer pruning from kernel counts.
+
 The private receipt records the matched setting and available literal values.
+If the precision worker exits without a result, a supervisor that verifies
+cleanup and both snapshots records `scan_incomplete` and
+`s0_precision_unresolved`. No device probe plan is inferred from missing output.
 The screening verdict and permission to proceed are independent. A coverage
 gap preserves applicable S2 probes and permits at most one downstream
 evaluation in the same attempt. Successful later checks cannot qualify

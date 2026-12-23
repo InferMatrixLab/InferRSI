@@ -60,15 +60,13 @@ def _reduction(key: str, old: str | None, new: str | None) -> bool | None:
         return int(new) < int(old)
     if key in DTYPES:
         before, after = _BITS.get(old), _BITS.get(new)
-        if before and after and before != after:
+        if before is None or after is None:
+            return None
+        if before != after:
             return after < before
         if any(old in aliases and new in aliases for aliases in (
             {"fp16", "float16", "half"}, {"bf16", "bfloat16"}, {"fp32", "float32", "float"},
         )):
-            return False
-        if after and after <= 8 and not before:
-            return True
-        if after in (32, 64) and not before:
             return False
         return None
     if key in QUANTIZATION:
@@ -97,8 +95,8 @@ def _reduction(key: str, old: str | None, new: str | None) -> bool | None:
             return False
     if key == "matmul_precision":
         ranks = {"medium": 0, "high": 1, "highest": 2}
-        if new in ranks:
-            return ranks[new] < ranks.get(old, 2)
+        if old in ranks and new in ranks:
+            return ranks[new] < ranks[old]
     return None
 
 
