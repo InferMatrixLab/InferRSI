@@ -769,10 +769,12 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         parser_class=parser_class, historical=historical, entry_protocol=entry_protocol,
     )
     from ..workflows.video_quality import register as add_video_quality_parser
+    from .corsi import add_parser as add_corsi_parser
     from .evaluate import add_parser as add_evaluate_parser
     from .profile import add_parser as add_profile_parser
 
     add_profile_parser(commands)
+    add_corsi_parser(commands)
     add_evaluate_parser(commands)
     add_video_quality_parser(commands)
     _search_arguments(commands)
