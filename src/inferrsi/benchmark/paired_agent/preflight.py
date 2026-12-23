@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
-from .cards import Card, Sealed, Source, Span, check_pin, finite, lineage
+from .cards import Card, Sealed, Source, Span, check_pin, digest, finite, lineage
 
 
 @dataclass(frozen=True)
@@ -116,9 +117,54 @@ class Pair:
 
 
 @dataclass(frozen=True)
+class Registration:
+    """The same content-derived registration travels with every assignment."""
+
+    size: int
+    seed: int
+    conditions: Conditions
+    pin: str
+
+
+@dataclass(frozen=True)
 class Assignment:
     pair: Pair
     first: str
+    registration: Registration | None = None
+
+
+def _batch_pin(pairs: tuple[Pair, ...], order: list[str], seed: int) -> str:
+    """Bind the ordered rows after preflight has checked all seals and source graphs."""
+    source_pins: dict[int, str] = {}
+
+    def pin(value) -> str:
+        data = json.dumps(value, default=encode, sort_keys=True, separators=(",", ":"),
+                          allow_nan=False)
+        return digest(data.encode())
+
+    def source_pin(source: Source) -> str:
+        # Shared ancestors can have exponentially many paths. Visit each node
+        # once, keeping its process-local identity out of the serialized data.
+        key = id(source)
+        if key not in source_pins:
+            parents = []
+            for parent in source.parents:
+                parents.append(source_pin(parent))
+            source_pins[key] = pin((source.identity, source.revision, source.content.pin, parents))
+        return source_pins[key]
+
+    def encode(value):
+        if isinstance(value, Sealed):
+            return value.pin
+        if isinstance(value, bytes):
+            return digest(value)
+        if isinstance(value, frozenset):
+            return sorted(value)
+        if isinstance(value, Source):
+            return source_pin(value)
+        return {field.name: getattr(value, field.name) for field in fields(value)}
+
+    return pin((seed, order, pairs))
 
 
 def freeze(pairs: tuple[Pair, ...], conditions: Conditions, plugin: Installation, *,
@@ -140,4 +186,25 @@ def freeze(pairs: tuple[Pair, ...], conditions: Conditions, plugin: Installation
                 roots.add(root)
     order = ["A", "B"] * (size // 2)
     random.Random(seed).shuffle(order)
-    return tuple(Assignment(pair, first) for pair, first in zip(pairs, order))
+    registration = Registration(size, seed, conditions, _batch_pin(pairs, order, seed))
+    return tuple(Assignment(pair, first, registration) for pair, first in zip(pairs, order))
+
+
+def verify_ledger(ledger: tuple[Assignment, ...]) -> Conditions:
+    """Reconstruct the registered stratum before using any row as evidence."""
+    if not ledger or not isinstance(ledger[0].registration, Registration):
+        raise ValueError("Missing assignment registration. Replay older ledgers at their revision.")
+    registered = ledger[0].registration
+    if registered.size != len(ledger) or any(r.registration != registered for r in ledger):
+        raise ValueError("Incomplete or mixed assignment ledger")
+
+    # The B probe carries the installation. Reuse the original eligibility,
+    # isolation and order checks, then compare against the preserved binding.
+    copies = ledger[0].pair.b.probe.copies
+    if len(copies) != 1:
+        raise ValueError("Missing or ambiguous registered installation")
+    expected = freeze(tuple(r.pair for r in ledger), registered.conditions, copies[0],
+                      size=registered.size, seed=registered.seed)
+    if ledger != expected:
+        raise ValueError("Changed assignment ledger")
+    return registered.conditions
