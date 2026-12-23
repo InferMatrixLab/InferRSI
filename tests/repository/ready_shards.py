@@ -18,9 +18,9 @@ ANCHOR = (
 def shard_for(nodeid):
     # Keep modules together. These expensive suites balance the smaller directories.
     path = nodeid.partition("::")[0]
-    if path.startswith("tests/apps/test_indexer_") or path in (
-        "tests/apps/test_project_service_reuse.py",
-        "tests/benchmark/test_benchmark_compare.py",
+    if (
+        path.startswith("tests/apps/test_indexer_")
+        or path == "tests/apps/test_project_service_reuse.py"
     ):
         return "other"
     if path.startswith(("tests/apps/", "tests/repository/")):
