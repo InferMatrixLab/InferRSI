@@ -472,6 +472,22 @@ def test_l1_recovery_replays_only_the_committed_probe_plan(
     assert c.run(manager.RecoverSession)["latest_observation"] == observation
 
 
+def test_sequential_quality_after_measurement_rejects_faster_bad_candidate(one_shot):
+    c = one_shot
+    c.start(quality_order="after_performance", repetitions=2)
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    rejected = c.submit("broken", 20, correct=False)
+    assessment = rejected["latest_observation"]["assessment"]
+    assert assessment["verdict"] == "FAIL" and assessment["quality_passed"] is False
+    assert rejected["best"]["kind"] == "baseline"
+    c.submit("good", 12)
+    final = c.run(manager.FinalizeSession, reason="Retest selected source")["final"]
+    assert final["assessment"]["verdict"] == "PASS"
+    assert c.events() == [[phase, name] for name in ("A", "broken", "good", "good")
+                          for phase in ("measure", "measure", "quality")]
+
+
 @pytest.mark.parametrize(
     ("c_metric", "c_verdict"), [(11, "FAIL"), (12, "FAIL"), (None, "INCONCLUSIVE")],
 )
