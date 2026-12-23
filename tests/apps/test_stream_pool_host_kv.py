@@ -291,6 +291,32 @@ def test_existing_call_cannot_lose_an_early_exit(trees, replacement):
         kv.admit(source, project)
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_conditional_return_and_complementary_branch(trees, reverse):
+    source, project = trees
+    scheduler = source / kv.SCOPE[0]
+    branch = "if blocks:\n            self.connector.reset_cache()"
+    early = "if not blocks:\n            return\n        self.connector.reset_cache()"
+    before, after = (early, branch) if reverse else (branch, early)
+    scheduler.write_text(scheduler.read_text().replace("return blocks", before))
+    shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
+    edit(project, "scheduler", before, after)
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    edit(project, "scheduler", after, after.replace("blocks", "not blocks"))
+    with pytest.raises(admission.MissingEvidence):
+        kv.admit(source, project)
+
+
+def test_local_operations_do_not_require_path_equivalence(trees, monkeypatch):
+    source, project = trees
+    edit(project, "scheduler", "return blocks",
+         "items = list(blocks)\n        if items:\n            items.reverse()\n"
+         "        return items")
+    monkeypatch.setattr(kv.kv_scope.host_effects, "_host_paths",
+                        lambda *_: pytest.fail("nonlocal call"))
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+
+
 @pytest.mark.parametrize("body,before,after", [
     ("if blocks:\n    if blocks[0]:\n        return\nCALL", "return", "pass"),
     ("if not blocks:\n    pass\nelif blocks[0]:\n    return\nCALL", "return", "pass"),
@@ -656,6 +682,48 @@ def test_dispatch_requires_verified_coverage_gap(tmp_path, monkeypatch, reason, 
         assert not result.exists()
 
 
+def test_line_targets_include_only_changed_executable_statements():
+    source = b"# header\nclass Queue:\n    def pop(self):\n        # note\n        return []\n"
+    assert kv.executable_lines(source, {1, 2, 3, 4, 5}) == [5]
+    assert not kv.executable_lines(source, {1, 2, 3, 4})
+
+
+@pytest.mark.parametrize("observed", [None, {}, {"a": [True]}, {"a": [3]}, {"a": [1, 1]}])
+def test_line_observations_distinguish_gaps_from_invalid_reports(observed):
+    targets = {"a": [1, 2]}
+    assert kv._covered(targets, targets)
+    assert not kv._covered(targets, {"a": [1]})
+    with pytest.raises(admission.MissingEvidence):
+        kv._covered(targets, observed)
+
+
+def test_recorded_interactions_allow_independent_batches_and_preserve_token_order():
+    def record(events):
+        def reset(reset_connector):
+            return not reset_connector or engine.connector.reset_cache()
+
+        sink = SimpleNamespace(accept_tokens=lambda req, tokens: True)
+        engine = SimpleNamespace(connector=None, reset_prefix_cache=reset,
+                                 structured_output_manager=sink)
+        proxy = kv.pressure.Boundary(engine)
+        for key, tokens in events:
+            assert engine.structured_output_manager.accept_tokens(
+                SimpleNamespace(request_id=key), tokens,
+            )
+        result = proxy.observe()
+        assert engine.connector is None and engine.structured_output_manager is sink
+        return {"boundary": result}
+
+    reference = record([("A", [1, 2]), ("B", [3])])
+    kv._boundary(reference | {"outputs": {"A": [1, 2], "B": [3]}}, None)
+    kv._boundary(record([("B", [3]), ("A", [1]), ("A", [2])]), reference)
+    with pytest.raises(admission.MissingEvidence, match="output interaction"):
+        kv._boundary(record([("A", [2, 1]), ("B", [3])]), reference)
+    with pytest.raises(admission.MissingEvidence, match="reset"):
+        reference["boundary"]["resets"][0][-1] = 1
+        kv._boundary(reference, None)
+
+
 @pytest.mark.parametrize("mapping,gap,reason", [
     ("alias", "rows", "block_alias"),
     ("alias", "computed", "block_alias"),
@@ -673,7 +741,8 @@ def test_dispatch_requires_verified_coverage_gap(tmp_path, monkeypatch, reason, 
 ])
 def test_managed_gap_checks_logical_ownership(tmp_path, campaign, mapping, gap, reason):
     protocol = tmp_path / "protocol"
-    for name in ("host_kv", "kv_scope", "kv_precheck", "pressure", "replay", "task"):
+    modules = ("host_kv", "host_effects", "kv_scope", "kv_precheck", "pressure", "replay", "task")
+    for name in modules:
         shutil.copy(task.HERE / f"{name}.py", protocol)
     shutil.copy(Path(__file__).parents[1] / "fixtures/stream_pool/host_ownership.py", protocol)
     config = settings()
@@ -761,6 +830,34 @@ def test_real_connector_effect_stops_before_replay(tmp_path, prepared, monkeypat
 
 
 @pytest.mark.skipif(not INPUTS, reason="opt-in isolated vLLM CPU environment")
+@pytest.mark.parametrize("change,reason,dispatch", [
+    ("dead_branch", "insufficient_coverage", "continue"),
+    ("ignored_reset_result", "unverified connector reset", "stop"),
+])
+def test_real_host_coverage_and_boundary(tmp_path, prepared, change, reason, dispatch):
+    project = shutil.copytree(prepared / "project", tmp_path / "candidate")
+    if change == "dead_branch":
+        edit(project, "scheduler", "        self.current_step += 1\n",
+             "        if self.current_step < 0:\n            unused = 1\n"
+             "        self.current_step += 1\n")
+    else:
+        edit(project, "scheduler", "return reset_successful", "return True")
+    result = tmp_path / "result.json"
+    run = subprocess.run([sys.executable, "-I", "-B", prepared / "protocol/host_kv.py",
+                          project, INPUTS, result, "--continue-on-coverage"], timeout=600)
+    raw = json.loads((tmp_path / "kv-observations.json").read_bytes())
+    assert (raw["S2"], raw["reason"], raw["dispatch"]) == ("INCONCLUSIVE", reason, dispatch)
+    assert raw["candidate"]["audit"]["complete"]
+    if dispatch == "continue":
+        assert run.returncode == 0
+        assert json.loads(result.read_bytes()) == dict(
+            status="completed", screening="INCONCLUSIVE", dispatch=dispatch, reason=reason,
+        )
+    else:
+        assert run.returncode == 2 and not result.exists()
+
+
+@pytest.mark.skipif(not INPUTS, reason="opt-in isolated vLLM CPU environment")
 @pytest.mark.parametrize("fault", [
     None, "block_alias", "shared_prefix_write", "active_block_reclaimed", "resume_mapping",
     "double_release", "free_queue_leak", "stale_cache", "batch_budget", "runner_mapping",
@@ -801,7 +898,8 @@ def test_real_host_project(tmp_path, prepared, fault):
             rows = raw[role]["observations"]["cases"]
             assert [row["case"] for row in rows] == [
                 "chunk", "release", "shared", "cancel", "priority", "arrival", "mixed", "reuse",
-                "eviction", "serial", "pressure",
+                "eviction", "boundary_mixed", "long_chunk", "shared_readers", "cancel_peer",
+                "prefix_divergence", "serial", "pressure",
             ]
             by_case = {row["case"]: row for row in rows}
             assert by_case["priority"]["first"] == by_case["arrival"]["first"] == "B"
@@ -809,4 +907,11 @@ def test_real_host_project(tmp_path, prepared, fault):
             assert "prefix_hit" in by_case["reuse"]["coverage"]
             assert "eviction" in by_case["eviction"]["coverage"]
             assert "resume" in rows[-1]["coverage"]
+            for row in rows:
+                final = row["trace"][-1]
+                assert final["boundary"]["accepted"] == {
+                    key: tokens for key, tokens in final["outputs"].items() if tokens
+                }
+            targets = raw["S0"]["targets"] if role == "candidate" else {}
+            assert rows[-1]["trace"][-1]["reached"] == targets
             assert rows[-2]["trace"][-1]["outputs"] == rows[-1]["trace"][-1]["outputs"]

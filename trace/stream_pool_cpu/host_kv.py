@@ -2,17 +2,21 @@
 
 import argparse
 import difflib
+import dis
+import inspect
 import json
 import shutil
 import sys
 import tempfile
 import time
 from pathlib import Path
+from types import CodeType
 
 from inferrsi.apps.integrations.stream_pool import host
 from inferrsi.harness.evaluator._act_base import l0_gatekeeper
 from inferrsi.harness.manager.stream_pool.admission import require
 from inferrsi.harness.records.atomic_json import durable_write_json
+from inferrsi.harness.records.stream_pool.receipts import content
 
 if __package__:
     from . import kv_precheck, kv_scope, pressure, replay, task
@@ -49,7 +53,20 @@ def host_modules(source, names):
     return sorted(names)
 
 
-def admit(source, candidate, modules=SCOPE):
+def executable_lines(source, changed):
+    """Intersect changed lines with executable function bodies, excluding import-time code."""
+    lines = set()
+    pending = [compile(source, "<host>", "exec", dont_inherit=True)]
+    while pending:
+        code = pending.pop()
+        pending.extend(value for value in code.co_consts if isinstance(value, CodeType))
+        if code.co_flags & inspect.CO_OPTIMIZED:
+            lines.update(line for offset, _, line in code.co_lines()
+                         if line in changed and code.co_code[offset] != dis.opmap.get("RESUME"))
+    return sorted(lines)
+
+
+def admit(source, candidate, modules=SCOPE, *, targets=None):
     modules = host_modules(source, modules)
     project = candidate / "kv_cache"
     require(not candidate.is_symlink() and set(candidate.iterdir()) == {project}
@@ -74,6 +91,8 @@ def admit(source, candidate, modules=SCOPE):
                  if tag != "equal" for i in range(start + 1, end + 1)}
         audit = l0_gatekeeper.scan_python_source(after.decode(), relative, lines)
         require(not any(f.severity == "BLOCK" for f in audit.findings), "unverified host edit")
+        if targets is not None and (executable := executable_lines(after, lines)):
+            targets[name] = executable
         changes[name] = after
     kv_scope.validate_host(originals, changes)
     return changes
@@ -105,10 +124,37 @@ def workloads(spec):
     })
     return [case | dict(allow_untriggered=True, physical=True)
             for case in (chunk, release, shared, cancel, priority, arrival, mixed, reuse,
-                         eviction, serial, crowded)]
+                         eviction, *pressure.variations(spec), serial, crowded)]
 
 
-def assess(cases, rows, reference=None):
+def _boundary(final, original):
+    """Treat an incomplete or inconsistent interaction trace as missing evidence."""
+    observation = final.get("boundary")
+    require(isinstance(observation, dict) and isinstance(observation.get("accepted"), dict),
+            "missing interaction trace")
+    expected = [[False, [], True], [True, ["reset_cache"], False]]
+    require(content(observation.get("resets")) == content(expected), "unverified connector reset")
+    if original is None:
+        delivered = {key: tokens for key, tokens in final["outputs"].items() if tokens}
+        require(content(observation["accepted"]) == content(delivered),
+                "unverified reference interaction")
+    else:
+        require(content(observation) == content(original["boundary"]),
+                "unverified output interaction")
+
+
+def _covered(targets, reached):
+    """Only an observed subset of the frozen targets can constitute a coverage gap."""
+    require(isinstance(reached, dict) and reached.keys() == targets.keys(),
+            "missing line observations")
+    for path, numbers in reached.items():
+        require(isinstance(numbers, list) and all(type(n) is int for n in numbers)
+                and numbers == sorted(set(numbers)) and set(numbers) <= set(targets[path]),
+                "invalid line observations")
+    return reached == targets
+
+
+def assess(cases, rows, reference=None, *, targets=None):
     require(0 < len(rows) <= len(cases), "unexpected case count")
     gap = None
     for index, row in enumerate(rows):
@@ -127,12 +173,17 @@ def assess(cases, rows, reference=None):
             gap = "untriggered"
         else:
             require(row["verdict"] == "PASS", "inconsistent verdict")
-        if reference is not None:
-            if row["trace"][-1]["outputs"] != reference[index]["trace"][-1]["outputs"]:
-                return "FAIL", "reference output mismatch"
+        final = row["trace"][-1]
+        original = reference[index]["trace"][-1] if reference is not None else None
+        if targets is not None:
+            _boundary(final, original)
+        if original is not None and final["outputs"] != original["outputs"]:
+            return "FAIL", "reference output mismatch"
     require(len(rows) == len(cases), "incomplete host replay")
     if rows[-2]["trace"][-1]["outputs"] != rows[-1]["trace"][-1]["outputs"]:
         return "FAIL", "preempted output mismatch"
+    if targets is not None and not _covered(targets, rows[-1]["trace"][-1].get("reached")):
+        gap = "insufficient_coverage"
     return ("INCONCLUSIVE", gap) if gap else ("PASS", "all host KV checks observed")
 
 
@@ -141,8 +192,10 @@ def evaluate(candidate, inputs, root, evidence, seconds):
     profile = task.load(task.HERE / "profile.json", frozen)
     task.unpack(inputs / "vllm.tar.gz", source, profile)
     modules = profile["host_modules"]
-    changes = admit(source, candidate, modules)
-    evidence["S0"] = dict(revision=profile["revision"], modules=modules, changed=sorted(changes))
+    targets = {}
+    changes = admit(source, candidate, modules, targets=targets)
+    evidence["S0"] = dict(revision=profile["revision"], modules=modules,
+                          changed=sorted(changes), targets=targets)
     files = sorted(set(profile["sources"]) | set(modules))
     (frozen / "model/host-modules.json").write_text(json.dumps(files))
     cases = workloads(json.loads((frozen / "scenarios.json").read_bytes()))
@@ -167,12 +220,15 @@ def evaluate(candidate, inputs, root, evidence, seconds):
         )
         return observation["observations"]["cases"]
 
+    selection = frozen / "model/changed-lines.json"
+    selection.write_text("{}")
     reference = run("reference")
-    verdict, reason = assess(cases, reference)
+    verdict, reason = assess(cases, reference, targets={})
     require(verdict == "PASS", "reference: " + reason)
     for name, data in changes.items():
         (source / name).write_bytes(data)
-    return assess(cases, run("candidate", time.monotonic() + seconds), reference)
+    selection.write_text(json.dumps(targets))
+    return assess(cases, run("candidate", time.monotonic() + seconds), reference, targets=targets)
 
 
 def precheck(candidate, inputs, result, *, seconds=120, continue_on_coverage=False):

@@ -4,6 +4,8 @@ import json
 import sys
 from dataclasses import replace
 from pathlib import Path
+from random import Random
+from types import SimpleNamespace
 
 
 def scenario(spec):
@@ -16,6 +18,35 @@ def scenario(spec):
     return dict(id="pressure", trigger="resume", block_size=size, slots=2, capacity=2,
                 budget=2 * size, seed=spec["seed"], policy=spec["policy"],
                 max_steps=spec["max_steps"], requests=requests)
+
+
+def variations(spec):
+    """Vary boundary alignment and request overlap while fixing the scheduler's token tape."""
+    size = spec["block_size"]
+    rng = Random(spec["seed"])
+    base = {key: spec[key] for key in ("block_size", "capacity", "seed", "policy", "max_steps")}
+
+    def case(name, trigger, lengths, budget, *, shared=0, slots=None, **options):
+        prefix = [rng.randrange(1, 64) for _ in range(shared)]
+        requests = {}
+        for index, length in enumerate(lengths):
+            key = chr(ord("A") + index)
+            requests[key] = dict(prompt=prefix + [ord(key)] * (length - shared),
+                                 tokens=[rng.randrange(1, 128) for _ in range(index + 1)],
+                                 priority=index, arrival_time=1.0)
+        return base | dict(id=name, trigger=trigger, requests=requests, budget=budget,
+                           slots=slots or len(requests), **options)
+
+    boundary = (size - 1, size, size + 1)
+    return [
+        case("boundary_mixed", "mixed", boundary, 2 * size - 1),
+        case("long_chunk", "chunk", (3 * size + 1,), size - 1),
+        case("shared_readers", "shared_release", (2 * size + 1, 2 * size + 2, 2 * size + 3),
+             2 * size, shared=2 * size),
+        case("cancel_peer", "cancel", boundary, 3 * size, cancel="B"),
+        case("prefix_divergence", "prefix_hit", (2 * size + 1,) * 2, 2 * size + 1,
+             shared=2 * size - 1, slots=1),
+    ]
 
 
 def physical(pool):
@@ -39,6 +70,66 @@ def physical(pool):
     ]
     return dict(free_ids=free_ids, linked=linked and node is queue.fake_free_list_tail,
                 cached_ids=sorted(cached_ids))
+
+
+class Boundary:
+    """Record token delivery in request order, independently of inter-request batching."""
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.output = engine.structured_output_manager
+        self.tokens = {}
+        engine.structured_output_manager = self
+
+    def __getattr__(self, name):
+        return getattr(self.output, name)
+
+    def accept_tokens(self, request, tokens):
+        self.tokens.setdefault(request.request_id, []).extend(tokens)
+        return self.output.accept_tokens(request, tokens)
+
+    def observe(self):
+        """Exercise both reset branches after drain, without constructing a real connector."""
+        engine = self.engine
+        if engine.connector is not None or engine.structured_output_manager is not self:
+            raise ValueError("Unverified scheduler boundary")
+        resets = []
+        try:
+            for requested in (False, True):
+                calls = []
+
+                def reset_cache(calls=calls):
+                    calls.append("reset_cache")
+                    return False
+
+                engine.connector = SimpleNamespace(reset_cache=reset_cache)
+                result = engine.reset_prefix_cache(reset_connector=requested)
+                resets.append([requested, calls, result])
+        finally:
+            engine.connector = None
+            engine.structured_output_manager = self.output
+        return dict(accepted=self.tokens, resets=resets)
+
+
+def monitor(targets):
+    """Record first execution of each selected source line in the isolated interpreter."""
+    seen = {path: set() for path in targets}
+    paths = {"/source/" + path: path for path in targets}
+    lines = {path: set(numbers) for path, numbers in targets.items()}
+    monitoring = sys.monitoring
+    tool = monitoring.COVERAGE_ID
+
+    def record(code, line):
+        path = paths.get(code.co_filename)
+        if path is not None and line in lines[path]:
+            seen[path].add(line)
+        return monitoring.DISABLE
+
+    if targets:
+        monitoring.use_tool_id(tool, "host replay")
+        monitoring.register_callback(tool, monitoring.events.LINE, record)
+        monitoring.set_events(tool, monitoring.events.LINE)
+    return seen
 
 
 def run():
@@ -76,6 +167,23 @@ def run():
             return snapshot(engine) | physical(engine.kv_cache_manager.block_pool)
         return capture
 
+    scheduler, send = adapter.scheduler, adapter.send
+    boundary = None
+    seen = monitor(json.loads(Path("/model/changed-lines.json").read_bytes()))
+
+    def create(case):
+        nonlocal boundary
+        engine = scheduler(case)
+        boundary = Boundary(engine)
+        return engine
+
+    def report(**event):
+        if event["stage"] == "drained":
+            event["boundary"] = boundary.observe()
+            event["reached"] = {path: sorted(lines) for path, lines in seen.items()}
+        send(**event)
+
+    adapter.scheduler, adapter.send = create, report
     adapter.work_rows, adapter.state = rows, request_state
     adapter.inventory = observe(adapter.inventory)
     adapter.snapshot = observe(adapter.snapshot)

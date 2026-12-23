@@ -6,6 +6,12 @@ from copy import copy
 
 from inferrsi.harness.manager.stream_pool.admission import require
 
+if __package__:
+    from . import host_effects
+else:
+    import host_effects
+
+COLLECTIONS = host_effects.COLLECTIONS
 METHODS = {
     "_get_num_evictable_blocks", "_has_partial_local_hit", "get_num_blocks_to_allocate",
     "add_local_computed_blocks", "allocate_external_computed_blocks", "allocate_new_blocks",
@@ -17,15 +23,6 @@ FUNCTIONS = {
     "list", "max", "min", "range", "reversed", "set", "sorted", "sum", "tuple", "zip",
 }
 GLOBALS = FUNCTIONS | {"KVCacheBlock", "str"}
-COLLECTION_WRITES = {
-    "append", "clear", "extend", "insert", "pop", "remove", "reverse", "setdefault", "sort",
-    "update",
-}
-COLLECTIONS = COLLECTION_WRITES | {"copy", "count", "get", "index", "items", "keys", "values"}
-MUTATING_METHODS = COLLECTION_WRITES | {
-    "add", "discard", "popitem", "difference_update", "intersection_update",
-    "symmetric_difference_update",
-}
 
 
 def _split(data):
@@ -216,390 +213,6 @@ def _host_receivers(module, targets):
     return receivers
 
 
-def _root_name(expr):
-    while isinstance(expr, (ast.Attribute, ast.Subscript)):
-        expr = expr.value
-    return expr.id if isinstance(expr, ast.Name) else None
-
-
-def _object_name(expr):
-    while isinstance(expr, ast.Subscript):
-        expr = expr.value
-    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
-        return f"{expr.value.id}.{expr.attr}"
-    return _root_name(expr)
-
-
-def _host_reads(expr):
-    for node in ast.walk(expr):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
-            yield node.id, (node.lineno, node.col_offset)
-        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            yield _object_name(node), (node.lineno, node.col_offset)
-
-
-def _copies_on_slice(expr, sequences):
-    if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Slice):
-        return _copies_on_slice(expr.value, sequences)
-    return (isinstance(expr, (ast.List, ast.ListComp, ast.Tuple))
-            or isinstance(expr, ast.Name) and expr.id in sequences
-            or isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
-            and expr.func.id in {"list", "tuple", "sorted"})
-
-
-def _alias_values(expr, sequences, member=False):
-    """Separate a collection from the references shared by its shallow copies."""
-    if isinstance(expr, ast.IfExp):
-        yield from _alias_values(expr.body, sequences, member)
-        yield from _alias_values(expr.orelse, sequences, member)
-    elif isinstance(expr, ast.BoolOp):
-        for value in expr.values:
-            yield from _alias_values(value, sequences, member)
-    elif isinstance(expr, ast.NamedExpr):
-        yield from _alias_values(expr.target, sequences, member)
-    elif isinstance(expr, ast.Subscript):
-        if member or not isinstance(expr.slice, ast.Slice):
-            yield from _alias_values(expr.value, sequences, True)
-        elif not _copies_on_slice(expr.value, sequences):
-            yield from _alias_values(expr.value, sequences)
-    elif isinstance(expr, ast.Starred):
-        yield from _alias_values(expr.value, sequences, True)
-    elif member and isinstance(expr, (ast.ListComp, ast.GeneratorExp, ast.DictComp)):
-        item = expr.value if isinstance(expr, ast.DictComp) else expr.elt
-        yield from _alias_values(item, sequences)
-    elif isinstance(expr, ast.Call):
-        if isinstance(expr.func, ast.Attribute):
-            if expr.func.attr in {"get", "pop", "setdefault"}:
-                yield from _alias_values(expr.func.value, sequences, True)
-                if len(expr.args) > 1:
-                    yield from _alias_values(expr.args[1], sequences, member)
-            elif member and expr.func.attr in {"copy", "values"}:
-                yield from _alias_values(expr.func.value, sequences, True)
-        elif (member and isinstance(expr.func, ast.Name) and expr.args
-              and expr.func.id in {"list", "tuple", "dict", "sorted", "reversed"}):
-            yield from _alias_values(expr.args[0], sequences, True)
-    elif member and isinstance(expr, (ast.Tuple, ast.List, ast.Dict)):
-        for item in expr.values if isinstance(expr, ast.Dict) else expr.elts:
-            yield from _alias_values(item, sequences)
-    elif source := _object_name(expr):
-        yield source, member
-
-
-def _alias_sources(target, value, member=False):
-    """Match explicit unpacking by position while retaining ambiguous iterable sources."""
-    if isinstance(target, ast.Starred) and isinstance(target.value, (ast.Tuple, ast.List)):
-        target = target.value
-    if isinstance(target, (ast.Tuple, ast.List)):
-        if (not member and isinstance(value, (ast.Tuple, ast.List))
-                and len(target.elts) == len(value.elts)
-                and not any(isinstance(t, ast.Starred) for t in target.elts + value.elts)):
-            for site, item in zip(target.elts, value.elts, strict=True):
-                yield from _alias_sources(site, item)
-        else:
-            for site in target.elts:
-                yield from _alias_sources(site, value, True)
-    else:
-        yield target, value, member
-
-
-def _mutates_object(site, node):
-    return not isinstance(site, ast.Name) or isinstance(node, ast.AugAssign)
-
-
-def _helper_returns(nodes, helpers):
-    """Project single-return helpers onto caller expressions for alias analysis only."""
-    results = {}
-    for call in nodes:
-        if not isinstance(call, ast.Call) or len(call.args) + len(call.keywords) != 1:
-            continue
-        if not isinstance(call.func, (ast.Name, ast.Attribute)):
-            continue
-        helper = helpers.get(_object_name(call.func))
-        if not helper or len(helper.body) != 1 or not isinstance(helper.body[0], ast.Return):
-            continue
-        args = helper.args
-        params = args.posonlyargs + args.args
-        if isinstance(call.func, ast.Attribute):
-            params = params[1:]
-        if len(params) != 1 or args.kwonlyargs or args.vararg or args.kwarg:
-            continue
-        name = params[0].arg
-        if call.keywords and (params[0] in args.posonlyargs or call.keywords[0].arg != name):
-            continue
-        arg = call.args[0] if call.args else call.keywords[0].value
-        if isinstance(arg, ast.Starred):
-            continue
-        value = helper.body[0].value
-        match value:
-            case ast.Name(id=param) if param == name:
-                results[call] = arg
-            case ast.Call(func=ast.Name(id="list"), args=[ast.Name(id=param)],
-                          keywords=[]) if param == name:
-                results[call] = copy(value)
-                results[call].args = [arg]
-            case ast.Subscript(value=ast.Name(id=param), slice=ast.Slice()) if param == name:
-                results[call] = copy(value)
-                results[call].value = arg
-    return results
-
-
-def _host_writes(nodes, body=(), returned=None):
-    """Identify mutable references, splitting local lifetimes at unconditional rebindings."""
-    aliases, bindings, mutations = {}, {}, []
-    unconditional, sequences = set(body), set()
-
-    def roots(expr, member=False):
-        return {(name, inner, bindings.get(name))
-                for name, inner in _alias_values(expr, sequences, member)}
-
-    def link(target, sources):
-        for source in sources:
-            aliases.setdefault(target, set()).add(source)
-            aliases.setdefault(source, set()).add(target)
-
-    def mutate(site, node):
-        obj = site if isinstance(site, ast.Name) else site.value
-        pending = roots(obj)
-        if isinstance(node, ast.AugAssign) or (
-            isinstance(site, ast.Attribute) and not isinstance(node, ast.Call)
-        ):
-            pending.update(roots(site))
-        if pending and (name := _root_name(site)):
-            pending.add((name, False, bindings.get(name)))
-        mutations.append((site, node, pending))
-
-    for node in nodes:
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            op = node.func.attr
-            if op in MUTATING_METHODS:
-                mutate(node.func, node)
-                if op in {"append", "insert", "extend", "update"} and node.args:
-                    for owner in roots(node.func.value, True):
-                        link(owner, roots(node.args[-1], op in {"extend", "update"}))
-            continue
-        loop = isinstance(node, (ast.For, ast.comprehension))
-        if isinstance(node, ast.AnnAssign) and node.value is None:
-            continue
-        if isinstance(node, (ast.Assign, ast.Delete)):
-            targets = node.targets
-        elif loop or isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
-            targets = (node.target,)
-        else:
-            continue
-        value = node.iter if loop else getattr(node, "value", None)
-        value = (returned or {}).get(value, value)
-        for target in targets:
-            for site, item, member in _alias_sources(target, value, loop):
-                starred = isinstance(site, ast.Starred)
-                if starred:
-                    site = site.value
-                if _mutates_object(site, node):
-                    mutate(site, node)
-                    if isinstance(site, ast.Subscript) and isinstance(node, ast.Assign):
-                        for owner in roots(site.value, True):
-                            link(owner, roots(item, member or isinstance(site.slice, ast.Slice)))
-                    continue
-                name = site.id
-                direct = set() if starred else roots(item, member)
-                nested = roots(item, True)
-                rebind = node in unconditional and not loop and site is target and len(targets) == 1
-                if rebind:
-                    bindings[name] = site
-                if rebind and _copies_on_slice(item, sequences):
-                    sequences.add(name)
-                else:
-                    sequences.discard(name)
-                if len(targets) > 1:
-                    for other in targets:
-                        if isinstance(other, ast.Name):
-                            direct.update(roots(other))
-                link((name, False, bindings.get(name)), direct)
-                link((name, True, bindings.get(name)), nested - direct)
-                yield name, site, node
-    for site, node, pending in mutations:
-        seen = set()
-        while pending:
-            key = pending.pop()
-            if key not in seen:
-                seen.add(key)
-                name, member, binding = key
-                if member:
-                    pending.add((name, False, binding))
-                else:
-                    yield name, site, node
-                pending.update(aliases.get(key, ()))
-
-
-def _host_bindings(paths, receivers, guards, retained, method, returned=None):
-    assignments = {}
-    for name, site, node in _host_writes(paths, method.body if method else (), returned):
-        if name not in guards and (name not in receivers or not isinstance(site, ast.Name)):
-            continue
-        match node:
-            case ast.Assign(targets=[ast.Name()], value=value) | ast.AnnAssign(
-                target=ast.Name(), value=ast.expr() as value
-            ):
-                signature = ast.dump(retained.get(value, value))
-            case ast.Call():
-                signature = ast.dump(retained.get(node, node))
-            case ast.For() | ast.comprehension():
-                signature = (ast.dump(node.target), ast.dump(node.iter))
-            case _:
-                signature = ast.dump(node)
-        position = site.lineno, site.col_offset
-        branches = tuple((kind, test) for kind, test, _ in paths[node]
-                         if not kind.startswith("exit-"))
-        assignments.setdefault(name, []).append((position, (signature, branches)))
-    result = {}
-    for name, writes in assignments.items():
-        limit = None if name in receivers else guards.get(name)
-        history = sorted(writes, key=lambda item: item[0])[:limit]
-        if history:
-            result[name] = [value for _, value in history]
-    return result
-
-
-def _host_paths(method, returned=None):
-    """Associate calls and the writes that can affect them with their control conditions."""
-    exits = (ast.Return, ast.Raise, ast.Break, ast.Continue)
-    stores, sources, derived = {}, {}, {}
-    writes, first_mutation = set(), {}
-    for name, site, node in _host_writes(_nodes(method), method.body, returned):
-        writes.add(node)
-        position = site.lineno, site.col_offset
-        stores.setdefault(name, []).append(position)
-        if _mutates_object(site, node):
-            first_mutation[name] = min(position, first_mutation.get(name, position))
-            obj = site.value if isinstance(node, ast.Call) else site
-            if _root_name(site) == name and _object_name(obj) != name:
-                continue
-            if isinstance(node, ast.Call):
-                for arg in (*node.args, *node.keywords):
-                    sources.setdefault(name, []).extend(_host_reads(arg))
-            elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and node.value:
-                sources.setdefault(name, []).extend(_host_reads(node.value))
-            if isinstance(site, ast.Subscript):
-                sources.setdefault(name, []).extend(_host_reads(site))
-        if isinstance(site, ast.Name) and isinstance(node, (ast.Assign, ast.AnnAssign,
-                                                           ast.NamedExpr)) and node.value:
-            value = node.value
-            inputs = list(_host_reads(value))
-            derived.setdefault(name, []).extend(inputs)
-            if (isinstance(value, (ast.Name, ast.Tuple, ast.List, ast.UnaryOp, ast.Compare,
-                                   ast.Subscript))
-                    or isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
-                    and value.func.id in {"bool", "len"}):
-                sources.setdefault(name, []).extend(inputs)
-
-    boundaries = [(s.end_lineno, s.end_col_offset) for s in method.body]
-    delayed = {end for end, statement in zip(boundaries, method.body, strict=True)
-               if any(isinstance(n, ast.GeneratorExp) for n in ast.walk(statement))}
-
-    def dependencies(roots, graph, end):
-        pending = list(roots)
-        seen = set()
-        while pending:
-            read = pending.pop()
-            if read not in seen:
-                seen.add(read)
-                pending.extend(dep for dep in graph.get(read[0], ()) if dep[1] < end)
-        return seen
-
-    def guard(kind, test):
-        roots = list(_host_reads(test))
-        last = max((pos for _, pos in roots), default=(0, 0))
-        end = next(bound for bound in boundaries if bound > last)
-        if end in delayed:
-            end = boundaries[-1]
-        reads = dependencies(roots, sources, end)
-        if first_mutation:
-            reads.update((name, pos) for name, pos in dependencies(reads, derived, end)
-                         if name in first_mutation and first_mutation[name] < pos)
-        versions = set()
-        for name, position in reads:
-            writes = stores.get(name, ())
-            versions.add((name, sum(pos < position for pos in writes),
-                          sum(pos < end for pos in writes)))
-        return kind, ast.dump(test), sorted(versions)
-
-    def transfers(statement, kinds=exits, conditions=()):
-        if isinstance(statement, kinds):
-            test = ast.Tuple(elts=[expr for _, expr in conditions], ctx=ast.Load())
-            branches = ".".join(branch for branch, _ in conditions)
-            yield guard(f"exit-{type(statement).__name__}.{branches}", test)
-        elif isinstance(statement, (ast.If, ast.For, ast.While)):
-            if not isinstance(statement, ast.If):
-                kinds = (ast.Return, ast.Raise)
-            test = statement.iter if isinstance(statement, ast.For) else statement.test
-            for branch in ("body", "orelse"):
-                path = conditions + ((type(statement).__name__ + branch, test),)
-                for child in getattr(statement, branch):
-                    yield from transfers(child, kinds, path)
-        elif isinstance(statement, ast.Assert):
-            yield guard("exit-assert", statement.test)
-        elif isinstance(statement, ast.Try) and any(
-            isinstance(child, kinds) for child in ast.walk(statement)
-        ):
-            yield guard("exit-try", statement)
-
-    def visit(node, guards, parent=None):
-        if isinstance(node, ast.Call) or node in writes:
-            yield node, guards
-        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            if isinstance(node, ast.GeneratorExp):
-                guards += (guard("generator-use", parent),)
-                if isinstance(parent, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
-                    names = {n.id for n in ast.walk(parent) if isinstance(n, ast.Name)
-                             and isinstance(n.ctx, ast.Store)}
-                    for statement in method.body:
-                        if any(name in names for name, _ in _host_reads(statement)):
-                            guards += (guard("generator-read", statement),)
-            for generator in node.generators:
-                yield generator, guards
-                yield from visit(generator.iter, guards, generator)
-                guards += (guard(type(node).__name__, generator.iter),)
-                for test in generator.ifs:
-                    yield from visit(test, guards, generator)
-                    guards += (guard("filter", test),)
-            results = (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)
-            for result in results:
-                yield from visit(result, guards, node)
-            return
-        for field, value in ast.iter_fields(node):
-            path = guards
-            if isinstance(node, ast.Assert) and field == "msg":
-                path += (guard("assert-message", node.test),)
-            if isinstance(node, ast.Try) and field in ("handlers", "orelse"):
-                path += (guard("try-" + field, ast.Module(body=node.body, type_ignores=[])),)
-            if isinstance(node, (ast.If, ast.IfExp)) and field in ("body", "orelse"):
-                path += (guard(field, node.test),)
-            if isinstance(node, ast.While) and field in ("body", "orelse"):
-                path += (guard("while-" + field, node.test),)
-            if isinstance(node, ast.For) and field in ("body", "orelse"):
-                path += (guard("for-" + field, node.iter),)
-            if isinstance(node, (ast.For, ast.While)) and field == "body":
-                for statement in node.body:
-                    path += tuple(transfers(statement, (ast.Break, ast.Return, ast.Raise)))
-            if isinstance(node, (ast.For, ast.While)) and field == "orelse" and value:
-                path += (guard("loop-completion", ast.Module(body=node.body, type_ignores=[])),)
-            if isinstance(value, ast.AST):
-                yield from visit(value, path, node)
-            elif isinstance(value, list):
-                for index, item in enumerate(value):
-                    if isinstance(item, ast.AST):
-                        if isinstance(node, ast.Compare) and field == "comparators" and index:
-                            prefix = ast.Compare(left=node.left, ops=node.ops[:index],
-                                                 comparators=value[:index])
-                            path += (guard("comparison", prefix),)
-                        yield from visit(item, path, node)
-                        if isinstance(node, ast.BoolOp):
-                            path += (guard(type(node.op).__name__, item),)
-                        if isinstance(item, ast.stmt):
-                            path += tuple(transfers(item))
-
-    yield from visit(ast.Module(body=method.body, type_ignores=[]), ())
-
-
 def _forwarded_method(method):
     args = method.args
     if (len(method.body) != 1 or not isinstance(method.body[0], ast.Return)
@@ -616,39 +229,18 @@ def _forwarded_method(method):
     return None
 
 
-def _retains_guards(original, current):
-    """Additional conditions may narrow execution without removing an existing guard."""
-    index = 0
-    for guard in current:
-        if index < len(original) and guard == original[index]:
-            index += 1
-        elif guard[0] not in ("body", "orelse") and not guard[0].startswith("exit-"):
-            return False
-    return index == len(original)
-
-
-def _host_body(method, baseline, scope, functions, peers, fields, helpers,
-               wrappers, forwarded, reachable):
-    nodes = list(_nodes(method))
-    old = list(_nodes(baseline)) if baseline else []
-    returned = _helper_returns(nodes, helpers)
-    aliases = _aliases(method, rows=None, returned=returned)
-    inherited = {}
-    old_paths = dict(_host_paths(baseline)) if baseline else {}
-    for call, guards in old_paths.items():
-        if isinstance(call, ast.Call):
-            inherited.setdefault(ast.dump(call), []).append(guards)
-    paths = dict(_host_paths(method, returned))
-    calls = {node: path for node, path in paths.items() if isinstance(node, ast.Call)}
-    receivers = set()
-    guard_names = {}
-    retained = {}
-    for call, guards in calls.items():
+def _boundary_calls(calls, aliases, functions, peers, wrappers):
+    """Reserve path comparisons for calls whose effects are not known to be local."""
+    for call in calls:
         target = call.func
-        receiver = None
-        if isinstance(target, ast.Attribute):
-            receiver = _receiver(target.value, aliases, rows=None)
+        callback = any(kw.arg in (None, "key") for kw in call.keywords)
+        if not callback and isinstance(target, ast.Name) and target.id in functions:
+            continue
+        receiver = (_receiver(target.value, aliases, rows=None)
+                    if isinstance(target, ast.Attribute) else None)
         operations = COLLECTIONS if receiver == "collection" else peers.get(receiver)
+        if not callback and operations is COLLECTIONS and target.attr in COLLECTIONS:
+            continue
         callee = operations.get(target.attr) if isinstance(operations, dict) else None
         original = call
         if receiver and receiver != "collection":
@@ -657,32 +249,19 @@ def _host_body(method, baseline, scope, functions, peers, fields, helpers,
             original.func.value = ast.parse(receiver, mode="eval").body
             if callee in wrappers and not call.keywords:
                 original.func.attr = wrappers[callee]
-        previous = inherited.get(ast.dump(original), ())
-        path = next((p for p in previous if _retains_guards(p, guards)), None)
-        if path is not None:
-            previous.remove(path)
-            retained[call] = original
-            if callee in wrappers:
-                forwarded.add(callee)
-            receivers.update(n.id for n in ast.walk(original.func) if isinstance(n, ast.Name))
-            for _, _, reads in path:
-                for name, _, limit in reads:
-                    guard_names[name] = max(guard_names.get(name, 0), limit)
-            continue
-        require(all(kw.arg not in (None, "key") for kw in call.keywords),
-                "unclassified host callback")
-        if isinstance(target, ast.Name):
-            require(target.id in functions, "unclassified host function")
-        else:
-            require(isinstance(target, ast.Attribute), "unclassified host call")
-            if operations is COLLECTIONS:
-                require(target.attr in COLLECTIONS, "unclassified collection operation")
-            else:
-                require(callee is not None, "unclassified host receiver")
-                reachable.add(callee)
-    require(_host_bindings(old_paths, receivers, guard_names, {}, baseline)
-            == _host_bindings(paths, receivers, guard_names, retained, method, returned),
-            "unverified host receiver bindings")
+        yield call, original, callee, callback
+
+
+def _host_body(method, baseline, scope, functions, peers, fields, helpers,
+               wrappers, forwarded, reachable):
+    nodes = list(_nodes(method))
+    old = list(_nodes(baseline)) if baseline else []
+    returned = host_effects.helper_returns(nodes, helpers)
+    aliases = _aliases(method, rows=None, returned=returned)
+    calls = [n for n in nodes if isinstance(n, ast.Call)]
+    boundaries = list(_boundary_calls(calls, aliases, functions, peers, wrappers))
+    host_effects.verify_boundaries(method, baseline, boundaries, returned, wrappers,
+                                   forwarded, reachable)
     names = Counter(n.id for n in old if isinstance(n, ast.Name))
     uses = Counter(n.id for n in nodes if isinstance(n, ast.Name))
     frozen = (ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal, ast.ClassDef,

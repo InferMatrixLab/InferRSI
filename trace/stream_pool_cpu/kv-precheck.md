@@ -82,45 +82,23 @@ The controller reads each regular file once and checks the exact project
 membership before opening the worker. Additional files, links, missing modules,
 mixed device changes, altered interfaces or uncertain call targets stop S0.
 The task reuses the L0 scheduler routing and changed-line analysis in memory.
-The [source policy](kv_scope.py) compares the actual function bodies with
-the archive. A candidate may edit multiple functions and extract ordinary
-helpers, including methods called across modules with a known receiver.
-For a new call, S0 follows the target and its callees, even when their
-implementations are unchanged. Unknown receivers and external effects such
-as a connector reset stop admission before CPU replay. A local alias or
-direct argument-preserving helper can retain an existing call under the
-original branch conditions. S0 tracks direct conditional exits before the
-call and checks the bindings of names used in retained guards, including
-the iteration sources of loops and comprehensions. It compares writes in
-source order for each name, their enclosing branches, their positions
-relative to guard reads and the origins of local aliases. Unpacking,
-chained assignments, loop targets and assignment expressions contribute
-to the same history. For a collection that controls a retained call, S0
-also tracks in-place mutations through local aliases and the order of
-those mutations relative to guard reads. A direct alias observes writes
-through either name. For a derived condition such as `ready = any(rows)`,
-S0 checks the collection at the point where the expression reads it.
-An earlier mutation can change the result, whereas a later append leaves
-an existing `list(rows)` snapshot unchanged. Removing a mutation from
-the original also changes the history. A change to an independent copy or a
-read such as `count` does not mutate the source. The same alias analysis
-applies to augmented assignments and to stores and deletions through
-attributes, indices and slices. For a new single-argument helper that
-directly returns its argument, a list copy or a slice, S0 traces that
-result back to the caller. Shallow copies can still share mutable elements.
-A later write cannot change a completed top-level condition or loop.
-Deferred generator expressions retain the longer observation interval.
-Rebinding or deleting a local name alone
-leaves the object intact. For an alias of a field, the history distinguishes
-the field from unrelated attributes on its owner.
-Each comprehension filter guards later filters, iterators and the result.
-For deferred generators, the consumer controls whether the calls in the
-generator run. Earlier comparisons in a chain can suppress later operands.
-Nested returns, exceptions and jumps can suppress a later call or limit
-its repetitions. S0 records these conditions, including breaks that prevent
-the loop's else suite from running. An assertion reads the values available
-at its own position. A subsequent assignment cannot change that observation.
-Removing a guard requires a new check.
+The [source policy](kv_scope.py) classifies calls before replay. Recognized
+local operations, including eligible builtins and collection methods, need
+no path comparison. New methods and cross-module calls require a known
+receiver and verification of the reachable implementations. An unknown
+target or an unverified external effect stops admission before CPU replay.
+
+For inherited calls at the boundary, [effect analysis](host_effects.py)
+compares the original entry conditions, receiver bindings and iteration
+sources. A conditional return can express the same condition as the
+complementary branch. A single history of writes per method accounts for
+the order of mutations, control transfers and reads, including deferred
+generators. A later write cannot change an already completed top-level loop.
+New helpers can propagate an argument through positional or keyword
+binding, local assignments, unpacking and nested calls. A shallow copy
+has separate storage but can still share its elements. Recursive or
+ambiguous returns keep the possible argument aliases. This bounded analysis
+can still pause a legitimate change whose effects cannot be established.
 Imports, module initialization, class structure and existing signatures
 remain fixed. No candidate registration or separate screening command is
 needed. Existing L0 blocks, when enabled, still precede this command.
@@ -133,7 +111,7 @@ stage time for both replays, the inventory and isolation checks.
 ```
 
 Both workers use the same archive, prompt lengths, priorities and token
-tapes. The unmodified reference must exercise all eleven cases. Only then
+tapes. The unmodified reference must exercise all sixteen cases. Only then
 does the controller apply the previously checked bytes to the private
 source tree and start the candidate worker. The observer checks the union
 of baseline and declared module paths against independent file-open events.
@@ -146,7 +124,29 @@ group with 16-token blocks. At most three requests participate in a case.
 | `shared`, `release`, `cancel` | Prefix identity, disjoint writes, release with a live reader and cancellation |
 | `priority`, `arrival` | First admission under priority and arrival-time changes |
 | `reuse`, `eviction` | A cached prefix hit and reuse of an evicted block for different tokens |
+| `boundary_mixed`, `long_chunk` | Prompts on either side of a block boundary and a prefill spanning several partial blocks |
+| `shared_readers`, `cancel_peer`, `prefix_divergence` | Concurrent readers, cancellation with active peers and divergence one token before the next cacheable prefix |
 | `serial`, `pressure` | Identical token tapes with one slot or with two slots and two usable blocks |
+
+The five additional cases use a private generator seeded by the frozen
+scenario file. The controller constructs all prompts and token tapes before
+either run. Neither the candidate nor intermediate outcomes select the inputs.
+
+The [worker](pressure.py) records the tokens accepted by the structured
+output manager in request order. Independent requests can interleave or
+split batches differently. After drain, a temporary connector records reset
+calls and returns a negative acknowledgement. The scheduler must leave it
+untouched when no reset was requested and propagate its refusal when one was
+requested. This probe does not run distributed inference. A missing or
+inconsistent interaction trace pauses dispatch without rejecting a candidate.
+
+The controller intersects the candidate diff with executable function lines.
+The isolated Python 3.12 worker uses `sys.monitoring` to report execution
+of those lines across cases. The final `reached` lists are compared with
+`S0.targets`. This measures line coverage only. It cannot establish that
+all branches or all possible inputs were exercised. A malformed report
+pauses dispatch. An observed coverage gap never overrides an established
+ledger violation.
 
 Each snapshot reconciles physical IDs, live references and remaining capacity.
 The observer walks the free queue in both link directions to detect duplicate
@@ -166,8 +166,8 @@ the following exact receipt after a coverage gap.
 ```
 
 The other eligible reasons are `insufficient_coverage` (missing runner rows
-or computed counts with verified block ownership, or a batch limit reached
-after the last verified output) and
+or computed counts with verified block ownership, an unexecuted target
+line, or a batch limit reached after the last verified output) and
 `stage_timeout` (the inner budget
 expired at a scheduler boundary). The worker must exit cleanly with verified
 isolation. Before classifying a gap the ledger checks physical references,
@@ -191,7 +191,7 @@ Run the [isolated controls](../../tests/apps/test_stream_pool_host_kv.py)
 with the prepared CPU environment.
 
 ```sh
-INFERRSI_KV_CPU_INPUTS="<inputs>" python -m pytest tests/apps/test_stream_pool_host_kv.py tests/harness/test_service_coverage.py
+INFERRSI_KV_CPU_INPUTS="<inputs>" python -m pytest tests/apps/test_stream_pool_host_*.py tests/harness/test_service_coverage.py
 ```
 
 ## Attach the original single-file check to a service
