@@ -618,9 +618,11 @@ def evaluation_reason(root, plan, record, *, operator=None):
             return None
         if assessed["reason"] == "cold_operator_mismatch":
             return "unverifiable_evaluation_evidence"
-        if cold and assessed["reason"] == "cold_operator_incorrect":
-            operator.verify_probe_failure(directory, config, execution, receipt, sampling)
-            return None if assessed["verdict"] == "FAIL" else "unverifiable_evaluation_evidence"
+        if cold:
+            failed = assessed["reason"] == "cold_operator_incorrect"
+            operator.verify_probes(directory, config, execution, receipt, sampling, failed=failed)
+            if failed:
+                return None if assessed["verdict"] == "FAIL" else "unverifiable_evaluation_evidence"
         for i in range(sampling["warmups"]):
             if receipt(f"warmup-{i + 1:03d}").get("status") != "completed":
                 return "unverifiable_evaluation_evidence"

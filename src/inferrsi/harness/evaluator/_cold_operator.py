@@ -54,6 +54,7 @@ def _load(directory, stage, binding, pid, image):
 
 
 def _replay(directory, config, seed, phase):
+    diff.validate_config(config)
     initial = diff.buffers(config["arguments"], seed)
     expected = list(diff.readback(initial, _bytes(directory, f"reference-{seed}.bin")))
     diff.check(config, initial, expected)
@@ -73,16 +74,28 @@ def verify_quality(directory, config, receipt):
         raise ValueError("Unverified operator quality")
 
 
-def verify_probe_failure(directory, config, execution, receipt, sampling):
-    probes = [s for s in execution["steps"] if s["id"].startswith(("warmup-", "measure-"))]
+def verify_probes(directory, config, execution, receipt, sampling, *, failed):
+    """Reconcile the ordered sampling prefix and the failure-only service capture."""
+    stages = [s["id"] for s in execution["steps"] if s["id"] in (
+        "precheck", "service", "ready", "quality", "stop"
+    ) or s["id"].startswith(("warmup-", "measure-"))]
     names = [f"warmup-{i + 1:03d}" for i in range(sampling["warmups"])]
     names.extend(f"measure-{i + 1:03d}" for i in range(sampling["repetitions"]))
-    if (not probes or [s["id"] for s in probes] != names[:len(probes)]
-            or execution["measurements"] is not None):
+    if failed:
+        names = names[:sum(s.startswith(("warmup-", "measure-")) for s in stages)]
+    capture = service_io.safe_path(directory, f"service-{diff.SEEDS[0]}.bin")
+    if (not names or stages != ["precheck", "service", "ready", *names, "quality", "stop"]
+            or capture.exists() is not failed):
         raise ValueError("Unverified operator execution")
-    for step in probes:
-        doc = receipt(step["id"])
-        if step != probes[-1] and doc["status"] != "completed":
+    if not failed:
+        return
+    if (execution["measurements"] is not None or execution["quality_score"] is not None
+            or any(s["status"] != "skipped" for s in execution["steps"]
+                   if s["id"] in ("quality", "profile"))):
+        raise ValueError("Continued after a confirmed mismatch")
+    for name in names:
+        doc = receipt(name)
+        if name != names[-1] and doc["status"] != "completed":
             raise ValueError("Unverified operator receipt")
     reason = _replay(directory, config, diff.SEEDS[0], "service")
     if not reason or doc["status"] != "candidate_failure" or doc["message"] != reason:
@@ -94,7 +107,10 @@ def verify_stage(directory, execution, name, receipt):
     step, = (s for s in execution["steps"] if s["id"] == name)
     process = service_io.read(service_io.safe_path(directory, f"execution/{name}/execution.json"))
     if (execution["cleanup_verified"] is not True or process["status"] != "completed"
+            or execution.get("client_cleanup_verified", True) is not True
             or type(process["pid"]) is not int or process["pid"] <= 0
+            or process.get("termination_requested", False) is not False
+            or type(process["returncode"]) is not int
             or process["returncode"] != 0 or process["process_exited"] is not True
             or process["cleanup_verified"] is not True or step["execution_status"] != "completed"
             or any(step.get(k) != v for k, v in process.items()) or step["result"] != receipt):
@@ -140,7 +156,7 @@ def verify_precheck(directory, execution, receipt, protocol):
         valid = (not failure and doc["verdict"] == receipt["screening"] == "INCONCLUSIVE"
                  and doc["dispatch"] == receipt["dispatch"] == "continue"
                  and doc["reason"] == receipt["reason"] == "stage_timeout")
-    if not valid:
+    if not valid or receipt["status"] != "completed":
         raise ValueError("Inconsistent precheck decision")
     return image, code, doc
 

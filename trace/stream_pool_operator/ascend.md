@@ -113,10 +113,17 @@ code after a matching precheck fails before warmup.
 
 The [comparator](../../src/inferrsi/harness/evaluator/_operator_diff.py)
 checks finite floating outputs against `atol + rtol * abs(reference)`.
+Preparation, execution and offline replay validate the same buffer layout
+and require a finite positive probe budget and finite, nonnegative
+tolerance coefficients. Invalid requests stop before device access
+and leave the result `INCONCLUSIVE`.
 Before the candidate is built, each reference tensor must have a finite
 effective tolerance at its largest absolute value. Nonnegative coefficients
 make this the largest tolerance in the tensor. Overflow leaves the attempt
 `INCONCLUSIVE` and stops dispatch. Offline replay applies the same rule.
+It also checks the recorded order of warmups, measurements, quality and
+shutdown against the sampling plan. A failed probe needs a complete prefix
+ending at that failure, its retained readback and no later quality result.
 It compares `int32` and `int64` outputs exactly. Any candidate change to a
 read-only input or either 64-byte guard fails. The checks cover only changes
 visible in those allocations at readback. A broken reference, incomplete

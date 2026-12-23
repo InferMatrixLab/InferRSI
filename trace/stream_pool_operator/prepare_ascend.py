@@ -2,12 +2,12 @@
 
 import argparse
 import json
-import math
 import re
 import shutil
 from pathlib import Path
 
-from inferrsi.harness.evaluator._operator_diff import validate
+from inferrsi.harness.evaluator._operator_diff import validate_config
+from inferrsi.harness.records.service_io import positive_number
 
 if __package__:
     from .prepare import HERE, settings
@@ -15,32 +15,25 @@ else:
     from prepare import HERE, settings
 
 
-def _number(value, *, positive=False):
-    return (type(value) in (float, int) and math.isfinite(value)
-            and (value > 0 if positive else value >= 0))
-
-
 def select(profile):
     fields = ("model", "workload", "trace", "soc", "cann", "driver", "lease")
     if not all(isinstance(profile.get(k), str) and profile[k].strip() for k in fields):
         raise ValueError("Incomplete hotspot provenance")
     if (not re.fullmatch("0|[1-9][0-9]*", profile["lease"])
-            or profile.get("visible_device", profile["lease"]) not in ("0", profile["lease"])
-            or not _number(profile["probe_seconds"], positive=True)):
-        raise ValueError("Invalid physical lease or probe budget")
+            or profile.get("visible_device", profile["lease"]) not in ("0", profile["lease"])):
+        raise ValueError("Invalid physical lease")
     rows = profile["hotspots"]
-    if not rows or not all(_number(r["duration_us"], positive=True) for r in rows):
+    if not rows or not all(positive_number(r["duration_us"]) for r in rows):
         raise ValueError("Missing measured operator durations")
     selected = max(rows, key=lambda r: r["duration_us"])
     if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", selected["operator"])
-            or selected["precision"] not in ("fp16", "bf16", "fp32")
-            or not all(_number(selected[k]) for k in ("atol", "rtol"))):
-        raise ValueError("Invalid operator, precision or tolerance")
-    validate(selected.get("arguments"))
-    config = {k: profile[k] for k in (*fields, "probe_seconds")}
+            or selected["precision"] not in ("fp16", "bf16", "fp32")):
+        raise ValueError("Invalid operator or precision")
+    config = {k: profile.get(k) for k in (*fields, "probe_seconds")}
     config["visible_device"] = profile.get("visible_device", profile["lease"])
-    config.update({k: selected[k] for k in
+    config.update({k: selected.get(k) for k in
                    ("operator", "precision", "arguments", "atol", "rtol", "duration_us")})
+    validate_config(config)
     return config
 
 

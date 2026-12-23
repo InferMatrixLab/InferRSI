@@ -17,6 +17,7 @@ from inferrsi.harness.evaluator._operator_diff import (
     buffers,
     check,
     readback,
+    validate_config,
 )
 from inferrsi.harness.records.atomic_json import durable_write_json
 
@@ -128,6 +129,7 @@ def prepare(phase, workspace, attempt, request, resources=None):
                "binding": request, "pid": os.getpid()}
     durable_write_json(raw, witness)
     try:
+        validate_config(config)
         allocation("npu")
         if (config["lease"] != os.environ.get("INFERRSI_COLD_DEVICE")
                 or config["visible_device"] != os.environ["ASCEND_RT_VISIBLE_DEVICES"]):

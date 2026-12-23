@@ -3,6 +3,8 @@
 import math
 import struct
 
+from ..records import service_io
+
 SEEDS = (257, 389, 513)
 GUARD = bytes(range(64))
 _FORMAT = {"fp16": "e", "bf16": "H", "fp32": "f", "int32": "i", "int64": "q"}
@@ -57,7 +59,7 @@ def validate(arguments):
             raise ValueError("Index inputs require explicit values and outputs must be empty")
         for sample in samples:
             if (not isinstance(sample, list) or len(sample) != math.prod(shape)
-                    or not all(type(x) in (int, float) and math.isfinite(x) for x in sample)):
+                    or not all(map(service_io.finite_number, sample))):
                 raise ValueError("Invalid captured input")
             try:
                 data = unpack(pack(sample, dtype), dtype)
@@ -67,6 +69,16 @@ def validate(arguments):
                 raise ValueError("Nonfinite captured input")
     if all(arg["mode"] == "input" for arg in arguments):
         raise ValueError("No writable buffer")
+
+
+def validate_config(config):
+    """Enforce the same numerical contract on the selected profile and the frozen request."""
+    if not service_io.positive_number(config.get("probe_seconds")):
+        raise ValueError("Invalid probe budget")
+    for key in ("atol", "rtol"):
+        if not service_io.finite_number(config.get(key)) or config[key] < 0:
+            raise ValueError(f"Invalid operator tolerance: {key}")
+    validate(config.get("arguments"))
 
 
 def buffers(arguments, seed):

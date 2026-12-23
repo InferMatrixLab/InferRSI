@@ -146,6 +146,25 @@ def test_invalid_layout(change):
         diff.validate(args)
 
 
+@pytest.mark.parametrize("change", [
+    {"atol": True}, {"rtol": -1}, {"atol": 10**400},
+    {"probe_seconds": False}, {"probe_seconds": -1}, {"probe_seconds": 0},
+    {"arguments": [dict(name="x", mode="input", shape=[1], dtype="fp32")]},
+    {"arguments": [dict(name="i", mode="output", shape=[0], dtype="int32")]},
+    {"arguments": [dict(name="x", mode="inout", shape=[2], dtype="fp32", values=[1])]},
+])
+def test_invalid_effective_config_never_reaches_runtime_or_replay(tmp_path, monkeypatch, change):
+    config = prepare_ascend.select(profile()) | change
+    request = {"effective_config": config}
+    monkeypatch.setattr(ascend, "allocation", lambda *_: pytest.fail("Invalid operator request"))
+    receipt = ascend.prepare("precheck", tmp_path, tmp_path, request)
+    assert receipt["status"] == "inconclusive"
+    with pytest.raises(ValueError) as error:
+        _cold_operator._replay(tmp_path, config, 257, "precheck")
+    assert not isinstance(error.value, diff.IncorrectResult)
+    assert str(error.value) == receipt["message"]
+
+
 def test_unregistered_mixed_abi_has_independent_outputs_and_exact_indices():
     config = prepare_ascend.select(profile())
     config.update(operator="unseen", atol=0.1, rtol=0.0, arguments=[
@@ -384,6 +403,31 @@ def test_cold_round(cold, fault, verdict):
             "unverifiable_evaluation_evidence"
         )
         assert verify() is None
+        if fault == "candidate":
+            execution = row["execution"]
+            items = execution["steps"]
+            with patch.dict(execution, client_cleanup_verified=False):
+                assert verify()
+            with patch.dict(execution, steps=[*items, {"id": "measure-999", "status": "failed"}]):
+                assert verify()
+            reordered = items.copy()
+            i, j = steps.index("measure-001"), steps.index("stop")
+            reordered[i], reordered[j] = reordered[j], reordered[i]
+            with patch.dict(execution, steps=reordered):
+                assert verify()
+            failure = attempt / "service-257.bin"
+            failure.write_bytes((attempt / "reference-257.bin").read_bytes())
+            assert verify()
+            failure.unlink()
+            path = attempt / "execution/precheck/result.json"
+            saved = path.read_bytes()
+            with patch.dict(items[0]["result"], status="candidate_failure"), patch.dict(
+                row["assessment"], verdict="FAIL", reason="functional_check_rejected",
+            ):
+                path.write_text(json.dumps(items[0]["result"]))
+                assert verify()
+            path.write_bytes(saved)
+            assert verify() is None
         if fault in {"candidate", "value", "stale", "warmup", "measure", "quality"}:
             with patch.dict(plan["evaluation_settings"]["conditions"]["effective_config"], atol=1):
                 assert verify()
@@ -399,6 +443,11 @@ def test_cold_round(cold, fault, verdict):
                     field = "cleanup_verified"
                 original = path.read_bytes()
                 process = json.loads(original)
+                if step["id"] == "precheck":
+                    for invalid in ({"returncode": False}, {"termination_requested": True}):
+                        with patch.dict(step, invalid):
+                            path.write_text(json.dumps(process | invalid))
+                            assert verify() == "unverifiable_evaluation_evidence"
                 path.write_text(json.dumps(process | {field: False}))
                 assert verify(), step["id"]
                 del process["pid"]
@@ -421,6 +470,8 @@ def test_cold_round(cold, fault, verdict):
         else:
             assert row["assessment"]["reason"] == "cold_operator_incorrect"
             assert row["execution"]["measurements"] is None
+            with patch.dict(row["execution"]["steps"][steps.index("quality")], status="completed"):
+                assert verify()
             (attempt / "service-257.bin").unlink()
         assert verify()
     if fault in ("candidate", "stale", "value", "guard"):
