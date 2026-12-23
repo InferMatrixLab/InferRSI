@@ -1094,12 +1094,22 @@ def main(
         if args.command in ("collect", "context"):
             message += ". Use find QUERY to search for material"
         argument_parser.error(message)
+    invoked = args.command == "plugin" and args.plugin_action == "invoke"
+    if invoked:
+        from .operation_modes import prepare_invocation
+
+        # Observe only the validated inner command. The wrapper carries no session.
+        try:
+            args = prepare_invocation(args, argument_parser, bundle_identity)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            argument_parser.error(str(exc))
     return _observed_command(args, lambda: _dispatch(
-        args, argument_parser, argv, entry_protocol, bundled_seal, bundle_identity,
+        args, argument_parser, argv, entry_protocol, bundled_seal, bundle_identity, invoked=invoked,
     ))
 
 
-def _dispatch(args, argument_parser, argv, entry_protocol, bundled_seal, bundle_identity) -> int:
+def _dispatch(args, argument_parser, argv, entry_protocol, bundled_seal, bundle_identity,
+              *, invoked: bool) -> int:
     task = None
     if args.command == "task" and args.task_action == "preview":
         if args.stdin:
@@ -1128,11 +1138,6 @@ def _dispatch(args, argument_parser, argv, entry_protocol, bundled_seal, bundle_
 
             _print(run_fixture(args.pool_root, args.fixture))
             return 0
-        invoked = args.command == "plugin" and args.plugin_action == "invoke"
-        if invoked:
-            from .operation_modes import prepare_invocation
-
-            args = prepare_invocation(args, argument_parser, bundle_identity)
         standalone = (not invoked and entry_protocol is None and bundle_identity is None
                       and bundled_seal is None)
         if (args.command in {"find", "read", "knowledge", "catalog-select", "collect", "context"}

@@ -237,6 +237,12 @@ The report excludes work spans when clock IDs disagree. Matching IDs alone
 cannot prove clock synchronization. Use the regular CLI for observation without automatic writes.
 Never treat observations as managed evidence or a result.
 
+With both flags enabled, `plugin invoke session_bound` records the validated
+inner `find` or `read` once, under the same name as the direct CLI command.
+Discovery, rejected mode or runtime checks and `standalone_local` do not
+start a session call. A dispatched operation that fails retains its error
+status. Neither the working directory nor a work ID selects a session.
+
 Writers lock the open trace descriptor across the size check and append.
 On Windows they lock one byte at the 1 GiB offset, outside even buffered reads
 of the 8 MiB trace. This does not extend the file. Closing the descriptor releases the lock.

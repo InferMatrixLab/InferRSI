@@ -1880,11 +1880,17 @@ def test_citation_recovers_after_process_exit(
     assert receipt["latest_observation"]["knowledge_refs"] == [ref["path"]]
 
 
-@pytest.mark.parametrize("prefix", [[], ["knowledge"]], ids=["short", "namespaced"])
-def test_knowledge_trace_requires_explicit_session(session, capsys, monkeypatch, prefix):
+@pytest.mark.parametrize("local, managed", [
+    pytest.param([], [], id="short"),
+    pytest.param(["knowledge"], ["knowledge"], id="namespaced"),
+    pytest.param(["plugin", "invoke", "standalone_local"],
+                 ["plugin", "invoke", "session_bound"], id="plugin"),
+])
+def test_knowledge_trace_requires_explicit_session(session, capsys, monkeypatch, local, managed):
     from inferrsi.apps.views.agent_trace import agent_trace_report
 
     monkeypatch.chdir(session)
+    monkeypatch.setenv("INFERRSI_AUTO_TRACE", "1")
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
     monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
     monkeypatch.setenv("INFERRSI_TRACE_WORK_ID", "check")
@@ -1893,6 +1899,7 @@ def test_knowledge_trace_requires_explicit_session(session, capsys, monkeypatch,
     capsys.readouterr()
 
     def find_and_read(*scope):
+        prefix = managed if scope else local
         assert main([*prefix, "find", "cache per-step masks ran out of device memory",
                      "--no-external", "--limit", "1", "--json", *scope]) == 0
         hit, = json.loads(capsys.readouterr().out)["items"]
@@ -1911,6 +1918,8 @@ def test_knowledge_trace_requires_explicit_session(session, capsys, monkeypatch,
     report = agent_trace_report(session)
     assert report["call_counts"] == {"find": 1, "read": 1}
     assert all(c["work_id"] == "check" and c["status"] == "ok" for c in report["calls"])
+    saved = json.loads((session / "trace/trace.json").read_bytes())["cases"][0]
+    assert saved["extensions"]["agent_trace"] == report
 
 
 def test_knowledge_delivery_is_retained_and_bound_to_round(session, capsys):

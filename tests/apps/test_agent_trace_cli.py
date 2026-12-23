@@ -48,7 +48,11 @@ def test_cli_records_while_pending_and_report_is_read_only(session, capsys):
     assert (session / "state.json").read_bytes() == state
 
 
-@pytest.mark.parametrize("prefix", [[], ["knowledge"]], ids=["short", "namespaced"])
+@pytest.mark.parametrize("prefix", [
+    pytest.param([], id="short"),
+    pytest.param(["knowledge"], id="namespaced"),
+    pytest.param(["plugin", "invoke", "session_bound"], id="plugin"),
+])
 def test_opt_in_only_and_observed_errors_exclude_raw_input(session, monkeypatch, capsys, prefix):
     argv = ["session", "round", "--session", str(session), "--candidate", "private-path",
             "--hypothesis", "private-hypothesis"]
@@ -78,7 +82,8 @@ def test_opt_in_only_and_observed_errors_exclude_raw_input(session, monkeypatch,
     capsys.readouterr()
     monkeypatch.setenv("INFERRSI_TRACE_WORK_ID", "private@example.org")
     monkeypatch.setattr(cli, "_session_read", lambda args: {"text": "private-response"})
-    assert cli.main([*prefix, "read", "private-document", "--session", str(session)]) == 0
+    assert cli.main([*prefix, "read", "private-document", "--session", str(session),
+                     "--revision", "private-revision", "--search-ref", "private-ref"]) == 0
     events, invalid = agent_trace.read_events(session)
     assert not invalid and len(events) == 7
     starts = {e["command"]: e for e in events if e["type"] == "cli_start"}
@@ -91,6 +96,19 @@ def test_opt_in_only_and_observed_errors_exclude_raw_input(session, monkeypatch,
         assert start.get("work_id") == (None if command == "read" else "edit")
     text = (session / agent_trace.FILENAME).read_text(encoding="utf-8")
     assert "private" not in text and session.name not in text
+
+
+def test_plugin_discovery_and_rejected_modes_do_not_start_calls(session, monkeypatch, capsys):
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    scope = ["--session", str(session)]
+    assert cli.main(["plugin", "capabilities", "--operation-modes", "--json", *scope]) == 0
+    capsys.readouterr()
+    for mode in (["standalone_local"], ["--expect-runtime", "stale", "0" * 64, "session_bound"]):
+        with pytest.raises(SystemExit) as error:
+            cli.main(["plugin", "invoke", *mode, "find", "private-query", *scope])
+        assert error.value.code == 2
+    assert not (session / agent_trace.FILENAME).exists()
 
 
 @pytest.mark.parametrize("failed_event", ["cli_start", "cli_end"])
