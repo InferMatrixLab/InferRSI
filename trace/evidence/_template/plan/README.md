@@ -1,6 +1,6 @@
 # plan/ (template)
 
-Copy `evidence/_template/` to `evidence/<campaign-id>/` when opening a campaign.
+Copy `trace/evidence/_template/` to `trace/evidence/<campaign-id>/` when opening a campaign.
 
 - [campaign-plan.md](campaign-plan.md) — the campaign plan: a header, one table
   with seven required rows, the row-4 entry format, the row-4 change log and a

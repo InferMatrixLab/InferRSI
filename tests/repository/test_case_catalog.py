@@ -14,11 +14,11 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.fixture(scope="module")
 def inkling_case():
     tracked = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", "trace", "evidence"], cwd=ROOT,
+        ["git", "ls-files", "-z", "--", "trace"], cwd=ROOT,
     ).decode().split("\0")
     cases = catalog(ROOT, tracked)
     assert [c["path"] for c in cases] == sorted({
-        p.rsplit("/", 1)[0] for p in tracked if p.startswith("trace/") and p.endswith("/case.json")
+        p.rsplit("/", 1)[0] for p in tracked if p.count("/") == 2 and p.endswith("/case.json")
     })
     for case in cases:
         assert case["files"] == sum(p.startswith(case["path"] + "/") for p in tracked)
@@ -76,6 +76,12 @@ def example(tmp_path):
     manifest.write_text(json.dumps(doc), encoding="utf-8")
     tracked = ["trace/demo/" + name for name in ("case.json", "start.py", "data/score.json")]
     return manifest, doc, tracked
+
+
+def test_archived_files_are_not_case_declarations(tmp_path, example):
+    _, doc, tracked = example
+    archived = ["trace/evidence/test/plan/case.json", "trace/evidence/records/README.md"]
+    assert catalog(tmp_path, tracked + archived) == [{**doc, "files": 3, "path": "trace/demo"}]
 
 
 @pytest.mark.parametrize("bad", [

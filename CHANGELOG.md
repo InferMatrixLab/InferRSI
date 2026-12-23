@@ -4,6 +4,15 @@
 
 ### Changed
 
+- **Breaking for archive paths and Python callers** (Refs #1816).
+  Published campaign bundles move from `evidence/<id>/` to
+  [`trace/evidence/<id>/`](trace/evidence/README.md). Pair the updated
+  checkout with the matching package and update scripts and links.
+  `inferrsi.contracts.evidence.campaign_evidence_root(repo, id)`
+  now returns `repo / "trace" / "evidence" / id`. Use the repository root as
+  the first argument. Replay pinned runs with their original revision.
+  `inferrsi evidence init --directory` and session-local output paths are unchanged.
+
 - Knowledge commands (Refs #1815). Use `knowledge find` for installed navigation,
   `knowledge find --records` for `knowledge list` and `knowledge read ID --metadata`
   for `knowledge show ID`. Replace `catalog-select Q` with `knowledge find Q --catalog`

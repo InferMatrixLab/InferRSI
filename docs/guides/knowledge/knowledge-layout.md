@@ -287,7 +287,7 @@ Agent V describes Git-backed shared memory with human guidance, hard-to-rediscov
 Ordinary findings enter through [Knowledge review](knowledge-contribution-workflow.md#choose-the-submission).
 Keep raw results in the source project and link the fixed comparison. Existing
 frozen materials stay in place. Only separately authorized feedback, attribution
-and formal archives follow their respective `evidence/` procedures.
+and formal archives follow their respective `trace/evidence/` procedures.
 
 MindIE Agent separates agent capabilities, knowledge and execution plugins. KDA specializes in kernel development. Cannbot Skills packages Ascend procedures for reuse. InferRSI needs cross-engine, cross-model and cross-platform retrieval as well as evidence qualification. It combines a task front door, technical owners, stable IDs and scoped evidence. A claim that it retrieves better than any of these projects requires a common task benchmark. [MindIE Agent](https://github.com/mindie-agent/mindie-agent) · [KDA](https://github.com/NVlabs/kda) · [Cannbot Skills](https://github.com/hicann/cannbot-skills)
 

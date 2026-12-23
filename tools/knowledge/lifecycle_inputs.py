@@ -8,7 +8,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Iterable
 
-from tools.evidence.evidence_archives import parse_json, safe_name
+from tools.evidence.evidence_archives import EVIDENCE_ROOT, parse_json, safe_name
 from tools.knowledge.git_read import GIT_READ, check_git_version
 
 KNOWLEDGE = "src/inferrsi/knowledge/"
@@ -18,6 +18,7 @@ GRANT = ".github/release-knowledge/grant.json"
 # The fixed #1393 baseline and historical PR heads predate the #1402 layout.
 TOOLS_CUTOVER = "1a5cf62c0f05cf580e6e4bc4c789b14755248f74"
 INVENTORIES = ("tools/evidence/evidence_inventory.json", "tools/evidence_inventory.json")
+EVIDENCE_PREFIXES = (EVIDENCE_ROOT + "/", "evidence/")
 FIXTURES = tuple("tests/fixtures/" + name + "/" for name in ("atomic-reader", "find", "indexer"))
 _FULL_OID = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
 
@@ -154,6 +155,19 @@ def compare(before: Tree, after: Tree) -> dict:
     }
 
 
+def evidence_prefix(tree: Tree) -> str:
+    """Resolve each Git tree independently so the fixed baseline stays readable."""
+    roots = []
+    for prefix in EVIDENCE_PREFIXES:
+        if prefix[:-1] in tree.files:
+            raise ValueError("expected a directory for evidence")
+        if any(path.startswith(prefix) for path in tree.files):
+            roots.append(prefix)
+    if len(roots) > 1:
+        raise ValueError("ambiguous evidence roots")
+    return roots[0] if roots else EVIDENCE_PREFIXES[0]
+
+
 def _archive_refs(tree: Tree) -> dict[str, str | None]:
     matches = [name for name in INVENTORIES if name in tree.files]
     if not matches:
@@ -173,7 +187,9 @@ def _archive_refs(tree: Tree) -> dict[str, str | None]:
     if (not isinstance(inventory, dict) or type(inventory.get("version")) is not int
             or inventory["version"] != 1 or not isinstance(inventory.get("bundles"), dict)):
         raise ValueError("unknown evidence inventory")
-    actual = {p.split("/")[1] for p in tree.files if p.startswith("evidence/") and p.count("/") > 1}
+    prefix = evidence_prefix(tree)
+    children = (p.removeprefix(prefix) for p in tree.files if p.startswith(prefix))
+    actual = {name.partition("/")[0] for name in children if "/" in name}
     if actual != set(inventory["bundles"]):
         raise Incomplete("evidence inventory and tracked directories differ")
     refs, seen = {}, set()
@@ -183,7 +199,7 @@ def _archive_refs(tree: Tree) -> dict[str, str | None]:
         for entry in record["manifests"]:
             if not isinstance(entry, dict) or not {"schema", "path"} <= entry.keys():
                 raise ValueError(f"invalid evidence manifest entry: {bundle}")
-            path = f"evidence/{bundle}/" + safe_name(entry["path"])
+            path = f"{prefix}{bundle}/" + safe_name(entry["path"])
             if path in seen:
                 raise ValueError(f"duplicate evidence manifest: {path}")
             seen.add(path)
@@ -233,7 +249,7 @@ def _bucket(path: str) -> str | None:
         return "derived"
     if path.startswith(DATA):
         return "source"
-    if path.startswith("evidence/"):
+    if path.startswith(EVIDENCE_PREFIXES):
         return "evidence"
     if path.startswith(FIXTURES):
         return "fixtures"

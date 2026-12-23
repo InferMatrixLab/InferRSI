@@ -39,7 +39,7 @@ it does not qualify a model or measure an accelerator.
 Run the [Codex Qwen-Image E2E case](e2e-qwen-image-codex.md) on a prepared
 Ascend A2 host to optimize the model and independently measure the delivered patch.
 
-Git treats recorded bundles under `evidence/` and `tests/fixtures/legacy/` as
+Git treats recorded bundles under `trace/evidence/` and `tests/fixtures/legacy/` as
 exact bytes (`-text`), so checkout and add do not normalize their line endings.
 The evidence README and reusable `_template/` remain ordinary LF text. This
 policy does not renormalize existing blobs or authorize edits to frozen files.
@@ -214,7 +214,7 @@ research spikes.
 ## Evidence and claims
 
 ```text
-evidence/<campaign-id>/
+trace/evidence/<campaign-id>/
   plan/        Hypothesis, RunSpec, frozen gates and environment
   results/     Metric summaries, complete trial index, archive references and rationale
   patch/       Candidate diff or exact revision pointer
@@ -222,7 +222,7 @@ evidence/<campaign-id>/
 ```
 
 Follow the [archiving contract](guides/evidence-archiving.md) and
-[bundle template](../evidence/_template/README.md). Keep large raw measurements,
+[bundle template](../trace/evidence/_template/README.md). Keep large raw measurements,
 logs, profiler data and generated inventories in versioned external archives.
 The campaign's `results/artifacts.json` owns metadata; index every attempt and
 retain executable replay and comparison criteria. Existing frozen evidence is
@@ -414,7 +414,7 @@ lanes. Dependency drift and hardware qualification require their own evidence.
 
 When copying the repository, rename `src/inferrsi`, update package metadata,
 imports and tests, and keep the three module boundaries explicit. Copy the
-[evidence template](../evidence/_template/) for each campaign. Reuse portable
+[evidence template](../trace/evidence/_template/) for each campaign. Reuse portable
 [workflows](../src/inferrsi/knowledge/data/skill_library/workflows/) as workflow guidance; keep campaign pins out of them.
 
 For a standalone engine delivery, start with the
@@ -426,7 +426,7 @@ The engine owns implementation and recipes; catalog maintainers own collection,
 schema and website; the acceptance owner owns performance verdicts. Follow the
 template's copy, validation and catalog-registration steps. Missing hardware
 verification remains explicit. Workbench experiments use the
-[quickstart](quickstart.md) and [evidence template](../evidence/_template/);
+[quickstart](quickstart.md) and [evidence template](../trace/evidence/_template/);
 the four CI lanes retain their current roles.
 
 For feedback-coupled models, stochastic audio and streaming/graph experiments,

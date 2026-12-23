@@ -1,7 +1,7 @@
 # Optimization run records
 
 From the InferRSI checkout, use the
-[submit-optimization-record skill](../../.agents/skills/submit-optimization-record/SKILL.md)
+[submit-optimization-record skill](../../../.agents/skills/submit-optimization-record/SKILL.md)
 to prepare optional public feedback after a run. Select one native campaign's
 v1 result-delivery bundle and a prompt you may share. The skill creates a
 redacted derivative and shows the exact staged files and PR text for review
@@ -10,12 +10,12 @@ The campaign directory remains the runtime trace source and may hold private
 material. Keep it and the original prompt outside the public commit.
 
 This tree is for maintainer analysis, not prompt tutorials; curated developer
-prompt guidance is in [prompt cases](../../docs/guides/prompt-cases/).
+prompt guidance is in [prompt cases](../../../docs/guides/prompt-cases/).
 
 ## Layout
 
 ```text
-evidence/records/<YYYYMMDDTHHMMSSZ>-<12-hex>/
+trace/evidence/records/<YYYYMMDDTHHMMSSZ>-<12-hex>/
   record.json
   model-config.json
   prompt.md
@@ -38,12 +38,12 @@ evidence/records/<YYYYMMDDTHHMMSSZ>-<12-hex>/
 - The trace JSON files retain the source execution state, attempt history,
   result, existing verdict and its verification state. Metrics require a
   matching public acceptance issue and permission under the repository's
-  [claim rules](../../docs/contributing.md#evidence-and-claims).
+  [claim rules](../../../docs/contributing.md#evidence-and-claims).
 
 ### Reconstructed multi-session `campaign-trace` v1
 
 When a campaign ran across multiple agent sessions or external runners outside a
-single native Harness export, `evidence/records/<YYYYMMDDTHHMMSSZ>-<12-hex>/`
+single native Harness export, `trace/evidence/records/<YYYYMMDDTHHMMSSZ>-<12-hex>/`
 also accepts a redacted `source_format: "inferrsi.campaign-trace"` v1 bundle.
 This packaged public record format is distinct from the append-only runtime
 JSONL event stream written by `src/inferrsi/harness/records/campaign_trace.py`.
@@ -52,7 +52,7 @@ and the `submit-optimization-record` skill remain native-v1-only; `campaign-trac
 v1 bundles are maintainer-commit-only.
 
 ```text
-evidence/records/<YYYYMMDDTHHMMSSZ>-<12-hex>/
+trace/evidence/records/<YYYYMMDDTHHMMSSZ>-<12-hex>/
   record.json
   model-config.json
   trace/
@@ -100,7 +100,7 @@ timestamp basis. Keep the generated ID and prepared directory for retries.
 Validate the inventory with `python tools/evidence/validate_evidence.py` from a checkout.
 This checks layout, file digests, and the public JSON schema offline. The same
 schema check rejects unknown or duplicate JSON fields before staging. User and
-PR review remain essential for [privacy](../../docs/privacy-security.md). Follow the
-[archive guide](../../docs/guides/evidence-archiving.md) for raw and oversized
+PR review remain essential for [privacy](../../../docs/privacy-security.md). Follow the
+[archive guide](../../../docs/guides/evidence-archiving.md) for raw and oversized
 records. The usual R6 reporting thresholds apply. The skill can reference a
 previously approved versioned public archive or record an availability gap.

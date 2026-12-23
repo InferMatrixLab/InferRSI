@@ -125,7 +125,7 @@ for the next page. A drift rejection requires a new
 search; do not drop the flags to make verification succeed. This verifies the
 delivery path, not the card's technical claims, source-use authorization or
 campaign evidence eligibility. Do not copy the returned body into shared logs
-or `evidence/`.
+or `trace/evidence/`.
 
 Revoke it with `inferrsi cannbot disable`. The grant lives at
 `~/.config/inferrsi/cannbot-projects/<sha256(checkout)>.json` and is bound to the

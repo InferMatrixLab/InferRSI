@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-VALIDATOR = ROOT / "evidence/minicpm-vllm-seedtts/validator"
+VALIDATOR = ROOT / "trace/evidence/minicpm-vllm-seedtts/validator"
 
 
 @pytest.fixture

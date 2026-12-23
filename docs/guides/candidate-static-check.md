@@ -85,7 +85,7 @@ unregistered helper files, or other model families require a separate runtime
 adapter to establish coverage.
 Benchmark-scope attribution and layer-specific shape or lookup warnings without
 matching layer inputs remain coverage gaps. See the
-[Qwen2 CUDA acceptance runs](../../evidence/l1-precheck-qwen2-cuda/README.md)
+[Qwen2 CUDA acceptance runs](../../trace/evidence/l1-precheck-qwen2-cuda/README.md)
 for the frozen input format, measured controls and backend coverage.
 
 The adapter's `expected_kernels` identifies the baseline trace. To attribute a

@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BUNDLE = ROOT / "evidence/h3-ref2va-ascend-history-20261118"
+BUNDLE = ROOT / "trace/evidence/h3-ref2va-ascend-history-20261118"
 
 
 def run_validator(bundle):
