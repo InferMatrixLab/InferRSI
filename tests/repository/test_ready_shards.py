@@ -110,8 +110,6 @@ def test_required_checks_cannot_skip_shard_failures_or_missing_reports():
     stop = steps[0]
     assert stop["if"] == "${{ cancelled() || needs.pytest-shards.result == 'cancelled' }}"
     assert stop["run"] == "exit 1" and not stop.get("continue-on-error")
-    # Checkout, setup and install must respect the early failure. Explicit status
-    # functions below can still run on failure, including after a cancelled matrix.
     install = next(s for s in steps if s.get("id") == "install")
     assert all("if" not in s for s in steps[1:steps.index(install) + 1])
     coverage = next(s for s in steps if s.get("id") == "coverage")

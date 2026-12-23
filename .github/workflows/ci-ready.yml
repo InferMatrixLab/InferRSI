@@ -176,8 +176,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ (matrix.python == '3.10' || matrix.python == '3.11') && 40 || 30 }}
     steps:
-      # A replacement run can cancel the shards without cancelling this always() job.
-      # Fail the required check before checkout, but keep diagnostics for test failures.
       - name: Stop before checkout on cancelled runs or shards
         if: ${{ cancelled() || needs.pytest-shards.result == 'cancelled' }}
         run: exit 1
