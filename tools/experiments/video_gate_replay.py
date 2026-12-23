@@ -50,15 +50,12 @@ def _screen(screen, frames):
     for defect in _unique(defects):
         match = PROXY.fullmatch(defect)
         if not match:
-            # Contract violations, black video and unknown defect types stay hard.
             hard.append(defect)
             continue
         index = int(match[2])
         if index >= frames:
             raise ValueError("Frame outside the target")
         flags.setdefault(match[1], []).append(index)
-    # A single black frame can present as a proxy failure without black_video.
-    # Only classify existing rejections here. Do not add a new online threshold.
     if flags and not hard:
         black = screen["black_frames"]
         if (not isinstance(black, list)
@@ -101,7 +98,6 @@ def _candidate(row, target, requests, dimensions):
         if detail:
             affected[key] = {"scored_dimensions": scored, **detail}
 
-    # Simulate the original short circuit but keep the entire shadow pass visible.
     first = next(iter(affected), None)
     if first is not None:
         route = "reject"
@@ -123,8 +119,6 @@ def _candidate(row, target, requests, dimensions):
     else:
         comparison = "agree"
 
-    # A passing aggregate cannot resolve a local anomaly. Check for later hard
-    # defects before proposing review of an early proxy-only rejection.
     if any(item["hard"] for item in affected.values()):
         action = "hard_reject"
     elif label == "INCONCLUSIVE":

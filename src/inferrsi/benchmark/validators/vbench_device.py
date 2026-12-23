@@ -52,7 +52,6 @@ def qualify(plan):
         if not api.is_available() or int(index) >= api.device_count():
             raise ValueError("Requested scoring device is unavailable: " + device)
         api.set_device(device)
-    # Exercise allocation and execution, not just a driver availability flag.
     probe = torch.ones(1, device=device)
     if str(probe.device) != device or (probe + 1).item() != 2:
         raise ValueError("Scoring device execution probe failed: " + device)
@@ -63,11 +62,6 @@ def qualify(plan):
             "name": api.get_device_name(int(index)) if api is not None else "cpu"}
 
 
-# Classic VBench's Swin PatchEmbed forces the convolution onto CPU even when
-# the caption model and input are on an accelerator. Audit the original body
-# before replacing only that device round trip. Source provenance:
-# Vchitect/VBench fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490,
-# vbench/third_party/tag2Text/swin_transformer.py (Microsoft, MIT).
 SCENE_ADAPTER = "same-device-swin-patch-embed-v1"
 SCENE_FORWARD = "d9ed6056fae322a2b10b929293247b00c3d8b3208d8ee9539312fb3dcae59924"
 
@@ -94,7 +88,6 @@ def adapt_scene(patch_embed):
     if len(source.body) != 1 or not isinstance(source.body[0], ast.FunctionDef):
         raise ValueError("Unsupported VBench Swin PatchEmbed; audit its source first")
     function = source.body[0]
-    # Exclude FunctionDef.type_params, absent on older supported Python versions.
     body = ast.dump(function.args) + ast.dump(ast.Module(body=function.body, type_ignores=[]))
     if hashlib.sha256(body.encode()).hexdigest() != SCENE_FORWARD:
         raise ValueError("Unsupported VBench Swin PatchEmbed; audit its source first")

@@ -197,7 +197,6 @@ def assess(plan, baseline, candidate, baseline_binding, candidate_binding):
                     "vbench_status": "not_performed", "relative_loss_pct": None}
         if completion["route"] != "vbench":
             raise ValueError("Unknown output-gate route")
-        # The ordinary inspectors verify complete original scorer evidence.
         reference = vbench.inspect_run(plan, baseline, baseline_binding)
         measured = vbench.inspect_run(plan, candidate, candidate_binding)
         result = vbench.compare_aggregates(plan, reference, measured)

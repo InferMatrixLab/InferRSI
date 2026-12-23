@@ -133,7 +133,7 @@ def test_rgb_decode_preserves_all_frames_and_checks_contract(arrays, monkeypatch
 @pytest.mark.parametrize("same_file", [True, False])
 def test_screen_decodes_only_distinct_inputs(arrays, gates, tmp_path, monkeypatch, same_file):
     _, reference = arrays
-    reference[1] = 64  # Flat reference has no relative sharpness.
+    reference[1] = 64
     reference[2] = 0
     candidate = reference.copy() if same_file else reference + 1
     expected = rules.measure_pair(reference, candidate, gates)

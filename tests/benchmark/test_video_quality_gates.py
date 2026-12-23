@@ -18,14 +18,13 @@ from tests.benchmark.test_vbench_fixed_target import (
 
 
 @pytest.fixture
-def gates_fixture(quality_fixture, monkeypatch, request):  # noqa: F811 -- shared fixture
+def gates_fixture(quality_fixture, monkeypatch, request):  # noqa: F811
     old, baseline, candidate, cache, output = quality_fixture
     adapter = old.parent / "adapter"
     if getattr(request, "param", None) == "subset":
         metadata = old.parent / "upstream/vbench/VBench_full_info.json"
         write_json(metadata, [{**entry, "dimension": ["scene"]}
                               for entry in vbench.read(metadata)])
-    # CPU-only synthetic outputs. The real observe_output/array metrics are tested separately.
     (adapter / "generate.py").write_text(
         "import argparse,json\nfrom pathlib import Path\n"
         "p=argparse.ArgumentParser()\n"
@@ -202,7 +201,6 @@ def test_pixels_skip_all_vbench_scoring_resume_and_independent_final(gates_fixtu
     assert final["candidate_evidence"] != result["candidate_evidence"]
     monkeypatch.setattr("subprocess.Popen", lambda *a, **k: pytest.fail("offline process"))
     assert assessment(gates_fixture, result)["verdict"] == "PASS"
-    # The retained copy works without either original run directory.
     copied = tmp_path / "relocated"
     shutil.copytree(gates_fixture[4], copied)
     shutil.rmtree(Path(result["baseline_evidence"]).parent)
@@ -304,7 +302,6 @@ def test_partial_target_uses_baseline_mask_and_never_zero_fills():
     baseline = vbench.aggregate(plan, scores)
     assert baseline["quality"] is None and baseline["total"] == 1
     scores["scene"][0] = 0.99
-    # A dimension newly available in the candidate cannot change the baseline mask.
     scores["color"] = [0, []]
     candidate = vbench.aggregate(plan, scores)
     result = vbench.compare_aggregates(plan, baseline, candidate)

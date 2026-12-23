@@ -45,7 +45,7 @@ def test_observer_preserves_macro_mean_and_handles_only_final_empty_mean(tmp_pat
     module = fake_color({"one": [True] + [None] * 15, "two": [False] * 16})
     original = module.load_video, module.check_generate
     result, coverage = vbench_color.score(module, metadata, "cpu", {})
-    assert result[0] == 0.5  # Per-video ratios, not pooled frame counts (1/17).
+    assert result[0] == 0.5
     assert len(vbench_color.validate(result, coverage, {"one": "1", "two": "2"},
                                      Counter({"1": 1, "2": 1}))) == 2
     assert (module.load_video, module.check_generate) == original

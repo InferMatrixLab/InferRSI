@@ -49,8 +49,6 @@ def required(plan, *, sides=None):
     count = sides or (2 if plan["comparison"]["protocol"] == "abba" else 1)
     budget = contract["budget"]
     measured = count * (settings["warmups"] + settings["repetitions"])
-    # AB/BA has one qualification before its first performance request. Sequential
-    # refresh may validate both reference and parent, with one preflight per side.
     probes = 1 if plan["comparison"]["protocol"] == "abba" else count
     guard = plan["comparison"].get("reference_guard", {}).get("short_check")
     extra = 0
@@ -115,8 +113,6 @@ def quality_budget(profile, *, required):
             or not all(positive(v) for v in value.values())):
         raise ValueError("Declare validation_budget bounds for measurement, preflight, "
                          "generation, screening, VBench, context and cleanup before freezing")
-    # Both admission and the frozen target digest depend on this sum. Preserve
-    # exact integer totals and their JSON type for existing whole-second profiles.
     bounds = [value[name] for name in phases]
     try:
         quality = sum(bounds) if all(type(v) is int for v in bounds) else math.fsum(bounds)

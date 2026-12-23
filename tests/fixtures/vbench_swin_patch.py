@@ -22,12 +22,10 @@
 # fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490, third_party/tag2Text/swin_transformer.py.
 # Copyright (c) 2021 Microsoft. Written by Ze Liu. Licensed under the MIT License.
 # Upstream license: https://github.com/microsoft/Swin-Transformer/blob/main/LICENSE
-# This fixture has no torch dependency; tests supply a symbolic projection/input.
 
 class PatchEmbed:
     def forward(self, x):
         B, C, H, W = x.shape
-        # FIXME look at relaxing size constraints
         assert H == self.img_size[0] and W == self.img_size[1], \
             f"Input image size ({H}*{W}) doesn't match model ({self.img_size[0]}*{self.img_size[1]})."  # noqa: E501
         dev = x.device
@@ -38,7 +36,7 @@ class PatchEmbed:
 
         x = x.to(dev)
 
-        x = x.flatten(2).transpose(1, 2)  # B Ph*Pw C
+        x = x.flatten(2).transpose(1, 2)
         if self.norm is not None:
             x = self.norm(x)
         return x

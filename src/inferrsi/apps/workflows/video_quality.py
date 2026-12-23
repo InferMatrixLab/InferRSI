@@ -31,7 +31,6 @@ def prepare(args):
 
     prepared_at = time.monotonic()
     output = args.output.resolve()
-    # Programmatic callers without mode fields retain full, per-request scoring.
     mode = getattr(args, "quality_mode", "full")
     if mode not in ("gates", "full"):
         raise ValueError("Unknown video quality mode")

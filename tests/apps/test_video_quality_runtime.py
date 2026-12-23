@@ -234,7 +234,7 @@ def test_preflight_quality_and_independent_final_keep_distinct_jobs(runtime_fixt
 
     jobs = Path(vbench.read(protocol / "quality.json")["execution_state_dir"])
     previous = {p: p.read_bytes() for p in jobs.rglob("jobs/*.json") if len(p.stem) == 32}
-    assert len(previous) == 3  # preflight, reference quality, candidate quality.
+    assert len(previous) == 3
     assert main(["session", "final", "--directory", str(root),
                  "--reason", "Independent complete validation control"]) == 0
     capsys.readouterr()
@@ -340,7 +340,6 @@ def test_managed_deadlines_leave_time_for_nested_cleanup(runtime_fixture, monkey
 
     quality_jobs.launch(execute, cleanup_seconds=window)((), protocol, protocol, work, None)
     assert captured["cleanup_deadline"] == pytest.approx(work + window)
-    # Exercise the actual Harness port, including a worker that exceeds compute time.
     record = execute_trial((sys.executable, "-c", "import time;time.sleep(30)"), protocol,
                            protocol.parent / "drain", time.monotonic() + .2, None,
                            include_cleanup=True, cleanup_deadline=time.monotonic() + 2)
@@ -399,7 +398,7 @@ def test_nested_screen_timeout_drains_before_the_outer_quality_deadline(
     plan = vbench.read(protocol / "quality.json")
     state = quality_jobs.status(plan, target_sha256=vbench.digest(plan))
     assert state["can_recover"]
-    assert len(state["launch_observations"]) >= 3  # probe, generator, screen.
+    assert len(state["launch_observations"]) >= 3
     assert all(row["observation"] == "recorded_empty" for row in state["launch_observations"])
     with pytest.raises(ProcessLookupError):
         os.killpg(int(marker.read_text()), 0)

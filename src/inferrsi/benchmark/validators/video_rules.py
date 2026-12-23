@@ -99,7 +99,6 @@ def load_rgb(path, contract):
 def _sharpness(rgb):
     import numpy as np
 
-    # RGB is uint8. Sum exactly before taking the same float64 mean.
     total = np.add(rgb[:, :, 0], rgb[:, :, 1], dtype=np.uint16)
     total += rgb[:, :, 2]
     gray = total / 3
@@ -118,7 +117,6 @@ def _style_distance(reference, candidate):
     import numpy as np
 
     distances = []
-    # Match array_split on odd sizes without forming two full RGB copies.
     h, w = ((size + 1) // 2 for size in reference.shape[:2])
     for ys in (slice(None, h), slice(h, None)):
         for xs in (slice(None, w), slice(w, None)):
@@ -142,7 +140,6 @@ def measure_pair(reference, candidate, gates):
     for index, (left, right) in enumerate(zip(reference, candidate)):
         ref_sharp = _sharpness(left)
         if reference is candidate:
-            # Baseline self-checks still need every frame's black and flat-reference state.
             psnr, ssim, style, cand_sharp = "inf", 1.0, 0.0, ref_sharp
         else:
             difference = np.subtract(left, right, dtype=np.float64)
@@ -152,7 +149,6 @@ def measure_pair(reference, candidate, gates):
             ssim = float(structural_similarity(left, right, channel_axis=2, data_range=255))
             cand_sharp = _sharpness(right)
             style = _style_distance(left, right)
-        # A flat reference cannot establish a relative blur regression.
         sharpness = cand_sharp / ref_sharp if ref_sharp else None
         frames.append({"index": index, "psnr_db": psnr, "ssim": ssim,
                        "sharpness_ratio": sharpness,
@@ -225,7 +221,6 @@ def main():
     if observation_errors(observations[0], contract, gates):
         raise ValueError("Baseline pre-encoding output violates its contract")
     errors = observation_errors(observations[1], contract, gates)
-    # A bad dtype/shape/NaN is already conclusive; no decoder can repair it.
     if errors:
         report = {"version": VERSION, "contract_errors": errors, "frames": [],
                   "black_video": False}

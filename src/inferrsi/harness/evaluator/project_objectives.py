@@ -164,7 +164,6 @@ def review_one_shot_targets(path, frozen, *, baseline, device_scope, comparison,
         "unit": settings["metric_unit"],
         "direction": settings["direction"], "threshold_type": "relative_percent",
         "aggregate": "median", "gain_threshold": settings["min_improvement_pct"],
-        # Zero is a strict-positive retention rule, not a measurable gain claim.
         "role": "candidate_retention" if comparison == "reference_then_candidate" else "goal",
     }
     return review_targets(path, context, [objective])

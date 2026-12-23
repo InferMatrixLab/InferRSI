@@ -58,7 +58,6 @@ def test_small_gains_accumulate_and_failed_attempts_keep_parent(
 
     _, regressed = submit(project, capsys, values[1])
     rejected = regressed["latest_observation"]
-    # This version still beats initial A, but loses to the accepted parent.
     assert rejected["assessment"]["performance"]["initial_change"] > 0
     assert rejected["assessment"]["verdict"] == "FAIL"
     assert rejected["assessment"]["reason"] == "performance_gate_not_met"
@@ -125,7 +124,6 @@ def test_skip_marker_cannot_accept_missing_quality(project, capsys):  # noqa: F8
     root = project[3]
     plan, _, _ = read_session_records(root)
     directory = root / rejected["path"]
-    # A false skip marker must not turn newly passing performance into acceptance.
     for step in rejected["execution"]["steps"]:
         path = directory / "execution" / step["id"] / "result.json"
         path.write_text(json.dumps({"metric": 8}))

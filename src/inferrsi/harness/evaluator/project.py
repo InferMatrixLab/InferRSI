@@ -41,8 +41,6 @@ def project_side_steps(settings: dict, side: str, *, prefix: str = "") -> list[d
                          ("measurement", settings["repetitions"])):
         steps.extend({"id": f"{prefix}{phase}-{i:03d}-{side}", "phase": phase, "side": side,
                       "argv": settings["measure_command"]} for i in range(1, count + 1))
-    # Both orders let quality consume completed samples. Only the explicit
-    # performance gate allows sequential candidates to skip this step.
     if settings.get("quality_order") in POST_MEASUREMENT_ORDERS:
         steps = steps[1:] + steps[:1]
     from .project_runtime import preflight

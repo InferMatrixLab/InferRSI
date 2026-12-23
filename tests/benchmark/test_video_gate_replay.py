@@ -50,7 +50,7 @@ def test_both_shortcuts_and_fallback_have_separate_denominators():
                                   "pixels": {"FAIL": 1, "PASS": 1, "INCONCLUSIVE": 1}}
     proxy, fast, fallback, missing, *_ = report["candidates"]
     assert fallback["action"] == "no_shortcut"
-    assert proxy["first_reject"] == "a"  # frozen order, independent of JSON map order
+    assert proxy["first_reject"] == "a"
     assert proxy["reference"] == {"verdict": "PASS", "relative_loss_pct": 1.0}
     assert proxy["affected"]["a"] == {"flagged_frames": {"blurred_frame": [0, 2]},
                                       "hard": [], "scored_dimensions": ["temporal_style"]}

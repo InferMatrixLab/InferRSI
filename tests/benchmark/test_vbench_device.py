@@ -42,7 +42,6 @@ def test_generator_device_receipt_is_required_and_matches_frozen_device():
     for result in ({}, {"inference_device": "cpu"}, {"inference_device": "npu:1"}):
         with pytest.raises(ValueError):
             device.validate_generation(plan("npu"), result)
-    # Old frozen protocols retain their original receipt contract.
     device.validate_generation({"device": "cpu"}, {})
 
 

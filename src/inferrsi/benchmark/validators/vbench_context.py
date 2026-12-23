@@ -76,9 +76,6 @@ def imported_paths():
         if origin:
             path = Path(origin).resolve()
             paths.append(path)
-    # Every package path and origin is checked by runtime_identity. Keeping
-    # redundant covered origins avoids quadratic comparisons while preserving
-    # the same coverage requirement, including origins imported before parents.
     return list(dict.fromkeys(paths))
 
 

@@ -32,8 +32,6 @@ def state_directory():
 
 
 def _paths(plan, *, create=True):
-    # Keep the existing registry key. Cache ownership uses the protocol digest
-    # supplied by the caller, which can use a different JSON encoding.
     key = digest(plan)
     base = Path(plan.get("execution_state_dir", state_directory()))
     selected = os.environ.get("INFERRSI_QUALITY_STATE_DIR")
@@ -141,7 +139,6 @@ def _observations(target, record):
         if str(root) == record.get("cache"):
             roots = [entry for entry in root.iterdir()
                      if entry.is_dir() and _owned_cache(entry, record, target)]
-        # Discovery catches pre-registration interruption within this protocol's work.
         for work in roots:
             for pattern in ("launch-*.json", "*.launch.json"):
                 paths.update(p for p in work.rglob(pattern)
@@ -187,7 +184,6 @@ def _cache_complete(entry, launches, *, shared):
     for step in steps.iterdir():
         if not step.is_dir():
             return False
-        # Shared generators retain per-request results under one real batch receipt.
         if not (shared and step.name.startswith("generate-")):
             receipts.add(step / "execution.json")
     for receipt in receipts:
@@ -254,7 +250,6 @@ def recover(plan, *, target_sha256):
                 durable_write_json(cleanup, evidence)
                 record["recovery_cleanup"] = {"path": str(cleanup), "sha256": sha256(cleanup)}
                 _write(root, record)
-                # Preserve failed receipts and video artifacts before making the lease reusable.
                 archived = _archive_cache(plan, record, evidence, target_sha256)
                 record.update(state="recovered", recovered_at=time.time(), archived_caches=archived,
                               cleanup_evidence={"path": str(cleanup), "sha256": sha256(cleanup)})
@@ -283,7 +278,6 @@ def claim(plan, result, work_roots, *, cache=None, baseline_cache=None):
         previous = _read(root)
         if previous is not None and previous["state"] in {"running", "interrupted"}:
             raise QualityJobBusy(previous)
-        # Cache contention must leave the previous job intact, with nothing to recover.
         if cache is not None:
             try:
                 locks.enter_context(file_lock(cache / ".quality.lock"))

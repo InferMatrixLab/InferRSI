@@ -78,7 +78,7 @@ def test_exact_rounds_and_reference_refresh_cannot_hide_a_second_side():
         runtime.validate(value)
     sequential = plan("reference_then_candidate")
     with pytest.raises(ValueError, match="complete validation"):
-        runtime.admit(sequential, 100, sides=2)  # 52s cannot fit its 50s invocation timeout.
+        runtime.admit(sequential, 100, sides=2)
 
 
 def test_runtime_admission_stops_new_search_before_spending_final_time():

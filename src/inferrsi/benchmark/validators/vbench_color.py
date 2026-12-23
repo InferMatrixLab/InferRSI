@@ -7,7 +7,6 @@ from collections import Counter
 from fractions import Fraction
 from pathlib import Path
 
-# Vchitect/VBench@fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490, normalized UTF-8/LF.
 SOURCE_SHA256 = "03baffc12508fd7ce6c70a227d6794bbc7152c24ba2d2c447a816974466db3d7"
 
 
@@ -113,7 +112,6 @@ def validate(result, coverage, outputs, expected):
             or Counter(excluded) != Counter(coverage["excluded"])):
         raise ValueError("Missing, duplicated or unaccounted color observations")
     if included:
-        # Preserve upstream's float accumulation order, including its rounding.
         mean = sum(float(value) for _, value, flag in values if flag) / len(included)
         if (type(result[0]) not in (float, int) or not math.isfinite(result[0])
                 or result[0] != mean):
