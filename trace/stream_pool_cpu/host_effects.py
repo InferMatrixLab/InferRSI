@@ -371,7 +371,7 @@ def _conditions(method):
     yield from visit(method, ())
 
 
-def result_key(helper, aliases):
+def result_key(helper, folded):
     """Summarize return expressions, their branch conditions and local definitions."""
     statements = [n for n in helper.body if not isinstance(n, ast.Expr)
                   or not isinstance(n.value, ast.Constant)]
@@ -387,11 +387,6 @@ def result_key(helper, aliases):
     integers = {arg.arg for arg in helper.args.args if isinstance(arg.annotation, ast.Name)
                 and arg.annotation.id == "int"}
     keys = []
-    loads = {n for n in ast.walk(helper) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
-    receivers = {n.func.value for n in ast.walk(helper) if isinstance(n, ast.Call)
-                 and isinstance(n.func, ast.Attribute)}
-    direct = {name: owner for name, owner in aliases.items() if owner and owner.startswith("self.")
-              and not any(n.id == name for n in loads - receivers)}
     for node, path in _conditions(helper):
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Delete)):
             if not any(isinstance(n, (ast.Name, ast.Subscript))
@@ -404,14 +399,9 @@ def result_key(helper, aliases):
             continue
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if len(targets) == 1 and isinstance(targets[0], ast.Name) and targets[0].id in direct:
+            if len(targets) == 1 and isinstance(targets[0], ast.Name) and targets[0].id in folded:
                 continue
-            node = ast.Assign(targets=targets, value=deepcopy(node.value))
-            for call in ast.walk(node):
-                if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
-                    obj = call.func.value
-                    if isinstance(obj, ast.Name) and obj.id in direct:
-                        call.func.value = ast.parse(direct[obj.id], mode="eval").body
+            node = ast.Assign(targets=targets, value=node.value)
         guards = []
         for kind, test in path:
             if kind == "transfer":

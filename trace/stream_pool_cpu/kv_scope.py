@@ -2,7 +2,7 @@ import ast
 import builtins
 import symtable
 from collections import Counter
-from copy import copy
+from copy import copy, deepcopy
 
 from inferrsi.harness.manager.stream_pool.admission import require
 
@@ -419,7 +419,7 @@ def _host_body(method, baseline, scope, functions, peers, fields, helpers,
                 require(name not in functions, "shadowed host function")
 
 
-def _affected_callers(contexts, edits, unchanged):
+def _affected_callers(contexts, edits, unchanged, wrappers):
     """Close the reverse call graph before comparing guards, including recursive components."""
     callers = {}
     for method, (_, _, _, peers, _, local) in contexts.items():
@@ -438,10 +438,21 @@ def _affected_callers(contexts, edits, unchanged):
             if callee is not None:
                 callers.setdefault(callee, set()).add(method)
 
-    def key(method):
-        return host_effects.result_key(method, _aliases(method, rows=None))
+    def key(method, context, forwarding):
+        _, _, functions, peers, _, _ = contexts[context]
+        normalized = deepcopy(method)
+        aliases = _aliases(normalized, rows=None)
+        for site, call, _, _ in _host_calls(
+            _nodes(normalized), aliases, functions, peers, forwarding, set(),
+        ):
+            site.func = call.func
+        used = {n.id for n in _nodes(normalized) if isinstance(n, ast.Name)
+                and isinstance(n.ctx, ast.Load)}
+        folded = {name for name, owner in aliases.items()
+                  if owner and owner.startswith("self.") and name not in used}
+        return host_effects.result_key(normalized, folded)
 
-    affected = {fn for fn, old in edits.items() if key(fn) != key(old)}
+    affected = {fn for fn, old in edits.items() if key(fn, fn, wrappers) != key(old, fn, {})}
     pending = list(affected)
     while pending:
         for method in callers.get(pending.pop(), ()):
@@ -505,7 +516,7 @@ def validate_host(originals, changes):
             else:
                 unchanged[method] = baseline
 
-    affected = _affected_callers(contexts, edits, unchanged)
+    affected = _affected_callers(contexts, edits, unchanged, wrappers)
 
     def verify(method, baseline=None):
         symbols, owner, functions, peers, fields, helpers = contexts[method]

@@ -305,6 +305,24 @@ def test_only_callee_changed_can_expose_an_unchanged_call(trees, tmp_path, monke
     assert_stops_before_replay(source, project, tmp_path, monkeypatch)
 
 
+def test_forwarded_predicate_keeps_its_underlying_dependency(trees, tmp_path, monkeypatch):
+    source, project = trees
+    path = source / kv.SCOPE[0]
+    body = "if self.enabled(blocks):\n            self.external.send(blocks)"
+    path.write_text(path.read_text().replace("return blocks", body)
+                    + "    def enabled(self, blocks):\n"
+                    + "        return self.manager.allocate(blocks)\n")
+    shutil.copyfile(path, project / "kv_cache" / path.name)
+    edit(project, "scheduler", "self.manager.allocate(blocks)", "self.manager.forward(blocks)")
+    edit(project, "kv_cache_manager", "    def allocate(",
+         "    def forward(self, blocks):\n        return self.allocate(blocks)\n\n"
+         "    def allocate(")
+    assert set(kv.admit(source, project)) == set(kv.SCOPE[:2])
+    edit(project, "kv_cache_manager", "return blocks", "return True")
+    assert_stops_before_replay(source, project, tmp_path, monkeypatch,
+                               reason="unverified host call guard")
+
+
 @pytest.mark.parametrize("guard", ["self.enabled()", "ready"])
 def test_changed_predicate_cannot_enable_an_inherited_call(trees, tmp_path, monkeypatch, guard):
     source, project = trees
