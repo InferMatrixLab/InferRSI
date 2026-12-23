@@ -3,6 +3,7 @@
 import json
 import re
 from importlib.resources import files
+from pathlib import Path
 
 
 def _library_root():
@@ -33,6 +34,14 @@ def task_resources(name: str):
     if not root.is_dir():
         raise ValueError(f"Missing registered task package: {name}")
     return root
+
+
+def protocol_resources(name: str, *, benchmark_root: Path | None = None) -> tuple[Path, ...]:
+    """Shared files needed by isolated replay, relative to the selected runtime."""
+    if name not in {"vllm-omni-qwen-image-npu", "qwen4-35b-ttft-npu"}:
+        return ()
+    root = benchmark_root or Path(__file__).parent
+    return (root / "candidate_errors.py",)
 
 
 def has_iterative_protocol(name: str) -> bool:

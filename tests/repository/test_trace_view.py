@@ -22,10 +22,14 @@ def review():
 def test_inventory_preserves_review_only_sources(review):
     path = view.ROOT / "tools/evidence/evidence_inventory.json"
     inventory = json.loads(path.read_bytes())
+    assert review["audit"]["evidence_bundles"] == len(inventory["bundles"])
     sources = {s["path"]: s["kind"] for s in review["sources"]}
-    assert {k: v for k, v in sources.items() if k.startswith("evidence/")} == {
-        f"evidence/{name}": entry["kind"] for name, entry in inventory["bundles"].items()
+    assert {k: v for k, v in sources.items() if k.startswith("trace/evidence/")} == {
+        f"trace/evidence/{name}": entry["kind"] for name, entry in inventory["bundles"].items()
     }
+    assert len(sources) == len(review["sources"])
+    assert "trace/evidence" not in sources
+    assert not any(key.startswith("evidence/") for key in sources)
     assert sources["trace/qwen_image"] == "protocol"
     assert sources["trace/inkling2_mini_mlx"] == "exploratory"
     assert review["allowed_use"] == "review_only" and review["audit"]["checked_hashes"] > 0
@@ -38,6 +42,7 @@ def test_inventory_preserves_review_only_sources(review):
 
 def test_h3_distinguishes_attempt_order_round_and_verdict(review):
     h3 = next(t for t in review["cases"] if t["source"] == "campaign-trace")
+    assert h3["root"] == f"trace/evidence/records/{H3}"
     assert len(h3["attempts"]) == 36 and len(h3["controls"]) == 10
     assert sum(len(r["extensions"]["execution_metrics"]) for r in h3["controls"]) == 12
     assert sum(len(r["metrics"]) for r in h3["attempts"] + h3["controls"]) == 16
@@ -51,7 +56,7 @@ def test_h3_distinguishes_attempt_order_round_and_verdict(review):
 
 
 def revise_h3(tmp_path, role, edit):
-    root = shutil.copytree(view.ROOT / "evidence/records" / H3, tmp_path / H3)
+    root = shutil.copytree(view.ROOT / "trace/evidence/records" / H3, tmp_path / H3)
     manifest = json.loads((root / "record.json").read_bytes())
     ref = next(a for a in manifest["artifacts"] if a["role"] == role)
     path = root / ref["path"]
@@ -102,6 +107,7 @@ def test_invalid_control_values_are_not_projected(tmp_path, bad):
 
 def test_vats_keeps_physical_evaluations_and_final_repeats(review):
     vats = next(t for t in review["cases"] if t["source"] == "vats")
+    assert vats["root"] == f"trace/evidence/{VATS}"
     rows = vats["attempts"]
     assert len(rows) == len({r["ref"] for r in rows}) == 38
     assert len({r["extensions"]["candidate_sha256"] for r in rows}) == 4
@@ -110,10 +116,10 @@ def test_vats_keeps_physical_evaluations_and_final_repeats(review):
 
 
 def test_vats_refuses_modified_trial_bytes(tmp_path):
-    root = tmp_path / "evidence" / VATS
+    root = tmp_path / "trace/evidence" / VATS
     for name in ("plan/retained-sha256.json", "results/trials.jsonl"):
         (root / name).parent.mkdir(parents=True)
-        shutil.copyfile(view.ROOT / "evidence" / VATS / name, root / name)
+        shutil.copyfile(view.ROOT / "trace/evidence" / VATS / name, root / name)
     with (root / "results/trials.jsonl").open("ab") as stream:
         stream.write(b"\n")
     with pytest.raises(ValueError, match="Changed evidence"):
@@ -211,7 +217,7 @@ def test_reject_path_traversal_and_source_outputs(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         view.build(view.ROOT, trials="../" + VATS)
     monkeypatch.setattr(view, "ROOT", tmp_path)
-    for source in ("trace", "evidence"):
+    for source in ("trace", "trace/evidence", "evidence"):
         with pytest.raises(ValueError, match="outside source directories"):
             view.export({}, tmp_path / "output" / ".." / source / "generated")
         assert not (tmp_path / source).exists()
@@ -219,7 +225,7 @@ def test_reject_path_traversal_and_source_outputs(tmp_path, monkeypatch):
 
 def test_export_refuses_alias_into_custom_source_tree(tmp_path):
     repo = tmp_path / "repo"
-    source = repo / "evidence"
+    source = repo / "trace/evidence"
     source.mkdir(parents=True)
     alias = tmp_path / "alias"
     try:

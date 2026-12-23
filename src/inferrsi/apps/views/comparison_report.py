@@ -536,6 +536,14 @@ def _documents(report, json_digest):
         if final and (final.get("assessment") or final.get("verdict")):
             fields = _final_rows(final)
             table([label for label, _ in fields], [[value for _, value in fields]])
+            assessment = final.get("assessment") or final
+            if assessment.get("metric") == "median_ttfp_ms":
+                table(("Baseline median TTFP (ms)", "Candidate median TTFP (ms)",
+                       "Baseline median RTF", "Candidate median RTF",
+                       "Candidate RTF below 1", "Duplex overlap passed"),
+                      [[assessment.get(key) for key in (
+                          "baseline_ms", "candidate_ms", "baseline_rtf", "candidate_rtf",
+                          "rtf_target_met", "overlap_passed")]])
             cases = _case_rows(final)
             if cases:
                 table(("Case", "Baseline median (ms)", "Candidate median (ms)", "Speedup",

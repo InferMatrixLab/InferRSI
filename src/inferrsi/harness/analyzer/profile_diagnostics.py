@@ -365,6 +365,23 @@ def _analysis_report(
     }
 
 
+def _read_frozen_profiler(path) -> dict | None:
+    try:
+        plan_doc, _ = bounded_json(path, service_io.JSON_SIZE_LIMIT)
+        if service_io.is_service_record(plan_doc):
+            service_io.no_fingerprints(plan_doc)
+    except RecursionError as error:
+        raise ValueError("JSON nesting exceeds the supported depth: plan.json") from error
+    spec = plan_doc.get("profiler")
+    if spec is None:
+        return None
+    if (not isinstance(spec, dict) or "workload" not in spec
+            or not isinstance(spec.get("scopes"), list)
+            or not all(isinstance(scope, str) for scope in spec["scopes"])):
+        raise ValueError("invalid frozen profiler settings")
+    return spec
+
+
 def _replay_manifest(root, doc, *, bindings_sha256, include_analysis):
     if not isinstance(doc, dict):
         raise ValueError("expected diagnostic comparison object")
@@ -396,13 +413,12 @@ def _replay_manifest(root, doc, *, bindings_sha256, include_analysis):
             options["scope_domain"] = doc["scope_domain"]
         frozen = root / "plan.json"
         if frozen.is_symlink() or frozen.exists():
-            plan_doc, _ = bounded_json(frozen, service_io.JSON_SIZE_LIMIT)
-            if service_io.is_service_record(plan_doc):
-                service_io.no_fingerprints(plan_doc)
-            spec = plan_doc.get("profiler")
-            if spec and (set(options.get("scopes", [])) - set(spec["scopes"])
-                         or any(c.get("workload") != spec["workload"]
-                                for c in [*doc["baseline"], *doc["candidate"]])):
+            spec = _read_frozen_profiler(frozen)
+            if spec is not None and (
+                set(options.get("scopes", [])) - set(spec["scopes"])
+                or any(c.get("workload") != spec["workload"]
+                       for c in [*doc["baseline"], *doc["candidate"]])
+            ):
                 raise ValueError("comparison differs from the frozen workload or projected scopes")
         manifest = service_io.safe_path(root, "profile-evidence/diagnostic-bindings.json")
         comparison = _compare_profiles(

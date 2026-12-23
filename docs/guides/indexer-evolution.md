@@ -53,7 +53,7 @@ flowchart LR
   label when optional external `kind`/restraint annotations are used, delivery
   receipts as the primary P1a development-feedback metric, the Evolver
   provider, pilot tasks, device budget, numeric gates, and the accountable
-  acceptance owner, plus a complete `evidence/<campaign-id>/` tree. See
+  acceptance owner, plus a complete `trace/evidence/<campaign-id>/` tree. See
   [contributing](../contributing.md#evidence-and-claims).
 - Merged software slices do not close or formally accept their tracking issues
   ([`#764`](https://github.com/InferMatrixLab/InferRSI/issues/764),

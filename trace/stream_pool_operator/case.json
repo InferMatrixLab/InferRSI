@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "case_id": "stream_pool_operator",
+  "name": "Cold OpenCL ReLU precheck",
+  "kind": "diagnostic",
+  "entrypoint": "protocol.py",
+  "artifacts": []
+}

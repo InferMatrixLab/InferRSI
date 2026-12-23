@@ -126,7 +126,7 @@ def campaign(directory):
                                                for s in sessions):
         raise ValueError("Invalid public model or session identity")
     return _view(
-        "campaign-trace", model, "evidence/records/" + directory.name,
+        "campaign-trace", model, f"{archive.EVIDENCE_ROOT}/records/{directory.name}",
         ["unverified_reconstruction", "no_split", "no_delivery_proof"],
         **_pick(meta, "campaign_id", "record_id", "provenance_mode"),
         omissions={k: v for k, v in meta["omissions"].items() if k in OMISSION_FIELDS},
@@ -138,7 +138,7 @@ def campaign(directory):
 
 def vats(repo, bundle):
     """Read the VATS diagnostic's hash-bound index, retaining every physical evaluation."""
-    root = safe_path(repo / "evidence", bundle)
+    root = safe_path(records.evidence_root(repo), bundle)
     pins = archive.read_json(safe_path(root, "plan/retained-sha256.json"))
 
     def checked(name):
@@ -155,7 +155,7 @@ def vats(repo, bundle):
                              "calls", "candidate_sha256", "result_sha256"),
                      "status": item["attempt"], "ref": f"{index}#L{n}"})
     data = archive.parse_json(checked(summary))
-    return _view("vats", bundle, "evidence/" + bundle,
+    return _view("vats", bundle, f"{archive.EVIDENCE_ROOT}/{bundle}",
                  ["diagnostic_only", "no_split", "no_transfer_test"],
                  verification="index_hash_checked", attempts=rows, refs=_pick(pins, index, summary),
                  costs={**_pick(data, "root_seconds", "training_seconds"),
@@ -329,12 +329,12 @@ def build(repo, *, record=None, trials=None, result=None, profiles=(), searches=
     if audit["errors"]:
         raise ValueError("Inventory failed. Run tools/evidence/validate_evidence.py")
     tracked = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", "trace", "evidence"], cwd=repo,
+        ["git", "ls-files", "-z", "--", "trace"], cwd=repo,
     ).decode().split("\0")
     entries = case_catalog.catalog(repo, tracked)
     sources = list(entries)
     for entry in audit["bundles"]:
-        prefix = "evidence/" + entry["name"]
+        prefix = f"{archive.EVIDENCE_ROOT}/{entry['name']}"
         sources.append({"path": prefix, "kind": entry["kind"],
                         "files": sum(p.startswith(prefix + "/") for p in tracked),
                         "artifacts": [f for f in ("results/summary.json", "results/trials.jsonl",
@@ -344,7 +344,7 @@ def build(repo, *, record=None, trials=None, result=None, profiles=(), searches=
     if record:
         if not re.fullmatch(records.RECORD_ID, record):
             raise ValueError("Expected one public record ID")
-        raw = campaign(safe_path(repo / "evidence/records", record))
+        raw = campaign(safe_path(repo / archive.EVIDENCE_ROOT / "records", record))
         cases.append(_record_case(raw, "record:" + record))
     if trials:
         if not any(b["name"] == trials and b["kind"] == "campaign" for b in audit["bundles"]):
@@ -386,7 +386,8 @@ def build(repo, *, record=None, trials=None, result=None, profiles=(), searches=
     return ct.review(cases, sources=sources, prefer_search=prefer_search,
                      checkout_head=subprocess.check_output(
                          ["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
-                     audit={"checked_hashes": audit["checked_hashes"],
+                     audit={"evidence_bundles": len(audit["bundles"]),
+                            "checked_hashes": audit["checked_hashes"],
                             "unavailable_messages": len(audit["unavailable"])})
 
 

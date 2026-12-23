@@ -522,28 +522,18 @@ zero Ascend/NPU, RAM/Host, SSD, Network, or OS-control coverage credit is claime
 
 | Resource | Stage / named mechanism | Canonical owner | Evidence boundary |
 | --- | --- | --- | --- |
-| RAM / Accelerator / SSD | Diagnose / Configure: routed-expert cache versus non-routed weights, context, shared prefill workspace and per-session recurrent/KV state | [DwarfStar runtime-memory](../src/inferrsi/knowledge/data/skill_library/systems/engines/dwarfstar/sub-skills/runtime-memory/SKILL.md) | Bounded source-derived budgeting guidance; native GPU/model SSD I/O and actual peak memory are not validated. |
-| Host / Accelerator / service boundary | Diagnose / Verify: token and image prefix identity, disk payload compatibility, tool replay, speculation rollback and actual batching/fallback path | [DwarfStar serving-state](../src/inferrsi/knowledge/data/skill_library/systems/engines/dwarfstar/sub-skills/serving-state/SKILL.md) and [qualification](../src/inferrsi/knowledge/data/skill_library/systems/engines/dwarfstar/sub-skills/qualification/SKILL.md) | Model-free CPU bookkeeping and source contracts are distinct from accelerated correctness, physical TCP/RDMA or service performance. This adds no measured Network coverage. |
-| RAM / Accelerator / SSD | Diagnose / Configure / Verify: Root routing: bind model/backend/cache-state identity, then select runtime-memory, serving-state or qualification ownership | [dwarfstar](../src/inferrsi/knowledge/data/skill_library/systems/engines/dwarfstar/SKILL.md) | Navigation to the existing focused rows; no additional mechanism or native/model/SSD-I/O/Network/performance qualification. |
 ## Splash source-derived planning and state
 
 | Resource | Stage / named mechanism | Canonical owner | Evidence boundary |
 | --- | --- | --- | --- |
-| Accelerator / RAM / SSD | Diagnose / Configure: mandatory memory floors, expert/PLE stores, dynamic KV/state, disk spill and precision boundaries | [runtime-planning](../src/inferrsi/knowledge/data/skill_library/systems/engines/splash/sub-skills/runtime-planning/SKILL.md) | Source and CPU syntax checks, not measured device/process peak memory or actual spill IO. |
-| Host / Accelerator / service boundary | Diagnose / Verify: salted prompt identity versus global image reuse, composite-state commit/reclaim, persistent namespace and process-local Responses history, adaptive DFlash2 row budgeting | [serving-cache](../src/inferrsi/knowledge/data/skill_library/systems/engines/splash/sub-skills/serving-cache/SKILL.md) and [qualification](../src/inferrsi/knowledge/data/skill_library/systems/engines/splash/sub-skills/qualification/SKILL.md) | Python codec/LRU and descriptive statistics do not qualify native Metal/ANE/model state, service SLOs or efficacy. No measured Network coverage is added. |
-| Accelerator / RAM / SSD | Diagnose / Configure / Verify: Root routing: bind representation, memory/cache-state and actual-path identity before runtime-planning, serving-cache or qualification | [splash](../src/inferrsi/knowledge/data/skill_library/systems/engines/splash/SKILL.md) | Navigation to focused rows; required Metal/ANE/model/disk-state evidence remains blocked, with no new performance, service or Network qualification. |
 ## Lily exact-model source contracts
 
 | Resource | Stage / named mechanism | Canonical owner | Evidence boundary |
 | --- | --- | --- | --- |
-| Accelerator / RAM | Diagnose / Configure / Verify: exact affine-Q4 plus role-Q8, shared buffer views, state/scratch/sequence capacity and completion ownership | [model-runtime](../src/inferrsi/knowledge/data/skill_library/systems/engines/lily/sub-skills/model-runtime/SKILL.md) | Source/Python selected-rule checks, not Rust loading, actual memory fit, Metal synchronization or model quality. |
-| Host / Accelerator / service boundary | Diagnose / Verify: strict API, extra lookahead token, strict token prefix before key preference, actually-fed state retention and version/metric qualification | [serving-cache](../src/inferrsi/knowledge/data/skill_library/systems/engines/lily/sub-skills/serving-cache/SKILL.md) and [qualification](../src/inferrsi/knowledge/data/skill_library/systems/engines/lily/sub-skills/qualification/SKILL.md) | Compiler/native/model stages not run; CPU references and ignored/cfg-omitted tests are not GPU evidence. No measured service or Network coverage is added. |
-| Accelerator / RAM | Diagnose / Configure / Verify: Root routing: exact model/affine payload, token frontier and extra lookahead-slot identity before model-runtime, serving-cache and qualification checks | [lily](../src/inferrsi/knowledge/data/skill_library/systems/engines/lily/SKILL.md) | Navigation to existing focused owners; no added native memory-fit, Metal state, model-quality, service or Network qualification. |
 ## Husky research questions, not measured coverage
 
 | Resource | Stage | Owner | Evidence boundary |
 | --- | --- | --- | --- |
-| Unqualified / conditional host-device questions | Diagnose / propose a falsifiable comparison and required artifacts | [Husky document research](../src/inferrsi/knowledge/data/skill_library/systems/engines/husky/SKILL.md) | Author-reported unversioned page and original audit questions only. No inspected implementation, backend validation, measured service improvement or expanded resource coverage. |
 
 ## LoopX Goal governance (cross-cutting workflow)
 
@@ -562,36 +552,26 @@ unchanged.
 
 | Resource | Stage / mechanism | Canonical owner | Evidence boundary |
 | --- | --- | --- | --- |
-| Accelerator / RAM / SSD | Diagnose / plan: family/representation guards, physical-pool ownership, expert tiers, private state and scratch overlap | `project-maya`: [model-runtime](../src/inferrsi/knowledge/data/skill_library/systems/engines/project-maya/sub-skills/model-runtime/SKILL.md) | Source plus bounded host arithmetic/simulation; not actual accelerator allocation, pressure, tensor payload or residency performance. |
-| Host / Accelerator / service boundary | Diagnose / verify: API snapshots versus native slots, parallel state, completion, speculative retained state, calibration controls and quality evidence | `project-maya`: [serving-state](../src/inferrsi/knowledge/data/skill_library/systems/engines/project-maya/sub-skills/serving-state/SKILL.md) and [qualification](../src/inferrsi/knowledge/data/skill_library/systems/engines/project-maya/sub-skills/qualification/SKILL.md) | Required CUDA/HIP/model/parallel restore/cancellation evidence remains unavailable. HTTP procedure adds no measured Network/OS or service-gain coverage. Qwen deep state/kernels remain unmined. |
 
 ## vLLM Metal selected source contracts
 
 | Resource | Stage / mechanism | Canonical owner | Evidence boundary |
 | --- | --- | --- | --- |
-| Accelerator / RAM / SSD | Diagnose / configure: lazy KV capacity versus resident commitment, one physical unified pool, host/disk ownership, transfer/sleep/reuse and identity | `vllm-metal`: [cache-lifecycle](../src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-metal/sub-skills/cache-lifecycle/SKILL.md) | Selected substantive source/test assertions plus dense-uniform arithmetic only; real transfers/pressure/sleep/model/backend evidence blocked. No measured memory-fit or IO gain. |
-| Accelerator / host control boundary | Diagnose / verify: native ABI/backend/runner pairing, GDN state and deferred output ownership, executed dispatch versus selector, serving evidence | `vllm-metal`: [platform-config](../src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-metal/sub-skills/platform-config/SKILL.md) and [qualification](../src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-metal/sub-skills/qualification/SKILL.md) | Installed pure API and selected parser/default tests do not qualify Apple/native/model/quality/service. No new Network/OS control or green resource coverage. |
 
 ## mistral.rs Metal paged-attention source contracts
 
 | Resource | Stage / mechanism | Canonical owner | Evidence boundary |
 | --- | --- | --- | --- |
-| Accelerator / RAM | Diagnose / configure: HND/packed cache/scale/GQA contracts, instantaneous scratch versus capacity and prefill output/metadata reservation | `mistral-rs`: [decode-contract](../src/inferrsi/knowledge/data/skill_library/systems/engines/mistral-rs/sub-skills/decode-contract/SKILL.md) and [prefill-contract](../src/inferrsi/knowledge/data/skill_library/systems/engines/mistral-rs/sub-skills/prefill-contract/SKILL.md) | Source-derived byte/metadata support only; no actual storage/allocator/pressure/parity or physical fit. No measured resource coverage. |
-| Accelerator / host control boundary | Diagnose / verify: absolute positions/masks/ranges and actual-model warmup/pipeline cache versus executed native test evidence | `mistral-rs`: [qualification](../src/inferrsi/knowledge/data/skill_library/systems/engines/mistral-rs/sub-skills/qualification/SKILL.md) | Compiler and native backend not_run; shape inventory is not GPU simulation or dispatch. No new SSD/Network/OS control, quality/service or performance qualification. |
 
 ## MLX Swift LM ownership and recurrent Metal source contracts
 
 | Resource | Stage / mechanism | Canonical owner | Evidence boundary |
 | --- | --- | --- | --- |
-| Host control / accelerator lifetime | Diagnose / verify: exclusive async access, Sendable transfer, lookahead/cancellation/finalization/default-stream sync versus task join | `mlx-swift-lm`: [generation-lifecycle](../src/inferrsi/knowledge/data/skill_library/systems/engines/mlx-swift-lm/sub-skills/generation-lifecycle/SKILL.md) | Caller evidence declarations only; no actual task/device execution, native cleanup, backgrounding or safe shared-cache proof. No measured resource coverage. |
-| Accelerator / RAM | Diagnose / configure: recurrent FP32 state/layout, Dk tails, public kernel/ops gate, source mask discrepancy and dispatch/parity evidence | `mlx-swift-lm`: [gated-delta-contract](../src/inferrsi/knowledge/data/skill_library/systems/engines/mlx-swift-lm/sub-skills/gated-delta-contract/SKILL.md) | Static source/declared bytes only; no actual provider stride/allocator/dispatch/numerical or physical-fit qualification. No new SSD/Network/OS control, quality/service or performance result. |
 
 ## MLC LLM artifact, target and runtime source contracts
 
 | Resource | Stage / mechanism | Canonical owner | Evidence boundary |
 | --- | --- | --- | --- |
-| Accelerator / RAM | Diagnose / configure: parameter-only resource declarations versus runtime KV/workspace/limit origins | `mlc-llm`: [artifact-contract](../src/inferrsi/knowledge/data/skill_library/systems/engines/mlc-llm/sub-skills/artifact-contract/SKILL.md) and [runtime-kv-limits](../src/inferrsi/knowledge/data/skill_library/systems/engines/mlc-llm/sub-skills/runtime-kv-limits/SKILL.md) | Source/hash/declared minima only; no authenticated weights/allocator/free-memory/cache or physical-fit evidence. No measured resource coverage. |
-| Accelerator / host completion boundary | Diagnose / verify: SDK/export/prefix, runnable versus serializable module, private/staging buffers, copy/flush/wait/default-stream contracts | `mlc-llm`: [metal-build-runtime](../src/inferrsi/knowledge/data/skill_library/systems/engines/mlc-llm/sub-skills/metal-build-runtime/SKILL.md) | Native compile/load/dispatch/sync/parity not_run. No new SSD/Network/OS control or quality/service/performance qualification. |
 
 ## Flare preparation and complete-session source contracts
 
@@ -624,9 +604,6 @@ behavior. The source-derived candidates remain empirical **not_run**; the
 
 | Resource | Stage / mechanism | Canonical owner | Evidence boundary |
 | --- | --- | --- | --- |
-| Host control / accelerator lifetime | Diagnose / verify: desired versus serving full configuration, startup-only preferences, grace/restart, process-spawn versus health and actual shape | [local-dream](../src/inferrsi/knowledge/data/skill_library/systems/engines/local-dream/SKILL.md), [Android lifecycle](../src/inferrsi/knowledge/data/skill_library/systems/engines/local-dream/references/android-lifecycle.md) | Static source and exact declaration comparison, not Android lifecycle execution, native readiness, tensor shape or safe reuse proof. |
-| Accelerator / RAM / persistent-cache boundary | Diagnose / configure: MNN/QNN/Anima/DiT dispatch, shared generation/upscale exclusion, callback cancellation, mode/layout versus model-revision cache identity | [local-dream native contracts](../src/inferrsi/knowledge/data/skill_library/systems/engines/local-dream/references/native-contracts.md) | No actual allocations/cache parity/model/image quality/fit/thermal/performance result; not a measured SSD gain or universal cache-safety claim. |
-| Native packaging / remote exposure boundary | Diagnose / verify: core executable, CPU DiT library versus DSP skels, ABI and SDK provenance; unauthenticated LAN control versus readiness | [local-dream packaging](../src/inferrsi/knowledge/data/skill_library/systems/engines/local-dream/references/packaging-and-abi.md), [host limits](../src/inferrsi/knowledge/data/skill_library/systems/engines/local-dream/references/android-lifecycle.md) | Required native evidence BLOCKED_REQUIRED_BACKEND / not_run; no authorization to expose ports, Network transport optimization, OS control, native compatibility or service gain. |
 
 This source-derived candidate adds no measured/green resource coverage. Matching
 configuration/ABI/SDK declarations are not native execution; qualification remains

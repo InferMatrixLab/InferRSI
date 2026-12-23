@@ -19,8 +19,10 @@ def _case_file(directory, name):
 
 def test_each_trace_directory_owns_one_manifest_and_local_files():
     assert not (TRACE / "__init__.py").exists()
-    cases = {p for p in TRACE.iterdir() if p.is_dir() and p.name != "__pycache__"}
-    assert cases and set(TRACE.rglob("case.json")) == {p / "case.json" for p in cases}
+    cases = {p for p in TRACE.iterdir() if p.is_dir() and p.name not in {"__pycache__", "evidence"}}
+    assert cases and not (TRACE / "evidence/case.json").exists()
+    manifests = {p for case in cases for p in case.rglob("case.json")}
+    assert manifests == {p / "case.json" for p in cases}
     ids = set()
     for directory in cases:
         doc = parse_json(_case_file(directory, "case.json").read_bytes())

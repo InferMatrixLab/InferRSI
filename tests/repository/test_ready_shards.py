@@ -83,10 +83,24 @@ def test_compare_finished_reports_with_independent_collection(tmp_path):
 
 def test_required_checks_cannot_skip_shard_failures_or_missing_reports():
     path = Path(__file__).resolve().parents[2] / ".github/workflows/ci-ready.yml"
-    jobs = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    # PyYAML's YAML 1.1 loader maps the unquoted workflow key "on" to True.
+    events = workflow.get("on", workflow.get(True))
+    assert events["pull_request"]["types"] == [
+        "opened", "synchronize", "reopened", "ready_for_review",
+    ]
+    assert events["merge_group"]["types"] == ["checks_requested"]
+    jobs = workflow["jobs"]
     matrix, gate = jobs["pytest-shards"], jobs["full-check"]
     versions = ["3.10", "3.11"]
-    assert gate["needs"] == "pytest-shards" and gate["if"] == "${{ always() }}"
+    active = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
+    assert matrix["if"] == "${{ " + active + " }}"
+    assert gate["needs"] == "pytest-shards"
+    assert gate["if"] == "${{ always() && (" + active + ") }}"
+    assert gate["name"] == (
+        "${{ github.event_name == 'pull_request' && github.event.pull_request.draft "
+        "&& 'deferred-on-draft' || 'full-check' }} (${{ matrix.python }})"
+    )
     assert gate["strategy"]["matrix"] == {"python": versions}
     assert matrix["strategy"]["matrix"] == {"python": versions, "shard": list(shards.SHARDS)}
     for job in (matrix, gate):

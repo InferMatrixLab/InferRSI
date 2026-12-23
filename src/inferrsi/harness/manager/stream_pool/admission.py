@@ -79,6 +79,25 @@ def _tree(root):
     return files
 
 
+def admit_host_snapshot(original, candidate, relative, validate_change, *, overlay=None):
+    baseline = _tree(original)
+    observed = _tree(candidate)
+    require(relative in baseline and relative.endswith(".py"), "unknown host source")
+    enrolled = overlay or relative
+    digest = observed.get(enrolled)
+    expected = baseline if overlay is None else {}
+    require(digest is not None and observed == expected | {enrolled: digest},
+            "change outside enrolled host source")
+    before = baseline[relative]
+    if digest != before:
+        target = original / relative
+        data = (candidate / enrolled).read_bytes()
+        validate_change(target.read_bytes(), data)
+        target.write_bytes(data)
+        require(sha256(target) == digest, "candidate changed during admission")
+    return {"file": relative, "original": before, "candidate": digest}
+
+
 def prepare(pool, work, session, identity, relative, before, after, *, fixture_roots):
     """Approve exactly the verified single-file edit before the sole writer runs."""
     original = _tree(work / "original")
@@ -147,6 +166,8 @@ class Ledger:
                 write = boundary > start and index * size < end
                 if block in owners:
                     other, prior, writable = owners[block]
+                    if write and block in ids[:index] and self.cached.get(block) is not None:
+                        raise Violation("shared_prefix_write", key)
                     if other == key or prior != prefix or write or writable:
                         raise Violation("block_alias", key)
                     self.coverage.add("shared_prefix")
@@ -324,6 +345,14 @@ class Ledger:
         if content(emitted) != content(expected):
             raise Violation("delivery_mismatch")
         remaining = self.blocks.keys() - self.completed
+        released = {b for k in self.blocks.keys() - remaining for b in self.blocks[k]}
+        retained = {b for k in remaining for b in self.blocks[k]}
+        for key in sorted(remaining):
+            for block in released.intersection(self.blocks[key]):
+                if (str(block) not in event["refs"]
+                        and event["free"] > self.case["capacity"] - len(retained)):
+                    raise Violation("active_block_reclaimed", key)
+                self.coverage.add("shared_release")
         current = self._snapshot(event, remaining)
         if current != {key: self.blocks[key] for key in remaining}:
             raise Violation("premature_release")
@@ -344,7 +373,6 @@ class Ledger:
             raise Violation("drain_output")
         if not event["reset"] or restored != self.initial:
             raise Violation("cache_not_restored")
-        require(self.case["trigger"] in self.coverage, "trigger not exercised")
 
 
 def _task(case):
@@ -376,6 +404,8 @@ def check(channel, cases, expected):
                 trace.append(event)
                 if event.get("stage") == "drained":
                     ledger.finish(event)
+                    result["drained"] = True
+                    require(case["trigger"] in ledger.coverage, "trigger not exercised")
                     result["verdict"] = "PASS"
                     break
                 feedback = ledger.schedule(event)
