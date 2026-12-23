@@ -159,6 +159,16 @@ and split, quality metric, comparison, numeric threshold and unit. Include the
 command that evaluates that condition. Repository findings are suggestions
 until the user chooses them.
 
+For one-shot project search, `acceptance.min_improvement_pct` / `--min-improvement-pct`
+is the candidate retention threshold, not the requested total campaign improvement.
+With the default sequential comparison and `--quality-order after_performance`,
+each attempt is checked against the currently retained parent before quality runs.
+Zero requires a positive gain; a regression or no gain skips quality and retains
+the old parent. Passing quality permits the next attempt to build on the new parent.
+Keep the cumulative goal in `protocol.target_kind` and `protocol.target_value`;
+only independent final applies it against the initial baseline. A requested total
+40% reduction does not require each attempt to improve by 40%.
+
 The protocol card asks whether to collect new profiling traces. An explicit
 `protocol.profiling=yes` or `no` in the prompt answers the card in advance.
 The final brief repeats the choice. For managed services, enable

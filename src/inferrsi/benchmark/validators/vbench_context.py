@@ -36,9 +36,9 @@ CACHE_FILES = (
 )
 
 
-def scorer_command(protocol, arguments, *, python, scratch):
+def scorer_command(protocol, arguments, *, python, scratch, entry="score.py"):
     return (python, "-I", "-B", "-X", "pycache_prefix=" + str(scratch / "pycache"), "-c",
-            BOOTSTRAP, str(Path(__file__).resolve().parents[2]), str(protocol / "score.py"),
+            BOOTSTRAP, str(Path(__file__).resolve().parents[2]), str(protocol / entry),
             *arguments)
 
 
@@ -75,9 +75,11 @@ def imported_paths():
         origin = namespace.get("__file__")
         if origin:
             path = Path(origin).resolve()
-            if not any(path.is_relative_to(root) for root in paths):
-                paths.append(path)
-    return paths
+            paths.append(path)
+    # Every package path and origin is checked by runtime_identity. Keeping
+    # redundant covered origins avoids quadratic comparisons while preserving
+    # the same coverage requirement, including origins imported before parents.
+    return list(dict.fromkeys(paths))
 
 
 def editable_roots():
@@ -143,6 +145,8 @@ def runtime_identity(protocol, cache, *, extra_roots=()):
             "platform": [platform.system(), platform.release(), platform.machine()],
             "environment": {name: os.environ.get(name) for name in (
                 "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES",
+                "ASCEND_RT_VISIBLE_DEVICES", "ASCEND_VISIBLE_DEVICES", "NPU_VISIBLE_DEVICES",
+                "ASCEND_DEVICE_ID", "DEVICE_ID", "LOCAL_RANK",
                 "OMP_NUM_THREADS", "MKL_NUM_THREADS", "WORLD_SIZE", "RANK")}}
 
 

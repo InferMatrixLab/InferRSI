@@ -6,7 +6,7 @@ import sys
 import uuid
 
 from .artifacts import atomic_write_json, sha256, write_json
-from .validators import vbench, vbench_context
+from .validators import vbench, vbench_context, vbench_device
 
 
 def probe_context(plan, protocol, step, *, launch, deadline):
@@ -60,7 +60,33 @@ def run_stage(source, binding, directory, stage, argv, *, protocol, launch, dead
         raise ValueError("Generation source changed during execution")
 
 
-def execute(plan, protocol, source, directory, binding, *, launch, deadline, python=None):
+def generate_request(plan, protocol, source, directory, binding, request, *, launch, deadline,
+                     python=None):
+    """One frozen request; completed receipts resume without redispatch."""
+    directory.mkdir(parents=True, exist_ok=True)
+    identity_path = directory / "identity.json"
+    if identity_path.exists() and vbench.read(identity_path) != binding:
+        raise ValueError("Cannot reuse another quality execution identity")
+    write_json(identity_path, binding)
+    path = directory / ("generate-" + request["id"] + ".json")
+    payload = {**request, "generation": plan["generation"], "identity": binding,
+               "output": str((directory / request["media"]).resolve())}
+    if path.exists() and vbench.read(path) != payload:
+        raise ValueError("Frozen generation request changed")
+    write_json(path, payload)
+    (directory / request["media"]).parent.mkdir(parents=True, exist_ok=True)
+    run_stage(source, binding, directory, "generate-" + request["id"],
+              [python or sys.executable, str(protocol / "adapter/generate.py"), "--candidate",
+               str(source), "--request", str(path), "--result", "{result}"],
+              protocol=protocol, launch=launch, deadline=deadline,
+              environment={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+
+    vbench_device.validate_generation(
+        plan, vbench.read(directory / "steps" / ("generate-" + request["id"]) / "result.json"))
+
+
+def execute(plan, protocol, source, directory, binding, *, launch, deadline, python=None,
+            completion_fields=None):
     """Execute only this identity's pending stages; unknown launches are not retried.
 
     Harness supervises every call. A completed baseline can be reused only after
@@ -86,7 +112,15 @@ def execute(plan, protocol, source, directory, binding, *, launch, deadline, pyt
     environment = dict(os.environ)
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     stages = []
-    for request in plan["requests"]:
+    shared = plan.get("generation_mode") == "per_side"
+    if shared:
+        from .video_quality_generation import execute as generate_side
+
+        ids = generate_side(plan, protocol, source, directory, directory, binding,
+                            launch=launch, deadline=deadline, python=python)
+        if ids != [r["id"] for r in plan["requests"]]:
+            raise ValueError("Incomplete full-target generation")
+    for request in ([] if shared else plan["requests"]):
         stage = "generate-" + request["id"]
         request_path = directory / (stage + ".json")
         payload = {**request, "generation": plan["generation"], "identity": binding,
@@ -107,34 +141,35 @@ def execute(plan, protocol, source, directory, binding, *, launch, deadline, pyt
                   launch=launch, deadline=deadline,
                   environment=(vbench_context.worker_environment(plan, score_scratch)
                                if stage == "score" else environment))
+        if stage.startswith("generate-"):
+            vbench_device.validate_generation(
+                plan, vbench.read(directory / "steps" / stage / "result.json"))
     write_json(directory / "observations.json",
                vbench.canonical_observations(plan, directory, binding))
     evidence = vbench.files_identity(directory)
     # Bind every media file, request, raw score and execution receipt before
     # publishing a completion; a crash before this commit is never a PASS.
-    atomic_write_json(directory / "completed.json", {"identity": binding, "evidence": evidence})
+    atomic_write_json(directory / "completed.json", {"identity": binding, "evidence": evidence,
+                                                    **(completion_fields or {})})
     vbench.inspect_run(plan, directory, binding)
 
 
 def evaluate(protocol, candidate, baseline, directory, cache, *, phase, attempt,
              launch, deadline, python=None, allocate_risk=None, force_full=False):
-    plan = vbench.read(protocol / "quality.json")
-    resources = vbench.read(protocol / "resources.json")
-    actual = vbench.executable_files_identity(protocol)
-    actual.pop("resources.json", None)
-    if actual != resources:
-        raise ValueError("Frozen video-quality protocol resources changed")
-    if vbench.protocol_resources_identity(protocol) != plan["resource_identity"]:
-        raise ValueError("Quality resource identity differs from the frozen protocol")
-    if plan["evaluator_identity"] != vbench.evaluator_identity():
-        raise ValueError("Quality evaluator differs from the frozen implementation")
-    check_assets(plan)
+    plan, resources = _frozen_inputs(protocol)
     baseline_binding = identity(plan, baseline, phase="baseline_cache",
                                 attempt="immutable_baseline")
     candidate_binding = identity(plan, candidate, phase=phase, attempt=attempt)
     if (phase == "baseline"
             and candidate_binding["source_sha256"] != baseline_binding["source_sha256"]):
         raise ValueError("A baseline-side quality check requires the same baseline source")
+    if plan.get("quality_mode") == "gates":
+        from . import video_quality_gates
+
+        return video_quality_gates.evaluate(
+            plan, protocol, candidate, baseline, directory, cache, phase=phase,
+            baseline_binding=baseline_binding, candidate_binding=candidate_binding,
+            launch=launch, deadline=deadline, python=python, force_full=force_full)
     probe = directory / "context-probes" / uuid.uuid4().hex
     probe_context(plan, protocol, probe,
                   launch=launch, deadline=deadline)
@@ -206,3 +241,23 @@ def check_assets(plan):
     for asset in plan["assets"]:
         if sha256(asset["path"]) != asset["sha256"]:
             raise ValueError("External model/scorer asset changed from the frozen protocol")
+
+
+def _frozen_inputs(protocol):
+    """Check every frozen quality input before any worker or performance preflight."""
+    plan = vbench.read(protocol / "quality.json")
+    resources = vbench.read(protocol / "resources.json")
+    actual = vbench.executable_files_identity(protocol)
+    actual.pop("resources.json", None)
+    if actual != resources:
+        raise ValueError("Frozen video-quality protocol resources changed")
+    if vbench.protocol_resources_identity(protocol) != plan["resource_identity"]:
+        raise ValueError("Quality resource identity differs from the frozen protocol")
+    if plan["evaluator_identity"] != vbench.evaluator_identity():
+        raise ValueError("Quality evaluator differs from the frozen implementation")
+    check_assets(plan)
+    return plan, resources
+
+
+def frozen_plan(protocol):
+    return _frozen_inputs(protocol)[0]
