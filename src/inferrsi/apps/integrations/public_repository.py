@@ -112,17 +112,17 @@ def approved_sources(root):
         raise ValueError("--public-sources requires a valid administrator source list")
     if not valid_preview_recipient(recipient):
         raise ValueError("--public-sources requires a valid administrator-approved recipient "
-                         "with a model and, for chat, the final /chat/completions endpoint")
+                         "with a model and the final /chat/completions endpoint")
     return catalog
 
 
-def approved_channels(project_id, policy, recipient, export_queries):
+def approved_channels(project_id, policy, recipient):
     """Bind source selection to the same grant that approved the recipient."""
     catalog, approved = _live_catalog(project_id)
     if (not catalog or catalog != policy or not valid_preview_recipient(recipient)
             or recipient != approved):
         return ()
-    return tuple(PublicSource(entry["source"], project_id, catalog["grant_sha256"], export_queries)
+    return tuple(PublicSource(entry["source"], project_id, catalog["grant_sha256"])
                  for entry in catalog["sources"])
 
 
@@ -146,25 +146,23 @@ def _get(url, limit):
         return raw
 
 
-def _snapshot(spec, project_id, expected, remote_query=None):
+def _snapshot(spec, project_id, expected):
     """Load only the selected entry from the live grant. Stop on any change."""
     catalog, _ = _live_catalog(project_id, expected)
     if not catalog or not expected:
         raise _Revoked
     entry = next((e for e in catalog["sources"] if e["source"] == spec), None)
     channel = sources.kind(spec)
-    if entry is None or (channel not in sources.QUERY_APIS and remote_query is not None):
+    if entry is None:
         raise _Revoked
 
     def fetch(url, limit):
         if not _live_catalog(project_id, expected)[0]:
             raise _Revoked
-        if channel in {"web", "docs"}:
+        if channel == "docs":
             return sources.public_https(url, limit)
         return _get(url, limit)
 
-    if channel in sources.QUERY_APIS:
-        return sources.query_service(entry, remote_query, fetch)
     if channel == "docs":
         return sources.documentation(entry, fetch)
     tree, directory, read, base, truncated = sources.git_listing(spec, fetch)
@@ -247,38 +245,24 @@ def _snippet(body, literal, deadline):
 
 @dataclass(frozen=True)
 class PublicSource:
-    """One grant-bound source with separate per-consultation query-export consent."""
+    """Search a verified snapshot without passing the query to the download worker."""
 
     name: str
     project_id: str
     expected_grant: str
-    export_queries: tuple[str, ...] = ()
-
-    def allows_query(self, literal):
-        channel = sources.kind(self.name)
-        return (channel not in sources.QUERY_APIS
-                or sources.can_export(channel, literal, self.export_queries))
 
     def approval(self) -> str | None:
-        if (sources.kind(self.name) in sources.QUERY_APIS
-                and not any(self.allows_query(q) for q in self.export_queries)):
-            return None
         catalog, _ = _live_catalog(self.project_id, self.expected_grant)
         return self.expected_grant if catalog else None
 
     def lookup(self, query: str, *, deadline: float) -> DiscoveryResult:
         """ChannelRegistry checks approval before dispatch and before returning the result."""
-        if not self.allows_query(query):
-            return DiscoveryResult({"state": "not_enabled", "items": []})
         channel = sources.kind(self.name)
-        remote = channel in sources.QUERY_APIS
         deadline = min(time.monotonic() + 20, deadline - 1)
-        if deadline <= time.monotonic() or (not remote and not shutil.which("rg")):
+        if deadline <= time.monotonic() or not shutil.which("rg"):
             return DiscoveryResult({"state": "unavailable", "items": []})
         request = {"spec": self.name, "project_id": self.project_id,
                    "expected": self.expected_grant}
-        if remote:
-            request["remote_query"] = query
         try:
             # A separate worker enforces the wall clock even when a network call stalls.
             output = _run_until(
@@ -295,18 +279,18 @@ class PublicSource:
                 path = raw["path"]
                 document = {"path": path, "sha256": raw["sha256"]}
                 files.append(document)
-                text = raw["preview"] if remote else _snippet(raw["body"], query, deadline)
+                text = _snippet(raw["body"], query, deadline)
                 if text is not None:
                     previews.append(text)
                     items.append({**document, "kind": "public_document", "locally_verified": False,
-                                  "title": raw.get("title", path), "repository": repo,
+                                  "title": path, "repository": repo,
                                   "revision": raw.get("revision", revision.partition(":")[0]),
                                   "url": raw["url"]})
         except subprocess.TimeoutExpired:
             return DiscoveryResult({"state": "unavailable", "items": []})
         return DiscoveryResult({
             "state": "ok", "grant_sha256": self.expected_grant, "provider": channel,
-            "query_exported": remote, "files": files, "truncated": snapshot["truncated"],
+            "files": files, "truncated": snapshot["truncated"],
             "selection": snapshot["selection"], "matched": len(items), "items": items,
         }, tuple(previews))
 

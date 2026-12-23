@@ -87,7 +87,7 @@ def persist_l0_handoff(root: Path, pending: dict, handoff: object) -> bool:
     return True
 
 
-def read_l0_handoff(root: Path, pending: dict) -> dict | None:
+def read_l0_handoff(root: Path, pending: dict, *, exact=False) -> dict | None:
     """Load the persisted attempt-bound L0 scan receipt, failing closed on corruption."""
     path = private_l0_handoff_path(root, pending["attempt_id"])
     if not path.exists() and not path.is_symlink():
@@ -98,8 +98,12 @@ def read_l0_handoff(root: Path, pending: dict) -> dict | None:
         not isinstance(inner, dict)
         or not _handoff_bindings_match(pending, receipt)
         or not _handoff_bindings_match(pending, inner)
+        or (exact and not (
+            receipt["deadline"] == inner["deadline"] == pending[PRE_CHECK]["deadline"]
+        ))
         or not math.isclose(
-            float(receipt["completed_at"]), float(inner["completed_at"]), rel_tol=0.0, abs_tol=1e-6
+            float(receipt["completed_at"]), float(inner["completed_at"]),
+            rel_tol=0.0, abs_tol=0.0 if exact else 1e-6,
         )
     ):
         return {}
@@ -186,6 +190,7 @@ def configuration(enabled, timeout, *, pre_check=None, l1_timeout=None):
     if level == "l1":
         config.update({
             "l1_timeout_seconds": l1_timeout or l1_gate.DEFAULT_L1_TIMEOUT,
+            "timing_version": 1,
             "l1_rules_version": l1_gate.rules_version(),
             "probe_thresholds": dict(l1_gate.DEFAULT_PROBE_THRESHOLDS),
         })
@@ -464,7 +469,8 @@ def persist_pre_check(
             }, exclusive=True)
     pending[PRE_CHECK] = updated
     durable_write_json(root / "state.json", state)
-    retain_record(root, pending, candidate_files=candidate_files)
+    if "l1_settlement" not in updated:
+        retain_record(root, pending, candidate_files=candidate_files)
     return updated
 
 

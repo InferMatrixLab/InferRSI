@@ -96,16 +96,8 @@ def _public_lookup(question, previews, provider, registry, check_scope, scope, d
             continue
     if not eligible:
         return {"state": "unavailable", "reason": "invalid_literal", "items": []}, ()
-    allowed = {}
-    for i, source in enumerate(registry.discovery):
-        indices = [j for j, query in eligible.items() if source.allows_query(query)]
-        if indices:
-            allowed[i] = indices
-    if not allowed:
-        return {"state": "not_enabled", "reason": "query_export_disabled", "items": []}, ()
     choice = provider("public_source", {
         "question": question, "hits": previews, "sources": list(sources), "queries": list(queries),
-        "eligible_source_indices": list(allowed), "queries_by_source": allowed,
         "eligible_query_indices": list(eligible),
     })
     check_scope()
@@ -113,15 +105,13 @@ def _public_lookup(question, previews, provider, registry, check_scope, scope, d
         return {"state": "skipped", "items": []}, ()
     if (not isinstance(choice, dict) or set(choice) != {"source_index", "query_index"}
             or type(choice["source_index"]) is not int
-            or choice["source_index"] not in allowed
+            or not 0 <= choice["source_index"] < len(sources)
             or type(choice["query_index"]) is not int
             or not 0 <= choice["query_index"] < len(queries)):
         return {"state": "unavailable", "reason": "invalid_selection", "items": []}, ()
     index = choice["query_index"]
     if index not in eligible:
         return {"state": "unavailable", "reason": "invalid_literal", "items": []}, ()
-    if index not in allowed[choice["source_index"]]:
-        return {"state": "not_enabled", "reason": "query_export_disabled", "items": []}, ()
     spec, literal = sources[choice["source_index"]], eligible[index]
     selection = {"source": spec, "query_index": index}
     result = registry.discover(spec, literal, deadline=deadline, limit=12)
@@ -137,14 +127,99 @@ def _retain_public(root, scope, cutoff, report, references):
         if _scope_locked(root, public=True) != (scope, cutoff):
             raise ValueError("Assistant session scope changed")
         record = {**report, "scope": scope, "local_searches": references}
-        if report.get("query_exported"):
-            # Remote titles and URLs can echo the query. Retain fingerprints only.
-            record["items"] = [{"sha256": item["sha256"]} for item in report["items"]]
         ref = _state._store_knowledge(root, "public_search", scope["round"], record)
     fields = ("state", "matched", "truncated", "selection", "source", "query_index",
-              "provider", "query_exported",
+              "provider",
               "preview_count", "reason")
     return {"reference": ref, **{k: report[k] for k in fields if k in report}}
+
+
+def _source_key(hit):
+    return hit.get("authority"), hit["kind"], hit["id"], hit.get("revision")
+
+
+_MATCH_READ_BYTES = 1024
+
+
+def _read_match(root, hit, search, read):
+    """Use only bytes delivered by this search's pinned, bounded Read."""
+    start = hit["match_read_start"]
+    if type(start) is not int or start < 0:
+        raise ValueError("Invalid match Read start")
+    argv = [*hit["read_args"], "--byte-range", str(start), str(_MATCH_READ_BYTES)]
+    reference = read(argv)["reference"]
+    capture = knowledge_capture.read_retained(root, reference)
+    request = capture["request"]
+    context, = capture["contexts"]
+    resource, = knowledge_capture.delivered_resources(context)
+    raw = resource["content"].encode("utf-8")
+    if (reference["kind"] != "delivered_context"
+            or request.get("search_ref") != search["path"]
+            or request.get("byte_range") != [start, _MATCH_READ_BYTES]
+            or context["ref"] != hit["ref"] or context["revision"] != hit["revision"]
+            or resource["path"] != hit["body_resource"]
+            or resource["content_range"]["start"] != start
+            or not 0 < len(raw) <= _MATCH_READ_BYTES
+            or capture["context_bytes_used"] != len(raw)
+            or resource["sha256"] != hashlib.sha256(raw).hexdigest()):
+        raise ValueError("Read does not match the pinned search hit and byte range")
+    return reference, resource["content"]
+
+
+def _ripgrep_shortlist(root, question, provider, find, check_scope, *, read):
+    searches, references, reads = [], [], []
+    by_source, matches = {}, {}
+
+    def previews():
+        return [dict(view, matches=list(matches[key]))
+                for key, view in zip(by_source, _previews(by_source.values()), strict=True)]
+
+    for remaining in (3, 2, 1):
+        check_scope()
+        query = provider("literal", {"question": question, "searches": list(searches),
+                                     "hits": previews(), "remaining": remaining})
+        if query is None and searches:
+            break
+        query = _text(query, 512)
+        if any(c in query for c in "\r\n\0"):
+            raise ValueError("ripgrep requires single-line search literals")
+        query = query.strip()
+        if any(query.casefold() == row["literal"].casefold() for row in searches):
+            raise ValueError("Expected a new search literal")
+
+        check_scope()
+        found = find(root, query, search_mode="ripgrep")
+        references.append(found["reference"])
+        searches.append({"literal": query, "matched": found["matched"],
+                         "truncated": found["truncated"]})
+        readable = {}
+        for hit in found["items"]:
+            if not hit.get("read_args"):
+                continue
+            key = _source_key(hit)
+            by_source.setdefault(key, hit)
+            matches.setdefault(key, []).append({"literal": query})
+            if "match_read_start" in hit:
+                readable.setdefault(key, hit)
+
+        # Only this search's handles are eligible. A sealed or differently
+        # projected body may be searchable without a corresponding byte range.
+        if readable:
+            check_scope()
+            choice = provider("open_hit", {"question": question, "literal": query,
+                                           "hits": _previews(readable.values())})
+            if choice is not None:
+                if type(choice) is not int or not 0 <= choice < len(readable):
+                    raise ValueError("Unknown ripgrep Read choice")
+                check_scope()
+                hit = list(readable.values())[choice]
+                ref, excerpt = _read_match(root, hit, found["reference"], read)
+                matches[_source_key(hit)][-1]["excerpt"] = excerpt
+                reads.append(ref)
+
+    check_scope()
+    result = _select_shortlist(question, provider, references, list(by_source.values()), previews())
+    return {**result, "read_references": reads}
 
 
 def _shortlist(root, question, provider, find, check_scope, *, public_lookup=None):
@@ -164,12 +239,17 @@ def _shortlist(root, question, provider, find, check_scope, *, public_lookup=Non
         references.append(found["reference"])
         for hit in found["items"]:
             if hit.get("read_args"):
-                key = (hit.get("authority"), hit["kind"], hit["id"], hit.get("revision"))
-                by_source.setdefault(key, hit)
+                by_source.setdefault(_source_key(hit), hit)
 
     hits = list(by_source.values())
     check_scope()
-    previews = [dict(hit, index=i) for i, hit in enumerate(_previews(hits))]
+    return _select_shortlist(question, provider, references, hits, _previews(hits),
+                             public_lookup=public_lookup, queries=queries)
+
+
+def _select_shortlist(question, provider, references, hits, previews, *,
+                      public_lookup=None, queries=()):
+    previews = [dict(hit, index=i) for i, hit in enumerate(previews)]
     public, leads = public_lookup(previews, references, queries) if public_lookup else (None, [])
     local_count = len(hits)
     for item in leads:
@@ -224,14 +304,16 @@ def _research(root, question, provider, find, read, check_scope):
 
 
 def consult_session(root, question, *, provider=None, find=None, read=None, advice=False,
-                    public_registry_for=None):
+                    search_mode="find", public_registry_for=None):
     """Return ranked, readable Find hits, or explicit advice from a pinned Read."""
     if provider is None:
         return {"status": "disabled"}
-    if find is None or (advice and read is None):
+    if find is None or ((advice or search_mode == "ripgrep") and read is None):
         raise ValueError("Missing session knowledge adapter")
-    if public_registry_for is not None and advice:
-        raise ValueError("--search-public cannot be combined with --advice")
+    if public_registry_for is not None and (advice or search_mode != "find"):
+        raise ValueError("--search-public requires Find mode without --advice")
+    if search_mode not in ("find", "ripgrep") or (advice and search_mode != "find"):
+        raise ValueError("Use find for --advice or choose find or ripgrep for a shortlist")
     _text(question, 2048)
     root = Path(root).resolve()
     scope, cutoff = _scope(root, public=public_registry_for is not None)
@@ -266,6 +348,9 @@ def consult_session(root, question, *, provider=None, find=None, read=None, advi
                              for item, text in zip(report["items"], excerpts, strict=True)]
 
         result = _shortlist(root, question, ask, find, check_scope, public_lookup=lookup)
+    elif search_mode == "ripgrep":
+        result = _ripgrep_shortlist(root, question, ask, find, check_scope, read=read)
+        result["search_mode"] = search_mode
     else:
         result = _shortlist(root, question, ask, find, check_scope)
     check_scope()

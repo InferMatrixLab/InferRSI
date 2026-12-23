@@ -14,10 +14,10 @@ from subprocess import SubprocessError
 from ... import evaluator
 from ...evaluator import service_evidence
 from ...records import service_io
-from ...records.atomic_json import atomic_write_json
+from ...records.atomic_json import atomic_write_json, durable_write_json
 from ..candidates import members, private_git_environment, retain
 from ..launch_records import LaunchRecord, observe
-from ._plan import is_private_service_snapshot, retain_service_revision
+from ._plan import cold_device, is_private_service_snapshot, retain_service_revision
 from .profile_receipt import (
     freeze_profile_capture,
     retain_service_profile,
@@ -59,9 +59,30 @@ SHORT_CHECK_DOMAIN_CLEAR = frozenset({"not_spawned", "recorded_empty", "observed
 def execute_service_attempt(
     root, directory, plan, pending, deadline, *, final_baseline=None,
     managed_search=None, cancellation=None, before_runtime=None, resident_cold=False,
-    progress=None,
+    progress=None, device_lease=None,
 ):
     """Run the frozen stages against an independently started or owned search service."""
+    device = cold_device(plan["evaluation_settings"])
+    if device and (managed_search is not None or resident_cold or plan.get("box_round")):
+        raise ValueError("Cold device precheck requires an independent service")
+    if device and device_lease is None:
+        raise ValueError("Cold device precheck requires a manager-provided lease")
+    lease = device_lease.guard(device) if device else nullcontext()
+    with lease as proof:
+        result = _execute_stages(
+            root, directory, plan, pending, deadline, final_baseline=final_baseline,
+            managed_search=managed_search, cancellation=cancellation, before_runtime=before_runtime,
+            resident_cold=resident_cold, progress=progress, device=device,
+        )
+        if proof is not None and result["cleanup_verified"] is True:
+            proof.confirm_cleanup()
+        return result
+
+
+def _execute_stages(
+    root, directory, plan, pending, deadline, *, final_baseline, managed_search, cancellation,
+    before_runtime, resident_cold, progress, device,
+):
     searching = pending.get("kind") == "search"
     formal = bool(plan.get("box_round")) and pending["kind"] == "round"
     uds_profile_box = bool(
@@ -80,6 +101,7 @@ def execute_service_attempt(
     from ..trials.external import execute_trial
 
     settings = plan["evaluation_settings"]
+    coverage = service_evidence.coverage_enabled(settings)
     conditions = pending["conditions"]
     config = conditions["effective_config"]
     source = directory / "candidate"
@@ -99,15 +121,11 @@ def execute_service_attempt(
     atomic_write_json(directory / "request.json", expected)
     atomic_write_json(directory / "effective-config.json", config)
     receipt = managed_search.service_receipt if managed_search else directory / "service.json"
-    values = {
-        "python": plan["python"],
-        "candidate": str(workspace),
-        "baseline": str(root / plan["baseline_path"]),
-        "service_receipt": str(receipt),
-        "effective_config": str(directory / "effective-config.json"),
-        "attempt_dir": str(directory),
-    }
+    values = service_evidence.command_values(root, directory, plan, workspace, receipt)
     environment = runtime_environment()
+    environment.pop("INFERRSI_COLD_DEVICE", None)
+    if device:
+        environment["INFERRSI_COLD_DEVICE"] = device
     environment.pop("INFERRSI_BOX_SERVICE", None)
     environment.pop("INFERRSI_BOX_STAGE", None)
     environment.update(
@@ -189,9 +207,9 @@ def execute_service_attempt(
         save()
 
     def command(argv, replacements=None):
-        for key, val in (values if replacements is None else replacements).items():
-            argv = [arg.replace("{" + key + "}", val) for arg in argv]
-        return argv
+        return service_evidence.expand_command(
+            argv, values if replacements is None else replacements,
+        )
 
     def binding(document):
         if document.get("binding") != expected:
@@ -202,7 +220,16 @@ def execute_service_attempt(
         if managed_search:
             managed_search.client_cleanup_verified = False
 
+    def check_coverage_budget():
+        if time.monotonic() >= end or time.time() >= deadline:
+            raise TimeoutError("Coverage continuation exceeded the attempt deadline")
+        if cancellation is not None and cancellation.is_set():
+            raise ValueError("Coverage continuation cancelled")
+
     screening_unsettled = False
+
+    class OperatorRejected(Exception):
+        pass
 
     def stage(name, *, bound=True, argv=None):
         nonlocal screening_unsettled
@@ -269,11 +296,12 @@ def execute_service_attempt(
                 before_runtime()
             trial_started = True
 
+        verify_client = searching or managed_search or device or (coverage and name == "precheck")
         options = {
             "include_cleanup": True,
             "cancellation": cancellation if name != "stop" else None,
             "before_spawn": before_spawn,
-        } if searching or managed_search else {}
+        } if verify_client else {}
         try:
             executed = execute_trial(
                 tuple(command(argv or settings["commands"][name.split("-")[0]])),
@@ -292,7 +320,7 @@ def execute_service_attempt(
             elif isinstance(error, Exception):
                 close_screening_stage("failed")
             raise
-        if (searching or managed_search) and executed["cleanup_verified"] is not True:
+        if verify_client and executed["cleanup_verified"] is not True:
             unverified_client_cleanup()
             if screening:
                 screening_unsettled = True
@@ -309,6 +337,10 @@ def execute_service_attempt(
                 raise KeyboardInterrupt(service_io.error_excerpt(f"{name}: {detail}"))
             close_screening_stage(executed["status"])
             raise ValueError(service_io.error_excerpt(f"{name}: {executed['status']}: {detail}"))
+        if coverage and name == "precheck":
+            if managed_search:
+                definition["service_receipt"] = str(receipt)
+            service_evidence.verify_coverage_process(root, directory, plan, pending, record)
         try:
             document = service_io.read(output / name / "result.json")
             if bound:
@@ -334,8 +366,10 @@ def execute_service_attempt(
                     if screening:
                         screening_unsettled = True
                     raise
-        candidate_failure = document.get("status") == "candidate_failure" and name.startswith(
-            ("precheck", "quality")
+        operator_probe = (settings.get("verify_cold_operator") is True
+                          and name.startswith(("warmup-", "measure-")))
+        candidate_failure = document.get("status") == "candidate_failure" and (
+            operator_probe or name.startswith(("precheck", "quality"))
         )
         if not candidate_failure and document.get("status") != "completed":
             detail = document.get("error") or document.get("message")
@@ -345,6 +379,8 @@ def execute_service_attempt(
         if name != "profile" and not standalone:
             definition["result"] = document
             save()
+        if operator_probe and candidate_failure:
+            raise OperatorRejected
         return document
 
     def skipped(names, reason):
@@ -440,7 +476,7 @@ def execute_service_attempt(
             try:
                 docs.append(stage(name))
             except (ValueError, TypeError, KeyError, OSError) as error:
-                if searching and managed_search:
+                if settings.get("verify_cold_operator") is True or (searching and managed_search):
                     raise
                 if first_failure is None:
                     first_failure = (name, error)
@@ -867,9 +903,16 @@ def execute_service_attempt(
             retain(workspace, source, fingerprint=False)
         if progress is not None:
             progress.enter("precheck")
+        dispatch = directory / "coverage-dispatch.json"
+        if coverage and dispatch.exists():
+            raise ValueError("Coverage continuation already dispatched for this attempt")
         precheck = stage("precheck", bound=False)
+        continuation = service_evidence.coverage_dispatch(settings, precheck, expected)
+        if continuation:
+            check_coverage_budget()
+            durable_write_json(dispatch, continuation, exclusive=True)
         probe = service_evidence.service_short_check(plan, pending) if not standalone else None
-        if not evaluator.service_precheck_passed(precheck):
+        if not continuation and not evaluator.service_precheck_passed(precheck):
             if progress is not None:
                 progress.fail_early(quality_state="skipped")
             skipped(("service", "measurement", "quality", "profile"), "precheck_rejected")
@@ -913,6 +956,8 @@ def execute_service_attempt(
                 launch_rejected = True
                 service_step.update(launch_status="not_spawned", owner_path=owner_path.as_posix())
 
+            if continuation:
+                check_coverage_budget()
             if managed_search:
                 provider = nullcontext(managed_search.open(
                     workspace, service_argv, environment, expected, pending, end,
@@ -937,19 +982,28 @@ def execute_service_attempt(
                     loaded_root = (
                         managed_search.loaded_root if managed_search else workspace.resolve()
                     )
+                    matches = service_evidence.cold_operator_matches(settings, ready)
                     if (
                         not evaluator.service_ready(
-                            ready, revision=loaded_revision, pid=process.pid
+                            ready, revision=loaded_revision, pid=process.pid, expected=matches
                         )
                         or ready.get("loaded_root") != str(loaded_root)
                     ):
                         raise ValueError("Service readiness/ownership unverified")
                     role = pending["role"]
-                    if progress is not None and sampling[role]["warmups"] > 0:
+                    warmups = sampling[role]["warmups"] if matches else 0
+                    if progress is not None and warmups:
                         progress.enter("warming")
-                    for index in range(sampling[role]["warmups"]):
+                    for index in range(warmups):
                         stage(f"warmup-{index + 1:03d}")
-                    if standalone:
+                    if not matches:
+                        if progress is not None:
+                            progress.fail_early(quality_state="skipped")
+                        skipped(("measurement", "quality", "profile"), "cold_operator_mismatch")
+                        record["assessment"] = evaluator.service_assessment(
+                            "FAIL", "cold_operator_mismatch"
+                        )
+                    elif standalone:
                         capture_profile()
                         record["assessment"] = evaluator.service_assessment(
                             "PASS" if profile else "INCONCLUSIVE", "profile_only", eligible=False
@@ -982,6 +1036,13 @@ def execute_service_attempt(
                         save()
                         managed_search.restored(record["box"])
                         restore_step.update(status="completed", ended_at=time.time())
+                except OperatorRejected:
+                    if progress is not None:
+                        progress.fail_early(quality_state="skipped")
+                    skipped(("quality", "profile"), "cold_operator_incorrect")
+                    record["assessment"] = evaluator.service_assessment(
+                        "FAIL", "cold_operator_incorrect"
+                    )
                 except BaseException:
                     record.setdefault("failed_stage", record["steps"][-1]["id"])
                     raise
@@ -1059,8 +1120,12 @@ def execute_service_attempt(
                 owner["domain_empty"] is True and record.get("external_cleanup_verified") is True
                 and record.get("client_cleanup_verified") is not False
             )
-        elif failed == "short-check":
-            record["cleanup_verified"] = record["steps"][-1].get("cleanup_verified")
+        elif failed == "short-check" or (device and failed == "precheck"):
+            step = record["steps"][-1]
+            record["cleanup_verified"] = step.get("cleanup_verified")
+            if (failed == "precheck" and settings.get("verify_cold_operator") is True
+                    and step.get("execution_status") != "completed"):
+                record["cleanup_verified"] = False
         elif (
             (standalone or searching) and record.get("client_cleanup_verified") is not False
             and (launch_rejected or not any(step["id"] == "service" for step in record["steps"]))

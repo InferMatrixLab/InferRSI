@@ -98,63 +98,63 @@ FROZEN = {
         "b3f33fc824e5f7dc100fdf92b2e9d919ecb38875",
     "docs/reviews/pr437-s01-reproduction/trial_bytes.py":
         "e8a3e15def552abb390b7a0da8fceece5885a77a",
-    "evidence/box-vllm-omni-910b1-937/results/artifacts.json":
+    "trace/evidence/box-vllm-omni-910b1-937/results/artifacts.json":
         "90aa6bbd50d98a3339d5d76552a9d448e005668b",
-    "evidence/deepseek-v41-flash-service-reuse-20261124/validator/replay.py":
+    "trace/evidence/deepseek-v41-flash-service-reuse-20261124/validator/replay.py":
         "ca554352fbb5523425e697d3c2b95196372a2a7b",
-    "evidence/drama3-ascend-20261023/README.md":
+    "trace/evidence/drama3-ascend-20261023/README.md":
         "239fb7e2743206e7b49e5b169e1d0435bec320ac",
-    "evidence/h3-image-ascend/README.md":
+    "trace/evidence/h3-image-ascend/README.md":
         "77f608d8d16bb6db409d5fa880728ed285b27332",
-    "evidence/h3-image-ascend/results/artifacts.json":
+    "trace/evidence/h3-image-ascend/results/artifacts.json":
         "5785b5b363a867a0497f2be8aff7dbede19e8b61",
-    "evidence/h3-ref2va-910c-4logical-20261101-297/results/artifacts.json":
+    "trace/evidence/h3-ref2va-910c-4logical-20261101-297/results/artifacts.json":
         "4ae1c186afb68615e72f2122e8fc5334f54464a1",
-    "evidence/h3-ref2va-910c-4logical-20261101-297/validator/README.md":
+    "trace/evidence/h3-ref2va-910c-4logical-20261101-297/validator/README.md":
         "b466a1418e0ea1dd8c60ae5207a6ca2c2672f864",
-    "evidence/h3-ref2va-ascend-history-20261118/README.md":
+    "trace/evidence/h3-ref2va-ascend-history-20261118/README.md":
         "c6da112a05905af8abe7e08ea4d3fad5014d0a1a",
-    "evidence/h3-t2va-r38-inferrsi-history-20261122/README.md":
+    "trace/evidence/h3-t2va-r38-inferrsi-history-20261122/README.md":
         "2a3b5e2bd45671390a8075ff12bdb8d06b760989",
-    "evidence/indexer-255-20261029/plan/README.md":
+    "trace/evidence/indexer-255-20261029/plan/README.md":
         "c9d2291345806d5de7ad07747df9dbade296a0f4",
-    "evidence/indexer-255-20261029/plan/confirmation-v2.json":
+    "trace/evidence/indexer-255-20261029/plan/confirmation-v2.json":
         "8892beeb1152d9785956daa8d90f2a9a154db054",
-    "evidence/indexer-255-20261029/plan/protocol.json":
+    "trace/evidence/indexer-255-20261029/plan/protocol.json":
         "3ccc5084f5e9ec0497bd766d3c7b478826884d1f",
-    "evidence/indexer-255-20261029/results/post-manifest-verification.txt":
+    "trace/evidence/indexer-255-20261029/results/post-manifest-verification.txt":
         "8c63500f7d33e23226ba4b6c1f1e9906095dc77b",
-    "evidence/indexer-255-20261029/validator/README.md":
+    "trace/evidence/indexer-255-20261029/validator/README.md":
         "cb61338915fa4bb7898e442c89be9e058f67bf81",
-    "evidence/indexer-255-20261029/validator/confirm_cli_search.py":
+    "trace/evidence/indexer-255-20261029/validator/confirm_cli_search.py":
         "6de8dc5ce2d02a8db0b35b580768dcbafc28d0b6",
-    "evidence/kv-actor-qualification-20261030/results/hosted-41154288295/qualification.json":
+    "trace/evidence/kv-actor-qualification-20261030/results/hosted-41154288295/qualification.json":
         "68ea0cce834ff85e6adc6b4f8855c07611ca0f2b",
-    "evidence/kv-actor-qualification-20261030/results/hosted-41182807900/qualification.json":
+    "trace/evidence/kv-actor-qualification-20261030/results/hosted-41182807900/qualification.json":
         "bf09ffa899f16bbe4bebe3c86a7a9419bc8e514a",
-    "evidence/kv-live-pilot-20261031/plan/plan.json":
+    "trace/evidence/kv-live-pilot-20261031/plan/plan.json":
         "6096c01daba22a18f339d3cb7ab0d41b6e2c28b2",
-    "evidence/kv-live-pilot-20261031/plan/second-attempt-1200/plan.json":
+    "trace/evidence/kv-live-pilot-20261031/plan/second-attempt-1200/plan.json":
         "0032826743506ce9f5c3b4bed81ff6316e24a664",
-    "evidence/kv-live-pilot-20261031/plan/second-attempt/plan.json":
+    "trace/evidence/kv-live-pilot-20261031/plan/second-attempt/plan.json":
         "358af4d12d528366cdaf9a568ed82997b80244cb",
-    "evidence/minicpm-vllm-seedtts/results/artifacts.json":
+    "trace/evidence/minicpm-vllm-seedtts/results/artifacts.json":
         "57a09000e6e9be5130a098a63fa65182ffcd2876",
-    "evidence/qwen38-h20-fp8-single-request-vllm032/results/artifacts.json":
+    "trace/evidence/qwen38-h20-fp8-single-request-vllm032/results/artifacts.json":
         "829b57516976b9b92ceb127decb966e157190c14",
-    "evidence/qwen38-h20-fp8-single-request-vllm032/validator/README.md":
+    "trace/evidence/qwen38-h20-fp8-single-request-vllm032/validator/README.md":
         "f6aa2c323e4ba4dcf229492c20b37d41e8440e9b",
-    "evidence/realtime-venus-day0/validator/README.md":
+    "trace/evidence/realtime-venus-day0/validator/README.md":
         "12373429bfde9596be01da1e15e7fd048452b513",
-    "evidence/skill-eval-v1-20261021/README.md":
+    "trace/evidence/skill-eval-v1-20261021/README.md":
         "8e1caeccb19fbb62c87860eaecbd3d90bbb03466",
-    "evidence/skill-eval-v1-20261021/plan/README.md":
+    "trace/evidence/skill-eval-v1-20261021/plan/README.md":
         "f6e3cc545f835d6bdd16f9dc04f814108eecb561",
-    "evidence/skill-eval-v1-20261021/plan/protocol-v1.json":
+    "trace/evidence/skill-eval-v1-20261021/plan/protocol-v1.json":
         "234528112b2ec3cc4b8a7c3891d70de35afdc676",
-    "evidence/skill-eval-v1-20261021/plan/protocol-v2.json":
+    "trace/evidence/skill-eval-v1-20261021/plan/protocol-v2.json":
         "c1dd1abc324c76693f2ae4a95221dfd495d426c4",
-    "evidence/skill-eval-v1-20261021/validator/README.md":
+    "trace/evidence/skill-eval-v1-20261021/validator/README.md":
         "1059b5c165f425c94eccbaac4ce11ebbc9348b96",
     "tests/fixtures/optimization-session/component-freeze/README.md":
         "78309cf35098be695496ef6f7a5fd9439c357fc9",

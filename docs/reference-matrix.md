@@ -356,7 +356,7 @@ English procedures linked below.
 | sglang_omni / contribution @ `2cfb3b67becb437b70751defe37e63d3af4eedb0` | Stage DAG/process transport, preparation/abort lifecycle and audio quality; three existing abstracts inspected | [sglang_omni.common.audio.serving_and_streaming_quality](../src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.audio.serving_and_streaming_quality.json); [sglang_omni.common.omni.extension_lifecycle_validation](../src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.omni.extension_lifecycle_validation.json); [sglang_omni.common.omni.pipeline_state_and_transport](../src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.omni.pipeline_state_and_transport.json); English source procedures retained, no device/service validation |
 | vllm_omni / contribution @ `52194f24fa42e14d1c5e096f4bea4dc7f95cffa1` | Stage/replica ownership, diffusion state/output and streaming audio measurement; three existing abstracts inspected | [vllm_omni.common.audio.streaming_serving_measurement](../src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.audio.streaming_serving_measurement.json); [vllm_omni.common.diffusion.step_state_and_output_validation](../src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.diffusion.step_state_and_output_validation.json); [vllm_omni.common.omni.stage_ownership_and_search](../src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.omni.stage_ownership_and_search.json); English source procedures retained, no device/service validation |
 | Internal Drama3 issue #10 | Recorded continuous-admission versus drain occupancy; diagnostic section inspected, original trace not reread | [One reusable case](../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/admission-drain-occupancy.md); INCONCLUSIVE campaign, reported artifact hash, no new gain claim |
-| Main audio source guidance | Scheduler-step, graph/state/stream ownership, actual dispatch and complete-service limits at the record's source pin | [Existing audio record](../src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.json); imported guidance stays unverified |
+| Main audio source guidance | Scheduler-step, graph/state/stream ownership, actual dispatch and complete-service limits (archived record pin: `vllm-omni` `fish_omni@d6ed4f4`) | Retired duplicate record (`#1519` R1); live catalog owners: [admission-drain-occupancy](../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/admission-drain-occupancy.md), [drama3-rejected-directions](../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/drama3-rejected-directions.md), [streaming_serving_measurement](../src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.audio.streaming_serving_measurement.json); archived GPU notes remain in frozen `evidence/drama3-b300-scale150/results/diagnostic-lessons.md` |
 
 Rejected-direction extraction reuses the same pinned main source summaries:
 [Qwen B300](../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/qwen-b300-rejected-directions.md),
@@ -380,7 +380,7 @@ map, a state-correctness contract and a measurement/quality contract.
 
 | Source group | Pin / scope | Lineage note |
 |---|---|---|
-| david6666666/drama-3-single-b300-inference | `58a1882a4d941f8d21bfce6be37d3d5e7c9fde80`; RFC-selected commits only (`a6e660cc`, `ec51ba1e`, `a7118fb7`, `6ff8d808`, `33f6d723`) and `benchmark.py`/results; no broad history scan | External GPU reference engine motivating NPU questions; shares the design family of the existing `vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap` import (not independent corroboration) |
+| david6666666/drama-3-single-b300-inference | `58a1882a4d941f8d21bfce6be37d3d5e7c9fde80`; RFC-selected commits only (`a6e660cc`, `ec51ba1e`, `a7118fb7`, `6ff8d808`, `33f6d723`) and `benchmark.py`/results; no broad history scan | External GPU reference engine motivating NPU questions; shares the design family of the retired `vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap` record and frozen Drama3 campaign ledger (not independent corroboration) |
 
 The supplement links the existing
 [Drama3 B300 rejected-directions case](../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/drama3-rejected-directions.md)
@@ -482,22 +482,18 @@ source maps, notices and imported/candidate states stay with their owners.
 
 | Source / revision | Inspected scope | Reuse, extraction and limits |
 | --- | --- | --- |
-| antirez/ds4 @ `ee7e8405232c8971000cc7ba2b945b00bf6d20d3`; AREX-Skill method @ `ac3fe1afa80fb9a09775ecfb2b6cc3ba850a2db6` | Selected SSD budgeting, shared prefill workspace, session/token/image identity, disk KV/tool replay, speculation and topology/test contracts | [DwarfStar operating graph](../src/inferrsi/knowledge/data/skill_library/systems/engines/dwarfstar/SKILL.md) with bounded source hashes, bundled request helper and owner-local references. Actual portable create/verify method, not an unexecuted CLI run. Native C adaptation and partial drafting were user-approved. Accelerated/model/physical-distributed/quality/performance verification remains blocked; CPU checks do not establish those claims. Source MIT notice retained; `NO_LICENSE` is the unauthenticated resolver fallback, not a legal conclusion. |
 ## Splash portable AREX extraction
 
 | Source / revision | Inspected scope | Reuse, extraction and limits |
 | --- | --- | --- |
-| incoai/splash @ `39a97385f8560cf8a93972cec9b0a963c9195250`; AREX method @ `ac3fe1afa80fb9a09775ecfb2b6cc3ba850a2db6` | Selected format/memory planning, scheduler/cache/state/persistence, API/security/protocol, DFlash2/ANE/numerical and benchmark contracts | [Splash graph](../src/inferrsi/knowledge/data/skill_library/systems/engines/splash/SKILL.md) with bounded file hashes, three safe offline helpers and retained notices. Actual compatible-agent portable workflow with user-approved native/source-module adaptation. Python checks are not Metal/ANE/model/disk-state or service qualification; required native evidence remains blocked. Source Apache-2.0 and third-party notices are independent of the `NO_LICENSE` unauthenticated-CLI fallback. |
 ## Lily portable AREX extraction
 
 | Source / revision | Inspected scope | Reuse, extraction and limits |
 | --- | --- | --- |
-| perplexityai/pplx-garden `lily/` @ `1ed972ed3f0bd5616c997c9507c25616c63394fc`; AREX method @ `ac3fe1afa80fb9a09775ecfb2b6cc3ba850a2db6` | Selected exact architecture/affine packing, Metal ownership, strict API/session prefixes, native-test gating and versioned benchmark methods | [Lily graph](../src/inferrsi/knowledge/data/skill_library/systems/engines/lily/SKILL.md), bounded hashes, safe offline helpers and Apache-2.0/NOTICE retention. Actual portable native-Rust/Metal adaptation, not a DisCo CLI/model run. Cargo/native/model/quality/performance evidence unavailable; later long-context prefill negatives and runner/report version mismatch are retained. `NO_LICENSE` is the unauthenticated resolver fallback, not a legal finding. |
 ## Husky document-only research adaptation
 
 | Source / version | Inspected scope | Reuse and limits |
 | --- | --- | --- |
-| Official https://husky.underdog.ai/; displayed2026-09-20, read2026-10-27; unversioned | Public-page report only; no canonical source repository, implementation revision or retained receipts identified | [Document-research candidate](../src/inferrsi/knowledge/data/skill_library/systems/engines/husky/SKILL.md), bounded attribution and original verification questions. User-approved AREX-informed document adaptation, not complete repo-to-skill/native verification. Source license UNKNOWN; NO_LICENSE resolver unavailable. No new measured coverage. |
 
 ## LoopX Goal governance source knowledge
 
@@ -515,31 +511,26 @@ resources do not reproduce runtime behavior or promote the candidate.
 
 | Source / revision | Inspected scope | Reuse and limits |
 | --- | --- | --- |
-| mw00/project-maya @ `249f9a87d1a9d72bec2b684d704b0aa9296b1c9c`, VERSION1.1.34; AREX @ `ac3fe1afa80fb9a09775ecfb2b6cc3ba850a2db6` | Bounded GLM/DS4/MM3 model/residency/state/control and quality/calibration evidence, plus shallow new Qwen dispatch/format/guard/license map | [Complete candidate](../src/inferrsi/knowledge/data/skill_library/systems/engines/project-maya/SKILL.md),82-file source inventory, source MIT notices and3 offline helpers. Actual portable native-C++ adaptation with4 original pure host policy tests passed. Required GPU/model/state/vision/quality/service evidence remains blocked; no DisCo CLI/model run or automatic promotion. NO_LICENSE is the actual unavailable gh resolver fallback, not legal absence. |
 
 ## vLLM Metal portable AREX source and CPU extraction
 
 | Source / revision | Inspected scope | Reuse and limits |
 | --- | --- | --- |
-| vllm-project/vllm-metal @ `e7df7a6ff215f99c7842552d230fdbc709835934`, package0.32.0; AREX @ `ac3fe1afa80fb9a09775ecfb2b6cc3ba850a2db6` | Selected platform/config/ABI/loading, cache/offload owner-consumer and speculative/deferred/GQA measurement contracts; explicit analysis spans in the [readset](../src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-metal/references/source-identity.json) | [Candidate graph](../src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-metal/SKILL.md), upstream Apache-2.0 notice and3 offline helpers. Installed pure Python API/parser checks only; dependency health failed and required Apple MLX/Metal/MPS/model/quality/service evidence remains blocked. Actual portable workflow adaptation, not DisCo CLI/model or managed import. NO_LICENSE is the actual unauthenticated resolver fallback. |
 
 ## mistral.rs Metal paged-attention extraction
 
 | Source / revision | Inspected scope | Reuse and limits |
 | --- | --- | --- |
-| EricLBuehler/mistral.rs @ `9459891e7697238225885518119682ac8209a612`, workspace 0.9.5; AREX @ `ac3fe1afa80fb9a09775ecfb2b6cc3ba850a2db6` | Selected Rust owner/native MSL consumer/test assertions for decode, prefill and actual-model preparation; [bounded readset](../src/inferrsi/knowledge/data/skill_library/systems/engines/mistral-rs/references/source-identity.json). Candle `66a8cf184a5a519671454066b1b9efd446ec9f5c` is declared lineage, not a full dependency audit | [Candidate graph](../src/inferrsi/knowledge/data/skill_library/systems/engines/mistral-rs/SKILL.md), root MIT and component Apache-2.0/NOTICE, three offline helpers. Actual portable Rust/source adaptation; no Rust compilation, native Metal/kernel/model/quality/service or efficacy run. Required backend blocked; no DisCo CLI/model or managed import. NO_LICENSE is actual unauthenticated resolver fallback. |
 
 ## MLX Swift LM lifecycle and recurrent Metal extraction
 
 | Source / revision | Inspected scope | Reuse and limits |
 | --- | --- | --- |
-| ml-explore/mlx-swift-lm @ `3d066d3a0ffdc7e70c476a3d31488ea62dfdd0ac`; AREX @ `ac3fe1afa80fb9a09775ecfb2b6cc3ba850a2db6` | Selected actual container/mutex/iterator/worker/loop and embedded GatedDelta MSL/host/caller/test contracts; [bounded readset](../src/inferrsi/knowledge/data/skill_library/systems/engines/mlx-swift-lm/references/source-identity.json). MLX Swift manifest range is not a resolved dependency pin | [Candidate graph](../src/inferrsi/knowledge/data/skill_library/systems/engines/mlx-swift-lm/SKILL.md), retained MIT, two offline support helpers, source-only masked-output parity gap. Actual partial Swift/source adaptation; no compile/original host-control/native/Metal/model/quality/service or efficacy run. Required native blocked; no DisCo CLI/model/managed import. NO_LICENSE is actual unauthenticated resolver fallback. |
 
 ## MLC LLM compiled Metal and runtime contracts
 
 | Source / revision | Selected scope | Reuse and boundary |
 | --- | --- | --- |
-| mlc-ai/mlc-llm @ `8978ea9aec626d64096aaa92fbc89bda2e3ea802`; TVM gitlink mlc-ai/relax @ `201fa0001c81431ccce05419b442c47779ea917c` | Canonical artifact/task/parameter metadata and consumer boundary; Apple target/export; generic cache lowering/config; actual pinned TVM Metal codegen/module/storage/stream/test assertions. [Exact two-owner readset](../src/inferrsi/knowledge/data/skill_library/systems/engines/mlc-llm/references/source-identity.json) | [Candidate graph](../src/inferrsi/knowledge/data/skill_library/systems/engines/mlc-llm/SKILL.md), both Apache LICENSE/NOTICE owners, three declaration helpers. Opt-in WebLLM manifest is not native ABI support; kind=metal fallback may not run. No original compiled CPU/native/compiler/Metal/model/fit/quality/service or efficacy execution; native blocked. |
 
 ## Flare preparation and complete-session source knowledge
 
@@ -557,7 +548,6 @@ create a repo runtime descriptor, backend port or measured resource effect.
 
 | Reference (origin @ revision) | Inspected scope | Extraction and remaining limits |
 | --- | --- | --- |
-| xororz/local-dream @ `db162df4d9bb6efc6595250423d8df26241f4c27`; AREX-Skill @ `ac3fe1afa80fb9a09775ecfb2b6cc3ba850a2db6` | Selected Android backend/host/generation consumers, native dispatch/shared-lock/cancellation/prompt-cache/selected residency, separate core/DiT packaging/ABI and host-test definitions; [bounded readset and rights](../src/inferrsi/knowledge/data/skill_library/systems/engines/local-dream/references/repo-provenance.md), [exact identity ledger](../src/inferrsi/knowledge/data/skill_library/systems/engines/local-dream/references/source-identity.json). Dependency bodies, full app and guide site excluded | [local-dream candidate](../src/inferrsi/knowledge/data/skill_library/systems/engines/local-dream/SKILL.md) plus one declaration-only helper. Actual source CC BY-NC 4.0; API NOASSERTION is not permission or relicensing. Android/MNN/QNN/Hexagon/model/media/fit/thermal/service/performance and skill efficacy not_run. No measured resource cell or managed DisCo import. |
 
 ## TorchNPU framework operating graph
 

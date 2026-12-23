@@ -28,7 +28,9 @@ _SPEC = f"example/engine@{_SHA}:docs"
 _OTHER = f"example/runtime@{'c' * 40}:manual"
 _ARGS = ["--public-sources"]
 _CHOICE = {"source_index": 0, "query_index": 2}
-_RECIPIENT = {"adapter": "codex", "model": "gpt-6.2-sol"}
+_BASE_URL = "https://models.example.org/v1"
+_RECIPIENT = {"adapter": "chat", "model": "approved",
+              "endpoint": _BASE_URL + "/chat/completions"}
 
 
 def _grant(monkeypatch, root, *pins):
@@ -65,6 +67,8 @@ def _discover(registry, query="cache", timeout=10):
 
 
 def _assist(project, *extra):
+    if "--search-public" in extra and "--provider-base-url" not in extra:
+        extra = (*extra, "--provider-base-url", _BASE_URL, "--model", _RECIPIENT["model"])
     return ["session", "assist", "knowledge", "--session", str(project[3]),
             "--question", "private task question", *extra]
 
@@ -73,9 +77,6 @@ def _selection_only():
     # Any call beyond selection is a test failure.
     class Source:
         name = _SPEC
-
-        def allows_query(self, query):
-            return True
 
         def approval(self):
             pytest.fail("unexpected discovery dispatch")
@@ -274,7 +275,8 @@ def test_cannot_add_grant_after_approval_or_reuse_it_for_advice(project, capsys,
     monkeypatch.setattr(public, "_run_until", _no_network)
     monkeypatch.setattr(session_assist, "make_provider", lambda **_: _no_network)
     start(project, capsys)
-    for options, error in [([], "--public-sources"), (["--advice"], "--advice")]:
+    for options, error in [([], "--public-sources"), (["--advice"], "--advice"),
+                           (["--search-mode", "ripgrep"], "--search-public")]:
         with pytest.raises(SystemExit):
             cli.main(_assist(project, "--search-public", *options))
         assert error in capsys.readouterr().err
@@ -553,7 +555,15 @@ def test_reject_bad_catalog_before_fetch(monkeypatch, tmp_path, problem):
         public.approved_sources(tmp_path)
 
 
-def test_codex_recipient_check_does_not_start_a_provider(monkeypatch, tmp_path):
+def test_public_lookup_rejects_default_cli_before_starting_provider(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(session_assist, "make_provider", _no_network)
+    with pytest.raises(SystemExit):
+        cli.main(["session", "assist", "knowledge", "--session", str(tmp_path),
+                  "--question", "Which version?", "--search-public"])
+    assert "--provider-base-url" in capsys.readouterr().err
+
+
+def test_chat_recipient_check_does_not_start_a_provider(monkeypatch, tmp_path):
     _catalog_grant(monkeypatch, tmp_path)
     monkeypatch.setattr(subprocess, "Popen", _no_network)
     monkeypatch.setattr(public, "_get", _no_network)
@@ -575,7 +585,7 @@ def test_source_list_requires_recipient_at_intake(project, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("recipient", [
-    None, [], {"adapter": "codex"}, {**_RECIPIENT, "model": " "},
+    None, [], {"adapter": "codex", "model": "gpt-6.2-sol"}, {**_RECIPIENT, "model": " "},
     {**_RECIPIENT, "model": 123}, {**_RECIPIENT, "adapter": "unknown"},
     {**_RECIPIENT, "endpoint": "https://example.org"},
     {"adapter": "chat", "model": "test", "endpoint": "https://models.example.org/v1"},
@@ -681,8 +691,6 @@ def test_catalog_worker_enforces_scope_and_both_limits(monkeypatch, tmp_path):
     calls = _source(monkeypatch, rows, files)
     with pytest.raises(public._Revoked):
         public._snapshot(_SPEC + "/unlisted", path.stem, expected)
-    with pytest.raises(public._Revoked):
-        public._snapshot(_SPEC, path.stem, expected, remote_query="private")
     assert not calls
     with pytest.raises(ValueError, match="licence"):
         public._snapshot(_SPEC, path.stem, expected)

@@ -4,7 +4,6 @@ import base64
 import hashlib
 import json
 import socket
-import time
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -13,12 +12,10 @@ from inferrsi.apps import cli
 from inferrsi.apps.integrations import discovery_sources as sources
 from inferrsi.apps.integrations import public_repository as public
 from inferrsi.apps.integrations import session_assist
-from inferrsi.apps.integrations.external_channels import assistant_channels
 from inferrsi.harness.records.knowledge_capture import read_retained
 from tests.apps.test_project_optimization import project as project
 from tests.apps.test_project_optimization import start
 from tests.apps.test_public_repository import (
-    _RECIPIENT,
     _SHA,
     _SPEC,
     _TREE,
@@ -42,8 +39,6 @@ _SOURCES = [
     _GITLAB,
     _GITEE,
     "docs:docs.example.org",
-    "arxiv:cs.LG",
-    "web:search.example.org",
 ]
 
 
@@ -51,12 +46,9 @@ def _entries():
     entries = []
     for spec in _SOURCES:
         entry = {"source": spec, "max_files": 3, "max_bytes": 256 * 1024}
-        if spec.startswith(("docs:", "arxiv:", "web:")):
+        if spec.startswith("docs:"):
             entry["terms_url"] = "https://example.org/terms"
-            if spec.startswith("docs:"):
-                entry["pages"] = {_PAGE: hashlib.sha256(_HTML).hexdigest()}
-            else:
-                entry["allow_query_export"] = True
+            entry["pages"] = {_PAGE: hashlib.sha256(_HTML).hexdigest()}
         else:
             entry["license_path"] = "LICENSE"
         entries.append(entry)
@@ -73,10 +65,7 @@ def _policy(monkeypatch, root, entries=None):
 
 def _inline(*args, data, **kwargs):
     args = json.loads(data)
-    if sources.kind(args["spec"]) in sources.QUERY_APIS:
-        assert args["remote_query"] == _TERM
-    else:
-        assert "remote_query" not in args
+    assert set(args) == {"spec", "project_id", "expected"} and _TERM not in data
     return json.dumps(public._snapshot(**args))
 
 
@@ -89,9 +78,6 @@ def _transport(monkeypatch, chosen):
         _blob("outside/guide.md", b"outside"),
         {**doc, "path": "docs/link.md", "mode": "120000"},
     ]
-    arxiv = b"""<feed xmlns="http://www.w3.org/2005/Atom">
-    <entry><id>http://arxiv.org/abs/2410.12345v3</id><title>Transfer paper</title>
-    <summary>buffer release uses a fence</summary></entry></feed>"""
 
     def fetch(url, limit):
         calls.append(url)
@@ -127,27 +113,9 @@ def _transport(monkeypatch, chosen):
                     "content": base64.b64encode(_TEXT).decode(),
                 },
             }[url]
-        elif chosen == 3:
-            assert url == _PAGE
-            data = _HTML
-        elif chosen == 4:
-            assert parsed.hostname == "export.arxiv.org" and parsed.path == "/api/query"
-            assert args["search_query"] == ['cat:cs.LG AND all:"buffer release"']
-            assert args["max_results"] == ["3"]
-            data = arxiv
         else:
-            assert parsed.hostname == "search.example.org" and parsed.path == "/search"
-            assert args == {"q": [_TERM], "format": ["json"]}
-            data = {
-                "results": [
-                    {"url": "file:///unsafe", "title": "unusable"},
-                    {
-                        "url": "https://papers.example.org/post",
-                        "title": _TERM,
-                        "content": "<b>buffer release</b> uses a fence",
-                    },
-                ]
-            }
+            assert chosen == 3 and url == _PAGE
+            data = _HTML
         raw = data if isinstance(data, bytes) else json.dumps(data).encode()
         assert len(raw) <= limit
         return raw
@@ -159,7 +127,7 @@ def _transport(monkeypatch, chosen):
 
 
 @pytest.mark.parametrize(
-    "chosen", range(6), ids=["github", "gitlab", "gitee", "docs", "arxiv", "web"]
+    "chosen", range(4), ids=["github", "gitlab", "gitee", "docs"]
 )
 def test_assistant_uses_only_one_selected_provider(project, monkeypatch, capsys, chosen):
     _policy(monkeypatch, project[0])
@@ -167,7 +135,6 @@ def test_assistant_uses_only_one_selected_provider(project, monkeypatch, capsys,
     start(project, capsys, extra=["--public-sources"])
     assert not requests
     stages = []
-    export = chosen >= 4
 
     def provider(stage, payload, *, deadline):
         stages.append(stage)
@@ -175,9 +142,7 @@ def test_assistant_uses_only_one_selected_provider(project, monkeypatch, capsys,
             return ["inference", "cache", _TERM]
         if stage == "public_source":
             assert payload["sources"] == _SOURCES
-            if export:
-                assert payload["queries_by_source"][chosen] == [2]
-            assert payload["eligible_source_indices"] == list(range(6 if export else 4))
+            assert payload["eligible_query_indices"] == [0, 1, 2]
             return {"source_index": chosen, "query_index": 2}
         assert stage == "public_shortlist"
         hit = payload["hits"][-1]
@@ -188,16 +153,14 @@ def test_assistant_uses_only_one_selected_provider(project, monkeypatch, capsys,
     if not public.shutil.which("rg"):
         monkeypatch.setattr(public.shutil, "which", lambda _: "rg")
         monkeypatch.setattr(public, "_snippet", lambda body, term, deadline: body)
-    opts = ["--allow-query-export", _TERM] if export else []
-    assert cli.main(_assist(project, "--search-public", *opts)) == 0
+    assert cli.main(_assist(project, "--search-public")) == 0
     result = json.loads(capsys.readouterr().out)
     assert stages == ["plan", "public_source", "public_shortlist"]
     status = result["public_search"]
-    assert len(requests) == [3, 2, 2, 1, 1, 1][chosen]
+    assert len(requests) == [3, 2, 2, 1][chosen]
     assert all("private" not in url for url in requests)
     assert status["state"] == "ok" and status["source"] == _SOURCES[chosen]
     assert status["provider"] == sources.kind(_SOURCES[chosen])
-    assert status["query_exported"] is export
     (lead,) = result["public_leads"]
     assert lead["rank"] == 1 and not lead["locally_verified"] and "read_args" not in lead
     assert lead["url"].startswith("https://") and lead["revision"] and lead["sha256"]
@@ -205,21 +168,6 @@ def test_assistant_uses_only_one_selected_provider(project, monkeypatch, capsys,
     receipt = read_retained(project[3], status["reference"])
     assert _TERM not in json.dumps(receipt) and "uses a fence" not in json.dumps(receipt)
     assert len(receipt["local_searches"]) == 3
-
-
-@pytest.mark.parametrize("chosen", [4, 5])
-def test_dynamic_search_needs_recipient_grant_and_export_opt_in(monkeypatch, tmp_path, chosen):
-    entry = _entries()[chosen]
-    grant = _policy(monkeypatch, tmp_path, [entry])
-    frozen = public.approved_sources(tmp_path)
-    monkeypatch.setattr(public, "_run_until", _no_network)
-    registry = assistant_channels(grant.stem, frozen, recipient=_RECIPIENT)
-    status = registry.discover(entry["source"], "deny", limit=3, deadline=time.monotonic() + 3)
-    assert status.record["state"] == "not_enabled"
-    entry["allow_query_export"] = False
-    _policy(monkeypatch, tmp_path, [entry])
-    with pytest.raises(ValueError, match="administrator"):
-        public.approved_sources(tmp_path)
 
 
 def test_gitlab_unknown_size_charges_a_skipped_download(monkeypatch, tmp_path):
@@ -271,140 +219,3 @@ def test_document_safety(monkeypatch, tmp_path, address):
     monkeypatch.setattr(socket, "socket", _no_network)
     with pytest.raises(ValueError, match="public unicast"):
         sources.public_https(_PAGE, 1024)
-
-
-def test_service_response_boundaries():
-    api = _entries()[5]
-    valid = {"title": "Guide", "url": "https://docs.example.org/guide"}
-    rows = [None, {}, {**valid, "title": None}, {"title": "no URL"}, valid]
-    found = sources.query_service(api, _TERM, lambda *_: json.dumps({"results": rows}).encode())
-    assert [d["title"] for d in found["documents"]] == ["Guide"]
-    feed = b"""<feed xmlns="http://www.w3.org/2005/Atom"
-        xmlns:os="http://a9.com/-/spec/opensearch/1.1/"><os:totalResults>40</os:totalResults>
-        <entry><id>http://arxiv.org/abs/2410.12345v3</id><title>Runtime</title></entry></feed>"""
-    assert sources.query_service(_entries()[4], _TERM, lambda *_: feed)["truncated"]
-
-
-def test_rss_results_are_bounded_and_external_links_never_fetched():
-    entry = {**_entries()[5], "source": "web:bing-rss", "max_files": 1}
-    assert sources.validate_entry(entry) == ("web", "bing-rss")
-    calls = []
-
-    def fetch(url, limit):
-        calls.append(url)
-        return b"""<rss><channel>
-            <item><link>https://missing.example.org/title</link></item>
-            <item><title>Runtime</title><link>https://runtime.example.org/api</link>
-              <description>explicit release</description></item>
-            <item><title>Engine</title><link>https://engine.example.org/setup</link></item>
-            </channel></rss>"""
-
-    result = sources.query_service(entry, _TERM, fetch)
-    assert result["truncated"] and len(result["documents"]) == 1
-    assert result["documents"][0]["preview"] == "explicit release"
-    assert calls == ["https://www.bing.com/search?q=buffer+release&format=rss"]
-
-
-@pytest.mark.parametrize("chosen", [4, 5])
-def test_export_consent_is_bound_to_exact_text(monkeypatch, tmp_path, chosen):
-    entry = _entries()[chosen]
-    grant = _policy(monkeypatch, tmp_path, [entry])
-    registry = assistant_channels(grant.stem, public.approved_sources(tmp_path),
-                                  recipient=_RECIPIENT, export_queries=(_TERM,))
-    monkeypatch.setattr(public, "_run_until", _no_network)
-    result = registry.discover(entry["source"], _TERM + " private",
-                               limit=2, deadline=time.monotonic() + 5)
-    assert result.record == {"state": "not_enabled", "items": []}
-
-
-def test_arxiv_preserves_approved_query_after_url_decoding():
-    phrase = "KV  缓存 + C++ & 50%"
-    terms = []
-
-    def fetch(url, limit):
-        terms.extend(parse_qs(urlsplit(url).query)["search_query"])
-        return b'<feed xmlns="http://www.w3.org/2005/Atom"/>'
-
-    sources.query_service(_entries()[4], phrase, fetch)
-    assert terms == [f'cat:cs.LG AND all:"{phrase}"']
-
-
-def test_arxiv_never_rewrites_quoted_text(project, capsys, monkeypatch):
-    phrase = 'transfer "buffer"'
-    grant = _policy(monkeypatch, project[0])
-    policy = public.approved_sources(project[0])
-    start(project, capsys, extra=["--public-sources"])
-    monkeypatch.setattr(public, "_run_until", _no_network)
-
-    def provider(stage, payload, *, deadline):
-        if stage == "plan":
-            return ["inference", "cache", phrase]
-        if stage == "public_source":
-            assert 4 not in payload["eligible_source_indices"]
-            assert payload["queries_by_source"][5] == [2]
-            return {"source_index": 4, "query_index": 2}
-        assert stage == "shortlist"
-        return list(range(payload["count"]))
-
-    monkeypatch.setattr(session_assist, "make_provider", lambda **_: provider)
-    assert cli.main(_assist(project, "--search-public", "--allow-query-export", phrase)) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result["items"] and result["public_search"]["reason"] == "invalid_selection"
-    registry = assistant_channels(grant.stem, policy, recipient=_RECIPIENT,
-                                  export_queries=(phrase,))
-    source = registry.discovery_named(_SOURCES[4])
-    assert source.lookup(phrase, deadline=time.monotonic() + 10).record["state"] == "not_enabled"
-    with pytest.raises(ValueError, match="verbatim"):
-        sources.query_service(_entries()[4], phrase, _no_network)
-    urls = []
-
-    def fetch(url, limit):
-        urls.append(url)
-        return b'{"results":[]}'
-
-    sources.query_service(_entries()[5], phrase, fetch)
-    assert parse_qs(urlsplit(urls[0]).query)["q"] == [phrase]
-
-
-def test_arxiv_only_skips_selection_when_no_phrase_is_eligible(project, capsys, monkeypatch):
-    phrase = '"buffer"'
-    grant = _policy(monkeypatch, project[0], [_entries()[4]])
-    policy = public.approved_sources(project[0])
-    start(project, capsys, extra=["--public-sources"])
-    monkeypatch.setattr(public, "_run_until", _no_network)
-    for terms, expected in [((phrase,), None), ((phrase, _TERM), policy["grant_sha256"])]:
-        registry = assistant_channels(grant.stem, policy, recipient=_RECIPIENT,
-                                      export_queries=terms)
-        assert registry.discovery_named(_SOURCES[4]).approval() == expected
-
-    def provider(stage, payload, *, deadline):
-        if stage == "plan":
-            return ["inference", "cache", phrase]
-        assert stage == "shortlist"
-        return list(range(payload["count"]))
-
-    monkeypatch.setattr(session_assist, "make_provider", lambda **_: provider)
-    assert cli.main(_assist(project, "--search-public", "--allow-query-export", phrase)) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result["items"] and result["public_search"]["reason"] == "query_export_disabled"
-
-
-def test_remote_query_denied_by_manager_before_dispatch(project, capsys, monkeypatch):
-    _policy(monkeypatch, project[0])
-    start(project, capsys, extra=["--public-sources"])
-    monkeypatch.setattr(public, "_run_until", _no_network)
-
-    def provider(stage, payload, *, deadline):
-        if stage == "plan":
-            assert payload["approved_public_phrases"] == [_TERM]
-            return ["inference", "cache", _TERM]
-        if stage == "public_source":
-            assert payload["queries_by_source"][4] == [2]
-            return {"source_index": 4, "query_index": 1}
-        assert stage == "shortlist"
-        return list(range(payload["count"]))
-
-    monkeypatch.setattr(session_assist, "make_provider", lambda **_: provider)
-    assert cli.main(_assist(project, "--search-public", "--allow-query-export", _TERM)) == 0
-    result = json.loads(capsys.readouterr().out)
-    assert result["items"] and result["public_search"]["reason"] == "query_export_disabled"

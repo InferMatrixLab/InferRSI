@@ -1,4 +1,4 @@
-"""Approved public sources. Only the query APIs receive the selected search text."""
+"""Read approved Git revisions and digest-pinned documentation for local search."""
 
 import base64
 import hashlib
@@ -7,7 +7,6 @@ import json
 import re
 import socket
 import ssl
-import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from http.client import HTTPResponse
 from urllib.parse import quote, urlencode, urlsplit
@@ -17,24 +16,21 @@ _GIT = re.compile(r"(?:(gitlab|gitee):)?([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)"
                   r"@([0-9a-f]{40})(?::([A-Za-z0-9_./-]+))?")
 _GITHUB_REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}")
 _HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
-_CATEGORY = re.compile(r"(?:all|[a-z][a-z0-9-]*(?:\.[A-Z]{2})?)")
-_ARXIV_ID = re.compile(r"(?:[a-zA-Z.-]+/\d{7}|\d{4}\.\d{4,5})v[1-9]\d*")
-QUERY_APIS = {"arxiv", "web"}
 _COMMON = {"source", "max_files", "max_bytes"}
 
 
 def kind(name):
     prefix, sep, _ = name.partition(":")
-    return prefix if sep and prefix in {"gitlab", "gitee", "docs", "arxiv", "web"} else "github"
+    return prefix if sep and prefix in {"gitlab", "gitee", "docs"} else "github"
 
 
-def _url(url, *, result=False):
+def _url(url):
     if (not isinstance(url, str) or len(url) > 2048 or not url.isascii()
             or not url.isprintable() or " " in url or "\\" in url):
         raise ValueError("Invalid public URL")
     parsed = urlsplit(url)
     if (parsed.scheme != "https" or not _HOST.fullmatch(parsed.netloc)
-            or (not result and (parsed.query or parsed.fragment))):
+            or parsed.query or parsed.fragment):
         raise ValueError("Expected a public HTTPS URL without credentials")
     return parsed
 
@@ -61,30 +57,20 @@ def validate_entry(entry):
             raise ValueError("Invalid pinned Git source")
         return channel, match[2].lower(), match[3], match[4]
     _url(entry.get("terms_url"))
-    if channel == "docs":
-        pages = entry.get("pages")
-        if (set(entry) != _COMMON | {"terms_url", "pages"} or not _HOST.fullmatch(target)
-                or not isinstance(pages, dict) or not 1 <= len(pages) <= entry["max_files"]):
-            raise ValueError("Expected a bounded list of approved documentation pages")
-        for url, digest in pages.items():
-            if (_url(url).hostname != target or not isinstance(digest, str)
-                    or not re.fullmatch("[a-f0-9]{64}", digest)):
-                raise ValueError("Documentation must match host and SHA-256")
-    elif channel in QUERY_APIS:
-        pattern = _CATEGORY if channel == "arxiv" else _HOST
-        if (set(entry) != _COMMON | {"terms_url", "allow_query_export"}
-                or entry["allow_query_export"] is not True
-                or not (pattern.fullmatch(target) or name == "web:bing-rss")
-                or entry["max_files"] > 12):
-            raise ValueError("Invalid query service or missing query export consent")
-    else:
-        raise ValueError("Unknown discovery source")
+    pages = entry.get("pages")
+    if (set(entry) != _COMMON | {"terms_url", "pages"} or not _HOST.fullmatch(target)
+            or not isinstance(pages, dict) or not 1 <= len(pages) <= entry["max_files"]):
+        raise ValueError("Expected a bounded list of approved documentation pages")
+    for url, digest in pages.items():
+        if (_url(url).hostname != target or not isinstance(digest, str)
+                or not re.fullmatch("[a-f0-9]{64}", digest)):
+            raise ValueError("Documentation must match host and SHA-256")
     return channel, target
 
 
 def public_https(url, limit):
     """Connect to one checked address with hostname verification and no proxy or redirects."""
-    parsed = _url(url, result=True)
+    parsed = _url(url)
     host = parsed.hostname
     addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     if not addresses:
@@ -95,7 +81,7 @@ def public_https(url, limit):
                 or (ip.version == 6 and ip not in ipaddress.ip_network("2000::/3"))):
             raise ValueError("Expected a public unicast address")
     family, socktype, protocol, _, address = addresses[0]
-    target = (parsed.path or "/") + ("?" + parsed.query if parsed.query else "")
+    target = parsed.path or "/"
     request = (f"GET {target} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: InferRSI-public-docs\r\n"
                "Accept-Encoding: identity\r\nConnection: close\r\n\r\n").encode("ascii")
     with socket.socket(family, socktype, protocol) as sock:
@@ -226,97 +212,3 @@ def documentation(entry, fetch):
                      "sha256": digest, "body": body})
     return {"documents": docs, "truncated": False,
             "selection": {"method": "pages", "eligible": len(docs), "fetched": len(docs)}}
-
-
-def _feed(raw):
-    text = raw.decode("utf-8")
-    if "<!DOCTYPE" in text or "<!ENTITY" in text:
-        raise ValueError("Unexpected XML declaration")
-    try:
-        return ET.fromstring(text)
-    except ET.ParseError as exc:
-        raise ValueError("Invalid search feed") from exc
-
-
-def can_export(channel, query, approved):
-    """arXiv's phrase delimiter cannot occur inside a verbatim search term."""
-    return (isinstance(approved, tuple) and isinstance(query, str) and query in approved
-            and (channel == "web" or (channel == "arxiv" and '"' not in query)))
-
-
-def _arxiv(target, query, limit, fetch, max_bytes):
-    if '"' in query:
-        raise ValueError("arXiv cannot search this phrase verbatim")
-    phrase = f'all:"{query}"'
-    if target != "all":
-        phrase = f"cat:{target} AND {phrase}"
-    params = urlencode({"search_query": phrase, "start": 0, "max_results": limit})
-    root = _feed(fetch("https://export.arxiv.org/api/query?" + params, max_bytes))
-    atom = "{http://www.w3.org/2005/Atom}"
-    if root.tag != atom + "feed":
-        raise ValueError("Invalid Atom feed")
-    total = root.findtext("{http://a9.com/-/spec/opensearch/1.1/}totalResults")
-    rows = []
-    for node in root.findall(atom + "entry"):
-        ident = node.findtext(atom + "id", "").strip()
-        paper = re.sub(r"^https?://arxiv\.org/abs/", "", ident)
-        if not _ARXIV_ID.fullmatch(paper):
-            raise ValueError("Invalid arXiv result")
-        rows.append(("https://arxiv.org/abs/" + paper, node.findtext(atom + "title", ""),
-                     node.findtext(atom + "summary", ""), paper))
-    return rows, total is not None and int(total) > limit
-
-
-def _web(target, query, limit, fetch, max_bytes):
-    # The operator selects exactly one engine. Never redirect or silently try a second one.
-    if target == "bing-rss":
-        params = urlencode({"q": query, "format": "rss"})
-        root = _feed(fetch("https://www.bing.com/search?" + params, max_bytes))
-        if root.tag != "rss" or root.find("channel") is None:
-            raise ValueError("Expected an RSS search feed")
-        rows = [{"url": item.findtext("link"), "title": item.findtext("title"),
-                 "content": item.findtext("description")} for item in root.findall("channel/item")]
-    else:
-        params = urlencode({"q": query, "format": "json"})
-        data = json.loads(fetch(f"https://{target}/search?{params}", max_bytes))
-        rows = data.get("results") if isinstance(data, dict) else None
-        if not isinstance(rows, list) or (not rows and data.get("unresponsive_engines")):
-            raise ValueError("Invalid or unavailable search response")
-    for row in rows:
-        if not isinstance(row, dict) or not isinstance(row.get("title"), str):
-            continue
-        url = row.get("url")
-        try:
-            _url(url, result=True)
-        except ValueError:
-            continue
-        content = row.get("content")
-        yield (url, _text(row["title"]), _text(content) if isinstance(content, str) else "", None)
-
-
-def query_service(entry, query, fetch):
-    source, target = entry["source"].split(":", 1)
-    if (entry["allow_query_export"] is not True or not isinstance(query, str)
-            or not query.strip() or not query.isprintable() or len(query.encode()) > 256):
-        raise ValueError("A bounded single-line query is required")
-    limit = entry["max_files"]
-    if source == "arxiv":
-        rows, truncated = _arxiv(target, query, limit, fetch, entry["max_bytes"])
-    else:
-        rows = _web(target, query, limit, fetch, entry["max_bytes"])
-        truncated = False
-    documents, seen = [], set()
-    for url, title, excerpt, revision in rows:
-        if url in seen:
-            continue
-        if len(documents) == limit:
-            truncated = True
-            break
-        seen.add(url)
-        title, excerpt = " ".join(title.split()), " ".join(excerpt.split())
-        digest = hashlib.sha256(json.dumps([url, title, excerpt]).encode()).hexdigest()
-        documents.append({"path": f"result-{len(documents) + 1}", "url": url,
-                          "title": title[:256], "revision": revision or "result-sha256:" + digest,
-                          "sha256": digest, "preview": (excerpt or title)[:240]})
-    return {"documents": documents, "truncated": truncated,
-            "selection": {"method": source, "fetched": len(documents), "limit": limit}}

@@ -73,12 +73,11 @@ def external_channels(
     )
 
 
-def assistant_channels(project_id: str, policy: dict, *, recipient: dict,
-                       export_queries: tuple[str, ...] = ()) -> ChannelRegistry:
+def assistant_channels(project_id: str, policy: dict, *, recipient: dict) -> ChannelRegistry:
     """Register the frozen public pins only for an explicit assistant consultation."""
     from .public_repository import approved_channels
 
-    discovery = approved_channels(project_id, policy, recipient, export_queries)
+    discovery = approved_channels(project_id, policy, recipient)
     return ChannelRegistry(discovery=discovery)
 
 

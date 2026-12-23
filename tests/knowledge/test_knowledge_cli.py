@@ -134,7 +134,8 @@ def test_collect_attachment_cue_keeps_the_explicit_owner():
     assert not result["selection"]["ranking_applied"]
 
 
-def test_exact_capture_keeps_the_pinned_owner_and_its_selected_attachments(tmp_path):
+@pytest.mark.parametrize("command", [("collect",), ("knowledge", "read")])
+def test_exact_capture_keeps_the_pinned_owner_and_its_selected_attachments(tmp_path, command):
     from inferrsi.apps.workflows.campaign import verify_capture
 
     ref = "package:inferrsi.common.skills.video_diffusion_optimization"
@@ -144,7 +145,7 @@ def test_exact_capture_keeps_the_pinned_owner_and_its_selected_attachments(tmp_p
     cue = ["--relevance", "numerical parity"]
 
     def resources(argv):
-        _, output, _ = run_cli("collect", "--id", ref, *options, *argv, "--json")
+        _, output, _ = run_cli(*command, "--id", ref, *options, *argv, "--json")
         context, = json.loads(output)["contexts"]
         assert (context["ref"], context["revision"]) == (ref, revision)
         return context["resources"]
@@ -155,7 +156,7 @@ def test_exact_capture_keeps_the_pinned_owner_and_its_selected_attachments(tmp_p
     assert selected == complete[:1]
 
     run_cli("evidence", "init", "--directory", str(tmp_path), "--id", "manual")
-    _, output, _ = run_cli("collect", "--archive", str(tmp_path),
+    _, output, _ = run_cli(*command, "--archive", str(tmp_path),
                            "--capture-id", "one", "--id", ref, *options, *cue)
     receipt = json.loads(output)
     raw = (tmp_path / receipt["reference"]["path"]).read_bytes()
@@ -363,15 +364,16 @@ def test_read_lists_inventory_separately_from_material(identity, legacy_records)
     }
 
 
-def test_resource_writes_exact_bytes_of_requested_revision():
+@pytest.mark.parametrize("modern", [False, True])
+def test_resource_writes_exact_bytes_of_requested_revision(modern):
     bundle = KnowledgeReader(skill_root=SKILLS).read(SOURCE)
     entrypoint = bundle.metadata["entrypoint"]
     with tempfile.TemporaryDirectory() as directory:
         destination = Path(directory) / "entry.md"
+        command = (["knowledge", "read", SOURCE, "--resource", entrypoint] if modern
+                   else ["resource", SOURCE, entrypoint])
         code, stdout, _ = run_cli(
-            "resource",
-            SOURCE,
-            entrypoint,
+            *command,
             "--revision",
             bundle.revision,
             "--skill-root",

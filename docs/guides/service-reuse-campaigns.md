@@ -55,6 +55,7 @@ Supply a JSON file with these fields; every threshold and workload is explicit:
 | `stagnation` | `{"disabled": true}`, or positive integer `rounds` and `action` equal to `advisory` or `pause` |
 | `reference_guard` | Positive `max_age_seconds`, positive integer `max_rounds_without_refresh`, or both. Optional `short_check`. Disabling requires Intake approval and a nonempty `reason` |
 | `screening` | Optional argv `command` and positive `estimated_gain`; the estimate never replaces a formal gate |
+| `cold_device_lease` | Optional device identity for a supervised, independent probe and service. Requires explicit `box_resident.enabled: false` and `box_zygote.enabled: false`. See the [compiled operator example](../../trace/stream_pool_operator/README.md). |
 
 An objective declares `id`, `scenario`, dotted JSON `key`, `unit`, finite inclusive
 `domain: {"min": ..., "max": ...}`, `direction` (`minimize`/`maximize`),
@@ -131,7 +132,13 @@ an unowned server behind is unsupported. `--evaluation-prefix`, when supplied,
 wraps this foreground service. Remote resource ownership needs its own project
 adapter; a bare pre-existing endpoint is insufficient.
 
-`precheck` writes `status: completed` and boolean `passed`. All other clients
+`precheck` normally writes `status: completed` and boolean `passed`. A new
+plan can opt into [coverage continuation](../../trace/stream_pool_cpu/kv-precheck.md#coverage-continuation)
+by freezing `--continue-on-coverage` as the last argument of the trusted
+precheck command. Only this plan accepts a coverage receipt without `passed`.
+The service assessment remains independent of the screening result.
+
+All other clients
 write an object with `status: completed` and `binding` equal to the attempt's
 request document. The adapter must derive the binding from the actual service,
 loaded code and configuration, rather than simply echoing supplied paths.

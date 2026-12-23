@@ -31,8 +31,8 @@ These records describe the same GPU design family. They share lineage and do
 | Source | Pin | Role here | Status |
 |---|---|---|---|
 | [david6666666/drama-3-single-b300-inference](https://github.com/david6666666/drama-3-single-b300-inference/tree/58a1882a4d941f8d21bfce6be37d3d5e7c9fde80) | `58a1882a` (RFC-pinned) | GPU reference engine motivating the NPU questions; Python engine with persistent request state, CUDA Graphs, incremental audio decoding, native FP8 routed experts | external source; inspected only at the RFC-selected commits below |
-| [`vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap`](../../src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap.json) | vllm-omni `fish_omni@d6ed4f4` | Existing imported record for the same audio design family (stage/state ownership, mixed prefill, codec overlap, workspace isolation, prefix reuse, FP8 MoE) | `imported`, `locally_verified=false`, CUDA |
-| [`evidence/drama3-b300-scale150/`](../../evidence/drama3-b300-scale150/) | issue #10 campaign | Frozen GPU plan + validator + diagnostic lessons from the GPU campaign | campaign **INCONCLUSIVE**; GPU-only |
+| [`case.admission-drain-occupancy`](../../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/admission-drain-occupancy.md) | issue #10 campaign | Shared internal case capturing continuous-admission versus drain occupancy and step-counting lessons (replaces retired `vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap` record; full GPU diagnostic notes remain frozen in `trace/evidence/drama3-b300-scale150/results/diagnostic-lessons.md`) | `historical_observation`; GPU-only, same lineage |
+| [`trace/evidence/drama3-b300-scale150/`](../../trace/evidence/drama3-b300-scale150/) | issue #10 campaign | Frozen GPU plan + validator + diagnostic lessons from the GPU campaign | campaign **INCONCLUSIVE**; GPU-only |
 | [`case.drama3-rejected-directions`](../../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/drama3-rejected-directions.md) | InferRSI `d51c941` diagnostic ledger | Authoritative casebook entry for the campaign's rejected directions and invalid controls (async overlap/shared capture workspace, production prefix reuse, padding-history harness mismatch); reused here, not restated | `historical_observation`; derived from the campaign above, so same lineage |
 
 RFC-selected commit chain inspected for this supplement (direct inspection
@@ -68,12 +68,12 @@ facts only. Gap class is one of *knowledge* (K), *code integration* (C),
 
 | Stage | Entry / operator / dtype / persistent state (source facts) | Existing knowledge | NPU status | Gap class |
 |---|---|---|---|---|
-| Reference preparation | Reference audio/codes + text encoded once; with reference codes `benchmark.py` sends `ref_audio_codes` (vllm/standalone) or `references[vq_codes]` (sglang), with inline audio `ref_audio` (vllm) or `references[{audio}]`; cold inline-audio has a separately stated cost | `concurrency_scaling_*`, `streaming_serving_measurement` | unverified | K + E |
-| Backbone (mixed prefill/decode) | Chunked prefill, async CPU scheduling, FULL decode graphs + PIECEWISE mixed graphs; per-request state indices | `concurrency_scaling_*`; `ascend-graph-mode`, `ascend-aclgraph-capture-replay` | unverified | C + M |
-| GDN / recurrent + full attention | Recurrent + convolution state per request; independent GDN **suffix** sequence per padded row; teacher-forced prompt tower | `concurrency_scaling_*` (state ownership); commit `a6e660cc` | unverified | C + K |
-| MoE | Native FP8 routed experts (all 8 routed), per-call routing metadata can permute physical rows; BF16 dense weights | `concurrency_scaling_*` (FP8 MoE); `ascend-operator-tuning`, `ascend-model-adaptation` | unverified | C + M |
-| Codebook / acoustic generation | Autoregressive acoustic frames; sampling counters; next-frame positions | `concurrency_scaling_*` | unverified | K + M |
-| Codec | Stateful streaming codec; shared capture workspace risk; chunk ramp/left-context; FP32 codec params | `concurrency_scaling_*`; commits `ec51ba1e`, `a7118fb7`; `torchnpu-*` | unverified | C + M |
+| Reference preparation | Reference audio/codes + text encoded once; with reference codes `benchmark.py` sends `ref_audio_codes` (vllm/standalone) or `references[vq_codes]` (sglang), with inline audio `ref_audio` (vllm) or `references[{audio}]`; cold inline-audio has a separately stated cost | `streaming_serving_measurement` (live); archived GPU notes in frozen `diagnostic-lessons.md` | unverified | K + E |
+| Backbone (mixed prefill/decode) | Chunked prefill, async CPU scheduling, FULL decode graphs + PIECEWISE mixed graphs; per-request state indices | `case.admission-drain-occupancy`, `case.drama3-rejected-directions`; `ascend-graph-mode`, `ascend-aclgraph-capture-replay` | unverified | C + M |
+| GDN / recurrent + full attention | Recurrent + convolution state per request; independent GDN **suffix** sequence per padded row; teacher-forced prompt tower | `case.drama3-rejected-directions` (live); commit `a6e660cc`; archived GPU state-ownership notes in frozen `diagnostic-lessons.md` | unverified | C + K |
+| MoE | Native FP8 routed experts (all 8 routed), per-call routing metadata can permute physical rows; BF16 dense weights | `ascend-operator-tuning`, `ascend-model-adaptation` (live); archived GPU FP8 MoE notes in frozen `diagnostic-lessons.md` | unverified | C + M |
+| Codebook / acoustic generation | Autoregressive acoustic frames; sampling counters; next-frame positions | `case.drama3-rejected-directions` (live); archived GPU notes in frozen `diagnostic-lessons.md` | unverified | K + M |
+| Codec | Stateful streaming codec; shared capture workspace risk; chunk ramp/left-context; FP32 codec params | `case.drama3-rejected-directions`, `torchnpu-*` (live); commits `ec51ba1e`, `a7118fb7`; archived GPU notes in frozen `diagnostic-lessons.md` | unverified | C + M |
 | PCM delivery | 44100 Hz mono 16-bit PCM; **2048 samples per acoustic frame**; queued PCM drain is part of completion | `streaming_serving_measurement`; `benchmark.py` | unverified | M + E |
 
 Source deployment comments are not local benchmark evidence; resolve effective
@@ -84,8 +84,9 @@ target revision. Mapping the pipeline does not require implementing every path.
 
 ## 3 · State and execution correctness contract (Deliverable B)
 
-Target-independent invariants (reused from the imported record's L0 plan and the
-pinned commits) and the target-dependent checks still required.
+Target-independent invariants (grounded in the pinned reference commits below;
+GPU-only historical observations remain in the Drama3 cases and frozen
+`diagnostic-lessons.md`) and the target-dependent checks still required.
 
 ### Invariants
 
@@ -160,8 +161,10 @@ Grounded in commit [`a6e660cc`](https://github.com/david6666666/drama-3-single-b
   [casebook](../../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/drama3-rejected-directions.md);
   NPU workspace ownership must be established on the target runtime.
 
-Reuse the imported record's L0–L4 `validation_plan` for the broader matrix; CPU
-fixtures establish contract/reference logic only.
+Apply `dense-performance-evidence` L0–L4 criteria for the broader NPU matrix
+(the frozen GPU-only `INCONCLUSIVE` campaign in `trace/evidence/drama3-b300-scale150/`
+is historical context only, not a reusable NPU validation plan); CPU fixtures
+establish contract/reference logic only.
 
 ---
 
@@ -170,7 +173,7 @@ fixtures establish contract/reference logic only.
 Reuse the pinned GPU benchmark client
 [`src/drama3/benchmark.py@58a1882a`](https://github.com/david6666666/drama-3-single-b300-inference/blob/58a1882a4d941f8d21bfce6be37d3d5e7c9fde80/src/drama3/benchmark.py)
 and the existing frozen validator
-[`evidence/drama3-b300-scale150/validator/validate.py`](../../evidence/drama3-b300-scale150/validator/validate.py).
+[`trace/evidence/drama3-b300-scale150/validator/validate.py`](../../trace/evidence/drama3-b300-scale150/validator/validate.py).
 
 **What interoperates (no request/record adapter):** `benchmark.py` emits
 `summary.json` and per-run `{label}.jsonl` records (`sample_id`, `request_id`,

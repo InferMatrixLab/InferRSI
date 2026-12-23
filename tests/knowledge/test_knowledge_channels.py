@@ -402,9 +402,6 @@ class _Discovery:
         self.calls = []
         self.grant = "approved"
 
-    def allows_query(self, query):
-        return True
-
     def approval(self):
         return self.grant
 

@@ -125,7 +125,7 @@ for the next page. A drift rejection requires a new
 search; do not drop the flags to make verification succeed. This verifies the
 delivery path, not the card's technical claims, source-use authorization or
 campaign evidence eligibility. Do not copy the returned body into shared logs
-or `evidence/`.
+or `trace/evidence/`.
 
 Revoke it with `inferrsi cannbot disable`. The grant lives at
 `~/.config/inferrsi/cannbot-projects/<sha256(checkout)>.json` and is bound to the
@@ -155,12 +155,10 @@ receipt. See [external knowledge in a session](../../benchmarks/optimization-ben
 
 `ChannelRegistry` also supports sources that can suggest documents without
 offering a managed Read. An operator can approve GitHub, GitLab and Gitee
-repositories at fixed commits, documentation pages with pinned digests,
-arXiv or a web search service. After checking its local results, the
-assistant can choose one source and reuse one of the local queries.
-Repository and documentation text is searched locally. The caller must
-also opt in to sending an exact phrase to arXiv or a web search service
-with `--allow-query-export`.
+repositories at full commit SHAs and HTTPS documentation pages with pinned
+SHA-256 digests. After checking its local results, the assistant can choose
+one source and reuse one of the local queries. Repository and documentation
+text is searched locally.
 
 Only an explicit `session assist knowledge --search-public` consultation
 registers these sources. Ordinary Find, backend selection and the vendor

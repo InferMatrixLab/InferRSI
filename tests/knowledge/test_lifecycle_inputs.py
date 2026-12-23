@@ -145,6 +145,26 @@ def inventory(path, entries):
     put(path, {"version": 1, "bundles": {"legacy": {"manifests": entries}}})
 
 
+def test_archive_accounting_follows_each_revision_and_rejects_split_roots(repo):
+    inventory(INVENTORIES[0], [_manifest("assets.json")])
+    asset = {"bytes": 40, "sha256": "a" * 64}
+    put("evidence/legacy/assets.json", asset)
+    original = commit()
+    put("trace/example/case.json", {})
+    Path("evidence").rename("trace/evidence")
+    moved = commit(original)
+    before, after = (accounting(Tree.load(rev)) for rev in (original, moved))
+    assert before["evidence"] == after["evidence"] and after["evidence"]["files"] == 1
+    for totals, root in ((before, "evidence"), (after, "trace/evidence")):
+        assert totals["external"]["bytes"] == 40
+        assert totals["external"]["assets"][asset["sha256"]]["paths"] == [
+            f"{root}/legacy/assets.json"
+        ]
+    put("evidence/legacy/assets.json", asset)
+    with pytest.raises(ValueError, match="ambiguous evidence roots"):
+        accounting(Tree.load(commit(moved)))
+
+
 def test_buckets_count_paths_but_managed_declarations_count_distinct_digests(repo, monkeypatch):
     current, historical = INVENTORIES
     put(DATA + "skill_library/records/a.json", b"hello")

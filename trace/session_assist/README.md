@@ -1,6 +1,6 @@
 # Ask a knowledge question inside one optimization session
 
-In a project with knowledge enabled, a caller can ask a question after diagnosis. The helper proposes three distinct search queries in one model call. Manager runs local Find once per query under the session’s frozen policy and merges readable hits by source and revision. The helper ranks the combined previews and returns the best five, or all if fewer are available. The caller can open any item using its original pinned `read_args`.
+In a project with knowledge enabled, a caller can ask a question after diagnosis. By default, the helper proposes three distinct queries in one model call. Manager runs local Find once per query under the session’s frozen policy and merges readable hits by source and revision. With `--search-mode ripgrep`, the helper can refine its next search after inspecting the previews and optionally reading one pinned passage per search. The helper ranks the combined previews and returns the best five, or all if fewer are available. The caller can open any item using its original pinned `read_args`.
 
 ## Try the knowledge helper
 
@@ -17,7 +17,7 @@ inferrsi session assist knowledge --session "$SESSION" \
   --question "Which cgroup v2 files show CPU quota or throttling?"
 ```
 
-Each search returns at most 20 hits by default. Set `--limit N` (1–20) to reduce that per-query limit. Overlapping hits appear once in the ranked list. A `shortlist` response contains the three Find receipt references and an ordered `items` array. An empty array means the searches returned no readable hits.
+Each search defaults to 20 hits for Find or 12 for ripgrep. Set `--limit N` (1–20) to change that per-search limit. Overlapping hits appear once in the ranked list. A `shortlist` response contains one receipt reference per search and an ordered `items` array. An empty array means the searches returned no readable hits.
 
 To use another Codex model, pass `--model MODEL_ID`. To use a hosted model or your own inference server, supply its OpenAI-compatible Chat Completions base URL and the model ID registered there. For example:
 
@@ -30,9 +30,11 @@ The HTTPS adapter reads the credential from the named environment variable (defa
 
 The [model adapters](../../src/inferrsi/apps/integrations/session_assist.py) use a fresh ephemeral Codex invocation or a Chat Completions request per call, with a maximum of 180 seconds per model call. All calls share the session cutoff for starting final evaluation. The host stops waiting and terminates the local provider process at the earlier deadline, including when an HTTP response is still streaming. The Manager supplies each turn’s inputs and retains the search and read handles.
 
-The default shortlist and cited advice use the model as follows.
+The helper uses the model as follows.
 
 - **Default shortlist.** One `plan` call produces all three queries. Manager runs Find once per query. If any readable hits remain after deduplication, one `shortlist` call ranks them. With no readable hits, Manager returns an empty list after the planning call.
+- **Adaptive shortlist (`--search-mode ripgrep`).** Up to three `literal` calls propose searches or stop. After each search with an eligible hit, one `open_hit` call can select a bounded Read or abstain. A final `shortlist` call ranks readable hits. This takes at most seven model calls within the session deadline.
+- **Public shortlist (`--search-public`).** This extends the default shortlist with at most one lookup in an [approved public source](#search-approved-public-sources). It takes three Find calls and at most three model calls.
 - **Cited advice (`--advice`).** This mode uses up to three model calls. The `query` call produces one search. If Find returns readable hits, `select` picks one preview or abstains. Manager opens the selected hit with its pinned Read. If the delivered excerpts contain text, `advise` can return a suggestion with an exact quote or abstain.
 
 For example, an `advise` reply can cite the first excerpt.
@@ -43,108 +45,123 @@ For example, an `advise` reply can cite the first excerpt.
 
 The CLI invokes the selected model only on an explicit `session assist` request. In advice mode an explicit abstention or empty delivery returns `no_evidence`. Manager rejects unknown indices, invented quotes and stale session scope. A provider error propagates to the caller. A knowledge consultation can leave normal Find/Read receipts, even if the model abstains or fails.
 
+## Look for an exact identifier with ripgrep
+
+For a traceback, function name or log marker, try the optional shortlist mode.
+Install ripgrep so the `rg` executable is on `PATH`.
+
+```bash
+inferrsi session assist knowledge --session "$SESSION" --search-mode ripgrep \
+  --question "Which PyTorch DCP operation waits for staging_completion.result()?"
+```
+
+1. The helper proposes a single literal, for example `staging_completion`.
+2. Manager searches local Knowledge bodies. Find returns bounded previews and pinned Read handles. The assistant sees titles, summaries, the literal, match counts and truncation status. The Find receipt contains no body excerpts.
+3. The helper can choose one eligible hit or decline. Manager runs its pinned `read_args` with `--byte-range`. A Read starts up to 256 bytes before the match at a UTF-8 boundary and returns at most 1,024 bytes. Manager verifies the retained delivery before sharing that text with the helper.
+4. The helper can use the delivered passage to refine the next literal or try another spelling after a miss. It can stop by returning `null` after any completed search. Manager rejects repeated literals.
+5. Manager merges readable hits by source and revision. The helper ranks the best five, or all if fewer are available. With no readable hits, Manager skips ranking and returns an empty list.
+
+The default window is 12 documents per literal in corpus order. Set
+`--limit` to a value from 1 to 20. Only hits whose searchable text matches
+the pinned material view byte for byte can supply `match_read_start`.
+The assistant uses metadata alone for other hits, including sealed views
+and flattened Records. The caller can still use their original `read_args`.
+
+The result separates Find receipts in `references` from Read receipts in
+`read_references`. A consultation can issue at most three searches and three
+Reads. The 3 KiB cap covers text delivered by those Reads. It excludes preview
+metadata and repeated model inputs. The caller retains the pinned `read_args`
+for the recommended sources.
+
+### Search limits
+
+Knowledge sends only scoped local body fields to `rg` on standard input.
+Each literal must fit in 512 UTF-8 bytes on one line. Matching ignores case
+and treats punctuation literally. For example, `staging_completion` skips
+`staging completion`. The default Find can match both spellings.
+
+Manager checks the frozen policy. Each search records `ripgrep-literal-v1`,
+counts, truncation and `ranking_applied: false`. Lexical ranking replay
+rejects these unranked searches. Keep the original request and search receipt
+together. Rebuilding a ranking request from the query and limit drops the
+search mode and cannot verify a literal search.
+
+To audit a consultation, check the mode and selection method on each original
+search. Follow each Read receipt's `request.search_ref` back to the search
+that supplied the pinned handle. Check the delivered UTF-8 bytes against
+`context_bytes_used` for each Read (at most 1,024), then sum them across the
+consultation (at most 3,072). If no hit has a verified offset, the shortlist
+can still contain hits while `read_references` is empty and zero bytes were read.
+
+Each scan has at most ten seconds within the remaining search budget. A NUL
+in a searchable body or more than 64 MiB of framed input aborts the scan.
+A missing executable, invalid input, search error or timeout fails the
+consultation. There is no automatic fallback to Find.
+
 ## Search approved public sources
 
-The knowledge assistant runs three local Find queries first. If the results
-leave a gap, it can reuse one of those queries on **one** approved source.
-It can also skip the lookup. This option is available in ordinary one-shot
-project sessions with unsealed Knowledge.
+After its three local Find queries, the assistant can reuse one of them on
+**one** administrator-approved source or skip the lookup. Each source is
+pinned to a full commit SHA or to the SHA-256 digest of each page.
 
 | Source | What is searched | What the source receives |
 | --- | --- | --- |
-| Local Knowledge | The installed collection via Find | No external search request |
 | GitHub | Markdown at an approved commit | Repository, commit and file paths |
-| [GitLab](https://docs.gitlab.com/api/repositories/) or [Gitee](https://gitee.com/openeuler/go-gitee/blob/master/docs/GitDataApi.md) | Markdown at an approved commit on gitlab.com or gitee.com | Repository, commit and blob IDs |
-| Official documentation | Text extracted from approved HTML pages after SHA-256 verification | Exact page URLs |
-| [arXiv](https://info.arxiv.org/help/api/user-manual.html) | Paper metadata and abstracts, optionally by category | One approved phrase and the category |
-| Web Search | [Bing RSS](https://blogs.bing.com/search/2005/1/RSS-Feeds-for-Search-Results/) or an approved [SearXNG JSON](https://docs.searxng.org/dev/search_api.html) service | One approved phrase |
+| GitLab or Gitee | Markdown at an approved commit on gitlab.com or gitee.com | Repository, commit and blob IDs |
+| Official documentation | Text extracted from approved HTML pages over HTTPS after SHA-256 verification | Exact page URLs |
 
-Repository and documentation searches use local ripgrep (`rg`).
-arXiv and web searches use the service's ranking. The assistant does not
-download papers, visit result links or retry with a different service.
-For a pinned-only deployment, list only Git repositories and documentation
-pages. An export flag cannot add a service missing from the grant. Live
-search results can change. A fingerprint alone cannot reproduce them.
+InferRSI scans the fetched text locally with `rg` and does not send the query
+to the source. A host can still infer the topic from the requested resources.
 
-Add `--public-sources` to both the intake preview and the approved
-`inferrsi session start project` command. Omit it to stay local. With one
-source, the assistant decides whether to search it. With several, it
-chooses at most one. Either way it reuses a query already run locally.
-
-Check the sources, limits and grant digest under `campaign_launch.public_repo`.
-Changes require fresh approval. Intake makes no external request.
-
-After diagnosis, opt in for one consultation with ripgrep (`rg`) on PATH.
+1. Use an ordinary one-shot project session with `--knowledge on`. Add
+   `--public-sources` to both the intake preview and the approved
+   `inferrsi session start project` command. Omit it to stay local.
+2. Check the sources, limits and grant digest under
+   `campaign_launch.public_repo`. Changes require a new intake and approval.
+   Intake makes no external request.
+3. After diagnosis, opt in for one consultation with `rg` on `PATH`. Pass the
+   Chat Completions model and endpoint approved in the grant.
 
 ```bash
 inferrsi session assist knowledge --session "$SESSION" --search-public \
+  --provider-base-url "$MODEL_BASE_URL" --model "$KNOWLEDGE_MODEL" --api-key-env MODEL_API_KEY \
   --question "When can a transfer buffer be reused?"
 ```
 
-Suppose the local queries are `KV transfer`, `buffer release` and
-`wait_for_transfer`. If local previews leave a gap, the assistant can pick
-the runtime manual and reuse `wait_for_transfer`. Only that manual's approved
-scope is fetched. The assistant cannot add a source or run a second search.
+The model receives the question, local previews, source names and any matching
+public excerpts. Codex remains available for local consultations but cannot
+receive public previews.
 
-To also allow an arXiv or web lookup, approve the exact public phrase for
-this consultation. The service must already be in the project grant.
-
-```bash
-inferrsi session assist knowledge --session "$SESSION" --search-public \
-  --allow-query-export "KV transfer" \
-  --question "When can a transfer buffer be reused?"
-```
-
-Repeat `--allow-query-export` for up to three phrases. The assistant sees
-them when planning. Only an exact match to one of the three local queries
-can leave the machine as a search term. arXiv uses double quotes to delimit
-phrases, so a phrase containing a literal `"` is ineligible for arXiv.
-An approved web service can still receive it unchanged if selected.
-Without this flag, repository and documentation lookup remain available.
-The model still sees the question,
-local previews, source names and any matching excerpts. Treat search terms
-as public, including when an engine forwards them to other search providers.
+`--search-public` requires the default Find mode. It cannot be combined with
+`--search-mode ripgrep`, `--advice`, a managed vendor channel, benchmark
+sessions, managed service execution, sealed Knowledge or `--knowledge off`.
 
 ### Operator approval
 
-A human administrator reviews each source and provisions the grant outside
-the agent workflow. The grant applies to one checkout and runtime user. It
-also names the permitted recipient of previews. For a Chat Completions service
-set `recipient` to the exact model and final endpoint including
-`/chat/completions`. For Codex set `{"adapter":"codex","model":"gpt-6.2-sol"}`
-only on a host where the administrator controls the CLI installation and its
-routing. The grant verifies the local Codex adapter and model. The CLI's
-downstream routing is outside that check. If the deployment requires an
-exact downstream URL, approve only an explicit Chat Completions endpoint.
-`--public-sources` rejects a missing or malformed recipient at intake.
-At consultation time, a different model or endpoint blocks public lookup
-and leaves local Find available. Changing a list grant requires renewed
-intake approval.
-
-On POSIX, provision a root-owned JSON file of at most 8 KiB under
-`/etc/inferrsi/public-repositories/<project-id>.json`. Use a mode such as
-0640 with a group that permits the designated user to read it. The file and
-every directory from the filesystem root must be root-owned, free of symlinks
-and unwritable by group and others. The application has no grant writer and
-ignores `HOME`. Public lookup stays disabled for root, mismatched real and
-effective user IDs, and unsupported platforms.
-
-For a checkout with resolved path `root`, use
-`hashlib.sha256(os.fsencode(root)).hexdigest()` as the project ID. The file
-requires the following fields.
+A human administrator reviews each source and provisions the grant outside the
+agent workflow. On POSIX, create a root-owned JSON file of at most 8 KiB at
+`/etc/inferrsi/public-repositories/<project-id>.json`. For a checkout with
+resolved path `root`, the project ID is
+`hashlib.sha256(os.fsencode(root)).hexdigest()`. The file and every parent
+directory must be root-owned, free of symlinks and unwritable by group and
+others. The designated user needs read access, for example through a group and
+mode 0640. Public lookup stays disabled for root, mismatched real and effective
+user IDs, and unsupported platforms.
 
 | Field | Value |
 | --- | --- |
 | `uid` | Numeric non-root user ID permitted to run the lookup |
 | `project` | Absolute resolved project checkout path |
 | `checkout` | Object returned by [checkout_identity(root)](../../src/inferrsi/apps/integrations/project_binding.py) |
-| `recipient` | For example `{"adapter":"chat","model":"my-model","endpoint":"https://models.example.org/v1/chat/completions"}` |
-| `allow_model_previews` | Boolean `true` after approval of model access |
+| `recipient` | Exact model and final endpoint, for example `{"adapter":"chat","model":"my-model","endpoint":"https://models.example.org/v1/chat/completions"}` |
+| `allow_model_previews` | Boolean `true` after approving model access to previews |
+| `allow_source_selection` | Boolean `true` after approving disclosure of the source list to the model and letting it choose one |
+| `sources` | One to eight distinct entries, as below |
 
-**Source list.** Add the fields below to the same object. Keep only the
-reviewed entries. For a single GitHub repository keep only the first entry.
-Replace the sample names, commit placeholders (40 lowercase hex digits),
-page digest (64 lowercase hex digits over the raw body) and service host.
+The example shows only the last two fields. Put them in the same JSON object as
+the fields above. Keep only the reviewed entries. Replace the sample names, the
+commit placeholders (40 lowercase hex digits) and the page digest (64 lowercase
+hex digits over the raw body).
 
 ```json
 {
@@ -159,97 +176,54 @@ page digest (64 lowercase hex digits over the raw body) and service host.
     { "source": "docs:docs.python.org",
       "pages": {"https://docs.python.org/3/library/html.parser.html": "<page-sha256>"},
       "terms_url": "https://docs.python.org/3/license.html",
-      "max_files": 1, "max_bytes": 524288 },
-    { "source": "arxiv:cs.LG", "terms_url": "https://info.arxiv.org/help/api/tou.html",
-      "allow_query_export": true, "max_files": 4, "max_bytes": 524288 },
-    { "source": "web:bing-rss", "terms_url": "https://www.microsoft.com/servicesagreement",
-      "allow_query_export": true, "max_files": 4, "max_bytes": 262144 },
-    { "source": "web:search.example.org", "terms_url": "https://search.example.org/terms",
-      "allow_query_export": true, "max_files": 4, "max_bytes": 262144 }
+      "max_files": 1, "max_bytes": 524288 }
   ]
 }
 ```
 
-Set `allow_source_selection` only after approving disclosure of the listed
-sources to the model and letting it choose one. Existing experimental cache
-grants do not authorize this action. Update the grant and repeat intake.
-The administrator can approve one to eight distinct sources. The positive file
-and byte limits across the list may total at most 64 files and 4 MiB.
-For a repository the worker checks for a regular file at the licence path
-in the pinned tree. For documentation and query services, `terms_url` records
-the policy the administrator reviewed. The operator is responsible for
-rights, redistribution and provider rate limits. Use `arxiv:all` to search
-across categories. Query services allow at most 12 results each. Their byte
-budget covers the feed.
+The positive file and byte limits across the list may total at most 64 files
+and 4 MiB. A repository needs a regular file at `license_path` in the pinned
+tree. For documentation, `terms_url` records the policy the administrator
+reviewed. The operator is responsible for rights, redistribution and provider
+rate limits.
 
-**SearXNG** requires HTTPS on port 443 and JSON responses. Every address
-returned by DNS for the approved hostname must be a public unicast address.
-If any address is private or loopback, the lookup returns `unavailable`
-before connecting. This rules out LAN-only instances. Local Find results
-remain eligible and the assistant does not switch to another search service.
+A different model or endpoint at consultation time blocks public lookup and
+leaves local Find available. Remove the file to revoke access, including in
+resumed sessions. The grant is checked before each public request and before
+excerpts are shared for ranking. An in-flight request can finish, and
+revocation cannot retract text already sent to a model.
 
-Remove the file to revoke access, including in resumed sessions. The worker
-checks the grant before each public request and the assistant checks it before
-sharing excerpts for ranking. An in-flight request can finish. Revocation
-cannot retract text already sent to a model. Protect the runtime and provider
-settings separately. The grant controls this lookup only.
+### Public lookup limits and receipts
 
-### Search, limits and receipts
-
-Only `--search-public` creates an assistant view of the existing
-[channel registry](../../src/inferrsi/knowledge/atomic/channels.py). Apps
-registers one discovery adapter per approved source. These sources are
-invisible to ordinary Find and cannot be opened by a managed Read.
-
-The assistant can decline or return two zero-based indices, `source_index`
-and `query_index`. Manager accepts only an eligible pair from the approved
-list and the three local Find queries. A new query, a URL or an extra field
-blocks dispatch. Only single-line phrases of up to 256 UTF-8 bytes qualify.
-If none qualify, the consultation continues with local results.
-
-Including planning and final ranking, a public consultation uses at most
-three model calls. Omit `--search-public` to keep a consultation local.
-
-- A repository or documentation host can infer the topic from the requested
-  resources. Documentation pages must be exact HTTPS URLs on the named
-  host, without a query or fragment. Changed pages need a reviewed digest.
-- A pinned directory limits retrieval to Markdown under that directory.
-  Without it, only the root README.md, Markdown under `docs/` and any
-  `SKILL.md` qualify. Each regular file may be at most 128 KiB. The worker
-  checks its size and Git blob ID before using it.
-- The worker downloads repository files in alphabetical path order.
-  GitLab reads up to eight tree pages of 100 entries. Its tree omits file
-  sizes, so an oversized file uses one attempt and the reserved bytes.
-  A lookup uses at most 20 seconds within the session's pre-final budget.
-  Document bodies are discarded after the scan.
-- Local ripgrep checks each downloaded body case-insensitively. The assistant
-  receives up to 12 previews of 240 characters each from the first matching
-  line, paper abstract or search snippet. It recommends at most five results
-  in total. Local `items` retain pinned `read_args`. Unverified `public_leads`
-  include the combined rank, URL, path, revision and SHA-256. Never install or
-  execute an upstream Skill from these results.
-- Inspect `public_search.selection` for the method and eligible and fetched
-  counts. `public_search.source` identifies the selected source and
-  `query_index` identifies the local Find call. Compare `matched` with
+- **Selection.** The assistant declines or returns a `source_index` and a
+  `query_index`. Manager accepts only an approved source and one of the three
+  local queries, on a single line of up to 256 UTF-8 bytes.
+- **Repository scope.** A pinned directory limits retrieval to Markdown under
+  it. Without one, only the root `README.md`, Markdown under `docs/` and any
+  `SKILL.md` qualify. Files are fetched in path order, up to 128 KiB each, and
+  checked against their Git blob IDs.
+- **Documentation scope.** Pages must be exact HTTPS URLs on the named host,
+  without a query or fragment. A changed page needs a newly reviewed digest.
+- **Budget.** A lookup takes at most 20 seconds within the session's pre-final
+  budget. The assistant receives up to 12 previews of 240 characters each, and
+  document bodies are discarded after the scan.
+- **Results.** The assistant recommends at most five results in total. Local
+  `items` retain pinned `read_args`. Unverified `public_leads` include the
+  combined rank, URL, path, revision and SHA-256. They cannot be opened by a
+  managed Read. Never install or execute an upstream Skill from these results.
+- **Coverage.** `public_search.source` and `public_search.selection` give the
+  source and its eligible and fetched counts. Compare `matched` with
   `preview_count` and check `truncated`. A miss covers only the searched scope.
-  A successful `query_exported: true` lookup sent the phrase to the service.
-  A failed request may also have reached the service.
-- Manager writes one public lookup record in the session's `knowledge/`
-  directory before ranking. It contains metadata, digests and links to the
-  local Find receipts. The public record omits raw search text and snippets.
-  For query services the result list retains only fingerprints because
-  the returned titles and URLs may repeat the query.
-  `public_search.reference` points to this record. Revocation before ranking
+- **Receipt.** `public_search.reference` points to a record in the session's
+  `knowledge/` directory with metadata, digests and links to the local Find
+  receipts. It omits raw search text and snippets. Revocation before ranking
   can set `previews_withheld`.
-- A completed search reports `ok`. The other states are `skipped` when the
-  assistant declines, `not_enabled` for a missing or changed grant, and
-  `unavailable` for a rejected selection or failed lookup. Local results
-  remain eligible while session time remains.
+- **State.** `ok` means the search completed, `skipped` that the assistant
+  declined, `not_enabled` that the grant is missing or changed, and
+  `unavailable` that the selection was rejected or the lookup failed. Local
+  results remain eligible while session time remains.
 
-Public search cannot be combined with a vendor channel, `--advice`, benchmark
-sessions, managed service execution, sealed Knowledge or `--knowledge off`.
-
-## Scope of the draft
+## Session limits
 
 This synchronous prototype targets a single active caller. Advice can cite up to the first 4 KiB of each of three text resources in the delivery. Offsets are UTF-8 byte offsets in the cited receipt resource.
 

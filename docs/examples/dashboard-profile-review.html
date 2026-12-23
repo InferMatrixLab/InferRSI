@@ -169,6 +169,8 @@ footer{font-size:12px;color:var(--muted);margin-top:22px}
 .stats{grid-template-columns:1fr 1fr}.metric:nth-child(3){border-left:0}.metric:nth-child(n+3){border-top:1px solid var(--line)}
 h1{font-size:23px}.headline select{width:100%}.filters{gap:0}.headline .line{width:100%}.tablebox{max-width:100%}th,td{padding:9px 7px}.rounds{grid-template-columns:repeat(auto-fit,minmax(42px,1fr))}.rounds button{padding:10px 0}.legend{gap:9px}}
 
+.agentlane{display:grid;grid-template-columns:90px minmax(0,1fr);align-items:center;gap:10px;margin:6px 0;font-size:13px}
+.agentlane .ptrack{overflow:hidden}
 /* Task-relative wall clock */
 #view.profile{--border:#e3e9ee;--ink:#142639;--small:#576b80;--mint:#0b776b;--axis:#d9e1e7}
 main:has(.profile){max-width:1500px;padding:22px 32px 26px}
@@ -308,7 +310,7 @@ main:has(.searchpath){max-width:1460px;padding:23px 31px}
 
 <header><div class="bar">
 <div class="brand"><svg width="34" height="31" viewBox="0 0 34 31" fill="none" aria-hidden="true"><path d="M2 16H8L13 4L20 27L25 16H32" stroke="#6ed6be" stroke-width="3" stroke-linejoin="round"/><circle cx="25" cy="16" r="3" fill="#fff"/></svg>InferRSI <span>/ Trace</span></div>
-<nav aria-label="导航"><button data-page="search">搜索路径</button><button data-page="profile">任务 Profile</button><button data-page="requests">请求明细</button><button data-page="review">优化回溯</button><button data-page="sources">来源目录</button><button data-page="learning">学习准入</button></nav>
+<nav aria-label="导航"><button data-page="search">搜索路径</button><button hidden data-page="activity">Agent 活动</button><button data-page="profile">任务 Profile</button><button data-page="requests">请求明细</button><button data-page="review">优化回溯</button><button data-page="sources">来源目录</button><button data-page="learning">学习准入</button></nav>
 <div class="rev"><i></i> <span id="snapshotType">离线快照</span> <span id="rev"></span></div>
 </div></header>
 <main><div class="casebar"><label for="caseChoice">Case</label>
@@ -1094,7 +1096,7 @@ function sources() {
  ${stats([
    ['任务计时', count(cases, (t) => t.profile), '加载的独立时钟'],
    ['Case 目录', count(list, (r) => r.case_id), '运行器、协议与示例'],
-   ['证据清单', count(list, (r) => r.path.startsWith('evidence/')), '包括模板和公开记录根目录'],
+   ['证据清单', data.audit.evidence_bundles, '包括模板和公开记录根目录'],
    ['校验哈希', data.audit.checked_hashes, data.audit.unavailable_messages + ' 条不可用说明'],
  ])}
  <div class="panel"><div class="line"><div class="filters" id="types"><small>统一索引 · ${list.length} 项</small></div><input id="search" type="search" placeholder="按路径或类型查找" aria-label="按路径或类型查找"></div><div id="catalog"></div></div>`;
@@ -1593,6 +1595,73 @@ view.addEventListener('pointermove', (e) => {
 });
 view.addEventListener('pointerleave', () => (el('ptip').hidden = true));
 
+function agentActivity() {
+  const report = currentCase().extensions.agent_trace;
+  const seconds = (s) => s == null ? '未知' : s.toFixed(2) + ' s';
+  const summary = Object.entries(report.overlap_by_scope).map(([scope, totals]) => {
+    const label = {process: '评测进程', measurement: '测量', box: 'Box'}[scope];
+    return stats([
+      [label, seconds(totals.experiment_seconds), '已配对的评测窗口'],
+      ['并行工作', seconds(totals.work_overlap_seconds), '多个执行者的重叠区间只计一次'],
+      ['仅等待', seconds(totals.wait_only_seconds), '排除同时发生的工作'],
+      ['未观测', seconds(totals.unobserved_seconds), '没有工作、等待或控制记录'],
+    ]);
+  }).join('');
+  const spans = report.spans.filter((s) => s.end && !s.excluded_reason);
+  const windows = [...report.experiments, ...spans];
+  let chart = '';
+  if (windows.length && !report.issues.clock_conflict) {
+    const start = Math.min(...windows.map((w) => Date.parse(w.start)));
+    const end = Math.max(...windows.map((w) => Date.parse(w.end)));
+    const pos = (t) => (100 * (Date.parse(t) - start)) / Math.max(1, end - start);
+    const lane = (label, color, rows) => {
+      if (!rows.length) return '';
+      const bars = rows.map((w) => {
+        const info = [w.work_id, w.attempt_id, w.stage, w.start, w.end].filter(Boolean).join(' · ');
+        return `<span class="phit" title="${esc(info)}" style="left:${pos(w.start)}%;width:${pos(w.end)-pos(w.start)}%;--tone:${color}"></span>`;
+      }).join('');
+      return `<div class="agentlane"><span>${label}</span><div class="ptrack">${bars}</div></div>`;
+    };
+    chart = [
+      lane('评测', '#3668a4', report.experiments),
+      lane('主 Agent', '#137970', spans.filter((w) => w.kind === 'work' && w.actor === 'main')),
+      lane('子 Agent', '#7954b6', spans.filter((w) => w.kind === 'work' && w.actor === 'subagent')),
+      lane('等待', '#ae721c', spans.filter((w) => w.kind === 'wait')),
+      lane('调度', '#728399', spans.filter((w) => w.kind === 'control')),
+      lane('并行工作', '#16844e', report.overlap_intervals),
+    ].join('');
+  }
+  const items = [...report.decisions, ...report.calls, ...report.artifacts, ...report.spans,
+    ...report.guidance].sort((a, b) => Date.parse(a.time || a.start) - Date.parse(b.time || b.start));
+  const rows = items.map((w) => {
+    const event = {decision: '决策', artifact: '产物', guidance: '提示'}[w.type] ||
+      (w.command ? '工具调用' : '活动');
+    const fields = [w.command, w.actor, w.kind, w.task, w.action, w.constraints?.research_scope,
+      w.constraints?.candidate_scope, w.reason, w.artifact_id,
+      w.outcome, w.status, w.excluded_reason, ...(w.suggestions || [])];
+    const detail = fields.filter(Boolean).join(' · ');
+    const stamp = new Date(w.time || w.start).toISOString().slice(11, 23);
+    const duration = w.end ? seconds((Date.parse(w.end) - Date.parse(w.start)) / 1000) : '—';
+    return '<tr>' + [stamp, event, w.work_id, detail, duration, w.attempt_id]
+      .map((s) => `<td>${esc(s)}</td>`).join('') + '</tr>';
+  });
+  const issues = Object.entries(report.issues).map(([k, n]) => esc(k) + ' × ' + esc(n));
+  const helpers = (report.delegations || []).map((d) => '<tr>' +
+    [d.work_id, d.task, d.observed_spans, d.accepted, d.discarded,
+      !d.reviewed_at ? '—' : d.reviewed_during_evaluation == null ? '未知' :
+        d.reviewed_during_evaluation ? '评测期间' : '评测窗口外']
+      .map((s) => '<td>' + esc(String(s)) + '</td>').join('') + '</tr>');
+  view.innerHTML = '<h1>Agent 活动</h1>' +
+    '<p>只统计有记录的区间。并行工作时长无法直接换算为节省的时间。</p>' +
+    (summary || '<p>没有完整评测窗口，无法计算重叠时长。</p>') +
+    (issues.length ? '<p>记录不完整 · ' + issues.join(' · ') + '</p>' : '') +
+    (chart ? '<section class="panel pframe">' + chart + '</section>' : '') +
+    (helpers.length ? '<h2>委派与产物去向</h2><p>仅汇总工作 ID 唯一的委派。次数为已记录值，采纳由主 Agent 标记。</p>' +
+      table(['工作 ID', '任务', '子 Agent 工作区间', '采纳产物', '放弃产物', '最近一次草稿预览'], helpers) : '') +
+    '<h2>决策、工具调用与产物</h2>' +
+    table(['时间 UTC', '类型', '工作 ID', '记录', '时长', '评测 ID'], rows);
+}
+
 function choose(i, desired) {
   subject = i;
   const t = currentCase();
@@ -1610,6 +1679,7 @@ function choose(i, desired) {
     (t.profile ? '有计时' : '无计时');
   const available = {
     search: !!t.search_path,
+    activity: !!t.extensions?.agent_trace,
     profile: !!t.profile,
     requests: t.profile?.spans.some((s) => s.kind === 'request'),
     review: true,
@@ -1647,7 +1717,7 @@ function show(p) {
   document
     .querySelectorAll('nav button')
     .forEach((b) => b.classList.toggle('on', b.dataset.page === page));
-  ({ review, sources, learning, profile, requests, search: renderSearchPath })[page]();
+  ({ review, sources, learning, profile, requests, activity: agentActivity, search: renderSearchPath })[page]();
 }
 document.addEventListener('click', (e) => {
   const n = e.target.closest('[data-page],[data-mode],[data-index],[data-open],[data-attempt]');
