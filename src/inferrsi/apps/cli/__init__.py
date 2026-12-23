@@ -331,10 +331,6 @@ def _session_request(args):
     if args.session_action == "start":
         operation = (manager.StartProjectSession if args.project_task
                      else manager.StartBenchmarkSession)
-        if getattr(args, "research_subagents", False):
-            from .orchestration import check_research_host
-
-            check_research_host()
     else:
         operations = (
             manager.BaselineSession, manager.DiagnoseSession,

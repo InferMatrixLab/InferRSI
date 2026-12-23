@@ -8,7 +8,7 @@ from ._agent_sessions import (
     prepare_agent_session,
     record_agent_session,
 )
-from ._candidate_drafts import candidate_draft, draft_host_available
+from ._candidate_drafts import candidate_draft
 from ._parallel_round import (
     close_parallel_round,
     parallel_ticket_status,
@@ -37,7 +37,13 @@ from ._requests import (
 )
 from ._runner import run_experiment
 from ._runtime import session_runtime_identity
-from ._session import MissingManagedReferenceGuard, resolve_project_start, run_session
+from ._session import (
+    MissingManagedReferenceGuard,
+    delegation_host_available,
+    draft_host_available,
+    resolve_project_start,
+    run_session,
+)
 from ._session_assist import consult_session
 from ._state import (
     inspect_session_status,
@@ -48,7 +54,7 @@ from ._state import (
 from .search.engine import EngineSearchPlan, read_engine_search, run_engine_search
 
 __all__ = [
-    "candidate_draft", "draft_host_available",
+    "candidate_draft", "delegation_host_available", "draft_host_available",
     "consult_session", "BaselineSession", "DiagnoseSession", "EvaluateSessionRound",
     "ExcludeSessionMechanism", "FinalizeSession", "ProfileSession",
     "ReadSessionKnowledge", "RecoverSession", "RefreshSessionReferences",

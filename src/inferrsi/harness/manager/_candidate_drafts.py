@@ -20,22 +20,10 @@ from ..records import agent_trace, service_io
 from ..records.artifact_primitives import file_lock
 from ..records.atomic_json import atomic_write_json
 from ..records.evidence import bounded_record_bytes
+from ._session import require_draft_host
 
 _TARGET = "work/candidate.py"
 _LIMIT = 1 << 20
-
-
-def draft_host_available() -> bool:
-    return agent_trace.enabled() and all(os.getenv(key) == "1" for key in (
-        "INFERRSI_AGENT_TASK_DELEGATION", "INFERRSI_AGENT_ISOLATED",
-        "INFERRSI_AGENT_DRAFT_ISOLATED",
-    ))
-
-
-def require_draft_host() -> None:
-    if not draft_host_available():
-        raise ValueError("--candidate-subagents requires autonomous guidance, Trace, "
-                         "explicit host permission and isolated candidate writes")
 
 
 def _sha(data: bytes) -> str:

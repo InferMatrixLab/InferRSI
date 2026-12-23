@@ -77,6 +77,39 @@ def diagnose(root, capsys):
     capsys.readouterr()
 
 
+_RESEARCH_HOST_FLAGS = (
+    "INFERRSI_AGENT_GUIDANCE", "INFERRSI_AGENT_TRACE", "INFERRSI_AGENT_TASK_DELEGATION",
+    "INFERRSI_AGENT_ISOLATED",
+)
+
+
+@pytest.mark.parametrize("missing", [*_RESEARCH_HOST_FLAGS, None])
+def test_manager_checks_research_host_before_creation(task, tmp_path, monkeypatch, missing):
+    from inferrsi.knowledge.ranking_policy import managed_ranking_policy
+
+    for key in _RESEARCH_HOST_FLAGS:
+        monkeypatch.setenv(key, "1")
+    monkeypatch.delenv("INFERRSI_AGENT_DRAFT_ISOLATED", raising=False)
+    root = tmp_path / "research"
+    request = manager.StartBenchmarkSession(
+        session=root, task=task.name, evaluation_args="", condition="synthetic-research",
+        rounds=3, max_minutes=5, evaluation_timeout_seconds=15, research_subagents=True,
+    )
+    start = partial(manager.run_session, request, task_source=task,
+                    ranking_policy_for=managed_ranking_policy,
+                    assess_packaged=executor.assess_packaged_task)
+    if missing:
+        monkeypatch.delenv(missing)
+        with pytest.raises(ValueError, match="--research-subagents"):
+            start()
+        assert not root.exists()
+    else:
+        start()
+        plan, _, _ = manager.read_session_records(root)
+        assert plan["research_subagents"] is True
+        assert "candidate_subagents" not in plan
+
+
 def test_research_subagents_require_host_at_start_and_status(task, tmp_path, capsys, monkeypatch):
     root = tmp_path / "research"
     start = ["session", "start", "benchmark", task.name, "--session", str(root),

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
 
@@ -15,23 +14,14 @@ from .guidance import search_available
 from .plugin import TRACE_REFERENCE
 
 
-def _isolated_assignment() -> bool:
-    return (os.getenv("INFERRSI_AGENT_TASK_DELEGATION") == "1"
-            and os.getenv("INFERRSI_AGENT_ISOLATED") == "1")
-
-
-def check_research_host() -> None:
-    if not (agent_trace.enabled() and _isolated_assignment()):
-        raise ValueError("--research-subagents requires autonomous guidance, Trace, explicit "
-                         "host permission and isolation")
-
-
 def _before_wait(plan: dict) -> dict:
     """Describe the execution boundary. The agent chooses whether to use the time."""
+    from ...harness.manager import delegation_host_available, draft_host_available
+
     source = plan.get("task_source")
-    isolated = _isolated_assignment()
+    available = delegation_host_available(benchmark=source == "benchmark")
     before = {
-        "delegation_allowed": source == "project" and isolated,
+        "delegation_allowed": source == "project" and available,
         "while_evaluating": {
             "device_work": "blocked", "managed_find_read": "blocked",
             "new_indexer_ticket": "blocked", "submitted_files": "read_only",
@@ -40,7 +30,7 @@ def _before_wait(plan: dict) -> dict:
         },
     }
     if (source == "benchmark" and plan.get("research_subagents") is True
-            and isolated and agent_trace.enabled() and not plan.get("grading_job")
+            and available and not plan.get("grading_job")
             and not service_io.is_service_record(plan)):
         tasks = ["performance_analysis"]
         if plan.get("knowledge_allowed") is True:
@@ -54,8 +44,6 @@ def _before_wait(plan: dict) -> dict:
             and not plan.get("grading_job") and not service_io.is_service_record(plan)
             and plan.get("candidate_kind") == "file"
             and plan.get("working_candidate") == "work/candidate.py"):
-        from ...harness.manager import draft_host_available
-
         if draft_host_available():
             before["delegation_allowed"] = True
             before["candidate_draft"] = {
