@@ -13,6 +13,7 @@ concurrency:
 
 jobs:
   installed-package:
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'draft-wheel-smoke' || 'installed-package' }} (${{ matrix.python }})
     # Keep the previous grading job's fail-safe across wheel smoke and grading.
     timeout-minutes: 40
     permissions:
@@ -49,13 +50,13 @@ jobs:
       # A wheel failure must not suppress grading or leak extras into wheel-env.
       - name: Install Φ-Bench test dependencies in a separate environment
         id: phibench-env
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
         run: |
           python -m venv "$RUNNER_TEMP/phibench-env"
           "$RUNNER_TEMP/phibench-env/bin/python" -m pip install -e ".[dev]"
       - name: Check out the pinned Phi-Bench tasks
         id: phibench-checkout
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
         uses: actions/checkout@v4
         with:
           repository: one2piece2hello/faibench_Frontier_InfraBench
@@ -81,7 +82,7 @@ jobs:
               raise SystemExit("Expected one executed and passing Φ-Bench CPU test")
           PY
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
         with:
           name: phibench-cpu-results-${{ matrix.python }}
           path: |
@@ -91,7 +92,7 @@ jobs:
             ${{ runner.temp }}/phibench-cpu/**/runner.log
           if-no-files-found: warn
       - name: Temp filesystem bytes after Φ-Bench
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
         continue-on-error: true
         run: df -B1 --output=size,used,avail "${TMPDIR:-/tmp}"
 
