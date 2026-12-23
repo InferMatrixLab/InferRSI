@@ -7,7 +7,13 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.views.comparison_report import write_comparison_report
-from inferrsi.benchmark.comparison import DEFAULT_POLICY, attempt_accounting, summarize
+from inferrsi.benchmark.comparison import (
+    DEFAULT_POLICY,
+    attempt_accounting,
+    final_performance,
+    summarize,
+)
+from inferrsi.benchmark.summary import POLICY, comparison
 
 
 def report():
@@ -54,6 +60,8 @@ def test_json_markdown_and_offline_html_describe_one_snapshot(tmp_path):
     html = Path(paths["html"]).read_text(encoding="utf-8")
     for document in (markdown, html):
         assert digest in document
+        assert "Final performance" not in document
+        assert "Joint pairs" not in document
         assert "Efficiency improved" in document
         assert "rejected fusion" in document
         assert "Independent final" in document
@@ -96,6 +104,62 @@ def test_duplex_final_separates_ttfp_rtf_and_transport_overlap(tmp_path):
         assert "Duplex overlap passed" in document
     assert "| 1800.5 | 1200.25 | 1.25 | 1.01 | no | yes |" in markdown
     assert "<td>1.25</td><td>1.01</td><td>no</td><td>yes</td>" in html
+
+
+@pytest.mark.parametrize(("treatment", "minimum", "label"), [
+    (1.0000000000000002, 1, "Higher"),
+    (1.0, 1, "Within tolerance"),
+    (0.8, 1, "Lower"),
+    (2.0, 2, "Insufficient evidence"),
+])
+def test_report_preserves_final_precision_and_the_frozen_minimum(
+        tmp_path, treatment, minimum, label):
+    value = report()
+    value["policy"] = {**DEFAULT_POLICY, "minimum_pairs": minimum}
+    for trial, speed in zip(value["trials"], (treatment, 1)):
+        trial["metrics"]["speedup"] = speed
+        trial["metrics_comparable"] = True
+        trial["benchmark_metrics"] = {"metrics_schema_version": 1, "final_speedup": speed}
+    value["assessment"] = summarize(value["trials"], value["tasks"], 1, value["policy"])
+    metrics = comparison(value["trials"], value["tasks"], 1, POLICY)
+    value["final_performance"] = final_performance(metrics, value["policy"])
+    paths = write_comparison_report(value, tmp_path)
+    raw = Path(paths["json"]).read_bytes()
+    assert json.loads(raw)["final_performance"] == value["final_performance"]
+    markdown = Path(paths["markdown"]).read_text(encoding="utf-8")
+    html = Path(paths["html"]).read_text(encoding="utf-8")
+    assert f"| task | {treatment}× | 1/1 | {label} |" in markdown
+    assert f"<td>task</td><td>{treatment}×</td><td>1/1</td><td>{label}</td>" in html
+    for document in (markdown, html):
+        assert hashlib.sha256(raw).hexdigest() in document
+        assert f"minimum of {minimum}" in document
+        assert document.index("Final performance") < document.index("Efficiency on selected")
+        assert "Joint pairs with value" in document
+        assert ("minimum_pairs_not_met" in document.replace("\\_", "_")) == (minimum == 2)
+
+
+def test_missing_final_shows_coverage_and_escaped_reasons_without_an_observed_direction(tmp_path):
+    value = report()
+    value["repeats"] = 2
+    for trial in value["trials"]:
+        trial["metrics_comparable"] = True
+        trial["benchmark_metrics"] = {"metrics_schema_version": 1,
+                                      "final_speedup": trial["metrics"]["speedup"]}
+    value["assessment"] = summarize(value["trials"], value["tasks"], 2, value["policy"])
+    metrics = comparison(value["trials"], value["tasks"], 2, POLICY)
+    performance = final_performance(metrics, value["policy"])
+    performance["tasks"][0]["missing_reasons"].append("<unverified> | missing")
+    value["final_performance"] = performance
+    paths = write_comparison_report(value, tmp_path)
+    markdown = Path(paths["markdown"]).read_text(encoding="utf-8")
+    html = Path(paths["html"]).read_text(encoding="utf-8")
+    assert "| task | unknown | 1/2 | Insufficient evidence |" in markdown
+    assert "<td>task</td><td>unknown</td><td>1/2</td><td>Insufficient evidence</td>" in html
+    assert r"&lt;unverified&gt; \| missing" in markdown
+    assert "&lt;unverified&gt; | missing" in html
+    for document in (markdown, html):
+        assert "repeat 2 on" in document and "repeat 2 off" in document
+        assert "<unverified>" not in document
 
 
 def test_report_shows_campaign_overlap_and_renders_legacy_pair(tmp_path):
