@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 from io import BytesIO
 from pathlib import Path
 from threading import Event
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from inferrsi.apps import cli
 from inferrsi.apps.cli import main
 from inferrsi.apps.workflows import benchmark_compare as compare
 from inferrsi.benchmark import registry
@@ -31,6 +33,9 @@ from tests.fixtures.skill_yaml import retrieval_skill_yaml as retrieval_skill_ya
 
 @pytest.fixture
 def experiment(tmp_path, monkeypatch, capsys, request, legacy_records):
+    # Each comparison issues many commands. Reuse the grammar only within this
+    # experiment and let each call to main parse a fresh namespace.
+    monkeypatch.setattr(cli, "parser", cache(cli.parser))
     source = tmp_path / "source/inferrsi"
     source.mkdir(parents=True)
     from importlib.resources import files

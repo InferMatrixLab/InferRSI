@@ -95,7 +95,7 @@ matching directory ID in `case_id`, a display `name`, a `kind`, an
 directory. For example, [Qwen-Image A2](../trace/qwen_image/case.json)
 identifies a protocol with an empty artifact list. Listing the protocol
 does not run it or establish a result. The [inventory](../tools/evidence/evidence_inventory.json)
-continues to identify the original bundles under [evidence](../evidence/).
+continues to identify the original bundles under [evidence](../trace/evidence/).
 
 ### Read the review data
 
@@ -318,9 +318,11 @@ A manual campaign creates each search receipt with `find QUERY --session DIR`.
 On a sealed installation this uses the pinned generation. For a Record decision,
 add `--purpose` and any known `--conditions`. Explicit local sources stay separate
 from the sealed catalog. Follow the hit's scoped `read` to retain the selected
-body. For an inventory or assembly of already
-known IDs, use `collect --archive DIR --capture-id ID`. Captures can be imported with a
-rollout or on their own. Each verified capture supplies the recorded request,
+body. For an inventory, use `knowledge read --archive DIR --capture-id ID`.
+To assemble known items, add `--id REF` for each one. With installed Knowledge,
+captures require a local source. Add `--skill-root PATH` for a skill library or
+`--store PATH` for a local store. Captures can be imported with a rollout or on
+their own. Each verified capture supplies the recorded request,
 returned refs, revisions and resource paths. A tool return with the body
 establishes visibility. A later decision citation identifies declared use.
 
@@ -610,12 +612,12 @@ To review the use of a delivered Indexer passage, use its return line as
 resource. Cite the later assistant decision in the same way as for a file.
 
 To include a round in repository evidence, copy the portable file to
-`evidence/<campaign-id>/search/round-1.json`. Retain the campaign-relative
+`trace/evidence/<campaign-id>/search/round-1.json`. Retain the campaign-relative
 paths to cited `knowledge/`, candidate and run artifacts, or document which
 are unavailable in the published bundle. Review the generated text,
 commands and referenced artifacts under the [privacy rules](privacy-security.md).
 The raw Codex rollout stays local. A missing candidate is expected for a
-decision-only exercise. See the [Qwen round archive](../evidence/search-attribution-qwen-s2-b1-20261110/README.md)
+decision-only exercise. See the [Qwen round archive](../trace/evidence/search-attribution-qwen-s2-b1-20261110/README.md)
 for the generated evidence and its interpretation. To follow one material across
 events and then see its reviewed uses, set `record` to the portable JSON:
 
@@ -858,7 +860,7 @@ unrecorded context or reasoning. The runtime does not intercept an unrelated
 agent or prove that a model received a prepared context.
 
 First save the exact assembled context that was prepared for the agent. For
-example, `inferrsi context ... --output <CONTEXT_FILE>` writes the text
+example, `inferrsi knowledge read --format markdown ... --output <CONTEXT_FILE>` writes the text
 produced by that operation; a host agent that combines other material must save
 its own final assembly. Inspect the complete file and the narrative for
 credentials, private values and unrelated material **before** recording. If a

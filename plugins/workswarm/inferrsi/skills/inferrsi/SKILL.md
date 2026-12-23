@@ -184,10 +184,10 @@ independent of any upstream code PR.
 For Task evidence outside a managed round, run `find "<question>" --json`
 through the CLI and open the selected hit with its returned `read_args`.
 Add `--kinds case` for past observations. Browse sealed libraries
-with `knowledge navigation` and source builds with `knowledge list`.
+with `knowledge find` and source builds with `knowledge find --records`.
 Use `read <ref> --revision <revision>` to list bundle resources and `read --resource
-<key>` to read one. Use `resource` at the same source and revision for exact
-bytes. `collect --id` batches known materials. Use command help for flags.
+<key>` to read one. For exact bytes, use `knowledge read ID --resource KEY --revision REV
+--output FILE` at the same source. `knowledge read --id` batches known materials. Use command help for flags.
 Assess applicability to the actual workload. Add external sources when selected
 by the user. Custom library or checkout metadata may require PyYAML.
 
@@ -195,7 +195,7 @@ by the user. Custom library or checkout metadata may require PyYAML.
 
 Use `plan --help` and `run --help`. Reuse approved scripts, revisions, workload,
 criteria and budget. For missing gates in a sealed library, find
-`checkout:performance-ceiling-analysis` in `knowledge navigation`. Run
+`checkout:performance-ceiling-analysis` in `knowledge find`. Run
 `read <ref> --revision <revision> --layer L2`, then reuse the pin with `--layer L3 --resource
 playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md`.
 In a source build, run `read inferrsi.common.skills.performance_ceiling_analysis

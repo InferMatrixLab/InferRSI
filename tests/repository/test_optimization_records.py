@@ -128,7 +128,7 @@ def checkout(tmp_path, monkeypatch):
     submit.git("config", "user.email", "contributor@example.invalid")
     submit.git("config", "core.autocrlf", "false")
     submit.git("config", "commit.gpgsign", "false")
-    records_dir = root / "evidence/records"
+    records_dir = root / "trace/evidence/records"
     records_dir.mkdir(parents=True)
     (records_dir / "README.md").write_text("Synthetic layout\n", encoding="utf-8")
     submit.git("add", ".")
@@ -206,6 +206,24 @@ def test_stage_rejects_metrics_when_acceptance_reference_is_removed(tmp_path, ch
     assert not submit.clean_changes()
 
 
+@pytest.mark.parametrize("parent", ["trace", "trace/evidence", "trace/evidence/records"])
+def test_submission_rejects_links_to_another_record_tree(tmp_path, checkout, parent):
+    delivery = export_for_record(tmp_path)
+    prepared = records.prepare_record(delivery, tmp_path, facts=FACTS, prompt=PROMPT)
+    submit.git("switch", "-c", submit.branch_name(prepared.name))
+    root = checkout / parent
+    target = root.rename(tmp_path / "other-tree")
+    try:
+        root.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    with pytest.raises(ValueError, match="without links"):
+        submit.stage(prepared)
+    with pytest.raises(ValueError, match="without links"):
+        submit.review(prepared.name, None)
+    assert not (checkout / submit.RECORD_ROOT / prepared.name).exists()
+
+
 def test_ordinary_submission_reviews_exact_bytes_and_reuses_pr(tmp_path, checkout, monkeypatch):
     bundle = export_for_record(tmp_path, private=True)
     facts = {**FACTS, "optimized_model": {
@@ -214,14 +232,17 @@ def test_ordinary_submission_reviews_exact_bytes_and_reuses_pr(tmp_path, checkou
     }}
     prepared = records.prepare_record(bundle, tmp_path, facts=facts, prompt=PROMPT)
     submit.git("switch", "-c", submit.branch_name(prepared.name))
-    assert submit.stage(prepared) == Path("evidence/records") / prepared.name
+    assert submit.stage(prepared) == Path("trace/evidence/records") / prepared.name
     attribution = "ExampleAgent / example-model [effort=high] (author)"
     staged = submit.review(prepared.name, attribution)
     assert staged["repository"] == "InferMatrixLab/InferRSI"
     assert staged["base"] == "main"
     assert staged["commit"]["author"] == staged["commit"]["committer"]
     assert f"Agent-assisted-by: {attribution}" in staged["commit"]["message"]
+    prefix = f"trace/evidence/records/{prepared.name}/"
+    assert prefix in staged["body"]
     assert len(staged["files"]) == 5
+    assert all(name.startswith(prefix) for name in staged["files"])
     _, staged_files = records.load_record(checkout / submit.RECORD_ROOT / prepared.name)
     public = repr(staged).encode() + b"".join(staged_files.values())
     assert all(secret.encode() not in public for secret in PRIVATE)
@@ -394,10 +415,10 @@ def test_cli_shows_fixed_workflow_errors_and_hides_path_errors(tmp_path, checkou
 @pytest.mark.parametrize("damage", [None, "traversal", "tampered", "stray", "symlink"])
 def test_record_inventory_and_campaign_checks_coexist(tmp_path, damage):
     repo = tmp_path / "repo"
-    records_root = repo / "evidence/records"
+    records_root = repo / "trace/evidence/records"
     records_root.mkdir(parents=True)
     (records_root / "README.md").write_text("Synthetic documentation", encoding="utf-8")
-    campaign = repo / "evidence/synthetic-campaign"
+    campaign = repo / "trace/evidence/synthetic-campaign"
     for name in ("plan", "results", "patch", "validator"):
         (campaign / name).mkdir(parents=True)
     inventory = repo / "tools/evidence/evidence_inventory.json"
@@ -681,7 +702,7 @@ def test_feedback_submission_is_limited_to_native_records(tmp_path, checkout):
 
 def test_campaign_trace_record_loads_and_coexists_with_native_records(tmp_path):
     repo = tmp_path / "repo"
-    records_root = repo / "evidence/records"
+    records_root = repo / "trace/evidence/records"
     records_root.mkdir(parents=True)
     (records_root / "README.md").write_text("Layout\n", encoding="utf-8")
     inventory = repo / "tools/evidence/evidence_inventory.json"
@@ -911,7 +932,7 @@ def test_campaign_trace_validator_rejects_defects(tmp_path, case, pattern):
 
 def test_validate_inventory_reports_non_object_campaign_trace_as_invalid_record(tmp_path):
     repo = tmp_path / "repo"
-    records_root = repo / "evidence/records"
+    records_root = repo / "trace/evidence/records"
     records_root.mkdir(parents=True)
     (records_root / "README.md").write_text("Layout\n", encoding="utf-8")
     inventory = repo / "tools/evidence/evidence_inventory.json"

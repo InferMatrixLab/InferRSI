@@ -7,7 +7,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from tools.evidence import optimization_records
-from tools.knowledge.lifecycle_inputs import INVENTORIES, Tree, compare, parse_json, safe_name
+from tools.knowledge.lifecycle_inputs import (
+    INVENTORIES,
+    Tree,
+    compare,
+    evidence_prefix,
+    parse_json,
+    safe_name,
+)
 
 _LINK = re.compile(
     r"https://github\.com/InferMatrixLab/InferRSI/(?:issues|pull)/[1-9]\d*"
@@ -49,11 +56,11 @@ def _names(values) -> set[str]:
     return set(values)
 
 
-def _feedback(tree: Tree, root: str, files: set[str]) -> set[str]:
-    record_id = root.removeprefix("evidence/records/")
+def _feedback(tree: Tree, root: str, files: set[str], bundle: str) -> set[str]:
+    record_id = bundle.removeprefix("records/")
     names = ("record.json", *optimization_records.ALL_ARTIFACT_PATHS)
     allowed = {f"{root}/{name}" for name in names}
-    if (not root.startswith("evidence/records/")
+    if (not bundle.startswith("records/")
             or not re.fullmatch(optimization_records.RECORD_ID, record_id)
             or not files <= allowed
             or files != {p for p in tree.files if p.startswith(root + "/")}):
@@ -68,10 +75,10 @@ def _feedback(tree: Tree, root: str, files: set[str]) -> set[str]:
     return {record_id}
 
 
-def _trials(tree: Tree, purpose: str, root: str, files: set[str]) -> set[str]:
+def _trials(tree: Tree, purpose: str, root: str, files: set[str], bundle: str) -> set[str]:
     if purpose == "feedback":
-        return _feedback(tree, root, files)
-    if root.count("/") != 1 or root in ("evidence/records", "evidence/_template"):
+        return _feedback(tree, root, files, bundle)
+    if "/" in bundle or bundle in ("records", "_template"):
         raise ValueError("expected one dedicated evidence bundle")
     if purpose == "attribution":
         rounds = []
@@ -81,7 +88,7 @@ def _trials(tree: Tree, purpose: str, root: str, files: set[str]) -> set[str]:
             trace = doc.get("trace") if isinstance(doc, dict) else None
             if (not match or not isinstance(doc, dict)
                     or type(doc.get("schema_version")) is not int or doc["schema_version"] != 2
-                    or doc.get("campaign_id") != root.removeprefix("evidence/")
+                    or doc.get("campaign_id") != bundle
                     or type(doc.get("round")) is not int or str(doc["round"]) != match[1]
                     or (trace is not None and (not isinstance(trace, dict)
                         or set(trace) != {"archive", "lines"} or trace["archive"] is not True))):
@@ -103,7 +110,9 @@ def _trials(tree: Tree, purpose: str, root: str, files: set[str]) -> set[str]:
     raise ValueError("unknown trial index")
 
 
-def _matches(fork: Tree, head: Tree, changed: set[str], decisions: dict | None) -> list[dict]:
+def _matches(
+    fork: Tree, head: Tree, changed: set[str], decisions: dict | None, prefix: str,
+) -> list[dict]:
     if decisions is None:
         return []
     if (not isinstance(decisions, dict) or set(decisions) != {"fork", "head", "scopes"}
@@ -118,12 +127,12 @@ def _matches(fork: Tree, head: Tree, changed: set[str], decisions: dict | None) 
                 or not _LINK.fullmatch(entry["decision"])):
             raise ValueError("expected a reviewable repository decision")
         root, files = safe_name(entry["object"]), _names(entry["files"])
-        if (not root.startswith("evidence/") or matched.intersection(files)
+        if (not root.startswith(prefix) or matched.intersection(files)
                 or not files <= changed & head.files.keys()
                 or not all(safe_name(p).startswith(root + "/")
                            and head.files[p].mode in ("100644", "100755") for p in files)):
             raise ValueError("exception does not match the submitted paths")
-        trials = _trials(head, entry["purpose"], root, files)
+        trials = _trials(head, entry["purpose"], root, files, root.removeprefix(prefix))
         if trials != _names(entry["trials"]):
             raise ValueError("exception differs from the submitted trials")
         matched.update(files)
@@ -131,13 +140,15 @@ def _matches(fork: Tree, head: Tree, changed: set[str], decisions: dict | None) 
 
 
 def proposal(fork: Tree, head: Tree, decisions: dict | None = None) -> dict:
+    old, new = evidence_prefix(fork), evidence_prefix(head)
     delta = compare(fork, head)
-    scopes = _matches(fork, head, set(delta), decisions)
+    scopes = _matches(fork, head, set(delta), decisions, new)
     matched = {p for entry in scopes for p in entry["files"]}
-    evidence = [p for p in delta if p.startswith("evidence/")]
+    # Retain both sides of a relocation, even when every Git blob is identical.
+    evidence = [p for p in delta if p.startswith((old, new))]
     payloads = _payloads(head, (head.files.keys() & delta.keys()) - set(evidence))
-    known = {blob.oid for tree in (fork, head) for p, blob in tree.files.items()
-             if p.startswith("evidence/") and blob.size}
+    known = {blob.oid for tree, prefix in ((fork, old), (head, new))
+             for p, blob in tree.files.items() if p.startswith(prefix) and blob.size}
     review = {}
     for path in delta:
         if path in matched:

@@ -209,6 +209,9 @@ def assert_installed_feedback(skills, tmp_path, monkeypatch):
     assert "../inferrsi/scripts/inferrsi.py" in guide
     assert (feedback.parent / "inferrsi/scripts/inferrsi.py").is_file()
     assert "feedback prepare" in guide and "--approved-review" in guide
+    records = "trace/evidence/records"
+    assert f"git sparse-checkout set {records}" in guide
+    assert f"git diff --cached -- {records}/<record-id>" in guide
 
     def feedback_offer(text):
         return " ".join(text.split("## Offer trace feedback\n", 1)[1].split("## ", 1)[0].split())
@@ -256,7 +259,7 @@ def assert_installed_feedback(skills, tmp_path, monkeypatch):
     assert not (workspace / ".git").exists()
 
     repo = scratch / "submission"
-    (repo / "evidence/records").mkdir(parents=True)
+    (repo / records).mkdir(parents=True)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
@@ -279,6 +282,7 @@ def assert_installed_feedback(skills, tmp_path, monkeypatch):
     preview = json.loads(reviewed.stdout)
     assert preview["repository"] == "InferMatrixLab/InferRSI"
     assert len(preview["files"]) == 4 and preview["review_digest"]
+    assert all(path.startswith(f"{records}/{record_id}/") for path in preview["files"])
     denied = run(repo, "feedback", "publish", record_id, "--approved-review", "not-approved")
     assert denied.returncode == 2 and "requires authorization" in denied.stderr
     assert git("rev-parse", "HEAD") == git("rev-parse", "main")
@@ -336,7 +340,8 @@ def test_bundle_contains_all_declared_package_data(distribution):
         if path.is_file()
     }
     assert (
-        "knowledge/data/skill_library/systems/engines/splash/THIRD_PARTY_NOTICES" in expected
+        "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/sm90-sm100-operator-sol.json"
+        in expected
     )
     installed = {
         name.removeprefix("inferrsi/")

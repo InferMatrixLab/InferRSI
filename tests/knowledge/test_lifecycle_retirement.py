@@ -31,7 +31,7 @@ def view(*rows, other=False):
     put(COMPOSER, b"composition")
     put(GRANT, {"pins": {ref: "a"}})
     put("docs/consumer.md", first["id"].encode())
-    put("evidence/frozen/history", first["id"].encode())
+    put("trace/evidence/frozen/history", first["id"].encode())
     tree = Tree.load(commit())
     records = Records.load(tree)
     catalog = {
@@ -65,7 +65,9 @@ def test_all_surviving_edges_and_a_shared_method_are_visible(repo):
     assert report["grants"] == [ref, ref + ".original", ref + ".original.claim"]
     assert set(report["files"]) == {source(first), DESCRIPTOR, COMPOSER}
     assert report["tracked_bytes_if_removed"] is None
-    assert report["inspect"] == ["docs/consumer.md", "evidence/frozen/history", source(second)]
+    assert report["inspect"] == [
+        "docs/consumer.md", source(second), "trace/evidence/frozen/history",
+    ]
     assert git("status", "--porcelain") == original
     assert all(Path(p).exists() for p in report["files"])
 
@@ -82,7 +84,7 @@ def test_selected_members_do_not_claim_whole_files_or_implicitly_drop_actions(re
     assert both["blocked_by"] == [] and both["grants"] == []
     assert both["files"] == {} and both["tracked_bytes_if_removed"] == 0
     assert both["member_bytes"] == sum(item["bytes"] for item in both["members"])
-    assert "evidence/frozen/history" in both["inspect"]
+    assert "trace/evidence/frozen/history" in both["inspect"]
     assert len(both["members"]) == 2 and both["installed_bytes_if_removed"] is None
     for invalid in ([edge(first, "unknown")], [edge(first), edge(first)],
                     [{"ref": key(first)[0]}, edge(first)], [], [{"ref": "*"}]):
@@ -126,8 +128,8 @@ def test_same_original_in_old_grant_cannot_be_reported_as_cleaned_up(repo):
     assert final["detached_methods"][KNOWLEDGE + METHOD] == {
         "authored": [], "pinned": [], "catalog": [], "tracked": True,
     }
-    assert final["inspect"] == ["docs/consumer.md", "evidence/frozen/history"]
-    assert Path(KNOWLEDGE + METHOD).exists() and Path("evidence/frozen/history").exists()
+    assert final["inspect"] == ["docs/consumer.md", "trace/evidence/frozen/history"]
+    assert Path(KNOWLEDGE + METHOD).exists() and Path("trace/evidence/frozen/history").exists()
     assert changes(before, before)["authored"] == []
 
 

@@ -72,11 +72,11 @@ git clone --depth 1 --single-branch --branch main --filter=blob:none --sparse --
 From that checkout, use a direct, credential-free GitHub URL for the chosen remote.
 
 ```sh
-git sparse-checkout set evidence/records
+git sparse-checkout set trace/evidence/records
 git switch -c codex/optimization-record/<record-id> refs/remotes/inferrsi-record-upstream/main
 git remote add origin "<verified-push-url>"
 python -I -S -X utf8 "<launcher>" feedback stage "<scratch>/<record-id>"
-git diff --cached -- evidence/records/<record-id>
+git diff --cached -- trace/evidence/records/<record-id>
 python -I -S -X utf8 "<launcher>" feedback review <record-id> --agent-attribution "<actual agent attribution>"
 ```
 

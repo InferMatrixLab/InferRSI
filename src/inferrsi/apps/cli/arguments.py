@@ -511,7 +511,13 @@ def _historical_model_dimensions(command):
     command.add_argument("--target-memory-gib", type=float, help="Caller-declared memory in GiB")
 
 
+def _checkout_argument(command):
+    command.add_argument("--checkout", type=Path, metavar="DIR",
+                         help="Use local InferRSI source records for a standalone decision")
+
+
 def _decision_arguments(command, *, catalog=False):
+    _checkout_argument(command)
     command.add_argument(
         "--purpose",
         choices=DECISION_PURPOSES,
@@ -631,7 +637,10 @@ def _evidence_actions(actions, *, legacy_capture=False):
 
 _CAMPAIGN_REPLACEMENTS = {
     "start": "session start project",
-    "capture-context": "collect --archive DIR --capture-id ID (select material with --id)",
+    "capture-context": (
+        "knowledge read --archive DIR --capture-id ID --id REF\n"
+        "With installed Knowledge, add --skill-root PATH or --store PATH to capture a local source."
+    ),
     "knowledge-read": "read --session DIR --search-ref REF --locator LOCATOR [--page N]",
     "knowledge": "find QUERY --session DIR",
     **{action: f"session {action}" for action in (
@@ -689,9 +698,8 @@ def _parser_root(*, parser_class=argparse.ArgumentParser, historical=False,
             entry_protocol=entry_protocol,
             description=description,
             epilog=(
-                "Open a Task with 'read --task'. Browse installed Knowledge with "
-                "'knowledge navigation'. Search with 'find' and open a hit with its "
-                "returned 'read' command."
+                "Browse or search with 'knowledge find'. Open a hit or a Task with "
+                "'knowledge read'. Search and single reads also accept 'find' and 'read'."
             ),
         )
     else:
@@ -1530,29 +1538,25 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     reference.add_argument("name")
     reference.add_argument("path")
 
+    from .knowledge_commands import KnowledgeActions, register
+
     knowledge = commands.add_parser(
         "knowledge", help="Browse installed Knowledge or inspect catalog records",
     )
-    actions = knowledge.add_subparsers(dest="knowledge_action", required=True)
-    if not historical and components_enabled():
-        directory = actions.add_parser(
-            "directory", help="Browse a session's authorized local knowledge as read-only files",
-        )
-        directory.add_argument("--session", type=Path, required=True)
-        directory.add_argument("--cite", metavar="ID/FILE",
-                               help="Retain a used file for session round --knowledge-ref")
-    actions.add_parser(
-        "navigation", help="Show the installed L0 Task and reference directory as JSON",
+    actions = knowledge.add_subparsers(
+        dest="knowledge_action", required=True, action=KnowledgeActions, historical=historical,
     )
-    listing = actions.add_parser("list", help="List catalog records by filter")
+    directory_enabled = not historical and components_enabled()
+    actions.add_parser("navigation")
+    listing = actions.add_parser("list")
     _catalog_filters(listing)
     _decision_arguments(listing)
     listing.add_argument("--limit", type=int, default=10)
     listing.add_argument("--explain", action="store_true",
                          help="Include inventory scope, returned IDs and exclusion counts as JSON")
     listing.add_argument("--json", action="store_true")
-    show = actions.add_parser("show", help="Show one catalog record by ID")
-    show.add_argument("id", help="Catalog record ID returned by knowledge list")
+    show = actions.add_parser("show")
+    show.add_argument("id", help="Catalog record ID returned by knowledge find --records")
     _decision_arguments(show)
     if historical:
         search = actions.add_parser("search")
@@ -1638,31 +1642,10 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     )
     find.add_argument("--json", action="store_true")
 
-    catalog_select = commands.add_parser(
-        "catalog-select", help="Opt-in full catalog selection by the current Agent",
-    )
-    catalog_select.add_argument("query")
-    catalog_select.add_argument("--selection", type=Path,
-                                help="Agent JSON with snapshot_id and selections")
-    catalog_select.add_argument("--projection", choices=("full", "short"), default="full")
-    catalog_select.add_argument("--priority-question", action="append", default=[],
-                                help="Blocking question in priority order (repeatable)")
-    _decision_arguments(catalog_select, catalog=True)
-    catalog_select.add_argument("--token-budget", type=int, default=262144)
-    catalog_select.add_argument("--tokenizer", help="Optional tiktoken encoding, e.g. o200k_base")
-    catalog_select.add_argument("--reserved-tokens", type=int, default=4096)
-    catalog_select.add_argument("--context-bytes", type=int, default=65536)
-    catalog_select.add_argument("--expansion-depth", type=int, default=1)
-    catalog_select.add_argument("--expansion-items", type=int, default=5)
-    catalog_select.add_argument("--expansion-bytes", type=int, default=32768)
-    catalog_select.add_argument("--backend", choices=BACKENDS)
-    catalog_select.add_argument("--kinds", default="case,skill,record")
-    _read_sources(catalog_select)
+    catalog_select = commands.add_parser("catalog-select")
+    _catalog_arguments(catalog_select)
 
-    collect = commands.add_parser(
-        "collect",
-        help="Assemble explicit knowledge IDs or list a filtered inventory",
-    )
+    collect = commands.add_parser("collect")
     collect.add_argument("--kind", choices=("skill", "knowledge", "case"))
     _catalog_filters(collect)
     _decision_arguments(collect)
@@ -1702,29 +1685,67 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
 
     _read_arguments(commands)
 
-    resource = commands.add_parser(
-        "resource",
-        help="Write one raw bundle resource of an exact revision to --output",
-    )
+    _resource_arguments(commands.add_parser("resource"))
+    _context_arguments(commands.add_parser("context"), historical=historical)
+    register(commands, knowledge, actions, root, directory=directory_enabled)
+    if directory_enabled:
+        directory = actions.add_parser(
+            "directory", help="Browse a session's authorized local knowledge as read-only files",
+        )
+        directory.add_argument("--session", type=Path, required=True)
+        directory.add_argument("--cite", metavar="ID/FILE",
+                               help="Retain a used file for session round --knowledge-ref")
+    return root
+
+
+def _catalog_arguments(catalog_select, *, verb=None):
+    catalog_select.add_argument("query")
+    if verb == "find":
+        catalog_select.set_defaults(selection=None)
+    else:
+        catalog_select.add_argument("--selection", type=Path, required=verb == "read",
+                                    help="Agent JSON with snapshot_id and selections")
+    catalog_select.add_argument("--projection", choices=("full", "short"), default="full")
+    catalog_select.add_argument("--priority-question", action="append", default=[],
+                                help="Blocking question in priority order (repeatable)")
+    _decision_arguments(catalog_select, catalog=True)
+    catalog_select.add_argument("--token-budget", type=int, default=262144)
+    catalog_select.add_argument("--tokenizer", help="Optional tiktoken encoding, e.g. o200k_base")
+    catalog_select.add_argument("--reserved-tokens", type=int, default=4096)
+    catalog_select.add_argument("--context-bytes", type=int, default=65536)
+    catalog_select.add_argument("--expansion-depth", type=int, default=1)
+    catalog_select.add_argument("--expansion-items", type=int, default=5)
+    catalog_select.add_argument("--expansion-bytes", type=int, default=32768)
+    catalog_select.add_argument("--backend", choices=BACKENDS)
+    catalog_select.add_argument("--kinds", default="case,skill,record")
+    _read_sources(catalog_select)
+
+
+def _resource_arguments(resource, *, modern=False):
     resource.add_argument("id")
-    resource.add_argument("path")
+    if modern:
+        resource.add_argument("--resource", dest="path", required=True, action=_ReadResource)
+    else:
+        resource.add_argument("path")
     resource.add_argument(
-        "--revision", required=True, help="Exact revision returned by find, collect, or read"
+        "--revision", required=True, help="Exact revision returned by find or read"
     )
     _read_sources(resource)
     resource.add_argument("--output", type=Path, required=True, help="File receiving the raw bytes")
 
-    context = commands.add_parser(
-        "context", help="Export selected package IDs or a filtered catalog to cited Markdown"
-    )
+
+def _context_arguments(context, *, modern=False, historical=False):
     if historical:
         context.add_argument("query", nargs="?", default="")
-    context.add_argument("--id", action="append", dest="ids", help="Package record to export")
+    if modern:
+        context.add_argument("ids", nargs="*", metavar="ID")
+        context.add_argument("--format", choices=("markdown",), required=True)
+    else:
+        context.add_argument("--id", action="append", dest="ids", help="Package record to export")
     _catalog_filters(context)
     _decision_arguments(context)
     context.add_argument("--limit", type=int, help="Maximum filtered inventory size (default 5)")
     context.add_argument("--output", help="Write a Markdown context file instead of stdout")
-    return root
 
 
 def _session_arguments(commands) -> None:
@@ -1798,7 +1819,7 @@ def _read_arguments(commands) -> None:
     read.add_argument("--compact", action="store_true", help="Read the compact L1 decision card")
     read.add_argument("--finding", help="Select an L1 Case finding")
     read.add_argument("--max-bytes", type=int, help="Body byte limit. Legacy: L1 only.")
-    read.add_argument("--revision", help="Exact revision returned by find, collect, or read")
+    read.add_argument("--revision", help="Exact revision returned by search or a previous read")
     read.add_argument("--material", action="store_true")
     read.add_argument("--byte-range", nargs=2, type=int, metavar=("START", "LENGTH"),
                       help="Read up to LENGTH UTF-8 bytes at START in the pinned material; "
