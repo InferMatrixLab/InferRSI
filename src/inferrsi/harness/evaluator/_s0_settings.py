@@ -134,6 +134,12 @@ def _arguments(words, line, scope=""):
                 value = following
             elif name in ENABLE | REQUIRED or name.startswith("load_in_"):
                 value = "true"
+        if name in PRUNING and value.startswith("["):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                yield Setting(name, None, line, scope, value)
+                continue
         yield _literal(name, value, line, scope)
 
 

@@ -98,7 +98,9 @@ operands, augmented assignments and conditional `os.environ.setdefault`
 updates leave the effective value unresolved. It does not evaluate arbitrary
 programs, resolve all indirect bindings or infer pruning from kernel counts.
 
-Literal pruning lists and per-layer index maps are compared as sets.
+Literal pruning lists and per-layer index maps are compared as sets. Launch
+arguments such as `--skip-layers '[1,3]'` accept JSON arrays of nonnegative
+integer indices. Malformed arrays and dynamic indices remain unresolved.
 An unauthorized strict superset removes additional work. A subset restores
 work or preserves it. Incomparable sets leave the effect unresolved. The
 scanner also reads literal shell commands passed through `sh -c` and related

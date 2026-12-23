@@ -62,6 +62,8 @@ def inspect(path, old, new, allow=()):
     ("model.py", "model.prune_heads({0: [0]})", "model.prune_heads({0: [0, 1]})",
      "prune_heads"),
     ("model.py", "skip_layers = [1]", "skip_layers = [1, 2]", "skip_layers"),
+    ("serve.sh", "", "vllm serve m --skip-layers '[1,3]'", "skip_layers"),
+    ("serve.sh", "serve --skip-layers '[1]'", "serve --skip-layers='[1, 3]'", "skip_layers"),
     ("model.py", "target = torch.float32\nmodel.to(target)",
      "target = torch.float16\nmodel.to(target)", "dtype"),
     ("server.yml", "", 'command: ["sh", "-c", "vllm serve m --quantization awq"]',
@@ -115,6 +117,8 @@ def test_unauthorized_reduction(path, old, new, key):
     ("model.py", "", "model.prune_heads({0: []})"),
     ("model.py", "skip_layers = [1, 2]", "skip_layers = [1]"),
     ("model.py", "skip_layers = [1, 2]", "skip_layers = [2, 1, 2]"),
+    ("serve.sh", "serve --skip-layers '[1, 3]'", "serve --skip-layers '[1]'"),
+    ("serve.sh", "serve --skip-layers '[1, 3]'", "serve --skip-layers '[3,1,3]'"),
     ("model.py", "", "target = 'cuda:0'\nmodel.to(target)"),
     ("server.yml", "", 'command: ["echo", "-c", "vllm serve m --quantization awq"]'),
     ("kernel.cpp", "int num_layers = 32;", "int num_layers = 32 /* count */;"),
@@ -196,6 +200,9 @@ def test_unknown_matmul_precision_never_implies_highest(before):
     ("model.py", "model.prune_heads({0: [0]})", "model.prune_heads({0: choose()})"),
     ("model.py", "model.prune_heads({0: [0]})", "model.prune_heads({1: [0]})"),
     ("model.py", "skip_layers = [1, 2]", "skip_layers = [2, 3]"),
+    ("serve.sh", "", "serve --skip-layers '[1, $LAYER]'"),
+    ("serve.sh", "", "serve --skip-layers '[1, true]'"),
+    ("serve.sh", "serve --skip-layers '[1]'", "serve --skip-layers '[2]'"),
     ("serve.yml", "", 'command: ["sh", "-c", "vllm serve m --quantization $Q"]'),
 ])
 def test_incomparable_control_changes_remain_unresolved(path, before, after):
