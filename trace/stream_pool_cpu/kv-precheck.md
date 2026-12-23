@@ -108,10 +108,14 @@ applies to augmented assignments and to stores and deletions through
 attributes, indices and slices. Rebinding or deleting a local name alone
 leaves the object intact. For an alias of a field, the history distinguishes
 the field from unrelated attributes on its owner.
-Each comprehension filter guards later
-filters, iterators and the result. A loop's else suite also depends on
-the loop body because a break can suppress that suite. Removing a guard
-requires a new check.
+Each comprehension filter guards later filters, iterators and the result.
+For deferred generators, the consumer controls whether the calls in the
+generator run. Earlier comparisons in a chain can suppress later operands.
+Nested returns, exceptions and jumps can suppress a later call or limit
+its repetitions. S0 records these conditions, including breaks that prevent
+the loop's else suite from running. An assertion reads the values available
+at its own position. A subsequent assignment cannot change that observation.
+Removing a guard requires a new check.
 Imports, module initialization, class structure and existing signatures
 remain fixed. No candidate registration or separate screening command is
 needed. Existing L0 blocks, when enabled, still precede this command.

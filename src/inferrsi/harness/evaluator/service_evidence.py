@@ -13,6 +13,51 @@ def coverage_enabled(settings):
     return bool(argv) and argv[-1] == _COVERAGE_FLAG
 
 
+def command_values(root, directory, plan, workspace, receipt):
+    return {
+        "python": plan["python"],
+        "candidate": str(workspace),
+        "baseline": str(root / plan["baseline_path"]),
+        "service_receipt": str(receipt),
+        "effective_config": str(directory / "effective-config.json"),
+        "attempt_dir": str(directory),
+    }
+
+
+def expand_command(argv, values):
+    for key, val in values.items():
+        argv = [arg.replace("{" + key + "}", val) for arg in argv]
+    return argv
+
+
+def verify_coverage_process(root, directory, plan, job, execution):
+    """Bind the retained precheck process to the same command at dispatch and settlement."""
+    step, = (s for s in execution["steps"] if s["id"] == "precheck")
+    path = service_io.safe_path(directory, "execution/precheck/execution.json")
+    process = service_io.read(path)
+    workspace, receipt = directory / "workspace", directory / "service.json"
+    if "box" in execution:
+        receipt = Path(step.get("service_receipt", receipt))
+        if execution.get("evaluation_path") == "cold":
+            workspace = (receipt.parent / "launch/workspace" if "service_receipt" in step
+                         else Path(step["cwd"]))
+    values = command_values(root, directory, plan, workspace, receipt)
+    protocol = job.get("protocol_path", "frozen/protocol")
+    values["protocol"] = str(service_io.safe_path(root, protocol))
+    values["result"] = str(path.with_name("result.json"))
+    argv = expand_command(plan["evaluation_settings"]["commands"]["precheck"], values)
+    if (step["execution_status"] != "completed" or process["status"] != "completed"
+            or process["cwd"] != str(workspace) or process["cleanup_verified"] is not True
+            or type(process["pid"]) is not int or process["pid"] <= 0
+            or process["process_exited"] is not True
+            or process["termination_requested"] is not False
+            or type(process["returncode"]) is not int or process["returncode"] != 0
+            or process["argv"] != argv or process["result_path"] != values["result"]
+            or any(step.get(k) != v for k, v in process.items())):
+        raise ValueError("Unverified coverage precheck process")
+    return step
+
+
 def coverage_dispatch(settings, receipt, binding):
     if not coverage_enabled(settings) or not {"screening", "dispatch"}.intersection(receipt):
         return None
@@ -571,14 +616,12 @@ def evaluation_reason(root, plan, record, *, operator=None):
             path = service_io.safe_path(directory, "coverage-dispatch.json")
             if (service_io.read(path) if path.exists() else None) != continuation:
                 return "unverifiable_evaluation_evidence"
-            step, = (s for s in execution["steps"] if s["id"] == "precheck")
-            process = service_io.read(service_io.safe_path(
-                directory, "execution/precheck/execution.json",
-            ))
-            if (step["result"] != precheck or process["status"] != "completed"
-                    or process["returncode"] != 0 or process["cleanup_verified"] is not True
-                    or process["argv"][-1:] != [_COVERAGE_FLAG]
-                    or any(step.get(k) != v for k, v in process.items())):
+            step = verify_coverage_process(root, directory, plan, record, execution)
+            if step["result"] != precheck:
+                return "unverifiable_evaluation_evidence"
+            if assessed["reason"] == "functional_check_rejected" and any(
+                s is not step and s["status"] != "skipped" for s in execution["steps"]
+            ):
                 return "unverifiable_evaluation_evidence"
         if assessed["reason"] == "functional_check_rejected":
             if cold:
@@ -606,9 +649,11 @@ def evaluation_reason(root, plan, record, *, operator=None):
                         else "unverifiable_reference_guard")
         if assessed["reason"] in reference_guard.REFERENCE_BLOCK_REASONS:
             return "unverifiable_reference_guard"
-        if continuation and sum(s["id"] == "service" for s in execution["steps"]) != 1:
-            return "unverifiable_evaluation_evidence"
         ready = receipt("ready")
+        if continuation:
+            launch, = (s for s in execution["steps"] if s["id"] == "service")
+            if launch["status"] != "completed" or launch["pid"] != ready["owner_pid"]:
+                return "unverifiable_evaluation_evidence"
         if not allowed or ready.get("status") != "completed":
             return "unverifiable_evaluation_evidence"
         if execution.get("evaluation_path") == "box":
@@ -788,7 +833,10 @@ def service_settlement_reason(root, plan, state, record, *, operator=None):
     """Recheck the evidence needed to settle this attempt's verdict."""
     kind = record["kind"]
     assessed = record["assessment"]
-    if (kind in ("baseline", "round")
+    coverage_rejection = (kind in ("baseline", "round")
+                          and assessed["reason"] == "functional_check_rejected"
+                          and coverage_enabled(plan.get("evaluation_settings", {})))
+    if (coverage_rejection or kind in ("baseline", "round")
             and assessed["reason"] in reference_guard.REFERENCE_BLOCK_REASONS):
         return evaluation_reason(root, plan, record, operator=operator)
     if kind not in ("baseline", "round", "final") or assessed["verdict"] not in ("PASS", "FAIL"):

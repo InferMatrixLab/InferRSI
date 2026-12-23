@@ -121,14 +121,7 @@ def _execute_stages(
     atomic_write_json(directory / "request.json", expected)
     atomic_write_json(directory / "effective-config.json", config)
     receipt = managed_search.service_receipt if managed_search else directory / "service.json"
-    values = {
-        "python": plan["python"],
-        "candidate": str(workspace),
-        "baseline": str(root / plan["baseline_path"]),
-        "service_receipt": str(receipt),
-        "effective_config": str(directory / "effective-config.json"),
-        "attempt_dir": str(directory),
-    }
+    values = service_evidence.command_values(root, directory, plan, workspace, receipt)
     environment = runtime_environment()
     environment.pop("INFERRSI_COLD_DEVICE", None)
     if device:
@@ -214,9 +207,9 @@ def _execute_stages(
         save()
 
     def command(argv, replacements=None):
-        for key, val in (values if replacements is None else replacements).items():
-            argv = [arg.replace("{" + key + "}", val) for arg in argv]
-        return argv
+        return service_evidence.expand_command(
+            argv, values if replacements is None else replacements,
+        )
 
     def binding(document):
         if document.get("binding") != expected:
@@ -344,6 +337,10 @@ def _execute_stages(
                 raise KeyboardInterrupt(service_io.error_excerpt(f"{name}: {detail}"))
             close_screening_stage(executed["status"])
             raise ValueError(service_io.error_excerpt(f"{name}: {executed['status']}: {detail}"))
+        if coverage and name == "precheck":
+            if managed_search:
+                definition["service_receipt"] = str(receipt)
+            service_evidence.verify_coverage_process(root, directory, plan, pending, record)
         try:
             document = service_io.read(output / name / "result.json")
             if bound:
@@ -933,8 +930,6 @@ def _execute_stages(
             skipped(("service", "measurement", "quality", "profile"), probe_failure)
             record["assessment"] = evaluator.service_assessment("INCONCLUSIVE", probe_failure)
         else:
-            if continuation:
-                check_coverage_budget()
             if standalone and time.monotonic() >= capture_started + profile_timeout:
                 record["failed_stage"] = "service"
                 raise TimeoutError("Profiling timeout before service startup")
@@ -961,6 +956,8 @@ def _execute_stages(
                 launch_rejected = True
                 service_step.update(launch_status="not_spawned", owner_path=owner_path.as_posix())
 
+            if continuation:
+                check_coverage_budget()
             if managed_search:
                 provider = nullcontext(managed_search.open(
                     workspace, service_argv, environment, expected, pending, end,

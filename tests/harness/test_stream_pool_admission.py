@@ -1,9 +1,11 @@
 """Synthetic contract data, not a hardware result."""
 
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
+from inferrsi.harness.manager.stream_pool import admission
 from inferrsi.harness.manager.stream_pool.admission import (
     Ledger,
     MissingEvidence,
@@ -411,6 +413,24 @@ def test_batch_limit_stops_at_the_last_verified_output():
     assert (row["verdict"], row["reason"]) == ("INCONCLUSIVE", "batch limit exceeded")
     assert channel.commands[-1] is None
     assert row["trace"][-1]["stage"] == "output"
+
+
+@pytest.mark.parametrize("expired_at", [None, "schedule", "output", "drained"])
+def test_coverage_deadline_applies_to_the_final_batch_and_drain(monkeypatch, expired_at):
+    case = _case(allow_untriggered=True, requests={"A": _request([1, 2])},
+                 first="A", trigger="order")
+    output = _event(1, "output", emitted={"A": [[9], "length"]}, cancel=None)
+    channel = Channel({}, _single(), output, _event(1, "drained"))
+    limit = {"schedule": 1, "output": 2, "drained": 3, None: 4}[expired_at]
+    clock = SimpleNamespace(monotonic=lambda: 1 if len(channel.commands) < limit else 2)
+    monkeypatch.setattr(admission, "time", clock)
+    row, = check(channel, [case], {}, coverage_deadline=2)["cases"]
+    if expired_at is None:
+        assert row["verdict"] == "PASS" and row["drained"]
+    else:
+        assert (row["verdict"], row["reason"]) == ("INCONCLUSIVE", "stage_timeout")
+        assert row["trace"][-1]["stage"] == expired_at
+        assert channel.commands[-1] is (True if expired_at == "drained" else None)
 
 
 @pytest.mark.parametrize("changes,reason", [

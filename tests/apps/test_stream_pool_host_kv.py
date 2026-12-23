@@ -291,6 +291,37 @@ def test_existing_call_cannot_lose_an_early_exit(trees, replacement):
         kv.admit(source, project)
 
 
+@pytest.mark.parametrize("body,before,after", [
+    ("if blocks:\n    if blocks[0]:\n        return\nCALL", "return", "pass"),
+    ("if not blocks:\n    pass\nelif blocks[0]:\n    return\nCALL", "return", "pass"),
+    ("return\nCALL", "return", "pass"),
+    ("for block in blocks:\n    return\nCALL", "return", "pass"),
+    ("for block in blocks:\n    continue\n    CALL", "continue", "pass"),
+    ("for block in blocks:\n    CALL\n    break", "break", "pass"),
+    ("for block in blocks:\n    if not block:\n        break\n    CALL", "break", "continue"),
+    ("2 < 1 < CALL", "2 < 1", "2 > 1"),
+    ("assert blocks, CALL", "assert blocks", "assert not blocks"),
+    ("enabled = False\nassert enabled\nCALL", "False", "True"),
+    ("try:\n    1/1\nexcept ZeroDivisionError:\n    CALL", "1/1", "1/0"),
+    ("try:\n    return\nfinally:\n    pass\nCALL", "return", "pass"),
+    ("deferred = (CALL for _ in blocks)\npass", "pass", "list(deferred)"),
+])
+def test_retained_call_preserves_control_flow(trees, tmp_path, monkeypatch, body, before, after):
+    source, project = trees
+    scheduler = source / kv.SCOPE[0]
+    original = body.replace("CALL", "self.connector.reset_cache()") + "\nreturn blocks"
+    scheduler.write_text(scheduler.read_text().replace(
+        "return blocks", original.replace("\n", "\n        "),
+    ))
+    shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
+    edit(project, "scheduler", "return blocks", "return list(blocks)")
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    site = original.replace("return blocks", "return list(blocks)")
+    edit(project, "scheduler", site.replace("\n", "\n        "),
+         site.replace(before, after, 1).replace("\n", "\n        "))
+    assert_stops_before_replay(source, project, tmp_path, monkeypatch)
+
+
 @pytest.mark.parametrize("loop", [
     "for block in blocks:\n            self.connector.reset_cache()",
     "for block in reversed(blocks):\n            self.connector.reset_cache()",
@@ -382,6 +413,31 @@ def test_guard_collection_derived_read(trees, tmp_path, monkeypatch, expression)
     ("[0]", "", "alias = rows\nother = alias\nother[0] = 1", "if rows[0]"),
     ("[0]", "", "alias = rows if rows else []\nalias[0] = 1", "if rows[0]"),
     ("[0]", "", "alias = rows or [1]\nalias[0] = 1", "if rows[0]"),
+    ("[0]", "", "(rows or [1])[0] = 1", "if rows[0]"),
+    ("[0]", "", "(rows if rows else [1])[0] = 1", "if rows[0]"),
+    ("[0]", "", "(alias := rows)[0] = 1", "if rows[0]"),
+    ("[0]", "", "alias = (other := rows)\nalias[0] = 1", "if rows[0]"),
+    ("[0]", "", "alias = (rows,)[0]\nalias[0] = 1", "if rows[0]"),
+    ("[0]", "", "holder = [rows]\nholder[0][0] = 1", "if rows[0]"),
+    ("[0]", "", "*holder, = [rows]\nholder[0][0] = 1", "if rows[0]"),
+    ("[0]", "", "*(alias, _), = [rows, 0]\nalias[0] = 1", "if rows[0]"),
+    ("[0]", "", "holder = [None]\nholder[0] = rows\nholder[0][0] = 1", "if rows[0]"),
+    ("[0]", "", "holder = []\nholder.append(rows)\nholder[0][0] = 1", "if rows[0]"),
+    ("[0]", "", "holder = {0: rows}\nalias = holder.get(0)\nalias[0] = 1", "if rows[0]"),
+    ("[[0]]", "", "for alias in rows:\n    alias[0] = 1", "if rows[0][0]"),
+    ("[[0]]", "", "alias = rows.copy()\nalias[0][0] = 1", "if rows[0][0]"),
+    ("[[0]]", "", "alias = rows[:]\nalias[0][0] = 1", "if rows[0][0]"),
+    ("[[0]]", "", "alias = [*rows]\nalias[0][0] = 1", "if rows[0][0]"),
+    ("[[0]]", "", "alias = [x for x in rows]\nalias[0][0] = 1", "if rows[0][0]"),
+    ("[0]", "", "alias = rows\nalias: list\nalias[0] = 1", "if rows[0]"),
+    ("blocks", "", "alias = rows[:]\nalias[0] = 1", "if rows[0]"),
+    ("blocks", "", "rows[:][0] = 1", "if rows[0]"),
+    ("[0]", "", "alias = rows\nother = alias\nalias = []\nother[0] = 1", "if rows[0]"),
+    ("[0]", "", "alias = rows\nif blocks:\n    alias = []\nalias[0] = 1", "if rows[0]"),
+    ("[0]", "x = 0\nrows[0] = x", "x = 1\nrows[0] = x", "if rows[0]"),
+    ("[]", "x = 0\nrows.append(x)", "x = 1\nrows.append(x)", "if any(rows)"),
+    ("[0, 0]", "i = 1\nrows[i] = 1", "i = 0\nrows[i] = 1", "if rows[0]"),
+    ("[0, 1]", "i = 0\nready = rows[i]", "i = 1\nready = rows[i]", "if ready"),
     ("[0]", "", "for alias in (rows,):\n    alias[0] = 1", "if rows[0]"),
     ("[0]", "ready = any(rows)", "alias = rows\nalias[0] = 1\nready = any(rows)", "if ready"),
     ("[]", "", "alias = rows\nalias[:] = [1]", "if rows"),
@@ -421,6 +477,15 @@ def test_guard_collection_mutation_stops_before_replay(
     "copy = list(rows)\ncopy.append(rows.count(1))",
     "alias = list(rows)\nalias += [1]",
     "alias = rows.copy()\nalias += [1]",
+    "alias = rows[:]\nalias += [1]",
+    "rows[:][:] = [1]",
+    "alias = rows[:]\nalias: list\nalias += [1]",
+    "*holder, = [rows]\nholder[0] = [1]",
+    "alias = rows\nalias = []\nalias += [1]",
+    "alias = rows\ndel alias\nalias = []\nalias += [1]",
+    "alias, scratch = rows, []\nscratch += [1]",
+    "alias, scratch = rows, list(rows)\nscratch += [1]",
+    "holder = [rows]\nholder[0] = [1]",
     "alias = list(rows)\nalias[:] = [1]\ndel alias[0]",
     "alias = rows\ndel alias",
 ])

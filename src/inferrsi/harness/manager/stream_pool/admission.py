@@ -481,6 +481,10 @@ def _task(case):
 
 def check(channel, cases, expected, *, coverage_deadline=None):
     """Keep the transcript with the verdict. A truncated worker cannot certify a failure."""
+    def check_budget():
+        if coverage_deadline is not None and time.monotonic() >= coverage_deadline:
+            raise MissingEvidence("stage_timeout")
+
     loaded = channel.receive()
     require(content(loaded) == content(expected), "unverified loaded source")
     results = []
@@ -496,13 +500,13 @@ def check(channel, cases, expected, *, coverage_deadline=None):
                 trace.append(event)
                 if event.get("stage") == "drained":
                     ledger.finish(event)
+                    check_budget()
                     result["drained"] = True
                     require(case["trigger"] in ledger.coverage, "trigger not exercised")
                     result["verdict"] = "PASS"
                     break
                 feedback = ledger.schedule(event)
-                if coverage_deadline is not None and time.monotonic() >= coverage_deadline:
-                    raise MissingEvidence("stage_timeout")
+                check_budget()
                 command = {
                     "tokens": feedback, "cancel": case.get("cancel") if ledger.batch == 1 else None,
                 }
@@ -511,6 +515,7 @@ def check(channel, cases, expected, *, coverage_deadline=None):
                 reply = channel.receive()
                 trace.append(reply)
                 ledger.accept(reply, feedback)
+                check_budget()
                 if (case.get("allow_untriggered") and ledger.batch == case["max_steps"]
                         and ledger.completed != ledger.requests.keys()):
                     raise MissingEvidence("batch limit exceeded")
