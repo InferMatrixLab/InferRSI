@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -79,6 +80,42 @@ def test_compare_finished_reports_with_independent_collection(tmp_path):
     report.unlink()
     with pytest.raises(FileNotFoundError):
         shards.verify(tmp_path, "3.11", expected)
+
+
+def test_ripgrep_install_follows_the_assistant_tests():
+    root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load((root / ".github/workflows/ci-ready.yml").read_text("utf-8"))
+    steps = workflow["jobs"]["pytest-shards"]["steps"]
+    install = next(step for step in steps if "rg --version" in step.get("run", ""))
+    modules = ["tests/apps/test_session_assist.py", "tests/knowledge/test_ripgrep.py"]
+    assert all((root / path).is_file() for path in modules)
+    groups = sorted({shards.shard_for(path) for path in modules})
+    condition = " || ".join(f"matrix.shard == '{group}'" for group in groups)
+    assert install["if"] == "${{ " + condition + " }}"
+    assert not install.get("continue-on-error")
+    tests = next(step for step in steps if step.get("id") == "parallel-tests")
+    assert steps.index(install) < steps.index(tests)
+
+
+def test_moved_ripgrep_test_cannot_silently_skip_on_ready(tmp_path):
+    (tmp_path / "test_search.py").write_text(
+        "import pytest\n"
+        "@pytest.mark.skipif(True, reason='requires ripgrep')\n"
+        "def test_search(): pass\n",
+        encoding="utf-8",
+    )
+    env = dict(os.environ, RUNNER_TEMP=str(tmp_path), PYTEST_DEBUG_TEMPROOT=str(tmp_path),
+               PYTHONPATH=str(Path(__file__).resolve().parents[2]))
+    env.pop("PYTEST_ADDOPTS", None)
+    env.pop("PYTEST_PLUGINS", None)
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "tests.repository.ready_shards",
+         "--ready-shard", "a", "-n", "2", "-q"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "requires ripgrep on shard a" in result.stdout
+    assert not (tmp_path / "pytest-nodes.json").exists()
 
 
 def test_required_checks_cannot_skip_shard_failures_or_missing_reports():

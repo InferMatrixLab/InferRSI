@@ -116,6 +116,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Require ripgrep for knowledge assistant tests
+        # test_session_assist.py and test_ripgrep.py. Keep in sync with ready_shards.
+        if: ${{ matrix.shard == 'c' || matrix.shard == 'h' }}
         run: |
           if ! command -v rg >/dev/null; then
             sudo apt-get update -qq

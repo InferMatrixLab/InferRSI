@@ -68,6 +68,16 @@ class Partition:
         config.hook.pytest_deselected(items=excluded)
         items[:] = selected
 
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_setup(self, item):
+        # A moved ripgrep test must fail on Ready even if it normally skips locally.
+        try:
+            return (yield)
+        except pytest.skip.Exception as error:
+            if str(error) == "requires ripgrep":
+                pytest.fail(f"{item.nodeid} requires ripgrep on shard {self.shard}", pytrace=False)
+            raise
+
     def pytest_runtest_logreport(self, report):
         # One teardown per item, including skips and xfails. Subtests share the parent.
         if report.when == "teardown":
