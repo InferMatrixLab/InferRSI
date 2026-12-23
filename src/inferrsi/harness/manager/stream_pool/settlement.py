@@ -117,7 +117,7 @@ def _evidence(root: Path, plan: dict, state: dict, row: dict, item: dict, slots:
     )
 
 
-def _observe(root: Path, request: dict | None) -> dict:
+def _observe(root: Path, request: dict | None, rule: dict | None) -> dict:
     identity, entries, control = _snapshot(root)
     if request and request["session_id"] != identity:
         raise ObservationError("mismatch", "session_id", "different_session_root")
@@ -176,10 +176,6 @@ def _observe(root: Path, request: dict | None) -> dict:
         if ids is None:
             unavailable.append(gap("attempt_ids", "missing", "missing_round_members", "rounds"))
         rounds.append({**asdict(settled), "attempt_ids": ids})
-    after, _, _ = _snapshot(root, entries)
-    if after != identity:
-        raise ObservationError("pending", "root", "changed_during_observation")
-
     result = {
         "status": "observed", "session_id": identity,
         "campaign_id": identifier(header, "campaign_id"),
@@ -197,6 +193,15 @@ def _observe(root: Path, request: dict | None) -> dict:
             request, "pool_id", "slot_id", "slot_generation", "session_id", "operation_id",
             "attempt_id", "source_revision", "revision", "protocol_id", "reference_epoch", "run_id",
         )
+        if (isinstance(rule, dict) and isinstance(request.get("rule_version"), str)
+                and request["rule_version"] == rule.get("version")
+                and (receipt := _classification_receipt(root, result, rule))):
+            result["pool_receipts"] = {"S0": receipt}
+            result["pool_gaps"] = [g for g in result["pool_gaps"] if g["field"] != "S0"]
+    after, _, _ = _snapshot(root, entries)
+    if after != identity:
+        raise ObservationError("pending", "root", "changed_during_observation")
+
     service_io.no_fingerprints(result)
     # An escaped lone surrogate survives JSON parsing but would abort the shared
     # stdout write. Validate one record at a time before admitting it to the batch.
@@ -214,7 +219,7 @@ def _failure(root: Path | None, kind: str, field: str, reason: str) -> dict:
     }
 
 
-def _collect(root: Path | None, request: dict | None) -> tuple[tuple | None, dict]:
+def _collect(root: Path | None, request: dict | None, rule=None) -> tuple[tuple | None, dict]:
     key = None
     try:
         if root is None:
@@ -224,7 +229,7 @@ def _collect(root: Path | None, request: dict | None) -> tuple[tuple | None, dic
             if request["session_id"] != root_id(root):
                 raise ObservationError("mismatch", "session_id", "different_session_root")
             key = binding
-        result = _observe(root, request)
+        result = _observe(root, request, rule)
         return key or (result["session_id"],), result
     except ObservationError as exc:
         return key, _failure(root, exc.kind, exc.field, str(exc))
@@ -246,7 +251,44 @@ def collect_settlement(root: Path, request: dict | None = None) -> dict:
     return _collect(root, request)[1]
 
 
-def collect_settlements(inputs: list[tuple[Path | None, dict | None]]) -> dict:
+def _classification_receipt(root: Path, indexed: dict, rule: dict) -> dict | None:
+    from ...evaluator.screening_replay import replay_screening_attempt_evidence
+
+    if (indexed.get("status") != "observed" or not indexed.get("binding")
+            or len(indexed["records"]) != 1 or indexed["gaps"]):
+        return None
+    row = indexed["records"][0]
+    domain = rule.get("domain")
+    if (not row["current_eligible"] or not isinstance(domain, dict)
+            or domain.get("protocol_id") != indexed["protocol_id"]
+            or domain.get("protocol_path") != row.get("protocol_path")
+            or content(domain.get("conditions")) != content(row.get("conditions"))):
+        return None
+    verified = replay_screening_attempt_evidence(root, row["path"])
+    if (verified.get("status") != "verified" or verified.get("level") != "multistage"
+            or verified.get("attempt_id") != row["attempt_id"]
+            or verified.get("verdict") != "PASS"):
+        return None
+    buckets = (verified.get("l1_plan") or {}).get("matched_buckets", [])
+    if len(buckets) != 1:
+        return None
+    mechanism, = buckets
+    grid = rule.get("grid")
+    mechanisms = grid.get("mechanisms") if isinstance(grid, dict) else None
+    aspect = mechanisms.get(mechanism) if isinstance(mechanisms, dict) else None
+    if not isinstance(aspect, str) or not aspect.strip() or "/" in aspect:
+        return None
+    binding = indexed["binding"]
+    return {
+        "binding": fields(binding, "pool_id", "slot_id", "slot_generation", "session_id"),
+        **fields(binding, "attempt_id", "revision", "source_revision", "reference_epoch"),
+        "rule_version": identifier(rule, "version"), "round_number": row["round_number"],
+        "status": "completed", "passed": True, "mechanism": mechanism, "aspect": aspect,
+    }
+
+
+def collect_settlements(inputs: list[tuple[Path | None, dict | None]], *,
+                        classification_rule=None) -> dict:
     """Deduplicate within the batch. Contradictory deliveries invalidate the whole key."""
     sessions: dict[tuple, dict] = {}
     previous: dict[tuple, str] = {}
@@ -254,7 +296,7 @@ def collect_settlements(inputs: list[tuple[Path | None, dict | None]]) -> dict:
     claims: dict[tuple, set[tuple]] = defaultdict(set)
     conflicts: set[tuple] = set()
     for index, (root, request) in enumerate(inputs):
-        key, item = _collect(root, request)
+        key, item = _collect(root, request, classification_rule)
         if key is None:
             item["request_indices"] = [index]
             sessions[("error", index)] = item
@@ -266,7 +308,8 @@ def collect_settlements(inputs: list[tuple[Path | None, dict | None]]) -> dict:
             claims[("slot", pool, slot, generation)].add(key)
             claims[("operation", pool, request["operation_id"])].add(key)
         # Even a failed delivery can contradict an earlier claim for the same reservation.
-        encoded = content([fields(request or {}, "operation_id", "source_revision", "revision",
+        encoded = content([fields(request or {}, "operation_id", "rule_version",
+                                  "source_revision", "revision",
                                   "protocol_id", "reference_epoch", "run_id"), item])
         if previous.setdefault(key, encoded) != encoded:
             conflicts.add(key)

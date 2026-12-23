@@ -15,8 +15,9 @@ from ..executor.artifact_sandbox import read_regular
 from ..executor.protocol_child import loads_strict
 from ..records import service_io
 from ..records.artifact_primitives import digest
-from . import _diagnostics, _l1_gate, _l1_legacy, _static_check
+from . import _diagnostics, _l1_gate, _l1_legacy, _screening, _static_check
 from . import _l1_timing as timing
+from .project_replay import _replay_project_attempt
 
 _L0_ALLOW = frozenset({"clear", "no_change", "warning", "timeout"})
 _L0_STOPPED = frozenset({"session_ended", "cancelled", "input_changed", "version_changed"})
@@ -173,7 +174,7 @@ def _load_control(root: Path) -> tuple[dict, dict, str]:
 def _effective_level(plan: dict) -> tuple[str, dict]:
     if "candidate_pre_check" in plan:
         level = plan["candidate_pre_check"]
-        if level not in ("l0", "l1", None):
+        if level not in ("l0", "l1", _screening.LEVEL, None):
             raise ValueError(f"Unsupported candidate_pre_check level in plan: {level!r}")
     else:
         level = "l0" if plan.get("candidate_static_check") else None
@@ -188,7 +189,7 @@ def _effective_level(plan: dict) -> tuple[str, dict]:
         or not service_io.positive_number(config.get("timeout_seconds"))
     ):
         raise ValueError("Invalid frozen static check configuration")
-    if level == "l1":
+    if level in ("l1", _screening.LEVEL):
         if (
             not isinstance(config.get("l1_rules_version"), str)
             or not config["l1_rules_version"]
@@ -687,6 +688,7 @@ def _handoff_bindings_match(
 def _should_have_l0_receipt(
     handoff: object,
     *,
+    multistage: bool,
     attempt_id: str,
     baseline_id: str,
     snapshot_id: str,
@@ -699,7 +701,8 @@ def _should_have_l0_receipt(
         isinstance(handoff, dict)
         and handoff.get("handoff_version") == _l1_gate.HANDOFF_VERSION
         and not (
-            handoff.get("raw_status") == "INCOMPLETE" and not _l1_gate.handoff_has_block(handoff)
+            not multistage and handoff.get("raw_status") == "INCOMPLETE"
+            and not _l1_gate.handoff_has_block(handoff)
         )
         and _handoff_bindings_match(
             handoff,
@@ -947,7 +950,7 @@ def _replay_l1(
         handoff = l0_receipt_handoff
     else:
         if _should_have_l0_receipt(
-            audit_handoff,
+            audit_handoff, multistage=plan.get("candidate_pre_check") == _screening.LEVEL,
             attempt_id=attempt_id,
             baseline_id=expected_baseline,
             snapshot_id=expected_snapshot,
@@ -987,8 +990,8 @@ def _replay_l1(
         )
         timing.check_admission(admission, expected, audit)
     elif handoff is not None:
-        admitted = _l1_gate.admit_handoff(
-            handoff,
+        admitted = _screening.admit(
+            config, handoff,
             attempt_id=attempt_id,
             baseline_id=expected_baseline,
             snapshot_id=expected_snapshot,
@@ -1121,7 +1124,9 @@ def _replay_l1(
             or admitted["action"] in ("wait", "run_probes")
             or (
                 admitted["action"] == "settle"
-                and admitted.get("basis") in ("no_change", "static_only", "unmappable_warn")
+                and (admitted.get("basis") in ("no_change", "static_only", "unmappable_warn")
+                     or (config.get("level") == _screening.LEVEL
+                         and admitted.get("basis") in ("s0_coverage", "missing_evidence")))
             )
         ):
             expected_reason = "l0_timeout"
@@ -1229,7 +1234,7 @@ def _replay_l1(
         raise ValueError("L1 feedback is outside the allowed diagnostic vocabulary")
 
     expected_pc = {
-        "candidate_pre_check": "l1",
+        "candidate_pre_check": plan["candidate_pre_check"],
         "verdict": verdict,
         "feedback": feedback,
         "pre_check_status": _pre_check_stage_label("l1", verdict),
@@ -1238,12 +1243,30 @@ def _replay_l1(
     if pc != expected_pc:
         raise ValueError("Recorded pre_check summary differs from recomputed L1 decision")
 
-    expected_report = _l1_gate.build_public_report(
-        "l1", {"verdict": verdict, "feedback": feedback},
-    )
-    actual_report = _read_service_io_object(service_io.safe_path(directory, _PRE_CHECK_REPORT))
-    if actual_report != expected_report:
-        raise ValueError("Retained pre_check_report.json differs from replayed L1 report")
+    expected_report = None
+    if plan["candidate_pre_check"] == _screening.LEVEL:
+        if _path_present(directory / _PRE_CHECK_REPORT):
+            raise ValueError("Unexpected legacy pre_check_report.json in multistage attempt")
+        tasks = (recomputed_l1_plan["task_checks"]
+                 if recomputed["basis"] == "task_checks_pending" else ())
+        if audit.get("coverage_gaps") != recomputed.get("coverage_gaps"):
+            raise ValueError("Retained coverage gaps differ from screening replay")
+        if not is_unrun and _screening.outstanding(record):
+            if mode == "service":
+                incomplete = _screening.service_incomplete(root, record, tasks)
+            else:
+                incomplete = _screening.incomplete(record, recorded_assessment, task_checks=tasks)
+            choice = (record.get("selection") or {}).get("outcome")
+            selected = record.get("selected") or choice == "adopted"
+            if incomplete or (recorded_assessment.get("verdict") != "PASS" and selected):
+                raise ValueError("Incomplete screening cannot qualify a candidate")
+    else:
+        expected_report = _l1_gate.build_public_report(
+            "l1", {"verdict": verdict, "feedback": feedback},
+        )
+        actual_report = _read_service_io_object(service_io.safe_path(directory, _PRE_CHECK_REPORT))
+        if actual_report != expected_report:
+            raise ValueError("Retained pre_check_report.json differs from replayed L1 report")
 
     _verify_settled_outcome(
         record,
@@ -1259,7 +1282,7 @@ def _replay_l1(
     return {
         "status": "verified",
         "mode": mode,
-        "level": "l1",
+        "level": plan["candidate_pre_check"],
         "attempt_path": attempt_path,
         "attempt_id": attempt_id,
         "verdict": verdict,
@@ -1274,6 +1297,17 @@ def _replay_l1(
         "hard_gate_reasons": recomputed.get("hard_gate_reasons"),
         "l1_plan": recomputed_l1_plan,
     }
+
+
+def replay_multistage_project_attempt_evidence(session_root: Path, attempt_path: str) -> dict:
+    def screening(root, path, record, replayed, sequential):
+        check = replay_screening_attempt_evidence(root, path)
+        if check["status"] != "verified" or check["attempt_id"] != record["attempt_id"]:
+            raise ValueError("Project screening evidence could not be verified")
+        tasks = check["l1_plan"]["task_checks"] if check["basis"] == "task_checks_pending" else ()
+        return _screening.finalize(record, replayed, sequential=sequential, task_checks=tasks)
+
+    return _replay_project_attempt(session_root, attempt_path, screening=screening)
 
 
 def replay_screening_attempt_evidence(session_root: Path, attempt_path: str) -> dict:
@@ -1296,7 +1330,7 @@ def replay_screening_attempt_evidence(session_root: Path, attempt_path: str) -> 
         plan, state, mode = _load_control(root)
         level, config = _effective_level(plan)
         pending = state.get("pending")
-        if (level == "l1" and timing.versioned(config) and pending
+        if (level in ("l1", _screening.LEVEL) and timing.versioned(config) and pending
                 and pending.get("path") == attempt_path):
             attempt_id = pending["attempt_id"]
             path = service_io.safe_path(root, f".private/precheck-{attempt_id}.json")

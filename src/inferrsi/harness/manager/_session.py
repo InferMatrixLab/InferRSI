@@ -187,8 +187,10 @@ def run_session(
         if request.l1_probe_manifest is not None:
             from . import _l1_manifest
 
-            if request.candidate_pre_check != "l1":
-                raise ValueError("A device probe manifest requires --candidate-pre-check=l1")
+            if request.candidate_pre_check not in ("l1", "multistage"):
+                raise ValueError(
+                    "A device probe manifest requires --candidate-pre-check=l1 or multistage"
+                )
             if project:
                 public_inputs = (request.repo.resolve(), request.protocol.resolve(),
                                  request.instructions.resolve())
@@ -277,6 +279,9 @@ def run_session(
                         python=request.python, evaluation_prefix=evaluation_prefix,
                     ),
                 )
+                if (request.candidate_pre_check == "multistage" and request.l1_probe_manifest
+                        and settings["evaluation_settings"].get("verify_cold_operator")):
+                    raise ValueError("Cold operator S2 runs inside commands.precheck")
                 plan = {
                     "schema_version": service_io.ATTEMPT_PLAN_SCHEMA,
                     "runtime_identity": runtime_identity,

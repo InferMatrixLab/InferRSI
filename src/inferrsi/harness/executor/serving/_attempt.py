@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import time
 import uuid
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 from subprocess import SubprocessError
@@ -67,12 +67,21 @@ def execute_service_attempt(
         raise ValueError("Cold device precheck requires an independent service")
     if device and device_lease is None:
         raise ValueError("Cold device precheck requires a manager-provided lease")
-    lease = device_lease.guard(device) if device else nullcontext()
-    with lease as proof:
+    with ExitStack() as stack:
+        proof = None
+
+        def acquire():
+            nonlocal proof
+            proof = stack.enter_context(device_lease.guard(device))
+
+        defer = device and plan.get("candidate_pre_check") == "multistage"
+        if device and not defer:
+            acquire()
         result = _execute_stages(
             root, directory, plan, pending, deadline, final_baseline=final_baseline,
             managed_search=managed_search, cancellation=cancellation, before_runtime=before_runtime,
             resident_cold=resident_cold, progress=progress, device=device,
+            acquire=acquire if defer else None,
         )
         if proof is not None and result["cleanup_verified"] is True:
             proof.confirm_cleanup()
@@ -81,7 +90,7 @@ def execute_service_attempt(
 
 def _execute_stages(
     root, directory, plan, pending, deadline, *, final_baseline, managed_search, cancellation,
-    before_runtime, resident_cold, progress, device,
+    before_runtime, resident_cold, progress, device, acquire=None,
 ):
     searching = pending.get("kind") == "search"
     formal = bool(plan.get("box_round")) and pending["kind"] == "round"
@@ -906,6 +915,10 @@ def _execute_stages(
         dispatch = directory / "coverage-dispatch.json"
         if coverage and dispatch.exists():
             raise ValueError("Coverage continuation already dispatched for this attempt")
+        if acquire is not None:
+            if time.monotonic() >= end or (cancellation and cancellation.is_set()):
+                raise TimeoutError("No budget for device precheck")
+            acquire()
         precheck = stage("precheck", bound=False)
         continuation = service_evidence.coverage_dispatch(settings, precheck, expected)
         if continuation:

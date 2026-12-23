@@ -5,7 +5,7 @@ import math
 import time
 from pathlib import Path
 
-from ..evaluator import _diagnostics
+from ..evaluator import _diagnostics, _screening
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import _static_check as checker
 from ..executor import _git_worker, candidates
@@ -63,7 +63,8 @@ def persist_l0_handoff(root: Path, pending: dict, handoff: object) -> bool:
     if (
         not isinstance(handoff, dict)
         or handoff.get("handoff_version") != l1_gate.HANDOFF_VERSION
-        or (handoff.get("raw_status") == "INCOMPLETE" and not l1_gate.handoff_has_block(handoff))
+        or (handoff.get("raw_status") == "INCOMPLETE" and not l1_gate.handoff_has_block(handoff)
+            and pending[PRE_CHECK].get("candidate_pre_check") != _screening.LEVEL)
         or not _handoff_bindings_match(pending, handoff)
     ):
         return False
@@ -134,8 +135,9 @@ def write_private_audit(root: Path, attempt_id: str, updates: dict) -> dict:
 
 def admit_handoff(pending, handoff, *, now):
     check = pending[PRE_CHECK]
-    return l1_gate.admit_handoff(
-        handoff, attempt_id=pending["attempt_id"], baseline_id=check["baseline_id"],
+    return _screening.admit(
+        {"level": check.get("candidate_pre_check"), "s2": check.get("s2")}, handoff,
+        attempt_id=pending["attempt_id"], baseline_id=check["baseline_id"],
         snapshot_id=check["snapshot_id"], workload_id=check["workload_id"],
         rules_version=check["rules_version"], deadline=check["deadline"],
         started_at=check.get("started_at"), now=now,
@@ -168,8 +170,10 @@ def committed_probe_plan(root: Path, pending: dict) -> dict | None:
 def configuration(enabled, timeout, *, pre_check=None, l1_timeout=None):
     if type(enabled) is not bool:
         raise ValueError("Candidate static check must be explicitly enabled")
-    if pre_check is not None and (type(pre_check) is not str or pre_check not in ("l0", "l1")):
-        raise ValueError("Candidate pre-check level must be 'l0' or 'l1'")
+    if pre_check is not None and (
+        type(pre_check) is not str or pre_check not in ("l0", "l1", _screening.LEVEL)
+    ):
+        raise ValueError("Candidate pre-check level must be 'l0', 'l1' or 'multistage'")
     if enabled and pre_check is not None:
         raise ValueError("Use either --candidate-pre-check or --candidate-static-check, not both")
     level = pre_check if pre_check is not None else ("l0" if enabled else None)
@@ -178,8 +182,12 @@ def configuration(enabled, timeout, *, pre_check=None, l1_timeout=None):
             "A positive static-check timeout requires --candidate-pre-check "
             "or --candidate-static-check"
         )
-    if l1_timeout is not None and (level != "l1" or not service_io.positive_number(l1_timeout)):
-        raise ValueError("A positive L1 probe timeout requires --candidate-pre-check=l1")
+    if l1_timeout is not None and (
+        level not in ("l1", _screening.LEVEL) or not service_io.positive_number(l1_timeout)
+    ):
+        raise ValueError(
+            "A positive L1 probe timeout requires --candidate-pre-check=l1 or multistage"
+        )
     if level is None:
         return None
     config = {
@@ -187,7 +195,7 @@ def configuration(enabled, timeout, *, pre_check=None, l1_timeout=None):
         "timeout_seconds": timeout or checker.DEFAULT_TIMEOUT,
         "rules_version": checker.rules_version(),
     }
-    if level == "l1":
+    if level in ("l1", _screening.LEVEL):
         config.update({
             "l1_timeout_seconds": l1_timeout or l1_gate.DEFAULT_L1_TIMEOUT,
             "timing_version": 1,
@@ -200,7 +208,7 @@ def configuration(enabled, timeout, *, pre_check=None, l1_timeout=None):
 def effective_level(plan: dict) -> str | None:
     if LEVEL_KEY in plan:
         level = plan[LEVEL_KEY]
-        if level not in ("l0", "l1", None):
+        if level not in ("l0", "l1", _screening.LEVEL, None):
             raise ValueError(f"Unsupported candidate_pre_check level in plan: {level!r}")
         return level
     return "l0" if plan.get(CONFIG) else None
@@ -272,7 +280,8 @@ def begin(root, plan, pending, search_deadline, *, snapshot_id=None):
     evaluation_deadline = min(evaluation_deadline, candidate_budget)
     pending["evaluation_deadline"] = evaluation_deadline
     pending[PRE_CHECK] = {
-        "candidate_pre_check": "l1",
+        "candidate_pre_check": level,
+        **({"s2": config["s2"]} if level == _screening.LEVEL else {}),
         "phase": "l0_waiting",
         "verdict": "waiting",
         "feedback": checker.FEEDBACK["waiting"],
@@ -308,10 +317,12 @@ def inputs(root, plan, pending):
 def scan_options(plan: dict, pending: dict) -> dict:
     level = effective_level(plan)
     options = {
-        "mode": level,
+        "mode": "l1" if level == _screening.LEVEL else level,
         "single_file_name": target_entry_name(plan),
     }
-    if level == "l1":
+    if level == _screening.LEVEL:
+        options["require_cleanup"] = True
+    if level in ("l1", _screening.LEVEL):
         options.update(workload_id=pending[PRE_CHECK]["workload_id"],
                        attempt_id=pending["attempt_id"])
     return options
@@ -323,7 +334,8 @@ def require_version(plan):
         return
     if plan[CONFIG]["rules_version"] != checker.rules_version():
         raise ValueError("Static check rules changed; use the frozen runtime to recover")
-    if level == "l1" and plan[CONFIG].get("l1_rules_version") != l1_gate.rules_version():
+    if (level in ("l1", _screening.LEVEL)
+            and plan[CONFIG].get("l1_rules_version") != l1_gate.rules_version()):
         raise ValueError("L1 pre-check rules changed; use the frozen runtime to recover")
 
 
@@ -358,6 +370,9 @@ def _run_scan(inputs, deadline, cancellation, *, options=None, candidate_files=N
             child_directory(), directory, deadline,
             cancellation=_Cancellation(cancellation),
         )
+        if ((options or {}).get("require_cleanup") and run["pid"] is not None
+                and run["domain_empty"] is not True):
+            return {"status": "cleanup_unverified"}
         if run["status"] == "completed":
             if handoff:
                 result = _read_private_object(directory / "result.txt")
@@ -400,7 +415,23 @@ def scan_l0(inputs, deadline, cancellation, *, options=None, candidate_files=Non
 
 def scan_handoff(inputs, deadline, cancellation, *, options):
     """Run L0 gatekeeper in handoff mode for L1 admission without writing static sidecars."""
-    return _run_scan(inputs, deadline, cancellation, options=options)
+    result = _run_scan(inputs, deadline, cancellation, options=options)
+    if result is not None or not options.get("require_cleanup"):
+        return result
+    base, candidate, baseline_id, snapshot_id, version = inputs
+    try:
+        if (candidates.identity(base) != baseline_id
+                or candidates.identity(candidate) != snapshot_id):
+            return {"status": "input_changed"}
+    except (OSError, ValueError):
+        return {"status": "input_changed"}
+    return {
+        "handoff_version": l1_gate.HANDOFF_VERSION, "raw_status": "INCOMPLETE",
+        "attempt_id": options["attempt_id"], "workload_id": options["workload_id"],
+        "baseline_id": baseline_id, "snapshot_id": snapshot_id, "rules_version": version,
+        "deadline": deadline, "completed_at": time.time(), "findings": [],
+        "status": "scan_incomplete", "cleanup_verified": True,
+    }
 
 
 def reap_abandoned(root):
@@ -489,6 +520,8 @@ def retain_record(root, pending, *, candidate_files=None):
     if PRE_CHECK not in pending:
         return
     pc = pending[PRE_CHECK]
+    if pc.get("candidate_pre_check") == _screening.LEVEL:
+        return
     settled = pc.get("phase") == "settled" or (
         "phase" not in pc and "assessment" in pending
     )
@@ -507,7 +540,7 @@ def retain_record(root, pending, *, candidate_files=None):
 
 def repair_reports(root, plan, state):
     """Rebuild missing terminal pre_check_report.json files for settled attempts."""
-    if not enabled(plan):
+    if not enabled(plan) or effective_level(plan) == _screening.LEVEL:
         return
     candidates_list = []
     for bucket in ("rounds", "attempts", "unrun_attempts"):
@@ -600,7 +633,7 @@ def sanitize_record(record: dict) -> dict:
     return {
         **record,
         PRE_CHECK: {
-            "candidate_pre_check": "l1",
+            "candidate_pre_check": pc.get("candidate_pre_check", "l1"),
             "verdict": pc["verdict"],
             "feedback": pc["feedback"],
             "pre_check_status": _pre_check_stage_label("l1", pc["verdict"]),

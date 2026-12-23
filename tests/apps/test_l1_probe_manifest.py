@@ -232,3 +232,35 @@ def test_benchmark_cli_uses_frozen_python_in_device_allocation(
     assert receipt["cleanup_verified"] is True
     assert receipt["evidence"]["reason"] == "device_scheduler_failed"
     assert result["pre_check"]["verdict"] == "INCONCLUSIVE"
+
+
+def test_multistage_benchmark_gap_consumes_one_round_without_adoption(
+    tmp_path, capsys, monkeypatch,
+):
+    from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
+    from inferrsi.harness.manager import _static_round
+
+    task = _make_benchmark_task(tmp_path, monkeypatch)
+    root = tmp_path / "session"
+    _start_benchmark_cli(task, root, capsys, [
+        "--candidate-pre-check", "multistage", "--candidate-target-path", "kernels/op.py",
+    ])
+    candidate = root / "work/candidate.py"
+    candidate.write_text("FACTOR = 2\n")
+    scans = []
+    scan = _static_round.scan_handoff
+
+    def observe(*args, **kwargs):
+        scans.append(1)
+        return scan(*args, **kwargs)
+
+    monkeypatch.setattr(_static_round, "scan_handoff", observe)
+    assert main(["benchmarks", "session", "round", "--session", str(root),
+                 "--candidate", str(candidate), "--hypothesis", "change the operator"]) == 0
+    state = json.loads((root / "state.json").read_bytes())
+    record, = state["rounds"]
+    assert scans == [1] and record["execution"]["status"] == "completed"
+    assert record["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert record["assessment"]["score"] is None and state["best"]["kind"] == "baseline"
+    assert not (root / record["path"] / "pre_check_report.json").exists()
+    assert replay_screening_attempt_evidence(root, record["path"])["status"] == "verified"

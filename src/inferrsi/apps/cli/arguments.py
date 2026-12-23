@@ -282,12 +282,12 @@ def _optimization_start(start, *, project):
     start.add_argument("--rounds", type=int, required=True)
     start.add_argument("--max-minutes", type=float, required=True)
     start.add_argument("--evaluation-timeout-seconds", type=float, required=True)
-    start.add_argument("--candidate-pre-check", choices=("l0", "l1"), default=None,
-                       help="Run candidate pre-check gate (l0 static or l0->l1 runtime)")
+    start.add_argument("--candidate-pre-check", choices=("l0", "l1", "multistage"), default=None,
+                       help="Choose static, legacy runtime or multistage candidate screening")
     start.add_argument("--l1-probe-timeout-seconds", type=float,
-                       help="L1 runtime probe wall-clock budget per candidate (default 120)")
+                       help="L1 or S2 runtime probe wall-clock budget per candidate (default 120)")
     start.add_argument("--l1-probe-manifest", type=Path, metavar="PATH",
-                       help="Freeze a private device probe manifest for --candidate-pre-check=l1")
+                       help="Freeze a private device probe manifest for l1 or multistage")
     start.add_argument("--candidate-static-check", action=argparse.BooleanOptionalAction,
                        default=False,
                        help="Check retained candidate snapshots before runtime evaluation")

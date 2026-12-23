@@ -15,6 +15,7 @@ from inferrsi.harness.evaluator._operator_diff import (
     SEEDS,
     IncorrectResult,
     check_probe,
+    probe_inputs,
     readback,
     validate_config,
 )
@@ -47,9 +48,12 @@ def probe(operator, count=257):
             _capture(attempt / f"{phase}-{count}{suffix}.bin", b"".join(observed))
         return observed
 
-    expected = None if phase == "reference" else check_probe(config, count, reference)
+    inputs = probe_inputs(config, count)
+    expected = None if phase == "reference" else check_probe(
+        config, count, reference, inputs=inputs,
+    )
     try:
-        check_probe(config, count, capture, expected, timed=timed)
+        check_probe(config, count, capture, expected, timed=timed, inputs=inputs)
     except IncorrectResult:
         if timed:
             _capture(attempt / f"{phase}-{count}.bin", b"".join(observed))

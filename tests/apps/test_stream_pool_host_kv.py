@@ -115,6 +115,24 @@ def trees(tmp_path):
     return source, project
 
 
+def test_unchanged_modules_are_extracted_once(trees, monkeypatch):
+    source, project = trees
+    extracted = []
+    extract = kv.kv_scope._host_functions
+
+    def observe(module, original=None):
+        extracted.append(module)
+        return extract(module, original)
+
+    monkeypatch.setattr(kv.kv_scope, "_host_functions", observe)
+    edit(project, "block_pool", "return blocks", "return list(blocks)")
+    targets = {}
+    monkeypatch.setattr(kv, "compile", lambda *_a, **_k: pytest.fail("recompiled"), raising=False)
+    assert len(kv.admit(source, project, targets=targets)) == 1
+    assert targets == {"vllm/v1/core/block_pool.py": [3]}
+    assert len(extracted) == len(kv.SCOPE) + 1
+
+
 def test_multi_admission_freezes_all_changed_bytes(trees):
     source, project = trees
     assert not kv.admit(source, project)

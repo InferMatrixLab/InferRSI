@@ -27,7 +27,8 @@ def index_history(report: dict) -> dict:
                 and (session["status"] == "observed" or not records), "session.records")
         item = {k: session[k] for k in (
             "session_id", "protocol_id", "reference_epoch", "binding", "request_indices",
-            "status", "gaps", "pool_gaps", "accepted_attempt_ids", "root", "conflict_key",
+            "status", "gaps", "pool_gaps", "pool_receipts", "accepted_attempt_ids", "root",
+            "conflict_key",
         ) if k in session}
         item["records"] = []
         for record in records:
