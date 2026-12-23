@@ -269,8 +269,15 @@ def assert_installed_feedback(skills, tmp_path, monkeypatch):
     git("init", "-q", "-b", "main")
     git("config", "user.name", "Example Contributor")
     git("config", "user.email", "contributor@example.invalid")
-    git("commit", "--allow-empty", "-qm", "Synthetic base")
+    (repo / records / "README.md").write_text("Run records\n", encoding="utf-8")
+    other = (repo / records).parent / "other-run"
+    other.mkdir()
+    (other / "report.md").write_text("Unrelated run\n", encoding="utf-8")
+    git("add", "trace")
+    git("commit", "-qm", "Synthetic base")
     git("update-ref", "refs/remotes/inferrsi-record-upstream/main", "HEAD")
+    git("sparse-checkout", "set", records)
+    assert not other.exists()
     git("switch", "-qc", f"codex/optimization-record/{record_id}")
     git("remote", "add", "origin", "https://github.com/example-user/InferRSI.git")
     blocked = run(repo, "feedback", "prepare", delivery, repo)
@@ -282,7 +289,10 @@ def assert_installed_feedback(skills, tmp_path, monkeypatch):
     preview = json.loads(reviewed.stdout)
     assert preview["repository"] == "InferMatrixLab/InferRSI"
     assert len(preview["files"]) == 4 and preview["review_digest"]
-    assert all(path.startswith(f"{records}/{record_id}/") for path in preview["files"])
+    scoped = git("diff", "--cached", "--name-only", "--", f"{records}/{record_id}")
+    assert scoped.decode().splitlines() == sorted(preview["files"])
+    for path, digest in preview["files"].items():
+        assert hashlib.sha256(git("show", f":{path}")).hexdigest() == digest
     denied = run(repo, "feedback", "publish", record_id, "--approved-review", "not-approved")
     assert denied.returncode == 2 and "requires authorization" in denied.stderr
     assert git("rev-parse", "HEAD") == git("rev-parse", "main")
