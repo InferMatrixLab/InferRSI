@@ -55,6 +55,18 @@ hardware, credentials, publication and rollout decisions outside this check.
    Supply resolved isolation identities and independent attestations. These
    checks validate their consistency and cannot observe hidden client state.
 
+Keep each batch in its original order, including the `registration` returned
+on every `Assignment`. It records the size, seed, shared conditions and a
+deterministic digest of the ordered pairs and first arms with that seed.
+Retain the complete typed records when saving and restoring them. Audit each
+stratum separately, even if another batch used the same time limit.
+
+The digest detects a change relative to the retained registration. It cannot
+authenticate the records or distinguish a newly frozen replacement from the
+original without the external record. Never freeze the surviving rows to
+repair a missing assignment. Replay ledgers without a registration at the
+revision that produced them.
+
 ## Blind the actual answer
 
 An independent verifier retains the public answer bytes and the claim-to-source
@@ -103,8 +115,17 @@ actionable advice, wrong versions and factual conflicts count as exposure.
 A missing citation fails support. An implicit switch that cannot be checked
 stays unknown. Preserve competing options as options.
 
-`audit.audit` checks both start and end against the frozen client observations.
-It joins by assigned pair and arm. Report missing and contaminated assignments
+`audit.audit` first verifies the complete registration, including the seeded
+order, and uses its common deadline for all trials. A missing registration,
+mixed batches or changed, missing or reordered assignments raise `ValueError`
+before scoring. For example, combining 60 s and 120 s batches is invalid in
+either order. A 90 s answer in the latter batch remains on time when that
+batch is audited separately.
+
+Given a valid ledger, audit joins observations by assigned pair and arm and
+checks both endpoints against the frozen probes. Preserve the assignment
+when a log is missing. Its wait spans zero to the registered deadline and
+the report has `comparable=False`. Report missing and contaminated trials
 without replacing them. Complete logs with no answer, including startup or
 installation failure, give zero completion and zero exposure. Missing logs
 allow both. Zero-call B remains B. Stop causal interpretation on lost
