@@ -294,6 +294,69 @@ def test_builtin_subclass_iterators_are_never_called(lab, container):
     assert hidden.run(1) == 2
 
 
+class _SlottedHolder:
+    __slots__ = ("payload", "alias", "cycle")
+
+    def __init__(self, payload):
+        self.payload = self.alias = payload
+        self.cycle = self
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+def test_slotted_holder_samples_shared_children_once_and_skips_modules(lab, rollback):
+    from inferrsi.box.kernel.journal import walk_containers
+
+    class PrivateModule(ModuleType):
+        __slots__ = ("payload",)
+
+    box, _, mod, _, state = lab
+    hidden = PrivateModule("private")
+    hidden.payload = {}
+    child = []
+    mod.holder = _SlottedHolder(child)
+    sampled = [obj for obj, _ in walk_containers([mod.holder, hidden], instances=[])]
+    assert len(sampled) == 1 and sampled[0] is child
+    state.fail = rollback
+    result = box.install(candidate(box, mod))
+    assert result["code"] == ("rolled_back" if rollback else "ok")
+    if not rollback:
+        assert box.uninstall()["code"] == "ok"
+    assert not box.isolated and child == []
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+@pytest.mark.parametrize("kind", ["dict", "list", "set", "instance"])
+def test_slotted_holder_detects_unjournaled_mutation(lab, kind, rollback, monkeypatch):
+    box, _, mod, _, _ = lab
+
+    class Child:
+        pass
+
+    child = {"dict": dict, "list": list, "set": set, "instance": Child}[kind]()
+    mod.holder = _SlottedHolder(child)
+    original_apply = ManagedModule.apply
+    writes = []
+
+    def apply(self, plan, source, journal, run):
+        original_apply(self, plan, source, journal, run)
+        if kind == "dict":
+            child["key"] = 1
+        elif kind == "list":
+            child.append(1)
+        elif kind == "set":
+            child.add(1)
+        else:
+            child.changed = True
+        writes.append(kind)
+        if rollback:
+            raise RuntimeError("injected failure after an unjournaled write")
+
+    monkeypatch.setattr(ManagedModule, "apply", apply)
+    result = box.install(candidate(box, mod))
+    assert writes == [kind]
+    assert result["code"] == "in_doubt" and box.isolated
+
+
 def test_failed_reset_cannot_certify_nested_existing_state(lab):
     box, _, mod, root, state = lab
 
