@@ -735,6 +735,8 @@ def _prepare_scoped_knowledge(
     selection = {"method": request["relevance_method"], "ranking_applied": action == "find",
                  "state": "applied" if action == "find" else "explicit_ids",
                  "ranking_policy": request["ranking_policy"]}
+    if action == "find" and request.get("search_mode") == "ripgrep":
+        selection.update(ranking_applied=False, state="unranked")
     observation = {"schema_version": 1, "entrypoint": action, "calls": [action],
                    "request": request, "selection": selection, "display": display,
                    "counts": {"matched": display.get("matched"), "returned": len(items)},

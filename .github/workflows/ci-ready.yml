@@ -115,6 +115,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - name: Require ripgrep for knowledge assistant tests
+        run: |
+          if ! command -v rg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ripgrep
+          fi
+          rg --version
       - name: Install dev deps
         run: python -m pip install -e ".[dev]"
       # Sample the temp filesystem without walking the parallel test tree or
