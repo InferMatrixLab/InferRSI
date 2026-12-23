@@ -371,6 +371,13 @@ unsharded collection, rejects missing, repeated or misplaced items and runs the
 serial suite on its own runner. The separate architecture check remains advisory.
 This trades extra runner starts and collection work for shorter elapsed time.
 
+The reference collection and serial pass use native Python assertions with
+`PYTHONOPTIMIZE=0`. Both passes import the full suite, so enabling pytest's
+assertion rewriting in either one would rewrite every test module on the
+summary runner. Serial failures retain the traceback and explicit assertion
+messages. To see pytest's expanded comparisons, rerun `pytest -m serial`
+locally. Parallel workers keep the default assertion rewriting.
+
 The ready `host-compatibility` jobs on Windows and macOS are **advisory and
 non-blocking**. They continue to run the selected host tests and installed-wheel
 checks and retain available logs and artifacts, with job-level

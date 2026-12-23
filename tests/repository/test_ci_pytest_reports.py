@@ -79,6 +79,8 @@ def test_real_pytest_reports_preserve_exit_status(tmp_path, workflow, job, name,
     environment = dict(
         os.environ, RUNNER_TEMP=reports.as_posix(), PYTEST_DEBUG_TEMPROOT=tmp_path.as_posix(),
     )
+    if report == "serial":
+        environment["PYTHONOPTIMIZE"] = "1"
     for key in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS", "PYTHONPATH"):
         environment.pop(key, None)
     if report == "parallel":

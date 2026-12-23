@@ -198,7 +198,7 @@ jobs:
       - name: Verify parallel execution against unsharded collection
         id: coverage
         if: ${{ !cancelled() && steps.reports.outcome == 'success' }}
-        run: python -m tests.repository.ready_shards "$RUNNER_TEMP/parallel-reports"
+        run: PYTHONOPTIMIZE=0 python -m tests.repository.ready_shards "$RUNNER_TEMP/parallel-reports"
       - name: Ruff
         run: ruff check src tests tools
       - name: Architecture anchor drift (advisory)
@@ -209,7 +209,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: bash
         run: >-
-          pytest -rs -m serial --durations=30
+          PYTHONOPTIMIZE=0 pytest -rs -m serial --assert=plain --durations=30
           --junitxml="$RUNNER_TEMP/pytest-serial.xml"
           2>&1 | tee "$RUNNER_TEMP/pytest-serial.log"
       - name: Retain serial test reports

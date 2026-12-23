@@ -109,7 +109,7 @@ class Reference:
 if __name__ == "__main__":
     reference = Reference()
     status = pytest.main(
-        ["--collect-only", "-qq", "-m", "not serial", "--deselect", ANCHOR],
+        ["--collect-only", "--assert=plain", "-qq", "-m", "not serial", "--deselect", ANCHOR],
         plugins=[reference],
     )
     if status:
