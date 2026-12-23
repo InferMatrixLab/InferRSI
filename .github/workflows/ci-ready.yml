@@ -44,6 +44,8 @@ jobs:
           env -u PYTHONPATH INFERRSI_CHECKOUT_RESOURCES="$GITHUB_WORKSPACE/src/inferrsi" INFERRSI_SESSION_LOCK_PROBE="$GITHUB_WORKSPACE/tests/harness/session_lock_probe.py" INFERRSI_PRE_CHANGE_SESSIONS="$GITHUB_WORKSPACE/tests/fixtures/optimization-session" "$RUNNER_TEMP/wheel-env/bin/python" -I check_installed.py
 
   pytest-shards:
+    # ready_for_review starts a fresh run, even when the head has not changed.
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     permissions:
       contents: read
     strategy:
@@ -108,9 +110,11 @@ jobs:
         run: df -B1 --output=size,used,avail "${TMPDIR:-/tmp}"
 
   full-check:
-    # Keep the two required check names. A failed dependency must never skip this gate.
+    # A skipped draft must never publish either required full-check name.
+    # For review and merge groups, run even if a shard fails or is cancelled.
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'deferred-on-draft' || 'full-check' }} (${{ matrix.python }})
     needs: pytest-shards
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     permissions:
       contents: read
     strategy:
