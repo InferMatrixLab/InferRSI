@@ -191,7 +191,7 @@ def prepare(args):
             "max_loss_pct": plan["max_loss_pct"], "threshold_source": plan["threshold_source"],
             "quality_mode": mode, "output_gates": gates, "generation_mode": generation_mode,
             **({"require_vbench": required} if required is not None else {}),
-            "quality_order": "after_performance", "quality_key": "quality_passed",
+            "quality_order": "after_performance_pass", "quality_key": "quality_passed",
             "quality_benchmark": "vbench-fixed-target-v1",
             "quality_command": quality_command, "validation_budget": budget,
             "sequential": plan.get("sequential"),

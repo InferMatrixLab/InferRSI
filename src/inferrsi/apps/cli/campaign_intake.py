@@ -251,7 +251,10 @@ def _plan_stages(plan):
 
 
 def _stage_box_state(stage):
-    if not any(key.startswith("box_") for key in stage):
+    box = {key for key in stage if key.startswith("box_")}
+    if not box or (stage.get("cold_device_lease") and box == {"box_zygote", "box_resident"}
+                   and all(isinstance(stage[name], dict) and set(stage[name]) == {"enabled"}
+                           and stage[name]["enabled"] is False for name in box)):
         return None
     raw_mode = stage.get("box_enrollment_mode")
     if "box_adapter" in stage:
@@ -450,7 +453,7 @@ def _freeze_box_round(args, staged, plan):
     from ...harness.executor.serving.box_resident import ROUND_PROFILE_PATH
     from ...harness.executor.serving.box_search import qualified_runtime_box_adapter
     from ...harness.records.atomic_json import atomic_write_json
-    from . import _box_search_profile
+    from . import box_search_profile
 
     settings = plan["evaluation_settings"]
     anchor = {"protocol_path": "frozen/protocol", "conditions": settings["conditions"]}
@@ -469,14 +472,22 @@ def _freeze_box_round(args, staged, plan):
     else:
         if "box_adapter" in settings:
             return _blocked("conflicting_box_enrollment_policy")
-        profile = _box_search_profile(args.box_profile)
+        profile = box_search_profile._box_search_profile(args.box_profile)
 
     config = {"registration": (settings["box_adapter"].get("qualified_registration")
                                if dynamic else profile.registration)}
     if profile.native_serve is not None:
-        config["native_tensor_parallel_size"] = profile.native_serve["engine_args"].get(
-            "tensor_parallel_size", 1,
-        )
+        if "pd" in profile.native_serve:
+            from ...harness.executor.serving.pd_search import normalize_pd_plan
+
+            config["pd_ranks"] = {
+                name: {"role": role, "ranks": len(row["devices"])}
+                for name, role, row in normalize_pd_plan(profile.native_serve["pd"])
+            }
+        else:
+            config["native_tensor_parallel_size"] = profile.native_serve["engine_args"].get(
+                "tensor_parallel_size", 1,
+            )
     if dynamic:
         config["adapter"] = json.loads(json.dumps(asdict(profile)))
         for name in ("modules", "conditions_digest", "protocol_digest"):

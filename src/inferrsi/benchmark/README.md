@@ -14,8 +14,12 @@ delivers Knowledge context where the workflow calls for it.
   exposes `AssessmentService` to assess fixed retained evidence offline.
 - [`external/`](external/) reads [Φ-Bench](external/phibench.py) and
   [OpenRSI](external/openrsi.py) task packages and judges their graders' output;
-  Apps runs them with `inferrsi benchmarks external`.
+  Apps runs them with `inferrsi benchmarks external`. For
+  [RSIBench-Infra Lite](external/rsibench_infra.py), Apps only lists tasks and
+  previews configurations. The Python reader checks existing trial files offline.
   See [public benchmarks](../../../docs/benchmarks/public-benchmarks.md).
+- [`paired_agent/`](paired_agent/) checks [offline paired comparisons](../../../docs/benchmarks/paired-agent-protocol.md)
+  of native tools and optional knowledge lookup. It accepts recorded observations only.
 - [`metrics.py`](metrics.py) reads and validates trial metrics. Task packages
   supply their own workload semantics and correctness rules.
 - [`video_quality.py`](video_quality.py) and

@@ -169,10 +169,25 @@ def validate_service_conditions(conditions):
     service_io.no_fingerprints(conditions)
 
 
+def cold_device(settings):
+    """A single attempt must own the device across the probe-to-service restart."""
+    if "cold_device_lease" not in settings:
+        return None
+    device = settings["cold_device_lease"]
+    if not isinstance(device, str) or not device.strip():
+        raise ValueError("Expected a cold device lease identity")
+    for name in ("box_zygote", "box_resident"):
+        option = settings.get(name)
+        if not isinstance(option, dict) or option.get("enabled") is not False:
+            raise ValueError(f"Cold device precheck requires explicit {name} opt-out")
+    return device
+
+
 def validate_service_settings(
     settings, *, new_campaign=False, staged=False, require_reference_guard=False,
 ):
     service_io.no_fingerprints(settings)
+    cold_device(settings)
     if "reference_guard" in settings:
         validate_reference_guard(settings["reference_guard"], allow_disabled_without_intake=True)
     elif require_reference_guard:

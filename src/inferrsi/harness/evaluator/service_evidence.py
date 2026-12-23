@@ -107,13 +107,14 @@ def service_choice(pending, execution):
     }
 
 
-def service_reference_result(root, directory, plan, job, result):
+def service_reference_result(root, directory, plan, job, result, *, operator=None):
     """Verify cleanup independently of the quality and performance receipts."""
     assessment = result.get("assessment") or {}
     if (isinstance(assessment, dict)
             and assessment.get("reason") == reference_guard.REFERENCE_CHECK_UNAVAILABLE):
         cleaned = (result.get("cleanup_verified") is True and not evaluation_reason(
             root, plan, {**job, "execution": result, "assessment": assessment},
+            operator=operator,
         ))
         return cleaned, False
     try:
@@ -141,7 +142,8 @@ def service_reference_result(root, directory, plan, job, result):
             ("fixed_checks_satisfied", "quality_gate_not_met")
         )
         and not evaluation_reason(
-            root, plan, {**job, "execution": result, "assessment": assessment}
+            root, plan, {**job, "execution": result, "assessment": assessment},
+            operator=operator,
         )
     )
     return cleaned, valid
@@ -215,6 +217,27 @@ def _box_ready(root, plan, record, execution, ready, receipt):
     windows = box["drain_window_verification"]
     stages = windows["stages"]
     native_ranks = plan["box_round"].get("native_tensor_parallel_size")
+    pd_ranks = plan["box_round"].get("pd_ranks")
+    valid_pd_ranks = (
+        isinstance(pd_ranks, dict)
+        and bool(pd_ranks)
+        and all(
+            isinstance(name, str)
+            and bool(name)
+            and isinstance(info, dict)
+            and set(info) == {"role", "ranks"}
+            and info["role"] in ("prefill", "decode")
+            and type(info["ranks"]) is int
+            and info["ranks"] > 0
+            for name, info in pd_ranks.items()
+        )
+        and any(info["role"] == "prefill" for info in pd_ranks.values())
+        and any(info["role"] == "decode" for info in pd_ranks.values())
+    )
+    if native_ranks is not None and pd_ranks is not None:
+        return False
+    if pd_ranks is not None and not valid_pd_ranks:
+        return False
     native_http = windows["mode"] == "native_vllm_pause"
     adapter = plan["box_round"].get("adapter")
     if adapter is not None:
@@ -224,7 +247,7 @@ def _box_ready(root, plan, record, execution, ready, receipt):
         witnesses = box["check"]["details"]["witnesses"]
         if (
             not native_http
-            or type(native_ranks) is not int
+            or (type(native_ranks) is not int and not valid_pd_ranks)
             or plan["evaluation_settings"]["box_adapter"].get("qualified_registration")
             != plan["box_round"]["registration"]
             or not isinstance(runtime_targets, dict)
@@ -237,12 +260,82 @@ def _box_ready(root, plan, record, execution, ready, receipt):
             or box.get("runtime_targets") != runtime_targets
             or not all(
                 witnesses.get(f"{module}:{target}", {}).get(
-                    "policy_satisfied" if native_ranks > 1 else "hit"
+                    "policy_satisfied" if (valid_pd_ranks or native_ranks > 1) else "hit"
                 ) is True
                 for module, targets in runtime_targets.items() for target in targets
             )
         ):
             return False
+    if pd_ranks is not None:
+        workers = box.get("workers")
+        check = box["check"]["details"]
+        pd_processes = box.get("pd_processes")
+        expected_slots = [
+            (side, rank)
+            for side, info in pd_ranks.items()
+            for rank in range(info["ranks"])
+        ]
+        if (
+            not native_http
+            or not isinstance(workers, list)
+            or len(workers) != len(expected_slots)
+            or [(w.get("side"), w.get("rank")) for w in workers] != expected_slots
+            or not isinstance(pd_processes, dict)
+            or set(pd_processes) != set(pd_ranks)
+            or any(
+                not isinstance(proc, dict)
+                or type(proc.get("pid")) is not int
+                or proc["pid"] <= 0
+                or type(proc.get("process_group_id")) is not int
+                or proc["process_group_id"] <= 0
+                or not isinstance(proc.get("workers"), list)
+                or [(w.get("rank"), w.get("pid")) for w in proc["workers"]]
+                != [(w.get("rank"), w.get("pid")) for w in workers if w.get("side") == side]
+                for side, proc in pd_processes.items()
+            )
+            or box["check"]["code"] != "ok"
+            or box["check"]["identity"] != identity
+            or windows["control_plane"] != "native_http"
+            or windows["check_transaction_id"] != box["check"]["transaction_id"]
+            or check.get("witness_policy") != "all_ranks"
+            or not check.get("kv_handoff_witness")
+        ):
+            return False
+        pids = {worker.get("pid") for worker in workers}
+        owner_pids = {proc["pid"] for proc in pd_processes.values()} | {owner["pid"]}
+        if (
+            len(pids) != len(expected_slots)
+            or any(type(pid) is not int or pid <= 0 or pid in owner_pids for pid in pids)
+            or any(
+                check["participants"]
+                .get(f"{worker['side']}/workers/rank0:{worker['rank']}", {})
+                .get("pid")
+                != worker["pid"]
+                for worker in workers
+            )
+        ):
+            return False
+        if adapter is not None:
+            switches = box.get("measurement_instrumentation")
+            reset_items = box["evaluation_reset"]["details"]["reset_items"]
+            if (
+                not isinstance(switches, list)
+                or len(switches) != len(workers)
+                or any(
+                    not isinstance(switch, dict)
+                    or switch.get("side") != worker["side"]
+                    or type(switch.get("rank")) is not int
+                    or type(switch.get("pid")) is not int
+                    or switch.get("enabled") is not False
+                    or switch.get("identity") != identity
+                    or type(switch["identity"]["generation"]) is not int
+                    or switch.get("rank") != worker["rank"]
+                    or switch.get("pid") != worker["pid"]
+                    or switch.get("reset_items") != reset_items
+                    for switch, worker in zip(switches, workers)
+                )
+            ):
+                return False
     if native_ranks is not None:
         workers = box["workers"]
         check = box["check"]["details"]
@@ -373,7 +466,18 @@ def _box_warmup_skipped(root, plan) -> bool:
     return type(data.get("warmup_requests")) is int and data["warmup_requests"] == 0
 
 
-def evaluation_reason(root, plan, record):
+def cold_operator_matches(settings, ready):
+    if "verify_cold_operator" not in settings:
+        return True
+    match = ready.get("operator_match")
+    lease = settings.get("cold_device_lease")
+    if (settings["verify_cold_operator"] is not True or type(match) is not bool
+            or not lease or settings["conditions"]["effective_config"]["lease"] != lease):
+        raise ValueError("Unverified cold operator load")
+    return match
+
+
+def evaluation_reason(root, plan, record, *, operator=None):
     """Recheck the required receipts and gates for a reference, candidate or final run."""
     execution, assessed = record["execution"], record["assessment"]
     try:
@@ -415,24 +519,36 @@ def evaluation_reason(root, plan, record):
         if expected["effective_config"] != config or actual_config != config:
             return "unverifiable_selected_configuration"
 
+        cold = plan["evaluation_settings"].get("verify_cold_operator") is True
+        if cold:
+            frozen = plan["evaluation_settings"]["conditions"]["effective_config"]
+            if operator is None or config != frozen:
+                return "unverifiable_evaluation_evidence"
+            operator.verify_protocol(plan["evaluation_settings"])
+            protocol = service_io.safe_path(root, record["protocol_path"])
+
         def receipt(stage):
             path = service_io.safe_path(directory, "execution/" + stage + "/result.json")
             doc = service_io.read(path)
             if doc.get("binding") != expected:
                 raise ValueError("Incompatible stage binding")
+            if cold:
+                operator.verify_stage(directory, execution, stage, doc)
             return doc
 
         if service.refresh_final_baseline(plan) and record["role"] == "final":
             job = final_baseline_job(plan, record)
             child = service_io.safe_path(root, job["path"])
             run = service_io.read(service_io.safe_path(child, "execution/execution.json"))
-            _, valid = service_reference_result(root, child, plan, job, run)
+            _, valid = service_reference_result(root, child, plan, job, run, operator=operator)
             if not valid or execution.get("final_baseline") != service_choice(job, run):
                 return "unverifiable_final_baseline"
 
         precheck_path = service_io.safe_path(directory, "execution/precheck/result.json")
         precheck = service_io.read(precheck_path)
         if assessed["reason"] == "functional_check_rejected":
+            if cold:
+                operator.verify_precheck(directory, execution, precheck, protocol)
             status = precheck.get("status")
             rejected = status == "candidate_failure" or (
                 status == "completed" and precheck.get("passed") is False
@@ -462,6 +578,9 @@ def evaluation_reason(root, plan, record):
         ):
             return "unverifiable_evaluation_evidence"
         if execution.get("evaluation_path") == "box":
+            if cold:
+                return "unverifiable_evaluation_evidence"
+            matches = True
             if not _box_ready(root, plan, record, execution, ready, receipt):
                 return "unverifiable_box_activation"
         else:
@@ -474,8 +593,15 @@ def evaluation_reason(root, plan, record):
                     return "unverifiable_evaluation_evidence"
             else:
                 owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
+            matches = cold_operator_matches(plan["evaluation_settings"], ready)
+            if cold:
+                evidence = operator.verify_precheck(directory, execution, precheck, protocol)
+                operator.verify_service(
+                    directory, execution, ready, evidence, receipt("stop"), owner,
+                )
             if (
-                not service.service_ready(ready, revision=expected["revision"], pid=owner["pid"])
+                not service.service_ready(ready, revision=expected["revision"], pid=owner["pid"],
+                                          expected=matches)
                 or ready.get("loaded_root") != owner["cwd"]
                 or any(owner.get(k) != v for k, v in expected.items())
             ):
@@ -483,6 +609,21 @@ def evaluation_reason(root, plan, record):
         settings = plan["evaluation_settings"]
         role = record["role"]
         sampling = settings["sampling"][role]
+        if not matches:
+            steps = {s["id"]: s for s in execution["steps"]}
+            if (assessed["reason"] != "cold_operator_mismatch" or assessed["verdict"] != "FAIL"
+                    or execution["measurements"] is not None
+                    or any(s["status"] != "skipped" for s in steps.values()
+                           if s["id"].startswith(("warmup", "measure", "quality", "profile")))):
+                return "unverifiable_evaluation_evidence"
+            return None
+        if assessed["reason"] == "cold_operator_mismatch":
+            return "unverifiable_evaluation_evidence"
+        if cold:
+            failed = assessed["reason"] == "cold_operator_incorrect"
+            operator.verify_probes(directory, config, execution, receipt, sampling, failed=failed)
+            if failed:
+                return None if assessed["verdict"] == "FAIL" else "unverifiable_evaluation_evidence"
         for i in range(sampling["warmups"]):
             if receipt(f"warmup-{i + 1:03d}").get("status") != "completed":
                 return "unverifiable_evaluation_evidence"
@@ -516,6 +657,8 @@ def evaluation_reason(root, plan, record):
                     return "unverifiable_evaluation_evidence"
             else:
                 quality = receipt("quality")
+                if cold:
+                    operator.verify_quality(directory, config, quality)
             if quality.get("status") == "candidate_failure":
                 score, passed = None, False
             elif reference_path or quality.get("status") == "completed":
@@ -566,7 +709,7 @@ def _reference_records(state):
                 }
 
 
-def service_references_reason(root, plan, state, *references):
+def service_references_reason(root, plan, state, *references, operator=None):
     """Check the accepted reference chain once per run, including its original measurements."""
     records = {r["attempt_id"]: r for r in _reference_records(state)}
     remaining = [ref for ref in references if ref is not None]
@@ -600,7 +743,7 @@ def service_references_reason(root, plan, state, *references):
             return "incompatible_selected_conditions"
         if ref["attempt_id"] in verified:
             continue
-        reason = evaluation_reason(root, plan, record)
+        reason = evaluation_reason(root, plan, record, operator=operator)
         if reason:
             return reason
         verified.add(ref["attempt_id"])
@@ -608,13 +751,13 @@ def service_references_reason(root, plan, state, *references):
     return None
 
 
-def service_settlement_reason(root, plan, state, record):
+def service_settlement_reason(root, plan, state, record, *, operator=None):
     """Recheck the evidence needed to settle this attempt's verdict."""
     kind = record["kind"]
     assessed = record["assessment"]
     if (kind in ("baseline", "round")
             and assessed["reason"] in reference_guard.REFERENCE_BLOCK_REASONS):
-        return evaluation_reason(root, plan, record)
+        return evaluation_reason(root, plan, record, operator=operator)
     if kind not in ("baseline", "round", "final") or assessed["verdict"] not in ("PASS", "FAIL"):
         return None
     if (kind == "round" and assessed["verdict"] == "FAIL"
@@ -623,13 +766,15 @@ def service_settlement_reason(root, plan, state, record):
             and record["execution"].get("status") == "not_started"):
         return None
     if assessed["reason"] == "functional_check_rejected" and kind != "final":
+        if plan["evaluation_settings"].get("verify_cold_operator") is True:
+            return evaluation_reason(root, plan, record, operator=operator)
         return None
-    reason = evaluation_reason(root, plan, record)
+    reason = evaluation_reason(root, plan, record, operator=operator)
     if reason:
         return reason
     if kind == "baseline":
         return None
     selected = state["best"] if kind == "final" else None
     return service_references_reason(
-        root, plan, state, record["parent"], record["initial"], selected
+        root, plan, state, record["parent"], record["initial"], selected, operator=operator,
     )

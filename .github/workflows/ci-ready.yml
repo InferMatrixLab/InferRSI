@@ -13,6 +13,8 @@ concurrency:
 
 jobs:
   installed-package:
+    # Keep the previous grading job's fail-safe across wheel smoke and grading.
+    timeout-minutes: 40
     permissions:
       contents: read
     strategy:
@@ -43,92 +45,14 @@ jobs:
           export INFERRSI_SKILL_INVENTORY="$RUNNER_TEMP/skills.json"
           env -u PYTHONPATH INFERRSI_CHECKOUT_RESOURCES="$GITHUB_WORKSPACE/src/inferrsi" INFERRSI_SESSION_LOCK_PROBE="$GITHUB_WORKSPACE/tests/harness/session_lock_probe.py" INFERRSI_PRE_CHANGE_SESSIONS="$GITHUB_WORKSPACE/tests/fixtures/optimization-session" "$RUNNER_TEMP/wheel-env/bin/python" -I check_installed.py
 
-  full-check:
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["3.10", "3.11"]
-    runs-on: ubuntu-latest
-    # Python 3.10 and 3.11 legs take ~20-32 minutes today (40 is a runaway bound, not a performance gate); unmatched legs fail-safe at 30.
-    timeout-minutes: ${{ (matrix.python == '3.10' || matrix.python == '3.11') && 40 || 30 }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - name: Install dev deps
-        run: python -m pip install -e ".[dev]"
-      - name: Ruff
-        run: ruff check src tests tools
-      - name: Architecture anchor drift (advisory)
-        continue-on-error: true
-        run: python -m pytest -q tests/repository/test_architecture_anchors.py::test_architecture_anchors_resolve_to_existing_sources_and_checks
-      # Sample the temp filesystem without walking the parallel test tree or
-      # adding commands to the pytest pipelines whose exit status we preserve.
-      - name: Temp filesystem bytes before parallel pytest
-        continue-on-error: true
-        run: df -B1 --output=size,used,avail "${TMPDIR:-/tmp}"
-      - name: Sample runner counters before parallel pytest
-        id: runner-start
-        continue-on-error: true
-        run: python -I -B tests/repository/ready_runner_counters.py
-      - name: Tests (smoke + unit)
-        id: parallel-tests
-        # Four workers match the standard runner's CPUs; durations keep slow tests visible.
-        # Explicit Bash enables pipefail, so tee cannot hide pytest failures.
-        shell: bash
-        run: >-
-          pytest -rs -n 4 --durations=30 -m "not serial" --deselect
-          tests/repository/test_architecture_anchors.py::test_architecture_anchors_resolve_to_existing_sources_and_checks
-          --junitxml="$RUNNER_TEMP/pytest-parallel.xml"
-          2>&1 | tee "$RUNNER_TEMP/pytest-parallel.log"
-      - name: Retain parallel test reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ready-pytest-${{ matrix.python }}-parallel
-          path: |
-            ${{ runner.temp }}/pytest-parallel.xml
-            ${{ runner.temp }}/pytest-parallel.log
-          if-no-files-found: warn
-      # Include the upload so the existing test/report pair stays together even on failure.
-      - name: Report runner counters through parallel pytest upload
-        if: ${{ !cancelled() && (steps.parallel-tests.outcome == 'success' || steps.parallel-tests.outcome == 'failure') }}
-        continue-on-error: true
-        env:
-          READY_COUNTER_START: ${{ steps.runner-start.outputs.snapshot }}
-        run: python -I -B tests/repository/ready_runner_counters.py
-      - name: Temp filesystem bytes after parallel pytest
+      # Run the CPU grader alongside the pytest shards, after the wheel smoke test.
+      # A wheel failure must not suppress grading or leak extras into wheel-env.
+      - name: Install Φ-Bench test dependencies in a separate environment
+        id: phibench-env
         if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: df -B1 --output=size,used,avail "${TMPDIR:-/tmp}"
-      - name: Tests that inspect every user process (serial)
-        # Run after either parallel outcome; a parallel failure still fails the job.
-        if: >-
-          ${{ !cancelled() && (steps.parallel-tests.outcome == 'success'
-          || steps.parallel-tests.outcome == 'failure') }}
-        shell: bash
-        run: >-
-          pytest -rs -m serial --durations=30
-          --junitxml="$RUNNER_TEMP/pytest-serial.xml"
-          2>&1 | tee "$RUNNER_TEMP/pytest-serial.log"
-      - name: Retain serial test reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ready-pytest-${{ matrix.python }}-serial
-          path: |
-            ${{ runner.temp }}/pytest-serial.xml
-            ${{ runner.temp }}/pytest-serial.log
-          if-no-files-found: warn
-      - name: Temp filesystem bytes after serial pytest
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: df -B1 --output=size,used,avail "${TMPDIR:-/tmp}"
+        run: |
+          python -m venv "$RUNNER_TEMP/phibench-env"
+          "$RUNNER_TEMP/phibench-env/bin/python" -m pip install -e ".[dev]"
       - name: Check out the pinned Phi-Bench tasks
         id: phibench-checkout
         if: ${{ !cancelled() }}
@@ -139,15 +63,15 @@ jobs:
           path: .phibench
           persist-credentials: false
       - name: Grade the Φ-Bench CPU task
-        if: ${{ !cancelled() && steps.phibench-checkout.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.phibench-env.outcome == 'success' && steps.phibench-checkout.outcome == 'success' }}
         env:
           INFERRSI_TEST_PHIBENCH_CPU_ROOT: ${{ github.workspace }}/.phibench
         run: |
           docker info --format '{{.ServerVersion}}'
-          python -m pytest tests/benchmark/test_phibench_cpu_integration.py -rs \
+          "$RUNNER_TEMP/phibench-env/bin/python" -m pytest tests/benchmark/test_phibench_cpu_integration.py -rs \
             --basetemp "$RUNNER_TEMP/phibench-cpu" \
             --junitxml "$RUNNER_TEMP/phibench-cpu-junit.xml"
-          python - "$RUNNER_TEMP/phibench-cpu-junit.xml" <<'PY'
+          "$RUNNER_TEMP/phibench-env/bin/python" - "$RUNNER_TEMP/phibench-cpu-junit.xml" <<'PY'
           import sys
           from xml.etree import ElementTree
 
@@ -170,6 +94,148 @@ jobs:
         if: ${{ !cancelled() }}
         continue-on-error: true
         run: df -B1 --output=size,used,avail "${TMPDIR:-/tmp}"
+
+  pytest-shards:
+    # ready_for_review starts a fresh run, even when the head has not changed.
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11"]
+        shard: [a, b, c, d, e, f, g, h]
+    runs-on: ubuntu-latest
+    # Bound runaway shards independently of the required checks.
+    timeout-minutes: ${{ (matrix.python == '3.10' || matrix.python == '3.11') && 40 || 30 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install dev deps
+        run: python -m pip install -e ".[dev]"
+      # Sample the temp filesystem without walking the parallel test tree or
+      # adding commands to the pytest pipelines whose exit status we preserve.
+      - name: Temp filesystem bytes before parallel pytest
+        continue-on-error: true
+        run: df -B1 --output=size,used,avail "${TMPDIR:-/tmp}"
+      - name: Sample runner counters before parallel pytest
+        id: runner-start
+        continue-on-error: true
+        run: python -I -B tests/repository/ready_runner_counters.py
+      - name: Tests (smoke + unit)
+        id: parallel-tests
+        # Small batches keep consecutive slow Indexer tests from queuing on one worker.
+        # Explicit Bash enables pipefail, so tee cannot hide pytest failures.
+        shell: bash
+        env:
+          READY_SHARD: ${{ matrix.shard }}
+        run: >-
+          python -m pytest -p tests.repository.ready_shards --ready-shard "$READY_SHARD"
+          -rs -n 4 --maxschedchunk=2 --durations=30 -m "not serial" --deselect
+          tests/repository/test_architecture_anchors.py::test_architecture_anchors_resolve_to_existing_sources_and_checks
+          --junitxml="$RUNNER_TEMP/pytest-parallel.xml"
+          2>&1 | tee "$RUNNER_TEMP/pytest-parallel.log"
+      - name: Retain parallel test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ready-pytest-${{ matrix.python }}-parallel-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/pytest-parallel.xml
+            ${{ runner.temp }}/pytest-parallel.log
+            ${{ runner.temp }}/pytest-nodes.json
+          if-no-files-found: error
+      # Include the upload so the existing test/report pair stays together even on failure.
+      - name: Report runner counters through parallel pytest upload
+        if: ${{ !cancelled() && (steps.parallel-tests.outcome == 'success' || steps.parallel-tests.outcome == 'failure') }}
+        continue-on-error: true
+        env:
+          READY_COUNTER_START: ${{ steps.runner-start.outputs.snapshot }}
+        run: python -I -B tests/repository/ready_runner_counters.py
+      - name: Temp filesystem bytes after parallel pytest
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: df -B1 --output=size,used,avail "${TMPDIR:-/tmp}"
+
+  full-check:
+    # A skipped draft must never publish either required full-check name.
+    # For review and merge groups, run even if a shard fails or is cancelled.
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'deferred-on-draft' || 'full-check' }} (${{ matrix.python }})
+    needs: pytest-shards
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11"]
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ (matrix.python == '3.10' || matrix.python == '3.11') && 40 || 30 }}
+    steps:
+      - name: Stop before checkout on cancelled runs
+        if: cancelled()
+        run: exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install dev deps
+        id: install
+        run: python -m pip install -e ".[dev]"
+      - name: Download this Python version's parallel reports
+        id: reports
+        if: ${{ !cancelled() && needs.pytest-shards.result == 'success' && steps.install.outcome == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ready-pytest-${{ matrix.python }}-parallel-*
+          path: ${{ runner.temp }}/parallel-reports
+      - name: Verify parallel execution against unsharded collection
+        id: coverage
+        if: ${{ !cancelled() && steps.reports.outcome == 'success' }}
+        run: python -m tests.repository.ready_shards "$RUNNER_TEMP/parallel-reports"
+      - name: Ruff
+        run: ruff check src tests tools
+      - name: Architecture anchor drift (advisory)
+        continue-on-error: true
+        run: python -m pytest -q tests/repository/test_architecture_anchors.py::test_architecture_anchors_resolve_to_existing_sources_and_checks
+      - name: Tests that inspect every user process (serial)
+        id: serial-tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        shell: bash
+        run: >-
+          pytest -rs -m serial --durations=30
+          --junitxml="$RUNNER_TEMP/pytest-serial.xml"
+          2>&1 | tee "$RUNNER_TEMP/pytest-serial.log"
+      - name: Retain serial test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ready-pytest-${{ matrix.python }}-serial
+          path: |
+            ${{ runner.temp }}/pytest-serial.xml
+            ${{ runner.temp }}/pytest-serial.log
+          if-no-files-found: warn
+      - name: Temp filesystem bytes after serial pytest
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: df -B1 --output=size,used,avail "${TMPDIR:-/tmp}"
+      - name: Require all shards, complete coverage and serial tests
+        if: always()
+        shell: bash
+        env:
+          SHARDS: ${{ needs.pytest-shards.result }}
+          COVERAGE: ${{ steps.coverage.outcome }}
+          SERIAL: ${{ steps.serial-tests.outcome }}
+        run: |
+          test "$SHARDS" = success
+          test "$COVERAGE" = success
+          test "$SERIAL" = success
 
   dashboard-browser:
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}

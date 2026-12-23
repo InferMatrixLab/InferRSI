@@ -11,11 +11,13 @@ import concurrent.futures
 import hashlib
 import http.client
 import io
+import ipaddress
 import json
 import math
 import os
 import random
 import re
+import runpy
 import secrets
 import shutil
 import signal
@@ -54,6 +56,13 @@ CLEANUP_FAILURE_EXIT_CODE = 86
 
 class _CleanupFailureError(RuntimeError):
     pass
+
+
+class _ServiceFailure(RuntimeError):
+    def __init__(self, message: str, *, log_offset: int = 0):
+        super().__init__(message)
+        self.log_offset = log_offset
+
 
 _EN_SECTORS = (
     "north-relay",
@@ -521,6 +530,28 @@ def build_calibrated_prompt(
     return best_messages, meta
 
 
+def _is_loopback_host(host: str | None) -> bool:
+    if not host:
+        return False
+    if host.lower().removesuffix(".") == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped.is_loopback
+    return address.is_loopback
+
+
+def _opener_for_url(url: str, deadline: float) -> urllib.request.OpenerDirector:
+    handlers: list[urllib.request.BaseHandler] = []
+    if _is_loopback_host(urllib.parse.urlsplit(url).hostname):
+        handlers.append(urllib.request.ProxyHandler({}))
+    handlers.append(_DeadlineHandler(deadline))
+    return urllib.request.build_opener(*handlers)
+
+
 def _make_token_counter(
     *,
     mode: str,
@@ -576,7 +607,7 @@ def _make_token_counter(
                 data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
             )
-            opener = urllib.request.build_opener(_DeadlineHandler(deadline))
+            opener = _opener_for_url(tokenize_url, deadline)
             with opener.open(req, timeout=_remaining(deadline)) as resp:
                 if resp.status != 200:
                     raise ValueError(f"/tokenize returned status {resp.status}")
@@ -591,6 +622,12 @@ def _make_token_counter(
     raise ValueError(f"Unsupported tokenizer mode: {mode!r}")
 
 
+def _matches_needle(code: str, text: str) -> bool:
+    """Match a complete ASCII code even when adjacent Chinese text has no spaces."""
+    pattern = rf"(?<![A-Za-z0-9_-]){re.escape(code)}(?![A-Za-z0-9_-])"
+    return re.search(pattern, text) is not None
+
+
 def _extract_cached_tokens(usage: dict) -> int:
     details = usage.get("prompt_tokens_details")
     if not isinstance(details, dict) or "cached_tokens" not in details:
@@ -602,6 +639,13 @@ def _extract_cached_tokens(usage: dict) -> int:
     if type(value) is not int or value < 0:
         raise ValueError("Invalid usage.prompt_tokens_details.cached_tokens")
     return value
+
+
+def _check_completion_limit(count: int, limit: int, request_id: str) -> None:
+    if count > limit:
+        raise ValueError(
+            f"usage.completion_tokens={count} exceeds max_tokens={limit} for {request_id}"
+        )
 
 
 def _request(
@@ -664,7 +708,7 @@ def _request(
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
         )
-        opener = urllib.request.build_opener(_DeadlineHandler(deadline))
+        opener = _opener_for_url(endpoint, deadline)
         with opener.open(req, timeout=_remaining(deadline)) as response:
             content_type = response.headers.get("Content-Type", "")
             if response.status != 200 or "text/event-stream" not in content_type:
@@ -690,8 +734,14 @@ def _request(
                 if isinstance(event.get("usage"), dict):
                     usage = event["usage"]
                 choices = event.get("choices") or []
-                if choices:
-                    choice = choices[0]
+                for choice in choices:
+                    if not isinstance(choice, dict):
+                        raise ValueError("SSE choice must be a JSON object")
+                    index = choice.get("index", 0)
+                    if type(index) is not int:
+                        raise ValueError("SSE choice index must be an integer")
+                    if index != 0:
+                        continue
                     delta = choice.get("delta") or {}
                     text_piece = delta.get("content") or ""
                     reasoning_piece = delta.get("reasoning_content") or delta.get("reasoning") or ""
@@ -705,8 +755,14 @@ def _request(
                             output_parts.append(text_piece)
                         if reasoning_piece:
                             reasoning_parts.append(reasoning_piece)
-                    if choice.get("finish_reason") is not None:
-                        record["finish_reason"] = choice["finish_reason"]
+                    reason = choice.get("finish_reason")
+                    if reason is not None:
+                        previous = record["finish_reason"]
+                        if previous is not None and previous != reason:
+                            raise ValueError(
+                                f"Conflicting finish_reason: {previous!r} then {reason!r}"
+                            )
+                        record["finish_reason"] = reason
             _remaining(deadline)
 
         end_ns = time.perf_counter_ns()
@@ -735,6 +791,7 @@ def _request(
             raise ValueError("Invalid usage.prompt_tokens")
         if type(completion_tokens) is not int or completion_tokens <= 0:
             raise ValueError("Invalid usage.completion_tokens")
+        _check_completion_limit(completion_tokens, case_row["max_tokens"], request_id)
 
         cached_tokens = _extract_cached_tokens(usage)
         record["usage"] = {
@@ -776,7 +833,7 @@ def _request(
         else:
             record["chunk_itl_median_ms"] = 0.0
 
-        record["needle_matched"] = case_row["needle_value"] in output_text
+        record["needle_matched"] = _matches_needle(case_row["needle_value"], output_text)
         record["success"] = True
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
         end_ns = time.perf_counter_ns()
@@ -950,11 +1007,7 @@ def _attest_live_session(
     url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, ""))
     deadline = time.perf_counter() + min(timeout, 30.0)
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
-    handlers: list[urllib.request.BaseHandler] = []
-    if parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
-        handlers.append(urllib.request.ProxyHandler({}))
-    handlers.append(_DeadlineHandler(deadline))
-    opener = urllib.request.build_opener(*handlers)
+    opener = _opener_for_url(url, deadline)
     try:
         with opener.open(req, timeout=_remaining(deadline)) as resp:
             if resp.status != 200:
@@ -980,11 +1033,7 @@ def _probe_models_endpoint(endpoint: str, expected_model: str, timeout: float) -
     models_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "/v1/models", "", ""))
     deadline = time.perf_counter() + min(timeout, 30.0)
     req = urllib.request.Request(models_url, headers={"Accept": "application/json"})
-    handlers: list[urllib.request.BaseHandler] = []
-    if parsed.hostname in {"127.0.0.1", "localhost", "::1"}:
-        handlers.append(urllib.request.ProxyHandler({}))
-    handlers.append(_DeadlineHandler(deadline))
-    opener = urllib.request.build_opener(*handlers)
+    opener = _opener_for_url(models_url, deadline)
     with opener.open(req, timeout=_remaining(deadline)) as resp:
         if resp.status != 200:
             raise ValueError(f"/v1/models returned HTTP {resp.status}")
@@ -1281,6 +1330,7 @@ def _verify_trial(directory: Path, policy: dict, workload: list[dict], policy_ha
                     or usage["completion_tokens"] <= 0
                 ):
                     raise ValueError(f"Missing or invalid usage evidence: {row['id']}")
+                _check_completion_limit(usage["completion_tokens"], spec["max_tokens"], row["id"])
                 prompt_tokens = usage["prompt_tokens"]
                 local_tokens = row["local_prompt_tokens"]
                 if (
@@ -1304,7 +1354,7 @@ def _verify_trial(directory: Path, policy: dict, workload: list[dict], policy_ha
                 ):
                     raise ValueError(f"Invalid output or finish_reason: {row['id']}")
 
-                recomputed_needle = spec["needle_value"] in output_text
+                recomputed_needle = _matches_needle(spec["needle_value"], output_text)
                 if row["needle_matched"] is not recomputed_needle:
                     raise ValueError(f"Inconsistent needle_matched flag: {row['id']}")
 
@@ -1521,6 +1571,11 @@ def _normalize_paths(value: Path | list[Path] | None) -> list[Path]:
     if value is None:
         return []
     return [Path(value)] if isinstance(value, (str, Path)) else [Path(p) for p in value]
+
+
+def _exceeds_tpot_limit(value: float, limit: float) -> bool:
+    # Multiplying by the allowed regression can round the inclusive limit down.
+    return value > limit and not math.isclose(value, limit, rel_tol=1e-12)
 
 
 def assess(
@@ -1755,10 +1810,21 @@ def assess(
                     f"Candidate Needle recall gate failed at concurrency {conc}: "
                     f"{cm['needle_recall']:.3f} < {gates['min_needle_recall']:.3f}"
                 )
-            if gain_pct <= 0 or gain_pct < gates["min_improvement_pct"]:
+            # Cancellation near a speedup of 1 affects the gain in percentage points.
+            # Apply the tolerance only to the target. Zero gain must still fail.
+            minimum = gates["min_improvement_pct"]
+            if gain_pct <= 0:
                 failed.append(
                     f"TTFT gain gate failed at concurrency {conc}: "
-                    f"{gain_pct:.2f}% < {gates['min_improvement_pct']:.2f}%"
+                    f"TTFT did not improve (gain {gain_pct:.12g}%, minimum {minimum:.15g}%)"
+                )
+            elif gain_pct < minimum and not math.isclose(
+                gain_pct, minimum, rel_tol=0.0, abs_tol=1e-12
+            ):
+                failed.append(
+                    f"TTFT gain gate failed at concurrency {conc}: "
+                    f"{gain_pct:.12g}% gain, {minimum:.15g}% required "
+                    f"(short by {minimum - gain_pct:.3g} percentage points)"
                 )
             tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
             if not positive(cm["tpot_median_ms"]):
@@ -1766,10 +1832,11 @@ def assess(
                     f"Candidate decode TPOT must be positive at concurrency {conc} "
                     "to verify decode latency"
                 )
-            elif cm["tpot_median_ms"] > tpot_limit:
+            elif _exceeds_tpot_limit(cm["tpot_median_ms"], tpot_limit):
                 failed.append(
                     f"Decode TPOT regression gate failed at concurrency {conc}: "
-                    f"{cm['tpot_median_ms']:.2f} ms > {tpot_limit:.2f} ms"
+                    f"{cm['tpot_median_ms']:.12g} ms, limit {tpot_limit:.12g} ms "
+                    f"(above the limit by {cm['tpot_median_ms'] - tpot_limit:.3g} ms)"
                 )
 
         result.update(verdict="FAIL" if failed else "PASS", reasons=failed)
@@ -2191,13 +2258,19 @@ def _stop_launcher_process(
     return rc
 
 
-def verify_baseline(prepared: Path, trial: Path, identity: Path) -> dict:
-    """Verify one retained clean baseline trial and launch identity offline."""
-    policy, workload, policy_hash = load_prepared(prepared)
+def _require_baseline_profile(prepared: Path, policy: dict) -> dict:
+    """Experimental profiles are for standalone bring-up only."""
     task_spec = read(Path(prepared) / "task.json")
     profile_spec = task_spec["hardware_profiles"][policy["profile"]]
     if policy.get("allow_unverified_profile") or profile_spec.get("status") != "default_profile":
         raise ValueError("Unverified hardware profile cannot serve as an iterative baseline")
+    return profile_spec
+
+
+def verify_baseline(prepared: Path, trial: Path, identity: Path) -> dict:
+    """Verify one retained clean baseline trial and launch identity offline."""
+    policy, workload, policy_hash = load_prepared(prepared)
+    profile_spec = _require_baseline_profile(prepared, policy)
 
     doc = _verify_trial(Path(trial), policy, workload, policy_hash)
     ident = _verify_identity(Path(identity), policy, profile_spec, doc["model"])
@@ -2287,9 +2360,145 @@ def _iterative_quality_passed(assess_report: dict, policy: dict) -> bool:
         if cm["needle_recall"] < gates["min_needle_recall"]:
             return False
         tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
-        if not positive(cm["tpot_median_ms"]) or cm["tpot_median_ms"] > tpot_limit:
+        tpot = cm["tpot_median_ms"]
+        if not positive(tpot) or _exceeds_tpot_limit(tpot, tpot_limit):
             return False
     return True
+
+
+def _measure_trial(
+    prepared, engine, model_path, output, arm, scratch, *, ready_timeout_seconds,
+    host="127.0.0.1", port=0, tokenizer_path=None, max_model_len=None,
+    extra_serve_args=None, collect_timeout_seconds=600.0,
+) -> tuple[Path, int]:
+    policy, _, _ = load_prepared(prepared)
+    task_spec = read(prepared / "task.json")
+    profile_spec = task_spec["hardware_profiles"][policy["profile"]]
+
+    chosen_port = _pick_free_port(host) if port == 0 else port
+    identity = output / f"{arm}-identity.json"
+    launch_cmd = [
+        sys.executable,
+        str((prepared / "baseline.py").resolve()),
+        "--model-path",
+        str(model_path),
+        "--port",
+        str(chosen_port),
+        "--host",
+        host,
+        "--profile",
+        str(policy["profile"]),
+        "--image-digest",
+        str(policy["image_digest"]),
+        "--vllm-ascend-dir",
+        str(engine),
+        "--identity-output",
+        str(identity),
+        "--verify-assets",
+        "full",
+        "--ready-timeout-seconds",
+        str(ready_timeout_seconds),
+        "--watch-parent-stdin",
+    ]
+    if max_model_len is not None:
+        launch_cmd.extend(["--max-model-len", str(max_model_len)])
+    for extra in extra_serve_args or []:
+        launch_cmd.append(f"--extra-serve-arg={extra}")
+    popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
+    vllm_cache = Path(scratch) / "vllm-cache"
+    vllm_cache.mkdir(parents=True, exist_ok=True)
+    launch_env = {
+        **os.environ,
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "VLLM_CACHE_ROOT": str(vllm_cache),
+    }
+    log_path = output / "server.log"
+    with log_path.open("wb") as log_stream:
+        proc = subprocess.Popen(
+            launch_cmd,
+            env=launch_env,
+            stdin=subprocess.PIPE,
+            stdout=log_stream,
+            stderr=subprocess.STDOUT,
+            **popen_kwargs,
+        )
+        serving_pgids: tuple[int, ...] = ()
+        collected_ok = False
+        try:
+            started = time.monotonic()
+            deadline = started + ready_timeout_seconds + 60.0
+            ready_ident = None
+            while time.monotonic() < deadline:
+                if identity.is_file():
+                    try:
+                        ready_ident = json.loads(identity.read_bytes())
+                        break
+                    except ValueError:
+                        pass
+                if proc.poll() is not None:
+                    raise _ServiceFailure(
+                        f"{arm} launcher exited before ready (rc={proc.returncode}); "
+                        f"see {log_path}"
+                    )
+                elapsed = time.monotonic() - started
+                time.sleep(0.1 if elapsed < 5.0 else 0.5)
+            if ready_ident is None:
+                raise TimeoutError("Timed out waiting for launch identity")
+            if isinstance(ready_ident.get("launch_pid"), int):
+                serving_pgids = (ready_ident["launch_pid"],)
+            probe = _probe_host(host)
+            endpoint = f"http://{_url_host(probe)}:{chosen_port}/v1/chat/completions"
+            # A handled exception during startup cannot explain a later failed request.
+            request_log_offset = os.fstat(log_stream.fileno()).st_size
+            collected = collect(
+                prepared,
+                output / arm,
+                endpoint=endpoint,
+                model=profile_spec["served_model_name"],
+                timeout=collect_timeout_seconds,
+                service_identity=identity,
+                tokenizer_path=tokenizer_path or model_path,
+            )
+            status = collected.get("status")
+            if status != "collected":
+                message = f"{arm} collection failed: {collected.get('error') or status}"
+                if arm == "candidate" and status == "request_failure":
+                    raise _ServiceFailure(message, log_offset=request_log_offset)
+                raise RuntimeError(message)
+            collected_ok = True
+        finally:
+            try:
+                launcher_rc = _stop_launcher_process(
+                    proc,
+                    serving_pgids=serving_pgids,
+                    require_zero_exit=collected_ok,
+                )
+            finally:
+                if proc.stdin is not None:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
+    return identity, launcher_rc
+
+
+def measure_baseline(prepared: Path, repo: Path, model_path: Path, output: Path) -> dict:
+    policy, _, _ = load_prepared(prepared)
+    _require_baseline_profile(prepared, policy)
+    repo = repo.resolve(strict=True)
+    model_path = model_path.resolve(strict=True)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True, timeout=30)
+    if head.strip() != policy["baseline_vllm_ascend_commit"]:
+        raise ValueError("Unexpected vllm-ascend baseline revision")
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=repo, timeout=30):
+        raise ValueError("A clean vllm-ascend baseline is required")
+    with tempfile.TemporaryDirectory(prefix="qwen4-ttft-baseline-") as scratch:
+        identity, _ = _measure_trial(
+            prepared, repo, model_path, output, "baseline", scratch, ready_timeout_seconds=2400,
+        )
+    verified = verify_baseline(prepared, output / "baseline", identity)
+    write(output / "verified.json", verified)
+    return verified
 
 
 def evaluate(
@@ -2320,8 +2529,6 @@ def evaluate(
 
     policy, _, _ = load_prepared(prepared)
     verify_baseline(prepared, reference_trial, reference_identity)
-    task_spec = read(prepared / "task.json")
-    profile_spec = task_spec["hardware_profiles"][policy["profile"]]
 
     output.mkdir(parents=True, exist_ok=False)
     baseline_bytes = (prepared / "baseline.py").read_bytes()
@@ -2356,109 +2563,13 @@ def evaluate(
         shutil.copyfile(reference_identity, output / "baseline-identity.json")
         (output / "engine.patch").write_bytes(patch)
 
-        chosen_port = _pick_free_port(host) if port == 0 else port
-        cand_identity_path = output / "candidate-identity.json"
-        launch_cmd = [
-            sys.executable,
-            str((prepared / "baseline.py").resolve()),
-            "--model-path",
-            str(model_path),
-            "--port",
-            str(chosen_port),
-            "--host",
-            host,
-            "--profile",
-            str(policy["profile"]),
-            "--image-digest",
-            str(policy["image_digest"]),
-            "--vllm-ascend-dir",
-            str(engine),
-            "--identity-output",
-            str(cand_identity_path),
-            "--verify-assets",
-            "full",
-            "--ready-timeout-seconds",
-            str(ready_timeout_seconds),
-            "--watch-parent-stdin",
-        ]
-        if max_model_len is not None:
-            launch_cmd.extend(["--max-model-len", str(max_model_len)])
-        for extra in extra_serve_args or []:
-            launch_cmd.append(f"--extra-serve-arg={extra}")
+        cand_identity_path, launcher_rc = _measure_trial(
+            prepared, engine, model_path, output, "candidate", scratch,
+            host=host, port=port, tokenizer_path=tokenizer_path, max_model_len=max_model_len,
+            extra_serve_args=extra_serve_args, ready_timeout_seconds=ready_timeout_seconds,
+            collect_timeout_seconds=collect_timeout_seconds,
+        )
 
-        popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
-        vllm_cache = Path(scratch) / "vllm-cache"
-        vllm_cache.mkdir(parents=True, exist_ok=True)
-        launch_env = {
-            **os.environ,
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "VLLM_CACHE_ROOT": str(vllm_cache),
-        }
-        log_path = output / "server.log"
-        with log_path.open("wb") as log_stream:
-            proc = subprocess.Popen(
-                launch_cmd,
-                env=launch_env,
-                stdin=subprocess.PIPE,
-                stdout=log_stream,
-                stderr=subprocess.STDOUT,
-                **popen_kwargs,
-            )
-            serving_pgids: tuple[int, ...] = ()
-            collected_ok = False
-            try:
-                started = time.monotonic()
-                deadline = started + ready_timeout_seconds + 60.0
-                ready_ident = None
-                while time.monotonic() < deadline:
-                    if cand_identity_path.is_file():
-                        try:
-                            ready_ident = json.loads(cand_identity_path.read_bytes())
-                            break
-                        except ValueError:
-                            pass
-                    if proc.poll() is not None:
-                        raise RuntimeError(
-                            f"Candidate launcher exited before ready (rc={proc.returncode}); "
-                            f"see {log_path}"
-                        )
-                    elapsed = time.monotonic() - started
-                    time.sleep(0.1 if elapsed < 5.0 else 0.5)
-                if ready_ident is None:
-                    raise TimeoutError("Timed out waiting for candidate launch identity")
-                if isinstance(ready_ident.get("launch_pid"), int):
-                    serving_pgids = (ready_ident["launch_pid"],)
-
-                probe = _probe_host(host)
-                endpoint = f"http://{_url_host(probe)}:{chosen_port}/v1/chat/completions"
-                collected = collect(
-                    prepared,
-                    output / "candidate",
-                    endpoint=endpoint,
-                    model=profile_spec["served_model_name"],
-                    timeout=collect_timeout_seconds,
-                    service_identity=cand_identity_path,
-                    tokenizer_path=tokenizer_path or model_path,
-                )
-                if collected.get("status") != "collected":
-                    raise RuntimeError(
-                        "Candidate collection failed: "
-                        + str(collected.get("error") or collected.get("status"))
-                    )
-                collected_ok = True
-            finally:
-                try:
-                    launcher_rc = _stop_launcher_process(
-                        proc,
-                        serving_pgids=serving_pgids,
-                        require_zero_exit=collected_ok,
-                    )
-                finally:
-                    if proc.stdin is not None:
-                        try:
-                            proc.stdin.close()
-                        except OSError:
-                            pass
 
         post_tree = subprocess.check_output(
             ["git", "write-tree"], cwd=engine, timeout=30
@@ -2543,9 +2654,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
 
-    prep_cmd = commands.add_parser(
-        "prepare", help="Freeze task, 128K workload specs, hardware profile, and explicit gates"
-    )
+    prep_cmd = argparse.ArgumentParser(add_help=False)
     prep_cmd.add_argument("--output-dir", type=Path, required=True)
     prep_cmd.add_argument("--concurrency", type=int, nargs="+", default=[1])
     prep_cmd.add_argument("--warmups", type=int, required=True)
@@ -2564,6 +2673,13 @@ def main(argv=None) -> int:
     prep_cmd.add_argument("--min-improvement-pct", type=float, required=True)
     prep_cmd.add_argument("--max-tpot-regression-pct", type=float, required=True)
     prep_cmd.add_argument("--min-needle-recall", type=float, required=True)
+
+    commands.add_parser("prepare", parents=[prep_cmd], help="Freeze workload, profile and gates")
+    baseline_cmd = commands.add_parser(
+        "prepare-baseline", parents=[prep_cmd], help="Freeze, measure and verify a clean baseline"
+    )
+    baseline_cmd.add_argument("--repo", type=Path, required=True)
+    baseline_cmd.add_argument("--model-path", type=Path, required=True)
 
     serve_cmd = commands.add_parser(
         "serve",
@@ -2706,17 +2822,40 @@ def main(argv=None) -> int:
         except _CleanupFailureError as exc:
             print(str(exc), file=sys.stderr)
             return CLEANUP_FAILURE_EXIT_CODE
+        except _ServiceFailure as exc:
+            # _measure_trial's finally block has confirmed launcher cleanup.
+            # Standalone launches use the package. Managed trials replay the frozen code.
+            helper = Path(__file__).with_name("candidate_errors.py")
+            if helper.is_file():
+                startup_failure = runpy.run_path(str(helper))["startup_failure"]
+            else:
+                from inferrsi.benchmark.candidate_errors import startup_failure
+
+            output = args.output_dir.resolve()
+            failure = startup_failure(
+                output, (output / "engine.patch").read_bytes(), _PATCH_ALLOWED_SCOPE,
+                ("server.log",), log_offset=exc.log_offset,
+            )
+            if not failure:
+                raise
+            write(output / "result.json", failure)
+            print(f"{exc}: {failure['diagnostic']}", file=sys.stderr)
+            return 3
         print(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False))
         return rc
 
-    if args.action == "prepare":
+    if args.action in ("prepare", "prepare-baseline"):
+        prepared = args.output_dir
+        if args.action == "prepare-baseline":
+            args.output_dir.mkdir(parents=True, exist_ok=False)
+            prepared = args.output_dir / "prepared"
         gates = {
             "min_improvement_pct": args.min_improvement_pct,
             "max_tpot_regression_pct": args.max_tpot_regression_pct,
             "min_needle_recall": args.min_needle_recall,
         }
         result = prepare(
-            args.output_dir,
+            prepared,
             concurrencies=args.concurrency,
             warmups=args.warmups,
             profile=args.profile,
@@ -2729,6 +2868,8 @@ def main(argv=None) -> int:
             gates=gates,
             allow_unverified_profile=args.allow_unverified_profile,
         )
+        if args.action == "prepare-baseline":
+            result = measure_baseline(prepared, args.repo, args.model_path, args.output_dir)
     elif args.action == "collect":
         result = collect(
             args.prepared,
@@ -2753,7 +2894,7 @@ def main(argv=None) -> int:
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
     if args.action == "assess":
         return {"PASS": 0, "FAIL": 1, "INCONCLUSIVE": 2}[result["verdict"]]
-    return 0 if args.action == "prepare" or result["status"] == "collected" else 1
+    return 1 if args.action == "collect" and result["status"] != "collected" else 0
 
 
 if __name__ == "__main__":

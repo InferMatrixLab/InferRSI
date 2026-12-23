@@ -22,7 +22,7 @@ from ...records.stream_pool.observation import (
 )
 from ...records.stream_pool.projection import fields, project, reference
 from ...records.stream_pool.receipts import content, identifier
-from .. import _service_search, _state, observe_service_records
+from .. import _service_search, _service_stages, _state, observe_service_records
 
 
 def _snapshot(root: Path, previous: dict | None = None) -> tuple:
@@ -81,7 +81,9 @@ def _evidence(root: Path, plan: dict, state: dict, row: dict, item: dict, slots:
         gaps.append(gap("protocol_path", "mismatch", "protocol_changed", row["path"]))
     if item["current_epoch"] and all(name in assessment for name in ("reason", "verdict")):
         # A refresh retires the reference chain used by earlier epochs.
-        if reason := service_settlement_reason(root, plan, state, row):
+        if reason := service_settlement_reason(
+            root, plan, state, row, operator=_service_stages.operator_verifier(plan),
+        ):
             gaps.append(gap("settlement", "unverified", reason, row["path"]))
     if assessment.get("verdict") == "PASS":
         # The native verifier deliberately returns None for functional rejection,

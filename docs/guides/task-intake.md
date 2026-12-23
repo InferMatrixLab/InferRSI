@@ -161,13 +161,15 @@ until the user chooses them.
 
 For one-shot project search, `acceptance.min_improvement_pct` / `--min-improvement-pct`
 is the candidate retention threshold, not the requested total campaign improvement.
-With the default sequential comparison and `--quality-order after_performance`,
+With the default sequential comparison and `--quality-order after_performance_pass`,
 each attempt is checked against the currently retained parent before quality runs.
 Zero requires a positive gain; a regression or no gain skips quality and retains
 the old parent. Passing quality permits the next attempt to build on the new parent.
 Keep the cumulative goal in `protocol.target_kind` and `protocol.target_value`;
 only independent final applies it against the initial baseline. A requested total
 40% reduction does not require each attempt to improve by 40%.
+Use `after_performance` for a sequential quality command that needs to check
+each side's measurements even when performance misses the target.
 
 The protocol card asks whether to collect new profiling traces. An explicit
 `protocol.profiling=yes` or `no` in the prompt answers the card in advance.

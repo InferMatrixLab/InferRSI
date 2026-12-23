@@ -67,6 +67,13 @@ Prohibited shortcuts:
 
 ## Execute and measure (`prepare / serve / collect / assess`)
 
+For a managed baseline, use `prepare-baseline` with the same options as
+`prepare`, plus `--repo` and `--model-path`. Choose a new output directory.
+The command checks the clean checkout, freezes the workload, launches and
+stops the service, and writes `verified.json` after verification. Pass
+`prepared/`, `baseline/`, and `baseline-identity.json` from that directory
+to the iterative evaluator. The manual steps below remain available.
+
 The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discovery or
 `--help` time:
 
@@ -197,6 +204,22 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
    `chunk_itl_median_ms` is retained as an informational secondary metric under MTP-3). Any
    `--allow-unverified-profile` opt-in returns `INCONCLUSIVE`. Exit codes are `0` (`PASS`),
    `1` (`FAIL`), or `2` (`INCONCLUSIVE`).
+
+   Needle codes are case-sensitive. An adjacent ASCII letter, digit, underscore
+   or hyphen makes the code part of a longer identifier. Punctuation and Chinese
+   text can touch the code. Warmup flags are verified but do not count toward recall.
+
+   The prepared plan pins the grader by hash. Running a new grader on an old
+   plan returns `INCONCLUSIVE` with `Prepared grader or baseline launcher changed`
+   before any answers are scored. Prepare and collect fresh trials after a
+   grader change. To reproduce an old verdict, run the archived evaluator with
+   its original plan, trials and identities:
+
+   ```bash
+   python "$OLD_PREPARED/benchmark.py" assess --prepared "$OLD_PREPARED" \
+     --baseline "$BASE" --candidate "$CAND" \
+     --baseline-identity "$BASE_ID" --candidate-identity "$CAND_ID"
+   ```
 
 ## Native iterative optimization (`session start benchmark`)
 

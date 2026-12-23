@@ -2,7 +2,7 @@
 
 import sys
 from copy import deepcopy
-from functools import lru_cache
+from functools import lru_cache, partial
 from types import SimpleNamespace
 
 import pytest
@@ -58,3 +58,36 @@ def reuse_navigation_yaml(monkeypatch, request):
 @pytest.fixture
 def reuse_comparison_yaml(monkeypatch, request):
     yield from _reuse_skill_yaml(monkeypatch, request, "comparison")
+
+
+def _use_c_safe_loader(monkeypatch):
+    yaml = skill_catalog._yaml()
+    loader = getattr(yaml, "CSafeLoader", None)
+    if loader is None:
+        return False
+    reader = SimpleNamespace(
+        safe_load=partial(yaml.load, Loader=loader), YAMLError=yaml.YAMLError,
+    )
+    monkeypatch.setattr(skill_catalog, "_yaml", lambda: reader)
+    return True
+
+
+@pytest.fixture
+def retrieval_skill_yaml(monkeypatch, request):
+    enabled = _use_c_safe_loader(monkeypatch)
+    request.node.user_properties.append(("skill_yaml_c_safe_loader", int(enabled)))
+    _record_worker_peak(request, "before", "retrieval")
+    if sys.platform == "linux":
+        import resource
+
+        before = resource.getrusage(resource.RUSAGE_SELF)
+    try:
+        yield
+    finally:
+        if sys.platform == "linux":
+            after = resource.getrusage(resource.RUSAGE_SELF)
+            request.node.user_properties.extend([
+                ("retrieval_minor_faults", after.ru_minflt - before.ru_minflt),
+                ("retrieval_major_faults", after.ru_majflt - before.ru_majflt),
+            ])
+        _record_worker_peak(request, "after", "retrieval")

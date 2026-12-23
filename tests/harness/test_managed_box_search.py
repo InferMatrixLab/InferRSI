@@ -353,7 +353,7 @@ def test_runtime_box_source_scope_cannot_be_declared_as_companion_tests():
 
 
 def test_compound_profile_cli_enrollment(tmp_path):
-    from inferrsi.apps.cli import _box_search_profile
+    from inferrsi.apps.cli import box_search_profile
 
     payload = dict(
         id="fixture", qualification="cpu", device="cpu", conditions_digest="conditions",
@@ -364,7 +364,7 @@ def test_compound_profile_cli_enrollment(tmp_path):
     )
     path = tmp_path / "profile.json"
     atomic_write_json(path, payload)
-    profile = _box_search_profile(path)
+    profile = box_search_profile._box_search_profile(path)
     assert profile.runtime_modules == (
         box_search.EnrolledModule("engine", "engine.py", ("predict",)),
     )
@@ -372,11 +372,15 @@ def test_compound_profile_cli_enrollment(tmp_path):
     assert legacy_fields.pop("worker_check_evidence") is False
     assert legacy_fields.pop("round_qualification") is None
     assert legacy_fields.pop("native_serve") is None
+    assert legacy_fields.pop("rebuild") == ()
+    assert legacy_fields.pop("sizes") is None
+    assert legacy_fields.pop("release_old") is False
+    assert legacy_fields.pop("drain_seconds") is None
     assert profile.registration == "sha256:" + source_hash(encode(legacy_fields).decode("ascii"))
     atomic_write_json(path, asdict(profile))
-    assert _box_search_profile(path).registration == profile.registration
+    assert box_search_profile._box_search_profile(path).registration == profile.registration
     atomic_write_json(path, {**payload, "worker_check_evidence": True})
-    worker_profile = _box_search_profile(path)
+    worker_profile = box_search_profile._box_search_profile(path)
     assert worker_profile.worker_check_evidence is True
     assert worker_profile.registration != profile.registration
     for overrides in (
@@ -388,7 +392,7 @@ def test_compound_profile_cli_enrollment(tmp_path):
     ):
         atomic_write_json(path, {**payload, **overrides})
         with pytest.raises(ValueError):
-            _box_search_profile(path)
+            box_search_profile._box_search_profile(path)
 
 
 @pytest.mark.parametrize("change", [

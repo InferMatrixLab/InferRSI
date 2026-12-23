@@ -77,6 +77,27 @@ def test_json_markdown_and_offline_html_describe_one_snapshot(tmp_path):
     assert "<pre>" not in html
 
 
+def test_duplex_final_separates_ttfp_rtf_and_transport_overlap(tmp_path):
+    value = report()
+    value["trials"][0]["final"] = {
+        "speedup": 1.5,
+        "assessment": {"metric": "median_ttfp_ms", "status": "completed", "verdict": "FAIL",
+                       "baseline_ms": 1800.5, "candidate_ms": 1200.25,
+                       "baseline_rtf": 1.25, "candidate_rtf": 1.01,
+                       "rtf_target_met": False, "overlap_passed": True},
+    }
+    paths = write_comparison_report(value, tmp_path)
+    markdown = Path(paths["markdown"]).read_text(encoding="utf-8")
+    html = Path(paths["html"]).read_text(encoding="utf-8")
+    for document in (markdown, html):
+        assert document.count("Baseline median TTFP") == 1
+        assert "Candidate median TTFP" in document
+        assert "Candidate median RTF" in document and "Candidate RTF below 1" in document
+        assert "Duplex overlap passed" in document
+    assert "| 1800.5 | 1200.25 | 1.25 | 1.01 | no | yes |" in markdown
+    assert "<td>1.25</td><td>1.01</td><td>no</td><td>yes</td>" in html
+
+
 def test_report_shows_campaign_overlap_and_renders_legacy_pair(tmp_path):
     value = report()
     on, off = value["trials"]

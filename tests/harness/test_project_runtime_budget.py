@@ -21,13 +21,32 @@ def plan(comparison="abba", mode="up_to"):
                         "measurement_seconds": 3, "preflight_seconds": 2, "quality_seconds": 15}}}}
 
 
-def test_preflight_precedes_performance_without_moving_quality_earlier():
+@pytest.mark.parametrize("order", ["after_performance", "after_performance_pass"])
+def test_preflight_precedes_performance_without_moving_quality_earlier(order):
     settings = plan()["evaluation_settings"]
+    settings["quality_order"] = order
     for steps in (project_steps(settings), project_side_steps(settings, "baseline"),
                   project_side_steps(settings, "candidate")):
         assert steps[0]["phase"] == "preflight"
         assert steps[1]["phase"] == "warmup"
         assert steps[-1]["phase"] == "quality"
+
+
+@pytest.mark.parametrize("order,run_quality", [
+    ("after_performance", True), ("after_performance_pass", False),
+])
+def test_sequential_performance_miss_respects_frozen_order(one_shot, order, run_quality):  # noqa: F811
+    from inferrsi.harness import manager
+
+    c = one_shot
+    c.start(quality_order=order)
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    attempt = c.submit("slower", 9)["latest_observation"]
+    assert attempt["assessment"]["reason"] == "performance_gate_not_met"
+    assert c.events("quality") == (["A", "slower"] if run_quality else ["A"])
+    assert attempt["assessment"]["quality_passed"] is (True if run_quality else None)
+    assert ("quality_skipped" in attempt["execution"]) is not run_quality
 
 
 @pytest.mark.parametrize("comparison,cost,minimum", [

@@ -28,7 +28,7 @@ def start(project, capsys, direction, *, warmups=0):  # noqa: F811
     guard.write_text(json.dumps({"max_age_seconds": 3600}))
     args = start_arguments(project, direction=direction, comparison="reference_then_candidate",
                            extra=("--reference-guard", str(guard), "--quality-order",
-                                  "after_performance", "--min-improvement-pct", "0",
+                                  "after_performance_pass", "--min-improvement-pct", "0",
                                   "--warmups", str(warmups), "--rounds", "5"))
     assert main(approved_start(args, overrides={
         "protocol.target_kind": "relative_improvement_pct", "protocol.target_value": 40,

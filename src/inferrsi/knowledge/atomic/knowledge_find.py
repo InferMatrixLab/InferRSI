@@ -2,8 +2,8 @@
 
 This is the discovery half of the knowledge interface. It answers "what is
 already known about this problem" and returns corpus-relative paths, so the
-caller can read, grep around, or stop. The audit half lives in ``read`` /
-``resource``: exact identities, pinned revisions and content hashes.
+caller can read, grep around, or stop. Follow the returned ``read_args`` for the pinned
+revision. For a file, use ``knowledge read`` with ``--resource``.
 
 Catalog search, model research and Collect reuse these documents and ranking
 over the corpus eligible for their operation.
@@ -1374,7 +1374,7 @@ def _find_result(query, corpus, query_tokens, applied, matched, items, *,
             "and bodies; not a learned ranking or a claim that material applies.",
             "A match is textual. Read the cited state, applicability and "
             "limitations before relying on an entry.",
-            "Paths are corpus-relative. Use read/resource for a pinned revision.",
+            "Paths are corpus-relative. Use read_args as given for pinned reads.",
         ],
     }
     if applied:

@@ -5,10 +5,10 @@ edited usage guide for one task: the preconditions, a prompt to adapt, and
 the limits of what that prompt is for.
 
 A case here is not a single run's `prompt.md` under
-[`evidence/records/`](../../../evidence/records/). It is not a Knowledge Case
+[`trace/evidence/records/`](../../../trace/evidence/records/). It is not a Knowledge Case
 under [`src/inferrsi/knowledge/`](../../../src/inferrsi/knowledge/). It is not
 a place for traces. Maintainer-analysis traces belong in
-[`evidence/records/`](../../../evidence/records/README.md).
+[`trace/evidence/records/`](../../../trace/evidence/records/README.md).
 
 When a case cites evidence, link only an approved public fixed version. If
 none exists, omit the link. Do not treat the case or its examples as

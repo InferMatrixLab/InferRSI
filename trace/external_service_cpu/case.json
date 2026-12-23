@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "case_id": "external_service_cpu",
+  "name": "CPU service integration",
+  "kind": "example",
+  "entrypoint": "prepare.py",
+  "artifacts": []
+}

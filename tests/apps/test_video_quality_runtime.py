@@ -51,7 +51,8 @@ def start_runtime(fixture, capsys):
         "--include", "config.json", "--protocol", str(protocol), "--instructions", str(task),
         "--comparison", "abba", "--measure-command",
         '"{python}" "{protocol}/adapter/measure.py" "{candidate}" "{result}"',
-        "--quality-command", prepared["quality_command"], "--quality-order", "after_performance",
+        "--quality-command", prepared["quality_command"],
+        "--quality-order", prepared["quality_order"],
         "--metric-key", "metric", "--metric-unit", "synthetic-ms", "--direction", "minimize",
         "--quality-key", "quality_passed", "--quality-benchmark", "vbench-fixed-target-v1",
         "--scope", "synthetic complete request", "--repetitions", "2", "--warmups", "0",
@@ -170,6 +171,7 @@ def test_successful_preflight_keeps_performance_first_pruning(runtime_fixture, c
 
 def test_runtime_contract_exports_matching_commands_and_complete_budget(runtime_fixture):
     values, result = runtime_fixture
+    assert result["quality_order"] == "after_performance_pass"
     manifest = vbench.read(values[0] / "project-runtime.json")
     assert manifest["quality_command"] == shlex.split(result["quality_command"])
     assert manifest["budget"]["quality_seconds"] == 40

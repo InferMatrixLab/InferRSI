@@ -12,6 +12,9 @@ from inferrsi.harness.records.evidence import validate_quality_unit
 
 from .measurement import explain, paired_statistics, profile_evidence, validate_mechanism
 
+POST_MEASUREMENT_ORDERS = ("after_performance", "after_performance_pass")
+QUALITY_ORDERS = ("before_performance", *POST_MEASUREMENT_ORDERS)
+
 
 def project_steps(settings: dict) -> list[dict]:
     result = [{"id": f"quality-{side}", "phase": "quality", "side": side,
@@ -24,7 +27,7 @@ def project_steps(settings: dict) -> list[dict]:
                 result.append({"id": f"{phase}-{index + 1:03d}-{side}",
                                "phase": phase, "side": side,
                                "argv": settings["measure_command"]})
-    if settings.get("quality_order") == "after_performance":
+    if settings.get("quality_order") in POST_MEASUREMENT_ORDERS:
         result = result[2:] + result[:2]
     from .project_runtime import preflight
 
@@ -38,7 +41,9 @@ def project_side_steps(settings: dict, side: str, *, prefix: str = "") -> list[d
                          ("measurement", settings["repetitions"])):
         steps.extend({"id": f"{prefix}{phase}-{i:03d}-{side}", "phase": phase, "side": side,
                       "argv": settings["measure_command"]} for i in range(1, count + 1))
-    if settings.get("quality_order") == "after_performance":
+    # Both orders let quality consume completed samples. Only the explicit
+    # performance gate allows sequential candidates to skip this step.
+    if settings.get("quality_order") in POST_MEASUREMENT_ORDERS:
         steps = steps[1:] + steps[:1]
     from .project_runtime import preflight
 
@@ -232,7 +237,7 @@ def assess_project_sequential(directory: Path, settings: dict, execution: dict, 
                               final_target: dict | None = None,
                               performance_only: bool = False) -> dict:
     """Judge one candidate against the frozen parent and initial measurements."""
-    skipped = (settings.get("quality_order") == "after_performance"
+    skipped = (settings.get("quality_order") == "after_performance_pass"
                and execution.get("quality_skipped") == "performance_not_passed")
     result = assess_project_baseline(directory, settings, execution, side="candidate",
                                     performance_only=performance_only or skipped)
@@ -291,7 +296,7 @@ def assess_project(directory: Path, settings: dict, execution: dict, *,
                 "reason": reason, "evidence_files": evidence, **fields}
 
     expected = project_steps(settings)
-    if (not performance_only and settings.get("quality_order") == "after_performance"
+    if (not performance_only and settings.get("quality_order") in POST_MEASUREMENT_ORDERS
             and execution.get("quality_skipped") == "performance_not_passed"):
         performance = assess_project(directory, settings, execution, mechanism=mechanism,
                                      final_target=final_target, performance_only=True)

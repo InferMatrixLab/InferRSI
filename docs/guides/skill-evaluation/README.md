@@ -4,11 +4,11 @@ Skill evaluation measures discovery, correct application and task outcomes for a
 exact knowledge revision. It is separate from the numeric engine-performance
 evaluator and from InferRSI's L0–L4 system-validation ladder.
 
-The first [real-client pilot report](../../../evidence/skill-eval-v1-20261021/README.md)
+The first [real-client pilot report](../../../trace/evidence/skill-eval-v1-20261021/README.md)
 includes per-trial answers, retained development failures, discovery observations
 and CPU-only replay of the frozen verifier. Its conclusions apply to that
 selected task family, skill revisions and client/model configuration.
-Its [order corrigendum](../../../evidence/skill-eval-v1-20261021/README.md#order-corrigendum--2026-10-22)
+Its [order corrigendum](../../../trace/evidence/skill-eval-v1-20261021/README.md#order-corrigendum--2026-10-22)
 records the historical 4/2/0 first-position imbalance. Recorded elapsed differences
 are observations with order/cache/provider-drift confounding, not causal skill
 effects; a time-effect study needs a separately authorized frozen plan and budget.

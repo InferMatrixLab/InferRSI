@@ -30,6 +30,7 @@
       "src/inferrsi/apps/views/attempt.py",
       "src/inferrsi/apps/workflows/benchmark_compare.py",
       "src/inferrsi/apps/workflows/evaluation.py",
+      "tools/experiments/corsi_evaluation.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_assess.py",
       "tests/apps/test_apps_evaluate_cli.py",
@@ -48,7 +49,8 @@
       "tests/harness/test_harness_generation_lineage.py",
       "tests/apps/test_result_delivery.py",
       "src/inferrsi/apps/legacy/records.py",
-      "tools/evidence/optimization_records.py"
+      "tools/evidence/optimization_records.py",
+      "src/inferrsi/apps/integrations/mindie/diagnosis.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -79,6 +81,7 @@
       "tests/apps/test_apps_module_migrations.py",
       "tests/benchmark/test_benchmark_assessment.py",
       "tests/benchmark/test_benchmark_cpu_smoke.py",
+      "tests/benchmark/test_omni_report_boundaries.py",
       "tests/harness/test_harness_entry_verification.py",
       "tests/harness/test_harness_generation_lineage.py"
     ],
@@ -110,6 +113,7 @@
       "src/inferrsi/apps/storage/artifact_reader.py",
       "src/inferrsi/apps/views/attempt.py",
       "src/inferrsi/apps/workflows/evaluation.py",
+      "tools/experiments/corsi_evaluation.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
       "tests/apps/test_result_delivery.py"
@@ -158,6 +162,7 @@
       "src/inferrsi/apps/handoff/candidate_provider.py",
       "src/inferrsi/apps/views/attempt.py",
       "src/inferrsi/apps/workflows/evaluation.py",
+      "tools/experiments/corsi_evaluation.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_evidence.py",
       "tests/apps/test_apps_execution_binding.py",
@@ -221,6 +226,9 @@
       "verify_capture"
     ],
     "consumers": [
+      "tests/fixtures/search_path_demo.py",
+      "tests/repository/test_search_path_demo.py",
+      "tools/evidence/search_path.py",
       "docs/architecture.md",
       "docs/guides/knowledge/knowledge-retrieval-trace.md",
       "docs/guides/module-layout.md",
@@ -483,6 +491,7 @@
       "export_context"
     ],
     "consumers": [
+      "src/inferrsi/apps/views/managed_search_path.py",
       "docs/guides/module-layout.md",
       "src/inferrsi/apps/cli/__init__.py",
       "src/inferrsi/apps/integrations/external_channels.py",
@@ -522,7 +531,8 @@
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
       "tests/apps/test_mindie_project.py",
-      "tests/apps/test_mindie_runtime.py"
+      "tests/apps/test_mindie_runtime.py",
+      "tests/examples/test_mindie_diagnosis.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -580,7 +590,6 @@
       "tests/apps/test_workswarm_plugin.py",
       "tests/harness/test_harness_generation_seal.py",
       "tests/knowledge/test_atomic_casebooks.py",
-      "tests/knowledge/test_atomic_mlc_llm_directory.py",
       "tests/knowledge/test_atomic_records.py",
       "tools/knowledge/evaluate_indexer.py"
     ],
@@ -618,9 +627,11 @@
       "write_json"
     ],
     "consumers": [
+      "src/inferrsi/apps/views/trace_review.py",
+      "tests/apps/test_session_trace_artifacts.py",
       "docs/guides/skill-evaluation/local-skill-evaluation.md",
-      "examples/qwen21_turbo_b300.py",
-      "examples/qwen21_turbo_quality.py",
+      "trace/qwen_image_b300/qwen21_turbo_b300.py",
+      "trace/qwen_image_b300/qwen21_turbo_quality.py",
       "src/inferrsi/apps/cli/campaign_intake.py",
       "src/inferrsi/apps/cli/task_intake.py",
       "src/inferrsi/apps/delivery/__init__.py",

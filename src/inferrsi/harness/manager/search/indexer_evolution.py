@@ -17,6 +17,7 @@ import json
 import math
 import re
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -427,6 +428,46 @@ def _summarize_service_attempt(
     return row
 
 
+def _summarize_optimization_trace(
+    root: Path, record: Mapping, *, campaign_id: object, index: int, unique_candidate: bool,
+) -> dict:
+    # Ordinary managed rounds are positional. Dashboard identifies their run by
+    # the retained attempt directory's name. Never override conflicting bindings.
+    path = record.get("path")
+    path_run = Path(path).name if isinstance(path, str) else None
+    run_id = record.get("run_id", path_run)
+    if path_run is not None and run_id != path_run:
+        return {"optimization_trace_missing_reason": "identity_mismatch"}
+    ambiguous = any(
+        type(record[key]) is not int or record[key] != index
+        for key in ("round", "round_number") if key in record
+    )
+    trace, ref = read_optimization_trace(
+        root, record["optimization_trace_ref"], campaign_id=campaign_id,
+        candidate_id=record.get("candidate_id"), round_number=index, run_id=run_id,
+        unique_candidate=unique_candidate, round_ambiguous=ambiguous,
+    )
+    if trace is None:
+        return {"optimization_trace_missing_reason": ref["missing_reason"]}
+    steps = trace["steps"]
+    if steps["state"] == "redacted":
+        return {"optimization_trace_missing_reason": "redacted"}
+    return {
+        "optimization_trace_attribution": trace["attribution"],
+        "optimization_trace_sha256": ref["sha256"],
+        "optimization_trace_steps_state": steps["state"],
+        "optimization_trace_steps": [
+            {
+                "sequence": item["sequence"], "kind": item["kind"], "outcome": item["outcome"],
+                **{key: sanitized_text(item[key], "", 200)
+                   for key in ("action", "motivation", "result", "search_id")},
+                **({"event_ref": item["event_ref"]} if "event_ref" in item else {}),
+            }
+            for item in steps["items"]
+        ],
+    }
+
+
 def _collect_one_session(
     session_dir: Path,
     *,
@@ -530,6 +571,18 @@ def _collect_one_session(
     if timing_path.is_file() and not timing_path.is_symlink():
         timing = _read_json_dict(timing_path, label=f"{tag}/experiment-timing.json")
 
+    trace_doc = {
+        "schema_version": SCHEMA_VERSION,
+        "kind": "development_session_trace",
+        "session_tag": tag,
+        "campaign_id": campaign_id,
+        "ranking_policy": plan.get("ranking_policy"),
+        "ranking_policy_source": plan.get("ranking_policy_source"),
+        "state": state.get("state"),
+        "stop_reason": state.get("stop_reason"),
+        "knowledge_queries": capture_queries,
+        "timing": timing,
+    }
     if is_service:
         attempts = [a for a in state.get("attempts", []) if isinstance(a, Mapping)]
         accepted_ids = {
@@ -583,29 +636,12 @@ def _collect_one_session(
             for item in diagnoses_raw
             if isinstance(item, Mapping)
         ]
-        trace_doc: dict = {
-            "schema_version": SCHEMA_VERSION,
-            "kind": "development_session_trace",
-            "session_tag": tag,
-            "campaign_id": campaign_id,
-            "protocol_id": (
-                campaign_doc.get("protocol_id") if campaign_doc else state.get("protocol_id")
-            ),
-            "task": sanitized_text(
-                plan.get("task") or state.get("protocol_id"), "unknown", 128,
-            ),
-            "ranking_policy": plan.get("ranking_policy"),
-            "ranking_policy_source": plan.get("ranking_policy_source"),
-            "state": state.get("state"),
-            "stop_reason": state.get("stop_reason"),
-            "baseline": baseline_summary,
-            "diagnoses": diagnoses_summary,
-            "best": best_summary,
-            "knowledge_queries": capture_queries,
-            "rounds": rounds_summary,
-            "final": final_summary,
-            "timing": timing,
-        }
+        trace_doc.update(
+            protocol_id=(campaign_doc or state).get("protocol_id"),
+            task=sanitized_text(plan.get("task") or state.get("protocol_id"), "unknown", 128),
+            baseline=baseline_summary, diagnoses=diagnoses_summary, best=best_summary,
+            rounds=rounds_summary, final=final_summary,
+        )
         if plan["schema_version"] == service_io.ATTEMPT_PLAN_SCHEMA:
             trace_doc.update(
                 comparison={"protocol": plan["comparison"]["protocol"]},
@@ -617,6 +653,10 @@ def _collect_one_session(
         # Extract sanitized per-round trajectory, optimization_trace steps, final and timing.
         rounds_summary = []
         raw_rounds = state.get("rounds") or state.get("attempts") or []
+        candidate_counts = Counter(
+            item["candidate_id"] for item in raw_rounds
+            if isinstance(item, Mapping) and isinstance(item.get("candidate_id"), str)
+        )
         for index, record in enumerate(raw_rounds, 1):
             if not isinstance(record, Mapping):
                 continue
@@ -626,23 +666,6 @@ def _collect_one_session(
             best_after = (
                 record.get("best_after") if isinstance(record.get("best_after"), Mapping) else {}
             )
-            trace_steps = None
-            if "optimization_trace_ref" in record:
-                trace_doc_raw, _ = read_optimization_trace(
-                    session_root, record.get("optimization_trace_ref"), campaign_id=campaign_id,
-                )
-                if isinstance(trace_doc_raw, Mapping):
-                    steps = trace_doc_raw.get("steps", {})
-                    items = steps.get("items", []) if isinstance(steps, Mapping) else []
-                    trace_steps = [
-                        {
-                            "stage": item.get("stage"),
-                            "summary": sanitized_text(item.get("summary"), "", 200),
-                            "outcome": sanitized_text(item.get("outcome"), "", 120),
-                        }
-                        for item in items
-                        if isinstance(item, Mapping)
-                    ]
             row = {
                 "round": index,
                 "candidate_id": record.get("candidate_id"),
@@ -663,40 +686,26 @@ def _collect_one_session(
                     and record.get("candidate_id") is not None
                 ),
             }
-            if trace_steps is not None:
-                row["optimization_trace_steps"] = trace_steps
+            if "optimization_trace_ref" in record:
+                cid = record.get("candidate_id")
+                row.update(_summarize_optimization_trace(
+                    session_root, record, campaign_id=campaign_id, index=index,
+                    unique_candidate=isinstance(cid, str) and candidate_counts[cid] == 1,
+                ))
             rounds_summary.append(row)
 
         final_raw = state.get("final") if isinstance(state.get("final"), Mapping) else {}
         final_assess = (
             final_raw.get("assessment") if isinstance(final_raw.get("assessment"), Mapping) else {}
         )
-        trace_doc = {
-            "schema_version": SCHEMA_VERSION,
-            "kind": "development_session_trace",
-            "session_tag": tag,
-            "campaign_id": campaign_id,
-            "task": sanitized_text(plan.get("task"), "unknown", 128),
-            "evaluation_mode": plan.get("evaluation_mode", "abba"),
-            "ranking_policy": plan.get("ranking_policy"),
-            "ranking_policy_source": plan.get("ranking_policy_source"),
-            "state": state.get("state"),
-            "stop_reason": state.get("stop_reason"),
-            "best": {
-                "kind": best_raw.get("kind"),
-                "candidate_id": best_raw.get("candidate_id"),
-                "score": best_raw.get("score"),
-            },
-            "knowledge_queries": capture_queries,
-            "rounds": rounds_summary,
-            "final": {
-                "verdict": final_assess.get("verdict"),
-                "status": final_assess.get("status"),
-                "speedup": final_assess.get("speedup"),
-                "score": final_assess.get("score"),
-            } if final_raw else None,
-            "timing": timing,
-        }
+        trace_doc.update(
+            task=sanitized_text(plan.get("task"), "unknown", 128),
+            evaluation_mode=plan.get("evaluation_mode", "abba"),
+            best={key: best_raw.get(key) for key in ("kind", "candidate_id", "score")},
+            rounds=rounds_summary,
+            final={key: final_assess.get(key) for key in ("verdict", "status", "speedup", "score")}
+            if final_raw else None,
+        )
 
     output_dir.mkdir(parents=True, exist_ok=True)
     trace_path = output_dir / f"{tag}_trace.json"
@@ -753,6 +762,21 @@ def collect_session_trace_evidence(
     return [*traces, *find_captures, *other_captures]
 
 
+def _review_only_summary(document: dict) -> bool:
+    if (document.get("kind") == "trace_review" or document.get("allowed_use") == "review_only"
+            or document.get("eligible_for_evolver") is False):
+        return True
+    # Raw task profiles can predate the review flags. Match their full header,
+    # since ordinary development summaries may also contain timing fields.
+    return (
+        document.get("source") in ("measured", "simulated")
+        and isinstance(document.get("task_id"), str)
+        and isinstance(document.get("label"), str)
+        and type(document.get("duration_ms")) in (int, float)
+        and isinstance(document.get("spans"), list)
+    )
+
+
 def pack_evolver_context(
     evidence_inputs: Sequence[Mapping],
     *,
@@ -786,6 +810,12 @@ def pack_evolver_context(
         }
         return _compact_json_bytes(envelope)
 
+    def omit(eid, sha, reason, *, state=None, **details):
+        omitted_evidence.append({
+            "evidence_id": eid, "sha256": sha, "state": state or reason,
+            "reason": reason, **details,
+        })
+
     base_bytes = _serialize([])
     if len(base_bytes) > context_bytes:
         raise ValueError(
@@ -812,12 +842,7 @@ def pack_evolver_context(
             )
 
         if entry.get("redacted") is True:
-            omitted_evidence.append({
-                "evidence_id": evidence_id,
-                "sha256": entry.get("expected_sha256"),
-                "state": "redacted",
-                "reason": "redacted",
-            })
+            omit(evidence_id, entry.get("expected_sha256"), "redacted")
             continue
 
         kind = entry.get("kind", "knowledge_capture")
@@ -825,68 +850,36 @@ def pack_evolver_context(
             raise ValueError(f"Unsupported evidence kind: {kind!r}")
         raw_path = entry.get("path")
         if not isinstance(raw_path, (str, Path)):
-            omitted_evidence.append({
-                "evidence_id": evidence_id,
-                "sha256": entry.get("expected_sha256"),
-                "state": "missing",
-                "reason": "missing",
-            })
+            omit(evidence_id, entry.get("expected_sha256"), "missing")
             continue
         path = Path(raw_path)
         limit = MAX_CONTEXT_CAPTURE_BYTES if kind == "knowledge_capture" else _MAX_NON_CAPTURE_BYTES
         raw, read_state = _read_bounded_regular(path, limit)
         if raw is None:
-            omitted_evidence.append({
-                "evidence_id": evidence_id,
-                "sha256": entry.get("expected_sha256"),
-                "state": read_state,
-                "reason": read_state,
-            })
+            omit(evidence_id, entry.get("expected_sha256"), read_state)
             continue
 
         actual_sha = _sha256_bytes(raw)
         expected_sha = entry.get("expected_sha256")
         if expected_sha is not None and actual_sha != expected_sha:
-            omitted_evidence.append({
-                "evidence_id": evidence_id,
-                "sha256": actual_sha,
-                "expected_sha256": expected_sha,
-                "state": "hash_mismatch",
-                "reason": "hash_mismatch",
-            })
+            omit(evidence_id, actual_sha, "hash_mismatch", expected_sha256=expected_sha)
             continue
 
         if kind == "knowledge_capture":
             parsed, state, capture_kind = _verify_any_capture(raw)
             if parsed is None or state != "verified":
-                omitted_evidence.append({
-                    "evidence_id": evidence_id,
-                    "sha256": actual_sha,
-                    "state": state,
-                    "reason": state,
-                })
+                omit(evidence_id, actual_sha, state)
                 continue
             expected_capture_kind = entry.get("expected_capture_kind")
             if expected_capture_kind is not None and capture_kind != expected_capture_kind:
-                omitted_evidence.append({
-                    "evidence_id": evidence_id,
-                    "sha256": actual_sha,
-                    "expected_capture_kind": expected_capture_kind,
-                    "actual_capture_kind": capture_kind,
-                    "state": "capture_kind_mismatch",
-                    "reason": "capture_kind_mismatch",
-                })
+                omit(evidence_id, actual_sha, "capture_kind_mismatch",
+                     expected_capture_kind=expected_capture_kind, actual_capture_kind=capture_kind)
                 continue
             expected_context_id = entry.get("expected_context_id")
             if expected_context_id is not None and parsed.get("context_id") != expected_context_id:
-                omitted_evidence.append({
-                    "evidence_id": evidence_id,
-                    "sha256": actual_sha,
-                    "expected_context_id": expected_context_id,
-                    "actual_context_id": parsed.get("context_id"),
-                    "state": "context_id_mismatch",
-                    "reason": "context_id_mismatch",
-                })
+                omit(evidence_id, actual_sha, "context_id_mismatch",
+                     expected_context_id=expected_context_id,
+                     actual_context_id=parsed.get("context_id"))
                 continue
             if capture_kind == _SERVICE_CAPTURE_KIND:
                 payload = _service_capture_payload(
@@ -906,20 +899,12 @@ def pack_evolver_context(
             try:
                 parsed = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
-                omitted_evidence.append({
-                    "evidence_id": evidence_id,
-                    "sha256": actual_sha,
-                    "state": "invalid_format",
-                    "reason": "invalid_format",
-                })
-                continue
+                parsed = None
             if not isinstance(parsed, dict):
-                omitted_evidence.append({
-                    "evidence_id": evidence_id,
-                    "sha256": actual_sha,
-                    "state": "invalid_format",
-                    "reason": "invalid_format",
-                })
+                omit(evidence_id, actual_sha, "invalid_format")
+                continue
+            if _review_only_summary(parsed):
+                omit(evidence_id, actual_sha, "review_only")
                 continue
             payload = {
                 "evidence_id": evidence_id,
@@ -930,13 +915,8 @@ def pack_evolver_context(
 
         trial_bytes = _serialize([*delivered_items, payload])
         if len(trial_bytes) > context_bytes:
-            omitted_evidence.append({
-                "evidence_id": evidence_id,
-                "sha256": actual_sha,
-                "state": "verified",
-                "reason": "context_limit",
-                "required_bytes": len(trial_bytes),
-            })
+            omit(evidence_id, actual_sha, "context_limit",
+                 state="verified", required_bytes=len(trial_bytes))
             continue
 
         delivered_items.append(payload)

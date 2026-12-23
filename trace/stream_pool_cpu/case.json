@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "case_id": "stream_pool_cpu",
+  "name": "CPU scheduler replay",
+  "kind": "diagnostic",
+  "entrypoint": "replay.py",
+  "artifacts": []
+}

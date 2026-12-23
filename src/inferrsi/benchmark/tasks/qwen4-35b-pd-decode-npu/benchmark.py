@@ -40,6 +40,7 @@ _PROM_LINE_RE = re.compile(
     r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+([0-9eE.+\-]+)$"
 )
 _REPETITION_UNIT_RE = re.compile(r"[\u4e00-\u9fff]|[a-z0-9]+")
+_MIN_PERIODIC_CHARS = 96
 
 TASK_FILES = (
     "task.json",
@@ -156,11 +157,32 @@ def percentile(values: list[float], pct: float) -> float:
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (rank - lo)
 
 
+def _periodic_repetition_ratio(text: str) -> float:
+    """Score the fraction after the first period, allowing a partial final copy."""
+    size = len(text)
+    if size < _MIN_PERIODIC_CHARS:
+        return 0.0
+
+    # The longest proper prefix that is also a suffix gives the shortest
+    # period. Compute the prefix function in linear time, even for long runs.
+    prefix = [0] * size
+    for i in range(1, size):
+        matched = prefix[i - 1]
+        while matched and text[i] != text[matched]:
+            matched = prefix[matched - 1]
+        if text[i] == text[matched]:
+            matched += 1
+        prefix[i] = matched
+
+    period = size - prefix[-1]
+    return prefix[-1] / size if 2 * period < size else 0.0
+
+
 def compute_repetition_ratio(text: str, ngram: int = 5) -> float:
-    """Return repeated n-gram fraction in [0.0, 1.0]; short outputs return 0.0."""
+    """Use character periodicity only when there are too few units for n-grams."""
     units = _REPETITION_UNIT_RE.findall(text.lower())
     if len(units) < ngram * 2:
-        return 0.0
+        return _periodic_repetition_ratio(text)
     total = len(units) - ngram + 1
     unique = len({tuple(units[i : i + ngram]) for i in range(total)})
     return max(0.0, min(1.0, 1.0 - (unique / total)))
@@ -716,11 +738,17 @@ def _extract_cached_tokens(usage: dict) -> int:
     )
 
 
+def _matches_needle(code: str, text: str) -> bool:
+    """Match a complete ASCII code even when adjacent Chinese text has no spaces."""
+    pattern = rf"(?<![A-Za-z0-9_-]){re.escape(code)}(?![A-Za-z0-9_-])"
+    return re.search(pattern, text) is not None
+
+
 def _request(
     endpoint: str,
     payload: dict,
     *,
-    output: Path,
+    output: Path | None,
     request_id: str,
     case_row: dict,
     phase: str,
@@ -807,8 +835,14 @@ def _request(
                 if isinstance(event.get("usage"), dict):
                     usage = event["usage"]
                 choices = event.get("choices") or []
-                if choices:
-                    choice = choices[0]
+                for choice in choices:
+                    if not isinstance(choice, dict):
+                        raise ValueError("SSE choice must be a JSON object")
+                    index = choice.get("index", 0)
+                    if type(index) is not int:
+                        raise ValueError("SSE choice index must be an integer")
+                    if index != 0:
+                        continue
                     delta = choice.get("delta") or {}
                     text_piece = delta.get("content") or ""
                     reasoning_piece = delta.get("reasoning_content") or delta.get("reasoning") or ""
@@ -822,8 +856,14 @@ def _request(
                             output_parts.append(text_piece)
                         if reasoning_piece:
                             reasoning_parts.append(reasoning_piece)
-                    if choice.get("finish_reason") is not None:
-                        record["finish_reason"] = choice["finish_reason"]
+                    reason = choice.get("finish_reason")
+                    if reason is not None:
+                        previous = record["finish_reason"]
+                        if previous is not None and previous != reason:
+                            raise ValueError(
+                                f"Conflicting finish_reason: {previous!r} then {reason!r}"
+                            )
+                        record["finish_reason"] = reason
             _remaining(deadline)
 
         end_ns = time.perf_counter_ns()
@@ -906,7 +946,9 @@ def _request(
             record["chunk_itl_median_ms"] = 0.0
             record["chunk_itl_p99_ms"] = 0.0
 
-        record["needle_matched"] = bool(expect_needle and case_row["needle_value"] in output_text)
+        record["needle_matched"] = bool(expect_needle) and _matches_needle(
+            case_row["needle_value"], output_text
+        )
         record["success"] = True
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
         end_ns = time.perf_counter_ns()
@@ -915,7 +957,8 @@ def _request(
         record["error"] = type(error).__name__
         record["error_detail"] = str(error)[:240]
 
-    write(output / (request_id + ".json"), record)
+    if output is not None:
+        write(output / (request_id + ".json"), record)
     return record
 
 
@@ -2534,6 +2577,8 @@ def collect(
     document: dict = {
         "schema_version": 1,
         "policy_sha256": policy_hash,
+        # A packaged collector can run against an older, self-consistent plan.
+        "collector_sha256": sha(Path(__file__).read_bytes()),
         "service_identity_sha256": verified_ident["identity_sha256"],
         "endpoint_readiness": endpoint_readiness,
         "session_continuity": {"before": session_before, "after": None},
@@ -2765,7 +2810,7 @@ def collect(
                         _request,
                         endpoint,
                         payload,
-                        output=output,
+                        output=None,  # Persist the cohort after the measurement window.
                         request_id=request_id,
                         case_row=row,
                         phase="throughput",
@@ -2783,8 +2828,14 @@ def collect(
             wall_seconds = time.perf_counter() - started
             if power_sampler is not None:
                 power_sampler.stop()
-        c_p_after = _scrape_role_metrics(prefill_metrics_url, timeout)
-        c_d_after = _scrape_role_metrics(decode_metrics_url, timeout)
+        try:
+            c_p_after = _scrape_role_metrics(prefill_metrics_url, timeout)
+            c_d_after = _scrape_role_metrics(decode_metrics_url, timeout)
+        finally:
+            # Keep completed requests even if the final scrape fails. Synchronous
+            # writes here propagate I/O errors before we report a successful trial.
+            for record in c_records:
+                write(output / (record["id"] + ".json"), record)
         c_pd_raw = {
             "prefill": {"before": c_p_before, "after": c_p_after},
             "decode": {"before": c_d_before, "after": c_d_after},
@@ -2959,7 +3010,7 @@ def _verify_request_row(
     ):
         raise ValueError(f"Inconsistent repetition_ratio: {row['id']}")
 
-    recomputed_needle = bool(expect_needle and spec["needle_value"] in output_text)
+    recomputed_needle = bool(expect_needle) and _matches_needle(spec["needle_value"], output_text)
     if row["needle_matched"] is not recomputed_needle:
         raise ValueError(f"Inconsistent needle_matched flag: {row['id']}")
 
@@ -3774,10 +3825,21 @@ def assess(
                     f"Candidate output repetition gate failed at C={conc}: "
                     f"{cm['max_repetition_ratio']:.3f} > {gates['max_repetition_ratio']:.3f}"
                 )
-            if gain_pct <= 0 or gain_pct < gates["min_improvement_pct"]:
+            # Subtracting 1 from the throughput ratio loses precision near equality.
+            # Allow rounding in percentage points only at the target, never at zero.
+            minimum = gates["min_improvement_pct"]
+            if gain_pct <= 0:
                 failed.append(
                     f"Decode throughput gain gate failed at C={conc}: "
-                    f"{gain_pct:.2f}% < {gates['min_improvement_pct']:.2f}%"
+                    f"throughput did not improve (gain {gain_pct:.12g}%, minimum {minimum:.15g}%)"
+                )
+            elif gain_pct < minimum and not math.isclose(
+                gain_pct, minimum, rel_tol=0.0, abs_tol=1e-12
+            ):
+                failed.append(
+                    f"Decode throughput gain gate failed at C={conc}: "
+                    f"{gain_pct:.15g}% gain, {minimum:.15g}% required "
+                    f"(short by {minimum - gain_pct:.3g} percentage points)"
                 )
             tpot_limit = bm["tpot_median_ms"] * (1.0 + gates["max_tpot_regression_pct"] / 100.0)
             if not positive(cm["tpot_median_ms"]):

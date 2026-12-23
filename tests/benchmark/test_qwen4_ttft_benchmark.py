@@ -204,13 +204,17 @@ def sse_service(
     *,
     chunked=False,
     finish_reason="stop",
+    extra_finish=None,
+    finish_peers=(),
     omit_done=False,
     omit_usage=False,
     prompt_tokens_override=None,
+    completion_tokens_override=None,
     cached_tokens=0,
     ttft_delay_s=0.01,
     itl_delay_s=0.005,
     corrupt_needle=False,
+    format_needle=None,
     use_reasoning_first=False,
     empty_output=False,
     served_model_id="qwen4-35B",
@@ -270,6 +274,8 @@ def sse_service(
             needle = match.group(1) if match else "UNKNOWN-0000-NONE"
             if corrupt_needle:
                 needle = "WRONG-0000-CODE"
+            if format_needle is not None:
+                needle = format_needle(needle)
 
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -311,18 +317,21 @@ def sse_service(
                     + b"\n\n"
                 )
 
-            emit(
-                b"data: "
-                + json.dumps(
-                    {"choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]}
-                ).encode()
-                + b"\n\n"
-            )
+            choice = {"index": 0, "delta": {}, "finish_reason": finish_reason}
+            finish_chunk = json.dumps({"choices": [choice, *finish_peers]}).encode()
+            emit(b"data: " + finish_chunk + b"\n\n")
+            if extra_finish is not None:
+                index, reason = extra_finish
+                choice = {"index": index, "delta": {}, "finish_reason": reason}
+                emit(b"data: " + json.dumps({"choices": [choice]}).encode() + b"\n\n")
             if not omit_usage:
+                completion_tokens = max(1, len(chunks) * 3)
+                if completion_tokens_override is not None:
+                    completion_tokens = completion_tokens_override
                 usage = {
                     "prompt_tokens": prompt_tokens,
-                    "completion_tokens": max(1, len(chunks) * 3),
-                    "total_tokens": prompt_tokens + max(1, len(chunks) * 3),
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": prompt_tokens + completion_tokens,
                 }
                 if cached_tokens is not None:
                     usage["prompt_tokens_details"] = {"cached_tokens": cached_tokens}
@@ -425,6 +434,76 @@ def test_collect_measures_sse_ttft_and_unique_prefixes(tmp_path, chunked, use_re
     assert all(h.startswith("PREFIX_NONCE::c1-") for h in headers)
 
 
+@pytest.mark.parametrize(
+    "host",
+    ["127.0.0.1", "127.0.0.2", "::1", "::ffff:127.0.0.1", "localhost", "localhost.", "LOCALHOST"],
+)
+def test_loopback_proxy_hosts(host):
+    assert qwen4._is_loopback_host(host)
+
+
+@pytest.mark.parametrize("host", ["10.0.0.1", "::2", "::ffff:192.0.2.1", "localhost.example", None])
+def test_other_proxy_hosts(host):
+    assert not qwen4._is_loopback_host(host)
+
+
+@pytest.fixture
+def recording_proxy(monkeypatch):
+    paths = []
+
+    class Proxy(BaseHTTPRequestHandler):
+        def do_GET(self):
+            paths.append(self.path)
+            body = json.dumps({"data": [{"id": "qwen4-35B"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_POST = do_GET
+
+        def log_message(self, *args):
+            pass
+
+    for key in list(os.environ):
+        if key.lower().endswith("_proxy"):
+            monkeypatch.delenv(key)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as proxy:
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy.server_port}")
+        worker = threading.Thread(target=proxy.serve_forever, args=(0.02,), daemon=True)
+        worker.start()
+        try:
+            yield paths
+        finally:
+            proxy.shutdown()
+            worker.join()
+
+
+@pytest.mark.parametrize("mode", ["server", "whitespace"])
+@pytest.mark.parametrize("explicit_bypass", [False, True])
+def test_loopback_collection(tmp_path, recording_proxy, monkeypatch, mode, explicit_bypass):
+    if explicit_bypass:
+        monkeypatch.setenv("no_proxy", "127.0.0.1")
+    plan = _prepare_synthetic(tmp_path, tokenizer_mode=mode)
+    with sse_service() as (url, requests):
+        ident = _write_identity(plan, tmp_path, "ident.json", port=_url_port(url))
+        doc = _collect_live(
+            plan, tmp_path / "trial", endpoint=url, model="qwen4-35B",
+            timeout=5, service_identity=ident,
+        )
+    assert recording_proxy == []
+    assert doc["status"] == "collected"
+    assert len(requests) == 7
+
+
+def test_remote_endpoint_still_uses_proxy(recording_proxy):
+    endpoint = "http://example.invalid:8000/v1/chat/completions"
+    result = qwen4._probe_models_endpoint(endpoint, "qwen4-35B", timeout=5)
+    assert result["served_model_id"] == "qwen4-35B"
+    assert recording_proxy == ["http://example.invalid:8000/v1/models"]
+
+
 def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
     plan = _prepare_synthetic(tmp_path, tokenizer_mode="server")
     out = tmp_path / "trial"
@@ -443,6 +522,50 @@ def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
     assert result["cohorts"][0]["metrics"]["needle_recall"] == 1.0
 
 
+def _collect_finish_stream(tmp_path, **stream):
+    plan = _prepare_synthetic(tmp_path)
+    with sse_service(**stream) as (url, _):
+        ident = _write_identity(plan, tmp_path, "ident.json", port=_url_port(url))
+        return _collect_live(
+            plan, tmp_path / "trial", endpoint=url, model="qwen4-35B",
+            timeout=5, service_identity=ident,
+        )
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "index", "expected"),
+    [
+        ("length", "stop", 0, "request_failure"),
+        ("stop", "length", 0, "request_failure"),
+        ("stop", "stop", 0, "collected"),
+        ("stop", "length", 1, "collected"),
+    ],
+)
+def test_stream_finish_reasons(tmp_path, first, second, index, expected):
+    doc = _collect_finish_stream(tmp_path, finish_reason=first, extra_finish=(index, second))
+    assert doc["status"] == expected
+    if expected == "request_failure":
+        row = doc["cohorts"][0]["warmups"][0]
+        assert row["error"] == "ValueError"
+        assert row["error_detail"] == f"Conflicting finish_reason: {first!r} then {second!r}"
+
+
+@pytest.mark.parametrize(
+    ("peer", "error"),
+    [
+        (None, "SSE choice must be a JSON object"),
+        ({"index": "0"}, "SSE choice index must be an integer"),
+        ({"index": None}, "SSE choice index must be an integer"),
+    ],
+)
+def test_malformed_finish_choice(tmp_path, peer, error):
+    doc = _collect_finish_stream(tmp_path, finish_peers=[peer])
+    assert doc["status"] == "request_failure"
+    row = doc["cohorts"][0]["warmups"][0]
+    assert row["error"] == "ValueError"
+    assert row["error_detail"] == error
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -450,6 +573,7 @@ def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
         {"omit_done": True},
         {"omit_usage": True},
         {"prompt_tokens_override": 64},
+        {"completion_tokens_override": 129},
         {"cached_tokens": 128},
         {"cached_tokens": None},
         {"empty_output": True},
@@ -469,7 +593,11 @@ def test_collect_rejects_invalid_or_cheating_sse_responses(tmp_path, kwargs):
             service_identity=ident,
         )
     assert result["status"] == "request_failure"
-    assert not result["cohorts"][0]["warmups"][0]["success"]
+    row = result["cohorts"][0]["warmups"][0]
+    assert not row["success"]
+    if "completion_tokens_override" in kwargs:
+        assert row["error"] == "ValueError"
+        assert "completion_tokens=129 exceeds max_tokens=128" in row["error_detail"]
 
 
 @pytest.mark.parametrize("stream", ["heartbeats", "partial_line", "headers", "chunked", "stall"])
@@ -586,7 +714,11 @@ def _write_identity_pair(
 
 @pytest.fixture
 def comparison(tmp_path):
-    plan = _prepare_synthetic(tmp_path)
+    return _comparison(tmp_path)
+
+
+def _comparison(tmp_path, **overrides):
+    plan = _prepare_synthetic(tmp_path, **overrides)
     base, cand = tmp_path / "baseline", tmp_path / "candidate"
     with sse_service() as (url, _):
         port = _url_port(url)
@@ -629,6 +761,44 @@ def comparison(tmp_path):
     qwen4.write(cand / "result.json", doc)
     _scale_trial_timings(cand, ttft_scale=0.5, tpot_scale=1.0)
     return plan, base, cand, bi, ci
+
+
+@pytest.mark.parametrize(
+    "minimum,ttft_ms,tpot_ms,verdict,quality_ok,reason",
+    [
+        (10, 50, 13.799999, "PASS", True, ""),
+        (10, 50, 13.800000, "PASS", True, ""),
+        (10, 50, 13.800001, "FAIL", False, "above the limit by 1e-06 ms"),
+        (10, 89.999999, 12, "PASS", True, ""),
+        (10, 90.000000, 12, "PASS", True, ""),
+        (10, 90.000001, 12, "FAIL", True, "short by 1e-06 percentage points"),
+        # The shortfall exceeds tolerance but both percentages round to 10 at 12 digits.
+        (10.000000000002, 90, 12, "FAIL", True, "10.000000000002% required"),
+        (0.00025, 99.99975, 12, "PASS", True, ""),
+        (0, 100, 12, "FAIL", True, "did not improve"),
+        (0, 99.999999, 12, "PASS", True, ""),
+        (10, 100, 12, "FAIL", True, "minimum 10%"),
+    ],
+)
+def test_ttft_task_limits(tmp_path, minimum, ttft_ms, tpot_ms, verdict, quality_ok, reason):
+    gates = {
+        "min_improvement_pct": minimum,
+        "max_tpot_regression_pct": 15.0,
+        "min_needle_recall": 1.0,
+    }
+    plan, base, cand, bi, ci = _comparison(tmp_path, gates=gates)
+    policy, _, _ = qwen4.load_prepared(plan)
+    _set_trial_timings(base, ttft_ms=100, tpot_ms=12)
+    _set_trial_timings(cand, ttft_ms=ttft_ms, tpot_ms=tpot_ms)
+
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    opt = load_task_module("qwen4-35b-ttft-npu", "optimization")
+    assert report["verdict"] == verdict, report["reasons"]
+    assert qwen4._iterative_quality_passed(report, policy) is quality_ok
+    assert opt._quality_passed(report, policy) is quality_ok
+    if reason:
+        assert len(report["reasons"]) == 1
+        assert reason in report["reasons"][0]
 
 
 def test_offline_assessment_passes_and_recomputes_2x_speedup(comparison, capsys):
@@ -747,53 +917,95 @@ def test_assess_rejects_mixed_launch_identity_across_abba_trials(tmp_path):
     assert any("does not match its launch identity" in r for r in report["reasons"])
 
 
-def test_faster_candidate_with_needle_loss_fails(tmp_path):
+@pytest.mark.parametrize(
+    ("template", "hit"),
+    [
+        ("{}", True),
+        ("X{}", False), ("{}X", False),
+        ("_{}", False), ("{}_", False),
+        ("-{}", False), ("{}-", False),
+        ("2{}", False), ("{}2", False),
+        ("确认码为{}。", True),
+        ("The confirmation code is {}.", True),
+        ("{},", True), ("{}:", True), ('"{}"', True),
+        ("{}中", True), ("{}２", True),
+        ("{0}X，正确的是{0}。", True),
+    ],
+)
+def test_needle_boundaries(tmp_path, template, hit):
     plan = _prepare_synthetic(tmp_path)
+    with sse_service(format_needle=template.format, ttft_delay_s=0, itl_delay_s=0) as (url, _):
+        port = _url_port(url)
+        bi, ci = _write_identity_pair(plan, tmp_path, base_port=port, cand_port=port)
+        base, cand = tmp_path / "base", tmp_path / "cand"
+        for folder, ident in ((base, bi), (cand, ci)):
+            doc = _collect_live(
+                plan, folder, endpoint=url, model="qwen4-35B", timeout=5, service_identity=ident
+            )
+            cohort, = doc["cohorts"]
+            assert all(r["needle_matched"] is hit for r in cohort["warmups"] + cohort["requests"])
+    _set_trial_timings(base, ttft_ms=20, tpot_ms=2)
+    _set_trial_timings(cand, ttft_ms=8, tpot_ms=2)
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == ("PASS" if hit else "INCONCLUSIVE")
+    if not hit:
+        assert "Baseline failed Needle recall" in report["reasons"][0]
+
+
+@pytest.mark.parametrize("phase", ["warmups", "requests"])
+def test_needle_replay_detects_stale_substring_hit(comparison, phase):
+    plan, base, cand, bi, ci = comparison
+    doc = qwen4.read(cand / "result.json")
+    row = doc["cohorts"][0][phase][0]
+    row["output_text"] = row["needle_value"] + "X"
+    row["output_sha256"] = qwen4.sha(row["output_text"].encode())
+    assert row["needle_matched"] is True
+    qwen4.write(cand / (row["id"] + ".json"), row)
+    qwen4.write(cand / "result.json", doc)
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert (report["verdict"], report["speedup"]) == ("INCONCLUSIVE", None)
+    assert "Inconsistent needle_matched flag" in report["reasons"][0]
+
+
+@pytest.mark.parametrize(
+    ("change", "recall"),
+    [("extend", 5 / 6), ("lowercase", 5 / 6), ("replace", 5 / 6), ("all_wrong", 0)],
+)
+def test_faster_candidate_with_needle_loss_fails(tmp_path, change, recall):
+    plan = _prepare_synthetic(tmp_path)
+    policy, workload, _ = qwen4.load_prepared(plan)
+    first = workload[0]["needle_value"]
+
+    def change_one(code):
+        if code != first:
+            return code
+        if change == "extend":
+            return code + "X"
+        if change == "lowercase":
+            return code.lower()
+        return code[:-1] + "X"
+
     base, cand = tmp_path / "base", tmp_path / "cand"
-    with sse_service(corrupt_needle=False) as (url, _):
-        bi = _write_identity(
-            plan,
-            tmp_path,
-            "base-ident.json",
-            port=_url_port(url),
-            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-base", "# base\n"),
-            git_head=_TEST_BASE_COMMIT,
-            git_dirty=False,
+    candidate = {"corrupt_needle": True} if change == "all_wrong" else {"format_needle": change_one}
+    with sse_service() as (base_url, _), sse_service(**candidate) as (cand_url, _):
+        bi, ci = _write_identity_pair(
+            plan, tmp_path, base_port=_url_port(base_url), cand_port=_url_port(cand_url)
         )
-        _collect_live(
-            plan,
-            base,
-            endpoint=url,
-            model="qwen4-35B",
-            timeout=5,
-            service_identity=bi,
-            trial_nonce="b",
-        )
-    with sse_service(corrupt_needle=True) as (url, _):
-        ci = _write_identity(
-            plan,
-            tmp_path,
-            "cand-ident.json",
-            port=_url_port(url),
-            vllm_ascend_dir=_make_vllm_ascend_dir(tmp_path, "vllm-cand", "# optimized\n"),
-            git_head=_TEST_BASE_COMMIT,
-            git_dirty=True,
-        )
-        _collect_live(
-            plan,
-            cand,
-            endpoint=url,
-            model="qwen4-35B",
-            timeout=5,
-            service_identity=ci,
-            trial_nonce="c",
-        )
+        for folder, url, ident in ((base, base_url, bi), (cand, cand_url, ci)):
+            doc = _collect_live(
+                plan, folder, endpoint=url, model="qwen4-35B", timeout=5, service_identity=ident
+            )
+            assert doc["status"] == "collected"
     _set_trial_timings(base, ttft_ms=20.0, tpot_ms=2.0)
     _set_trial_timings(cand, ttft_ms=8.0, tpot_ms=2.0)
     report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
     assert report["verdict"] == "FAIL"
     assert report["speedup"] is None
     assert any("Needle recall" in r for r in report["reasons"])
+    assert report["cases"][0]["candidate"]["needle_recall"] == recall
+    opt = load_task_module("qwen4-35b-ttft-npu", "optimization")
+    assert not qwen4._iterative_quality_passed(report, policy)
+    assert not opt._quality_passed(report, policy)
 
 
 def test_faster_candidate_with_decode_tpot_regression_fails(comparison):
@@ -803,6 +1015,53 @@ def test_faster_candidate_with_decode_tpot_regression_fails(comparison):
     assert report["verdict"] == "FAIL"
     assert report["speedup"] is None
     assert any("Decode TPOT" in r for r in report["reasons"])
+
+
+@pytest.mark.parametrize("arm", ["baseline", "candidate"])
+@pytest.mark.parametrize("phase", ["warmups", "requests"])
+def test_completion_cap_on_replay(comparison, capsys, arm, phase):
+    plan, base, cand, bi, ci = comparison
+    folder = base if arm == "baseline" else cand
+    doc = qwen4.read(folder / "result.json")
+    cohort, = doc["cohorts"]
+    row = cohort[phase][0]
+    usage = row["usage"]
+    usage.update(completion_tokens=129, total_tokens=usage["prompt_tokens"] + 129)
+    row["tpot_ms"] = (row["last_token_ns"] - row["first_token_ns"]) / 1e6 / 128
+    qwen4.write(folder / (row["id"] + ".json"), row)
+    cohort["metrics"] = qwen4.summarize(cohort["requests"], cohort["wall_seconds"])
+    qwen4.write(folder / "result.json", doc)
+
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert (report["verdict"], report["speedup"]) == ("INCONCLUSIVE", None)
+    assert report["cases"] == []
+    assert "completion_tokens=129 exceeds max_tokens=128" in report["reasons"][0]
+    assert not qwen4._iterative_quality_passed(report, qwen4.load_prepared(plan)[0])
+    if arm == "baseline":
+        assert main([
+            "verify-baseline", "--prepared", str(plan), "--trial", str(base), "--identity", str(bi)
+        ]) == 2
+        assert json.loads(capsys.readouterr().out)["status"] == "invalid"
+
+
+@pytest.mark.parametrize(("span_ms", "verdict"), [(279, "PASS"), (280, "FAIL")])
+def test_completion_cap_keeps_tpot_gate(tmp_path, span_ms, verdict):
+    plan = _prepare_synthetic(tmp_path)
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    with sse_service(completion_tokens_override=128) as (url, _):
+        port = _url_port(url)
+        bi, ci = _write_identity_pair(plan, tmp_path, base_port=port, cand_port=port)
+        for folder, identity in ((base, bi), (cand, ci)):
+            doc = _collect_live(
+                plan, folder, endpoint=url, model="qwen4-35B", timeout=5, service_identity=identity
+            )
+            assert doc["status"] == "collected"
+    # 128 tokens give 127 intervals. The TPOT limit is 2.2 ms/token.
+    _set_trial_timings(base, ttft_ms=20, tpot_ms=2)
+    _set_trial_timings(cand, ttft_ms=8, tpot_ms=span_ms / 127)
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == verdict
+    assert report["speedup"] == (2.5 if verdict == "PASS" else None)
 
 
 def test_zero_baseline_tpot_fails_closed_as_inconclusive(comparison):
@@ -1015,6 +1274,18 @@ def test_launcher_asset_verification_and_dry_run_profiles(tmp_path):
         assert ident["allow_unverified_profile"] is opt_in
         assert ident["vllm_ascend_source"]["file_count"] == 1
         assert not ident_path.exists()
+
+
+@pytest.mark.parametrize("profile", ["a2", "a3", "a5"])
+def test_managed_baseline_rejects_experimental_opt_in_before_launch(tmp_path, monkeypatch, profile):
+    plan = _prepare_synthetic(tmp_path, profile=profile, allow_unverified_profile=True)
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail("An unverified baseline must never start a trial")
+
+    monkeypatch.setattr(qwen4, "_measure_trial", unexpected_launch)
+    with pytest.raises(ValueError, match="Unverified hardware profile"):
+        qwen4.measure_baseline(plan, tmp_path / "repo", tmp_path / "model", tmp_path)
 
 
 @pytest.mark.parametrize(("profile", "vis"), [("a3", "0,1"), ("a5", "2")])

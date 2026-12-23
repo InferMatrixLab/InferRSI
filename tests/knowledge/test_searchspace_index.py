@@ -23,7 +23,7 @@ from tools.knowledge.build_skill_coverage import render_coordinate_index
 PROJECT = Path(__file__).resolve().parents[2]
 GRAPH = "ascend-graph-mode"
 LLAMA = "audit-llama-runtime-state"
-HUSKY = "husky"
+SUPP = "reason-hopper-kernels"
 REASON = "The owner records a resource exclusion for this test."
 
 
@@ -56,7 +56,7 @@ def checkout(tmp_path):
     (root / MATRIX).parent.mkdir(parents=True)
     shutil.copyfile(PROJECT / MATRIX, root / MATRIX)
     registry = _read_json(PROJECT / CATALOG)
-    registry["skills"] = {name: registry["skills"][name] for name in (GRAPH, LLAMA, HUSKY)}
+    registry["skills"] = {name: registry["skills"][name] for name in (GRAPH, LLAMA, SUPP)}
     for owner in registry["skills"].values():
         path = LIBRARY / owner["path"] / "SKILL.md"
         (root / path).parent.mkdir(parents=True)
@@ -85,7 +85,7 @@ def test_real_matrix_coordinates_never_cross_resource_rows(real_index, name, pos
 
 @pytest.mark.parametrize(
     "name,state",
-    [("reason-hopper-kernels", "supplementary"), ("husky", "unknown"),
+    [("reason-hopper-kernels", "supplementary"),
      ("audit-fixed-workload-claim", "not-applicable")],
 )
 def test_noncovered_owners_keep_their_distinct_states(real_index, name, state):
@@ -188,19 +188,37 @@ def test_index_reports_missing_pyyaml_and_regular_find_still_works(checkout, mon
 
 
 def test_foreign_supplementary_link_cannot_change_a_registered_skill_state(checkout):
-    target = f"../other/{LIBRARY.as_posix()}/{_registered_path(checkout, HUSKY)}"
+    target = f"../other/{LIBRARY.as_posix()}/{_registered_path(checkout, SUPP)}"
     matrix = checkout / MATRIX
     matrix.write_bytes(matrix.read_bytes() + (
         "\n## Test guidance\n\n"
         "| Resource | Stage | Owner |\n"
         "|---|---|---|\n"
-        f"| Accelerator | Verify | [{HUSKY}]({target}) |\n"
+        f"| Accelerator | Verify | [{SUPP}]({target}) |\n"
     ).encode("utf-8"))
     _generate(checkout)
     foreign = (checkout / "docs" / target).resolve()
     foreign.parent.mkdir(parents=True)
-    shutil.copyfile(checkout / LIBRARY / _registered_path(checkout, HUSKY), foreign)
-    assert _entry(load_searchspace_index(checkout), checkout, HUSKY).state == "unknown"
+    shutil.copyfile(checkout / LIBRARY / _registered_path(checkout, SUPP), foreign)
+    assert _entry(load_searchspace_index(checkout), checkout, SUPP).state == "supplementary"
+
+
+def test_synthetic_unknown_owner_preserves_unknown_state(checkout):
+    unknown_id = "synthetic-unknown-owner"
+    rel_dir = f"systems/platforms/host/{unknown_id}"
+    skill_path = checkout / LIBRARY / rel_dir / "SKILL.md"
+    skill_path.parent.mkdir(parents=True)
+    skill_path.write_text(
+        f"---\nname: {unknown_id}\ndescription: Synthetic unmapped skill.\n---\n# Synthetic\n",
+        encoding="utf-8",
+    )
+    registry = _read_json(checkout / CATALOG)
+    registry["skills"][unknown_id] = {"path": rel_dir, "backend": "common"}
+    (checkout / CATALOG).write_text(json.dumps(registry), encoding="utf-8")
+    _generate(checkout)
+    entry = _entry(load_searchspace_index(checkout), checkout, unknown_id)
+    assert entry.state == "unknown"
+    assert entry.coordinates == set()
 
 
 @pytest.mark.parametrize("legacy_sidecar", (False, True))

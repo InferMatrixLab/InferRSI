@@ -560,7 +560,7 @@ def _openrsi_command(args) -> tuple[dict | list, int]:
     if args.task not in {task["task"] for task in tasks}:
         raise ValueError("Unknown OpenRSI task; use external list --suite openrsi")
     mode = "oracle" if args.external_action == "selfcheck" else args.mode
-    if mode not in ("agent", "oracle") or args.executor != "docker":
+    if mode not in ("agent", "oracle") or args.executor not in (None, "docker"):
         raise ValueError("OpenRSI requires docker and mode agent or oracle")
     for key in (
         "proot",
@@ -650,8 +650,18 @@ def _openrsi_command(args) -> tuple[dict | list, int]:
 
 def command(args) -> tuple[dict | list, int]:
     """CLI adapter: returns (printable result, exit status)."""
+    if args.suite == "rsibench-infra":
+        from .rsibench_preview import command as preview_command
+
+        return preview_command(args)
+    if getattr(args, "live", False):
+        raise ValueError("--live is only supported by RSIBench-Infra")
+    if getattr(args, "print_config", False):
+        raise ValueError("--print-config is only supported by RSIBench-Infra")
     if args.suite == "openrsi":
         return _openrsi_command(args)
+    if args.suite != "phibench":
+        raise ValueError("Unknown external benchmark suite")
     for key in ("gpus", "agent", "model", "reasoning_effort", "agent_auth"):
         if getattr(args, key, None) is not None:
             raise ValueError(f"--{key.replace('_', '-')} requires --suite openrsi")
@@ -659,7 +669,7 @@ def command(args) -> tuple[dict | list, int]:
     if args.external_action == "list":
         return list_command(root), 0
     task = phibench.get_task(root, args.task)
-    options = {"executor": args.executor, "proot": args.proot, "python": args.python,
+    options = {"executor": args.executor or "docker", "proot": args.proot, "python": args.python,
                "python_env": args.python_env, "runner_args": args.runner_arg or []}
     agent_env = {}
     for name in getattr(args, "agent_env", None) or []:

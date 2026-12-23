@@ -431,7 +431,7 @@ project includes, time/round budgets and performance criteria:
 ```text
 --comparison reference_then_candidate
 --reference-guard '<approved reference-guard JSON>'
---quality-order after_performance
+--quality-order after_performance_pass
 --min-improvement-pct 0
 --measure-command '"{python}" "{protocol}/adapter/measure.py" "{candidate}" "{result}"'
 --quality-command '<quality_command printed by prepare>'
@@ -451,11 +451,12 @@ Boolean bound must not reinterpret the percentage as an absolute quality score.
 The frozen loss budget records `threshold_source: explicit_user`. Gates mode
 claims no statistical risk.
 
-After necessary existing prechecks, warmups and performance measurements run first.
-For sequential sessions, run `session baseline` once before `diagnose` and search;
-the baseline is fully checked. Each candidate must improve on its retained parent
-before candidate quality is dispatched. FAIL or INCONCLUSIVE performance skips
-quality and records `quality_status: not_performed`, `quality_passed: null`.
+For sequential sessions, run `session baseline` once before `diagnose` and search.
+The `after_performance_pass` order returned by `video-quality prepare` runs
+preflight, warmups and measurements before quality. The baseline receives a
+full output check. Each candidate must improve on its retained parent before
+candidate quality runs. A FAIL or INCONCLUSIVE performance verdict skips quality
+and records `quality_status: not_performed`, `quality_passed: null`.
 Only candidates passing performance and quality become the next parent.
 The immutable initial baseline remains the video quality reference, preventing
 small quality losses from silently accumulating across accepted parents.
@@ -470,11 +471,12 @@ final checks the retained candidate against its recorded acceptance parent and
 checks the total goal against the initial baseline. Do not copy a requested
 total reduction into the candidate threshold.
 
-Explicit `--comparison abba` retains paired measurements against the frozen
-baseline; failed performance skips both quality commands. It does not implement
-the moving-parent comparison used for incremental search. `before_performance`
-keeps its existing ordering. Managed-service sessions use their own staged
-evaluation policy and do not accept this one-shot ordering option.
+Use `after_performance` in a one-shot sequential project when quality must
+consume every side's completed samples, even if performance misses the target.
+With `--comparison abba`, both post-measurement orders compare against the
+frozen baseline and skip both quality commands unless performance passes.
+On a pass, baseline quality runs before candidate quality. The default remains
+`before_performance`. Managed-service projects keep their own staged policy.
 
 The gates baseline is generated and output-checked on its first invocation;
 its VBench scores are computed lazily only for fallback. Media and full-score
