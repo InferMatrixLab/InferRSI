@@ -36,14 +36,25 @@ or `None` to declare package-only use. `store.reader()` / `store.collect` combin
 package, checkout and store items with qualified `store:<id>` refs. An ID owned by
 the store and a read-only adapter is reported as ambiguous, never shadowed.
 
-Run `find QUERY --store DIR` to include an existing store. Supply the same
-`--skill-root` that was reserved when the store was created. With a package-only
-store, Find searches package Records, projected Skills and store-owned candidates.
-Store-owned candidates participate using their metadata and entrypoint text.
-An unpinned query ranks the current revision. With `--revision store:ID=REV`, Find ranks
-the retained entrypoint at that revision and returns that same revision if it
-matches. Use explicit IDs and revisions for exact collection of historical
-bundles and `resource` for their contents.
+Use the existing store directory for `DIR` and the skills directory reserved at
+creation for `ROOT`. For a package-only store (`skill_root=None`), omit
+`--skill-root ROOT` from all three commands. Find then searches package Records,
+projected Skills and store-owned candidates.
+
+Find ranks each store candidate by its current metadata and entrypoint text.
+Add `--revision store:ID=REV` to Find to search a retained revision of that
+candidate instead. Take `store:ID` and `REV` from the matching hit's
+`read_args` for both reads. The first returns a JSON collection with
+`content` and `resources` for the pinned revision. Use a key from
+`resources` as `PATH` in the second read to write its raw bytes to `FILE`.
+
+```sh
+inferrsi knowledge find QUERY --store DIR --skill-root ROOT --no-external --json
+inferrsi knowledge read --id store:ID --revision store:ID=REV \
+  --store DIR --skill-root ROOT --material --json
+inferrsi knowledge read store:ID --revision REV --resource PATH \
+  --store DIR --skill-root ROOT --output FILE
+```
 
 ## Create and Update
 
