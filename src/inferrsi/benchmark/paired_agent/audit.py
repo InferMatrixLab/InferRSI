@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
-from .preflight import Assignment, Probe
+from .preflight import Assignment, Probe, verify_ledger
 from .replay import Trial, compare
 
 
@@ -18,10 +18,11 @@ class Observation:
 
 def audit(ledger: tuple[Assignment, ...], observations: Mapping[tuple[str, str], Observation]):
     """A failed audit is not permission to drop, replace or silently repair a pair."""
+    conditions = verify_ledger(ledger)
     expected = {(row.pair.key, name): arm.probe for row in ledger
                 for name, arm in (("A", row.pair.a), ("B", row.pair.b))}
-    if not ledger or set(observations) - set(expected):
-        raise ValueError("Missing ledger or unassigned trial")
+    if set(observations) - set(expected):
+        raise ValueError("Unassigned trial")
     trials = {}
     drift = []
     for key, obs in observations.items():
@@ -31,6 +32,6 @@ def audit(ledger: tuple[Assignment, ...], observations: Mapping[tuple[str, str],
         else:
             trials[key] = obs.trial
     keys = tuple(row.pair.key for row in ledger)
-    summary = compare(keys, trials, ledger[0].pair.a.probe.conditions.seconds)
+    summary = compare(keys, trials, conditions.seconds)
     summary["failed_audits"] = drift
     return summary
