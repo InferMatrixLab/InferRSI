@@ -144,6 +144,7 @@ def test_confirmed_rejection_still_consumes_one_round(campaign, enabled):
 
 @pytest.mark.parametrize("enabled,change", [
     (False, {}), (True, {"reason": "unknown_identity"}), (True, {"passed": True}),
+    (True, {"passed": False}),
     (True, {"dispatch": "stop"}), (True, {"screening": "PASS"}),
 ])
 def test_invalid_continuation_never_launches(campaign, enabled, change):
@@ -153,6 +154,20 @@ def test_invalid_continuation_never_launches(campaign, enabled, change):
     assert record["assessment"]["verdict"] == "INCONCLUSIVE"
     assert result["allocated_rounds"] == 1 and result["completed_rounds"] == 0
     assert record["execution"]["measurements"] is None
+    assert not (campaign["root"] / record["path"] / "service").exists()
+
+
+@pytest.mark.parametrize("receipt", [
+    {"status": "candidate_failure", "passed": True},
+    {"status": "completed", "passed": False, "reason": "stage_timeout"},
+    {"status": "candidate_failure", "reason": "insufficient_coverage"},
+])
+def test_conflicting_precheck_cannot_reject_a_candidate(campaign, receipt):
+    start(campaign, receipt)
+    result = submit(campaign, version="candidate", expected=2)
+    record = result["latest_observation"]
+    assert record["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert result["completed_rounds"] == 0
     assert not (campaign["root"] / record["path"] / "service").exists()
 
 

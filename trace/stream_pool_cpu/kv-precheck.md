@@ -105,7 +105,12 @@ an existing `list(rows)` snapshot unchanged. Removing a mutation from
 the original also changes the history. A change to an independent copy or a
 read such as `count` does not mutate the source. The same alias analysis
 applies to augmented assignments and to stores and deletions through
-attributes, indices and slices. Rebinding or deleting a local name alone
+attributes, indices and slices. For a new single-argument helper that
+directly returns its argument, a list copy or a slice, S0 traces that
+result back to the caller. Shallow copies can still share mutable elements.
+A later write cannot change a completed top-level condition or loop.
+Deferred generator expressions retain the longer observation interval.
+Rebinding or deleting a local name alone
 leaves the object intact. For an alias of a field, the history distinguishes
 the field from unrelated attributes on its owner.
 Each comprehension filter guards later filters, iterators and the result.

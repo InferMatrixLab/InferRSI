@@ -80,7 +80,7 @@ def _receiver(expr, aliases, rows="self.req_to_blocks"):
     return None
 
 
-def _aliases(method, rows="self.req_to_blocks"):
+def _aliases(method, rows="self.req_to_blocks", returned=None):
     bindings = Counter()
     assignments = []
     for node in ast.walk(method):
@@ -100,7 +100,13 @@ def _aliases(method, rows="self.req_to_blocks"):
         aliases["self"] = "self"
     for name, value in assignments:
         if bindings[name] == 1:
-            aliases[name] = _receiver(value, aliases, rows)
+            value = (returned or {}).get(value, value)
+            if (rows is None and isinstance(value, ast.Subscript)
+                    and isinstance(value.slice, ast.Slice)
+                    and _receiver(value.value, aliases, rows) == "collection"):
+                aliases[name] = "collection"
+            else:
+                aliases[name] = _receiver(value, aliases, rows)
     return aliases
 
 
@@ -300,7 +306,44 @@ def _mutates_object(site, node):
     return not isinstance(site, ast.Name) or isinstance(node, ast.AugAssign)
 
 
-def _host_writes(nodes, body=()):
+def _helper_returns(nodes, helpers):
+    """Project single-return helpers onto caller expressions for alias analysis only."""
+    results = {}
+    for call in nodes:
+        if not isinstance(call, ast.Call) or len(call.args) + len(call.keywords) != 1:
+            continue
+        if not isinstance(call.func, (ast.Name, ast.Attribute)):
+            continue
+        helper = helpers.get(_object_name(call.func))
+        if not helper or len(helper.body) != 1 or not isinstance(helper.body[0], ast.Return):
+            continue
+        args = helper.args
+        params = args.posonlyargs + args.args
+        if isinstance(call.func, ast.Attribute):
+            params = params[1:]
+        if len(params) != 1 or args.kwonlyargs or args.vararg or args.kwarg:
+            continue
+        name = params[0].arg
+        if call.keywords and (params[0] in args.posonlyargs or call.keywords[0].arg != name):
+            continue
+        arg = call.args[0] if call.args else call.keywords[0].value
+        if isinstance(arg, ast.Starred):
+            continue
+        value = helper.body[0].value
+        match value:
+            case ast.Name(id=param) if param == name:
+                results[call] = arg
+            case ast.Call(func=ast.Name(id="list"), args=[ast.Name(id=param)],
+                          keywords=[]) if param == name:
+                results[call] = copy(value)
+                results[call].args = [arg]
+            case ast.Subscript(value=ast.Name(id=param), slice=ast.Slice()) if param == name:
+                results[call] = copy(value)
+                results[call].value = arg
+    return results
+
+
+def _host_writes(nodes, body=(), returned=None):
     """Identify mutable references, splitting local lifetimes at unconditional rebindings."""
     aliases, bindings, mutations = {}, {}, []
     unconditional, sequences = set(body), set()
@@ -344,6 +387,7 @@ def _host_writes(nodes, body=()):
         else:
             continue
         value = node.iter if loop else getattr(node, "value", None)
+        value = (returned or {}).get(value, value)
         for target in targets:
             for site, item, member in _alias_sources(target, value, loop):
                 starred = isinstance(site, ast.Starred)
@@ -386,9 +430,9 @@ def _host_writes(nodes, body=()):
                 pending.update(aliases.get(key, ()))
 
 
-def _host_bindings(paths, receivers, guards, retained, method):
+def _host_bindings(paths, receivers, guards, retained, method, returned=None):
     assignments = {}
-    for name, site, node in _host_writes(paths, method.body if method else ()):
+    for name, site, node in _host_writes(paths, method.body if method else (), returned):
         if name not in guards and (name not in receivers or not isinstance(site, ast.Name)):
             continue
         match node:
@@ -415,12 +459,12 @@ def _host_bindings(paths, receivers, guards, retained, method):
     return result
 
 
-def _host_paths(method):
+def _host_paths(method, returned=None):
     """Associate calls and the writes that can affect them with their control conditions."""
     exits = (ast.Return, ast.Raise, ast.Break, ast.Continue)
     stores, sources, derived = {}, {}, {}
     writes, first_mutation = set(), {}
-    for name, site, node in _host_writes(_nodes(method), method.body):
+    for name, site, node in _host_writes(_nodes(method), method.body, returned):
         writes.add(node)
         position = site.lineno, site.col_offset
         stores.setdefault(name, []).append(position)
@@ -447,24 +491,35 @@ def _host_paths(method):
                     and value.func.id in {"bool", "len"}):
                 sources.setdefault(name, []).extend(inputs)
 
-    def dependencies(roots, graph):
+    boundaries = [(s.end_lineno, s.end_col_offset) for s in method.body]
+    delayed = {end for end, statement in zip(boundaries, method.body, strict=True)
+               if any(isinstance(n, ast.GeneratorExp) for n in ast.walk(statement))}
+
+    def dependencies(roots, graph, end):
         pending = list(roots)
         seen = set()
         while pending:
             read = pending.pop()
             if read not in seen:
                 seen.add(read)
-                pending.extend(graph.get(read[0], ()))
+                pending.extend(dep for dep in graph.get(read[0], ()) if dep[1] < end)
         return seen
 
     def guard(kind, test):
-        reads = dependencies(_host_reads(test), sources)
+        roots = list(_host_reads(test))
+        last = max((pos for _, pos in roots), default=(0, 0))
+        end = next(bound for bound in boundaries if bound > last)
+        if end in delayed:
+            end = boundaries[-1]
+        reads = dependencies(roots, sources, end)
         if first_mutation:
-            reads.update((name, pos) for name, pos in dependencies(reads, derived)
+            reads.update((name, pos) for name, pos in dependencies(reads, derived, end)
                          if name in first_mutation and first_mutation[name] < pos)
         versions = set()
         for name, position in reads:
-            versions.add((name, sum(pos < position for pos in stores.get(name, ()))))
+            writes = stores.get(name, ())
+            versions.add((name, sum(pos < position for pos in writes),
+                          sum(pos < end for pos in writes)))
         return kind, ast.dump(test), sorted(versions)
 
     def transfers(statement, kinds=exits, conditions=()):
@@ -572,16 +627,18 @@ def _retains_guards(original, current):
     return index == len(original)
 
 
-def _host_body(method, baseline, scope, functions, peers, fields, wrappers, forwarded, reachable):
+def _host_body(method, baseline, scope, functions, peers, fields, helpers,
+               wrappers, forwarded, reachable):
     nodes = list(_nodes(method))
     old = list(_nodes(baseline)) if baseline else []
-    aliases = _aliases(method, rows=None)
+    returned = _helper_returns(nodes, helpers)
+    aliases = _aliases(method, rows=None, returned=returned)
     inherited = {}
     old_paths = dict(_host_paths(baseline)) if baseline else {}
     for call, guards in old_paths.items():
         if isinstance(call, ast.Call):
             inherited.setdefault(ast.dump(call), []).append(guards)
-    paths = dict(_host_paths(method))
+    paths = dict(_host_paths(method, returned))
     calls = {node: path for node, path in paths.items() if isinstance(node, ast.Call)}
     receivers = set()
     guard_names = {}
@@ -608,13 +665,9 @@ def _host_body(method, baseline, scope, functions, peers, fields, wrappers, forw
             if callee in wrappers:
                 forwarded.add(callee)
             receivers.update(n.id for n in ast.walk(original.func) if isinstance(n, ast.Name))
-            for kind, _, reads in path:
-                for name, version in reads:
-                    previous_limit = guard_names.get(name, 0)
-                    if kind == "exit-assert" and previous_limit is not None:
-                        guard_names[name] = max(previous_limit, version)
-                    else:
-                        guard_names[name] = None
+            for _, _, reads in path:
+                for name, _, limit in reads:
+                    guard_names[name] = max(guard_names.get(name, 0), limit)
             continue
         require(all(kw.arg not in (None, "key") for kw in call.keywords),
                 "unclassified host callback")
@@ -628,7 +681,7 @@ def _host_body(method, baseline, scope, functions, peers, fields, wrappers, forw
                 require(callee is not None, "unclassified host receiver")
                 reachable.add(callee)
     require(_host_bindings(old_paths, receivers, guard_names, {}, baseline)
-            == _host_bindings(paths, receivers, guard_names, retained, method),
+            == _host_bindings(paths, receivers, guard_names, retained, method, returned),
             "unverified host receiver bindings")
     names = Counter(n.id for n in old if isinstance(n, ast.Name))
     uses = Counter(n.id for n in nodes if isinstance(n, ast.Name))
@@ -701,7 +754,10 @@ def validate_host(originals, changes):
             if owner and not method.decorator_list:
                 targets[module, owner][name] = method
             operations = dict(peers.get(owner, {}), self=targets.get((module, owner)))
-            contexts[method] = symbols, owner, functions, operations, fields.get(owner, set())
+            local = {("self." if cls else "") + fn: edited[cls, fn]
+                     for cls, fn in helpers if not cls or cls == owner}
+            contexts[method] = (symbols, owner, functions, operations,
+                                fields.get(owner, set()), local)
             baseline = original.get((owner, name))
             if baseline is None:
                 wrapped = _forwarded_method(method) if owner else None
@@ -713,10 +769,11 @@ def validate_host(originals, changes):
                 edits.append((method, baseline))
 
     def verify(method, baseline=None):
-        symbols, owner, functions, peers, fields = contexts[method]
+        symbols, owner, functions, peers, fields, helpers = contexts[method]
         parent = symbols.lookup(owner).get_namespace() if owner else symbols
         scope = parent.lookup(method.name).get_namespace()
-        _host_body(method, baseline, scope, functions, peers, fields, wrappers, forwarded, pending)
+        _host_body(method, baseline, scope, functions, peers, fields, helpers,
+                   wrappers, forwarded, pending)
 
     for method, baseline in edits:
         verify(method, baseline)

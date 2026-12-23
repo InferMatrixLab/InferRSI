@@ -59,12 +59,20 @@ def verify_coverage_process(root, directory, plan, job, execution):
 
 
 def coverage_dispatch(settings, receipt, binding):
-    if not coverage_enabled(settings) or not {"screening", "dispatch"}.intersection(receipt):
+    if not coverage_enabled(settings):
+        return None
+    gaps = ("untriggered", "insufficient_coverage", "stage_timeout")
+    if not {"screening", "dispatch"}.intersection(receipt):
+        if receipt.get("reason") in gaps or (
+            receipt.get("status") == "candidate_failure"
+            and receipt.get("passed", False) is not False
+        ):
+            raise ValueError("Conflicting precheck decision")
         return None
     if (set(receipt) != {"status", "screening", "dispatch", "reason"}
             or receipt["status"] != "completed" or receipt["screening"] != "INCONCLUSIVE"
             or receipt["dispatch"] != "continue"
-            or receipt["reason"] not in ("untriggered", "insufficient_coverage", "stage_timeout")):
+            or receipt["reason"] not in gaps):
         raise ValueError("Invalid coverage continuation receipt")
     return {"attempt_id": binding["attempt_id"], "run_id": binding["run_id"],
             "reason": receipt["reason"]}

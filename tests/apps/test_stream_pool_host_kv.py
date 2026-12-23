@@ -478,6 +478,7 @@ def test_guard_collection_mutation_stops_before_replay(
     "alias = list(rows)\nalias += [1]",
     "alias = rows.copy()\nalias += [1]",
     "alias = rows[:]\nalias += [1]",
+    "alias = rows[:]\nalias.append(1)",
     "rows[:][:] = [1]",
     "alias = rows[:]\nalias: list\nalias += [1]",
     "*holder, = [rows]\nholder[0] = [1]",
@@ -498,6 +499,44 @@ def test_guard_allows_reads_and_independent_mutations(trees, operations):
     edit(project, "scheduler", "for item in rows:",
          operations.replace("\n", "\n        ") + "\n        for item in rows:")
     assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+
+
+@pytest.mark.parametrize("guard", ["if rows", "for item in rows"])
+@pytest.mark.parametrize("write", ["alias.append(1)", "alias[:] = [1]", "alias += [1]"])
+def test_helper_return_preserves_alias_or_copy(trees, tmp_path, monkeypatch, guard, write):
+    source, project = trees
+    scheduler = source / kv.SCOPE[0]
+    body = "rows = []\n        " + guard + ":\n            self.connector.reset_cache()"
+    scheduler.write_text(scheduler.read_text().replace("return blocks", body))
+    shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
+    edit(project, "scheduler", "    def runner(",
+         "    def _helper(self, items):\n        return list(items)\n    def runner(")
+    edit(project, "scheduler", guard + ":",
+         f"alias = self._helper(rows)\n        {write}\n        {guard}:")
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    edit(project, "scheduler", "return list(items)", "return items[:]")
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    edit(project, "scheduler", "return items[:]", "return items")
+    assert_stops_before_replay(source, project, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("guard", ["if rows", "for item in rows"])
+@pytest.mark.parametrize("write", [
+    "rows.append(1)", "rows.append(blocks[0])", "rows = [1]", "alias = rows\nalias += [1]",
+])
+def test_later_write_cannot_change_a_completed_guard(trees, tmp_path, monkeypatch, guard, write):
+    source, project = trees
+    scheduler = source / kv.SCOPE[0]
+    call = guard + ":\n            self.connector.reset_cache()"
+    body = "rows = []\n        " + call
+    scheduler.write_text(scheduler.read_text().replace("return blocks", body))
+    shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
+    write = write.replace("\n", "\n        ")
+    after = call + "\n        " + write
+    edit(project, "scheduler", call, after)
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    edit(project, "scheduler", after, write + "\n        " + call)
+    assert_stops_before_replay(source, project, tmp_path, monkeypatch)
 
 
 def test_guard_allows_mutation_after_snapshot(trees):
