@@ -71,9 +71,12 @@ policy or an unsupported version prevents session creation.
 A reduction in dtype width or matrix multiplication precision requires a
 known baseline and a comparable candidate value. For example, a change from
 `highest` to `high` reduces matrix multiplication precision. An omitted or
-dynamic baseline leaves that comparison unresolved. An explicit request for
-unauthorized quantization such as `--quantization awq` is independently
-observable even without a baseline dtype.
+dynamic baseline leaves that comparison unresolved. Adding an explicit
+unauthorized control such as `--quantization awq` is observable when the
+baseline has no quantization setting. If the baseline already specifies
+quantization through a dynamic expression or an unrecognized value, replacing
+it with a literal leaves the change unresolved. The same distinction applies
+to fast math, validation switches and precision modes.
 
 The scanner recognizes selected Python assignments and calls, native type
 aliases and macros, build flags, launch arguments, environment settings and

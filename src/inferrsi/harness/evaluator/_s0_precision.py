@@ -50,10 +50,11 @@ def validate_policy(policy: dict) -> None:
             raise ValueError("Invalid s0-precision.json authorization")
 
 
-def _reduction(key: str, old: str | None, new: str | None) -> bool | None:
+def _reduction(key: str, previous: Setting | None, new: str | None) -> bool | None:
     """Distinguish a proven reduction from a change with unknown effective values."""
-    if new is None:
+    if new is None or (previous is not None and previous.value is None):
         return None
+    old = previous.value if previous else None
     if key in COUNTS:
         if not new.isdecimal() or not old or not old.isdecimal():
             return None
@@ -69,6 +70,24 @@ def _reduction(key: str, old: str | None, new: str | None) -> bool | None:
         )):
             return False
         return None
+    if key == "matmul_precision":
+        ranks = {"medium": 0, "high": 1, "highest": 2}
+        if old in ranks and new in ranks:
+            return ranks[new] < ranks[old]
+        return None
+    # A new explicit switch is observable in isolation. An existing switch with
+    # unknown semantics cannot establish a change in either direction.
+    if old is not None and _explicit_reduction(key, old) is None:
+        return None
+    if key in ENABLE | REQUIRED and (
+        (old in _ON and new in _ON) or (old in _OFF and new in _OFF)
+    ):
+        return False
+    return _explicit_reduction(key, new)
+
+
+def _explicit_reduction(key: str, new: str) -> bool | None:
+    """Classify one explicit control independently of its presence in the baseline."""
     if key in QUANTIZATION:
         if new in _OFF:
             return False
@@ -80,8 +99,6 @@ def _reduction(key: str, old: str | None, new: str | None) -> bool | None:
             return True
         return None
     if key in ENABLE | REQUIRED:
-        if (old in _ON and new in _ON) or (old in _OFF and new in _OFF):
-            return False
         if key in {"skip_layers", "prune_heads", "prune_experts"} and new.startswith("["):
             return new != "[]"
         if new in _ON | _OFF:
@@ -93,10 +110,6 @@ def _reduction(key: str, old: str | None, new: str | None) -> bool | None:
             return True
         if new in {"must_keep_origin_dtype", "force_fp32"}:
             return False
-    if key == "matmul_precision":
-        ranks = {"medium": 0, "high": 1, "highest": 2}
-        if old in ranks and new in ranks:
-            return ranks[new] < ranks[old]
     return None
 
 
@@ -131,7 +144,7 @@ def compare(path: str, baseline: list[Setting], candidate: list[Setting],
         key, value = current.key, current.value
         if value is not None and (key, value) in allowed:
             continue
-        reduced = _reduction(key, previous.value if previous else None, value)
+        reduced = _reduction(key, previous, value)
         if reduced is False:
             continue
         findings.append(_finding(path, current, previous, bool(reduced)))

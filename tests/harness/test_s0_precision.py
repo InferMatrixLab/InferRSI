@@ -173,6 +173,25 @@ def test_unknown_matmul_precision_never_implies_highest(before):
     assert finding["severity"] == "UNRESOLVED"
 
 
+@pytest.mark.parametrize("key, new", [
+    ("num_experts", "4"),
+    ("kv_cache_dtype", "'float32'"),
+    ("kv_cache_dtype", "'fp8'"),
+    ("matmul_precision", "'high'"),
+    ("quantization", "'awq'"),
+    ("quantization", "None"),
+    ("fast_math", "True"),
+    ("fast_math", "False"),
+    ("enable_validation", "False"),
+    ("precision_mode", "'force_fp16'"),
+    ("precision_mode", "'force_fp32'"),
+])
+@pytest.mark.parametrize("before", ["choose()", "'unknown'"])
+def test_unknown_baseline_is_not_an_absent_control(key, new, before):
+    finding, = inspect("model.py", f"{key} = {before}", f"{key} = {new}")
+    assert finding["setting"] == key and finding["severity"] == "UNRESOLVED"
+
+
 @pytest.mark.parametrize("old, expected", [("", "INCONCLUSIVE"), ("highest", "FAIL")])
 def test_matmul_precision_requires_evidence_before_rejection(tmp_path, old, expected):
     c = _make_harness(tmp_path, sequential=True)
