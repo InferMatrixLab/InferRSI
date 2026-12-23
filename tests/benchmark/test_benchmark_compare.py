@@ -635,6 +635,19 @@ def test_new_metrics_missing_tokens_does_not_remove_valid_performance(experiment
     assert metrics["token_consumption_ratio"]["missing_reasons"]
 
 
+def test_knowledge_final_can_remain_comparable_after_terminal_host_failure(experiment):
+    on, off = [trial["id"] for trial in experiment[1]["trials"]]
+    _, failed = finish(experiment, on, host_state="failed", factor=3)
+    finish(experiment, off, factor=2)
+    assert failed["metrics_comparable"] and not failed["eligible"]
+    report = operation(experiment, "report")
+    assert report["assessment"]["conclusion"]["kind"] == "insufficient_evidence"
+    metrics = report["benchmark_metrics"]["tasks"][0]["metrics"]
+    row, = report["final_performance"]["tasks"]
+    assert row["value"] == metrics["performance_benefit_ratio"]["value"] == 1.5
+    assert row["direction"] == 1
+
+
 def test_boolean_child_schema_cannot_upgrade_unknown_tokens(experiment, monkeypatch):
     from inferrsi.harness import manager
 
@@ -1947,8 +1960,6 @@ def test_final_performance_uses_both_retests_when_selected_tokens_are_missing(
     settings["policy"] = {**compare.DEFAULT_POLICY, "metrics": ["speedup", "tokens"]}
     config.write_text(json.dumps(settings), encoding="utf-8")
     pair = _optimizer_pair(experiment, "--repeats", "2")
-    # Dispatch in the frozen order. Both arms have the same search result, but
-    # the independently measured final ratios are 2/1 and 1/4.
     for trial in pair[1]["trials"]:
         identity, repeat = trial["id"], trial["repeat"]
         if trial["condition"] == "inferrsi":

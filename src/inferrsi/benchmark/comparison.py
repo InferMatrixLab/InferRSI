@@ -274,11 +274,7 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
 
 
 def final_performance(benchmark_metrics: dict, policy: dict) -> dict:
-    """Describe each task's complete final ratio independently of efficiency.
-
-    The versioned summary owns pairing, verification gaps and aggregation.
-    Only the frozen comparison policy defines the neutral band and sample size.
-    """
+    """Describe each task's complete final ratio independently of efficiency."""
     policy = validate_policy(policy)
     tolerance = policy["tolerances"]["speedup"]
     minimum = policy["minimum_pairs"]
@@ -292,8 +288,6 @@ def final_performance(benchmark_metrics: dict, policy: dict) -> dict:
             reasons.append("minimum_pairs_not_met")
         direction = None
         if value is not None and count == ratio["planned_pairs"] and not reasons:
-            # The endpoints belong to the neutral band. log(1 + t) and
-            # log1p(t) can differ by a rounding error even for t = 0.1.
             upper = 1.0 + tolerance
             direction = 0 if value in (upper, 1 / upper) else _direction(value, tolerance)
         rows.append({

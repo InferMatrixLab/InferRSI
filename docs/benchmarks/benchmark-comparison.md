@@ -380,6 +380,12 @@ If all finals are present but the planned count falls below `minimum_pairs`,
 the ratio stays visible with `minimum_pairs_not_met`. Neither `observed_only`
 nor the cross-task average supplies a direction.
 
+The performance ratio follows the versioned metric's `metrics_comparable` gate.
+For example, in a Knowledge comparison a host can report failure after a
+verified final. The final measurement can still be comparable while the
+trial is ineligible for efficiency. In `--focus inferrsi`, a trial gap
+also clears `metrics_comparable`. Check the trial gaps in either case.
+
 **Efficiency** uses pairs with every selected metric available. For example,
 two final ratios of 2 and 0.25 give a performance ratio of about 0.707 across
 both pairs. If tokens are selected and the second pair lacks usage, the speed

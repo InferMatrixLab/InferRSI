@@ -88,7 +88,6 @@ def _metric_value(name, value):
 
 def _performance_rows(performance):
     labels = {1: "Higher", -1: "Lower", 0: "Within tolerance", None: "Insufficient evidence"}
-    # Preserve the precision of a ratio just outside the neutral band.
     return [
         (task["task"], f"{task['value']}×" if task["value"] is not None else None,
          f"{task['eligible_pairs']}/{task['planned_pairs']}", labels[task["direction"]],

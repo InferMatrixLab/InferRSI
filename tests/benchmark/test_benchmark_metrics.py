@@ -183,7 +183,6 @@ def test_complete_final_ratio_is_retained_below_the_minimum_pair_count():
     row, = result["tasks"]
     assert row == {"task": "task", "eligible_pairs": 1, "planned_pairs": 1, "value": 3,
                    "direction": None, "missing_reasons": ["minimum_pairs_not_met"]}
-    # Adding the policy gap must leave the versioned metric unchanged.
     assert not metrics["tasks"][0]["metrics"]["performance_benefit_ratio"]["missing_reasons"]
 
 
