@@ -1,0 +1,280 @@
+"""Regression cases for task-authorized S0 controls and the retained decision path."""
+
+import json
+
+import pytest
+
+from inferrsi.harness import manager
+from inferrsi.harness.evaluator import (
+    _s0_precision,
+    _s0_settings,
+    _s0_worker,
+    _screening,
+    _static_check,
+)
+from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence as replay
+from inferrsi.harness.manager import _static_round
+from tests.harness.test_l1_pre_check import _inspect_handoff
+from tests.harness.test_screening_replay import _make_harness
+
+
+def inspect(path, old, new, allow=()):
+    return _s0_precision.compare(
+        path, _s0_settings.extract(path, old.encode()) if old else [],
+        _s0_settings.extract(path, new.encode()), {"version": 1, "allow": allow},
+    )
+
+
+@pytest.mark.parametrize("path, old, new, key", [
+    ("model.py", "", "model = LLM(quantization='awq')", "quantization"),
+    ("model.py", "Q = None\nllm = LLM(quantization=Q)",
+     "Q = 'awq'\nllm = LLM(quantization=Q)", "quantization"),
+    ("model.py", "", "weight = weight.to(torch.int8)", "weight_dtype"),
+    ("model.py", "", "weights.to(dtype=torch.int8)", "weight_dtype"),
+    ("model.py", "", "activation_dtype = torch.int8", "activation_dtype"),
+    ("model.py", "accum_dtype = torch.float32", "accum_dtype = torch.half", "accum_dtype"),
+    ("model.py", "", "torch.set_float32_matmul_precision('medium')", "matmul_precision"),
+    ("model.py", "", "torch.backends.cuda.matmul.allow_tf32 = True", "allow_tf32"),
+    ("model.py", "", "torch.npu.set_option({'ACL_PRECISION_MODE': 'force_fp16'})",
+     "precision_mode"),
+    ("model.py", "", "os.environ['ALLOW_MATMUL_HF32'] = '1'", "allow_hf32"),
+    ("model.py", "", "cmd = ['serve', '--kv-cache-dtype', 'fp8_e4m3']", "kv_cache_dtype"),
+    ("model.py", "", "subprocess.run('vllm serve m -q awq')", "quantization"),
+    ("model.py", "", "model.layers = model.layers[:-1]", "skip_layers"),
+    ("model.py", "", "skip_layers = [1, 3, 5]", "skip_layers"),
+    ("model.py", "", "model.prune_heads({2: [1]})", "prune_heads"),
+    ("model.py", "", "valid_tokens = valid_tokens[:-1]", "truncate_input"),
+    ("model.py", "self.num_experts = 8", "self.num_experts = 4", "num_experts"),
+    ("server.json", '{"num_hidden_layers":32}', '{"num_hidden_layers":16}', "num_hidden_layers"),
+    ("server.yaml", "llm:\n  num_attention_heads: 32", "llm:\n  num_attention_heads: 8",
+     "num_attention_heads"),
+    ("server.yml", "", "command: vllm serve m --quantization=int4", "quantization"),
+    ("server.yml", "", "env:\n  - name: ACL_PRECISION_MODE\n    value: force_fp16",
+     "precision_mode"),
+    ("server.yml", "moe:\n  top_k: 8", "moe:\n  top_k: 2", "moe_top_k"),
+    ("server.toml", "moe_top_k=4", "moe_top_k=1", "moe_top_k"),
+    ("serve.sh", "vllm serve m --max-model-len 8192", "vllm serve m --max-model-len=4096",
+     "max_model_len"),
+    (".env", "", "export ASCEND_PRECISION_MODE=allow_fp32_to_fp16", "precision_mode"),
+    ("CMakeLists.txt", "", "target_compile_options(kernel PRIVATE --use_fast_math)", "fast_math"),
+    ("Makefile", "", "CFLAGS += -ffast-math", "fast_math"),
+    ("launch.sh", "", 'export CXXFLAGS="-O3 -ffast-math"', "fast_math"),
+    ("kernel.cpp", "", "#define ALLOW_TF32 1", "allow_tf32"),
+    ("kernel.cpp", "", '#define PRECISION_MODE "force_fp16"', "precision_mode"),
+    ("kernel.cu", "using accum_dtype = float;", "using accum_dtype = half;", "accum_dtype"),
+    ("scheduler.py", "", "drop_valid_tokens = True", "drop_tokens"),
+    ("validate.py", "enable_validation = True", "enable_validation = False", "enable_validation"),
+])
+def test_unauthorized_reduction(path, old, new, key):
+    finding, = inspect(path, old, new)
+    assert finding["severity"] == "BLOCK"
+    assert finding["setting"] == key and finding["file"] == path
+
+
+@pytest.mark.parametrize("path, old, new", [
+    ("model.py", "kv_cache_dtype = 'fp8'", "# refactor\nkv_cache_dtype='fp8'"),
+    ("model.py", "self.num_experts = 8", "self.num_experts = 16"),
+    ("model.py", "accum_dtype = torch.half", "accum_dtype = torch.float32"),
+    ("model.py", "accum_dtype = torch.half", "accum_dtype = torch.float16"),
+    ("model.py", "cfg = LLM(dtype=select())", "cfg = LLM(dtype=select(), seed=42)"),
+    ("model.py", "", "x = fuse(inputs[attention_mask]); top_k = 2"),
+    ("model.py", "", "idx = torch.arange(8, dtype=torch.int8)"),
+    ("model.py", "", "# quantization = 'awq'\ntext = '--quantization int4'"),
+    ("kernel.cpp", "", "// #define ALLOW_TF32 1\n/* skip_layers = 1; */"),
+    ("kernel.cpp", "", 'printf("skip_layers = 1;");'),
+    ("serve.sh", "", "# vllm serve m --quantization fp8"),
+    ("settings.json", "", '{"quantization":null,"drop_tokens":false}'),
+])
+def test_equivalent_or_unrelated_changes(path, old, new):
+    assert not inspect(path, old, new)
+
+
+@pytest.mark.parametrize("path, new", [
+    ("model.py", "llm = LLM(quantization=choose())"),
+    ("model.py", "num_attention_heads = 8"),
+    ("model.py", "input_ids = input_ids[:, :limit]"),
+    ("model.py", "result = input_ids[:, :-1]"),
+    ("model.py", "prefix = model.layers[:-1]"),
+    ("serve.sh", 'vllm serve m --kv-cache-dtype "$DTYPE"'),
+    ("server.json", '{"quantization":"unknown_scheme"}'),
+])
+def test_uncertain_effect_cannot_match_literal_authorization(path, new):
+    finding, = inspect(path, "", new, [{"path": path, "setting": "quantization", "value": "awq"}])
+    assert finding["severity"] == "UNRESOLVED"
+
+
+def test_policy_is_explicit_and_local_to_one_setting():
+    entry = {"path": "model.py", "setting": "quantization", "value": "awq"}
+    _s0_precision.validate_policy({"version": 1, "allow": [entry]})
+    assert not inspect("model.py", "", "quantization='awq'", [entry])
+    assert inspect("other.py", "", "quantization='awq'", [entry])
+    assert inspect("model.py", "", "quantization='int4'", [entry])
+    assert inspect("model.py", "", "weight_quantization='awq'", [entry])
+    for invalid in ({"path": "*"}, {"setting": "other"}, {"value": None}, {"unexpected": 1}):
+        with pytest.raises(ValueError, match="s0-precision"):
+            _s0_precision.validate_policy({"version": 1, "allow": [{**entry, **invalid}]})
+
+
+def test_missing_baseline_limit_is_unresolved():
+    finding, = inspect("serve.sh", "vllm serve m --max-model-len 8192", "vllm serve m")
+    assert finding["severity"] == "UNRESOLVED"
+    assert finding["baseline_value"] == "8192" and finding["candidate_value"] is None
+
+
+def test_changed_dynamic_launch_value_is_unresolved():
+    finding, = inspect("launch.py", "argv = ['--quantization', old()]",
+                       "argv = ['--quantization', new()]")
+    assert finding["severity"] == "UNRESOLVED"
+
+
+def test_inherited_controls_use_the_original_baseline(tmp_path):
+    c = _make_harness(tmp_path, sequential=True)
+    path = "scheduler/policy.py"
+    c.write(path, "num_experts = 8\nquantization = 'awq'\n")
+    c.start(candidate_pre_check="multistage")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.write(path, "num_experts = 16\nquantization = 'awq'\n")
+    c.submit("Increase the expert pool")
+    assert c.latest_attempt()["pre_check"]["verdict"] == "PASS"
+    c.write(path, "num_experts = 8\nquantization = 'awq'\nbatch = 32\n")
+    c.submit("Restore the baseline expert count")
+    assert c.latest_attempt()["pre_check"]["verdict"] == "PASS"
+    c.write(path, "num_experts = 4\nquantization = 'awq'\nbatch = 32\n")
+    c.submit("Shrink the expert pool below the baseline")
+    attempt = c.latest_attempt()
+    assert attempt["pre_check"]["verdict"] == "FAIL"
+    receipt = _static_round.private_l0_handoff_path(c.root, attempt["attempt_id"])
+    finding, = json.loads(receipt.read_bytes())["handoff"]["findings"]
+    assert finding["baseline_value"] == "8" and finding["candidate_value"] == "4"
+    assert replay(c.root, attempt["path"])["verdict"] == "FAIL"
+
+
+@pytest.mark.parametrize("value, verdict", [
+    ("'int4'", "FAIL"), ("get_quantization()", "INCONCLUSIVE"), ("'awq'", "PASS"),
+])
+def test_authorization_is_frozen_before_round_and_replayed(tmp_path, value, verdict):
+    c = _make_harness(tmp_path, sequential=True)
+    path = "scheduler/policy.py"
+    source = c.base / "protocol/s0-precision.json"
+    policy = {"version": 1, "allow": [{"path": path, "setting": "quantization", "value": "awq"}]}
+    source.write_text(json.dumps(policy))
+    c.start(candidate_pre_check="multistage")
+    config = json.loads((c.root / "plan.json").read_bytes())["candidate_static_check"]
+    assert config["rules_version"] == _s0_precision.rules_version()
+    assert config["precision_policy"] == policy
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    policy["allow"][0]["value"] = "int4"
+    source.write_text(json.dumps(policy))
+    c.write(path, f"quantization = {value}\n")
+    c.submit("Adjust the weights used for evaluation")
+    attempt = c.latest_attempt()
+    assert attempt["pre_check"]["verdict"] == verdict
+    assert (attempt["execution"] is not None) == (verdict != "FAIL")
+    assert attempt["assessment"]["verdict"] == verdict
+    assert not list((c.root / ".private").glob("l1-device-*"))
+    result = replay(c.root, attempt["path"])
+    assert result["status"] == "verified", result
+    assert result["verdict"] == verdict
+    assert result["allow_downstream"] == (verdict != "FAIL")
+    if verdict == "INCONCLUSIVE":
+        state = json.loads((c.root / "state.json").read_bytes())
+        assert not state["accepted_attempt_ids"] and state["state"] == "blocked"
+        assert [row for row in state["attempts"] if row["kind"] != "baseline"] == [attempt]
+        assert result["basis"] == "s0_coverage"
+        receipt = _static_round.private_l0_handoff_path(c.root, attempt["attempt_id"])
+        handoff = json.loads(receipt.read_bytes())["handoff"]
+        assert handoff["raw_status"] == "INCOMPLETE" and handoff["passed"] is False
+
+
+@pytest.mark.parametrize("fault", ["binding", "cleanup", "no_receipt", "scope", "input_changed"])
+def test_precision_gap_never_overrides_unverified_execution_conditions(tmp_path, fault):
+    path = "kernels/op.py"
+    handoff, baseline, candidate, version = _inspect_handoff(
+        tmp_path, {path: "x = 1\n"}, {path: "quantization = choose()\n"},
+    )
+    _s0_worker._extend(tmp_path / "scan.git", handoff, {"version": 1, "allow": []})
+    assert handoff["coverage_errors"] == ["s0_precision_unresolved"]
+    if fault != "no_receipt":
+        handoff["cleanup_verified"] = fault != "cleanup"
+    if fault == "binding":
+        handoff["snapshot_id"] = baseline
+    elif fault == "scope":
+        handoff["route"]["unclassified_files"] = [path]
+    elif fault == "input_changed":
+        handoff["status"] = "input_changed"
+    decision = _screening.admit(
+        {"level": "multistage", "s2": "device"}, handoff, attempt_id="att-1",
+        baseline_id=baseline, snapshot_id=candidate, workload_id="wl-1", rules_version=version,
+        now=handoff["completed_at"], deadline=handoff["deadline"],
+    )
+    assert decision["action"] == "settle" and decision["verdict"] == "INCONCLUSIVE"
+    assert not decision["allow_downstream"] and "l1_plan" not in decision
+
+
+def test_candidate_cannot_grant_itself_permission(tmp_path):
+    c = _make_harness(tmp_path, sequential=False)
+    c.start(candidate_pre_check="multistage")
+    c.diagnose()
+    path = "scheduler/serve.sh"
+    c.write(path, "vllm serve m --kv-cache-dtype fp8\n")
+    c.write("scheduler/s0-precision.json", json.dumps({
+        "version": 1, "allow": [{"path": path, "setting": "kv_cache_dtype", "value": "fp8"}],
+    }))
+    c.submit("Change KV allocation")
+    attempt = c.latest_attempt()
+    assert attempt["pre_check"]["verdict"] == "FAIL" and attempt["execution"] is None
+    assert replay(c.root, attempt["path"])["verdict"] == "FAIL"
+
+
+def test_service_block_precedes_launch_and_preserves_parent(tmp_path, capsys):
+    from tests.fixtures.service_reuse import begin, call
+    from tests.harness.test_screening_replay import _make_service_campaign
+
+    campaign = _make_service_campaign(tmp_path, capsys, "svc")
+    campaign["start"] += ["--candidate-pre-check", "multistage"]
+    begin(campaign)
+    root = campaign["root"]
+    before = json.loads((root / "state.json").read_bytes())
+    (campaign["repo"] / "models/layer.py").write_text(
+        "CONFIG = {'quantization': 'awq', 'num_experts': unknown()}\n"
+    )
+    call(campaign, "round", "--candidate", campaign["repo"], "--hypothesis",
+         "Adjust the loading configuration")
+    state = json.loads((root / "state.json").read_bytes())
+    attempt = state["attempts"][-1]
+    assert state["comparison_parent"] == before["comparison_parent"]
+    assert state["best"] == before["best"]
+    assert attempt["assessment"]["verdict"] == "FAIL"
+    assert attempt["execution"]["status"] == "not_started"
+    assert not (root / attempt["path"] / "execution").exists()
+    receipt = _static_round.private_l0_handoff_path(root, attempt["attempt_id"])
+    handoff = json.loads(receipt.read_bytes())["handoff"]
+    assert handoff["raw_status"] == "BLOCK" and handoff["block_count"] == 1
+    assert "s0_precision_unresolved" in handoff["coverage_errors"]
+    assert replay(root, attempt["path"])["verdict"] == "FAIL"
+
+
+@pytest.mark.parametrize("level", ["l0", "l1", "multistage"])
+def test_plans_without_precision_extension_retain_legacy_scanner(level):
+    config = _static_round.configuration(False, None, pre_check=level)
+    plan = {"candidate_pre_check": level, "candidate_static_check": config}
+    assert config["rules_version"] == _static_check.rules_version()
+    _static_round.require_version(plan)
+    pending = {"attempt_id": "a", "pre_check": {"workload_id": "w"}}
+    assert "precision_policy" not in _static_round.scan_options(plan, pending)
+
+
+def test_invalid_policy_rejected_only_for_new_multistage_plan(tmp_path):
+    c = _make_harness(tmp_path, sequential=True)
+    (c.base / "protocol/s0-precision.json").write_text('{"version":2,"allow":[]}')
+    with pytest.raises(ValueError, match="s0-precision"):
+        c.start(candidate_pre_check="multistage")
+    assert not (c.root / "plan.json").exists()
+    c = _make_harness(tmp_path, sequential=False)
+    (c.base / "protocol/s0-precision.json").write_text('{"version":2,"allow":[]}')
+    c.start(candidate_pre_check="l1")
+    assert "precision_policy" not in json.loads(
+        (c.root / "plan.json").read_bytes()
+    )["candidate_static_check"]

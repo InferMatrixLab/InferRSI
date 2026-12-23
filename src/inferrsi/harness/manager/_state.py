@@ -81,6 +81,7 @@ def initialize(root: Path, plan: dict) -> dict:
     plan["diagnosis_required"] = True
     if plan.get(static_round.LEVEL_KEY) == "multistage":
         config = plan[static_round.CONFIG]
+        static_round.freeze_precision(root, plan)
         config["s2"] = "device" if "l1_manifest_id" in config else "task"
         if plan.get("task_source") == "project" and not service_io.is_service_record(plan):
             plan["evaluation_settings"]["multistage"] = True

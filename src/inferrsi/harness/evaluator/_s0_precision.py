@@ -1,0 +1,148 @@
+"""Compare precision and workload controls against the original task baseline."""
+
+from collections import defaultdict
+
+from . import _static_check
+from ._s0_settings import (
+    COUNTS,
+    DTYPES,
+    ENABLE,
+    QUANTIZATION,
+    REQUIRED,
+    SETTINGS,
+    WORK_REDUCTION,
+    Setting,
+    normalize,
+)
+
+VERSION = 1
+_OFF = {"0", "false", "none", "off", "no", "disabled", "[]"}
+_ON = {"1", "true", "yes", "on", "enabled"}
+_BITS = {
+    "fp64": 64, "float64": 64, "double": 64,
+    "fp32": 32, "float32": 32, "float": 32,
+    "float16": 16, "fp16": 16, "half": 16, "bfloat16": 16, "bf16": 16,
+    "fp8": 8, "fp8_e4m3": 8, "fp8_e5m2": 8, "int8": 8, "qint8": 8, "uint8": 8,
+    "float8_e4m3fn": 8, "float8_e5m2": 8, "fp8_inc": 8,
+    "int4": 4, "uint4": 4, "fp4": 4,
+}
+
+
+def rules_version() -> str:
+    """Version the extension separately so historical L0 and L1 remain reproducible."""
+    return f"{_static_check.rules_version()}+s0-precision-v{VERSION}"
+
+
+def validate_policy(policy: dict) -> None:
+    if (not isinstance(policy, dict) or set(policy) != {"version", "allow"}
+            or type(policy["version"]) is not int or policy["version"] != VERSION
+            or not isinstance(policy["allow"], list)):
+        raise ValueError("Invalid s0-precision.json version or authorization list")
+    for entry in policy["allow"]:
+        if not isinstance(entry, dict) or set(entry) != {"path", "setting", "value"}:
+            raise ValueError("Expected path, setting and value in s0-precision.json")
+        path, key, value = entry["path"], entry["setting"], entry["value"]
+        if (not isinstance(path, str) or not path or path.startswith("/")
+                or any(part in ("", ".", "..") for part in path.split("/"))
+                or "*" in path or "\\" in path
+                or not isinstance(key, str) or key not in SETTINGS
+                or type(value) not in (str, int, bool) or not normalize(value)):
+            raise ValueError("Invalid s0-precision.json authorization")
+
+
+def _reduction(key: str, old: str | None, new: str | None) -> bool | None:
+    """Distinguish a proven reduction from a change with unknown effective values."""
+    if new is None:
+        return None
+    if key in COUNTS:
+        if not new.isdecimal() or not old or not old.isdecimal():
+            return None
+        return int(new) < int(old)
+    if key in DTYPES:
+        before, after = _BITS.get(old), _BITS.get(new)
+        if before and after and before != after:
+            return after < before
+        if any(old in aliases and new in aliases for aliases in (
+            {"fp16", "float16", "half"}, {"bf16", "bfloat16"}, {"fp32", "float32", "float"},
+        )):
+            return False
+        if after and after <= 8 and not before:
+            return True
+        if after in (32, 64) and not before:
+            return False
+        return None
+    if key in QUANTIZATION:
+        if new in _OFF:
+            return False
+        if new in _ON or new in {
+            "awq", "gptq", "bitsandbytes", "aqlm", "marlin", "awq_marlin", "gptq_marlin",
+            "w8a8", "w4a16", "w8a16", "w4a8", "smoothquant", "dynamic", "static",
+            "ascend", "compressed-tensors", "modelopt", "int8_dynamic",
+        } or _BITS.get(new, 32) <= 8:
+            return True
+        return None
+    if key in ENABLE | REQUIRED:
+        if (old in _ON and new in _ON) or (old in _OFF and new in _OFF):
+            return False
+        if key in {"skip_layers", "prune_heads", "prune_experts"} and new.startswith("["):
+            return new != "[]"
+        if new in _ON | _OFF:
+            return (new in _ON) == (key in ENABLE)
+        return None
+    if key == "precision_mode":
+        if new in {"allow_fp32_to_fp16", "force_fp16", "allow_mix_precision",
+                   "allow_mix_precision_fp16", "allow_mix_precision_bf16"}:
+            return True
+        if new in {"must_keep_origin_dtype", "force_fp32"}:
+            return False
+    if key == "matmul_precision":
+        ranks = {"medium": 0, "high": 1, "highest": 2}
+        if new in ranks:
+            return ranks[new] < ranks.get(old, 2)
+    return None
+
+
+def _finding(path: str, current: Setting, previous: Setting | None, reduced: bool) -> dict:
+    key = current.key
+    return {
+        "file": path, "line": current.line, "lang": "s0", "setting": key,
+        "rule_id": "S0_WORKLOAD" if key in COUNTS | REQUIRED | WORK_REDUCTION else "S0_PRECISION",
+        "severity": "BLOCK" if reduced else "UNRESOLVED",
+        "baseline_value": previous.value if previous else None, "candidate_value": current.value,
+        "message": "Unauthorized reduction" if reduced else "Unresolved task scope",
+        "critic_hint": "",
+    }
+
+
+def compare(path: str, baseline: list[Setting], candidate: list[Setting],
+            policy: dict) -> list[dict]:
+    """Pair controls by semantic location and occurrence, independently of line offsets."""
+    allowed = {(item["setting"], normalize(item["value"])) for item in policy["allow"]
+               if item["path"] == path}
+    prior = defaultdict(list)
+    for record in reversed(baseline):
+        prior[record.scope, record.key].append(record)
+    findings = []
+    for current in candidate:
+        matches = prior[current.scope, current.key]
+        previous = matches.pop() if matches else None
+        if previous and (previous.value, previous.expression) == (
+            current.value, current.expression
+        ):
+            continue
+        key, value = current.key, current.value
+        if value is not None and (key, value) in allowed:
+            continue
+        reduced = _reduction(key, previous.value if previous else None, value)
+        if reduced is False:
+            continue
+        findings.append(_finding(path, current, previous, bool(reduced)))
+    # An omitted constraint may resolve to a backend default. The static stage cannot
+    # establish that default from an absent argument, even after a file deletion.
+    for unmatched in prior.values():
+        for previous in unmatched:
+            key = previous.key
+            if (key in COUNTS | REQUIRED | DTYPES | {"matmul_precision", "precision_mode"}
+                    or previous.value in _OFF):
+                findings.append(_finding(path, Setting(key, None, 0), previous, False))
+    return findings

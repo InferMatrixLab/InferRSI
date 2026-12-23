@@ -314,6 +314,21 @@ def inputs(root, plan, pending):
     return base, candidate, baseline_id, check["snapshot_id"], check["rules_version"]
 
 
+def freeze_precision(root: Path, plan: dict) -> None:
+    """Bind a new multistage plan to the task owner's retained authorization scope."""
+    from ..evaluator import _s0_precision
+
+    task = root / "frozen"
+    if plan["task_source"] == "project":
+        task = task / "protocol"
+    path = task / "s0-precision.json"
+    policy = {"version": _s0_precision.VERSION, "allow": []}
+    if path.exists() or path.is_symlink():
+        policy = loads_strict(read_regular(path, 8192))
+    _s0_precision.validate_policy(policy)
+    plan[CONFIG].update(precision_policy=policy, rules_version=_s0_precision.rules_version())
+
+
 def scan_options(plan: dict, pending: dict) -> dict:
     level = effective_level(plan)
     options = {
@@ -322,6 +337,8 @@ def scan_options(plan: dict, pending: dict) -> dict:
     }
     if level == _screening.LEVEL:
         options["require_cleanup"] = True
+        if "precision_policy" in plan[CONFIG]:
+            options["precision_policy"] = plan[CONFIG]["precision_policy"]
     if level in ("l1", _screening.LEVEL):
         options.update(workload_id=pending[PRE_CHECK]["workload_id"],
                        attempt_id=pending["attempt_id"])
@@ -332,7 +349,14 @@ def require_version(plan):
     level = effective_level(plan)
     if level is None:
         return
-    if plan[CONFIG]["rules_version"] != checker.rules_version():
+    if level == _screening.LEVEL and "precision_policy" in plan[CONFIG]:
+        from ..evaluator import _s0_precision
+
+        _s0_precision.validate_policy(plan[CONFIG]["precision_policy"])
+        expected = _s0_precision.rules_version()
+    else:
+        expected = checker.rules_version()
+    if plan[CONFIG]["rules_version"] != expected:
         raise ValueError("Static check rules changed; use the frozen runtime to recover")
     if (level in ("l1", _screening.LEVEL)
             and plan[CONFIG].get("l1_rules_version") != l1_gate.rules_version()):
@@ -364,8 +388,9 @@ def _run_scan(inputs, deadline, cancellation, *, options=None, candidate_files=N
             Path(inputs[1]), (options or {}).get("single_file_name", "candidate.py")
         )
     with _git_worker.scratch(cancellation.parent, _git_worker.SCAN_PREFIX) as directory:
+        worker = "_s0_worker" if "precision_policy" in (options or {}) else "_static_check"
         run = _git_worker.run(
-            child_command("inferrsi.harness.evaluator._static_check", *inputs, deadline,
+            child_command(f"inferrsi.harness.evaluator.{worker}", *inputs, deadline,
                           directory / "inputs", *extra),
             child_directory(), directory, deadline,
             cancellation=_Cancellation(cancellation),
@@ -376,6 +401,9 @@ def _run_scan(inputs, deadline, cancellation, *, options=None, candidate_files=N
         if run["status"] == "completed":
             if handoff:
                 result = _read_private_object(directory / "result.txt")
+                if worker == "_s0_worker" and "handoff_version" in result:
+                    # Only the supervisor can confirm that the scanner's process domain is empty.
+                    result["cleanup_verified"] = run["domain_empty"] is True
                 if (
                     result.get("handoff_version") == l1_gate.HANDOFF_VERSION
                     and not service_io.finite_number(result.get("completed_at"))

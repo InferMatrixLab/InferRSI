@@ -4,6 +4,44 @@ from . import _l1_gate as gate
 LEVEL = "multistage"
 
 
+def _precision_probe_plan(config, handoff):
+    """Keep runnable S2 probes when only the additional precision evidence is missing.
+
+    The gate has already checked the attempt binding, deadline and absence of blocks.
+    An incomplete handoff bypasses its normal route validation, so verify the probe
+    inputs separately. The precision gap remains mandatory through settlement.
+    """
+    route = handoff["route"]
+    if config.get("s2") != "device" or not (
+        {"R1_kernel", "R3_model_graph"} & set(route["matched_buckets"])
+    ):
+        return None
+    checks = handoff.get("suggested_checks")
+    invalidates = route.get("suggested_invalidate_artifacts")
+    mode = route.get("suggested_cache_mode")
+    if (handoff.get("coverage_errors") != ["s0_precision_unresolved"]
+            or handoff.get("passed") is not False or handoff.get("block_count") != 0
+            or not isinstance(mode, str) or mode not in gate._CACHE_INVALIDATES
+            or not isinstance(invalidates, list)
+            or any(item not in ("kernel", "graph") for item in invalidates)
+            or not isinstance(checks, list) or not all(isinstance(c, str) and c for c in checks)
+            or not isinstance(route.get("file_buckets"), dict)):
+        return None
+    warnings = []
+    for item in handoff["findings"]:
+        if not isinstance(item, dict) or not isinstance(item.get("rule_id"), str):
+            return None
+        if item.get("severity") == "WARN":
+            warnings.append(item)
+        elif (item.get("severity") != "UNRESOLVED"
+              or item["rule_id"] not in ("S0_PRECISION", "S0_WORKLOAD")):
+            return None
+    if len(warnings) != handoff.get("warn_count") or len(warnings) == len(handoff["findings"]):
+        return None
+    plan = gate.plan_l1({**handoff, "findings": warnings})["l1_plan"]
+    return {**plan, "s0_precision_unresolved": True}
+
+
 def admit(config, handoff, **bindings):
     if config.get("level") != LEVEL:
         return gate.admit_handoff(handoff, **bindings)
@@ -26,20 +64,31 @@ def admit(config, handoff, **bindings):
         }}
     decision = gate.admit_handoff(handoff, **bindings)
     if decision["action"] == "wait":
+        gaps = handoff.get("coverage_errors")
+        precision_gap = isinstance(gaps, list) and "s0_precision_unresolved" in gaps
         scope = (isinstance(route, dict) and route.get("unclassified_files") == []
                  and isinstance(route.get("matched_buckets"), list)
                  and bool(route["matched_buckets"])
                  and all(isinstance(b, str) and b in gate.KNOWN_BUCKETS
                          for b in route["matched_buckets"])
                  and bool(gate._valid_candidate_files(handoff.get("candidate_files"))))
-        return {
-            **decision, "action": "settle", "verdict": "INCONCLUSIVE",
-            "feedback": gate.L1_FEEDBACK["INCONCLUSIVE"], "device_executed": False,
-            "basis": "s0_coverage", "allow_downstream": scope or (
-                handoff.get("status") == "scan_incomplete"
-                and handoff.get("cleanup_verified") is True
-            ),
-        }
+        if precision_gap:
+            scope = (scope and handoff.get("status") is None
+                     and handoff.get("cleanup_verified") is True)
+            decision["private_reason"] = "s0_precision_unresolved"
+            if scope:
+                plan = _precision_probe_plan(config, handoff)
+                if plan is not None:
+                    decision["l1_plan"] = plan
+        if "l1_plan" not in decision:
+            return {
+                **decision, "action": "settle", "verdict": "INCONCLUSIVE",
+                "feedback": gate.L1_FEEDBACK["INCONCLUSIVE"], "device_executed": False,
+                "basis": "s0_coverage", "allow_downstream": scope or (
+                    not precision_gap and handoff.get("status") == "scan_incomplete"
+                    and handoff.get("cleanup_verified") is True
+                ),
+            }
     if "l1_plan" not in decision:
         return decision
 
@@ -183,6 +232,8 @@ def evaluate(plan, evidence, **inputs):
     if not isinstance(gaps, list) or not all(isinstance(gap, str) for gap in gaps):
         gaps = ["invalid_coverage_gaps"]
     gaps = list(dict.fromkeys(gaps))
+    if plan.get("s0_precision_unresolved") and "s0_precision_unresolved" not in gaps:
+        gaps.append("s0_precision_unresolved")
     if not _trace_covered(plan, evidence) and "unverified_execution_path" not in gaps:
         gaps.append("unverified_execution_path")
     if "L1_A" in plan["base_probes"]:

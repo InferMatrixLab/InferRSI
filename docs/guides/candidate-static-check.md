@@ -30,6 +30,59 @@ reverse dependencies, warnings and cache invalidations. A benchmark with a
 single file should freeze a classified logical path with `--candidate-target-path`.
 Unknown scope cannot authorize a reduced check.
 
+### S0 precision and workload checks
+
+New multistage plans freeze the additional `s0-precision-v1` rules. Existing
+plans, `l0`, `l1` and sessions with screening disabled retain their prior
+behavior. S0 compares each retained snapshot with the original baseline,
+including changes inherited from an earlier candidate. It reads the same
+immutable Git objects as the host scanner, within the same deadline, without
+launching the candidate or allocating a device.
+
+The default policy preserves the baseline. The task maintainer can authorize
+specific exceptions in `s0-precision.json` in the project or service protocol
+directory, or in the packaged benchmark task directory. For example, the
+following policy allows one KV cache format in one launch script.
+
+```json
+{
+  "version": 1,
+  "allow": [
+    {"path": "scripts/serve.sh", "setting": "kv_cache_dtype", "value": "fp8"}
+  ]
+}
+```
+
+The session freezes the policy at creation. A file in the submitted candidate
+cannot extend it. Each entry specifies a relative snapshot path (the logical
+target path for a single file), a canonical setting and one literal value.
+Use lowercase setting names with underscores, such as `max_model_len`.
+Matching ignores case and surrounding whitespace in values. A malformed
+policy or an unsupported version prevents session creation.
+
+| Observed change | S0 treatment |
+| --- | --- |
+| Known unauthorized quantization, reduced compute or accumulation precision, or enabled fast math | `FAIL` before device checks or evaluation |
+| Fewer layers, attention heads, experts or routed experts, shorter model context, or explicit skipping of required work | `FAIL` when the reduction is established and unauthorized |
+| A changed control with an unresolved value, missing baseline limit or unknown effective default | `INCONCLUSIVE` with a coverage gap. Continue once when execution conditions, cleanup and the remaining budget permit. |
+| Unverified input identity, isolation, write boundary or cleanup | Hold dispatch and sampling until verified. Leave the verdict unresolved. |
+| Unchanged, explicitly permitted or demonstrated non-reducing setting | Continue the remaining static and runtime checks |
+
+The scanner recognizes selected Python assignments and calls, native type
+aliases and macros, build flags, launch arguments, environment settings and
+JSON, YAML and TOML service settings. Examples include `--quantization`,
+`--kv-cache-dtype`, `--max-model-len`, `ACL_PRECISION_MODE`, `accum_dtype`
+and `num_experts_per_tok`. It does not evaluate arbitrary programs, resolve
+all indirect bindings or infer a reduction from the number of kernels.
+The private receipt records the matched setting and available literal values.
+The screening verdict and permission to proceed are independent. A coverage
+gap preserves applicable S2 probes and permits at most one downstream
+evaluation in the same attempt. Successful later checks cannot qualify
+a candidate with an unresolved mandatory S0 check.
+Actual inference accuracy still requires the task's runtime quality check.
+
+### S2 routing
+
 | Verified impact | Checks on the same attempt |
 | --- | --- |
 | R1 kernel | RMSNorm correctness, address and content controls, stream consumption and candidate length controls |
