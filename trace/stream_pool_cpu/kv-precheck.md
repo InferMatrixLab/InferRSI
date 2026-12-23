@@ -95,8 +95,13 @@ the iteration sources of loops and comprehensions. It compares writes in
 source order for each name, their enclosing branches, their positions
 relative to guard reads and the origins of local aliases. Unpacking,
 chained assignments, loop targets and assignment expressions contribute
-to the same history. Writes through attributes and subscripts also count
-when their root name appears in a guard. Each comprehension filter guards later
+to the same history. For a collection that controls a retained call, S0
+also tracks in-place mutations through local aliases and the order of
+those mutations relative to guard reads. This includes removing a mutation
+from the original implementation. A change to an independent copy or a
+read such as `count` does not mutate the source. Writes through attributes
+and subscripts also count when their root name appears in a guard.
+Each comprehension filter guards later
 filters, iterators and the result. A loop's else suite also depends on
 the loop body because a break can suppress that suite. Removing a guard
 requires a new check.

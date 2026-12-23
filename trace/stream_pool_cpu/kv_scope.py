@@ -17,9 +17,14 @@ FUNCTIONS = {
     "list", "max", "min", "range", "reversed", "set", "sorted", "sum", "tuple", "zip",
 }
 GLOBALS = FUNCTIONS | {"KVCacheBlock", "str"}
-COLLECTIONS = {
-    "append", "clear", "copy", "count", "extend", "get", "index", "insert", "items",
-    "keys", "pop", "remove", "reverse", "setdefault", "sort", "update", "values",
+COLLECTION_WRITES = {
+    "append", "clear", "extend", "insert", "pop", "remove", "reverse", "setdefault", "sort",
+    "update",
+}
+COLLECTIONS = COLLECTION_WRITES | {"copy", "count", "get", "index", "items", "keys", "values"}
+MUTATING_METHODS = COLLECTION_WRITES | {
+    "add", "discard", "popitem", "difference_update", "intersection_update",
+    "symmetric_difference_update",
 }
 
 
@@ -205,9 +210,32 @@ def _host_receivers(module, targets):
     return receivers
 
 
+def _root_name(expr):
+    while isinstance(expr, (ast.Attribute, ast.Subscript)):
+        expr = expr.value
+    return expr.id if isinstance(expr, ast.Name) else None
+
+
+def _alias_sources(node, target):
+    """Collect possible shared roots without treating an independent copy as an alias."""
+    if isinstance(node, ast.Assign) and len(node.targets) > 1:
+        yield from (t.id for t in node.targets if isinstance(t, ast.Name))
+    if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+        if source := _root_name(node.value):
+            yield source
+        elif (isinstance(target, (ast.Tuple, ast.List))
+              and isinstance(node.value, (ast.Tuple, ast.List))):
+            yield from (n.id for n in ast.walk(node.value) if isinstance(n, ast.Name))
+
+
 def _host_writes(nodes):
-    """Index each binding or mutation by its root name and its actual target position."""
+    """Index stores and in-place mutations at their source positions, including alias writes."""
+    aliases, mutations = {}, []
     for node in nodes:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr in MUTATING_METHODS:
+                mutations.append(node)
+            continue
         if isinstance(node, (ast.Assign, ast.Delete)):
             targets = node.targets
         elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr,
@@ -221,25 +249,35 @@ def _host_writes(nodes):
                     site.ctx, ast.Load
                 ):
                     continue
-                root = site
-                while isinstance(root, (ast.Attribute, ast.Subscript)):
-                    root = root.value
-                if isinstance(root, ast.Name):
-                    yield root.id, site, node
+                name = _root_name(site)
+                if not name:
+                    continue
+                if isinstance(site, ast.Name):
+                    aliases.setdefault(name, set()).update(_alias_sources(node, target))
+                yield name, site, node
+    for call in mutations:
+        pending = {_root_name(call.func.value)}
+        seen = set()
+        while pending:
+            name = pending.pop()
+            if name and name not in seen:
+                seen.add(name)
+                yield name, call.func, call
+                pending.update(aliases.get(name, ()))
 
 
 def _host_bindings(paths, receivers, guards, retained):
     assignments = {}
     for name, site, node in _host_writes(paths):
-        # Updating a collection does not rebind its receiver, but can change a guard.
         if name not in guards and (name not in receivers or not isinstance(site, ast.Name)):
             continue
         match node:
             case ast.Assign(targets=[ast.Name()], value=value) | ast.AnnAssign(
                 target=ast.Name(), value=ast.expr() as value
             ):
-                # Only normalize local annotations and calls already matched to the original.
                 signature = ast.dump(retained.get(value, value))
+            case ast.Call():
+                signature = ast.dump(retained.get(node, node))
             case ast.For() | ast.comprehension():
                 signature = (ast.dump(node.target), ast.dump(node.iter))
             case _:
@@ -262,13 +300,15 @@ def _host_paths(method):
         stores.setdefault(name, []).append((site.lineno, site.col_offset))
         if isinstance(site, ast.Name) and isinstance(node, (ast.Assign, ast.AnnAssign,
                                                            ast.NamedExpr)):
-            if isinstance(node.value, (ast.Name, ast.Tuple, ast.List)):
+            value = node.value
+            if (isinstance(value, (ast.Name, ast.Tuple, ast.List, ast.UnaryOp, ast.Compare))
+                    or isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                    and value.func.id in {"bool", "len"}):
                 sources.setdefault(name, []).extend(
-                    n for n in ast.walk(node.value) if isinstance(n, ast.Name)
+                    n for n in ast.walk(value) if isinstance(n, ast.Name)
                 )
 
     def guard(kind, test):
-        # Track each read relative to its writes, including the origin of local aliases.
         pending = [n for n in ast.walk(test) if isinstance(n, ast.Name)]
         reads = set()
         while pending:
@@ -286,7 +326,6 @@ def _host_paths(method):
         if isinstance(node, ast.Call) or node in writes:
             yield node, guards
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            # Comprehension results follow all iterators and filters in evaluation order.
             for generator in node.generators:
                 yield generator, guards
                 yield from visit(generator.iter, guards)
@@ -307,7 +346,6 @@ def _host_paths(method):
             if isinstance(node, ast.For) and field in ("body", "orelse"):
                 path += (guard("for-" + field, node.iter),)
             if isinstance(node, (ast.For, ast.While)) and field == "orelse" and value:
-                # The else suite can become reachable when a break or return disappears.
                 path += (guard("loop-completion", ast.Module(body=node.body, type_ignores=[])),)
             if isinstance(value, ast.AST):
                 yield from visit(value, path)

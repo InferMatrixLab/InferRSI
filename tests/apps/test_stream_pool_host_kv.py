@@ -191,10 +191,15 @@ def test_mixed_or_unverified_edit_stops_before_replay(trees, tmp_path, monkeypat
             path.hardlink_to(original)
     else:
         edit(project, "scheduler", "return blocks", bad + "\n        return blocks")
+    assert_stops_before_replay(source, project, tmp_path, monkeypatch)
+
+
+def assert_stops_before_replay(source, project, tmp_path, monkeypatch):
     load = task.load
     monkeypatch.setattr(task, "load", lambda *args: load(*args) | {"host_modules": kv.SCOPE})
     monkeypatch.setattr(task, "unpack", lambda _, dest, __: shutil.copytree(source, dest))
     monkeypatch.setattr(kv.replay, "inventory", lambda *_: pytest.fail("unexpected worker setup"))
+    monkeypatch.setattr(kv.host, "replay", lambda *_a, **_k: pytest.fail("unexpected replay"))
     result = tmp_path / "result.json"
     assert kv.precheck(project, tmp_path, result, continue_on_coverage=True) == 2
     raw = json.loads((tmp_path / "kv-observations.json").read_bytes())
@@ -316,6 +321,14 @@ def test_retained_call_depends_on_iteration_source(trees, loop):
     ("blocks, other = items, 0\n{loop}", "items = (1,)\nblocks, other = items, 0\n{loop}"),
     ("if items:\n    blocks = ()\n{loop}", "if not items:\n    blocks = ()\n{loop}"),
     ("blocks[0] = ()\n{loop}", "{loop}\nblocks[0] = ()"),
+    ("rows = []\nready = bool(rows)\nif ready:\n    {call}",
+     "rows = []\nrows.append(1)\nready = bool(rows)\nif ready:\n    {call}"),
+    ("rows = []\ncount = len(rows)\nif count:\n    {call}",
+     "rows = []\nrows.append(1)\ncount = len(rows)\nif count:\n    {call}"),
+    ("rows = other = []\nother.append(1)\nif not rows:\n    {call}",
+     "rows = other = []\nif not rows:\n    {call}"),
+    ("rows = []\nother, _ = rows, 0\nother.append(1)\nif not rows:\n    {call}",
+     "rows = []\nother, _ = rows, 0\nif not rows:\n    {call}"),
     ("for item in blocks:\n    break\nelse:\n    {call}",
      "for item in blocks:\n    pass\nelse:\n    {call}"),
 ])
@@ -334,6 +347,45 @@ def test_loop_cannot_expand_a_retained_effect(trees, before, after):
     edit(project, "scheduler", body(before), body(after))
     with pytest.raises(admission.MissingEvidence):
         kv.admit(source, project)
+
+
+@pytest.mark.parametrize("initial,before,after,guard", [
+    ("[]", "", "rows.append(1)", "for item in rows"),
+    ("[]", "", "alias = rows\nother = alias\nother.append(1)", "for item in rows"),
+    ("set()", "", "rows.update((1,))", "if rows"),
+    ("set()", "rows.add(1)", "", "if not rows"),
+    ("{1}", "rows.discard(1)", "", "if rows"),
+    ("{}", "", "rows.setdefault(1, True)", "if rows"),
+    ("[1]", "", "rows.clear()", "if not rows"),
+    ("[1]", "rows.clear()", "", "for item in rows"),
+    ("[]", "rows.append(1)\nrows.clear()", "rows.clear()\nrows.append(1)", "if rows"),
+])
+def test_guard_collection_mutation_stops_before_replay(
+    trees, tmp_path, monkeypatch, initial, before, after, guard,
+):
+    source, project = trees
+    scheduler = source / kv.SCOPE[0]
+
+    def body(operations):
+        statements = [f"rows = {initial}", *operations.splitlines(), guard + ":",
+                      "    self.connector.reset_cache()", "return blocks"]
+        return "\n        ".join(statements)
+
+    scheduler.write_text(scheduler.read_text().replace("return blocks", body(before)))
+    shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
+    edit(project, "scheduler", body(before), body(after))
+    assert_stops_before_replay(source, project, tmp_path, monkeypatch)
+
+
+def test_guard_allows_reads_and_independent_mutations(trees):
+    source, project = trees
+    scheduler = source / kv.SCOPE[0]
+    body = "rows = []\n        for item in rows:\n            self.connector.reset_cache()"
+    scheduler.write_text(scheduler.read_text().replace("return blocks", body))
+    shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
+    edit(project, "scheduler", "for item in rows:",
+         "copy = list(rows)\n        copy.append(rows.count(1))\n        for item in rows:")
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
 
 
 @pytest.mark.parametrize("write,source", [
@@ -508,6 +560,12 @@ def prepared(tmp_path_factory):
     ("        if reset_connector:\n", "        if True:\n"),
     ("        if reset_connector:\n",
      "        reset_connector = True\n        if reset_connector:\n"),
+    ("        for request in valid_requests:\n",
+     "        extra = valid_requests\n        extra.extend(valid_requests)\n"
+     "        for request in valid_requests:\n"),
+    ("        if not structured_output_request_ids:\n",
+     '        structured_output_request_ids.append("A")\n'
+     "        if not structured_output_request_ids:\n"),
 ])
 def test_real_connector_effect_stops_before_replay(tmp_path, prepared, monkeypatch, before, after):
     project = shutil.copytree(prepared / "project", tmp_path / "candidate")
