@@ -22,8 +22,9 @@ QUANTIZATION = {
     "quantization", "quant_method", "weight_quantization", "activation_quantization",
     "kv_cache_quantization", "load_in_4bit", "load_in_8bit",
 }
+PRUNING = {"skip_layers", "prune_heads", "prune_experts"}
 WORK_REDUCTION = {
-    "skip_layers", "prune_heads", "prune_experts", "drop_tokens", "skip_validation",
+    *PRUNING, "drop_tokens", "skip_validation",
     "truncate_input", "skip_computation",
 }
 ENABLE = WORK_REDUCTION | {
@@ -59,6 +60,7 @@ class Setting:
     line: int
     scope: str = ""
     expression: str = ""
+    pruned: frozenset[int | tuple[int, int]] | None = None
 
 
 def supported(path: str) -> bool:
@@ -78,10 +80,26 @@ def _key(name: str) -> str:
     return _ALIASES.get(name, name)
 
 
+def _pruned_indices(value):
+    """Preserve the layer for each head or expert so equal local indices stay distinct."""
+    def indices(items):
+        return isinstance(items, list) and all(type(i) is int and i >= 0 for i in items)
+
+    if indices(value):
+        return frozenset(value)
+    if isinstance(value, dict) and all(
+        type(layer) is int and layer >= 0 and indices(items) for layer, items in value.items()
+    ):
+        return frozenset((layer, i) for layer, items in value.items() for i in items)
+    return None
+
+
 def _literal(key, value, line, scope=""):
-    if isinstance(value, list) and key in {"skip_layers", "prune_heads", "prune_experts"}:
-        if all(type(index) is int and index >= 0 for index in value):
-            return Setting(key, str(value), line, scope)
+    if key in PRUNING and isinstance(value, (list, dict)):
+        pruned = _pruned_indices(value)
+        if pruned is not None:
+            return Setting(key, json.dumps(sorted(pruned)), line, scope, pruned=pruned)
+        return Setting(key, None, line, scope, repr(value))
     if isinstance(value, (list, dict)):
         return Setting(key, None, line, scope, "structured")
     if isinstance(value, str) and any(mark in value for mark in ("$", "{{", "\x60")):
@@ -91,6 +109,10 @@ def _literal(key, value, line, scope=""):
 
 def _arguments(words, line, scope=""):
     """Inspect argument boundaries before interpreting a value as a launch option."""
+    if (len(words) >= 3 and words[0].rsplit("/", 1)[-1] in {"sh", "bash", "dash", "zsh"}
+            and re.fullmatch(r"-[a-zA-Z]*c", words[1])):
+        yield from _arguments(shlex.split(words[2], comments=True), line, scope)
+        return
     for index, word in enumerate(words):
         if word in {"--use_fast_math", "-use_fast_math", "-ffast-math", "-Ofast"}:
             yield Setting("fast_math", "true", line, scope)
@@ -255,6 +277,11 @@ def _python(source: bytes):
         elif (isinstance(literal, ast.Attribute) and key in DTYPES
               and _name(literal.value) in {"torch", "np", "numpy", "tl"}):
             fact = _literal(key, literal.attr, value.lineno, scope)
+        elif key in PRUNING and isinstance(value, (ast.Dict, ast.List)):
+            try:
+                fact = _literal(key, ast.literal_eval(value), value.lineno, scope)
+            except (TypeError, ValueError):
+                fact = Setting(key, None, value.lineno, scope, ast.dump(value))
         elif (isinstance(value, (ast.List, ast.Tuple))
               and all(isinstance(item, ast.Constant) for item in value.elts)):
             fact = _literal(key, [item.value for item in value.elts], value.lineno, scope)
@@ -308,12 +335,8 @@ def _python(source: bytes):
                     and isinstance(node.args[0], ast.Constant)):
                 # An inherited variable takes precedence over the proposed default.
                 record(str(node.args[0].value), node, "os.environ")
-            if name in {"prune_heads", "prune_experts", "skip_layers"}:
-                if node.args and isinstance(node.args[0], ast.Dict):
-                    if node.args[0].keys:
-                        result.append(Setting(name, "true", node.lineno))
-                elif node.args:
-                    record(name, node.args[0])
+            if name in PRUNING and node.args:
+                record(name, node.args[0], ast.dump(node.func))
             if name in {"quantize_dynamic", "quantize_per_tensor", "quantize_per_channel"}:
                 result.append(Setting("quantization", "true", node.lineno, name))
             if isinstance(node.func, ast.Attribute):
@@ -327,12 +350,11 @@ def _python(source: bytes):
                     for kw in node.keywords:
                         if kw.arg == "dtype":
                             record(role, kw.value, receiver)
-                    if node.args and (
-                        (isinstance(node.args[0], ast.Attribute)
-                         and _name(node.args[0].value) == "torch")
-                        or isinstance(node.args[0], ast.Name) and node.args[0].id == "dtype"
-                    ):
-                        record(role, node.args[0], receiver)
+                    if node.args:
+                        arg = references.get(node.args[0], node.args[0])
+                        if ((isinstance(arg, ast.Attribute) and _name(arg.value) == "torch")
+                                or isinstance(arg, ast.Name) and arg.id == "dtype"):
+                            record(role, node.args[0], receiver)
         elif isinstance(node, (ast.List, ast.Tuple)):
             if any(isinstance(elt, ast.Constant) and isinstance(elt.value, str)
                    and elt.value.startswith("-") for elt in node.elts):
@@ -406,13 +428,20 @@ def _text(source: str, native: bool):
 
         # Only match assignments outside literals. Read the right-hand side at the
         # corresponding offset so quoted configuration values are still available.
-        masked = strip_cpp_comments_and_strings(source)
+        joined = re.sub(r"\\\r?\n", lambda m: " " * len(m[0]), source)
+        masked = strip_cpp_comments_and_strings(joined)
+        literals = strip_cpp_comments_and_strings(joined, keep_literals=True)
         for match in re.finditer(r"(?:#\s*define\s+(\w+)(?=\s)|\b(\w+)\s*=(?!=))", masked):
             key = _key(match[1] or match[2])
             if key in SETTINGS:
-                value = re.match(r'\s*["\x27]?([\w.]+)', source[match.end():])
+                end = masked.find("\n" if match[1] else ";", match.end())
+                rhs = literals[match.end():end if end >= 0 else None].strip()
+                value = re.fullmatch(r"""(["']?)([\w.]+)\1""", rhs)
                 line = source.count("\n", 0, match.start()) + 1
-                yield _literal(key, value[1] if value else "", line)
+                if value:
+                    yield _literal(key, value[2], line)
+                else:
+                    yield Setting(key, None, line, expression=rhs)
         return
     for line, row in enumerate(source.replace("\\\n", " ").splitlines(), 1):
         words = shlex.split(row.replace("(", " ").replace(")", " "), comments=True)

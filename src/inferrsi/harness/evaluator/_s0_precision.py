@@ -50,11 +50,20 @@ def validate_policy(policy: dict) -> None:
             raise ValueError("Invalid s0-precision.json authorization")
 
 
-def _reduction(key: str, previous: Setting | None, new: str | None) -> bool | None:
+def _reduction(current: Setting, previous: Setting | None) -> bool | None:
     """Distinguish a proven reduction from a change with unknown effective values."""
+    key, new = current.key, current.value
     if new is None or (previous is not None and previous.value is None):
         return None
     old = previous.value if previous else None
+    if current.pruned is not None:
+        if previous is None or old in _OFF:
+            return bool(current.pruned)
+        if previous.pruned is None:
+            return None
+        if current.pruned <= previous.pruned:
+            return False
+        return True if current.pruned > previous.pruned else None
     if key in COUNTS:
         if not new.isdecimal() or not old or not old.isdecimal():
             return None
@@ -99,8 +108,6 @@ def _explicit_reduction(key: str, new: str) -> bool | None:
             return True
         return None
     if key in ENABLE | REQUIRED:
-        if key in {"skip_layers", "prune_heads", "prune_experts"} and new.startswith("["):
-            return new != "[]"
         if new in _ON | _OFF:
             return (new in _ON) == (key in ENABLE)
         return None
@@ -152,7 +159,7 @@ def compare(path: str, baseline: list[Setting], candidate: list[Setting],
         if site in ambiguous or (previous is None and key in displaced):
             findings.append(_finding(path, current, None, False))
             continue
-        reduced = _reduction(key, previous, value)
+        reduced = _reduction(current, previous)
         if reduced is False:
             continue
         findings.append(_finding(path, current, previous, bool(reduced)))

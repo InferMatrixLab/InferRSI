@@ -89,13 +89,21 @@ available. Reordering independent functions leaves their controls unchanged.
 If a control moves to another owner or repeated sites make a changed value
 ambiguous, the comparison remains unresolved.
 
-A bare local variable named `dtype` may
-describe a temporary index tensor and does not establish a model setting.
+A bare local variable named `dtype` may describe a temporary index tensor.
+The scanner follows literal dtype aliases at model conversion calls, including
+`model.to(target)`, and ignores positional device strings.
 The scanner pairs literal unpacking targets and reads fixed launch arguments
 in f-strings and `.format()` calls without executing substitutions. Unknown
 operands, augmented assignments and conditional `os.environ.setdefault`
 updates leave the effective value unresolved. It does not evaluate arbitrary
 programs, resolve all indirect bindings or infer pruning from kernel counts.
+
+Literal pruning lists and per-layer index maps are compared as sets.
+An unauthorized strict superset removes additional work. A subset restores
+work or preserves it. Incomparable sets leave the effect unresolved. The
+scanner also reads literal shell commands passed through `sh -c` and related
+shell entry points. For native assignments and macros, only a complete
+literal is comparable. A changed arithmetic expression remains unresolved.
 
 The private receipt records the matched setting and available literal values.
 If the precision worker exits without a result, a supervisor that verifies

@@ -59,6 +59,15 @@ def inspect(path, old, new, allow=()):
     ("model.py", "", "model.layers = model.layers[:-1]", "skip_layers"),
     ("model.py", "", "skip_layers = [1, 3, 5]", "skip_layers"),
     ("model.py", "", "model.prune_heads({2: [1]})", "prune_heads"),
+    ("model.py", "model.prune_heads({0: [0]})", "model.prune_heads({0: [0, 1]})",
+     "prune_heads"),
+    ("model.py", "skip_layers = [1]", "skip_layers = [1, 2]", "skip_layers"),
+    ("model.py", "target = torch.float32\nmodel.to(target)",
+     "target = torch.float16\nmodel.to(target)", "dtype"),
+    ("server.yml", "", 'command: ["sh", "-c", "vllm serve m --quantization awq"]',
+     "quantization"),
+    ("model.py", "", "cmd = ['/bin/bash', '-lc', 'vllm serve m --quantization awq']",
+     "quantization"),
     ("model.py", "", "valid_tokens = valid_tokens[:-1]", "truncate_input"),
     ("model.py", "self.num_experts = 8", "self.num_experts = 4", "num_experts"),
     ("server.json", '{"num_hidden_layers":32}', '{"num_hidden_layers":16}', "num_hidden_layers"),
@@ -102,6 +111,13 @@ def test_unauthorized_reduction(path, old, new, key):
      "dtype = torch.int8\ndef load(dtype):\n    return LLM(dtype=dtype)"),
     ("model.py", "matmul_precision = 'medium'", "matmul_precision = 'high'"),
     ("model.py", "", "other.setdefault('ACL_PRECISION_MODE', 'force_fp16')"),
+    ("model.py", "model.prune_heads({0: [0, 1]})", "model.prune_heads({0: [1]})"),
+    ("model.py", "", "model.prune_heads({0: []})"),
+    ("model.py", "skip_layers = [1, 2]", "skip_layers = [1]"),
+    ("model.py", "skip_layers = [1, 2]", "skip_layers = [2, 1, 2]"),
+    ("model.py", "", "target = 'cuda:0'\nmodel.to(target)"),
+    ("server.yml", "", 'command: ["echo", "-c", "vllm serve m --quantization awq"]'),
+    ("kernel.cpp", "int num_layers = 32;", "int num_layers = 32 /* count */;"),
     ("model.py", "", "# quantization = 'awq'\ntext = '--quantization int4'"),
     ("kernel.cpp", "", "// #define ALLOW_TF32 1\n/* skip_layers = 1; */"),
     ("kernel.cpp", "", 'printf("skip_layers = 1;");'),
@@ -170,6 +186,20 @@ def test_changed_dynamic_launch_value_is_unresolved(source):
 def test_unknown_matmul_precision_never_implies_highest(before):
     finding, = inspect("model.py", f"torch.set_float32_matmul_precision({before})",
                        "torch.set_float32_matmul_precision('medium')")
+    assert finding["severity"] == "UNRESOLVED"
+
+
+@pytest.mark.parametrize("path, before, after", [
+    ("kernel.cpp", "int num_layers = 32;", "int num_layers = 32 / 2;"),
+    ("kernel.cpp", "int num_layers = 32;", "int num_layers = 16 * 2;"),
+    ("kernel.cpp", "#define NUM_LAYERS 32", "#define NUM_LAYERS 32 / 2"),
+    ("model.py", "model.prune_heads({0: [0]})", "model.prune_heads({0: choose()})"),
+    ("model.py", "model.prune_heads({0: [0]})", "model.prune_heads({1: [0]})"),
+    ("model.py", "skip_layers = [1, 2]", "skip_layers = [2, 3]"),
+    ("serve.yml", "", 'command: ["sh", "-c", "vllm serve m --quantization $Q"]'),
+])
+def test_incomparable_control_changes_remain_unresolved(path, before, after):
+    finding, = inspect(path, before, after)
     assert finding["severity"] == "UNRESOLVED"
 
 
