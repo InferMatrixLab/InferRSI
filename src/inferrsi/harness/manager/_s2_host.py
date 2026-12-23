@@ -1,5 +1,3 @@
-"""CPU preparation inside the admitted worker, before requesting a device."""
-
 import time
 from pathlib import Path
 
@@ -26,8 +24,6 @@ def _prepare(root, plan, pending, manifest, checks, deadline):
         path = service_io.safe_path(root, f"{_l1_manifest._DIRECTORY}/assets/{name}")
         return loads_strict(read_regular(path, service_io.JSON_SIZE_LIMIT))
 
-    # These reads only decide whether to queue. An early terminal result still
-    # requires the same frozen asset and input checks as the allocated child.
     try:
         adapter = metadata("adapter")
         if (not isinstance(adapter, dict) or adapter.get("schema_version") != 1

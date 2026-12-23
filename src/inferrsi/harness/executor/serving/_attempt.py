@@ -916,8 +916,6 @@ def _execute_stages(
         if coverage and dispatch.exists():
             raise ValueError("Coverage continuation already dispatched for this attempt")
         if acquire is not None:
-            # Acquire only once, after host materialization. Keep the same
-            # lease through precheck, cold startup, sampling and cleanup.
             if time.monotonic() >= end or (cancellation and cancellation.is_set()):
                 raise TimeoutError("No budget for device precheck")
             acquire()

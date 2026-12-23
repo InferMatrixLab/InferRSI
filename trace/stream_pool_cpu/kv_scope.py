@@ -498,7 +498,6 @@ def _affected_callers(contexts, edits, unchanged, wrappers, predicates):
 
 
 def validate_host(originals, changes, *, request_source=None):
-    """Verify the whole host scope and return changed code for executable line checks."""
     modules, targets, wrappers, compiled = {}, {}, {}, {}
     predicates, request_flags = set(), set()
     if request_source is not None:
@@ -532,8 +531,6 @@ def validate_host(originals, changes, *, request_source=None):
                   for cls in source.body if isinstance(cls, ast.ClassDef)}
         occupied = {n.id for n in ast.walk(source) if isinstance(n, ast.Name)} | set(dir(builtins))
         original = _host_functions(source)
-        # Extraction strips bodies from the tree. Unchanged modules need only one
-        # extraction, but still participate in cross-module caller verification.
         edited = original
         if proposed is not source:
             edited = _host_functions(proposed, original)

@@ -1,5 +1,3 @@
-"""Translate verified static facts into one attempt's multistage checks."""
-
 from ..records import service_io
 from . import _l1_gate as gate
 
@@ -7,12 +5,9 @@ LEVEL = "multistage"
 
 
 def admit(config, handoff, **bindings):
-    """Use the same admission function at dispatch, recovery and offline replay."""
     if config.get("level") != LEVEL:
         return gate.admit_handoff(handoff, **bindings)
 
-    # The cold protocol pins the entire project to one operator. The generic
-    # classifier cannot infer its role from the top-level file name.
     route = handoff.get("route") if isinstance(handoff, dict) else None
     cold = (
         config.get("s2") == "cold_operator" and isinstance(route, dict)
@@ -31,9 +26,6 @@ def admit(config, handoff, **bindings):
         }}
     decision = gate.admit_handoff(handoff, **bindings)
     if decision["action"] == "wait":
-        # An exited scanner cannot add evidence by waiting out its cutoff.
-        # Preserve the gap. A failed worker without a verified file scope
-        # cannot authorize a runtime launch.
         scope = (isinstance(route, dict) and route.get("unclassified_files") == []
                  and isinstance(route.get("matched_buckets"), list)
                  and bool(route["matched_buckets"])
@@ -64,8 +56,6 @@ def admit(config, handoff, **bindings):
             checks.append("cold_load_allocation_recovery")
         if checks:
             plan["task_checks"] = checks
-    # Keep the raw file map and reverse dependencies in the original private
-    # handoff. Only the affected device workloads can request a scheduler job.
     if base and config.get("s2") == "device":
         files = route.get("file_buckets") or {}
         if len(base) > 1:
@@ -82,8 +72,6 @@ def admit(config, handoff, **bindings):
     missing = bool(plan["unmapped_warns"] or plan["unmapped_checks"] or specific)
     if base and not cold:
         missing = True
-    # Native host replay and cold operator verification remain mandatory at
-    # runtime. A clear S0 never supplies a device or service receipt.
     if not missing and plan.get("task_checks"):
         return _pending_task(decision)
     return {
@@ -111,7 +99,6 @@ def outstanding(record):
 
 
 def incomplete(record, assessment, *, task_checks=()):
-    """Absent mandatory evidence cannot establish even a performance-only loss."""
     if not outstanding(record):
         return False
     observed = assessment.get("screening_checks", {})
@@ -126,7 +113,6 @@ def incomplete(record, assessment, *, task_checks=()):
 
 
 def service_incomplete(root, record, task_checks):
-    """Only the bound quality step can discharge a service's pending task checks."""
     assessment = record["assessment"]
     if task_checks and assessment.get("quality_passed") is True:
         try:
@@ -158,7 +144,6 @@ def finalize(record, assessment, *, sequential=False, task_checks=()):
 
 
 def _trace_covered(plan, evidence):
-    """One attributed workload cannot stand in for another or for a flagged shape."""
     required = plan["required_probes"]
     explicit = "graph_and_trace_attribution" in required
     targeted = "shape_domain_sweep" in required or "lookup_neighbor_pair" in required
@@ -190,11 +175,9 @@ def _trace_covered(plan, evidence):
 
 
 def evaluate(plan, evidence, **inputs):
-    """Keep confirmed hard failures ahead of gaps. Timing is diagnostic in S2."""
     if plan.get("stage") != "S2":
         return gate.evaluate_probe_evidence(plan, evidence, **inputs)
     evidence = dict(evidence)
-    # The legacy candidate/baseline timing block has no role in S2, even as a gap.
     evidence.pop("timing", None)
     gaps = evidence.get("coverage_gaps", [])
     if not isinstance(gaps, list) or not all(isinstance(gap, str) for gap in gaps):

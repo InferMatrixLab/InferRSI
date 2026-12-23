@@ -1681,7 +1681,6 @@ def _advance_pre_check(
             and cancelled_at is None
             and (pc.get("scan_started") or pc["deadline"] <= now < outer_deadline)
         ):
-            # A released lock alone cannot prove cleanup after supervisor loss.
             try:
                 with file_lock(service_io.safe_path(directory, static_round.SCAN_LOCK)):
                     handoff = static_round.read_l0_handoff(root, pending)

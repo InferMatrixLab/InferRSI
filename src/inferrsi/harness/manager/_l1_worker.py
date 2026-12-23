@@ -200,7 +200,6 @@ def accept(root: Path, directory: Path, relative: str) -> None:
                 if plan.get("candidate_kind") == "file" else None,
             )
             if l1_plan.get("stage") == "S2" and not set(missing_assets) - {"op_shape_corpus"}:
-                # A missing operator corpus or probe cannot suppress a runnable layer.
                 missing_probes, missing_assets = [], []
         # Device replay verifies snapshots when it reads the entries after allocation.
         will_schedule = (manifest is not None and not missing_probes and not missing_assets

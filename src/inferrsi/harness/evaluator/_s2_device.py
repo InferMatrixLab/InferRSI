@@ -1,5 +1,3 @@
-"""Run the frozen S2 controls once under the existing single-device lease."""
-
 import os
 import time
 from functools import cache
@@ -17,8 +15,6 @@ from ._tensor_entry import CoverageGap
 def _cases(torch, qwen2, archive, adapter, plan, manifest, workload, details):
     backend = manifest["backend"]
     if workload == "L1_B":
-        # Read each immutable CPU slice once. load_state_dict still copies
-        # parameters into independent baseline, candidate and FP32 models.
         weights = SimpleNamespace(keys=archive.keys, get_tensor=cache(archive.get_tensor))
         return layer_cases(torch, qwen2, weights, adapter, backend), []
     if "op_shape_corpus" not in manifest["assets"]:
@@ -28,7 +24,6 @@ def _cases(torch, qwen2, archive, adapter, plan, manifest, workload, details):
     try:
         ordered, groups = _token_check.controls(adapter, corpus, plan)
     except (IndexError, KeyError, TypeError, ValueError) as error:
-        # The base numerical sweep is independent of neighbor availability.
         details["token_gap"] = str(error) if isinstance(error, CoverageGap) else "invalid_controls"
         ordered, groups = corpus, []
     sampling = {**plan, "required_probes": ["L1_A"], "lookup_integers": []}
@@ -159,7 +154,6 @@ def _exercise(torch, api, qwen2, archive, manifest, adapter, plan, entries, path
 
 
 def replay_paths(adapter, manifest, plan, roots, logical):
-    """Only queue entries that can run, retaining the full set of obligations."""
     paths = {}
     for workload in plan["base_probes"]:
         if workload not in manifest["probes"]:
@@ -194,12 +188,9 @@ def _run(manifest, plan, roots, deadline, snapshot_ids, logical, evidence, start
     try:
         paths = replay_paths(adapter, manifest, plan, roots, logical)
     except CoverageGap:
-        # Host preparation already found a runnable entry. Without it the
-        # allocated worker cannot verify the snapshot boundary.
         evidence["isolation_unverified"] = True
         raise
     except (OSError, ValueError):
-        # The host already found a runnable entry in these frozen inputs.
         raise probes.SnapshotChanged("probe_entry_changed") from None
     names = set(paths.values())
     snapshots = [probes._snapshot_source(root, names, expected)
@@ -210,14 +201,11 @@ def _run(manifest, plan, roots, deadline, snapshot_ids, logical, evidence, start
     missing = set(plan["required_probes"]) - set(manifest["probes"])
     for workload in set(plan["base_probes"]) - paths.keys():
         missing.add(workload)
-        # Only files exclusively assigned to this unavailable branch can be
-        # omitted from its sibling's snapshot comparison.
         excluded.update(plan.get("entry_files", {}).get(workload, ()))
     if missing:
         evidence["coverage_gaps"] = sorted(missing)
     entries, identities = {}, [{}, {}]
     for workload in paths:
-        # Keep the full snapshot boundary check while loading each independent entry.
         others = (names | excluded) - {paths[workload]}
         scoped = [({k: v for k, v in members.items() if k not in others}, source)
                   for members, source in snapshots] if others else snapshots

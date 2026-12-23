@@ -418,7 +418,6 @@ def scan_handoff(inputs, deadline, cancellation, *, options):
     result = _run_scan(inputs, deadline, cancellation, options=options)
     if result is not None or not options.get("require_cleanup"):
         return result
-    # Only a supervised, quiescent exit can produce this coverage receipt.
     base, candidate, baseline_id, snapshot_id, version = inputs
     try:
         if (candidates.identity(base) != baseline_id

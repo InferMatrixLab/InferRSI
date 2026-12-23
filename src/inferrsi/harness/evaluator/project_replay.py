@@ -514,7 +514,6 @@ def replay_project_attempt_evidence(session_root: Path, attempt_path: str) -> di
 
 
 def _replay_project_attempt(session_root, attempt_path, *, screening):
-    """Keep the CPU executor independent of the optional screening protocols."""
     try:
         root = Path(session_root)
         if root.is_symlink() or not root.is_dir():

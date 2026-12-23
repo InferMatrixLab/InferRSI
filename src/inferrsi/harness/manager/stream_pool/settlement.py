@@ -252,12 +252,6 @@ def collect_settlement(root: Path, request: dict | None = None) -> dict:
 
 
 def _classification_receipt(root: Path, indexed: dict, rule: dict) -> dict | None:
-    """Project verified S0 facts for a bound operation and a frozen pool rule.
-
-    The caller owns the rule snapshot. A bucket can name a mechanism only
-    when the grid explicitly registers it. Never infer a more specific
-    mechanism such as batching from a broad scheduler classification.
-    """
     from ...evaluator.screening_replay import replay_screening_attempt_evidence
 
     if (indexed.get("status") != "observed" or not indexed.get("binding")

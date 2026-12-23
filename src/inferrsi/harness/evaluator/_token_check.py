@@ -1,5 +1,3 @@
-"""Bounded, candidate-only length controls on the frozen RMSNorm corpus."""
-
 import math
 from statistics import median
 
@@ -42,13 +40,11 @@ def _layout(row):
 
 
 def domain(adapter, corpus):
-    """Store only the validated layouts needed to check a receipt without device assets."""
     select_shapes(corpus, [], adapter["config"]["hidden_size"], {}, False, sweep=False)
     return [_layout(row) for pool in _POOLS for row in corpus[pool]]
 
 
 def controls(adapter, corpus, plan):
-    """Reserve actual n-1/n/n+1 rows in the existing correctness sample."""
     profile = adapter.get("token_check")
     centers = _centers(profile, plan)
     budget = profile["max_windows"]
@@ -77,8 +73,6 @@ def controls(adapter, corpus, plan):
     ordered = {**corpus, **{
         pool: sorted(corpus[pool], key=lambda row: id(row) not in selected) for pool in _POOLS
     }}
-    # op_cases validates and samples once. Its caller checks that every
-    # reserved row actually ran before launching any timing windows.
     return ordered, groups
 
 
@@ -98,7 +92,6 @@ def _statistics(times, profile):
 
 
 def covered(plan, evidence):
-    """Check the frozen centers, compatible measured rows and exact shared window cost."""
     profile = plan.get("token_check")
     try:
         centers = _centers(profile, plan)
@@ -148,7 +141,6 @@ def covered(plan, evidence):
 
 
 def compare(groups, profile, prepare, deadline, evidence):
-    """Share each distinct row across overlapping neighborhoods and bound rechecks."""
     remaining = profile["max_windows"]
     probes._check_time(deadline)
     checks = evidence["token_checks"] = []
@@ -161,8 +153,6 @@ def compare(groups, profile, prepare, deadline, evidence):
         rows = {id(row): row for i in active for row in groups[i]}
         if remaining < 3 * len(rows):
             raise CoverageGap("insufficient_token_review_budget")
-        # Any three consecutive token lengths occupy distinct lanes. Rotating
-        # lanes gives even overlapping groups all three starting positions.
         lanes = [[], [], []]
         origin = groups[active[0]][0]["shape"][1]
         samples = {key: [] for key in rows}
@@ -191,7 +181,6 @@ def compare(groups, profile, prepare, deadline, evidence):
 
 
 def window(torch, api, case, changed):
-    """Time the candidate through the consumer event. Verify every timed output."""
     run, original, reference, tolerance = case
     x = original
     if changed:
@@ -209,7 +198,6 @@ def window(torch, api, case, changed):
         if output.dtype != x.dtype or not probes._close(torch, output, expected, tolerance):
             raise probes.GateFailure("precision_ok")
 
-    # The original inputs already ran in numeric and stream checks.
     if changed:
         verify(probes._consume(api, run(x)))
 

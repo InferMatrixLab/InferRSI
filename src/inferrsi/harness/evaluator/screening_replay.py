@@ -1300,7 +1300,6 @@ def _replay_l1(
 
 
 def replay_multistage_project_attempt_evidence(session_root: Path, attempt_path: str) -> dict:
-    """Verify both the project assessment and the private multistage evidence."""
     def screening(root, path, record, replayed, sequential):
         check = replay_screening_attempt_evidence(root, path)
         if check["status"] != "verified" or check["attempt_id"] != record["attempt_id"]:

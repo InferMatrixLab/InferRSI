@@ -1,5 +1,3 @@
-"""Offline multistage regression cases for issue 1797."""
-
 import gzip
 import json
 import subprocess
@@ -82,7 +80,6 @@ def test_sequential_screen_once_replay_and_settle(tmp_path, path, verdict):
     assert recovered["status"] == "verified", recovered
     assert recovered["public_report"] is None and recovered["verdict"] == verdict
     assert replay_project(c.root, record["path"])["status"] == "verified"
-    # The CPU-only entry cannot vouch for a round without private screening replay.
     assert replay_project_attempt_evidence(c.root, record["path"])["status"] == "refused"
     (c.root / record["path"] / "pre_check_report.json").write_text('{"passed":true}')
     assert replay(c.root, record["path"])["status"] == "refused"
@@ -409,7 +406,6 @@ def test_s2_partial_bundle_preserves_snapshot_boundary(tmp_path, monkeypatch, ga
         assets["op_shape_corpus"] = "present"
     manifest = {"assets": assets, "probes": ["L1_A", "L1_B"], "thresholds": {}, "backend": "cuda"}
     assert s2.replay_paths(adapter, manifest, plan, roots, None) == {"L1_B": layer}
-    # Stop before importing a device backend, after the actual isolated entry load.
     def stop_before_allocation(*args):
         raise TimeoutError
 
@@ -430,7 +426,6 @@ def test_s2_partial_bundle_preserves_snapshot_boundary(tmp_path, monkeypatch, ga
     ("managed-precision_failure.json", 1),
 ])
 def test_archived_l1_decisions_against_s2(filename, count):
-    """Compare the same archived probe evidence without replaying device work."""
     root = Path(__file__).resolve().parents[2] / "trace/evidence/l1-precheck-qwen2-cuda/results"
     reader = gzip.open if filename.endswith(".gz") else open
     with reader(root / filename, "rt", encoding="utf-8") as stream:
@@ -454,7 +449,6 @@ def test_archived_l1_decisions_against_s2(filename, count):
             assert old["private_reason"] == "single_shape_degradation"
             assert new["verdict"] == "INCONCLUSIVE" and new["allow_downstream"]
         elif probe == "L1_A" and old["verdict"] == "PASS":
-            # These records lack the new neighboring-input controls.
             assert new["verdict"] == "INCONCLUSIVE" and new["allow_downstream"]
         else:
             assert new["verdict"] == old["verdict"]

@@ -61,7 +61,6 @@ def _publish(work, record):
             )
         }
         if evidence.get("stage") == "S2":
-            # S2 decisions still need the row indices, layouts and per-entry attribution.
             record["evidence"]["workloads"] = {
                 workload: {"cases": [
                     {key: row[key] for key in ("shape", "stride", "dtype", "trace_path")

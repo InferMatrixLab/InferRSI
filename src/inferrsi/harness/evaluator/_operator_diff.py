@@ -36,8 +36,6 @@ def pack(values, precision):
 
 def unpack(data, precision):
     if precision == "bf16":
-        # BF16 is the upper half of each IEEE float. Expand both byte
-        # lanes in bulk, including on hosts with a big-endian native order.
         expanded = bytearray(2 * len(data))
         expanded[2::4] = data[0::2]
         expanded[3::4] = data[1::2]
@@ -227,7 +225,6 @@ def paired_outputs(config):
 
 
 def probe_inputs(config, seed):
-    """One immutable host snapshot. Every launch still gets a fresh buffer list."""
     return tuple(buffers(config["arguments"], seed, 0xAA if paired_outputs(config) else None))
 
 

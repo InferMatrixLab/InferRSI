@@ -121,7 +121,6 @@ def freeze(root: Path, plan: dict, manifest: dict, *, source_root: Path, initial
             (stage / "assets" / name).chmod(0o400)
         frozen = {**manifest, "assets": identities}
         if plan.get("candidate_pre_check") == "multistage" and "adapter" in identities:
-            # Retain the decision inputs in the existing private manifest for offline replay.
             try:
                 adapter = loads_strict(read_regular(stage / "assets/adapter",
                                                     service_io.JSON_SIZE_LIMIT))

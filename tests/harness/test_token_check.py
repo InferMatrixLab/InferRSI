@@ -1,5 +1,3 @@
-"""Neither the device clock nor a candidate speed difference is a correctness oracle."""
-
 import time
 from types import SimpleNamespace
 
