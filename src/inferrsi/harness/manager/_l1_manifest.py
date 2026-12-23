@@ -7,7 +7,6 @@ import stat
 import tempfile
 from pathlib import Path
 
-from ..evaluator import _token_check
 from ..evaluator._l1_gate import DEFAULT_PROBE_THRESHOLDS
 from ..executor.artifact_sandbox import read_regular
 from ..executor.protocol_child import loads_strict
@@ -136,6 +135,8 @@ def freeze(root: Path, plan: dict, manifest: dict, *, source_root: Path, initial
                                                      "noise_us") if key in profile
                     }
                 if "op_shape_corpus" in identities:
+                    from ..evaluator import _token_check
+
                     try:
                         corpus = loads_strict(read_regular(stage / "assets/op_shape_corpus",
                                                            service_io.JSON_SIZE_LIMIT))

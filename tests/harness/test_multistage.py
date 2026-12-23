@@ -2,6 +2,8 @@
 
 import gzip
 import json
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -13,6 +15,15 @@ from inferrsi.harness.evaluator.project_replay import replay_project_attempt_evi
 from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence as replay
 from tests.harness.test_l1_pre_check import _inspect_handoff
 from tests.harness.test_screening_replay import _make_harness
+
+
+def test_static_worker_does_not_load_replay_or_device_probes():
+    subprocess.run([sys.executable, "-B", "-c", """
+import sys
+from inferrsi.harness.evaluator import _static_check
+for module in ("screening_replay", "_token_check", "_device_probes"):
+    assert f"inferrsi.harness.evaluator.{module}" not in sys.modules
+"""], check=True)
 
 
 def admit(tmp_path, paths, *, mode="device"):

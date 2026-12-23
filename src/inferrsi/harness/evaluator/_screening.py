@@ -1,7 +1,6 @@
 """Translate verified static facts into one attempt's multistage checks."""
 
 from . import _l1_gate as gate
-from . import _token_check
 
 LEVEL = "multistage"
 
@@ -178,8 +177,11 @@ def evaluate(plan, evidence, **inputs):
     evidence.pop("timing", None)
     if not _trace_covered(plan, evidence):
         evidence["coverage_gaps"] = ["unverified_execution_path"]
-    if "L1_A" in plan["base_probes"] and not _token_check.covered(plan, evidence):
-        evidence["coverage_gaps"] = ["missing_token_controls"]
+    if "L1_A" in plan["base_probes"]:
+        from . import _token_check
+
+        if not _token_check.covered(plan, evidence):
+            evidence["coverage_gaps"] = ["missing_token_controls"]
     result = gate.evaluate_probe_evidence(plan, evidence, **inputs)
     if result["verdict"] != "FAIL" and evidence.get("isolation_unverified"):
         result.update(verdict="INCONCLUSIVE", feedback=gate.L1_FEEDBACK["INCONCLUSIVE"],

@@ -15,10 +15,8 @@ from ..executor._ordinary import inspect_short_reference_check, validate_frozen_
 from ..records import service_io
 from ..records.artifact_primitives import digest, sha256
 from ..records.evidence import bounded_record_bytes
-from . import _screening
 from .project import assess_project, assess_project_baseline, assess_project_sequential
 from .reference_guard import REFERENCE_CHECK_UNAVAILABLE
-from .screening_replay import replay_screening_attempt_evidence
 
 _DELIVERY_SCHEMA_ID = "inferrsi.campaign-delivery"
 _DELIVERY_INDEX_ID = "inferrsi.delivery-artifacts"
@@ -512,6 +510,9 @@ def _replay_static_rejection_assessment(record: dict, *, sequential: bool) -> di
 
 def replay_project_attempt_evidence(session_root: Path, attempt_path: str) -> dict:
     """Replay one retained ordinary or sequential project attempt offline without writes."""
+    # The static scanner also imports the evaluator package in every fresh worker.
+    from . import _screening
+
     try:
         root = Path(session_root)
         if root.is_symlink() or not root.is_dir():
@@ -548,6 +549,8 @@ def replay_project_attempt_evidence(session_root: Path, attempt_path: str) -> di
         )
         task_checks = ()
         if plan.get("candidate_pre_check") == _screening.LEVEL and record["kind"] == "round":
+            from .screening_replay import replay_screening_attempt_evidence
+
             check = replay_screening_attempt_evidence(root, attempt_path)
             if check["status"] != "verified":
                 raise ValueError("Project screening evidence could not be verified")
