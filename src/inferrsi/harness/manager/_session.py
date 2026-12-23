@@ -187,8 +187,10 @@ def run_session(
         if request.l1_probe_manifest is not None:
             from . import _l1_manifest
 
-            if request.candidate_pre_check != "l1":
-                raise ValueError("A device probe manifest requires --candidate-pre-check=l1")
+            if request.candidate_pre_check not in ("l1", "multistage"):
+                raise ValueError(
+                    "A device probe manifest requires --candidate-pre-check=l1 or multistage"
+                )
             if project:
                 public_inputs = (request.repo.resolve(), request.protocol.resolve(),
                                  request.instructions.resolve())
@@ -266,6 +268,8 @@ def run_session(
                     f"Use {replacement}.{detail}", DeprecationWarning, stacklevel=2,
                 )
             if lifetime == "attempt":
+                if request.candidate_pre_check == "multistage" and request.l1_probe_manifest:
+                    raise ValueError("Service S2 runs inside commands.precheck")
                 from inferrsi.harness.evaluator.project_objectives import review_service_targets
                 from inferrsi.harness.executor import prepare_service
 

@@ -36,8 +36,12 @@ def pack(values, precision):
 
 def unpack(data, precision):
     if precision == "bf16":
-        return [struct.unpack("<f", struct.pack("<I", n << 16))[0]
-                for n, in struct.iter_unpack("<H", data)]
+        # BF16 is the upper half of each IEEE float. Expand both byte
+        # lanes in bulk, including on hosts with a big-endian native order.
+        expanded = bytearray(2 * len(data))
+        expanded[2::4] = data[0::2]
+        expanded[3::4] = data[1::2]
+        return list(struct.unpack(f"<{len(data) // 2}f", expanded))
     fmt = _FORMAT[precision]
     return struct.unpack(f"<{len(data) // struct.calcsize(fmt)}{fmt}", data)
 
@@ -160,6 +164,10 @@ def check(config, initial, observed, expected=None):
         if arg["mode"] == "input":
             continue
         dtype = arg["dtype"]
+        if not reference and dtype.startswith("int"):
+            if after != expected[index]:
+                raise IncorrectResult("Incorrect operator output")
+            continue
         actual = unpack(after[inner], dtype)
         if reference:
             if not all(map(math.isfinite, actual)):
@@ -170,9 +178,6 @@ def check(config, initial, observed, expected=None):
                     and "output_initialization" not in config):
                 if -(1 << (struct.calcsize(_FORMAT[dtype]) * 8 - 1)) in actual:
                     raise ValueError("Unwritten reference output")
-        elif dtype.startswith("int"):
-            if after != expected[index]:
-                raise IncorrectResult("Incorrect operator output")
         else:
             target = unpack(expected[index][inner], dtype)
             for y, ref in zip(actual, target, strict=True):
@@ -221,12 +226,17 @@ def paired_outputs(config):
             and any(arg["mode"] == "output" for arg in config["arguments"]))
 
 
-def check_probe(config, seed, capture, expected=None, *, timed=False):
+def probe_inputs(config, seed):
+    """One immutable host snapshot. Every launch still gets a fresh buffer list."""
+    return tuple(buffers(config["arguments"], seed, 0xAA if paired_outputs(config) else None))
+
+
+def check_probe(config, seed, capture, expected=None, *, timed=False, inputs=None):
     """Validate each readback before another launch and preserve both reference decisions."""
     args = config["arguments"]
     paired = paired_outputs(config)
-    initial = buffers(args, seed, 0xAA if paired else None)
-    first = capture(initial, "")
+    initial = inputs if inputs is not None else probe_inputs(config, seed)
+    first = capture(list(initial), "")
     if not paired:
         check(config, initial, first, expected)
         return first
@@ -235,15 +245,17 @@ def check_probe(config, seed, capture, expected=None, *, timed=False):
         if not matches:
             raise IncorrectResult("Incorrect operator output")
         return first
-    initial = buffers(args, seed, 0x55)
-    second = capture(initial, "-repeat")
+    initial = [
+        GUARD + b"\x55" * (len(buf) - 2 * len(GUARD)) + GUARD if arg["mode"] == "output" else buf
+        for arg, buf in zip(args, initial, strict=True)
+    ]
+    second = capture(list(initial), "-repeat")
     repeated = _matches(config, initial, second, expected)
     _check_written(args, first, second)
-    if expected is None:
+    if expected is None and first != second:
         if not _matches(config, initial, second, first):
             raise ValueError("Unstable reference output")
-        if first != second:
-            return _ReferencePair(first, second)
+        return _ReferencePair(first, second)
     elif not (matches and repeated):
         if (matches != repeated
                 or (first != second and not _matches(config, initial, second, first))):

@@ -498,6 +498,9 @@ def cold(campaign, tmp_path, monkeypatch, request):
     directory = tmp_path / "prepared"
     data = profile()
     operator = getattr(request, "param", "rmsnorm")
+    if operator == "multistage":
+        campaign["start"].extend(["--candidate-pre-check", "multistage"])
+        operator = "rmsnorm"
     data["hotspots"][1]["operator"] = operator
     data["visible_device"] = "0"
     policy = prepare_ascend.prepare(directory, data, campaign["repo"] / "hotspot.cpp", compiler)
@@ -515,6 +518,7 @@ def cold(campaign, tmp_path, monkeypatch, request):
 
 
 @pytest.mark.parametrize("cold,fault,verdict", [
+    ("multistage", "candidate", "PASS"), ("multistage", "guard", "FAIL"),
     ("rmsnorm", "candidate", "PASS"), ("swiglu", "candidate", "PASS"),
     ("rope", "candidate", "PASS"), ("swiglu", "value", "FAIL"), ("rope", "value", "FAIL"),
     ("rmsnorm", "guard", "FAIL"), ("rmsnorm", "value", "FAIL"), ("rmsnorm", "input", "FAIL"),
@@ -540,6 +544,12 @@ def test_cold_round(cold, fault, verdict):
     steps = [s["id"] for s in row["execution"]["steps"]]
     assert steps[0] == "precheck" and steps.count("precheck") == 1
     attempt = cold["root"] / row["path"]
+    if "multistage" in cold["start"]:
+        if fault == "candidate":
+            _check_classification(cold["root"], row)
+        assert row["pre_check"]["candidate_pre_check"] == "multistage"
+        assert not (attempt / "l1-accepted.json").exists()
+        assert not (attempt / "pre_check_report.json").exists()
     precheck = json.loads((attempt / "precheck-operator.json").read_text())
     probe_failure = fault in ("warmup", "measure", "quality", "quality-guard")
     started = fault in ("candidate", "stale", "missing") or probe_failure
@@ -728,3 +738,62 @@ def test_timeout_never_fabricates_a_pass(cold):
     else:
         assert result["completed_rounds"] == 0 and row["assessment"]["verdict"] == "INCONCLUSIVE"
         assert not (attempt / "service-operator.json").exists()
+
+
+def _check_classification(root, row):
+    from inferrsi.apps.integrations.stream_pool.collect import collect
+    from inferrsi.benchmark.stream_pool.archive import index_history
+    from inferrsi.harness.records.stream_pool.observation import root_id
+
+    plan = json.loads((root / "plan.json").read_bytes())
+    protocol = plan["evaluation_settings"]["protocol_id"]
+    request = dict(pool_id="pool", slot_id="slot", slot_generation=1, session_id=root_id(root),
+                   operation_id="operation", attempt_id=row["attempt_id"], source_revision="source",
+                   revision=row["revision"], protocol_id=protocol,
+                   reference_epoch=row["reference_epoch"],
+                   run_id=row["execution"]["binding"]["run_id"])
+    rule = {"version": "fixture-1", "domain": {"protocol_id": protocol,
+            "protocol_path": row["protocol_path"], "conditions": row["conditions"]},
+            "grid": {"mechanisms": {"R1_kernel": "kernel"}}}
+    document = root.parent / "collect-request.json"
+    request.update(root=root.name, rule_version=rule["version"])
+
+    def observe():
+        document.write_text(json.dumps({
+            "version": 1, "classification_rule": rule, "requests": [request],
+        }))
+        return index_history(collect(None, document))["index"][0]
+
+    item = observe()
+    receipt = item["pool_receipts"]["S0"]
+    assert receipt["mechanism"] == "R1_kernel" and receipt["aspect"] == "kernel"
+    assert receipt["passed"] and receipt["attempt_id"] == row["attempt_id"]
+    assert {gap["field"] for gap in item["pool_gaps"]} == {"S2", "same_window_canary"}
+    assert item["excluded"] == "history_only"
+    del rule["grid"]["mechanisms"]["R1_kernel"]
+    assert "pool_receipts" not in observe()
+    request["run_id"] = "other"
+    assert observe()["status"] == "quarantined"
+
+
+def test_dual_initialization_shares_only_immutable_inputs(monkeypatch):
+    config = {"arguments": [
+        {"name": "x", "shape": [4], "mode": "input", "dtype": "bf16"},
+        {"name": "z", "shape": [4], "mode": "inout", "dtype": "bf16"},
+        {"name": "y", "shape": [4], "mode": "output", "dtype": "bf16"},
+    ], "output_initialization": "aa55", "atol": 0, "rtol": 0}
+    build = Mock(wraps=diff.buffers)
+    monkeypatch.setattr(diff, "buffers", build)
+    inputs = diff.probe_inputs(config, 257)
+    launches = []
+
+    def capture(initial, suffix):
+        launches.append(initial)
+        return [initial[0], initial[1], initial[0]]
+
+    reference = diff.check_probe(config, 257, capture, inputs=inputs)
+    diff.check_probe(config, 257, capture, reference, inputs=inputs)
+    build.assert_called_once()
+    assert len({id(row) for row in launches}) == 4
+    assert all(row[0] is inputs[0] and row[1] is inputs[1] for row in launches)
+    assert [row[2][len(diff.GUARD)] for row in launches] == [0xAA, 0x55, 0xAA, 0x55]

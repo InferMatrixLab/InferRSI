@@ -181,7 +181,8 @@ def accept(root: Path, directory: Path, relative: str) -> None:
         frozen = _l1_round.load(root, plan, pending)
         if not frozen or frozen[0]["action"] != "run_probes":
             return
-    l1_plan = static_round.committed_probe_plan(root, pending)
+    l1_plan = (frozen[0]["l1_plan"] if frozen and frozen[0]["l1_plan"].get("stage") == "S2"
+               else static_round.committed_probe_plan(root, pending))
     if l1_plan is None:
         return
     manifest = None
@@ -198,6 +199,9 @@ def accept(root: Path, directory: Path, relative: str) -> None:
                 manifest, l1_plan, single_file_entry=static_round.target_entry_name(plan)
                 if plan.get("candidate_kind") == "file" else None,
             )
+            if l1_plan.get("stage") == "S2" and not set(missing_assets) - {"op_shape_corpus"}:
+                # A missing operator corpus or probe cannot suppress a runnable layer.
+                missing_probes, missing_assets = [], []
         # Device replay verifies snapshots when it reads the entries after allocation.
         will_schedule = (manifest is not None and not missing_probes and not missing_assets
                          and time.time() < min(l1_deadline, evaluation_deadline))
@@ -247,12 +251,22 @@ def accept(root: Path, directory: Path, relative: str) -> None:
     )
     try:
         if manifest is not None:
-            evidence = _l1_device.schedule(
-                root, pending, min(l1_deadline, evaluation_deadline), python=plan["python"],
-                scheduler_prefix=manifest.get("scheduler_prefix"),
-            )
+            deadline = min(l1_deadline, evaluation_deadline)
+            evidence = None
+            options = {}
+            if l1_plan.get("stage") == "S2":
+                from . import _s2_host
+
+                evidence, options["preparation_seconds"] = _s2_host.prepare(
+                    root, plan, pending, manifest, l1_plan, deadline,
+                )
             if evidence is None:
-                return
+                evidence = _l1_device.schedule(
+                    root, pending, deadline, python=plan["python"],
+                    scheduler_prefix=manifest.get("scheduler_prefix"), **options,
+                )
+                if evidence is None:
+                    return
         else:
             evidence = run_default_probes(plan, l1_plan)
         cleanup_verified = evidence.get("cleanup_verified") is True

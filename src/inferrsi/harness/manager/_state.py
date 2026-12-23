@@ -19,7 +19,7 @@ from .. import analyzer, evaluator
 from ..analyzer.diagnosis_trace import read_step_results
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import _l1_timing as timing
-from ..evaluator import reference_guard
+from ..evaluator import _screening, reference_guard
 from ..executor import TaskProtocolError, _service_snapshot_git, candidates
 from ..executor._ordinary import validate_frozen_files
 from ..indexer import find as indexer_find
@@ -79,6 +79,16 @@ def _baseline_candidate(plan):
 
 def initialize(root: Path, plan: dict) -> dict:
     plan["diagnosis_required"] = True
+    if plan.get(static_round.LEVEL_KEY) == "multistage":
+        config = plan[static_round.CONFIG]
+        config["s2"] = "device" if "l1_manifest_id" in config else "task"
+        if plan.get("task_source") == "project" and not service_io.is_service_record(plan):
+            plan["evaluation_settings"]["multistage"] = True
+        if service_io.is_service_record(plan):
+            settings = plan["evaluation_settings"]
+            if (settings.get("verify_cold_operator") is True
+                    and settings["protocol_id"] == "ascend-hotspot-cold-v2"):
+                config["s2"] = "cold_operator"
     if plan.get("schema_version") == 4:
         from . import _sequential_project as sequential
 
@@ -1271,6 +1281,9 @@ def _settle(root, plan, state, pending, execution, assess, *, static_rejection=N
                     raise ValueError("The task must supply the measured baseline objective")
     except (Exception, SystemExit) as error:
         assessment = _failure(error)
+    assessment = _screening.finalize(
+        pending, assessment, task_checks=(pending.get("pre_check") or {}).get("task_checks"),
+    )
     score = assessment.get("score")
     # Normalized so every record carries the key, even for a scoreless ineligible round.
     assessment["score"] = score if assessment["status"] == "completed" else None
@@ -1618,7 +1631,13 @@ def _advance_pre_check(
     pc = pending[static_round.PRE_CHECK]
     if pc.get("timing_refusal"):
         return status(root)
-    modern = timing.versioned(plan[static_round.CONFIG])
+    config = plan[static_round.CONFIG]
+    modern = timing.versioned(config)
+    if plan.get(static_round.LEVEL_KEY) == _screening.LEVEL and (
+        not modern or pc.get("candidate_pre_check") != _screening.LEVEL
+        or config["level"] != _screening.LEVEL or pc.get("s2") != config["s2"]
+    ):
+        raise timing.Refusal("conflicting_screening_plan")
     frozen = l1_round.load(root, plan, pending) if modern else None
     if state.get("integrity_error") and not frozen:
         return _reject_frozen_attempt(root, plan, state, state["integrity_error"])
@@ -1660,18 +1679,21 @@ def _advance_pre_check(
             handoff is None
             and not owns_scan_lock
             and cancelled_at is None
-            and pc["deadline"] <= now < outer_deadline
+            and (pc.get("scan_started") or pc["deadline"] <= now < outer_deadline)
         ):
-            # Coordinate with an in-flight scanner before timeout while outer budget holds.
+            # A released lock alone cannot prove cleanup after supervisor loss.
             try:
                 with file_lock(service_io.safe_path(directory, static_round.SCAN_LOCK)):
                     handoff = static_round.read_l0_handoff(root, pending)
             except BlockingIOError:
                 return status(root)
+        if handoff is None and pc.get("scan_started"):
+            handoff = {"status": "cleanup_unverified"}
         admitted = None
         completed_at = None
         if handoff is not None:
-            static_round.persist_l0_handoff(root, pending, handoff)
+            if not owns_scan_lock:
+                static_round.persist_l0_handoff(root, pending, handoff)
             admitted = static_round.admit_handoff(pending, handoff, now=now)
             completed_at = admitted.get("completed_at")
         handoff_audit = {}
@@ -1925,6 +1947,8 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
                 inputs = static_round.inputs(root, plan, pending)
                 options = static_round.scan_options(plan, pending)
                 l0_deadline = pc["deadline"]
+                if options.get("require_cleanup"):
+                    pc = static_round.persist_pre_check(root, state, pending, scan_started=True)
                 scan_pending = {**pending, static_round.PRE_CHECK: dict(pc)}
             elif pc["phase"] == "l1_running":
                 dispatch_args = (
@@ -2572,7 +2596,8 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
             retained = None
         if observed_contexts is not None:
             observed_contexts[path] = retained
-    default_cleanup_stage = None if static_round.effective_level(plan) == "l1" else "runtime"
+    level = static_round.effective_level(plan)
+    default_cleanup_stage = None if level in ("l1", _screening.LEVEL) else "runtime"
     for event in state["recovery_events"]:
         if event["kind"] == "cleanup_inspection":
             proof = service_io.read(service_io.safe_path(root, event["path"]))
@@ -3187,6 +3212,8 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
     reason = evaluator.service_settlement_reason(
         root, plan, state, record, operator=stages.operator_verifier(plan),
     )
+    if not reason and _screening.incomplete(record, record["assessment"]):
+        reason = "incomplete_screening"
     if reason:
         record["assessment_before_settlement"] = record["assessment"]
         record["assessment"] = evaluator.service_assessment(

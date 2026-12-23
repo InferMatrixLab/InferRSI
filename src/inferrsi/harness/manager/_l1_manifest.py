@@ -7,6 +7,7 @@ import stat
 import tempfile
 from pathlib import Path
 
+from ..evaluator import _token_check
 from ..evaluator._l1_gate import DEFAULT_PROBE_THRESHOLDS
 from ..executor.artifact_sandbox import read_regular
 from ..executor.protocol_child import loads_strict
@@ -120,6 +121,30 @@ def freeze(root: Path, plan: dict, manifest: dict, *, source_root: Path, initial
                 os.fsync(output.fileno())
             (stage / "assets" / name).chmod(0o400)
         frozen = {**manifest, "assets": identities}
+        if plan.get("candidate_pre_check") == "multistage" and "adapter" in identities:
+            # Retain the decision inputs in the existing private manifest for offline replay.
+            try:
+                adapter = loads_strict(read_regular(stage / "assets/adapter",
+                                                    service_io.JSON_SIZE_LIMIT))
+            except (OSError, ValueError, RecursionError):
+                adapter = None
+            if isinstance(adapter, dict):
+                profile = adapter.get("token_check")
+                if isinstance(profile, dict):
+                    frozen["token_check"] = {
+                        key: profile[key] for key in ("centers", "max_windows", "relative_limit",
+                                                     "noise_us") if key in profile
+                    }
+                if "op_shape_corpus" in identities:
+                    try:
+                        corpus = loads_strict(read_regular(stage / "assets/op_shape_corpus",
+                                                           service_io.JSON_SIZE_LIMIT))
+                        frozen["token_domain"] = _token_check.domain(adapter, corpus)
+                    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                        frozen["token_domain"] = []
+                anchors = adapter.get("expected_kernels")
+                if isinstance(anchors, dict):
+                    frozen["trace_workloads"] = [p for p in ("L1_A", "L1_B") if p in anchors]
         sync_directory(stage / "assets")
         durable_write_json(stage / "manifest.json", frozen, exclusive=True)
         stage.rename(directory)

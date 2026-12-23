@@ -56,7 +56,8 @@ def host_modules(source, names):
 def executable_lines(source, changed):
     """Intersect changed lines with executable function bodies, excluding import-time code."""
     lines = set()
-    pending = [compile(source, "<host>", "exec", dont_inherit=True)]
+    pending = [source if isinstance(source, CodeType)
+               else compile(source, "<host>", "exec", dont_inherit=True)]
     while pending:
         code = pending.pop()
         pending.extend(value for value in code.co_consts if isinstance(value, CodeType))
@@ -73,7 +74,7 @@ def admit(source, candidate, modules=SCOPE, *, targets=None):
             and not project.is_symlink() and project.is_dir(), "unexpected host project")
     expected = {project / Path(name).name for name in modules}
     require(set(project.iterdir()) == expected, "unexpected host files")
-    originals, changes = {}, {}
+    originals, changes, changed_lines = {}, {}, {}
     for name in modules:
         path = project / Path(name).name
         require(not path.is_symlink() and path.is_file() and path.stat().st_nlink == 1,
@@ -91,12 +92,16 @@ def admit(source, candidate, modules=SCOPE, *, targets=None):
                  if tag != "equal" for i in range(start + 1, end + 1)}
         audit = l0_gatekeeper.scan_python_source(after.decode(), relative, lines)
         require(not any(f.severity == "BLOCK" for f in audit.findings), "unverified host edit")
-        if targets is not None and (executable := executable_lines(after, lines)):
-            targets[name] = executable
         changes[name] = after
+        if targets is not None:
+            changed_lines[name] = lines
     request = source / "vllm/v1/request.py"
-    kv_scope.validate_host(originals, changes,
-                           request_source=request.read_bytes() if request.is_file() else None)
+    compiled = kv_scope.validate_host(
+        originals, changes, request_source=request.read_bytes() if request.is_file() else None,
+    )
+    for name, lines in changed_lines.items():
+        if executable := executable_lines(compiled[name], lines):
+            targets[name] = executable
     return changes
 
 

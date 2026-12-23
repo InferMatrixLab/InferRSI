@@ -60,6 +60,14 @@ def _publish(work, record):
                 "workloads", "loaded_runtime", "loaded_entry_sha256",
             )
         }
+        if evidence.get("stage") == "S2":
+            # S2 decisions still need the row indices, layouts and per-entry attribution.
+            record["evidence"]["workloads"] = {
+                workload: {"cases": [
+                    {key: row[key] for key in ("shape", "stride", "dtype", "trace_path")
+                     if key in row} for row in details["cases"]
+                ]} for workload, details in evidence.get("workloads", {}).items()
+            }
     durable_write_json(work / "result.json", record, exclusive=True)
 
 
@@ -80,12 +88,20 @@ class _Cancellation:
             return True
 
 
-def schedule(root, pending, deadline, *, python, scheduler_prefix=None):
+def receipt(result, *, cleanup_verified):
+    return {"status": result["evidence"]["status"], "measurement_id": digest(result),
+            "measured_at": result["finished_at"], "cleanup_verified": cleanup_verified}
+
+
+def schedule(root, pending, deadline, *, python, scheduler_prefix=None, preparation_seconds=None):
     directory = service_io.safe_path(root, pending["path"])
     work = _workspace(root, pending["attempt_id"])
     work.mkdir(mode=0o700, parents=True)
     submitted = time.time()
-    durable_write_json(directory / TICKET, {"submitted_at": submitted}, exclusive=True)
+    ticket = {"submitted_at": submitted}
+    if preparation_seconds is not None:
+        ticket["preparation_seconds"] = preparation_seconds
+    durable_write_json(directory / TICKET, ticket, exclusive=True)
     child = child_command(__name__, root, pending["path"], pending["attempt_id"])
     child[0] = python
     run = run_device_allocation(
@@ -100,9 +116,7 @@ def schedule(root, pending, deadline, *, python, scheduler_prefix=None):
         return None
     result = measurement(root, pending["attempt_id"], pending["pre_check"]["snapshot_id"])
     if result:
-        return {"status": result["evidence"]["status"], "measurement_id": digest(result),
-                "measured_at": result["finished_at"],
-                "cleanup_verified": run["domain_empty"] is True}
+        return receipt(result, cleanup_verified=run["domain_empty"] is True)
     return {
         "status": run["status"] if run["status"] in ("timeout", "cancelled") else "inconclusive",
         "reason": "device_scheduler_" + run["status"],
@@ -122,7 +136,8 @@ def allocated(root, relative, attempt_id):
         if not ticket.exists():
             return
         entered = time.time()
-        submitted = service_io.read(ticket)["submitted_at"]
+        ticket_data = service_io.read(ticket)
+        submitted = ticket_data["submitted_at"]
         plan, state = _control(root)
         pending = state["pending"]
         if not pending or pending["path"] != relative or pending["attempt_id"] != attempt_id:
@@ -153,7 +168,10 @@ def allocated(root, relative, attempt_id):
             elif cancellation.requested():
                 evidence = {"status": "cancelled", "device_executed": False}
             else:
-                from ..evaluator._device_probes import run_device_probes
+                if committed.get("stage") == "S2":
+                    from ..evaluator._s2_device import run as run_device_probes
+                else:
+                    from ..evaluator._device_probes import run_device_probes
 
                 durable_write_json(work / "started.json", {"at": time.time()}, exclusive=True)
                 evidence = run_device_probes(
@@ -163,6 +181,8 @@ def allocated(root, relative, attempt_id):
                     if candidate.is_file() else None,
                 )
         evidence["queue_seconds"] = max(0, entered - submitted)
+        if "preparation_seconds" in ticket_data:
+            evidence["preparation_seconds"] = ticket_data["preparation_seconds"]
         _publish(work, {
             "attempt_id": attempt_id, "snapshot_id": pc["snapshot_id"],
             "finished_at": time.time(), "evidence": evidence,

@@ -1,4 +1,4 @@
-# Candidate pre-checks (L0 and optional L1)
+# Candidate pre-checks (L0, L1 and multistage screening)
 
 Add `--candidate-pre-check=l0` or `--candidate-pre-check=l1` (or legacy
 `--candidate-static-check`, mapped to `l0`) to `session start project` or
@@ -13,6 +13,97 @@ to override the L1 probe budget (default 120 seconds), and
 `--candidate-target-path <relpath>` for single-file benchmark logical routing.
 The plan freezes the level, rule versions and timeouts. The static stage uses
 Git locally for immutable diff objects, with no external act-base checkout or script.
+
+## Multistage screening for new sessions
+
+Use `--candidate-pre-check=multistage` on a new session to evaluate the
+[issue 1797](https://github.com/InferMatrixLab/InferRSI/issues/1797) path.
+The default stays off. Existing plans retain their original screening rules,
+report repair and replay. Switching levels requires a new session.
+
+The retained candidate goes through the host scanner once. S0 validates the
+attempt, snapshot, baseline, workload, rules and cutoff. A timely confirmed
+violation consumes one round. The private handoff keeps file classifications,
+reverse dependencies, warnings and cache invalidations. A benchmark with a
+single file should freeze a classified logical path with `--candidate-target-path`.
+Unknown scope cannot authorize a reduced check. The frozen Ascend cold v2
+protocol identifies the exact single-file `hotspot.cpp` project.
+
+| Verified impact | Checks on the same attempt |
+| --- | --- |
+| R1 kernel | RMSNorm correctness, address and content controls, stream consumption and candidate length controls |
+| R2 scheduler | Native task replay, including the enrolled host KV checks where applicable |
+| R3 model graph | Independent decoder slices, FP32 reference and applicable graph checks |
+| R4 loader | Task-owned cold loading and acceptance |
+| Mixed | Union of the affected workloads and specialized checks. Changes outside the replayed entries require independent evidence. |
+
+For benchmark and one-shot project device checks, supply the private manifest
+described below. The existing probe timeout bounds S2. CPU preparation checks
+the adapter and available entries before requesting a device. Corpus layouts
+are validated at freeze time. A missing token profile or a review budget gap
+keeps the numerical sweep and other runnable workloads active. An unusable
+bundle needs no allocation. Receipts distinguish host preparation time from
+scheduler wait time. Standalone C++17 syntax diagnostics run on the host.
+Successful compilation alone leaves runtime coverage open.
+Service sessions use their frozen `commands.precheck` and accept
+no additional device manifest. Cold startup and precheck share one lease.
+The fixed-shape Ascend ABI retains independent guard and output checks on both
+initial fills. Its three seeds vary the data only.
+
+A variable-length RMSNorm adapter declares `token_check` with a nonempty list
+of integer `centers` and a total `max_windows` budget. For example,
+`{"centers":[128],"max_windows":18}` records observations without a calibrated
+trigger. To enable review, freeze both `relative_limit` as a fraction and
+`noise_us` in microseconds for the device, precision and shape range.
+Each center and each lookup clue needs its two actual adjacent lengths with
+the same batch, width, dtype and compatible strides. All rows must fit in the
+existing correctness sample. An absent neighbor, unusable timer or exhausted
+review budget leaves a coverage gap.
+
+After correctness warmup, S2 measures only the candidate through the consuming
+stream, rotating the starting length over three passes. Overlapping groups share
+the same observations. Each unique length costs three timed calls. If both
+limits are exceeded on an edge, the affected group gets one review with fresh
+values. Each output is checked against its own reference. A repeatable latency
+jump remains diagnostic. Explicit numerical, mutation, cache, synchronization,
+graph, environment and resource violations still reject. Layer checks use no
+performance comparison. This path adds no performance pruning or final scoring.
+
+Neither S0 nor S2 applies a performance gate. S2 uses the baseline for
+correctness and execution path checks. Only the candidate enters the length
+timing windows. The noise floor applies to differences between neighbors.
+There is no threshold on absolute latency. S2 ignores the legacy L1 timing
+block entirely. The frozen adapter's `expected_kernels`
+identifies workloads requiring attribution on their first case. Shape or
+lookup warnings require paths for the corresponding controls. An explicit
+graph and trace check covers every case. Both live evaluation and offline
+replay check the layouts, row identities, trigger and total window count.
+
+For mixed project changes, the frozen candidate quality command can report
+`screening_checks` in its existing JSON result. The required keys are
+`L0_offline_sim` for R2, `cold_load_acceptance` for R4, and additionally
+`cold_load_allocation_recovery` when both apply. Each must be the boolean
+`true` from a successful quality check on this attempt. These results can
+close only their own task obligations. Missing device evidence remains open.
+
+Coverage gaps can continue once within the remaining attempt budget after
+cleanup. Unknown identity or isolation prevents dispatch. An unresolved
+mandatory check prevents selection. A started ordinary or benchmark evaluation
+uses one round. Sequential and service attempts retain the round and parent for
+explicit retry. Pool-only gaps continue to exclude the attempt from projection.
+
+For a bound service operation, the read-only pool collector can replay the
+same private handoff. Supply the frozen `classification_rule` at the top
+level of the collection request and its matching `rule_version` on the
+operation. The rule includes `version`, the native `domain` with
+`protocol_id`, `protocol_path` and `conditions`, and `grid.mechanisms`.
+Only an eligible operation with a single verified bucket explicitly mapped
+to an aspect receives `pool_receipts.S0`. Missing classification, a different
+run or a mismatched domain yields no receipt. This history entry leaves S2
+and same-window canary requirements open and grants no pool selection.
+The filtered `pre_check` observation and private replay records carry the
+decision. Multistage sessions omit `pre_check_report.json`. The legacy runtime
+timing rules and reports described below apply to the original plans.
 
 ## Freezing device probe inputs
 

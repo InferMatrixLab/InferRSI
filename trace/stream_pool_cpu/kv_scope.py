@@ -498,7 +498,8 @@ def _affected_callers(contexts, edits, unchanged, wrappers, predicates):
 
 
 def validate_host(originals, changes, *, request_source=None):
-    modules, targets, wrappers = {}, {}, {}
+    """Verify the whole host scope and return changed code for executable line checks."""
+    modules, targets, wrappers, compiled = {}, {}, {}, {}
     predicates, request_flags = set(), set()
     if request_source is not None:
         for cls in ast.parse(request_source).body:
@@ -507,8 +508,10 @@ def validate_host(originals, changes, *, request_source=None):
     for path, data in originals.items():
         module = path.removesuffix(".py").replace("/", ".")
         source = ast.parse(data)
-        proposed = ast.parse(changes.get(path, data))
-        compile(proposed, path, "exec", dont_inherit=True)
+        proposed = ast.parse(changes[path]) if path in changes else source
+        code = compile(proposed, path, "exec", dont_inherit=True)
+        if path in changes:
+            compiled[path] = code
         for cls in proposed.body:
             if isinstance(cls, ast.ClassDef):
                 targets[module, cls.name] = {}
@@ -529,8 +532,12 @@ def validate_host(originals, changes, *, request_source=None):
                   for cls in source.body if isinstance(cls, ast.ClassDef)}
         occupied = {n.id for n in ast.walk(source) if isinstance(n, ast.Name)} | set(dir(builtins))
         original = _host_functions(source)
-        edited = _host_functions(proposed, original)
-        require(ast.dump(source) == ast.dump(proposed), "change outside host functions")
+        # Extraction strips bodies from the tree. Unchanged modules need only one
+        # extraction, but still participate in cross-module caller verification.
+        edited = original
+        if proposed is not source:
+            edited = _host_functions(proposed, original)
+            require(ast.dump(source) == ast.dump(proposed), "change outside host functions")
         helpers = edited.keys() - original.keys()
         for owner, name in helpers:
             require(name not in occupied
@@ -557,7 +564,7 @@ def validate_host(originals, changes, *, request_source=None):
                     wrappers[method] = wrapped
                 else:
                     pending.add(method)
-            elif ast.dump(baseline) != ast.dump(method):
+            elif baseline is not method and ast.dump(baseline) != ast.dump(method):
                 edits[method] = baseline
                 flags = {"self." + field for field in record_flags.get(owner, ())}
                 if imports_request:
@@ -587,3 +594,4 @@ def validate_host(originals, changes, *, request_source=None):
         if method not in checked:
             checked.add(method)
             verify(method)
+    return compiled

@@ -6,6 +6,7 @@ import uuid
 from functools import cache
 from pathlib import Path
 
+from ..evaluator import _screening
 from ..evaluator.project import assess_project_baseline, assess_project_sequential
 from ..evaluator.reference_guard import (
     REFERENCE_BLOCK_REASONS,
@@ -611,6 +612,10 @@ def _settle(root, plan, state, execution, *, recovery=None, static_rejection=Non
             assessment = _assessment(root, plan, pending, execution)
     except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
         assessment = _inconclusive("missing_or_invalid_result")
+    assessment = _screening.finalize(
+        pending, assessment, sequential=True,
+        task_checks=(pending.get("pre_check") or {}).get("task_checks"),
+    )
     verdict = assessment["verdict"]
     record = static_round.sanitize_record({
         **pending, "assessment": assessment, "execution": execution,

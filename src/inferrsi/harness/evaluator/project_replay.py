@@ -15,8 +15,10 @@ from ..executor._ordinary import inspect_short_reference_check, validate_frozen_
 from ..records import service_io
 from ..records.artifact_primitives import digest, sha256
 from ..records.evidence import bounded_record_bytes
+from . import _screening
 from .project import assess_project, assess_project_baseline, assess_project_sequential
 from .reference_guard import REFERENCE_CHECK_UNAVAILABLE
+from .screening_replay import replay_screening_attempt_evidence
 
 _DELIVERY_SCHEMA_ID = "inferrsi.campaign-delivery"
 _DELIVERY_INDEX_ID = "inferrsi.delivery-artifacts"
@@ -544,6 +546,13 @@ def replay_project_attempt_evidence(session_root: Path, attempt_path: str) -> di
             sequential=sequential,
             is_unrun=is_unrun,
         )
+        task_checks = ()
+        if plan.get("candidate_pre_check") == _screening.LEVEL and record["kind"] == "round":
+            check = replay_screening_attempt_evidence(root, attempt_path)
+            if check["status"] != "verified":
+                raise ValueError("Project screening evidence could not be verified")
+            if check["basis"] == "task_checks_pending":
+                task_checks = check["l1_plan"]["task_checks"]
         if is_unrun:
             replayed = _replay_unrun_assessment(record, recorded)
             replayed_verdict = "INCONCLUSIVE"
@@ -556,6 +565,8 @@ def replay_project_attempt_evidence(session_root: Path, attempt_path: str) -> di
                 if sequential
                 else _replay_ordinary_assessment(root, directory, plan, record, execution)
             )
+            replayed = _screening.finalize(record, replayed, sequential=sequential,
+                                           task_checks=task_checks)
             replayed_verdict = replayed.get("verdict")
     except (
         OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError,
