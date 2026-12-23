@@ -98,6 +98,14 @@ was returned, not that the mechanism does not exist. Check `scope_hint` and
 concise conditions that preserve the same facts. Pass a relevant `read.target`
 unchanged to Read and cite the source at that revision.
 
+For an explicit trial, set `INFERRSI_WORKSWARM_OPERATION_MODES=1` in the
+host environment before starting WorkSwarm. Each tool call uses the bundled
+[standalone mode](runtime-protocol.md#opt-in-to-find-and-read) and stops if
+the launcher cannot negotiate it. Tool inputs and `read.target` stay the same.
+Optional `scope_hints` describe limits of the available evidence, including
+when other matches remain. They confer no permission to open a missing target.
+Unset the variable to restore the default tools for future requests.
+
 ## First task and execution
 
 To prepare a managed comparison, open your target repository and ask:

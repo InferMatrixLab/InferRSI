@@ -1,0 +1,116 @@
+# KV cache precheck
+
+This opt-in task runs the real vLLM V1 scheduler and KV manager with a fixed
+token tape. **Synthetic contract data, not a hardware result.** The tested
+domain is one model, one cache group and one isolation domain. No device or
+inference behavior is inferred from the replay.
+
+## Choose the task baseline
+
+Prepare the [isolated CPU inputs](README.md#prepare-an-isolated-environment)
+once. Install this checkout in the control interpreter. The checked-in profile
+reproduces the scheduler example. To use another compatible vLLM revision,
+place the task owner's trusted archive at `<inputs>/vllm.tar.gz` and run the
+following command before starting the session. The archive root should be
+`vllm-<revision>/`.
+
+```sh
+python trace/stream_pool_cpu/prepare_kv.py "$output" "$inputs/vllm.tar.gz" "$revision"
+```
+
+Use the generated `protocol/` as the trusted task and `project/` as the initial
+KV project. The protocol records the archive and original file digests, the
+CPU environment and the observer inputs. Run a reference replay to establish
+compatibility with the adapter. Keep that protocol separate from the candidate
+throughout the session. A new task may choose a different baseline. The original
+ordering example retains its own patch and revision checks.
+
+## Change the implementation
+
+- For managed L1 checks, use a dedicated project containing only
+  `kv_cache/single_type_kv_cache_manager.py`. The preparation command copies
+  `vllm/v1/core/single_type_kv_cache_manager.py` from the selected archive.
+  Retain the entire project and freeze `--kv-overlay` in the task command.
+  This layout matches the existing scheduler route. Every other file in the
+  worker comes from the verified archive.
+- For direct CPU checks, retain the complete unpacked `vllm/` package and
+  omit `--kv-overlay`. The upstream filename alone falls outside the current
+  L1 scheduler patterns. An unclassified route stops before task execution.
+
+The controller reconstructs the selected archive and compares the complete
+retained file set with the task layout. [The host policy](kv_scope.py) allows
+changes inside the listed allocation, sharing and release methods of
+`SingleTypeKVCacheManager`. It compares the rest of the Python syntax tree,
+including signatures and decorators, and checks names, calls and attributes in
+changed methods against the host operations. Approved global names must retain
+their global binding, including inside comprehensions. The policy checks
+assignment targets as well as lexical scopes because Python 3.12 can inline
+a comprehension and expose only the outer name in the symbol table.
+Each method call must match its reference receiver or an allowed operation
+on a known collection.
+For example, `pool = self.block_pool` preserves the pool's operations, while
+`pool = blocks[0]` does not establish a pool. A second binding anywhere in
+the method invalidates that alias. Local variables, branches, loops, comments
+and formatting can change without registering candidate digests.
+New imports, dynamic calls, device access and changes to other files or
+interfaces stop admission. Unclassified changes remain
+`INCONCLUSIVE`. The worker receives the verified snapshot. Its file digests
+bind observations to the actual candidate.
+
+## Attach to a service
+
+Use this argv for `commands.precheck`, substituting the absolute CPU input
+directory before freezing. Run the installed control interpreter with `-I` to
+exclude candidate modules from the parent process.
+
+```json
+["{python}", "-I", "-B", "{protocol}/kv_precheck.py", "{candidate}", "<inputs>", "{result}", "--kv-overlay"]
+```
+
+The ordinary session deadline and `sampling.stage_timeout_seconds` bound the
+whole command, including the isolation controls, inventory and replay. The
+opt-in test uses a 600-second outer limit. The existing L0/L1 route stays
+intact. A static-only result skips L1 device calls but still reaches this
+task command once. No separate submission or round is created.
+
+The worker receives no lease, model weights or service session. An independent
+ledger checks prefix identity, writes and release while another reader is live.
+The task records the S2 verdict and its reason in `kv-observations.json`.
+The [service executor](../../src/inferrsi/harness/executor/serving/_attempt.py)
+uses `passed` in `result.json` to decide whether the current round may continue.
+
+| KV observation | S2 | Command receipt | Next step |
+| --- | --- | --- | --- |
+| Checks exercised successfully | `PASS` | Exit 0, `passed: true` | Continue to the remaining checks. |
+| Confirmed violation | `FAIL` | Exit 0, `passed: false` | Reject the candidate before service startup or measurement. |
+| Missing runner rows or computed counts, or an incomplete scenario sequence | `INCONCLUSIVE` | Exit 2, no receipt | Inspect the last observation and the remaining cases. |
+| All cases drained but a required trigger was absent | `INCONCLUSIVE` | Exit 2, no receipt | Review the workload coverage. |
+| Admission, isolation, audit or execution failed | `INCONCLUSIVE` | Nonzero exit, no receipt | Diagnose the failed check. |
+
+The ledger records `drained: true` only after checking the final outputs,
+request lifecycle and restored cache inventory. If a case drains without
+exercising its trigger, its record retains `trigger not exercised`. When this
+stops the replay before the next case, S2 reports `incomplete KV replay`.
+A clean worker exit alone cannot establish coverage.
+
+Every inconclusive result leaves the current round open for diagnosis.
+The service stays stopped and no performance samples are collected.
+None of these paths allocates a second round.
+If the outer deadline kills the command, use the Harness execution record
+alongside the interruption marker.
+
+## Reproduce the controls
+
+```sh
+INFERRSI_KV_CPU_INPUTS="<inputs>" python -m pytest tests/apps/test_stream_pool_kv_precheck.py
+```
+
+The command test checks normal shared reads, distinct writable suffixes and
+retention after the first owner finishes. Separate disposable copies alias a
+different prefix, overwrite a shared block or free a live reader's block. Each
+must fail for its specific reason. A single-slot replay prevents concurrent
+sharing and must retain `INCONCLUSIVE` without producing a boolean receipt.
+Fault copies pass through the same source admission as ordinary candidates.
+The managed-service tests feed synthetic worker events into the ledger.
+They remove runner rows or computed counts and suppress sharing in either
+scenario, then check the receipt, service lifecycle, sampling and round counts.

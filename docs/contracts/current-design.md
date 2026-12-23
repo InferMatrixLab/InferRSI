@@ -159,7 +159,7 @@ writing. There is no compatibility window for execution through `campaign`.
 | `campaign baseline/profile/refresh-references/resume` | Same action under `inferrsi session` for service reuse |
 | `campaign knowledge` | `inferrsi find QUERY --session DIR` |
 | `campaign knowledge-read` | `inferrsi read --session DIR --search-ref REF --locator LOCATOR [--page N]` |
-| `campaign capture-context` | `inferrsi collect --archive DIR --capture-id ID`, with `--id REF` for explicit material |
+| `campaign capture-context` | `inferrsi knowledge read --archive DIR --capture-id ID`, with `--id REF` for explicit material |
 | `campaign init/record/decide/attach-profile/import-mindie/import-search/assemble-trace/log` | Same action under `inferrsi evidence` |
 
 DSH supports its previous plugin with its previous ZIP and the cutover plugin

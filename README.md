@@ -43,8 +43,8 @@ Setup and task discovery run without starting a benchmark. For a target host,
 select its backend (`cpu`, `cuda`, `rocm`, `ascend`, or `mlx`).
 [Install guide](docs/quickstart.md#install-and-smoke) · [Release wheels and checksums](https://github.com/InferMatrixLab/InferRSI/releases)
 
-**🤖 Use a coding agent.** Install the plugin and ask it to check the target
-checkout, workload, and quality criteria before starting an experiment.
+**🤖 Use a coding agent.** Share this README with your agent and send this prompt.
+“Follow the [setup guide](https://github.com/InferMatrixLab/InferRSI/blob/main/docs/quickstart.md#agent-setup) to install the InferRSI plugin and list benchmarks. I’ll connect a machine later.”
 [Codex](docs/guides/plugins/codex-plugin.md#install-from-the-release-zip) · [DeepSeek Harness](docs/guides/plugins/dsh-plugin.md) · [WorkSwarm](docs/guides/plugins/workswarm-plugin.md#download-and-install) · [Antigravity](docs/guides/plugins/antigravity-plugin.md#build-and-install)
 
 **🧪 Run your first experiment.** [Try a packaged benchmark](docs/benchmarks/optimization-benchmarks.md#start-the-complete-workflow) · [Bring your own workload](docs/quickstart.md#real-remote-experiment)

@@ -13,6 +13,7 @@ from inferrsi.harness.manager import _l1_manifest
 from inferrsi.harness.manager import _l1_worker as worker
 from inferrsi.harness.records.atomic_json import durable_write_json
 from tests.apps.test_managed_pre_check import _make_benchmark_task, _start_benchmark_cli
+from tests.fixtures.l1_probe import finish_measurement
 from tests.fixtures.service_reuse import call
 from tests.fixtures.service_reuse import campaign as campaign
 from tests.harness.test_sequential_project import one_shot as one_shot
@@ -77,7 +78,11 @@ def test_frozen_threshold_controls_the_managed_gate(tmp_path, capsys, monkeypatc
     candidate.write_text("FACTOR = 2\n")
 
     def finish(root, pending, *deadlines):
-        durable_write_json(root / pending["path"] / worker.FINISHED, {
+        durable_write_json(root / pending["path"] / worker.ACCEPTED, {
+            "attempt_id": pending["attempt_id"], "snapshot_id": pending["pre_check"]["snapshot_id"],
+            "accepted_at": time.time(),
+        })
+        finish_measurement(root, root / pending["path"], {
             "attempt_id": pending["attempt_id"], "snapshot_id": pending["pre_check"]["snapshot_id"],
             "status": worker.SUCCEEDED, "cleanup_verified": True, "finished_at": time.time(),
             "evidence": {"status": "completed", "device_executed": True,
