@@ -147,3 +147,38 @@ dependencies loaded, from RGB decoding through metric computation.
 The paired runs alternated order. The optimized self-checks ran separately.
 CPU load was not isolated. These timings exclude generation, VBench,
 worker startup and receipt handling. They cannot establish session speedup.
+
+## Built-in scorer on CPU
+
+On 2026-12-23, revision `129f55e89e426f0646f15b1d3465364270b275fa` ran
+`video-quality` with `--quality-mode gates --generation-mode per_side
+--require-vbench final`. This checks the opt-in policy. The default is unchanged.
+
+The CPU adapter took 32 frames from each of five retained four-step H3 clips
+(seed 1231), applied 3 × 3 average pooling with stride 3, then rounded to nearest
+for the baseline and down for the candidate. It observed float32 RGB before
+encoding lossless 448 × 256 video at 24 fps. All five pairs had different
+media hashes. The minimum PSNR was 51.8155 dB and minimum SSIM was 0.996963
+over 160 frame pairs. Both phases cleared the 30 dB and 0.95 thresholds.
+
+| Phase | Built-in VBench | Baseline | Candidate | Relative loss | Decision |
+|---|---|---:|---:|---:|---|
+| Search | Skipped | — | — | Unmeasured | Pixel PASS |
+| Final | All 8 selected dimensions | 0.7919934262 | 0.7917360310 | 0.032500% | PASS at 1% |
+
+An initial probe stopped because optional CUDA bindings tried to launch
+`ldconfig`. The successful run used an isolated environment without those
+bindings and kept the offline worker restrictions enabled.
+
+Final validation regenerated the candidate and reused the baseline media.
+Both workers used the frozen AIS Bench VBench source and local weights. Their
+device records matched the CPU generation records and the before/after
+probes. Offline assessment reproduced both decisions. Changing the scoring
+device in a receipt copy failed context validation and made the replay
+inconclusive. The original still passed.
+
+The frozen target SHA-256 was
+`8ca8593f8ae4c0412e5c619ad547382763b95840fff8ab49d5c9053d3c8c7c33`.
+This exercise covers CPU postprocessing and scoring. H3 inference on NPU,
+audio, the full 16-dimension suite and performance acceptance remain untested
+by this run.
