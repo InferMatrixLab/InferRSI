@@ -97,8 +97,12 @@ relative to guard reads and the origins of local aliases. Unpacking,
 chained assignments, loop targets and assignment expressions contribute
 to the same history. For a collection that controls a retained call, S0
 also tracks in-place mutations through local aliases and the order of
-those mutations relative to guard reads. This includes removing a mutation
-from the original implementation. A change to an independent copy or a
+those mutations relative to guard reads. A direct alias observes writes
+through either name. For a derived condition such as `ready = any(rows)`,
+S0 checks the collection at the point where the expression reads it.
+An earlier mutation can change the result, whereas a later append leaves
+an existing `list(rows)` snapshot unchanged. Removing a mutation from
+the original also changes the history. A change to an independent copy or a
 read such as `count` does not mutate the source. Writes through attributes
 and subscripts also count when their root name appears in a guard.
 Each comprehension filter guards later

@@ -253,7 +253,10 @@ def _host_writes(nodes):
                 if not name:
                     continue
                 if isinstance(site, ast.Name):
-                    aliases.setdefault(name, set()).update(_alias_sources(node, target))
+                    for source in _alias_sources(node, target):
+                        aliases.setdefault(name, set()).add(source)
+                        if isinstance(node.value, (ast.Name, ast.Tuple, ast.List)):
+                            aliases.setdefault(source, set()).add(name)
                 yield name, site, node
     for call in mutations:
         pending = {_root_name(call.func.value)}
@@ -293,33 +296,44 @@ def _host_bindings(paths, receivers, guards, retained):
 def _host_paths(method):
     """Associate calls and the writes that can affect them with their control conditions."""
     exits = (ast.Return, ast.Raise, ast.Break, ast.Continue)
-    stores, sources = {}, {}
-    writes = set()
+    stores, sources, derived = {}, {}, {}
+    writes, first_mutation = set(), {}
     for name, site, node in _host_writes(_nodes(method)):
         writes.add(node)
-        stores.setdefault(name, []).append((site.lineno, site.col_offset))
+        position = site.lineno, site.col_offset
+        stores.setdefault(name, []).append(position)
+        if isinstance(node, ast.Call):
+            first_mutation[name] = min(position, first_mutation.get(name, position))
         if isinstance(site, ast.Name) and isinstance(node, (ast.Assign, ast.AnnAssign,
-                                                           ast.NamedExpr)):
+                                                           ast.NamedExpr)) and node.value:
             value = node.value
+            inputs = [n for n in ast.walk(value)
+                      if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)]
+            derived.setdefault(name, []).extend(inputs)
             if (isinstance(value, (ast.Name, ast.Tuple, ast.List, ast.UnaryOp, ast.Compare))
                     or isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
                     and value.func.id in {"bool", "len"}):
-                sources.setdefault(name, []).extend(
-                    n for n in ast.walk(value) if isinstance(n, ast.Name)
-                )
+                sources.setdefault(name, []).extend(inputs)
 
-    def guard(kind, test):
-        pending = [n for n in ast.walk(test) if isinstance(n, ast.Name)]
-        reads = set()
+    def dependencies(roots, graph):
+        pending = list(roots)
+        seen = set()
         while pending:
             name = pending.pop()
-            if name not in reads:
-                reads.add(name)
-                pending.extend(sources.get(name.id, ()))
-        versions = []
+            if name not in seen:
+                seen.add(name)
+                pending.extend(graph.get(name.id, ()))
+        return seen
+
+    def guard(kind, test):
+        reads = dependencies((n for n in ast.walk(test) if isinstance(n, ast.Name)), sources)
+        if first_mutation:
+            reads.update(n for n in dependencies(reads, derived) if n.id in first_mutation
+                         and first_mutation[n.id] < (n.lineno, n.col_offset))
+        versions = set()
         for read in reads:
             position = read.lineno, read.col_offset
-            versions.append((read.id, sum(pos < position for pos in stores.get(read.id, ()))))
+            versions.add((read.id, sum(pos < position for pos in stores.get(read.id, ()))))
         return kind, ast.dump(test), sorted(versions)
 
     def visit(node, guards):
