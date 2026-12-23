@@ -1,5 +1,3 @@
-"""Public documentation is an opt-in discovery aid, isolated from local Read receipts."""
-
 import hashlib
 import io
 import json
@@ -74,7 +72,6 @@ def _assist(project, *extra):
 
 
 def _selection_only():
-    # Any call beyond selection is a test failure.
     class Source:
         name = _SPEC
 
@@ -214,7 +211,6 @@ def test_assistant_uses_public_source_only_after_local_previews(project, capsys,
     assert cli.main(result["items"][0]["read_args"]) == 0
     capsys.readouterr()
 
-    # Reopen this session after revocation. No requests or previous excerpts.
     grant.unlink()
     monkeypatch.setattr(public, "_run_until", _no_network)
 
@@ -434,7 +430,6 @@ def test_policy_walk_ignores_home_and_checks_every_component(monkeypatch, tmp_pa
             owner = 1051 if case == "owner" and info.st_ino == directory.stat().st_ino else 0
             size = info.st_size
             if info.st_ino == grant.stat().st_ino:
-                # Model a file changing size between fstat and the first read.
                 size = {"shrink": size + 1, "grow": size - 1, "oversized": 8193}.get(case, size)
             return SimpleNamespace(st_uid=owner, st_mode=info.st_mode, st_size=size)
 
@@ -475,7 +470,6 @@ def test_revoke_before_next_http_request(monkeypatch, tmp_path, withdraw_after):
 
 
 def test_worker_rechecks_policy_in_real_subprocess(monkeypatch):
-    # The child gets no grant from its parent. An invalid project key cannot access a file.
     monkeypatch.setattr(shutil, "which", lambda _: "rg")
     source = public.PublicSource(_SPEC, "invalid", "a" * 64)
     result = source.lookup("cache", deadline=time.monotonic() + 10)
@@ -670,7 +664,6 @@ def test_choose_one_source_and_existing_query_only(project, capsys, monkeypatch)
         return [public_hit["index"], 0]
 
     monkeypatch.setattr(public, "_run_until", _inline_snapshot)
-    # Keep this orchestration test runnable on CI hosts without ripgrep.
     if not shutil.which("rg"):
         monkeypatch.setattr(shutil, "which", lambda _: "rg")
         monkeypatch.setattr(public, "_snippet",
@@ -800,7 +793,6 @@ def test_github_sources_are_confined_to_explicit_discovery(monkeypatch, tmp_path
     assert not registry.for_backend("ascend") and not registry.ungated()
     assert registry.named(_OTHER) is None
     assert not hasattr(registry.discovery_named(_SPEC), "read")
-    # An arbitrary pin, even in the same repository, is not routable.
     result = registry.discover(_SPEC + "/extra", "q", deadline=time.monotonic() + 2, limit=1)
     assert result.record["state"] == "not_enabled"
     grant.unlink()

@@ -1,5 +1,3 @@
-"""Exercise each approved public provider through the same assistant and registry."""
-
 import base64
 import hashlib
 import json

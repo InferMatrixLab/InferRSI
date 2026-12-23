@@ -181,15 +181,11 @@ class Channel(Protocol):
 
 @dataclass(frozen=True)
 class DiscoveryResult:
-    """Metadata for one lookup, plus transient previews in matching item order."""
-
     record: dict[str, Any]
     previews: tuple[str, ...] = field(default=(), repr=False)
 
 
 class DiscoverySource(Protocol):
-    """An explicitly selected source of unverified leads, with no managed Read."""
-
     name: str
 
     def approval(self) -> str | None: ...
@@ -214,7 +210,6 @@ class ChannelRegistry:
     discovery: tuple[DiscoverySource, ...] = ()
 
     def discovery_names(self) -> tuple[str, ...]:
-        """Preserve the approved order. Never silently renumber an ambiguous list."""
         names = tuple(source.name for source in self.discovery)
         return names if len(set(names)) == len(names) else ()
 
@@ -223,7 +218,6 @@ class ChannelRegistry:
         return self.discovery[names.index(name)] if name in names else None
 
     def discover(self, name: str, query: str, *, limit: int, deadline: float) -> DiscoveryResult:
-        """Dispatch only the selected source, within the caller's absolute deadline."""
         if type(limit) is not int or limit < 1 or not math.isfinite(deadline):
             raise ValueError("Invalid discovery limit or deadline")
         source = self.discovery_named(name)

@@ -1,5 +1,3 @@
-"""Enforce the project grant and budget for one explicit public lookup."""
-
 import hashlib
 import json
 import os
@@ -25,7 +23,6 @@ _MAX_FILE_BYTES = 128 * 1024
 
 
 def _policy_bytes(project_id):
-    """Walk the system policy directory without following links or trusting HOME."""
     flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
     with ExitStack() as files:
         parent = None
@@ -42,7 +39,6 @@ def _policy_bytes(project_id):
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
                 or info.st_size > 8192):
             raise ValueError("Untrusted public policy file")
-        # A short read need not mean EOF. Probe one extra byte to detect growth.
         raw = bytearray()
         while len(raw) <= info.st_size:
             chunk = os.read(fd, info.st_size + 1 - len(raw))
@@ -61,7 +57,6 @@ def _runtime_uid():
 
 
 def _catalog(grant):
-    """Expose only reviewed public locators and limits in the launch plan."""
     entries = grant["sources"]
     if ("source" in grant or grant.get("allow_source_selection") is not True
             or not isinstance(entries, list) or not 1 <= len(entries) <= 8):
@@ -83,7 +78,6 @@ def _catalog(grant):
 
 
 def _live_catalog(project_id, expected=None):
-    """Read one operator grant. Recheck the checkout, caller and full grant on every use."""
     uid = _runtime_uid()
     if uid is None or not re.fullmatch("[a-f0-9]{64}", project_id):
         return None, None
@@ -105,7 +99,6 @@ def _live_catalog(project_id, expected=None):
 
 
 def approved_sources(root):
-    """Resolve a project policy at intake without making a network request."""
     key = hashlib.sha256(os.fsencode(root.resolve(strict=True))).hexdigest()
     catalog, recipient = _live_catalog(key)
     if catalog is None:
@@ -117,7 +110,6 @@ def approved_sources(root):
 
 
 def approved_channels(project_id, policy, recipient):
-    """Bind source selection to the same grant that approved the recipient."""
     catalog, approved = _live_catalog(project_id)
     if (not catalog or catalog != policy or not valid_preview_recipient(recipient)
             or recipient != approved):
@@ -127,15 +119,14 @@ def approved_channels(project_id, policy, recipient):
 
 
 class _Revoked(Exception):
-    """Stop scheduling new requests if the operator withdraws or changes the grant."""
+    pass
 
 
 class _ResponseTooLarge(ValueError):
-    """A tree entry with unknown size did not fit the remaining download budget."""
+    pass
 
 
 def _get(url, limit):
-    # Anonymous requests to fixed origins only, with no redirects or environment proxies.
     request = Request(url, headers={"User-Agent": "InferRSI-public-docs"})
     with open_provider_request(request, timeout=5, direct_only=True) as response:
         raw = response.read(limit + 1)
@@ -147,7 +138,6 @@ def _get(url, limit):
 
 
 def _snapshot(spec, project_id, expected):
-    """Load only the selected entry from the live grant. Stop on any change."""
     catalog, _ = _live_catalog(project_id, expected)
     if not catalog or not expected:
         raise _Revoked
@@ -208,7 +198,6 @@ def _snapshot(spec, project_id, expected):
         except _ResponseTooLarge:
             if size is not None or channel != "gitlab":
                 raise
-            # GitLab's tree omits sizes. Charge this attempt even when we skip the file.
             remaining -= limit
             truncated = True
             continue
@@ -217,7 +206,6 @@ def _snapshot(spec, project_id, expected):
                 or hashlib.sha1(blob, usedforsecurity=False).hexdigest() != row["sha"]):
             raise ValueError("Unexpected public document content")
         remaining -= len(raw)
-        # Only skip unreadable text after verifying and charging the blob.
         try:
             body = raw.decode("utf-8")
         except UnicodeDecodeError:
@@ -255,8 +243,6 @@ def _snippet(body, literal, deadline):
 
 @dataclass(frozen=True)
 class PublicSource:
-    """Search a verified snapshot without passing the query to the download worker."""
-
     name: str
     project_id: str
     expected_grant: str
@@ -266,7 +252,6 @@ class PublicSource:
         return self.expected_grant if catalog else None
 
     def lookup(self, query: str, *, deadline: float) -> DiscoveryResult:
-        """ChannelRegistry checks approval before dispatch and before returning the result."""
         channel = sources.kind(self.name)
         deadline = min(time.monotonic() + 20, deadline - 1)
         if deadline <= time.monotonic() or not shutil.which("rg"):
@@ -274,7 +259,6 @@ class PublicSource:
         request = {"spec": self.name, "project_id": self.project_id,
                    "expected": self.expected_grant}
         try:
-            # A separate worker enforces the wall clock even when a network call stalls.
             output = _run_until(
                 [sys.executable, "-m", __name__], stage="public snapshot",
                 data=json.dumps(request),

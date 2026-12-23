@@ -138,7 +138,36 @@ sessions, managed service execution, sealed Knowledge or `--knowledge off`.
 
 ### Operator approval
 
-A human administrator reviews each source and provisions the grant outside the
+Before issuing a grant, a human project owner or administrator must verify and
+sign off on a separate eligibility record for each source. Keep the record
+outside the runtime grant JSON. The [Knowledge decision](https://github.com/InferMatrixLab/InferRSI/issues/1743#issuecomment-7987825819)
+approves the lookup mechanism and leaves each source and recipient subject to
+individual review.
+
+| Record | What the reviewer verifies |
+| --- | --- |
+| Origin and version | Canonical repository URL and full commit SHA, or each exact HTTPS page URL and its SHA-256 digest. |
+| License and scope | Location and applicable version of the license or terms, the content they cover, the approved project and checkout, and the permitted paths or pages. |
+| Temporary retrieval | Evidence permitting the operator to fetch that content temporarily. |
+| Local search | Evidence permitting local search of the fetched content. |
+| Model previews | Separate permission to send limited excerpts to the named model at the exact final Chat Completions endpoint. |
+
+Record who confirmed each permission and the evidence they used. Public access
+and passing fixture tests establish no usage rights. The worker checks that
+`license_path` names a regular file. Neither that check nor a `terms_url`
+establishes that the terms apply to the selected content or allow model delivery.
+
+Withhold the grant if any required information is missing or uncertain, or
+if any permission is denied. If a permission is withdrawn or the content,
+scope, terms or recipient changes, revoke the grant and stop retrieval and
+preview delivery until a fresh review and intake are complete.
+
+For public hits, v1 retains only pointers and provenance metadata, including
+digests. Importing source content into Knowledge, saving it as a Skill, using
+it as a managed Read or round evidence, or redistributing it requires separate
+registration, a complete dependency closure and license verification under [#388](https://github.com/InferMatrixLab/InferRSI/issues/388#issuecomment-7162050237).
+
+After this review, a human administrator provisions the grant outside the
 agent workflow. On POSIX, create a root-owned JSON file of at most 8 KiB at
 `/etc/inferrsi/public-repositories/<project-id>.json`. For a checkout with
 resolved path `root`, the project ID is
@@ -184,8 +213,7 @@ hex digits over the raw body).
 The positive file and byte limits across the list may total at most 64 files
 and 4 MiB. A repository needs a regular file at `license_path` in the pinned
 tree. For documentation, `terms_url` records the policy the administrator
-reviewed. The operator is responsible for rights, redistribution and provider
-rate limits.
+reviewed. The operator is responsible for rights and provider rate limits.
 
 A different model or endpoint at consultation time blocks public lookup and
 leaves local Find available. Remove the file to revoke access, including in

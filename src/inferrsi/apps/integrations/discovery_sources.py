@@ -1,5 +1,3 @@
-"""Read approved Git revisions and digest-pinned documentation for local search."""
-
 import base64
 import hashlib
 import ipaddress
@@ -42,7 +40,6 @@ def safe_path(path):
 
 
 def validate_entry(entry):
-    """Return a canonical key for duplicate detection. No resolver or I/O at intake."""
     name = entry["source"]
     channel = kind(name)
     target = name.partition(":")[2]
@@ -69,7 +66,6 @@ def validate_entry(entry):
 
 
 def public_https(url, limit):
-    """Connect to one checked address with hostname verification and no proxy or redirects."""
     parsed = _url(url)
     host = parsed.hostname
     addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
@@ -101,9 +97,8 @@ def public_https(url, limit):
 
 
 def git_listing(name, fetch, *, license_path):
-    """Expose the three forge APIs through one tree and file reader."""
     host, repo, revision, directory = _GIT.fullmatch(name).groups()
-    if host is None:  # Unprefixed Git pins refer to GitHub.
+    if host is None:
         api = f"https://api.github.com/repos/{repo}/git"
         commit = json.loads(fetch(f"{api}/commits/{revision}", 256 * 1024))
         tree = commit["tree"]["sha"]
@@ -147,8 +142,6 @@ def git_listing(name, fetch, *, license_path):
             tree.extend({**row, "sha": row["id"], "size": None} for row in rows)
         truncated = len(rows) == 100
 
-        # A directory pin usually excludes the repository licence. Check its
-        # parent at the same commit without searching unrelated subtrees.
         if not any(row["path"] == license_path for row in tree):
             parent = license_path.rpartition("/")[0]
             for rows in pages(parent, recursive=False):
@@ -186,8 +179,6 @@ def git_listing(name, fetch, *, license_path):
 
 
 class _Text(HTMLParser):
-    """Extract visible prose and code without following links or loading subresources."""
-
     hidden = {"script", "style", "noscript", "svg", "template", "nav"}
 
     blocks = {"p", "div", "pre", "li", "section", "h1", "h2", "h3", "h4", "h5", "h6",

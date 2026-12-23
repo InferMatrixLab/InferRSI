@@ -177,7 +177,6 @@ def _chat(stage, payload, *, model, effort, endpoint, key_env, deadline):
 
 
 def preview_recipient(*, model=None, base_url=None, api_key_env=None):
-    """Identify the transport and model without exposing a key or its environment."""
     if base_url is None:
         raise ValueError("Public previews require a Chat Completions endpoint")
     endpoint, _ = chat_endpoint(base_url, api_key_env)
@@ -185,7 +184,6 @@ def preview_recipient(*, model=None, base_url=None, api_key_env=None):
 
 
 def valid_preview_recipient(recipient):
-    """Check that a grant names a recipient the CLI can select, without contacting it."""
     if not isinstance(recipient, dict):
         return False
     model = recipient.get("model")

@@ -122,7 +122,6 @@ def _public_lookup(question, previews, provider, registry, check_scope, scope, d
 
 
 def _retain_public(root, scope, cutoff, report, references):
-    # Keep discovery separate from the session's citable Read deliveries.
     with _state._locked(root):
         if _scope_locked(root, public=True) != (scope, cutoff):
             raise ValueError("Assistant session scope changed")
@@ -337,7 +336,6 @@ def consult_session(root, question, *, provider=None, find=None, read=None, advi
                                                scope, deadline, queries=queries)
             if report["state"] == "ok":
                 report["preview_count"] = len(excerpts)
-            # Commit only metadata. Revalidate the pin before releasing any excerpt.
             receipt = _retain_public(root, scope, cutoff, report, references)
             if not excerpts:
                 return receipt, []
