@@ -2,17 +2,18 @@ import json
 import socket
 import subprocess
 from hashlib import sha256
+from pathlib import Path
 
 import pytest
 
 from inferrsi.apps.cli import main
-from inferrsi.apps.integrations.mindie import navigation
+from inferrsi.apps.integrations.mindie import diagnosis as example
+from inferrsi.apps.integrations.mindie import navigation, prediction
 from inferrsi.apps.integrations.mindie import project as mindie_project
 from inferrsi.apps.views.dashboard import dashboard_snapshot
 from inferrsi.contracts.json_v1 import decode, encode
 from tests.apps.test_mindie_runtime import enabled_navigation as enabled_navigation
 from tests.apps.test_mindie_runtime import reader as reader
-from tools.experiments import mindie_diagnosis as example
 
 TARGET = "trial-1"
 
@@ -34,9 +35,10 @@ def output(op="op_0123456789abcdef"):
 
 
 def captured(data=None, *, candidate=TARGET, code=0, argv=None):
-    request = example.begin(candidate, example.VERSION, example.REVISION, argv or example.COMMAND)
+    request = prediction.begin(candidate, prediction.VERSION, prediction.REVISION,
+                               argv or prediction.COMMAND)
     raw = json.dumps(data or output()).encode() + b"\n"
-    binding = example.finish(request, code, raw)
+    binding = prediction.finish(request, code, raw)
     return decode(request)["invocation_id"], binding, raw
 
 
@@ -132,12 +134,12 @@ def test_mismatched_request_and_receipt_even_after_rehashing(tmp_path):
     request = data["request"]
     for field, value in [
         ("revision", "a" * 40), ("version", "other"),
-        ("argv", [*example.COMMAND, "--other"]), ("candidate_id", "trial-2"),
+        ("argv", [*prediction.COMMAND, "--other"]), ("candidate_id", "trial-2"),
     ]:
         original = encode({**request, field: value})
         with pytest.raises(ValueError):
             example.publish(tmp_path / "new", TARGET, invocation,
-                            example.finish(original, 0, raw), raw)
+                            prediction.finish(original, 0, raw), raw)
     for field in ("invocation_id", "request_sha256", "op_id", "stdout_sha256"):
         damaged = encode({**data, "receipt": {**data["receipt"], field: "changed"}})
         with pytest.raises(ValueError):
@@ -150,9 +152,9 @@ def test_mismatched_request_and_receipt_even_after_rehashing(tmp_path):
 
 @pytest.mark.parametrize("raw", [b"", b"\xff", b'{} {}', b'{"a":0,"a":1}', b'{"a":NaN}', b"[]"])
 def test_malformed_stdout_cannot_be_bound(raw):
-    request = example.begin(TARGET, example.VERSION, example.REVISION, example.COMMAND)
+    request = prediction.begin(TARGET, prediction.VERSION, prediction.REVISION, prediction.COMMAND)
     with pytest.raises(ValueError):
-        example.finish(request, 0, raw)
+        prediction.finish(request, 0, raw)
 
 
 def tree(path):
@@ -166,7 +168,7 @@ def test_failure_does_not_reuse_a_previous_prediction(tmp_path, monkeypatch):
     before = tree(tmp_path)
     bad = output("op_fedcba9876543210")
     bad.update(outcome="failed", error_code="INVALID_ARGUMENTS", exit_code=2, is_error=True)
-    argv = list(example.COMMAND)
+    argv = list(prediction.COMMAND)
     argv[argv.index("--tp") + 1] = "0"
     failed = captured(bad, code=2, argv=argv)
     for invalid in (failed, captured(code=2), captured(code=False), (failed[0], good[1], good[2])):
@@ -208,13 +210,16 @@ def test_dashboard_drops_changed_evidence_or_wrong_candidate(tmp_path, change):
     assert "45.306954" not in json.dumps(view)
 
 
-@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("enabled,default", [(False, False), (True, False), (True, True)])
 def test_prediction_and_knowledge_have_separate_authority(
-    enabled_navigation, tmp_path, monkeypatch, capsys, enabled,
+    enabled_navigation, tmp_path, monkeypatch, capsys, enabled, default,
 ):
     checkout, _, engine = enabled_navigation
     if not enabled:
         assert main(["mindie", "disable"]) == 0
+    if default:
+        mindie_project.enable(tmp_path / "adapter.json", "operators",
+                              default_find=True, backend="ascend")
     capsys.readouterr()
     real_start = navigation._start
     launches = []
@@ -234,6 +239,13 @@ def test_prediction_and_knowledge_have_separate_authority(
         assert main([*find, "--no-external"]) == 0
         local = json.loads(capsys.readouterr().out)
         assert "external" not in local and len(launches) == count
+        assert main([*prefix, "find", "navigation-native-cards", "--json"]) == 0
+        ordinary = json.loads(capsys.readouterr().out)
+        channels = {e["channel"]: e["state"] for e in ordinary.get("external", [])}
+        if default:
+            assert channels["mindie-agent"] == "ok" and len(launches) > count
+        else:
+            assert "mindie-agent" not in channels and len(launches) == count
         assert main(find) == 0
         entry, = json.loads(capsys.readouterr().out)["external"]
         assert entry["state"] == ("ok" if enabled else "not_enabled")
@@ -266,7 +278,17 @@ def test_prediction_and_knowledge_have_separate_authority(
         patch.setattr(socket, "socket", reject)
         for name in ("enable", "disable", "_worker", "_load_grant"):
             patch.setattr(mindie_project, name, reject)
-        example.publish(campaign, TARGET, *captured())
+        request, raw, receipt = (str(tmp_path / name) for name in ("request", "raw", "receipt"))
+        assert main(["mindie", "request", "--candidate", TARGET, "--output", request]) == 0
+        invocation = json.loads(capsys.readouterr().out)["invocation_id"]
+        Path(raw).write_bytes(json.dumps(output()).encode())
+        common = ["--candidate", TARGET, "--invocation", invocation, "--stdout", raw]
+        assert main(["mindie", "bind", *common, "--request", request, "--returncode", "0",
+                     "--output", receipt]) == 0
+        assert main(["mindie", "import", *common, "--receipt", receipt,
+                     "--campaign", str(campaign)]) == 0
+        assert main(["mindie", "import", "--sample", "--campaign", str(tmp_path / "sample")]) == 0
+        capsys.readouterr()
         with pytest.raises(ValueError):
             example.publish(tmp_path / "invalid", TARGET, *captured(code=2))
     assert ([tree(root) for root in protected], engine.read_bytes()) == files
@@ -274,3 +296,8 @@ def test_prediction_and_knowledge_have_separate_authority(
     assert knowledge([]) == knowledge(["knowledge"]) == before
     assert tree(campaign) == published
     assert bool(launches) is enabled
+    if enabled:
+        assert main(["mindie", "disable"]) == 0
+        capsys.readouterr()
+        assert dashboard_snapshot(campaign)["data"]["candidates"][0]["external"]["metrics"] == []
+        assert tree(campaign) == published
