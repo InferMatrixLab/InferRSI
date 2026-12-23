@@ -2,6 +2,70 @@
 
 This release uses CLI args and a **local executor on a prepared machine**. Install it directly on the remote machine where the target engine already works. It does not set up models, CUDA/ROCm/CANN, services, SSH workers or autonomous Agents.
 
+## Agent setup
+
+**No experiment machine required.** To list benchmarks, skip SSH unless the
+user explicitly requests a connection. Don't ask for a machine, download
+weights, allocate devices or start task intake, a campaign or an experiment.
+
+1. Identify the client and check for an enabled InferRSI plugin. If the user
+   requested a connection, also check for an existing connection Skill.
+   Ask for any missing details in one question. Follow the client's guide:
+   [Codex](guides/plugins/codex-plugin.md#install-from-the-release-zip),
+   [DeepSeek Harness](guides/plugins/dsh-plugin.md),
+   [WorkSwarm](guides/plugins/workswarm-plugin.md#download-and-install) or
+   [Antigravity](guides/plugins/antigravity-plugin.md#build-and-install).
+2. For a fresh Codex install, get the plugin ZIP and `SHA256SUMS` from the
+   [latest stable release](https://github.com/InferMatrixLab/InferRSI/releases/latest).
+   Verify the ZIP against its entry before import. Stop on a missing or
+   mismatched checksum. `codex plugin add` doesn't take ZIP paths. If the
+   client needs a manual step, report setup as pending and give only the next
+   action, such as importing the verified ZIP in a client with archive support.
+3. Once the client recognizes the enabled Skill, use **its** launcher with
+   Python 3.10+ (start a new conversation if needed). For Codex, substitute
+   the installed plugin root, not a checkout or an unpacked download:
+
+   ```text
+   python -X utf8 "<PLUGIN_ROOT>/skills/inferrsi/scripts/inferrsi.py" --plugin-info
+   python -X utf8 "<PLUGIN_ROOT>/skills/inferrsi/scripts/inferrsi.py" benchmarks list
+   ```
+
+   Report the version and one task name from the output. If either command
+   fails, show where it stopped. Listing tasks does not run them.
+
+### Optional: check an existing machine
+
+Replace the prompt's last sentence with “Check my SSH alias `<SSH_ALIAS>`
+and remember it if successful.” This is a check by your coding agent, not
+an InferRSI SSH worker or a change to the local executor.
+
+Reuse the agent's connection tool or private Skill. Check only the specified
+alias with a read-only command and strict host key verification. Never ask
+for passwords or private keys, edit SSH configuration or `known_hosts`, or
+fall back to local execution. On an unknown or changed host key, authentication
+failure or disconnect, report the error and stop. Leave existing records intact.
+
+Only after success and with explicit permission, remember **just the alias**
+in the user's private Skill directory. If the directory is unknown, include
+it in the question above; without a confirmed location, don't save anything.
+If there is no existing Skill, adapt this `SKILL.md` template to the client:
+
+```markdown
+---
+name: check-machine
+description: Recheck the saved SSH alias when the user requests it.
+---
+Use the existing SSH tool to run a read-only identity check on `<SSH_ALIAS>`
+only. Require a trusted host key. On failure, stop. Never update SSH files,
+request credentials or run the check locally.
+```
+
+Give the user the absolute Skill path. In a new conversation, use only the
+alias and that path to load the Skill and recheck the same target. If the
+client can't find the Skill, say so and stop. After a successful check,
+confirm the [target checkout and workload](#real-remote-experiment) and
+[quality criteria](#establish-acceptance-criteria) before any later experiment.
+
 ## Install and smoke
 
 Build from a clean checkout with Python 3.10+ and Git 2.45+. The build verifies
