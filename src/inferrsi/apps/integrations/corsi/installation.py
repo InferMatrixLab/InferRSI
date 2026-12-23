@@ -28,6 +28,13 @@ def _payload(root):
 
 
 def check():
+    try:
+        return _locate()
+    except (OSError, ValueError, TypeError, LookupError) as exc:
+        raise ImportError(str(exc)) from exc
+
+
+def _locate():
     if (sys.platform != "linux" or platform.machine() != "x86_64"
             or sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 11)):
         raise ValueError("unsupported CO-RSI platform")

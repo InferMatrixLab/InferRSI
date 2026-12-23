@@ -27,6 +27,7 @@ def dispatch(args):
 
     checking = args.corsi_action == "verify"
     state = args.state
+    answer = None
     try:
         if not state.is_absolute():
             raise ValueError("--state requires an absolute path")
@@ -37,7 +38,10 @@ def dispatch(args):
                     state, decode(args.expected.read_bytes()), decode(args.receipt.read_bytes()),
                 )
             else:
-                result = evaluator.run(state, args.answer.read_bytes(), context=args.context)
+                if not args.context.strip():
+                    raise ValueError("context must be nonempty")
+                answer = args.answer.read_bytes()
+                result = evaluator.run(state, answer, context=args.context)
         code = 3 if result["status"] == "failed" else 0
     except (PublicError, ImportError, OSError, LookupError, ValueError, TypeError,
             RuntimeError) as exc:
@@ -46,13 +50,13 @@ def dispatch(args):
         code = 2
         if checking:
             result["status"] = "rejected"
-        elif state.is_absolute() and state.exists():
+        elif answer is not None and state.exists():
             code = 4
             result.update(status="unconfirmed", **cpu.references(state / "host"))
             print("Keep this state. Inspect its original request before recovery.", file=sys.stderr)
         else:
             result["status"] = "not_run"
-        if not checking:
+        if not checking and isinstance(exc, ImportError):
             print(installation.REPAIR, file=sys.stderr)
     print(json.dumps(result, allow_nan=False, separators=(",", ":")))
     return code

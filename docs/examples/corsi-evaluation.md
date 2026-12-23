@@ -81,6 +81,10 @@ the caller. The inner exits describe execution and independent assessment.
 | 3 | `failed` | Keep the receipt. A missing controller input (3) or failed worker (7) yields assessment 9, INCONCLUSIVE, no score. |
 | 4 | `unconfirmed` | Keep this state and its references. Inspect the original attempt before recovery. No score. |
 
+An unreadable answer or an empty context returns 2 before inspecting any
+existing attempt. A readable answer or context that disagrees with the
+original request returns 4. Keep the original state in both cases.
+
 If only stdout was lost, use `verify`. If a publication was interrupted
 before `receipt.json` was saved, preserve `host/execute.json` and
 `host/binding.json`. Repeat the **identical** `evaluate` command for that

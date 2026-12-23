@@ -1,8 +1,10 @@
+import json
 import os
 from hashlib import sha256
 
 import pytest
 
+from inferrsi.apps.cli import main
 from inferrsi.apps.integrations.corsi import cpu as bridge
 from inferrsi.apps.integrations.corsi import evaluator
 from inferrsi.contracts.json_v1 import decode
@@ -281,11 +283,11 @@ def test_real_evaluator_rejects_swaps_and_propagates_uncertainty(tmp_path, monke
 
 @pytest.mark.skipif(os.environ.get("RUN_CORSI") != "1", reason="optional CO-RSI installation")
 @pytest.mark.parametrize("exit_code", [0, 3, 7])
-def test_real_evaluator_recovers_only_a_committed_attempt(tmp_path, monkeypatch, exit_code):
-    from corsi.substrate.evaluation.evaluator import ExecutionUncertain
-
+def test_real_evaluator_recovers_only_a_committed_attempt(tmp_path, monkeypatch, capsys, exit_code):
     state = tmp_path / "state"
     answer = b"2921\n"
+    candidate = tmp_path / "answer"
+    candidate.write_bytes(answer)
     original = bridge.invoke
     refs = []
 
@@ -303,13 +305,20 @@ def test_real_evaluator_recovers_only_a_committed_attempt(tmp_path, monkeypatch,
         if exit_code == 7:
             patch.setattr(bridge.cpu_smoke, "worker_source", lambda: b"raise SystemExit(17)\n")
         patch.setattr(bridge, "invoke", lose)
-        with pytest.raises(ExecutionUncertain, match="missing publication"):
-            evaluator.run(state, answer, context="one")
+        assert main(["corsi", "evaluate", "--state", str(state),
+                     "--answer", str(candidate), "--context", "one"]) == 4
+    captured = capsys.readouterr()
+    lost = json.loads(captured.out)
+    assert lost["status"] == "unconfirmed" and "score" not in lost
+    assert "missing publication" in captured.err and "pip check" not in captured.err
+    assert refs == [lost["record_ref"]]
     assert not (state / "receipt.json").exists()
     request = state / "host" / "execute.json"
     initial = request.read_bytes()
     restored = evaluator.run(state, answer, context="one")
     assert request.read_bytes() == initial
+    for key in ("attempt_id", "prepared_ref", "request_digest", "namespace", "record_ref"):
+        assert lost[key] == restored["output"][key]
     assert refs == [restored["output"]["record_ref"]]
     assert restored["output"]["execute_exit"] == exit_code
     if exit_code:

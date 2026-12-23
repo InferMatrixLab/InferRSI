@@ -69,8 +69,6 @@ def _publish(state, receipt):
 
 
 def run(state, answer, *, context):
-    if not context.strip():
-        raise ValueError("context must be nonempty")
     digest = sha256(answer).hexdigest()
     resume = state.exists()
     published = None

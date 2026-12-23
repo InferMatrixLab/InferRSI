@@ -51,6 +51,27 @@ def test_preflight_fails_before_creating_state(tmp_path, monkeypatch, capsys):
     captured = capsys.readouterr()
     assert json.loads(captured.out)["status"] == "unconfirmed"
     assert "expected.json" in captured.err and not list(state.iterdir())
+    assert "pip check" not in captured.err
+
+
+def test_invalid_input_does_not_reclassify_existing_state(tmp_path, capsys):
+    state = tmp_path / "state"
+    state.mkdir()
+    missing = str(tmp_path / "missing")
+    valid = tmp_path / "input"
+    valid.write_bytes(encode({}))
+    for action, status, flags, message in (
+        ("evaluate", "not_run", ["--answer", missing, "--context", "trial"], "missing"),
+        ("evaluate", "not_run", ["--answer", str(valid), "--context", " "], "nonempty"),
+        ("verify", "rejected", ["--expected", missing, "--receipt", str(valid)], "missing"),
+        ("verify", "rejected", ["--expected", str(valid), "--receipt", missing], "missing"),
+    ):
+        assert main(["corsi", action, "--state", str(state), *flags]) == 2
+        captured = capsys.readouterr()
+        result = json.loads(captured.out)
+        assert result["status"] == status and "score" not in result
+        assert message in captured.err and "pip check" not in captured.err
+        assert not list(state.iterdir())
 
 
 def test_base_only_consumer_checks_original_store(tmp_path, monkeypatch, capsys):

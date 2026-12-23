@@ -121,6 +121,11 @@ and its committed `uv.lock`. Export production requirements with hashes,
 including PyYAML and packaging. The tested Linux profile selects 172
 dependency wheels. Review upstream and transitive sources before delivery.
 
+The CO-RSI export supplies `packaging==26.3` for both `corsi` and `both`,
+matching `mindie`. Only the MindIE-Agent wheel is added to form `both`.
+If the CO-RSI wheel digest differs, investigate the build inputs and
+compression as above. Keep the trusted, tested wheel or stop the build.
+
 ```sh
 cd "$work"
 rev=2b6556770586e130d79762999679bf1f0e49e21b
@@ -136,7 +141,7 @@ SOURCE_DATE_EPOCH=$(git -C co show -s --format=%ct "$rev") \
     python -Bm build --no-isolation --wheel --outdir "$bundle" sourcec
 uv export --directory sourcec --offline --frozen --no-default-groups \
     --no-emit-project --no-editable --format requirements-txt --no-header \
-    --no-annotate --output-file corsi.txt > /dev/null
+    --no-annotate --output-file "$work/sourcec/corsi.txt" > /dev/null
 python -Im pip download --only-binary=:all: --require-hashes \
     -r sourcec/corsi.txt -d "$bundle"
 cd "$bundle"
