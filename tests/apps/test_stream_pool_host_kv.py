@@ -329,6 +329,12 @@ def test_retained_call_depends_on_iteration_source(trees, loop):
      "rows = []\nalias = rows\nrows.append(1)\nif alias:\n    {call}"),
     ("rows = []\nalias, _ = rows, 0\nif alias:\n    {call}\nrows.append(1)",
      "rows = []\nalias, _ = rows, 0\nrows.append(1)\nif alias:\n    {call}"),
+    ("alias = items\nif items.enabled:\n    {call}\nalias.enabled = True",
+     "alias = items\nalias.enabled = True\nif items.enabled:\n    {call}"),
+    ("alias = items\nif not items.enabled:\n    {call}\ndel alias.enabled",
+     "alias = items\ndel alias.enabled\nif not items.enabled:\n    {call}"),
+    ("alias = items.flags\nif items.flags[0]:\n    {call}",
+     "alias = items.flags\nalias[0] = 1\nif items.flags[0]:\n    {call}"),
     ("rows = other = []\nother.append(1)\nif not rows:\n    {call}",
      "rows = other = []\nif not rows:\n    {call}"),
     ("rows = []\nother, _ = rows, 0\nother.append(1)\nif not rows:\n    {call}",
@@ -336,7 +342,7 @@ def test_retained_call_depends_on_iteration_source(trees, loop):
     ("for item in blocks:\n    break\nelse:\n    {call}",
      "for item in blocks:\n    pass\nelse:\n    {call}"),
 ])
-def test_loop_cannot_expand_a_retained_effect(trees, before, after):
+def test_loop_cannot_expand_a_retained_effect(trees, tmp_path, monkeypatch, before, after):
     source, project = trees
     scheduler = source / kv.SCOPE[0]
     call = "self.connector.reset_cache()"
@@ -349,8 +355,7 @@ def test_loop_cannot_expand_a_retained_effect(trees, before, after):
     scheduler.write_text(text.replace("return blocks", body(before)))
     shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
     edit(project, "scheduler", body(before), body(after))
-    with pytest.raises(admission.MissingEvidence):
-        kv.admit(source, project)
+    assert_stops_before_replay(source, project, tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("expression", [
@@ -371,6 +376,22 @@ def test_guard_collection_derived_read(trees, tmp_path, monkeypatch, expression)
 @pytest.mark.parametrize("initial,before,after,guard", [
     ("[]", "", "rows.append(1)", "for item in rows"),
     ("[]", "", "alias = rows\nother = alias\nother.append(1)", "for item in rows"),
+    ("[0]", "alias = rows", "alias = rows\nalias[0] = 1", "if rows[0]"),
+    ("[0]", "", "alias = rows\nalias[0] += 1", "if rows[0]"),
+    ("[]", "", "alias = rows\nalias[:] += [1]", "if rows"),
+    ("[0]", "", "alias = rows\nother = alias\nother[0] = 1", "if rows[0]"),
+    ("[0]", "", "alias = rows if rows else []\nalias[0] = 1", "if rows[0]"),
+    ("[0]", "", "alias = rows or [1]\nalias[0] = 1", "if rows[0]"),
+    ("[0]", "", "for alias in (rows,):\n    alias[0] = 1", "if rows[0]"),
+    ("[0]", "ready = any(rows)", "alias = rows\nalias[0] = 1\nready = any(rows)", "if ready"),
+    ("[]", "", "alias = rows\nalias[:] = [1]", "if rows"),
+    ("[]", "", "alias = rows\nalias += [1]", "if rows"),
+    ("[]", "alias = rows", "alias = rows\nalias += [1]", "for item in rows"),
+    ("{}", "alias = rows", "alias = rows\nalias |= {1: 2}", "if rows"),
+    ("[1]", "", "alias = rows\ndel alias[0]", "if not rows"),
+    ("[1]", "", "alias = rows\ndel alias[:]", "if not rows"),
+    ("[1]", "alias = rows\ndel alias[0]", "alias = rows", "if rows"),
+    ("[0]", "", "alias = rows\nalias[0], _ = 1, 2", "if rows[0]"),
     ("set()", "", "rows.update((1,))", "if rows"),
     ("set()", "rows.add(1)", "", "if not rows"),
     ("{1}", "rows.discard(1)", "", "if rows"),
@@ -396,14 +417,21 @@ def test_guard_collection_mutation_stops_before_replay(
     assert_stops_before_replay(source, project, tmp_path, monkeypatch)
 
 
-def test_guard_allows_reads_and_independent_mutations(trees):
+@pytest.mark.parametrize("operations", [
+    "copy = list(rows)\ncopy.append(rows.count(1))",
+    "alias = list(rows)\nalias += [1]",
+    "alias = rows.copy()\nalias += [1]",
+    "alias = list(rows)\nalias[:] = [1]\ndel alias[0]",
+    "alias = rows\ndel alias",
+])
+def test_guard_allows_reads_and_independent_mutations(trees, operations):
     source, project = trees
     scheduler = source / kv.SCOPE[0]
     body = "rows = []\n        for item in rows:\n            self.connector.reset_cache()"
     scheduler.write_text(scheduler.read_text().replace("return blocks", body))
     shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
     edit(project, "scheduler", "for item in rows:",
-         "copy = list(rows)\n        copy.append(rows.count(1))\n        for item in rows:")
+         operations.replace("\n", "\n        ") + "\n        for item in rows:")
     assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
 
 
@@ -415,6 +443,17 @@ def test_guard_allows_mutation_after_snapshot(trees):
     scheduler.write_text(scheduler.read_text().replace("return blocks", body))
     shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
     edit(project, "scheduler", "if snapshot:", "rows.append(1)\n        if snapshot:")
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+
+
+def test_guard_allows_writes_to_an_unrelated_field(trees):
+    source, project = trees
+    scheduler = source / kv.SCOPE[0]
+    body = ("rows = blocks.rows\n        if blocks.enabled:\n"
+            "            self.connector.reset_cache()")
+    scheduler.write_text(scheduler.read_text().replace("return blocks", body))
+    shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
+    edit(project, "scheduler", "if blocks.enabled:", "rows[0] = 1\n        if blocks.enabled:")
     assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
 
 
@@ -596,6 +635,13 @@ def prepared(tmp_path_factory):
     ("        if not structured_output_request_ids:\n",
      '        structured_output_request_ids.append("A")\n'
      "        if not structured_output_request_ids:\n"),
+    ("        if not structured_output_request_ids:\n",
+     "        ids = structured_output_request_ids\n"
+     '        ids[:] = ["A"]\n'
+     "        if not structured_output_request_ids:\n"),
+    ("        for request in valid_requests:\n",
+     "        pending = valid_requests\n        del pending[:]\n"
+     "        for request in valid_requests:\n"),
 ])
 def test_real_connector_effect_stops_before_replay(tmp_path, prepared, monkeypatch, before, after):
     project = shutil.copytree(prepared / "project", tmp_path / "candidate")

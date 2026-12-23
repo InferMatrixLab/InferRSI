@@ -103,8 +103,11 @@ S0 checks the collection at the point where the expression reads it.
 An earlier mutation can change the result, whereas a later append leaves
 an existing `list(rows)` snapshot unchanged. Removing a mutation from
 the original also changes the history. A change to an independent copy or a
-read such as `count` does not mutate the source. Writes through attributes
-and subscripts also count when their root name appears in a guard.
+read such as `count` does not mutate the source. The same alias analysis
+applies to augmented assignments and to stores and deletions through
+attributes, indices and slices. Rebinding or deleting a local name alone
+leaves the object intact. For an alias of a field, the history distinguishes
+the field from unrelated attributes on its owner.
 Each comprehension filter guards later
 filters, iterators and the result. A loop's else suite also depends on
 the loop body because a break can suppress that suite. Removing a guard

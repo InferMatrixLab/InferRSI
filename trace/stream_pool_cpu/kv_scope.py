@@ -216,16 +216,50 @@ def _root_name(expr):
     return expr.id if isinstance(expr, ast.Name) else None
 
 
+def _object_name(expr):
+    while isinstance(expr, ast.Subscript):
+        expr = expr.value
+    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+        return f"{expr.value.id}.{expr.attr}"
+    return _root_name(expr)
+
+
+def _host_reads(expr):
+    for node in ast.walk(expr):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            yield node.id, (node.lineno, node.col_offset)
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            yield _object_name(node), (node.lineno, node.col_offset)
+
+
+def _alias_values(expr):
+    if isinstance(expr, ast.IfExp):
+        yield from _alias_values(expr.body)
+        yield from _alias_values(expr.orelse)
+    elif isinstance(expr, ast.BoolOp):
+        for value in expr.values:
+            yield from _alias_values(value)
+    elif source := _object_name(expr):
+        yield source
+
+
 def _alias_sources(node, target):
     """Collect possible shared roots without treating an independent copy as an alias."""
     if isinstance(node, ast.Assign) and len(node.targets) > 1:
         yield from (t.id for t in node.targets if isinstance(t, ast.Name))
+    if (isinstance(node, (ast.For, ast.comprehension))
+            and isinstance(node.iter, (ast.Tuple, ast.List))):
+        for item in node.iter.elts:
+            yield from _alias_values(item)
     if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
-        if source := _root_name(node.value):
-            yield source
-        elif (isinstance(target, (ast.Tuple, ast.List))
-              and isinstance(node.value, (ast.Tuple, ast.List))):
+        yield from _alias_values(node.value)
+        if (isinstance(target, (ast.Tuple, ast.List))
+                and isinstance(node.value, (ast.Tuple, ast.List))):
             yield from (n.id for n in ast.walk(node.value) if isinstance(n, ast.Name))
+
+
+def _mutates_object(site, node):
+    return not isinstance(site, ast.Name) or isinstance(node, ast.AugAssign)
 
 
 def _host_writes(nodes):
@@ -234,7 +268,7 @@ def _host_writes(nodes):
     for node in nodes:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             if node.func.attr in MUTATING_METHODS:
-                mutations.append(node)
+                mutations.append((node.func, node))
             continue
         if isinstance(node, (ast.Assign, ast.Delete)):
             targets = node.targets
@@ -252,20 +286,22 @@ def _host_writes(nodes):
                 name = _root_name(site)
                 if not name:
                     continue
-                if isinstance(site, ast.Name):
-                    for source in _alias_sources(node, target):
-                        aliases.setdefault(name, set()).add(source)
-                        if isinstance(node.value, (ast.Name, ast.Tuple, ast.List)):
-                            aliases.setdefault(source, set()).add(name)
+                if _mutates_object(site, node):
+                    mutations.append((site, node))
+                    continue
+                for source in _alias_sources(node, target):
+                    aliases.setdefault(name, set()).add(source)
+                    aliases.setdefault(source, set()).add(name)
                 yield name, site, node
-    for call in mutations:
-        pending = {_root_name(call.func.value)}
+    for site, node in mutations:
+        obj = site.value if isinstance(node, ast.Call) else site
+        pending = {_root_name(site), _object_name(obj)}
         seen = set()
         while pending:
             name = pending.pop()
             if name and name not in seen:
                 seen.add(name)
-                yield name, call.func, call
+                yield name, site, node
                 pending.update(aliases.get(name, ()))
 
 
@@ -302,13 +338,12 @@ def _host_paths(method):
         writes.add(node)
         position = site.lineno, site.col_offset
         stores.setdefault(name, []).append(position)
-        if isinstance(node, ast.Call):
+        if _mutates_object(site, node):
             first_mutation[name] = min(position, first_mutation.get(name, position))
         if isinstance(site, ast.Name) and isinstance(node, (ast.Assign, ast.AnnAssign,
                                                            ast.NamedExpr)) and node.value:
             value = node.value
-            inputs = [n for n in ast.walk(value)
-                      if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)]
+            inputs = list(_host_reads(value))
             derived.setdefault(name, []).extend(inputs)
             if (isinstance(value, (ast.Name, ast.Tuple, ast.List, ast.UnaryOp, ast.Compare))
                     or isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
@@ -319,21 +354,20 @@ def _host_paths(method):
         pending = list(roots)
         seen = set()
         while pending:
-            name = pending.pop()
-            if name not in seen:
-                seen.add(name)
-                pending.extend(graph.get(name.id, ()))
+            read = pending.pop()
+            if read not in seen:
+                seen.add(read)
+                pending.extend(graph.get(read[0], ()))
         return seen
 
     def guard(kind, test):
-        reads = dependencies((n for n in ast.walk(test) if isinstance(n, ast.Name)), sources)
+        reads = dependencies(_host_reads(test), sources)
         if first_mutation:
-            reads.update(n for n in dependencies(reads, derived) if n.id in first_mutation
-                         and first_mutation[n.id] < (n.lineno, n.col_offset))
+            reads.update((name, pos) for name, pos in dependencies(reads, derived)
+                         if name in first_mutation and first_mutation[name] < pos)
         versions = set()
-        for read in reads:
-            position = read.lineno, read.col_offset
-            versions.add((read.id, sum(pos < position for pos in stores.get(read.id, ()))))
+        for name, position in reads:
+            versions.add((name, sum(pos < position for pos in stores.get(name, ()))))
         return kind, ast.dump(test), sorted(versions)
 
     def visit(node, guards):
