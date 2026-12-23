@@ -84,8 +84,6 @@ def _reduction(current: Setting, previous: Setting | None) -> bool | None:
         if old in ranks and new in ranks:
             return ranks[new] < ranks[old]
         return None
-    # A new explicit switch is observable in isolation. An existing switch with
-    # unknown semantics cannot establish a change in either direction.
     if old is not None and _explicit_reduction(key, old) is None:
         return None
     if key in ENABLE | REQUIRED and (
@@ -141,8 +139,8 @@ def compare(path: str, baseline: list[Setting], candidate: list[Setting],
     for record in reversed(baseline):
         prior[record.scope, record.key].append(record)
     incoming = Counter((item.scope, item.key) for item in candidate)
-    ambiguous = {site for site, records in prior.items()
-                 if len(records) > 1 or incoming[site] > 1}
+    ambiguous = {site for site, records in prior.items() if len(records) > 1}
+    ambiguous.update(site for site, count in incoming.items() if count > 1)
     displaced = {site[1] for site in prior if site not in incoming}
     findings = []
     for current in candidate:
@@ -163,8 +161,6 @@ def compare(path: str, baseline: list[Setting], candidate: list[Setting],
         if reduced is False:
             continue
         findings.append(_finding(path, current, previous, bool(reduced)))
-    # An omitted constraint may resolve to a backend default. The static stage cannot
-    # establish that default from an absent argument, even after a file deletion.
     for unmatched in prior.values():
         for previous in unmatched:
             key = previous.key

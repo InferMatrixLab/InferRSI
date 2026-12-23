@@ -211,7 +211,6 @@ def _assignments(node):
         for index, item in enumerate(target.elts):
             yield from unpack(item, value.elts[index] if known else node)
 
-    # An augmented assignment's operand alone cannot establish the resulting value.
     value = node if isinstance(node, ast.AugAssign) else node.value
     for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
         yield from unpack(target, value)
@@ -300,8 +299,6 @@ def _python(source: bytes):
         start = len(result)
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and node.value is not None:
             for target, rhs in _assignments(node):
-                # A scalar named dtype may describe an index tensor. Inspect uses
-                # at known model and service controls instead of the local binding.
                 if isinstance(target, ast.Name) and _key(target.id) == "dtype":
                     continue
                 scope = ast.dump(target.value) if isinstance(
@@ -339,7 +336,6 @@ def _python(source: bytes):
             if (name == "setdefault" and isinstance(node.func, ast.Attribute)
                     and ast.unparse(node.func.value) == "os.environ" and len(node.args) == 2
                     and isinstance(node.args[0], ast.Constant)):
-                # An inherited variable takes precedence over the proposed default.
                 record(str(node.args[0].value), node, "os.environ")
             if name in PRUNING and node.args:
                 record(name, node.args[0], ast.dump(node.func))
@@ -380,8 +376,6 @@ def _python(source: bytes):
                     key = {"layers": "skip_layers", "experts": "prune_experts"}.get(
                         role, "truncate_input"
                     )
-                    # A view of a prefix can coexist with a separate tail kernel.
-                    # Only a replacement of the collection proves that it lost entries.
                     if (node in replaced_collections and role != "input_ids"
                             and isinstance(part.upper, ast.UnaryOp)
                             and isinstance(part.upper.op, ast.USub)
@@ -432,8 +426,6 @@ def _text(source: str, native: bool):
     if native:
         from ._act_base.l0_gatekeeper import strip_cpp_comments_and_strings
 
-        # Only match assignments outside literals. Read the right-hand side at the
-        # corresponding offset so quoted configuration values are still available.
         joined = re.sub(r"\\\r?\n", lambda m: " " * len(m[0]), source)
         masked = strip_cpp_comments_and_strings(joined)
         literals = strip_cpp_comments_and_strings(joined, keep_literals=True)

@@ -259,6 +259,18 @@ def test_unproven_python_control_correspondence_is_unresolved(before, after):
     assert {item["severity"] for item in findings} == {"UNRESOLVED"}
 
 
+@pytest.mark.parametrize("path, enable, disable", [
+    ("serve.sh", "export NVIDIA_TF32_OVERRIDE=1", "export NVIDIA_TF32_OVERRIDE=0"),
+    ("model.py", "quantization = 'awq'", "quantization = None"),
+])
+def test_candidate_only_repeated_controls_require_an_effective_value(path, enable, disable):
+    single, = inspect(path, "", enable)
+    assert single["severity"] == "BLOCK"
+    for first, second in [(enable, disable), (disable, enable)]:
+        findings = inspect(path, "", f"{first}\n{second}\n")
+        assert {item["severity"] for item in findings} == {"UNRESOLVED"}
+
+
 @pytest.mark.parametrize("old, expected", [("", "INCONCLUSIVE"), ("highest", "FAIL")])
 def test_matmul_precision_requires_evidence_before_rejection(tmp_path, old, expected):
     c = _make_harness(tmp_path, sequential=True)

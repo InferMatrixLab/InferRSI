@@ -402,7 +402,6 @@ def _run_scan(inputs, deadline, cancellation, *, options=None, candidate_files=N
             if handoff:
                 result = _read_private_object(directory / "result.txt")
                 if worker == "_s0_worker" and "handoff_version" in result:
-                    # Only the supervisor can confirm that the scanner's process domain is empty.
                     result["cleanup_verified"] = run["domain_empty"] is True
                 if (
                     result.get("handoff_version") == l1_gate.HANDOFF_VERSION

@@ -86,8 +86,9 @@ and `num_experts_per_tok`. The Python scanner follows simple literal bindings
 at model and service settings. It matches controls within their enclosing
 function or class path, using the assignment target or call site where
 available. Reordering independent functions leaves their controls unchanged.
-If a control moves to another owner or repeated sites make a changed value
-ambiguous, the comparison remains unresolved.
+If a control moves to another owner or repeated settings at the same site
+make a changed value ambiguous, the comparison remains unresolved. This also
+applies when only the candidate sets the same switch multiple times.
 
 A bare local variable named `dtype` may describe a temporary index tensor.
 The scanner follows literal dtype aliases at model conversion calls, including
