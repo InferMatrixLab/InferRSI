@@ -76,11 +76,21 @@ def _alias_values(returned, expr, sequences, member=False):
                 yield from _alias_values(returned, expr.func.value, sequences, True)
                 if len(expr.args) > 1:
                     yield from _alias_values(returned, expr.args[1], sequences, member)
-            elif member and expr.func.attr in {"copy", "values"}:
-                yield from _alias_values(returned, expr.func.value, sequences, True)
-        elif (member and isinstance(expr.func, ast.Name) and expr.args
-              and expr.func.id in {"list", "tuple", "dict", "sorted", "reversed"}):
-            yield from _alias_values(returned, expr.args[0], sequences, True)
+            elif (expr.func.attr == "copy" and not (expr.args or expr.keywords)
+                  and _copies_on_slice(expr.func.value, sequences)):
+                if member:
+                    yield from _alias_values(returned, expr.func.value, sequences, True)
+                return
+            else:
+                yield from _alias_values(returned, expr.func.value, sequences, member)
+        elif isinstance(expr.func, ast.Name) and expr.func.id in {
+            "list", "tuple", "dict", "sorted", "reversed", "set"
+        }:
+            if member and expr.args:
+                yield from _alias_values(returned, expr.args[0], sequences, True)
+            return
+        for arg in (*expr.args, *(kw.value for kw in expr.keywords)):
+            yield from _alias_values(returned, arg, sequences, member)
     elif member and isinstance(expr, (ast.Tuple, ast.List, ast.Dict)):
         for item in expr.values if isinstance(expr, ast.Dict) else expr.elts:
             yield from _alias_values(returned, item, sequences)
@@ -197,8 +207,8 @@ def helper_returns(nodes, helpers):
 
 
 def _host_writes(method, returned, uncertain):
-    """Identify mutable references, splitting local lifetimes at unconditional rebindings."""
-    aliases, bindings, mutations = {}, {}, []
+    """Find aliases sharing a possible origin without merging independent call arguments."""
+    parents, aliases, bindings, mutations = {}, {}, {}, []
     unconditional, sequences = set(method.body), set()
 
     def roots(expr, member=False):
@@ -207,7 +217,7 @@ def _host_writes(method, returned, uncertain):
 
     def link(target, sources):
         for source in sources:
-            aliases.setdefault(target, set()).add(source)
+            parents.setdefault(target, set()).add(source)
             aliases.setdefault(source, set()).add(target)
 
     def mutate(site, node, obj=None):
@@ -256,6 +266,9 @@ def _host_writes(method, returned, uncertain):
                     site = site.value
                 if _mutates_object(site, node):
                     mutate(site, node)
+                    if isinstance(site, ast.Attribute) and isinstance(node, ast.Assign):
+                        for owner in roots(site):
+                            link(owner, roots(item, member))
                     if isinstance(site, ast.Subscript) and isinstance(node, ast.Assign):
                         for owner in roots(site.value, True):
                             link(owner, roots(item, member or isinstance(site.slice, ast.Slice)))
@@ -278,6 +291,13 @@ def _host_writes(method, returned, uncertain):
                 link((name, True, bindings.get(name)), nested - direct)
                 yield name, site, node
     for site, node, pending in mutations:
+        origins = set()
+        while pending:
+            key = pending.pop()
+            if key not in origins:
+                origins.add(key)
+                pending.update(parents.get(key, ()))
+        pending = origins
         seen = set()
         while pending:
             key = pending.pop()
@@ -351,42 +371,85 @@ def _conditions(method):
     yield from visit(method, ())
 
 
+def result_key(helper, aliases):
+    """Summarize return expressions, their branch conditions and local definitions."""
+    statements = [n for n in helper.body if not isinstance(n, ast.Expr)
+                  or not isinstance(n.value, ast.Constant)]
+    if len(statements) == 1 and isinstance(statements[0], ast.Return):
+        value = statements[0].value
+        if isinstance(value, ast.BoolOp) and all(
+            isinstance(n, (ast.Name, ast.Load, ast.Attribute, ast.Not, ast.UnaryOp))
+            for term in value.values for n in ast.walk(term)
+        ):
+            return type(value.op).__name__, tuple(sorted(map(ast.dump, value.values)))
+    if all(isinstance(n, (ast.Assign, ast.AnnAssign, ast.Return)) for n in statements):
+        return ast.dump(helper)
+    integers = {arg.arg for arg in helper.args.args if isinstance(arg.annotation, ast.Name)
+                and arg.annotation.id == "int"}
+    keys = []
+    loads = {n for n in ast.walk(helper) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    receivers = {n.func.value for n in ast.walk(helper) if isinstance(n, ast.Call)
+                 and isinstance(n.func, ast.Attribute)}
+    direct = {name: owner for name, owner in aliases.items() if owner and owner.startswith("self.")
+              and not any(n.id == name for n in loads - receivers)}
+    for node, path in _conditions(helper):
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Delete)):
+            if not any(isinstance(n, (ast.Name, ast.Subscript))
+                       and isinstance(n.ctx, (ast.Store, ast.Del)) for n in ast.walk(node)):
+                continue
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr not in MUTATING_METHODS:
+                continue
+        elif not isinstance(node, (ast.Return, ast.Raise, ast.Assert, ast.Break, ast.Continue)):
+            continue
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if len(targets) == 1 and isinstance(targets[0], ast.Name) and targets[0].id in direct:
+                continue
+            node = ast.Assign(targets=targets, value=deepcopy(node.value))
+            for call in ast.walk(node):
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute):
+                    obj = call.func.value
+                    if isinstance(obj, ast.Name) and obj.id in direct:
+                        call.func.value = ast.parse(direct[obj.id], mode="eval").body
+        guards = []
+        for kind, test in path:
+            if kind == "transfer":
+                continue
+            if (isinstance(test, ast.Compare) and len(test.ops) == 1
+                    and isinstance(test.ops[0], ast.Eq) and isinstance(test.left, ast.Name)
+                    and test.left.id in integers and isinstance(test.comparators[0], ast.Constant)
+                    and test.comparators[0].value == 0 and kind in {"body", "orelse"}):
+                kind = "orelse" if kind == "body" else "body"
+                test = test.left
+            guards.append((kind, ast.dump(test)))
+        keys.append((guards, ast.dump(node)))
+    return keys
+
+
 def _guards(method, helpers, canonical, changed):
     paths = dict(_conditions(method))
     writes = {}
     dump = cache(ast.dump)
+    receivers = {n.value for n in paths if isinstance(n, ast.Attribute)}
+    fixed_self = all(n in receivers for n in paths if isinstance(n, ast.Name) and n.id == "self")
 
     @cache
     def reads(node):
         last = {}
         for name, position in _host_reads(node):
+            if fixed_self and name == "self":
+                continue
             last[name] = max(last.get(name, (0, 0)), position)
         return tuple(last.items())
 
     returned, uncertain = helper_returns(paths, helpers)
 
-    @cache
-    def result_key(helper):
-        """Compare pure Boolean field conditions independently of operand order."""
-        if isinstance(helper, ast.FunctionDef):
-            statements = [n for n in helper.body if not isinstance(n, ast.Expr)
-                          or not isinstance(n.value, ast.Constant)]
-            if len(statements) == 1 and isinstance(statements[0], ast.Return):
-                value = statements[0].value
-                if isinstance(value, ast.BoolOp) and all(
-                    isinstance(n, (ast.Name, ast.Load, ast.Attribute, ast.Not, ast.UnaryOp))
-                    for term in value.values for n in ast.walk(term)
-                ):
-                    return type(value.op).__name__, tuple(sorted(map(dump, value.values)))
-            if all(isinstance(n, (ast.Assign, ast.AnnAssign, ast.Return)) for n in statements):
-                return dump(helper)
-        return tuple(dump(n) for n in ast.walk(helper) if isinstance(n, ast.Return))
-
-    revised = {site: result_key(helpers[site]) for site in paths if helpers.get(site) in changed}
+    revised = {site for site in paths if helpers.get(site) in changed}
 
     @cache
     def dependencies(node):
-        return tuple(revised[n] for n in ast.walk(node) if n in revised) if revised else ()
+        return tuple(helpers[n] for n in ast.walk(node) if n in revised) if revised else ()
 
     mutable = uncertain - canonical.keys()
     mutable.update(site for site in uncertain if helpers.get(site) in changed)
@@ -424,9 +487,7 @@ def _guards(method, helpers, canonical, changed):
                         history.append((position, key, branches))
                         pending.append(canonical.get(value, value))
                         pending.extend(test for k, test in paths[node] if (k, test) not in shared)
-        predicates = tuple(dump(n.test) for call in ast.walk(condition) if call in revised
-                           for n in ast.walk(helpers[call]) if isinstance(n, (ast.If, ast.While)))
-        return (dump(condition), dependencies(condition), predicates,
+        return (dump(condition), dependencies(condition),
                 tuple((key, branch) for _, key, branch in sorted(history)))
 
     return {site: tuple((kind, signature(test)) for kind, test in paths[site])

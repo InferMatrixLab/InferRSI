@@ -419,6 +419,38 @@ def _host_body(method, baseline, scope, functions, peers, fields, helpers,
                 require(name not in functions, "shadowed host function")
 
 
+def _affected_callers(contexts, edits, unchanged):
+    """Close the reverse call graph before comparing guards, including recursive components."""
+    callers = {}
+    for method, (_, _, _, peers, _, local) in contexts.items():
+        aliases = _aliases(method, rows=None)
+        for node in _nodes(method):
+            if not isinstance(node, ast.Call):
+                continue
+            target = node.func
+            if isinstance(target, ast.Name):
+                callee = local.get(target.id)
+            elif isinstance(target, ast.Attribute):
+                owner = peers.get(_receiver(target.value, aliases, rows=None))
+                callee = owner.get(target.attr) if isinstance(owner, dict) else None
+            else:
+                continue
+            if callee is not None:
+                callers.setdefault(callee, set()).add(method)
+
+    def key(method):
+        return host_effects.result_key(method, _aliases(method, rows=None))
+
+    affected = {fn for fn, old in edits.items() if key(fn) != key(old)}
+    pending = list(affected)
+    while pending:
+        for method in callers.get(pending.pop(), ()):
+            if method not in affected:
+                affected.add(method)
+                pending.append(method)
+    return {fn: old for fn, old in (edits | unchanged).items() if fn in affected}
+
+
 def validate_host(originals, changes):
     modules, targets, wrappers = {}, {}, {}
     for path, data in originals.items():
@@ -473,39 +505,17 @@ def validate_host(originals, changes):
             else:
                 unchanged[method] = baseline
 
+    affected = _affected_callers(contexts, edits, unchanged)
+
     def verify(method, baseline=None):
         symbols, owner, functions, peers, fields, helpers = contexts[method]
         parent = symbols.lookup(owner).get_namespace() if owner else symbols
         scope = parent.lookup(method.name).get_namespace()
         _host_body(method, baseline, scope, functions, peers, fields, helpers,
-                   wrappers, forwarded, pending, edits)
+                   wrappers, forwarded, pending, affected)
 
-    for method, baseline in edits.items():
+    for method, baseline in (edits | affected).items():
         verify(method, baseline)
-    changed = {method.name for method in edits}
-    while changed:
-        callers = {}
-        for method, baseline in unchanged.items():
-            _, _, _, peers, _, local = contexts[method]
-            if any(local.get(name) in edits for name in changed):
-                callers[method] = baseline
-                continue
-            aliases = None
-            for node in _nodes(method):
-                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                        and node.func.attr in changed):
-                    continue
-                if aliases is None:
-                    aliases = _aliases(method, rows=None)
-                owner = peers.get(_receiver(node.func.value, aliases, rows=None))
-                if isinstance(owner, dict) and owner.get(node.func.attr) in edits:
-                    callers[method] = baseline
-                    break
-        for method, baseline in callers.items():
-            verify(method, baseline)
-            del unchanged[method]
-        edits.update(callers)
-        changed = {method.name for method in callers}
     pending.update(wrappers.keys() - forwarded)
     checked = set()
     while pending:

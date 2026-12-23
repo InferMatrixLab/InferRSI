@@ -194,7 +194,7 @@ def test_mixed_or_unverified_edit_stops_before_replay(trees, tmp_path, monkeypat
     assert_stops_before_replay(source, project, tmp_path, monkeypatch)
 
 
-def assert_stops_before_replay(source, project, tmp_path, monkeypatch):
+def assert_stops_before_replay(source, project, tmp_path, monkeypatch, *, reason=None):
     load = task.load
     monkeypatch.setattr(task, "load", lambda *args: load(*args) | {"host_modules": kv.SCOPE})
     monkeypatch.setattr(task, "unpack", lambda _, dest, __: shutil.copytree(source, dest))
@@ -206,6 +206,61 @@ def assert_stops_before_replay(source, project, tmp_path, monkeypatch):
     raw = json.loads((tmp_path / "kv-observations.json").read_bytes())
     assert (raw["S2"], raw["dispatch"]) == ("INCONCLUSIVE", "stop")
     assert "S0" not in raw and not result.exists()
+    if reason is not None:
+        assert raw["reason"] == reason
+
+
+@pytest.mark.parametrize("call", [
+    "external(rows)", "self.external.keep(rows)", "self.external.keep(items=rows)",
+    "self.external.keep([], rows)", "self.external.keep(rows).copy()",
+])
+@pytest.mark.parametrize("initial,write,guard", [
+    ("[]", "alias += [1]", "rows"),
+    ("[0]", "alias[0] = 1", "rows[0]"),
+    ("[0]", "alias[:] = [1]", "rows[0]"),
+])
+def test_unresolved_inherited_result_may_alias_an_input(
+    trees, tmp_path, monkeypatch, call, initial, write, guard,
+):
+    source, project = trees
+    path = source / kv.SCOPE[0]
+    body = (f"rows = {initial}\n        alias = {call}\n"
+            f"        if {guard}:\n            self.external.send(rows)")
+    path.write_text(path.read_text().replace("return blocks", body))
+    shutil.copyfile(path, project / "kv_cache" / path.name)
+    edit(project, "scheduler", f"alias = {call}", f"alias = list({call})\n        {write}")
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    edit(project, "scheduler", f"list({call})", call)
+    assert_stops_before_replay(source, project, tmp_path, monkeypatch,
+                               reason="unverified host call guard")
+
+
+def test_opaque_result_does_not_link_independent_arguments(trees):
+    source, project = trees
+    path = source / kv.SCOPE[0]
+    body = ("rows = []\n        other = []\n        alias = external(other, rows)\n"
+            "        if rows:\n            self.external.send(rows)")
+    path.write_text(path.read_text().replace("return blocks", body))
+    shutil.copyfile(path, project / "kv_cache" / path.name)
+    edit(project, "scheduler", "if rows:", "other += [1]\n        if rows:")
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+
+
+@pytest.mark.parametrize("write", ["items[:] = [1]", "items += [1]"])
+def test_changed_helper_write_depends_on_argument_identity(trees, tmp_path, monkeypatch, write):
+    source, project = trees
+    path = source / kv.SCOPE[0]
+    body = ("rows = []\n        self.populate(rows)\n"
+            "        if rows:\n            self.external.send(rows)")
+    path.write_text(path.read_text().replace("return blocks", body)
+                    + "    def populate(self, items):\n        pass\n")
+    shutil.copyfile(path, project / "kv_cache" / path.name)
+    edit(project, "scheduler", "pass", write)
+    assert_stops_before_replay(source, project, tmp_path, monkeypatch,
+                               reason="unverified host call guard")
+    for file in (path, project / "kv_cache" / path.name):
+        file.write_text(file.read_text().replace("populate(rows)", "populate(list(rows))"))
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
 
 
 @pytest.mark.parametrize("edit_body", [
@@ -261,6 +316,33 @@ def test_changed_predicate_cannot_enable_an_inherited_call(trees, tmp_path, monk
     shutil.copyfile(path, project / "kv_cache" / path.name)
     edit(project, "scheduler", "flag = False", "flag = True")
     assert_stops_before_replay(source, project, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("guard", ["self.enabled()", "ready"])
+@pytest.mark.parametrize("module", ["scheduler", "kv_cache_manager"])
+@pytest.mark.parametrize("leaf", [
+    "return False", "if False:\n            return True\n        return False",
+])
+def test_changed_predicate_propagates_through_unchanged_wrappers(
+    trees, tmp_path, monkeypatch, guard, module, leaf,
+):
+    source, project = trees
+    path = source / kv.SCOPE[0]
+    peer = "self" if module == "scheduler" else "self.manager"
+    body = ("ready = self.enabled()\n        " if guard == "ready" else "")
+    body += f"if {guard}:\n            self.external.send(blocks)"
+    path.write_text(path.read_text().replace("return blocks", body)
+                    + "    def enabled(self):\n        return self.wrapper()\n"
+                    + f"    def wrapper(self):\n        return {peer}.predicate()\n")
+    target = source / next(name for name in kv.SCOPE if Path(name).stem == module)
+    target.write_text(target.read_text() + f"    def predicate(self):\n        {leaf}\n")
+    for file in {path, target}:
+        shutil.copyfile(file, project / "kv_cache" / file.name)
+    edit(project, "scheduler", "if " + guard, "unused = 0\n        if " + guard)
+    assert kv.admit(source, project)
+    edit(project, module, leaf, leaf.replace("False", "True", 1))
+    assert_stops_before_replay(source, project, tmp_path, monkeypatch,
+                               reason="unverified host call guard")
 
 
 @pytest.mark.parametrize("before,after", [

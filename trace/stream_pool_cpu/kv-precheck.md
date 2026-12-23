@@ -94,10 +94,15 @@ Matching a call's text and receiver is insufficient. An earlier return,
 a loop source or a write through a shared collection can change whether
 the call executes. The check compares the inputs to those conditions,
 including writes through aliases and results of existing and new helpers.
-It revisits callers of edited methods even when their text is unchanged.
+It follows the reverse call graph across intermediate helpers before
+checking the callers, including unchanged methods and recursive groups.
 Straight-line helper results can establish an independent copy. An
-unresolved result retains possible argument aliases. A shallow copy
-can still share its elements.
+unresolved inherited call can return its receiver or an argument. Writes
+through its result, including augmented assignments and subscript stores,
+can therefore change a later guard. The check traces each write to possible
+origins and then to other references to those origins. Passing two inputs
+to the same call does not establish that the inputs alias one another.
+A shallow copy can still share its elements.
 
 An unknown target or an unverified entry condition stops S0 before inventory,
 isolation probes or either replay. The controller records `INCONCLUSIVE`
