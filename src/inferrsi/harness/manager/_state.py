@@ -26,7 +26,7 @@ from ..indexer import find as indexer_find
 from ..indexer import ranking as indexer_ranking
 from ..indexer import read as indexer_read
 from ..indexer import refs as indexer_refs
-from ..records import decision_capture, knowledge_capture, service_io
+from ..records import agent_trace, decision_capture, knowledge_capture, service_io
 from ..records.artifact_primitives import digest, file_lock, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
 from ..records.box_transactions import AttemptTransactions
@@ -2167,6 +2167,8 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
         if static_round.has_check(pending):
             static_round.retain_record(root, pending)
             return status(root)
+        if not final:
+            agent_trace.observe_evaluation_start(root, attempt_id)
         try:
             execution = execute(root, directory, plan, deadline)
         except (Exception, SystemExit) as error:
@@ -3346,6 +3348,8 @@ def _service_execute(
                 "assessment": evaluator.service_assessment("INCONCLUSIVE", reason),
                 "cleanup_verified": True, "elapsed_seconds": 0,
             }
+        if not pending.get("async_round"):
+            agent_trace.observe_evaluation_start(root, pending["attempt_id"])
         if plan.get("box_round"):
             from . import _service_box
 

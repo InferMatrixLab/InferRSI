@@ -27,6 +27,29 @@ For authoring, see [preview a local Knowledge contribution](knowledge/knowledge-
 
 ## Intent map
 
+For autonomous orchestration set both `INFERRSI_AGENT_GUIDANCE=1` and
+`INFERRSI_AGENT_TRACE=1` on each invocation for that task. With guidance
+alone the [component view](plugins/runtime-protocol.md#optimization-components)
+retains its original status-only hints and never enables automatic recording.
+
+Use
+[`trace decision`, `trace span-start`, `trace span-end` and `trace artifact`](../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md)
+for opt-in local observations in `<session>/agent_trace.jsonl`. Each event is a
+validated, bounded line. These writes are outside the experiment ledger and do not spend
+rounds, approve access, change state or override evidence. Keep the session
+private. With both settings, the shared Case Trace includes Agent activity in
+`cases[].extensions.agent_trace` and shows it alongside Search Path and Task Profile.
+The optional journal stays out of `feedback.json`, scoring and selection.
+The next managed refresh incorporates new activity. To view later manual
+events immediately, use `dashboard --input DIR` with both settings.
+A prior trace, manual event or work ID never switches modes.
+Automatic observations are best effort. Missing events may reflect incomplete capture.
+Read `trace report --session DIR` offline to compare declared spans with recorded
+experiment windows. Inspect `overlap_intervals` for simultaneous work IDs and
+attempt IDs. The totals count each instant once even when several actors were
+active. A missing interval is not evidence that the agent was idle.
+The fixed-attempt `trace --record-ref` interface is unchanged.
+
 Use `find "<question>"` to look up inference knowledge. If a relevant hit
 includes `read_args`, pass them unchanged to `inferrsi` to open the body.
 If they are absent, check the hit's limitations and any `unreadable` reason
