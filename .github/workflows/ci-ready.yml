@@ -104,7 +104,7 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.10", "3.11"]
-        shard: [apps, runtime, other]
+        shard: [a, b, c, d, e, f, g, h]
     runs-on: ubuntu-latest
     # Bound runaway shards independently of the required checks.
     timeout-minutes: ${{ (matrix.python == '3.10' || matrix.python == '3.11') && 40 || 30 }}
@@ -135,7 +135,7 @@ jobs:
           READY_SHARD: ${{ matrix.shard }}
         run: >-
           python -m pytest -p tests.repository.ready_shards --ready-shard "$READY_SHARD"
-          -rs -n 4 --maxschedchunk=8 --durations=30 -m "not serial" --deselect
+          -rs -n 4 --maxschedchunk=2 --durations=30 -m "not serial" --deselect
           tests/repository/test_architecture_anchors.py::test_architecture_anchors_resolve_to_existing_sources_and_checks
           --junitxml="$RUNNER_TEMP/pytest-parallel.xml"
           2>&1 | tee "$RUNNER_TEMP/pytest-parallel.log"
