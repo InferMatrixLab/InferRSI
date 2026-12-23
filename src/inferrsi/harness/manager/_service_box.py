@@ -27,6 +27,7 @@ from ..executor.serving.box_search import (
     qualified_runtime_box_adapter,
 )
 from ..records.atomic_json import atomic_write_json
+from . import _service_stages
 
 
 def execute(
@@ -92,7 +93,9 @@ def execute(
                 record = {**pending, "execution": result, "assessment": result["assessment"]}
                 selected = (
                     record["assessment"]["verdict"] == "PASS"
-                    and not evaluator.service_settlement_reason(root, plan, state, record)
+                    and not evaluator.service_settlement_reason(
+                        root, plan, state, record, operator=_service_stages.operator_verifier(plan),
+                    )
                     and _service_round_choice(plan, state, record)[1]
                 )
                 if selected or not resident_cold:

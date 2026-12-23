@@ -332,6 +332,13 @@ Keep the existing four lanes:
 | [Merge](../.github/workflows/ci-merge.yml) | Manifest check and lightweight CPU smoke on main |
 | [Nightly](../.github/workflows/ci-nightly.yml) | Scheduled lint/tests, evidence layout and label drift |
 
+On draft PRs the Ready workflow defers parallel pytest and both downstream
+full checks. A skipped draft job uses a different name so it cannot satisfy
+either required `full-check` context. Wheel checks, PR references, knowledge
+checks and advisory hosts still run. Marking the PR ready starts a fresh run,
+including all pytest groups and both required full checks. The same gates run
+for new commits on reviewable PRs, reopened reviewable PRs and merge groups.
+
 Ready CI builds the source distribution and wheel, installs the core wheel
 without extras in a fresh virtual environment, and runs
 `tests/repository/check_installed.py` outside the checkout with `PYTHONPATH` unset and Python
@@ -341,13 +348,35 @@ The ready test and installed-package jobs cover the declared minimum Python
 3.10 alongside Python 3.11. This matrix does not certify later Python releases
 or accelerator runtime compatibility.
 
-Ready runs parallel pytest in three module groups per Python version. Each
+Each required Ready `installed-package` job also grades the pinned Φ-Bench
+CPU task in parallel with the pytest shards. After the isolated wheel smoke
+step, the grader uses a separate development environment. Both Python
+versions must execute and pass the task. The combined job has a 40-minute
+timeout. A hard timeout can prevent upload of the grading artifacts.
+
+Ready runs parallel pytest in eight module groups per Python version.
+The [partition helper](../tests/repository/ready_shards.py) assigns whole files
+by sorted path. Each boundary starts the next group, even if the named file is
+renamed or removed. To rebalance, sum JUnit case times per module, take the
+median across recent runs of both interpreters, then cut the sorted list near
+equal cumulative weights. Check the busiest group on separate runs.
+
+Workers skip other groups' `test_*.py` files before import, then filter collected
+node IDs to cover custom file names. The reference collection has no filter
+for groups. Each
 `ready-pytest-<python>-parallel-<group>` artifact contains JUnit and log output,
 plus the finished node IDs on success. The two required `full-check` jobs wait
 for the entire matrix. Each compares its interpreter's reports with a fresh
 unsharded collection, rejects missing, repeated or misplaced items and runs the
 serial suite on its own runner. The separate architecture check remains advisory.
 This trades extra runner starts and collection work for shorter elapsed time.
+
+The reference collection and serial pass use native Python assertions with
+`PYTHONOPTIMIZE=0`. Both passes import the full suite, so enabling pytest's
+assertion rewriting in either one would rewrite every test module on the
+summary runner. Serial failures retain the traceback and explicit assertion
+messages. To see pytest's expanded comparisons, rerun `pytest -m serial`
+locally. Parallel workers keep the default assertion rewriting.
 
 The ready `host-compatibility` jobs on Windows and macOS are **advisory and
 non-blocking**. They continue to run the selected host tests and installed-wheel

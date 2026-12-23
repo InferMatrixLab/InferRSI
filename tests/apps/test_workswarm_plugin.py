@@ -265,6 +265,7 @@ def test_version_stamp_keeps_canonical_inputs_unchanged(tmp_path):
                  "plugins/workswarm/inferrsi/tools/runtime_info_tool.py",
                  "plugins/workswarm/inferrsi/tools/knowledge_tool.py",
                  "plugins/inferrsi/skills/inferrsi/references/optimization-components.md",
+                 "plugins/inferrsi/skills/inferrsi/references/agent-trace.md",
                  "plugins/inferrsi/skills/inferrsi-feedback/SKILL.md",
                  *(f"tools/evidence/{file}" for file in FEEDBACK_SCRIPTS),
                  "plugins/inferrsi/skills/inferrsi/scripts/inferrsi.py", "LICENSE"):

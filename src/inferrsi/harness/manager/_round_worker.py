@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ..executor import TaskProtocolError, _git_worker, _service_snapshot_git, candidates
 from ..executor._ordinary import validate_frozen_files
-from ..records import service_io
+from ..records import agent_trace, service_io
 from ..records.artifact_primitives import file_lock
 from ..records.atomic_json import durable_write_json
 
@@ -144,6 +144,8 @@ def _execute(root, directory, plan, state, pending, deadline):
             validate_frozen_files(root / "frozen", plan["frozen_files"])
         if time.time() >= deadline:
             return EXPIRED
+        if not service and pending["kind"] == "round" and not pending.get("reference_block_reason"):
+            agent_trace.observe_evaluation_start(root, pending["attempt_id"])
         if service:
             from ._state import _service_execute
 

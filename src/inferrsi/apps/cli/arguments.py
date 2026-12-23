@@ -20,6 +20,7 @@ from pathlib import Path
 
 from ... import __version__
 from ...contracts import RunSpec
+from ...harness.records import agent_trace
 from ...knowledge.atomic.read_contract import DECISION_PURPOSES
 from ...knowledge.atomic.source_catalog import (
     BACKENDS,
@@ -93,7 +94,7 @@ def _fixed_attempt_args(
         else:
             source.add_argument(legacy_flag)
     source.add_argument(
-        "--record-ref", type=Path, required=legacy_flag is None,
+        "--record-ref", type=Path,
         help="JSON file containing a RecordRef",
     )
     parser.add_argument("--storage-config", type=Path, help="Trusted storage config JSON")
@@ -245,7 +246,8 @@ def _optimization_start(start, *, project):
                                 "by the quality script")
         start.add_argument("--quality-order", choices=("before_performance", "after_performance"),
                            default="before_performance",
-                           help="AB/BA only: skip expensive quality when performance cannot pass")
+                           help="One-shot projects: check quality after sampling each side "
+                                "in sequential mode, or only after a performance pass in AB/BA")
         start.add_argument("--direction", choices=("minimize", "maximize"))
         start.add_argument("--min-improvement-pct", type=float)
         start.add_argument("--repetitions", type=int)
@@ -326,7 +328,18 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
     if typed_start:
         sources = start.add_subparsers(dest="session_source", required=True)
         _optimization_start(sources.add_parser("project"), project=True)
-        _optimization_start(sources.add_parser("benchmark"), project=False)
+        benchmark = sources.add_parser("benchmark")
+        _optimization_start(benchmark, project=False)
+        benchmark.add_argument(
+            "--research-subagents", action="store_true",
+            help="Freeze permission for isolated read-only research in an autonomous benchmark. "
+                 "Requires separate host authorization and isolation. No automatic dispatch.",
+        )
+        benchmark.add_argument(
+            "--candidate-subagents", action="store_true",
+            help="Allow isolated candidate drafts. Requires host-enforced write isolation "
+                 "and owner review. Does not grant research or submit permission.",
+        )
     else:
         _optimization_start(start, project=project)
     actions = ("status", "diagnose", "round", "final", "recover")
@@ -341,10 +354,18 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             "baseline", "refresh-references", "resume", "profile", "screen-candidates", "wait",
         )
     for name in actions:
-        stage = stages.add_parser(name)
+        if name == "round" and agent_trace.enabled():
+            stage = stages.add_parser(name, description=(
+                "Before blocking, consider independent work on earlier evidence or an "
+                "isolated draft. Keep the submitted files fixed. Observe all task restrictions."
+            ))
+        else:
+            stage = stages.add_parser(name)
         stage.set_defaults(session_action=name)
         stage.add_argument("--session", "--directory", dest="session", type=Path, required=True)
         if name == "status":
+            if agent_trace.enabled():
+                stage.add_argument("--attempt", help="Bind optional progress hints to this attempt")
             stage.add_argument("--round-receipt", type=int, metavar="N",
                                help="Read the verified submission receipt for completed round N")
         if name == "profile":
@@ -723,6 +744,47 @@ def _session_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentPa
     return root
 
 
+def _trace_arguments(commands) -> None:
+    trace = commands.add_parser(
+        "trace", help="Inspect a RecordRef or trace managed session work",
+        description="Record decisions, work and outcomes in an existing managed session. "
+                    "Automatic observation requires INFERRSI_AGENT_GUIDANCE=1 and "
+                    "INFERRSI_AGENT_TRACE=1. Set "
+                    "INFERRSI_TRACE_WORK_ID to link calls to a work item. "
+                    "Use --record-ref with --storage-config to inspect a fixed attempt.",
+    )
+    _fixed_attempt_args(trace)
+    actions = trace.add_subparsers(dest="trace_action")
+    descriptions = {
+        "decision": "Record how to handle a work item and why",
+        "span_start": "Start a work, wait or control span with a unique span ID",
+        "span_end": "Close a span using its original IDs and recheck an opted-in evaluation",
+        "artifact": "Record whether the work item's output was used",
+    }
+    for event_type, fields in agent_trace.MANUAL_FIELDS.items():
+        action = actions.add_parser(
+            event_type.replace("_", "-"), help=descriptions[event_type],
+            description="Record a single observation. "
+                        "Use non-sensitive IDs and reason codes (letter first, then letters, "
+                        "digits, '-' or '_', up to 48 characters).",
+        )
+        action.add_argument("--session", type=Path, required=True)
+        action.add_argument("--attempt", help="Optional exact attempt ID for this work")
+        for field, choices in fields.items():
+            action.add_argument(
+                "--" + field.replace("_", "-"), choices=choices, required=field != "kind",
+                default="work" if field == "kind" else None,
+            )
+    report = actions.add_parser("report", help="Summarize recorded session work without writing")
+    report.add_argument("--session", type=Path, required=True)
+
+
+def _trace_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentParser:
+    root, commands = _parser_root(entry_protocol=entry_protocol, selective=True)
+    _trace_arguments(commands)
+    return root
+
+
 def _stream_pool_parser(
     *, entry_protocol: str | None = None, action: str | None = None
 ) -> argparse.ArgumentParser:
@@ -768,14 +830,16 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         parser_class=parser_class, historical=historical, entry_protocol=entry_protocol,
     )
     from ..workflows.video_quality import register as add_video_quality_parser
+    from .corsi import add_parser as add_corsi_parser
     from .evaluate import add_parser as add_evaluate_parser
     from .profile import add_parser as add_profile_parser
 
     add_profile_parser(commands)
+    add_corsi_parser(commands)
     add_evaluate_parser(commands)
     add_video_quality_parser(commands)
     _search_arguments(commands)
-    mindie = commands.add_parser("mindie", help="Use project-approved, local MindIE knowledge")
+    mindie = commands.add_parser("mindie", help="Offline predictions and approved MindIE knowledge")
     mindie_actions = mindie.add_subparsers(dest="mindie_action", required=True)
     enable = mindie_actions.add_parser("enable", help="Approve a MindIE domain for this checkout")
     enable.add_argument("--domain", default="operators")
@@ -794,6 +858,10 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     mindie_actions.add_parser("disable", help="Revoke the project grant")
     mindie_actions.add_parser("describe", help="Discover read tools for the current project")
     mindie_actions.add_parser("serve", help="Expose the approved read tools over stdio MCP")
+    if not historical:
+        from .mindie import add_prediction_actions
+
+        add_prediction_actions(mindie_actions)
     for action in (("query", "explain") if historical else ()):
         read = mindie_actions.add_parser(action, help=f"Run a MindIE {action} and keep a receipt")
         read.add_argument("--input", type=Path, required=True, help="JSON tool arguments")
@@ -1464,8 +1532,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
             child.add_argument("--output", type=Path, help="HTML output for a fixed RecordRef")
         child.add_argument("--output-dir", default="runs")
 
-    trace = commands.add_parser("trace", help="Read recorded steps, checks and errors")
-    _fixed_attempt_args(trace)
+    _trace_arguments(commands)
 
     delivery = commands.add_parser("export", help="Export retained results without remeasurement")
     delivery.add_argument("--input", type=Path, required=True, help="Campaign, run or record JSON")
@@ -1752,6 +1819,17 @@ def _session_arguments(commands) -> None:
     session = commands.add_parser("session", help="Run a managed project or benchmark session")
     stages = session.add_subparsers(dest="session_action", required=True)
     _optimization_actions(stages, project=True, typed_start=True)
+    draft = stages.add_parser("draft", help="Review isolated benchmark candidate changes")
+    operations = draft.add_subparsers(dest="operation", required=True)
+    for name in ("prepare", "review", "accept", "discard"):
+        stage = operations.add_parser(name, allow_abbrev=False)
+        stage.add_argument("--session", type=Path, required=True)
+        stage.add_argument("--work-id", required=True)
+        if name == "accept":
+            stage.add_argument("--review-sha256", required=True)
+        if name != "review":
+            stage.add_argument("--reason", required=True, help="Short non-sensitive reason code")
+
     ticket = stages.add_parser("indexer-ticket", help="Operate on a delegated local Find ticket")
     ticket.add_argument("operation", choices=("prepare", "commit", "cancel"))
     ticket.add_argument("--session", type=Path, required=True)
@@ -1770,8 +1848,11 @@ def _session_arguments(commands) -> None:
                          "base URL (requires --model)")
     consult.add_argument("--api-key-env", help="Credential variable for HTTPS endpoints "
                          "(default: OPENAI_API_KEY)")
-    consult.add_argument("--limit", type=int, default=20,
-                         help="Maximum Find hits per query (1 to 20, default 20)")
+    consult.add_argument("--search-mode", choices=("find", "ripgrep"), default="find",
+                         help="Rank with Find (default) or refine up to three literal body "
+                         "searches with rg (shortlist only)")
+    consult.add_argument("--limit", type=int,
+                         help="Hits per search (1 to 20, default 20 for Find or 12 for ripgrep)")
     consult.add_argument("--advice", action="store_true",
                          help="Read one source and return a suggestion with a verified quote")
 

@@ -7,6 +7,7 @@ import json
 import os
 import sqlite3
 import sys
+import uuid
 import warnings
 from contextlib import suppress
 from dataclasses import fields, replace
@@ -16,6 +17,7 @@ from pathlib import Path
 from time import perf_counter_ns
 
 from ...contracts.runspec import revision_matches as _revision_matches
+from ...harness.records import agent_trace
 from ...harness.records.knowledge_capture import empty_collect_summary
 from ...knowledge.atomic.knowledge_operations import KnowledgeReader
 from ...knowledge.atomic.source_catalog import BACKENDS, get_knowledge, list_knowledge
@@ -28,6 +30,7 @@ from .arguments import (
     _read_parser,
     _session_parser,
     _stream_pool_parser,
+    _trace_parser,
     command_parser,
     device_ids,
     make_spec,
@@ -253,7 +256,7 @@ def run_find(args, *, bundled_seal: str | None = None, standalone: bool = True):
     )
 
 
-def _session_find(args):
+def _session_find(args, *, search_mode="find"):
     from ..workflows.session_knowledge import find_in_session
     from .atomic_knowledge import AtomicKnowledgeCLI, decision_query
 
@@ -269,6 +272,8 @@ def _session_find(args):
         "explain": args.explain, "no_external": args.no_external,
         "revisions": _revisions(args.revisions or []),
     }
+    if search_mode != "find":
+        options["search_mode"] = search_mode
     if decision := decision_query(args):
         if args.skill_root or args.store or options["revisions"]:
             raise ValueError("Session decisions require the installed generation")
@@ -296,21 +301,28 @@ def _session_read(args):
 
 
 def _session_assist(args, argument_parser):
+    import shutil
+
     from ...harness.manager import consult_session
     from ...knowledge.atomic.knowledge_find import require_find_limit
     from ..integrations.session_assist import make_provider
 
+    if args.search_mode == "ripgrep" and shutil.which("rg") is None:
+        raise ValueError("Install ripgrep (rg on PATH) before requesting a literal search")
     provider = make_provider(model=args.model, effort=args.effort, base_url=args.provider_base_url,
                              api_key_env=args.api_key_env)
 
-    require_find_limit(args.limit)
-    if args.limit > 20:
+    limit = args.limit
+    if limit is None:
+        limit = 12 if args.search_mode == "ripgrep" else 20
+    require_find_limit(limit)
+    if limit > 20:
         raise ValueError("Knowledge consultation allows at most 20 hits per query")
 
-    def find(session, query):
-        argv = ["find", "--session", str(session), "--no-external", "--limit", str(args.limit),
+    def find(session, query, **options):
+        argv = ["find", "--session", str(session), "--no-external", "--limit", str(limit),
                 "--", query]
-        return _session_find(argument_parser.parse_args(argv))
+        return _session_find(argument_parser.parse_args(argv), **options)
 
     def read(argv):
         # Manager selects from the pinned Read arguments emitted by this session's Find.
@@ -319,7 +331,7 @@ def _session_assist(args, argument_parser):
         return _session_read(argument_parser.parse_args(argv))
 
     return consult_session(args.session, args.question, provider=provider, find=find, read=read,
-                           advice=args.advice)
+                           advice=args.advice, search_mode=args.search_mode)
 
 
 def _session_request(args):
@@ -478,9 +490,21 @@ def _refresh_trace(args, action, start, *, reference=None):
             args.session, reference
         ):
             return
+        if hasattr(args, "_pending_trace"):
+            args._pending_trace = (args.session, action, start, end)
+            return
+    except Exception:
+        with suppress(OSError, ValueError):
+            print("InferRSI: local trace unavailable. Session outcome preserved.", file=sys.stderr)
+        return
+    _publish_trace(args.session, action, start, end)
+
+
+def _publish_trace(session, action, start, end):
+    try:
         from ..views.trace_review import refresh
 
-        refresh(args.session, action, start, end)
+        refresh(session, action, start, end)
     except Exception:
         with suppress(OSError, ValueError):
             print("InferRSI: local trace unavailable. Session outcome preserved.", file=sys.stderr)
@@ -503,17 +527,101 @@ def _session_command(args) -> int:
     if args.session_action not in {"status", "wait"}:
         _refresh_trace(args, args.session_action, started)
     view = after_final(args, result)
-    if args.command == "session" and args.session_action == "status" and args.round_receipt is None:
-        from .plugin import components_enabled
+    try:
+        if agent_trace.enabled():
+            from .orchestration import present
 
-        if components_enabled():
-            from .guidance import present
+            view = present(args, view)
+        elif (args.command == "session" and args.session_action == "status"
+              and args.round_receipt is None):
+            from .plugin import components_enabled
 
-            view = present(args.session, view)
+            if components_enabled():
+                from .guidance import present
+
+                view = present(args.session, view)
+    except Exception:
+        with suppress(OSError, ValueError):
+            print("InferRSI: guidance unavailable. Session outcome preserved.", file=sys.stderr)
     _print(view)
     if args.command == "session" and "exit_code" in result:
         return result["exit_code"]
     return 2 if result.get("state") == "blocked" else 0
+
+
+def _trace_command(args) -> int:
+    if args.trace_action is None:
+        if args.record_ref is None:
+            raise ValueError("trace requires a session action or --record-ref")
+        return _fixed_attempt_command(args)
+    if any((args.record_ref, args.storage_config, args.assessment_ref)):
+        raise ValueError("Session trace actions cannot be combined with fixed record options")
+    if args.trace_action == "report":
+        from ..views.agent_trace import agent_trace_report
+
+        _print(agent_trace_report(args.session))
+    else:
+        kind = args.trace_action.replace("-", "_")
+        fields = {key: getattr(args, key) for key in agent_trace.MANUAL_FIELDS[kind]}
+        if args.attempt:
+            fields["attempt_id"] = args.attempt
+        event = agent_trace.record_event(args.session, kind, **fields)
+        receipt = {"event_id": event["event_id"], "time": event["time"]}
+        if kind == "span_end":
+            from .orchestration import present_work_end
+
+            receipt = present_work_end(args.session, event, receipt)
+        _print(receipt, compact=True)
+    return 0
+
+
+def _observed_command(args, execute) -> int:
+    """Only observe parsed, opted-in session operations. Never retain argv or output."""
+    if not agent_trace.enabled():
+        return execute()
+    session = getattr(args, "session", None)
+    command = args.command
+    if command in ("session", "benchmarks") and hasattr(args, "session_action"):
+        prefix = "benchmarks session" if command == "benchmarks" else "session"
+        command = f"{prefix} {args.session_action}"
+        if args.session_action == "indexer-ticket":
+            command += f" {args.operation}"
+        elif args.session_action == "assist":
+            command += f" {args.assist_role}"
+    if command == "profile":
+        command = f"profile {args.profile_action}"
+        session = getattr(args, "directory", None)
+    if command == "knowledge" and args.knowledge_action == "directory":
+        command = "knowledge cite" if args.cite is not None else "knowledge directory"
+    if session is None or command not in agent_trace.CLI_COMMANDS:
+        return execute()
+    try:
+        context = {"command": command, "call_id": uuid.uuid4().hex}
+        work_id = os.getenv("INFERRSI_TRACE_WORK_ID")
+        if agent_trace.valid_code(work_id):
+            context["work_id"] = work_id
+        agent_trace.record_event(session, "cli_start", **context)
+    except Exception:
+        return execute()
+    args._pending_trace = None
+    code = 1
+    try:
+        code = execute()
+        return code
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 1
+        raise
+    finally:
+        try:
+            agent_trace.record_event(
+                session, "cli_end", **context,
+                status="ok" if code == 0 else "error", exit_code=code,
+            )
+        except Exception:
+            pass
+        pending = vars(args).pop("_pending_trace", None)
+        if pending:
+            _publish_trace(*pending)
 
 
 def _fixed_attempt_command(args) -> int:
@@ -960,6 +1068,8 @@ def main(
         build_parser = _read_parser
     elif argv and argv[0] == "session":
         build_parser = _session_parser
+    elif argv and argv[0] == "trace":
+        build_parser = _trace_parser
     elif argv and argv[0] == "stream-pool":
         build_parser = partial(_stream_pool_parser, action=argv[1] if len(argv) > 1 else None)
     argument_parser = build_parser(entry_protocol=entry_protocol)
@@ -989,6 +1099,21 @@ def main(
         if args.command in ("collect", "context"):
             message += ". Use find QUERY to search for material"
         argument_parser.error(message)
+    invoked = args.command == "plugin" and args.plugin_action == "invoke"
+    if invoked:
+        from .operation_modes import prepare_invocation
+
+        try:
+            args = prepare_invocation(args, argument_parser, bundle_identity)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            argument_parser.error(str(exc))
+    return _observed_command(args, lambda: _dispatch(
+        args, argument_parser, argv, entry_protocol, bundled_seal, bundle_identity, invoked=invoked,
+    ))
+
+
+def _dispatch(args, argument_parser, argv, entry_protocol, bundled_seal, bundle_identity,
+              *, invoked: bool) -> int:
     task = None
     if args.command == "task" and args.task_action == "preview":
         if args.stdin:
@@ -1017,11 +1142,6 @@ def main(
 
             _print(run_fixture(args.pool_root, args.fixture))
             return 0
-        invoked = args.command == "plugin" and args.plugin_action == "invoke"
-        if invoked:
-            from .operation_modes import prepare_invocation
-
-            args = prepare_invocation(args, argument_parser, bundle_identity)
         standalone = (not invoked and entry_protocol is None and bundle_identity is None
                       and bundled_seal is None)
         if (args.command in {"find", "read", "knowledge", "catalog-select", "collect", "context"}
@@ -1065,6 +1185,10 @@ def main(
 
             _print(report(args))
             return 0
+        if args.command == "corsi":
+            from .corsi import dispatch
+
+            return dispatch(args)
         if args.command == "evaluate":
             from .evaluate import dispatch
 
@@ -1092,6 +1216,12 @@ def main(
             _print(result)
             return 0
         if args.command == "mindie":
+            if args.mindie_action in {"request", "bind", "import"}:
+                from .mindie import prediction_action
+
+                _print(prediction_action(args))
+                return 0
+
             from ..integrations.mindie.project import dispatch
 
             result = dispatch(args)
@@ -1674,7 +1804,9 @@ def main(
             else:
                 print(text, end="")
             return 0
-        if args.command in ("status", "report", "dashboard", "trace"):
+        if args.command == "trace":
+            return _trace_command(args)
+        if args.command in ("status", "report", "dashboard"):
             if args.record_ref is not None:
                 return _fixed_attempt_command(args)
             if args.storage_config is not None or args.assessment_ref is not None:
@@ -1707,6 +1839,15 @@ def main(
             return 0
 
         if args.command == "session":
+            if args.session_action == "draft":
+                from ...harness.manager import candidate_draft
+
+                _print(candidate_draft(
+                    args.session, args.operation, args.work_id,
+                    reason=getattr(args, "reason", None),
+                    review_sha256=getattr(args, "review_sha256", None),
+                ))
+                return 0
             if args.session_action == "indexer-ticket":
                 from ..workflows.delegated_find import ticket_command
 

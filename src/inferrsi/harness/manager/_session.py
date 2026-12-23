@@ -5,6 +5,7 @@ projects and all subsequent operations use Harness and the retained inputs.
 """
 
 import json
+import os
 import shlex
 import sys
 import warnings
@@ -12,7 +13,7 @@ from collections.abc import Mapping
 from functools import partial
 from pathlib import Path
 
-from ..records import service_io
+from ..records import agent_trace, service_io
 from . import _direction_policy as direction_policy
 from ._requests import (
     ScreenServiceCandidates,
@@ -67,8 +68,8 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
     managed = request.evaluation_config is not None
     if request.quality_order not in ("before_performance", "after_performance"):
         raise ValueError("Choose a supported quality order")
-    if request.quality_order == "after_performance" and (comparison != "abba" or managed):
-        raise ValueError("Quality after performance currently requires one-shot AB/BA")
+    if request.quality_order == "after_performance" and managed:
+        raise ValueError("Quality after performance requires a one-shot project")
     if managed and request.device_scope is not None:
         raise ValueError("Declare device scope in the evaluation config conditions")
     if comparison == "abba" and managed:
@@ -118,9 +119,27 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
             validate_reference_guard(raw, allow_disabled_without_intake=True))
 
 
+def delegation_host_available(*, benchmark: bool) -> bool:
+    """Check live host prerequisites only. A benchmark also needs its frozen grant."""
+    return (os.getenv("INFERRSI_AGENT_TASK_DELEGATION") == "1"
+            and os.getenv("INFERRSI_AGENT_ISOLATED") == "1"
+            and (not benchmark or agent_trace.enabled()))
+
+
+def draft_host_available() -> bool:
+    return (delegation_host_available(benchmark=True)
+            and os.getenv("INFERRSI_AGENT_DRAFT_ISOLATED") == "1")
+
+
+def require_draft_host() -> None:
+    if not draft_host_available():
+        raise ValueError("--candidate-subagents requires autonomous guidance, Trace, "
+                         "explicit host permission and isolated candidate writes")
+
+
 def run_session(
     request: SessionRequest, *, ranking_policy_for, assess_packaged,
-    task_source: Path | None = None,
+    task_source: Path | None = None, shared_resources: tuple[Path, ...] = (),
     knowledge_reader=None, assemble_text=None,
     external_knowledge=None, external_provider=None,
     external_project=None, external_provider_for=None, report_metadata=None,
@@ -138,6 +157,15 @@ def run_session(
     root = request.session.resolve()
     if isinstance(request, (StartProjectSession, StartBenchmarkSession)):
         project = isinstance(request, StartProjectSession)
+        if not project:
+            for field in ("research_subagents", "candidate_subagents"):
+                if type(getattr(request, field)) is not bool:
+                    raise ValueError(f"Expected a boolean {field} setting")
+            if request.research_subagents and not delegation_host_available(benchmark=True):
+                raise ValueError("--research-subagents requires autonomous guidance, Trace, "
+                                 "explicit host permission and isolation")
+            if request.candidate_subagents:
+                require_draft_host()
         static_check = configuration(
             request.candidate_static_check,
             request.static_check_timeout_seconds,
@@ -341,7 +369,8 @@ def run_session(
             if task_source is None:
                 raise ValueError("A resolved task resource directory is required to start")
             settings = prepare_task_protocol(
-                task_source, root / "frozen", shlex.split(request.evaluation_args)
+                task_source, root / "frozen", shlex.split(request.evaluation_args),
+                shared_resources=shared_resources,
             )
             (root / "work").mkdir()
             (root / "work/candidate.py").write_bytes((root / "frozen/baseline.py").read_bytes())
@@ -362,6 +391,10 @@ def run_session(
                 "runtime_identity": session_runtime_identity(), **candidate, **settings,
                 **static_settings}
         plan["comparison"] = {"protocol": comparison}
+        if not project and request.research_subagents:
+            plan["research_subagents"] = True
+        if not project and request.candidate_subagents:
+            plan["candidate_subagents"] = True
         if guard is not None:
             plan["comparison"]["reference_guard"] = guard
         elif project:

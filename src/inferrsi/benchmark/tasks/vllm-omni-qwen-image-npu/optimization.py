@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+import runpy
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -28,8 +29,8 @@ def read_patch(path):
     raise ValueError("Expected a Git patch encoded as one string literal")
 
 
-def invalid_patch_result(candidate):
-    return {"status": "candidate_failure", "verdict": "FAIL", "reason": "invalid_patch_encoding",
+def rejection(candidate, reason):
+    return {"status": "candidate_failure", "verdict": "FAIL", "reason": reason,
             "candidate_sha256": sha(candidate), "eligible": False, "score": None}
 
 
@@ -37,6 +38,8 @@ def parser(*, require_reference=True):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--repo", required=True, type=Path)
     cli.add_argument("--model", required=True, type=Path)
+    cli.add_argument("--cpu-offload", action="store_true",
+                     help="Use the single-card 910B4 profile for serving and reference generation")
     cli.add_argument("--reference", required=require_reference, type=Path,
                      help="Fresh clean task output including receipt.json")
     return cli
@@ -44,10 +47,13 @@ def parser(*, require_reference=True):
 
 def validate_arguments(arguments):
     args = parser().parse_args(arguments)
-    settings = {k: str(v.resolve(strict=True)) for k, v in vars(args).items()}
+    settings = {k: str(v.resolve(strict=True)) for k, v in vars(args).items()
+                if isinstance(v, Path)}
+    if args.cpu_offload:
+        settings["cpu_offload"] = True
     if not (args.model / "model_index.json").is_file():
         raise ValueError("Missing local model")
-    baseline = inspect_ci(args.reference, baseline=True)
+    baseline = inspect_ci(args.reference, baseline=True, cpu_offload=args.cpu_offload)
     if baseline["assets"]["path"] != settings["model"]:
         raise ValueError("Reference uses another checkpoint")
     settings["reference_files"] = {name: sha(args.reference / name) for name in FILES}
@@ -57,10 +63,11 @@ def validate_arguments(arguments):
 def arguments(candidate, output, settings):
     return ["--candidate", str(candidate), "--output-dir", str(output),
             "--repo", settings["repo"], "--model", settings["model"],
-            "--reference", settings["reference"]]
+            "--reference", settings["reference"],
+            *(["--cpu-offload"] if settings.get("cpu_offload") else [])]
 
 
-def inspect_ci(root, *, baseline=False, patch=None):
+def inspect_ci(root, *, baseline=False, patch=None, cpu_offload=False):
     def load(name):
         return json.loads((root / name).read_bytes())
 
@@ -71,6 +78,14 @@ def inspect_ci(root, *, baseline=False, patch=None):
     protocol = load("performance/protocol.json")
     sources = [load(name) for name in ("performance/server.json", "accuracy/native/server.json")]
     first = sources[0]
+    if cpu_offload:
+        prefix = Path(SPEC["entrypoint"]).parent.as_posix()
+        expected = [f"M {prefix}/http_server.py", f"M {prefix}/run_reference.py"]
+        if [line.strip() for line in first["status"].splitlines()[:2]] != expected:
+            raise ValueError("Missing 910B4 harness changes")
+        engine_dirty = len(first["status"].splitlines()) > 2
+    else:
+        engine_dirty = bool(first["status"])
     if baseline:
         patch = b""
     if patch is not None:
@@ -79,12 +94,12 @@ def inspect_ci(root, *, baseline=False, patch=None):
                 or not re.fullmatch(r"[0-9a-f]{40}", receipt["tree"])
                 or receipt["files"] != {name: sha(root / name) for name in CI_FILES}
                 or receipt["checkout"] != first["checkout"] or receipt["status"] != first["status"]
-                or bool(patch) != bool(first["status"])):
+                or bool(patch) != engine_dirty):
             raise ValueError("CI evidence does not match the measured checkout")
     for source in sources:
         if source["checkout"] != first["checkout"] or source["status"] != first["status"]:
             raise ValueError("Different checkouts for timing and accuracy")
-        if source["commit"] != SPEC["revision"] or (baseline and source["status"] != ""):
+        if source["commit"] != SPEC["revision"] or (baseline and engine_dirty):
             raise ValueError("Incorrect engine revision or modified baseline")
         if source["import"] != source["checkout"] + "/vllm_omni/__init__.py":
             raise ValueError("Server imported a different engine")
@@ -95,7 +110,8 @@ def inspect_ci(root, *, baseline=False, patch=None):
                 or not cmd[9].isdigit()
                 or cmd[10:] != ["--served-model-name", SPEC["model"], "--enforce-eager",
                         "--dtype", SPEC["dtype"], "--num-gpus", "1", "--tensor-parallel-size",
-                        "1", "--usp", "1", "--max-num-seqs", "1"]):
+                        "1", "--usp", "1", "--max-num-seqs", "1",
+                        *(["--enable-cpu-offload"] if cpu_offload else [])]):
             raise ValueError("Changed serving parameters")
     p = load("performance/summary.json")
     raw = load("performance/prompts.json")
@@ -112,6 +128,8 @@ def inspect_ci(root, *, baseline=False, patch=None):
         if (row["endpoint"] != "/v1/images/generations" or row["task"] != "t2i"
                 or row["model"] != SPEC["model"]):
             raise ValueError("Changed HTTP workload")
+    if ref.get("cpu_offload", False) is not cpu_offload:
+        raise ValueError("Reference offload profile mismatch")
     if (len(manifest) != count or any(
             row["size"] != [1024, 1024] or row["mode"] != "RGBA" or row["seed"] != 42 + i
             for i, row in enumerate(manifest))):
@@ -146,20 +164,26 @@ def inspect_ci(root, *, baseline=False, patch=None):
                                                      if k != "visible_devices"}}
 
 
-def evaluate(output, candidate, settings):
+def _check_inputs(output, candidate, settings):
     for name, digest in settings["reference_files"].items():
         if sha(output / "baseline" / name) != digest:
             raise ValueError("Baseline changed after freeze")
-    before = inspect_ci(output / "baseline", baseline=True)
     patch = read_patch(candidate)
-    after = inspect_ci(output / "ci", patch=patch)
+    if (output / "engine.patch").read_bytes() != patch:
+        raise ValueError("Patch and candidate disagree")
+    return patch
+
+
+def evaluate(output, candidate, settings):
+    patch = _check_inputs(output, candidate, settings)
+    offload = settings.get("cpu_offload", False)
+    before = inspect_ci(output / "baseline", baseline=True, cpu_offload=offload)
+    after = inspect_ci(output / "ci", patch=patch, cpu_offload=offload)
     if sha(output / "ci/receipt.json") == settings["reference_files"]["receipt.json"]:
         raise ValueError("The baseline receipt cannot be reused for a retest")
     for key in ("assets", "versions", "protocol", "device"):
         if before[key] != after[key]:
             raise ValueError(f"Changed {key}")
-    if (output / "engine.patch").read_bytes() != patch:
-        raise ValueError("Patch and candidate disagree")
     base, new = before["latency_median_s"], after["latency_median_s"]
     reduction = (base - new) / base * 100
     valid = after["quality_passed"]
@@ -181,9 +205,29 @@ def assess(directory, settings, execution):
                 "reason": "missing_or_failed_ci", "score": None}
     candidate = directory / "candidate.py"
     recorded = json.loads(result.read_bytes())
+    if execution["returncode"] == 3 and execution["status"] == "failed":
+        logs = ("ci/performance/server.log", "ci/accuracy/native/server.log")
+        if ((output / "ci/receipt.json").exists()
+                or not _check_inputs(output, candidate, settings)):
+            raise ValueError("Invalid candidate failure evidence")
+        # Replay both launches from the frozen task, including any corroborating trace.
+        replay = runpy.run_path(str(Path(__file__).with_name("candidate_errors.py")))
+        expected = replay["startup_failure"](
+            output, (output / "engine.patch").read_bytes(), SPEC["scope"], logs,
+        )
+        if not expected or recorded != expected:
+            raise ValueError("Invalid candidate failure evidence")
+        files = ["result.json", "engine.patch", expected["log"],
+                 *["baseline/" + name for name in FILES]]
+        if "corroborating_log_sha256" in expected:
+            files.append(logs[0])
+        return {**rejection(candidate, "candidate_code_error"),
+                "diagnostic": recorded["diagnostic"],
+                "evidence_files": {"measurement/" + name: sha(output / name) for name in files}}
     if recorded.get("status") == "candidate_failure":
         # Only accept a rejection that can be reproduced from the exact submission.
-        if (recorded != invalid_patch_result(candidate) or execution["status"] != "failed"
+        if (recorded != rejection(candidate, "invalid_patch_encoding")
+                or execution["status"] != "failed"
                 or execution["returncode"] != 2):
             raise ValueError("Invalid patch rejection or process status mismatch")
         try:

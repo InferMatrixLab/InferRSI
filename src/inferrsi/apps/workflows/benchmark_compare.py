@@ -26,10 +26,11 @@ from inferrsi.benchmark.comparison import (
     STATUSES,
     allocation_seconds,
     attempt_accounting,
+    final_performance,
     summarize,
     validate_policy,
 )
-from inferrsi.benchmark.registry import has_iterative_protocol, task_resources
+from inferrsi.benchmark.registry import has_iterative_protocol, protocol_resources, task_resources
 from inferrsi.benchmark.summary import POLICY, supported_policy
 from inferrsi.benchmark.summary import comparison as metrics_comparison
 from inferrsi.harness import manager
@@ -494,7 +495,12 @@ def prepare(args, *, bundled_seal=None):
         settings = run_task_protocol(resource, sha256(resource / "optimization.py"),
                                       "validate_arguments",
                                       arguments=shlex.split(config["task_arguments"][name]))
-        task_settings[name] = {"settings": settings, "files": _manifest(resource),
+        task_files = _manifest(resource)
+        for shared in protocol_resources(name, benchmark_root=runtime / "benchmark"):
+            if shared.name in task_files:
+                raise ValueError(f"Duplicate task resource: {shared.name}")
+            task_files[shared.name] = sha256(shared)
+        task_settings[name] = {"settings": settings, "files": task_files,
                                "evaluation_prefix": _prefix(config, manifest)}
         requirement = _freeze_knowledge_delivery(manifest, name, bundled_seal=bundled_seal)
         if requirement is not None:
@@ -837,6 +843,9 @@ def _start_grading(plan, trial, workspace, job_id):
     benchmark_grading.start(
         campaign, settings=_campaign_settings(plan, trial, job_id),
         task_source=workspace / "runtime/inferrsi/benchmark/tasks" / task,
+        shared_resources=protocol_resources(
+            task, benchmark_root=workspace / "runtime/inferrsi/benchmark",
+        ),
         arguments=shlex.split(plan["config"]["task_arguments"][task]),
     )
 
@@ -1881,11 +1890,13 @@ def report(root):
         trials, plan["config"]["tasks"], plan["config"]["repeats"],
         plan.get("metrics_policy"), arms=arms,
     )
+    result["final_performance"] = final_performance(result["benchmark_metrics"], result["policy"])
     destination = root / "reports" / uuid.uuid4().hex
     paths = write_comparison_report(result, destination)
     state["report"] = {"collection_digest": _collection_digest(state), "paths": paths}
     atomic_write_json(root / "state.json", state)
     return {"assessment": result["assessment"], "benchmark_metrics": result["benchmark_metrics"],
+            "final_performance": result["final_performance"],
             "reports": paths,
             "next_action": _status(root, plan, state, host_views=host_views)["next_action"]}
 

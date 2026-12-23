@@ -26,7 +26,7 @@ from ..indexer import find as indexer_find
 from ..indexer import ranking as indexer_ranking
 from ..indexer import read as indexer_read
 from ..indexer import refs as indexer_refs
-from ..records import decision_capture, knowledge_capture, service_io
+from ..records import agent_trace, decision_capture, knowledge_capture, service_io
 from ..records.artifact_primitives import digest, file_lock, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
 from ..records.box_transactions import AttemptTransactions
@@ -735,6 +735,8 @@ def _prepare_scoped_knowledge(
     selection = {"method": request["relevance_method"], "ranking_applied": action == "find",
                  "state": "applied" if action == "find" else "explicit_ids",
                  "ranking_policy": request["ranking_policy"]}
+    if action == "find" and request.get("search_mode") == "ripgrep":
+        selection.update(ranking_applied=False, state="unranked")
     observation = {"schema_version": 1, "entrypoint": action, "calls": [action],
                    "request": request, "selection": selection, "display": display,
                    "counts": {"matched": display.get("matched"), "returned": len(items)},
@@ -2167,6 +2169,8 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
         if static_round.has_check(pending):
             static_round.retain_record(root, pending)
             return status(root)
+        if not final:
+            agent_trace.observe_evaluation_start(root, attempt_id)
         try:
             execution = execute(root, directory, plan, deadline)
         except (Exception, SystemExit) as error:
@@ -2685,7 +2689,9 @@ def _service_continuation_block_reason(root, plan, state, reference_reason, *, b
         return "round_budget_exhausted"
     if budget_time >= _service_deadline(state) - plan["final_reserve_seconds"]:
         return "search_time_exhausted"
-    return evaluator.service_settlement_reason(root, plan, state, final)
+    return evaluator.service_settlement_reason(
+        root, plan, state, final, operator=stages.operator_verifier(plan),
+    )
 
 
 def _service_final_attempts(state):
@@ -2716,7 +2722,7 @@ def _service_selected_evidence_reason(root, plan, state, *, starting_epoch=False
         return "unverifiable_selected_attempt_binding"
     return evaluator.service_references_reason(
         root, plan, state, None if plan.get("stage_parent_only") else state["initial_reference"],
-        state["comparison_parent"], state["best"],
+        state["comparison_parent"], state["best"], operator=stages.operator_verifier(plan),
     )
 
 
@@ -3178,7 +3184,9 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
         record.update(execution=execution, assessment=execution["assessment"])
     if transactions and "box_recovery" not in record:
         record["box_recovery"] = attempt_recovery.capture_box(root, pending, transactions)
-    reason = evaluator.service_settlement_reason(root, plan, state, record)
+    reason = evaluator.service_settlement_reason(
+        root, plan, state, record, operator=stages.operator_verifier(plan),
+    )
     if reason:
         record["assessment_before_settlement"] = record["assessment"]
         record["assessment"] = evaluator.service_assessment(
@@ -3342,6 +3350,8 @@ def _service_execute(
                 "assessment": evaluator.service_assessment("INCONCLUSIVE", reason),
                 "cleanup_verified": True, "elapsed_seconds": 0,
             }
+        if not pending.get("async_round"):
+            agent_trace.observe_evaluation_start(root, pending["attempt_id"])
         if plan.get("box_round"):
             from . import _service_box
 
@@ -3360,7 +3370,9 @@ def _service_execute(
         child = service_io.safe_path(root, job["path"])
         child.mkdir()
         run = stages.execute_attempt(root, child, plan, job, deadline)
-        cleaned, valid = evaluator.service_reference_result(root, child, plan, job, run)
+        cleaned, valid = evaluator.service_reference_result(
+            root, child, plan, job, run, operator=stages.operator_verifier(plan),
+        )
         if not valid:
             return {
                 "assessment": evaluator.service_assessment(
@@ -3412,7 +3424,9 @@ def _service_execute(
         }
         result = stages.execute_attempt(root, subdir, plan, job, deadline)
         runs.append(result)
-        cleaned, valid = evaluator.service_reference_result(root, subdir, plan, job, result)
+        cleaned, valid = evaluator.service_reference_result(
+            root, subdir, plan, job, result, operator=stages.operator_verifier(plan),
+        )
         if not valid or result["assessment"]["verdict"] != "PASS":
             reason = result["assessment"]["reason"]
             return {

@@ -30,7 +30,7 @@
       "src/inferrsi/apps/views/attempt.py",
       "src/inferrsi/apps/workflows/benchmark_compare.py",
       "src/inferrsi/apps/workflows/evaluation.py",
-      "tools/experiments/corsi_evaluation.py",
+      "src/inferrsi/apps/integrations/corsi/cpu.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_assess.py",
       "tests/apps/test_apps_evaluate_cli.py",
@@ -50,7 +50,7 @@
       "tests/apps/test_result_delivery.py",
       "src/inferrsi/apps/legacy/records.py",
       "tools/evidence/optimization_records.py",
-      "tools/experiments/mindie_diagnosis.py"
+      "src/inferrsi/apps/integrations/mindie/diagnosis.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -113,7 +113,7 @@
       "src/inferrsi/apps/storage/artifact_reader.py",
       "src/inferrsi/apps/views/attempt.py",
       "src/inferrsi/apps/workflows/evaluation.py",
-      "tools/experiments/corsi_evaluation.py",
+      "src/inferrsi/apps/integrations/corsi/cpu.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
       "tests/apps/test_result_delivery.py"
@@ -162,7 +162,7 @@
       "src/inferrsi/apps/handoff/candidate_provider.py",
       "src/inferrsi/apps/views/attempt.py",
       "src/inferrsi/apps/workflows/evaluation.py",
-      "tools/experiments/corsi_evaluation.py",
+      "src/inferrsi/apps/integrations/corsi/cpu.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_evidence.py",
       "tests/apps/test_apps_execution_binding.py",
