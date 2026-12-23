@@ -332,11 +332,12 @@ Keep the existing four lanes:
 | [Merge](../.github/workflows/ci-merge.yml) | Manifest check and lightweight CPU smoke on main |
 | [Nightly](../.github/workflows/ci-nightly.yml) | Scheduled lint/tests, evidence layout and label drift |
 
-On draft PRs the Ready workflow defers parallel pytest and both downstream
-full checks. A skipped draft job uses a different name so it cannot satisfy
-either required `full-check` context. Wheel checks, PR references, knowledge
-checks and advisory hosts still run. Marking the PR ready starts a fresh run,
-including all pytest groups and both required full checks. The same gates run
+On draft PRs the Ready workflow defers Φ-Bench grading, parallel pytest and
+both downstream full checks. Both wheel smoke tests still run as
+`draft-wheel-smoke`. Neither those jobs nor the skipped full checks publish
+the required `installed-package` or `full-check` names. PR references, knowledge
+checks and advisory hosts still run. Marking the PR ready starts a fresh run
+with both CPU grades, all pytest groups and both full checks. The same gates run
 for new commits on reviewable PRs, reopened reviewable PRs and merge groups.
 
 Ready CI builds the source distribution and wheel, installs the core wheel
