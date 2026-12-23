@@ -1098,7 +1098,6 @@ def main(
     if invoked:
         from .operation_modes import prepare_invocation
 
-        # Observe only the validated inner command. The wrapper carries no session.
         try:
             args = prepare_invocation(args, argument_parser, bundle_identity)
         except (OSError, ValueError, sqlite3.Error) as exc:
