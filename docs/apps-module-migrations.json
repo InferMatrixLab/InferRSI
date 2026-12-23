@@ -50,7 +50,7 @@
       "tests/apps/test_result_delivery.py",
       "src/inferrsi/apps/legacy/records.py",
       "tools/evidence/optimization_records.py",
-      "tools/experiments/mindie_diagnosis.py"
+      "src/inferrsi/apps/integrations/mindie/diagnosis.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
