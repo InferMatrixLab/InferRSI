@@ -42,7 +42,6 @@ steps:
       - <<: *omni_agent
         label: "HunyuanImage 3.0 Distil · DiT SP4 C1 · Ascend 910B2 × 4"
         key: &hunyuan_step hunyuan-image-3-agent-a2
-        if: build.source == "ui"
         mirror_hardwares: 910B2_4
         env:
           INFERRSI_TEST_AGENT_TASK: &hunyuan_task tests/e2e/task/hunyuan-image-3-agent.json

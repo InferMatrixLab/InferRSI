@@ -27,7 +27,7 @@ def test_hunyuan_publication_uses_the_four_card_omni_experiment():
     assert experiment["secrets"] == steps["qwen-image-agent-a2"]["secrets"]
     for step in (steps[experiment["depends_on"]], experiment):
         assert "INFERRSI_E2E_CI_POLICY_JSON" not in step.get("secrets", {})
-    assert experiment["if"] == 'build.source == "ui"'
+    assert "if" not in experiment
     assert publish["skip"]
     assert publish["agents"]["queue"] == "cpu"
     assert publish["depends_on"] == publish["env"]["EXPERIMENT_STEP"] == key

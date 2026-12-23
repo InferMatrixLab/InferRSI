@@ -357,7 +357,7 @@ includes them in the draft PR. Review the launch digest when the intent changes.
 
 ## HunyuanImage 3.0 Distil on four Ascend 910B2 devices
 
-On a manual Buildkite run with `NIGHTLY=1`, `hunyuan-image-3-agent-a2` runs the
+On a Buildkite run with `NIGHTLY=1`, `hunyuan-image-3-agent-a2` runs the
 [HunyuanImage task](hunyuan-image-3-agent.json) on `910B2_4` using the shared
 Omni image. The queue must reserve four devices on one host. The task reuses
 the [upstream INT8 DiT SP4 case](https://github.com/vllm-project/vllm-omni/blob/main/tests/dfx/perf/tests/test_hunyuan_image3_dit_sp4.json)
@@ -378,8 +378,8 @@ to the two input images referenced by the upstream `it2i.jsonl`.
 The prefixed `accuracy.json` records the scores, device profile, thresholds
 and verdict.
 
-The step inherits the shared Omni agent sandbox and credentials. Scheduled
-execution and upstream publication remain disabled under #1753.
+The step inherits the shared Omni agent sandbox and credentials. It follows
+the group condition for all build sources. Upstream publication remains disabled.
 
 ## Ascend A2 test container
 
