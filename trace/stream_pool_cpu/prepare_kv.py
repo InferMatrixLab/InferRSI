@@ -17,7 +17,7 @@ else:
 
 
 def prepare(root, archive, revision, *, multi=False, host_modules=None):
-    modules = ("kv_precheck.py", "kv_scope.py", "task.py", "replay.py")
+    modules = ("kv_precheck.py", "kv_scope.py", "host_effects.py", "task.py", "replay.py")
     sources = [kv_precheck.SOURCE]
     if host_modules is not None and not multi:
         raise ValueError("--host-module requires --multi")

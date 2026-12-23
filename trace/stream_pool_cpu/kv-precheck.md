@@ -85,10 +85,25 @@ The task reuses the L0 scheduler routing and changed-line analysis in memory.
 The [source policy](kv_scope.py) identifies builtins, local collection
 operations, known host methods and calls inherited from the reference.
 It checks receiver bindings and follows newly reachable implementations
-across the declared modules. Unknown targets stop admission before replay.
-Admission makes no prediction about branch outcomes, iteration counts,
-the identity of helper results or the effect of a collection mutation.
-These properties matter through their observed effects during replay.
+across the declared modules. A local helper can use its own parameters,
+local values, eligible builtins and other verified helpers. A local name
+alone does not establish that its receiver is local.
+
+S0 also checks the [entry conditions](host_effects.py) of inherited calls.
+Matching a call's text and receiver is insufficient. An earlier return,
+a loop source or a write through a shared collection can change whether
+the call executes. The check compares the inputs to those conditions,
+including writes through aliases and results of existing and new helpers.
+It revisits callers of edited methods even when their text is unchanged.
+Straight-line helper results can establish an independent copy. An
+unresolved result retains possible argument aliases. A shallow copy
+can still share its elements.
+
+An unknown target or an unverified entry condition stops S0 before inventory,
+isolation probes or either replay. The controller records `INCONCLUSIVE`
+with `dispatch=stop` and issues no continuation receipt. This can pause
+equivalent rewrites whose effects cannot be established statically.
+The worker checks correctness only after this host-only admission succeeds.
 Imports, module initialization, class structure and existing signatures
 remain fixed. No candidate registration or separate screening command is
 needed. Existing L0 blocks, when enabled, still precede this command.

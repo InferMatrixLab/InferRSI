@@ -37,7 +37,8 @@ def test_returned_collection_tracks_argument_bindings(parameters, arguments, bod
     call = f"self._helper({arguments})"
     for copy in ("list(items)", "items[:]"):
         assert observe(helper.format(value=copy), call, write) == (0, 0)
-    assert observe(helper.format(value="items"), call, write) == (0, 1)
+    with pytest.raises(MissingEvidence, match="call guard"):
+        observe(helper.format(value="items"), call, write)
 
 
 def test_nested_helpers_preserve_the_selected_argument():
@@ -49,7 +50,8 @@ def choose(other, items):
     return out
 """
     assert observe(helpers, "self._helper(rows, [])", "alias.append(1)") == (0, 0)
-    assert observe(helpers, "self._helper([], rows)") == (0, 1)
+    with pytest.raises(MissingEvidence, match="call guard"):
+        observe(helpers, "self._helper([], rows)")
 
 
 @pytest.mark.parametrize("statement", [
@@ -69,20 +71,26 @@ def test_recursive_helper_returns_a_shared_argument():
     helper = """    def _helper(self, items, count):
         return items if not count else self._helper(items, count - 1)
 """
-    assert observe(helper, "self._helper(rows, 1)") == (0, 1)
+    with pytest.raises(MissingEvidence, match="call guard"):
+        observe(helper, "self._helper(rows, 1)")
 
 
 def test_repeated_local_references_do_not_require_expanding_the_full_expression():
     body = "        items = items or items\n" * 30
     helper = "    def _helper(self, items):\n" + body + "        return items\n"
-    assert observe(helper, "self._helper(rows)") == (0, 1)
+    with pytest.raises(MissingEvidence, match="call guard"):
+        observe(helper, "self._helper(rows)")
 
 
 @pytest.mark.parametrize("write", ["alias.append(1)", "alias += [1]", "alias[:] = [1]"])
 @pytest.mark.parametrize("value,count", [("items", 1), ("items[:]", 0), ("list(items)", 0)])
-def test_existing_helper_uses_the_executed_return_value(value, count, write):
+def test_existing_helper_must_preserve_the_call_guard(value, count, write):
     reference = REFERENCE + f"    def _existing(self, items):\n        return {value}\n"
-    assert observe("", "self._existing(rows)", write, reference=reference) == (0, count)
+    if count:
+        with pytest.raises(MissingEvidence, match="call guard"):
+            observe("", "self._existing(rows)", write, reference=reference)
+    else:
+        assert observe("", "self._existing(rows)", write, reference=reference) == (0, 0)
 
 
 @pytest.mark.parametrize("value", ["self", "self.connector", "items or self.connector"])

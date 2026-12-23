@@ -6,10 +6,12 @@ from copy import copy
 
 from inferrsi.harness.manager.stream_pool.admission import require
 
-COLLECTIONS = {
-    "append", "clear", "extend", "insert", "pop", "remove", "reverse", "setdefault", "sort",
-    "update", "copy", "count", "get", "index", "items", "keys", "values",
-}
+if __package__:
+    from . import host_effects
+else:
+    import host_effects
+
+COLLECTIONS = host_effects.COLLECTIONS
 METHODS = {
     "_get_num_evictable_blocks", "_has_partial_local_hit", "get_num_blocks_to_allocate",
     "add_local_computed_blocks", "allocate_external_computed_blocks", "allocate_new_blocks",
@@ -250,8 +252,6 @@ def _local_operations(method, helpers, functions, bindings):
         return all(n.id in names or n in receivers or n in targets and n.id in allowed | pure
                    for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
 
-    # A helper may use its parameters and other closed helpers. No result projection,
-    # evaluation of branch conditions or assumption about shallow copies is needed.
     pending = {}
     for name, helper in helpers.items():
         body = list(_nodes(helper))
@@ -301,7 +301,7 @@ def _bindings(nodes):
     return result
 
 
-def _host_calls(nodes, aliases, functions, peers, wrappers, local, scheduler):
+def _host_calls(nodes, aliases, functions, peers, wrappers, local):
     for call in nodes:
         if not isinstance(call, ast.Call):
             continue
@@ -326,26 +326,22 @@ def _host_calls(nodes, aliases, functions, peers, wrappers, local, scheduler):
             canonical.func.value = ast.parse(receiver, mode="eval").body
             if callee in wrappers and not call.keywords:
                 canonical.func.attr = wrappers[callee]
-        if scheduler and not callback and isinstance(target, ast.Attribute):
-            # Only the isolated scheduler adapter owns these two observable interactions.
-            if (receiver == "self" and target.attr == "reset_connector_cache" and callee is not None
-                    and not call.args and not call.keywords):
-                continue
-            if (receiver == "self.structured_output_manager" and target.attr == "accept_tokens"
-                    and len(call.args) == 2 and not call.keywords):
-                canonical.args = call.args[:1]
-        yield canonical, callee, callback
+        yield call, canonical, callee, callback
 
 
 def _host_body(method, baseline, scope, functions, peers, fields, helpers,
-               wrappers, forwarded, reachable, scheduler):
+               wrappers, forwarded, reachable, originals):
     nodes = list(_nodes(method))
     old = list(_nodes(baseline)) if baseline else []
     aliases = _aliases(method, rows=None)
     prior = _aliases(baseline, rows=None) if baseline else {}
-    inherited = Counter(ast.dump(call) for call, _, _ in _host_calls(
-        old, prior, functions, peers, {}, set(), scheduler,
-    ))
+    inherited, origins = {}, {}
+    for site, call, callee, _ in _host_calls(old, prior, functions, peers, {}, set()):
+        if callee is not None:
+            origins[site] = callee
+        elif isinstance(site.func, ast.Name) and site.func.id in helpers:
+            origins[site] = helpers[site.func.id]
+        inherited.setdefault(ast.dump(call), []).append((site, call))
     bindings, original = _bindings(nodes), _bindings(old)
     require("self" not in bindings, "unverified host receiver bindings")
     own = peers.get("self") or {}
@@ -355,18 +351,26 @@ def _host_body(method, baseline, scope, functions, peers, fields, helpers,
               and n.func.attr in own}
     local = _local_operations(method, helpers | called, functions, bindings)
     retained = set()
-    for call, callee, callback in _host_calls(
-        nodes, aliases, functions, peers, wrappers, local, scheduler,
+    pairs = []
+    origins.update({"self." + name: callee for name, callee in own.items()})
+    for site, call, callee, callback in _host_calls(
+        nodes, aliases, functions, peers, wrappers, local,
     ):
+        if callee is not None:
+            origins[site] = callee
+        elif isinstance(site.func, ast.Name) and site.func.id in helpers:
+            origins[site] = helpers[site.func.id]
         key = ast.dump(call)
-        if inherited[key]:
-            inherited[key] -= 1
+        if inherited.get(key):
+            pairs.append((inherited[key].pop(0), (site, call)))
             retained.update(n.id for n in ast.walk(call.func) if isinstance(n, ast.Name))
             if callee in wrappers:
                 forwarded.add(callee)
             continue
         require(callee is not None and not callback, "unclassified host receiver")
         reachable.add(callee)
+    if pairs:
+        host_effects.verify_guards(method, baseline, pairs, helpers | origins, originals)
     checked = set()
     while retained:
         name = retained.pop()
@@ -426,7 +430,7 @@ def validate_host(originals, changes):
             if isinstance(cls, ast.ClassDef):
                 targets[module, cls.name] = {}
         modules[path] = module, source, proposed
-    pending, contexts, edits, forwarded = set(), {}, [], set()
+    pending, contexts, edits, forwarded, unchanged = set(), {}, {}, set(), {}
     for path, (module, source, proposed) in modules.items():
         symbols = symtable.symtable(changes.get(path, originals[path]), path, "exec")
         peers = _host_receivers(source, targets)
@@ -444,15 +448,19 @@ def validate_host(originals, changes):
                     and "self." + name not in fields.get(owner, ()), "shadowed host name")
         bound = {s.get_name() for s in symbols.get_symbols() if s.is_local() or s.is_imported()}
         functions = (FUNCTIONS - {"cdiv"} - bound) | {name for owner, name in helpers if not owner}
+        module_functions = {fn: body for (cls, fn), body in edited.items()
+                            if not cls and not body.decorator_list}
         for (owner, name), method in edited.items():
             if owner and not method.decorator_list:
                 targets[module, owner][name] = method
             operations = dict(peers.get(owner, {}), self=targets.get((module, owner)))
             local = {("self." if cls else "") + fn: edited[cls, fn]
                      for cls, fn in helpers if not cls or cls == owner}
+            local.update({node.func.id: module_functions[node.func.id] for node in _nodes(method)
+                          if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                          and node.func.id in module_functions})
             contexts[method] = (symbols, owner, functions, operations,
-                                fields.get(owner, set()), local,
-                                module == "vllm.v1.core.sched.scheduler" and owner == "Scheduler")
+                                fields.get(owner, set()), local)
             baseline = original.get((owner, name))
             if baseline is None:
                 wrapped = _forwarded_method(method) if owner else None
@@ -461,17 +469,43 @@ def validate_host(originals, changes):
                 else:
                     pending.add(method)
             elif ast.dump(baseline) != ast.dump(method):
-                edits.append((method, baseline))
+                edits[method] = baseline
+            else:
+                unchanged[method] = baseline
 
     def verify(method, baseline=None):
-        symbols, owner, functions, peers, fields, helpers, scheduler = contexts[method]
+        symbols, owner, functions, peers, fields, helpers = contexts[method]
         parent = symbols.lookup(owner).get_namespace() if owner else symbols
         scope = parent.lookup(method.name).get_namespace()
         _host_body(method, baseline, scope, functions, peers, fields, helpers,
-                   wrappers, forwarded, pending, scheduler)
+                   wrappers, forwarded, pending, edits)
 
-    for method, baseline in edits:
+    for method, baseline in edits.items():
         verify(method, baseline)
+    changed = {method.name for method in edits}
+    while changed:
+        callers = {}
+        for method, baseline in unchanged.items():
+            _, _, _, peers, _, local = contexts[method]
+            if any(local.get(name) in edits for name in changed):
+                callers[method] = baseline
+                continue
+            aliases = None
+            for node in _nodes(method):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr in changed):
+                    continue
+                if aliases is None:
+                    aliases = _aliases(method, rows=None)
+                owner = peers.get(_receiver(node.func.value, aliases, rows=None))
+                if isinstance(owner, dict) and owner.get(node.func.attr) in edits:
+                    callers[method] = baseline
+                    break
+        for method, baseline in callers.items():
+            verify(method, baseline)
+            del unchanged[method]
+        edits.update(callers)
+        changed = {method.name for method in callers}
     pending.update(wrappers.keys() - forwarded)
     checked = set()
     while pending:
