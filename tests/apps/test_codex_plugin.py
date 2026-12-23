@@ -289,8 +289,8 @@ def assert_installed_feedback(skills, tmp_path, monkeypatch):
     preview = json.loads(reviewed.stdout)
     assert preview["repository"] == "InferMatrixLab/InferRSI"
     assert len(preview["files"]) == 4 and preview["review_digest"]
-    scoped = git("diff", "--cached", "--name-only", "--", f"{records}/{record_id}")
-    assert scoped.decode().splitlines() == sorted(preview["files"])
+    scoped = git("diff", "--cached", "--name-only", "-z", "--", f"{records}/{record_id}")
+    assert scoped == b"".join(path.encode() + b"\0" for path in sorted(preview["files"]))
     for path, digest in preview["files"].items():
         assert hashlib.sha256(git("show", f":{path}")).hexdigest() == digest
     denied = run(repo, "feedback", "publish", record_id, "--approved-review", "not-approved")
