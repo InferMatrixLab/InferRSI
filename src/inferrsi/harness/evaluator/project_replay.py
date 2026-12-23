@@ -510,9 +510,11 @@ def _replay_static_rejection_assessment(record: dict, *, sequential: bool) -> di
 
 def replay_project_attempt_evidence(session_root: Path, attempt_path: str) -> dict:
     """Replay one retained ordinary or sequential project attempt offline without writes."""
-    # The static scanner also imports the evaluator package in every fresh worker.
-    from . import _screening
+    return _replay_project_attempt(session_root, attempt_path, screening=None)
 
+
+def _replay_project_attempt(session_root, attempt_path, *, screening):
+    """Keep the CPU executor independent of the optional screening protocols."""
     try:
         root = Path(session_root)
         if root.is_symlink() or not root.is_dir():
@@ -547,30 +549,21 @@ def replay_project_attempt_evidence(session_root: Path, attempt_path: str) -> di
             sequential=sequential,
             is_unrun=is_unrun,
         )
-        task_checks = ()
-        if plan.get("candidate_pre_check") == _screening.LEVEL and record["kind"] == "round":
-            from .screening_replay import replay_screening_attempt_evidence
-
-            check = replay_screening_attempt_evidence(root, attempt_path)
-            if check["status"] != "verified":
-                raise ValueError("Project screening evidence could not be verified")
-            if check["basis"] == "task_checks_pending":
-                task_checks = check["l1_plan"]["task_checks"]
         if is_unrun:
             replayed = _replay_unrun_assessment(record, recorded)
-            replayed_verdict = "INCONCLUSIVE"
         elif execution is None and recorded.get("status") != "interrupted":
             replayed = _replay_static_rejection_assessment(record, sequential=sequential)
-            replayed_verdict = replayed.get("verdict")
         else:
             replayed = (
                 _replay_sequential_assessment(root, directory, plan, record, execution)
                 if sequential
                 else _replay_ordinary_assessment(root, directory, plan, record, execution)
             )
-            replayed = _screening.finalize(record, replayed, sequential=sequential,
-                                           task_checks=task_checks)
-            replayed_verdict = replayed.get("verdict")
+        if plan.get("candidate_pre_check") == "multistage" and record["kind"] == "round":
+            if screening is None:
+                raise ValueError("Use screening_replay.replay_multistage_project_attempt_evidence")
+            replayed = screening(root, attempt_path, record, replayed, sequential)
+        replayed_verdict = "INCONCLUSIVE" if is_unrun else replayed.get("verdict")
     except (
         OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError,
         RecursionError, MemoryError,

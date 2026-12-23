@@ -193,6 +193,11 @@ def _run(manifest, plan, roots, deadline, snapshot_ids, logical, evidence, start
     backend = manifest["backend"]
     try:
         paths = replay_paths(adapter, manifest, plan, roots, logical)
+    except CoverageGap:
+        # Host preparation already found a runnable entry. Without it the
+        # allocated worker cannot verify the snapshot boundary.
+        evidence["isolation_unverified"] = True
+        raise
     except (OSError, ValueError):
         # The host already found a runnable entry in these frozen inputs.
         raise probes.SnapshotChanged("probe_entry_changed") from None

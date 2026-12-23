@@ -17,6 +17,7 @@ from ..records import service_io
 from ..records.artifact_primitives import digest
 from . import _diagnostics, _l1_gate, _l1_legacy, _screening, _static_check
 from . import _l1_timing as timing
+from .project_replay import _replay_project_attempt
 
 _L0_ALLOW = frozenset({"clear", "no_change", "warning", "timeout"})
 _L0_STOPPED = frozenset({"session_ended", "cancelled", "input_changed", "version_changed"})
@@ -1244,14 +1245,21 @@ def _replay_l1(
 
     expected_report = None
     if plan["candidate_pre_check"] == _screening.LEVEL:
+        if _path_present(directory / _PRE_CHECK_REPORT):
+            raise ValueError("Unexpected legacy pre_check_report.json in multistage attempt")
         tasks = (recomputed_l1_plan["task_checks"]
                  if recomputed["basis"] == "task_checks_pending" else ())
-        if (not is_unrun and _screening.outstanding(record)
-                and (_screening.incomplete(record, recorded_assessment, task_checks=tasks)
-                     or (recorded_assessment.get("verdict") != "PASS" and (
-                         record.get("selected")
-                         or (record.get("selection") or {}).get("outcome") == "adopted")))):
-            raise ValueError("Incomplete screening cannot qualify a candidate")
+        if audit.get("coverage_gaps") != recomputed.get("coverage_gaps"):
+            raise ValueError("Retained coverage gaps differ from screening replay")
+        if not is_unrun and _screening.outstanding(record):
+            if mode == "service":
+                incomplete = _screening.service_incomplete(root, record, tasks)
+            else:
+                incomplete = _screening.incomplete(record, recorded_assessment, task_checks=tasks)
+            choice = (record.get("selection") or {}).get("outcome")
+            selected = record.get("selected") or choice == "adopted"
+            if incomplete or (recorded_assessment.get("verdict") != "PASS" and selected):
+                raise ValueError("Incomplete screening cannot qualify a candidate")
     else:
         expected_report = _l1_gate.build_public_report(
             "l1", {"verdict": verdict, "feedback": feedback},
@@ -1289,6 +1297,18 @@ def _replay_l1(
         "hard_gate_reasons": recomputed.get("hard_gate_reasons"),
         "l1_plan": recomputed_l1_plan,
     }
+
+
+def replay_multistage_project_attempt_evidence(session_root: Path, attempt_path: str) -> dict:
+    """Verify both the project assessment and the private multistage evidence."""
+    def screening(root, path, record, replayed, sequential):
+        check = replay_screening_attempt_evidence(root, path)
+        if check["status"] != "verified" or check["attempt_id"] != record["attempt_id"]:
+            raise ValueError("Project screening evidence could not be verified")
+        tasks = check["l1_plan"]["task_checks"] if check["basis"] == "task_checks_pending" else ()
+        return _screening.finalize(record, replayed, sequential=sequential, task_checks=tasks)
+
+    return _replay_project_attempt(session_root, attempt_path, screening=screening)
 
 
 def replay_screening_attempt_evidence(session_root: Path, attempt_path: str) -> dict:

@@ -3212,7 +3212,9 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
     reason = evaluator.service_settlement_reason(
         root, plan, state, record, operator=stages.operator_verifier(plan),
     )
-    if not reason and _screening.incomplete(record, record["assessment"]):
+    if not reason and _screening.service_incomplete(
+        root, record, (pending.get("pre_check") or {}).get("task_checks"),
+    ):
         reason = "incomplete_screening"
     if reason:
         record["assessment_before_settlement"] = record["assessment"]

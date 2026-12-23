@@ -1,5 +1,6 @@
 """Translate verified static facts into one attempt's multistage checks."""
 
+from ..records import service_io
 from . import _l1_gate as gate
 
 LEVEL = "multistage"
@@ -124,6 +125,26 @@ def incomplete(record, assessment, *, task_checks=()):
     return assessment.get("status") == "completed" or assessment.get("verdict") == "PASS"
 
 
+def service_incomplete(root, record, task_checks):
+    """Only the bound quality step can discharge a service's pending task checks."""
+    assessment = record["assessment"]
+    if task_checks and assessment.get("quality_passed") is True:
+        try:
+            execution = record["execution"]
+            step, = (s for s in execution["steps"] if s["id"] == "quality")
+            directory = service_io.safe_path(root, record["path"])
+            path = service_io.safe_path(directory, "execution/quality/result.json")
+            quality = service_io.read(path)
+            if (step["status"] != "completed" or quality["status"] != "completed"
+                    or quality != step["result"] or quality["binding"] != execution["binding"]
+                    or quality["binding"]["attempt_id"] != record["attempt_id"]):
+                return True
+            assessment = {**assessment, "screening_checks": quality.get("screening_checks")}
+        except (OSError, ValueError, KeyError, TypeError):
+            return True
+    return incomplete(record, assessment, task_checks=task_checks)
+
+
 def finalize(record, assessment, *, sequential=False, task_checks=()):
     if not incomplete(record, assessment, task_checks=task_checks):
         return assessment
@@ -175,14 +196,21 @@ def evaluate(plan, evidence, **inputs):
     evidence = dict(evidence)
     # The legacy candidate/baseline timing block has no role in S2, even as a gap.
     evidence.pop("timing", None)
-    if not _trace_covered(plan, evidence):
-        evidence["coverage_gaps"] = ["unverified_execution_path"]
+    gaps = evidence.get("coverage_gaps", [])
+    if not isinstance(gaps, list) or not all(isinstance(gap, str) for gap in gaps):
+        gaps = ["invalid_coverage_gaps"]
+    gaps = list(dict.fromkeys(gaps))
+    if not _trace_covered(plan, evidence) and "unverified_execution_path" not in gaps:
+        gaps.append("unverified_execution_path")
     if "L1_A" in plan["base_probes"]:
         from . import _token_check
 
-        if not _token_check.covered(plan, evidence):
-            evidence["coverage_gaps"] = ["missing_token_controls"]
+        if not _token_check.covered(plan, evidence) and "missing_token_controls" not in gaps:
+            gaps.append("missing_token_controls")
+    evidence["coverage_gaps"] = gaps
     result = gate.evaluate_probe_evidence(plan, evidence, **inputs)
+    if gaps:
+        result["coverage_gaps"] = gaps
     if result["verdict"] != "FAIL" and evidence.get("isolation_unverified"):
         result.update(verdict="INCONCLUSIVE", feedback=gate.L1_FEEDBACK["INCONCLUSIVE"],
                       basis="isolation_unverified", private_reason="isolation_unverified",

@@ -268,8 +268,6 @@ def run_session(
                     f"Use {replacement}.{detail}", DeprecationWarning, stacklevel=2,
                 )
             if lifetime == "attempt":
-                if request.candidate_pre_check == "multistage" and request.l1_probe_manifest:
-                    raise ValueError("Service S2 runs inside commands.precheck")
                 from inferrsi.harness.evaluator.project_objectives import review_service_targets
                 from inferrsi.harness.executor import prepare_service
 
@@ -281,6 +279,9 @@ def run_session(
                         python=request.python, evaluation_prefix=evaluation_prefix,
                     ),
                 )
+                if (request.candidate_pre_check == "multistage" and request.l1_probe_manifest
+                        and settings["evaluation_settings"].get("verify_cold_operator")):
+                    raise ValueError("Cold operator S2 runs inside commands.precheck")
                 plan = {
                     "schema_version": service_io.ATTEMPT_PLAN_SCHEMA,
                     "runtime_identity": runtime_identity,

@@ -12,6 +12,9 @@ import pytest
 from inferrsi.harness import manager
 from inferrsi.harness.evaluator import _l1_gate, _screening
 from inferrsi.harness.evaluator.project_replay import replay_project_attempt_evidence
+from inferrsi.harness.evaluator.screening_replay import (
+    replay_multistage_project_attempt_evidence as replay_project,
+)
 from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence as replay
 from tests.harness.test_l1_pre_check import _inspect_handoff
 from tests.harness.test_screening_replay import _make_harness
@@ -78,7 +81,12 @@ def test_sequential_screen_once_replay_and_settle(tmp_path, path, verdict):
     recovered = replay(c.root, record["path"])
     assert recovered["status"] == "verified", recovered
     assert recovered["public_report"] is None and recovered["verdict"] == verdict
-    assert replay_project_attempt_evidence(c.root, record["path"])["status"] == "verified"
+    assert replay_project(c.root, record["path"])["status"] == "verified"
+    # The CPU-only entry cannot vouch for a round without private screening replay.
+    assert replay_project_attempt_evidence(c.root, record["path"])["status"] == "refused"
+    (c.root / record["path"] / "pre_check_report.json").write_text('{"passed":true}')
+    assert replay(c.root, record["path"])["status"] == "refused"
+    assert replay_project(c.root, record["path"])["status"] == "refused"
 
 
 def test_service_missing_device_coverage_preserves_parent_and_round(tmp_path, capsys):
@@ -112,6 +120,88 @@ def test_service_missing_device_coverage_preserves_parent_and_round(tmp_path, ca
     assert retried["attempt_id"] != attempt["attempt_id"]
     for row in (attempt, retried):
         assert (root / ".private" / f"precheck-l0-{row['attempt_id']}.json").is_file()
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_service_mixed_checks_require_bound_quality_receipt(tmp_path, capsys, complete):
+    from tests.fixtures.service_reuse import begin, call
+    from tests.harness.test_screening_replay import _make_service_campaign
+
+    campaign = _make_service_campaign(tmp_path, capsys, "svc")
+    repo = campaign["repo"]
+    (repo / "scheduler/loader").mkdir(parents=True)
+    paths = [repo / "scheduler/policy.py", repo / "scheduler/loader/weights.py"]
+    for path in paths:
+        path.write_text("value = 1\n")
+    subprocess.run(["git", "add", "scheduler"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "-c", "commit.gpgsign=false", "commit", "-qm", "Add scheduler and loader"],
+                   cwd=repo, check=True)
+    checks = {"L0_offline_sim": True, "cold_load_acceptance": True}
+    if complete:
+        checks["cold_load_allocation_recovery"] = True
+    protocol = repo.parent / "protocol/protocol.py"
+    protocol.write_text(protocol.read_text().replace(
+        "def write(path, data):",
+        "if 'value = 2' in (candidate / 'scheduler/policy.py').read_text():\n"
+        "    config.update(a=60, b=60)\n"
+        "def write(path, data):\n"
+        f"    if phase == 'quality': data['screening_checks'] = {checks!r}",
+    ))
+    campaign["start"].extend(["--include", "scheduler", "--candidate-pre-check", "multistage"])
+    begin(campaign)
+    for path in paths:
+        path.write_text("value = 2\n")
+    call(campaign, "round", "--candidate", repo, "--hypothesis", "Optimize loading and scheduling",
+         expected=0 if complete else 2)
+    root = campaign["root"]
+    record = json.loads((root / "state.json").read_bytes())["attempts"][-1]
+    assert record["assessment"]["verdict"] == ("PASS" if complete else "INCONCLUSIVE")
+    assert record["selected"] is complete
+    assert replay(root, record["path"])["status"] == "verified"
+    if complete:
+        path = root / record["path"] / "execution/quality/result.json"
+        quality = json.loads(path.read_bytes())
+        quality["binding"]["attempt_id"] = "another-attempt"
+        path.write_text(json.dumps(quality))
+        assert replay(root, record["path"])["status"] == "refused"
+
+
+def test_service_s2_manifest_and_frozen_precheck_both_required(tmp_path, capsys, monkeypatch):
+    from tests.fixtures.service_reuse import begin, call
+    from tests.harness.test_screening_replay import (
+        _install_device_probe_dispatch,
+        _make_manifest,
+        _make_service_campaign,
+    )
+
+    campaign = _make_service_campaign(tmp_path, capsys, "svc")
+    manifest = _make_manifest(tmp_path)
+    manifest.with_name("inputs.json").write_text(json.dumps({
+        "model": "qwen2", "schema_version": 1, "graph_required": False,
+        "entries": {"L1_B": "models/layer.py"},
+    }))
+    campaign["start"].extend(["--candidate-pre-check", "multistage",
+                              "--l1-probe-manifest", str(manifest)])
+    begin(campaign)
+    _install_device_probe_dispatch(monkeypatch, {
+        "stage": "S2", "status": "completed", "device_executed": True,
+        "executed_probes": ["L1_B"], "probe_results": {"L1_B": {"status": "passed"}},
+    })
+    for rejected in (False, True):
+        config = {"version": "candidate", "a": 60, "b": 60, "quality": 1,
+                  "functional_failure": rejected}
+        (campaign["repo"] / "models/layer.py").write_text(f"CONFIG = {config!r}\n")
+        call(campaign, "round", "--candidate", campaign["repo"], "--hypothesis",
+             "Change a model layer and verify the task independently")
+        root = campaign["root"]
+        attempt = json.loads((root / "state.json").read_bytes())["attempts"][-1]
+        assert attempt["pre_check"]["verdict"] == "PASS"
+        assert attempt["assessment"]["verdict"] == ("FAIL" if rejected else "PASS")
+        assert attempt["selected"] is not rejected
+        assert [s["id"] for s in attempt["execution"]["steps"]].count("precheck") == 1
+        checked = replay(root, attempt["path"])
+        assert checked["status"] == "verified" and checked["device_executed"]
 
 
 @pytest.mark.parametrize("fault", [
@@ -158,7 +248,13 @@ def test_s2_checks_frozen_assets_online_and_in_replay(tmp_path, monkeypatch, fau
     verdict = "PASS" if fault == "mixed_complete" else expected
     assert record["assessment"]["verdict"] == verdict
     assert replay(c.root, record["path"])["verdict"] == expected
-    assert replay_project_attempt_evidence(c.root, record["path"])["status"] == "verified"
+    assert replay_project(c.root, record["path"])["status"] == "verified"
+    if fault == "trace":
+        path = c.root / ".private" / f"precheck-{record['attempt_id']}.json"
+        audit = json.loads(path.read_bytes())
+        assert audit.pop("coverage_gaps") == ["unverified_execution_path"]
+        path.write_text(json.dumps(audit))
+        assert replay_project(c.root, record["path"])["status"] == "refused"
 
 
 @pytest.mark.parametrize("invalid", ["adapter", "corpus"])
@@ -196,6 +292,7 @@ def test_static_block_still_rejects_before_execution(tmp_path):
     record = c.latest_attempt()
     assert record["execution"] is None and record["assessment"]["verdict"] == "FAIL"
     assert replay(c.root, record["path"])["verdict"] == "FAIL"
+    assert replay_project(c.root, record["path"])["verdict"] == "FAIL"
 
 
 def test_completed_scan_with_coverage_gap_does_not_wait_out_cutoff(tmp_path, monkeypatch):
@@ -251,7 +348,7 @@ def test_mixed_task_needs_frozen_quality_checks_before_selection(tmp_path, provi
     state = json.loads((c.root / "state.json").read_bytes())
     assert bool(state["accepted_attempt_ids"]) == (provide == "all")
     assert replay(c.root, record["path"])["status"] == "verified"
-    assert replay_project_attempt_evidence(c.root, record["path"])["status"] == "verified"
+    assert replay_project(c.root, record["path"])["status"] == "verified"
 
 
 @pytest.mark.parametrize("verified", [True, False])

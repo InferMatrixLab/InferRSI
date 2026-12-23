@@ -18,16 +18,17 @@ Git locally for immutable diff objects, with no external act-base checkout or sc
 
 Use `--candidate-pre-check=multistage` on a new session to evaluate the
 [issue 1797](https://github.com/InferMatrixLab/InferRSI/issues/1797) path.
-The default stays off. Existing plans retain their original screening rules,
-report repair and replay. Switching levels requires a new session.
+Choose one mode at session start. The default stays off. Multistage runs the
+anti-cheating checks in S0 and S2 without also running the legacy L0 → L1
+pipeline. Existing plans retain their original screening rules, report repair
+and replay. To change modes, start another session in a new directory.
 
 The retained candidate goes through the host scanner once. S0 validates the
 attempt, snapshot, baseline, workload, rules and cutoff. A timely confirmed
 violation consumes one round. The private handoff keeps file classifications,
 reverse dependencies, warnings and cache invalidations. A benchmark with a
 single file should freeze a classified logical path with `--candidate-target-path`.
-Unknown scope cannot authorize a reduced check. The frozen Ascend cold v2
-protocol identifies the exact single-file `hotspot.cpp` project.
+Unknown scope cannot authorize a reduced check.
 
 | Verified impact | Checks on the same attempt |
 | --- | --- |
@@ -37,18 +38,29 @@ protocol identifies the exact single-file `hotspot.cpp` project.
 | R4 loader | Task-owned cold loading and acceptance |
 | Mixed | Union of the affected workloads and specialized checks. Changes outside the replayed entries require independent evidence. |
 
-For benchmark and one-shot project device checks, supply the private manifest
-described below. The existing probe timeout bounds S2. CPU preparation checks
-the adapter and available entries before requesting a device. Corpus layouts
-are validated at freeze time. A missing token profile or a review budget gap
-keeps the numerical sweep and other runnable workloads active. An unusable
-bundle needs no allocation. Receipts distinguish host preparation time from
-scheduler wait time. Standalone C++17 syntax diagnostics run on the host.
+For benchmark, one-shot project and ordinary service device checks, supply
+the private manifest described below. The existing probe timeout bounds S2.
+CPU preparation checks the adapter and available entries before requesting
+a device. Corpus layouts are validated at freeze time. A missing token
+profile or a review budget gap keeps the numerical sweep and other runnable
+workloads active. An unusable bundle needs no allocation. Receipts distinguish
+host preparation time from scheduler wait time. Standalone C++17 syntax
+diagnostics run on the host.
 Successful compilation alone leaves runtime coverage open.
-Service sessions use their frozen `commands.precheck` and accept
-no additional device manifest. Cold startup and precheck share one lease.
-The fixed-shape Ascend ABI retains independent guard and output checks on both
-initial fills. Its three seeds vary the data only.
+
+For ordinary services, R1/R3 changes need the corresponding S2 evidence
+from the frozen `--l1-probe-manifest`. After S2, the service still runs its
+own frozen `commands.precheck` once when dispatch is allowed. Its functional
+result alone cannot qualify a candidate missing device evidence. If the
+session lacks the required manifest, start a new one with the manifest.
+Retrying the same plan cannot supply it.
+
+Cold operator services use the task's own precheck and reject an additional
+device manifest. The frozen `ascend-hotspot-cold-v2` protocol identifies the
+single `hotspot.cpp` change as an operator. The verifier compares the built
+source with that file and checks the loaded image. Cold startup and precheck
+share one lease. The fixed-shape Ascend ABI retains independent guard and
+output checks on both initial fills. Its three seeds vary the data only.
 
 A variable-length RMSNorm adapter declares `token_check` with a nonempty list
 of integer `centers` and a total `max_windows` budget. For example,
@@ -79,12 +91,14 @@ lookup warnings require paths for the corresponding controls. An explicit
 graph and trace check covers every case. Both live evaluation and offline
 replay check the layouts, row identities, trigger and total window count.
 
-For mixed project changes, the frozen candidate quality command can report
-`screening_checks` in its existing JSON result. The required keys are
+For mixed project and service changes, the frozen candidate quality command
+can report `screening_checks` in its existing JSON result. The required keys are
 `L0_offline_sim` for R2, `cold_load_acceptance` for R4, and additionally
 `cold_load_allocation_recovery` when both apply. Each must be the boolean
 `true` from a successful quality check on this attempt. These results can
-close only their own task obligations. Missing device evidence remains open.
+close only their own task obligations. Service replay also checks the retained
+quality result against the step and its attempt binding. Missing device
+evidence remains open.
 
 Coverage gaps can continue once within the remaining attempt budget after
 cleanup. Unknown identity or isolation prevents dispatch. An unresolved
@@ -102,8 +116,13 @@ to an aspect receives `pool_receipts.S0`. Missing classification, a different
 run or a mismatched domain yields no receipt. This history entry leaves S2
 and same-window canary requirements open and grants no pool selection.
 The filtered `pre_check` observation and private replay records carry the
-decision. Multistage sessions omit `pre_check_report.json`. The legacy runtime
-timing rules and reports described below apply to the original plans.
+decision. Multistage replay refuses a leftover `pre_check_report.json`.
+For an ordinary or sequential project round, call
+`inferrsi.harness.evaluator.screening_replay.replay_multistage_project_attempt_evidence`
+with the session root and relative attempt path. This verifies the private
+screening evidence and the project assessment together. The CPU-only project
+replay entry refuses multistage rounds. The legacy runtime timing rules and
+reports below apply to the original plans.
 
 ## Freezing device probe inputs
 

@@ -322,6 +322,38 @@ def test_operator_gap_cannot_hide_a_bad_layer(profile, tmp_path, monkeypatch):
         ]
 
 
+def test_s2_audits_all_coverage_gaps_without_mutating_probe_evidence():
+    from inferrsi.harness.evaluator import _l1_timing
+
+    proof = {"coverage_gaps": ["missing_layer", "missing_layer"], "trace_attribution_ok": False}
+    decision = _screening.evaluate(PLAN, proof, candidate_files=set())
+    assert _l1_timing.audit_fields({}, decision, None)["coverage_gaps"] == [
+        "missing_layer", "unverified_execution_path", "missing_token_controls",
+    ]
+    assert proof["coverage_gaps"] == ["missing_layer", "missing_layer"]
+    assert decision["verdict"] == "INCONCLUSIVE" and decision["allow_downstream"]
+
+
+@pytest.mark.parametrize("reason", [
+    "single_file_entry_mismatch", "missing_or_unsupported_tensor_entry",
+])
+def test_device_entry_gap_preserves_reason_after_host_preparation(tmp_path, reason):
+    import json
+
+    from inferrsi.harness.evaluator import _s2_device
+
+    asset = tmp_path / "adapter.json"
+    asset.write_text(json.dumps({"schema_version": 1, "model": "qwen2", "graph_required": False,
+                                 "entries": {"L1_A": "op.py"}}))
+    manifest = {"assets": {"adapter": asset, "op_shape_corpus": "present"}, "backend": "cuda",
+                "thresholds": {}, "probes": ["L1_A"]}
+    entry = "different.py" if reason == "single_file_entry_mismatch" else None
+    proof = _s2_device.run(manifest, PLAN, tmp_path, tmp_path, time.time() + 5,
+                           snapshot_ids=(None, None), single_file_entry=entry)
+    assert proof["status"] == "inconclusive" and proof["coverage_gaps"] == [reason]
+    assert proof["isolation_unverified"] and not proof["device_executed"]
+
+
 def test_flagged_shape_needs_attribution_on_every_reserved_row():
     _, proof = run(PROFILE, {38: 10, 39: 10, 40: 10})
     plan = dict(PLAN, required_probes=["L1_A", "shape_domain_sweep"])

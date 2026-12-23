@@ -426,6 +426,7 @@ def audit_fields(facts, result, receipt):
         "settlement_id": digest(facts), "basis": result["basis"],
         "private_reason": result["private_reason"], "device_executed": result["device_executed"],
         "hard_gate_reasons": result.get("hard_gate_reasons"), "probe_receipt": receipt,
+        **({"coverage_gaps": result["coverage_gaps"]} if "coverage_gaps" in result else {}),
     }
 
 
