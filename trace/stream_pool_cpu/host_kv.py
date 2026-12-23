@@ -132,7 +132,20 @@ def _boundary(final, original):
     observation = final.get("boundary")
     require(isinstance(observation, dict) and isinstance(observation.get("accepted"), dict),
             "missing interaction trace")
-    expected = [[False, [], True], [True, ["reset_cache"], False]]
+    require(observation.get("running_resets") == [], "unverified connector reset")
+    require(observation.get("grammar_calls") == [], "unverified grammar interaction")
+    if final.get("stage") in ("schedule", "output"):
+        delivered = {key: tokens for key, tokens in final["outputs"].items() if tokens}
+        require(content(observation["accepted"]) == content(delivered),
+                "unverified output interaction")
+        return
+    require(observation.get("grammar_empty") is True, "unverified grammar interaction")
+    reset = ["reset_connector_cache", "reset_cache"]
+    expected = [
+        [False, False, [], True], [True, False, reset, False],
+        [False, True, [], True], [True, True, reset, True],
+        [False, None, [], True], [True, None, ["reset_connector_cache"], True],
+    ]
     require(content(observation.get("resets")) == content(expected), "unverified connector reset")
     if original is None:
         delivered = {key: tokens for key, tokens in final["outputs"].items() if tokens}
@@ -166,6 +179,13 @@ def assess(cases, rows, reference=None, *, targets=None):
                 return "FAIL", row["reason"]
             require(row["verdict"] == "INCONCLUSIVE" and row.get("reason") in GAPS,
                     row.get("reason", "incomplete host case"))
+            if targets is not None:
+                final = row["trace"][-1]
+                if final["stage"] == "schedule":
+                    outputs = next((e["outputs"] for e in reversed(row["trace"])
+                                    if e.get("stage") == "output"), {})
+                    final = final | {"outputs": outputs}
+                _boundary(final, None)
             return "INCONCLUSIVE", GAPS[row["reason"]]
         if case["trigger"] not in row["coverage"]:
             require(row["verdict"] == "INCONCLUSIVE" and row["reason"] == "trigger not exercised",

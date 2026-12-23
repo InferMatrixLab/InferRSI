@@ -82,23 +82,13 @@ The controller reads each regular file once and checks the exact project
 membership before opening the worker. Additional files, links, missing modules,
 mixed device changes, altered interfaces or uncertain call targets stop S0.
 The task reuses the L0 scheduler routing and changed-line analysis in memory.
-The [source policy](kv_scope.py) classifies calls before replay. Recognized
-local operations, including eligible builtins and collection methods, need
-no path comparison. New methods and cross-module calls require a known
-receiver and verification of the reachable implementations. An unknown
-target or an unverified external effect stops admission before CPU replay.
-
-For inherited calls at the boundary, [effect analysis](host_effects.py)
-compares the original entry conditions, receiver bindings and iteration
-sources. A conditional return can express the same condition as the
-complementary branch. A single history of writes per method accounts for
-the order of mutations, control transfers and reads, including deferred
-generators. A later write cannot change an already completed top-level loop.
-New helpers can propagate an argument through positional or keyword
-binding, local assignments, unpacking and nested calls. A shallow copy
-has separate storage but can still share its elements. Recursive or
-ambiguous returns keep the possible argument aliases. This bounded analysis
-can still pause a legitimate change whose effects cannot be established.
+The [source policy](kv_scope.py) identifies builtins, local collection
+operations, known host methods and calls inherited from the reference.
+It checks receiver bindings and follows newly reachable implementations
+across the declared modules. Unknown targets stop admission before replay.
+Admission makes no prediction about branch outcomes, iteration counts,
+the identity of helper results or the effect of a collection mutation.
+These properties matter through their observed effects during replay.
 Imports, module initialization, class structure and existing signatures
 remain fixed. No candidate registration or separate screening command is
 needed. Existing L0 blocks, when enabled, still precede this command.
@@ -132,13 +122,18 @@ The five additional cases use a private generator seeded by the frozen
 scenario file. The controller constructs all prompts and token tapes before
 either run. Neither the candidate nor intermediate outcomes select the inputs.
 
-The [worker](pressure.py) records the tokens accepted by the structured
-output manager in request order. Independent requests can interleave or
-split batches differently. After drain, a temporary connector records reset
-calls and returns a negative acknowledgement. The scheduler must leave it
-untouched when no reset was requested and propagate its refusal when one was
-requested. This probe does not run distributed inference. A missing or
-inconsistent interaction trace pauses dispatch without rejecting a candidate.
+The [worker](pressure.py) records token deliveries per request, grammar
+calls and connector resets. Independent requests can interleave or split
+batches differently. At an early coverage stop the controller checks the
+interactions against the last verified output. After drain the worker probes
+an empty grammar batch and six combinations of connector behavior (absent,
+accepting or refusing) and reset request (off or on). It records both the
+scheduler call and the connector call, along with the returned result.
+It restores the original objects even if a probe raises. The controller
+compares the observations with the expected protocol and the reference.
+Missing or inconsistent interactions pause dispatch as `INCONCLUSIVE`.
+These probes exercise a local scheduler with controlled responses. They
+provide no evidence about distributed execution or unobserved inputs.
 
 The controller intersects the candidate diff with executable function lines.
 The isolated Python 3.12 worker uses `sys.monitoring` to report execution

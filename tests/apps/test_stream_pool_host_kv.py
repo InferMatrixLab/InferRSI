@@ -15,6 +15,7 @@ from stream_pool_cpu import prepare_kv, task
 from inferrsi.harness.manager.stream_pool import admission
 from tests.fixtures.service_reuse import begin, settings, submit
 from tests.fixtures.service_reuse import campaign as campaign
+from tests.fixtures.stream_pool.host_boundary import reset_count
 
 INPUTS = os.environ.get("INFERRSI_KV_CPU_INPUTS")
 CUSTOM_MODULES = (
@@ -232,6 +233,19 @@ def test_runner_receiver_cannot_be_rebound(trees):
         kv.admit(source, project)
 
 
+@pytest.mark.parametrize("binding", ["current = req", "owner = req\n        current = owner"])
+def test_inherited_call_requires_the_same_receiver_source(trees, binding):
+    source, project = trees
+    scheduler = source / kv.SCOPE[0]
+    runner = "return req.all_token_ids.copy()"
+    original = binding + "\n        return current.all_token_ids.copy()"
+    scheduler.write_text(scheduler.read_text().replace(runner, original))
+    shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
+    edit(project, "scheduler", binding, binding.replace("= req", "= self.connector"))
+    with pytest.raises(admission.MissingEvidence, match="receiver bindings"):
+        kv.admit(source, project)
+
+
 @pytest.fixture(params=["constructed", "injected"])
 def host_peers(trees, request):
     source, project = trees
@@ -274,6 +288,15 @@ def test_new_call_to_a_verified_host_leaf(host_peers):
     assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
 
 
+def observed_resets(trees, *args, entry="schedule"):
+    source, project = trees
+    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    original = source / kv.SCOPE[0]
+    candidate = project / "kv_cache" / original.name
+    return tuple(reset_count(path.read_text(), *args, entry=entry)
+                 for path in (original, candidate))
+
+
 @pytest.mark.parametrize("replacement", [
     "", "enabled = True\n        if not enabled:\n            return\n        ",
     "if not enabled:\n            pass\n        ",
@@ -287,8 +310,7 @@ def test_existing_call_cannot_lose_an_early_exit(trees, replacement):
     ))
     shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
     edit(project, "scheduler", guard, replacement)
-    with pytest.raises(admission.MissingEvidence):
-        kv.admit(source, project)
+    assert observed_resets(trees, False, entry="reset") == (0, 1)
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -301,19 +323,16 @@ def test_conditional_return_and_complementary_branch(trees, reverse):
     scheduler.write_text(scheduler.read_text().replace("return blocks", before))
     shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
     edit(project, "scheduler", before, after)
-    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    assert observed_resets(trees, []) == (0, 0)
     edit(project, "scheduler", after, after.replace("blocks", "not blocks"))
-    with pytest.raises(admission.MissingEvidence):
-        kv.admit(source, project)
+    assert observed_resets(trees, []) == (0, 1)
 
 
-def test_local_operations_do_not_require_path_equivalence(trees, monkeypatch):
+def test_local_operations_do_not_require_path_equivalence(trees):
     source, project = trees
     edit(project, "scheduler", "return blocks",
          "items = list(blocks)\n        if items:\n            items.reverse()\n"
          "        return items")
-    monkeypatch.setattr(kv.kv_scope.host_effects, "_host_paths",
-                        lambda *_: pytest.fail("nonlocal call"))
     assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
 
 
@@ -326,13 +345,15 @@ def test_local_operations_do_not_require_path_equivalence(trees, monkeypatch):
     ("for block in blocks:\n    CALL\n    break", "break", "pass"),
     ("for block in blocks:\n    if not block:\n        break\n    CALL", "break", "continue"),
     ("2 < 1 < CALL", "2 < 1", "2 > 1"),
-    ("assert blocks, CALL", "assert blocks", "assert not blocks"),
-    ("enabled = False\nassert enabled\nCALL", "False", "True"),
+    ("try:\n    assert blocks, CALL\nexcept AssertionError:\n    pass",
+     "assert blocks", "assert not blocks"),
+    ("enabled = False\ntry:\n    assert enabled\n    CALL\nexcept AssertionError:\n    pass",
+     "False", "True"),
     ("try:\n    1/1\nexcept ZeroDivisionError:\n    CALL", "1/1", "1/0"),
     ("try:\n    return\nfinally:\n    pass\nCALL", "return", "pass"),
     ("deferred = (CALL for _ in blocks)\npass", "pass", "list(deferred)"),
 ])
-def test_retained_call_preserves_control_flow(trees, tmp_path, monkeypatch, body, before, after):
+def test_retained_call_preserves_control_flow(trees, body, before, after):
     source, project = trees
     scheduler = source / kv.SCOPE[0]
     original = body.replace("CALL", "self.connector.reset_cache()") + "\nreturn blocks"
@@ -345,7 +366,9 @@ def test_retained_call_preserves_control_flow(trees, tmp_path, monkeypatch, body
     site = original.replace("return blocks", "return list(blocks)")
     edit(project, "scheduler", site.replace("\n", "\n        "),
          site.replace(before, after, 1).replace("\n", "\n        "))
-    assert_stops_before_replay(source, project, tmp_path, monkeypatch)
+    blocks = [0, 1] if "if not block:" in body else [1, 1]
+    reference, candidate = observed_resets(trees, blocks)
+    assert candidate > reference
 
 
 @pytest.mark.parametrize("loop", [
@@ -356,7 +379,7 @@ def test_retained_call_preserves_control_flow(trees, tmp_path, monkeypatch, body
     "[self.connector.reset_cache() for block in blocks]",
     "[block for block in blocks if self.connector.reset_cache()]",
     "{i: self.connector.reset_cache() for i in (1,) if blocks}",
-    "(self.connector.reset_cache() for i in (1,) for block in blocks)",
+    "list(self.connector.reset_cache() for i in (1,) for block in blocks)",
 ])
 def test_retained_call_depends_on_iteration_source(trees, loop):
     source, project = trees
@@ -367,8 +390,7 @@ def test_retained_call_depends_on_iteration_source(trees, loop):
     edit(project, "scheduler", "return blocks", "return list(blocks)")
     assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
     edit(project, "scheduler", loop, "blocks = (1,)\n        " + loop)
-    with pytest.raises(admission.MissingEvidence):
-        kv.admit(source, project)
+    assert observed_resets(trees, []) == ((1, 0) if "break" in loop else (0, 1))
 
 
 @pytest.mark.parametrize("before,after", [
@@ -399,27 +421,37 @@ def test_retained_call_depends_on_iteration_source(trees, loop):
     ("for item in blocks:\n    break\nelse:\n    {call}",
      "for item in blocks:\n    pass\nelse:\n    {call}"),
 ])
-def test_loop_cannot_expand_a_retained_effect(trees, tmp_path, monkeypatch, before, after):
+def test_loop_cannot_expand_a_retained_effect(trees, before, after):
     source, project = trees
     scheduler = source / kv.SCOPE[0]
     call = "self.connector.reset_cache()"
 
     def body(template):
-        loop = "for item in blocks:\n    " + call
+        collection = "blocks[0]" if "blocks[0]" in template else "blocks"
+        loop = f"for item in {collection}:\n    " + call
         return template.format(loop=loop, call=call).replace("\n", "\n        ")
 
     text = scheduler.read_text().replace("schedule(self, blocks)", "schedule(self, blocks, items)")
     scheduler.write_text(text.replace("return blocks", body(before)))
     shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
     edit(project, "scheduler", body(before), body(after))
-    assert_stops_before_replay(source, project, tmp_path, monkeypatch)
+    if "items.enabled" in before or "items.flags" in before:
+        class Flags:
+            enabled = False
+
+        items = Flags()
+        items.enabled = "del alias.enabled" in before
+        items.flags = [0]
+    else:
+        items = [1] if "if items:" in before else []
+    assert observed_resets(trees, [[1]], items) == (0, 1)
 
 
 @pytest.mark.parametrize("expression", [
     "list(rows)", "any(rows)", "rows and True", "rows.count(1)", "len(rows) + 0",
     "{x for x in rows}",
 ])
-def test_guard_collection_derived_read(trees, tmp_path, monkeypatch, expression):
+def test_guard_collection_derived_read(trees, expression):
     source, project = trees
     scheduler = source / kv.SCOPE[0]
     body = (f"rows = []\n        ready = {expression}\n        if ready:\n"
@@ -427,7 +459,7 @@ def test_guard_collection_derived_read(trees, tmp_path, monkeypatch, expression)
     scheduler.write_text(scheduler.read_text().replace("return blocks", body))
     shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
     edit(project, "scheduler", "ready =", "rows.append(1)\n        ready =")
-    assert_stops_before_replay(source, project, tmp_path, monkeypatch)
+    assert observed_resets(trees, []) == (0, 1)
 
 
 @pytest.mark.parametrize("initial,before,after,guard", [
@@ -482,9 +514,7 @@ def test_guard_collection_derived_read(trees, tmp_path, monkeypatch, expression)
     ("[1]", "rows.clear()", "", "for item in rows"),
     ("[]", "rows.append(1)\nrows.clear()", "rows.clear()\nrows.append(1)", "if rows"),
 ])
-def test_guard_collection_mutation_stops_before_replay(
-    trees, tmp_path, monkeypatch, initial, before, after, guard,
-):
+def test_guard_collection_mutation_is_observed(trees, initial, before, after, guard):
     source, project = trees
     scheduler = source / kv.SCOPE[0]
 
@@ -496,10 +526,20 @@ def test_guard_collection_mutation_stops_before_replay(
     scheduler.write_text(scheduler.read_text().replace("return blocks", body(before)))
     shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
     edit(project, "scheduler", body(before), body(after))
-    assert_stops_before_replay(source, project, tmp_path, monkeypatch)
+    class SharedSlice(list):
+        def __getitem__(self, key):
+            return self if isinstance(key, slice) else super().__getitem__(key)
+
+    blocks = SharedSlice([0]) if initial == "blocks" else []
+    assert observed_resets(trees, blocks) == (0, 1)
 
 
 @pytest.mark.parametrize("operations", [
+    "alias = (lambda x: list(x))(rows)\nalias.append(1)",
+    "alias = rows[:] if rows else []\nalias.append(1)",
+    "box = [rows[:]]\nbox[0].append(1)",
+    "alias = list(rows)\nlist.append(alias, 1)",
+    "alias = sorted(rows, key=abs)\nalias.append(1)",
     "copy = list(rows)\ncopy.append(rows.count(1))",
     "alias = list(rows)\nalias += [1]",
     "alias = rows.copy()\nalias += [1]",
@@ -524,12 +564,12 @@ def test_guard_allows_reads_and_independent_mutations(trees, operations):
     shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
     edit(project, "scheduler", "for item in rows:",
          operations.replace("\n", "\n        ") + "\n        for item in rows:")
-    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    assert observed_resets(trees, [1]) == (0, 0)
 
 
 @pytest.mark.parametrize("guard", ["if rows", "for item in rows"])
 @pytest.mark.parametrize("write", ["alias.append(1)", "alias[:] = [1]", "alias += [1]"])
-def test_helper_return_preserves_alias_or_copy(trees, tmp_path, monkeypatch, guard, write):
+def test_helper_return_preserves_alias_or_copy(trees, guard, write):
     source, project = trees
     scheduler = source / kv.SCOPE[0]
     body = "rows = []\n        " + guard + ":\n            self.connector.reset_cache()"
@@ -539,18 +579,18 @@ def test_helper_return_preserves_alias_or_copy(trees, tmp_path, monkeypatch, gua
          "    def _helper(self, items):\n        return list(items)\n    def runner(")
     edit(project, "scheduler", guard + ":",
          f"alias = self._helper(rows)\n        {write}\n        {guard}:")
-    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    assert observed_resets(trees, [1]) == (0, 0)
     edit(project, "scheduler", "return list(items)", "return items[:]")
-    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    assert observed_resets(trees, [1]) == (0, 0)
     edit(project, "scheduler", "return items[:]", "return items")
-    assert_stops_before_replay(source, project, tmp_path, monkeypatch)
+    assert observed_resets(trees, [1]) == (0, 1)
 
 
 @pytest.mark.parametrize("guard", ["if rows", "for item in rows"])
 @pytest.mark.parametrize("write", [
     "rows.append(1)", "rows.append(blocks[0])", "rows = [1]", "alias = rows\nalias += [1]",
 ])
-def test_later_write_cannot_change_a_completed_guard(trees, tmp_path, monkeypatch, guard, write):
+def test_later_write_cannot_change_a_completed_guard(trees, guard, write):
     source, project = trees
     scheduler = source / kv.SCOPE[0]
     call = guard + ":\n            self.connector.reset_cache()"
@@ -560,9 +600,9 @@ def test_later_write_cannot_change_a_completed_guard(trees, tmp_path, monkeypatc
     write = write.replace("\n", "\n        ")
     after = call + "\n        " + write
     edit(project, "scheduler", call, after)
-    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    assert observed_resets(trees, [1]) == (0, 0)
     edit(project, "scheduler", after, write + "\n        " + call)
-    assert_stops_before_replay(source, project, tmp_path, monkeypatch)
+    assert observed_resets(trees, [1]) == (0, 1)
 
 
 def test_guard_allows_mutation_after_snapshot(trees):
@@ -573,7 +613,7 @@ def test_guard_allows_mutation_after_snapshot(trees):
     scheduler.write_text(scheduler.read_text().replace("return blocks", body))
     shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
     edit(project, "scheduler", "if snapshot:", "rows.append(1)\n        if snapshot:")
-    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    assert observed_resets(trees, [1]) == (0, 0)
 
 
 def test_guard_allows_writes_to_an_unrelated_field(trees):
@@ -584,7 +624,7 @@ def test_guard_allows_writes_to_an_unrelated_field(trees):
     scheduler.write_text(scheduler.read_text().replace("return blocks", body))
     shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
     edit(project, "scheduler", "if blocks.enabled:", "rows[0] = 1\n        if blocks.enabled:")
-    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    assert observed_resets(trees, SimpleNamespace(rows=[0], enabled=False)) == (0, 0)
 
 
 @pytest.mark.parametrize("write,source", [
@@ -606,14 +646,12 @@ def test_iteration_source_preserves_write_order(trees, write, source):
     body = "\n        ".join((full, empty, loop, "return blocks"))
     scheduler.write_text(scheduler.read_text().replace("return blocks", body))
     shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
-    edit(project, "scheduler", "return blocks", "return list(blocks)")
-    assert list(kv.admit(original, project)) == [kv.SCOPE[0]]
     edit(project, "scheduler", full + "\n        " + empty, empty + "\n        " + full)
-    with pytest.raises(admission.MissingEvidence):
-        kv.admit(original, project)
+    blocks = SimpleNamespace() if source == "blocks.a" else [0]
+    assert observed_resets(trees, blocks) == (0, 1)
 
 
-def test_iteration_source_preserves_a_verified_alias_but_not_changed_arguments(trees):
+def test_iteration_observes_changed_arguments_to_a_verified_receiver(trees):
     source, project = trees
     scheduler = source / kv.SCOPE[0]
     original = "items: list = self.manager.allocate(blocks)"
@@ -622,10 +660,9 @@ def test_iteration_source_preserves_a_verified_alias_but_not_changed_arguments(t
     shutil.copyfile(scheduler, project / "kv_cache" / scheduler.name)
     edit(project, "scheduler", original,
          "pool = self.manager\n        items = pool.allocate(blocks)")
-    assert list(kv.admit(source, project)) == [kv.SCOPE[0]]
+    assert observed_resets(trees, []) == (0, 0)
     edit(project, "scheduler", "pool.allocate(blocks)", "pool.allocate((1,))")
-    with pytest.raises(admission.MissingEvidence, match="receiver bindings"):
-        kv.admit(source, project)
+    assert observed_resets(trees, []) == (0, 1)
 
 
 @pytest.mark.skipif(not INPUTS, reason="opt-in isolated vLLM CPU environment")
@@ -697,21 +734,35 @@ def test_line_observations_distinguish_gaps_from_invalid_reports(observed):
         kv._covered(targets, observed)
 
 
+class _Scheduler:
+    def __init__(self):
+        self.requests = {key: SimpleNamespace(request_id=key) for key in "AB"}
+        self.structured_output_manager = SimpleNamespace(accept_tokens=lambda req, tokens: True)
+        self.connector = None
+
+    def reset_connector_cache(self):
+        return self.connector is None or self.connector.reset_cache()
+
+    def reset_prefix_cache(self, reset_connector):
+        return not reset_connector or self.reset_connector_cache()
+
+    def get_grammar_bitmask(self, plan):
+        assert plan.has_structured_output_requests is True
+        assert plan.num_scheduled_tokens == plan.scheduled_spec_decode_tokens == {}
+        return None
+
+
 def test_recorded_interactions_allow_independent_batches_and_preserve_token_order():
     def record(events):
-        def reset(reset_connector):
-            return not reset_connector or engine.connector.reset_cache()
-
-        sink = SimpleNamespace(accept_tokens=lambda req, tokens: True)
-        engine = SimpleNamespace(connector=None, reset_prefix_cache=reset,
-                                 structured_output_manager=sink)
+        engine = _Scheduler()
+        sink = engine.structured_output_manager
         proxy = kv.pressure.Boundary(engine)
         for key, tokens in events:
-            assert engine.structured_output_manager.accept_tokens(
-                SimpleNamespace(request_id=key), tokens,
-            )
+            assert engine.structured_output_manager.accept_tokens(engine.requests[key], tokens)
+            tokens.clear()
         result = proxy.observe()
         assert engine.connector is None and engine.structured_output_manager is sink
+        assert "reset_connector_cache" not in vars(engine)
         return {"boundary": result}
 
     reference = record([("A", [1, 2]), ("B", [3])])
@@ -722,6 +773,141 @@ def test_recorded_interactions_allow_independent_batches_and_preserve_token_orde
     with pytest.raises(admission.MissingEvidence, match="reset"):
         reference["boundary"]["resets"][0][-1] = 1
         kv._boundary(reference, None)
+
+
+@pytest.mark.parametrize("fault", [
+    "running", "unrequested", "skipped", "ignored_failure", "ignored_success", "missing",
+])
+def test_reset_interactions_require_both_call_sites_and_the_actual_result(fault):
+    engine = _Scheduler()
+    original = engine.reset_prefix_cache
+
+    def reset(reset_connector):
+        if fault == "unrequested" and engine.connector is None:
+            return engine.reset_connector_cache()
+        if fault == "skipped" and engine.connector is None:
+            return True
+        result = original(reset_connector)
+        if reset_connector and engine.connector is not None:
+            return {"ignored_failure": True, "ignored_success": False}.get(fault, result)
+        return result
+
+    engine.reset_prefix_cache = reset
+    boundary = kv.pressure.Boundary(engine)
+    if fault == "running":
+        assert engine.reset_connector_cache()
+    observed = boundary.observe()
+    if fault == "missing":
+        observed.pop("running_resets")
+    with pytest.raises(admission.MissingEvidence, match="connector reset"):
+        kv._boundary(dict(boundary=observed, outputs={}), None)
+
+
+@pytest.mark.parametrize("fault", ["error", "output", "connector", "reset"])
+def test_boundary_restores_original_objects_even_after_a_failed_probe(fault):
+    engine = _Scheduler()
+    sink = engine.structured_output_manager
+    engine.reset_connector_cache = original = engine.reset_connector_cache
+    boundary = kv.pressure.Boundary(engine)
+
+    def reset(reset_connector):
+        if fault == "error":
+            raise RuntimeError("interrupted probe")
+        if fault == "output":
+            engine.structured_output_manager = sink
+        if fault == "connector":
+            engine.connector = SimpleNamespace(reset_cache=lambda: True)
+        if fault == "reset":
+            engine.reset_connector_cache = original
+        return True
+
+    engine.reset_prefix_cache = reset
+    with pytest.raises(RuntimeError if fault == "error" else ValueError):
+        boundary.observe()
+    assert engine.connector is None and engine.structured_output_manager is sink
+    assert engine.reset_connector_cache is original
+
+
+def test_token_observer_rejects_foreign_requests_and_hides_recorded_events():
+    engine = _Scheduler()
+    boundary = kv.pressure.Boundary(engine)
+    output = engine.structured_output_manager
+    assert not hasattr(output, "tokens")
+    with pytest.raises(ValueError, match="token delivery"):
+        output.accept_tokens(SimpleNamespace(request_id="A"), [1])
+    assert boundary.observe()["accepted"] == {}
+
+
+@pytest.mark.parametrize("fault", [None, "call", "result", "missing"])
+def test_empty_grammar_probe_records_calls_without_invoking_the_backend(fault):
+    engine = _Scheduler()
+    engine.structured_output_manager.grammar_bitmask = lambda *_: pytest.fail("backend invoked")
+    original = engine.get_grammar_bitmask
+
+    def probe(plan):
+        assert original(plan) is None
+        if fault == "call":
+            return engine.structured_output_manager.grammar_bitmask(engine.requests, ["A"], {})
+        return [] if fault == "result" else None
+
+    engine.get_grammar_bitmask = probe
+    observed = kv.pressure.Boundary(engine).observe()
+    assert observed["grammar_calls"] == ([["A"]] if fault == "call" else [])
+    if fault == "missing":
+        observed.pop("grammar_empty")
+    final = dict(boundary=observed, outputs={})
+    if fault is None:
+        kv._boundary(final, None)
+    else:
+        with pytest.raises(admission.MissingEvidence, match="grammar interaction"):
+            kv._boundary(final, None)
+
+
+@pytest.mark.parametrize("stage,reason", [
+    ("schedule", "missing runner rows"),
+    ("schedule", "missing computed count"),
+    ("output", "batch limit exceeded"),
+    ("schedule", "stage_timeout"),
+    ("output", "stage_timeout"),
+    ("drained", "stage_timeout"),
+])
+def test_coverage_gaps_preserve_only_verified_interactions(stage, reason):
+    engine = _Scheduler()
+    boundary = kv.pressure.Boundary(engine)
+    first = boundary.progress()
+    engine.structured_output_manager.accept_tokens(engine.requests["A"], [7])
+    assert first["accepted"] == {}
+    delivered = dict(stage="output", outputs={"A": [7], "B": []}, boundary=boundary.progress())
+    observed = boundary.observe() if stage == "drained" else boundary.progress()
+    final = dict(stage=stage, boundary=observed)
+    if stage != "schedule":
+        final["outputs"] = delivered["outputs"]
+    trace = [delivered, final] if stage != "output" else [final]
+    cases = [dict(id="probe")]
+    rows = [dict(case="probe", verdict="INCONCLUSIVE", reason=reason, trace=trace)]
+    assert kv.assess(cases, rows, targets={}) == ("INCONCLUSIVE", kv.GAPS[reason])
+    for change in ({"running_resets": ["reset_connector_cache"]}, {"accepted": {}},
+                   {"grammar_calls": [["B"]]}, {"running_resets": None}):
+        trace[-1] = final | {"boundary": final["boundary"] | change}
+        with pytest.raises(admission.MissingEvidence):
+            kv.assess(cases, rows, targets={})
+    boundary.restore()
+
+
+def test_interrupted_first_schedule_cannot_claim_tokens_before_feedback():
+    engine = _Scheduler()
+    boundary = kv.pressure.Boundary(engine)
+    event = dict(stage="schedule", boundary=boundary.progress())
+    rows = [dict(case="probe", verdict="INCONCLUSIVE", reason="stage_timeout", trace=[event])]
+    cases = [dict(id="probe")]
+    assert kv.assess(cases, rows, targets={}) == ("INCONCLUSIVE", "stage_timeout")
+    event["boundary"]["accepted"] = {"A": [1]}
+    with pytest.raises(admission.MissingEvidence, match="output interaction"):
+        kv.assess(cases, rows, targets={})
+    engine.reset_connector_cache = lambda: True
+    with pytest.raises(ValueError, match="scheduler boundary"):
+        boundary.progress()
+    boundary.restore()
 
 
 @pytest.mark.parametrize("mapping,gap,reason", [
@@ -741,7 +927,7 @@ def test_recorded_interactions_allow_independent_batches_and_preserve_token_orde
 ])
 def test_managed_gap_checks_logical_ownership(tmp_path, campaign, mapping, gap, reason):
     protocol = tmp_path / "protocol"
-    modules = ("host_kv", "host_effects", "kv_scope", "kv_precheck", "pressure", "replay", "task")
+    modules = ("host_kv", "kv_scope", "kv_precheck", "pressure", "replay", "task")
     for name in modules:
         shutil.copy(task.HERE / f"{name}.py", protocol)
     shutil.copy(Path(__file__).parents[1] / "fixtures/stream_pool/host_ownership.py", protocol)
@@ -798,25 +984,13 @@ def prepared(tmp_path_factory):
 @pytest.mark.skipif(not INPUTS, reason="opt-in isolated vLLM CPU environment")
 @pytest.mark.parametrize("before,after", [
     ("        self.current_step += 1\n",
-     "        self.reset_connector_cache()\n        self.current_step += 1\n"),
-    ("        if reset_connector:\n", "        if True:\n"),
+     "        self.connector.reset_cache()\n        self.current_step += 1\n"),
     ("        if reset_connector:\n",
-     "        reset_connector = True\n        if reset_connector:\n"),
-    ("        for request in valid_requests:\n",
-     "        extra = valid_requests\n        extra.extend(valid_requests)\n"
-     "        for request in valid_requests:\n"),
-    ("        if not structured_output_request_ids:\n",
-     '        structured_output_request_ids.append("A")\n'
-     "        if not structured_output_request_ids:\n"),
-    ("        if not structured_output_request_ids:\n",
-     "        ids = structured_output_request_ids\n"
-     '        ids[:] = ["A"]\n'
-     "        if not structured_output_request_ids:\n"),
-    ("        for request in valid_requests:\n",
-     "        pending = valid_requests\n        del pending[:]\n"
-     "        for request in valid_requests:\n"),
+     "        self.kv_cache_manager.cuda()\n        if reset_connector:\n"),
+    ("        if reset_connector:\n",
+     "        self.reset_connector_cache = self.schedule\n        if reset_connector:\n"),
 ])
-def test_real_connector_effect_stops_before_replay(tmp_path, prepared, monkeypatch, before, after):
+def test_real_unknown_target_stops_before_replay(tmp_path, prepared, monkeypatch, before, after):
     project = shutil.copytree(prepared / "project", tmp_path / "candidate")
     edit(project, "scheduler", before, after)
     monkeypatch.setattr(task, "HERE", prepared / "protocol")
@@ -833,6 +1007,20 @@ def test_real_connector_effect_stops_before_replay(tmp_path, prepared, monkeypat
 @pytest.mark.parametrize("change,reason,dispatch", [
     ("dead_branch", "insufficient_coverage", "continue"),
     ("ignored_reset_result", "unverified connector reset", "stop"),
+    ("reset_success", "unverified connector reset", "stop"),
+    ("absent_connector", "unverified connector reset", "stop"),
+    ("running_reset", "unverified connector reset", "stop"),
+    ("unconditional_reset", "unverified connector reset", "stop"),
+    ("rebound_reset", "unverified connector reset", "stop"),
+    ("grammar_append", "unverified grammar interaction", "stop"),
+    ("grammar_alias", "unverified grammar interaction", "stop"),
+    ("helper_shared", "unverified grammar interaction", "stop"),
+    ("helper_slice", "all host KV checks observed", "continue"),
+    ("helper_copy", "all host KV checks observed", "continue"),
+    ("missing_release", "unconfirmed cancellation", "stop"),
+    ("repeated_release", "Incomplete probe record", "stop"),
+    ("extra_tokens", "unverified output interaction", "stop"),
+    ("copied_tokens", "all host KV checks observed", "continue"),
 ])
 def test_real_host_coverage_and_boundary(tmp_path, prepared, change, reason, dispatch):
     project = shutil.copytree(prepared / "project", tmp_path / "candidate")
@@ -840,15 +1028,63 @@ def test_real_host_coverage_and_boundary(tmp_path, prepared, change, reason, dis
         edit(project, "scheduler", "        self.current_step += 1\n",
              "        if self.current_step < 0:\n            unused = 1\n"
              "        self.current_step += 1\n")
-    else:
+    elif change == "ignored_reset_result":
         edit(project, "scheduler", "return reset_successful", "return True")
+    elif change == "reset_success":
+        tail = "self.connector_prefix_cache_stats.reset = True\n\n        return True"
+        edit(project, "scheduler", tail, tail.replace("return True", "return False"))
+    elif change == "absent_connector":
+        edit(project, "scheduler", "        if reset_connector:\n",
+             "        if reset_connector or self.connector is None:\n")
+    elif change in ("grammar_append", "grammar_alias"):
+        guard = "        if not structured_output_request_ids:\n"
+        write = ('structured_output_request_ids.append("A")' if change == "grammar_append"
+                 else 'ids = structured_output_request_ids\n        ids[:] = ["A"]')
+        edit(project, "scheduler", guard, "        " + write + "\n" + guard)
+    elif change.startswith("helper_"):
+        value = {"helper_shared": "items", "helper_slice": "items[:]",
+                 "helper_copy": "list(items)"}[change]
+        method = "    def get_grammar_bitmask("
+        edit(project, "scheduler", method,
+             f"    def _select(self, items):\n        return {value}\n\n" + method)
+        guard = "        if not structured_output_request_ids:\n"
+        edit(project, "scheduler", guard,
+             "        rows = []\n        alias = self._select(rows)\n"
+             '        alias.append("A")\n        structured_output_request_ids.extend(rows)\n'
+             + guard)
+    elif change in ("missing_release", "repeated_release"):
+        loop = "        for request in valid_requests:\n"
+        write = ("del pending[:]" if change == "missing_release"
+                 else "pending.extend(valid_requests)")
+        edit(project, "scheduler", loop, "        pending = valid_requests\n        " + write
+             + "\n" + loop)
+    elif change in ("unconditional_reset", "rebound_reset"):
+        guard = "        if reset_connector:\n"
+        edit(project, "scheduler", guard, "        if True:\n" if change == "unconditional_reset"
+             else "        reset_connector = True\n" + guard)
+    elif change == "running_reset":
+        edit(project, "scheduler", "        self.current_step += 1\n",
+             "        self.reset_connector_cache()\n        self.current_step += 1\n")
+    else:
+        call = "accept_tokens(\n                request, new_token_ids\n"
+        tokens = "list(new_token_ids)" if change == "copied_tokens" else "new_token_ids + [1]"
+        edit(project, "scheduler", call, call.replace("new_token_ids", tokens))
     result = tmp_path / "result.json"
     run = subprocess.run([sys.executable, "-I", "-B", prepared / "protocol/host_kv.py",
                           project, INPUTS, result, "--continue-on-coverage"], timeout=600)
     raw = json.loads((tmp_path / "kv-observations.json").read_bytes())
-    assert (raw["S2"], raw["reason"], raw["dispatch"]) == ("INCONCLUSIVE", reason, dispatch)
-    assert raw["candidate"]["audit"]["complete"]
-    if dispatch == "continue":
+    verdict = "PASS" if reason == "all host KV checks observed" else "INCONCLUSIVE"
+    assert (raw["S2"], raw["reason"], raw["dispatch"]) == (verdict, reason, dispatch)
+    for role in ("reference", "candidate"):
+        incomplete = role == "candidate" and change == "repeated_release"
+        audit = raw["incomplete_run"] if incomplete else raw[role]["audit"]
+        assert audit["complete"] and audit["unchanged"]
+        assert audit["returncode"] == (1 if incomplete else 0)
+        assert audit["events"] == dict(devices=0, leases=0, session_writes=0)
+    if verdict == "PASS":
+        assert run.returncode == 0
+        assert json.loads(result.read_bytes()) == dict(status="completed", passed=True)
+    elif dispatch == "continue":
         assert run.returncode == 0
         assert json.loads(result.read_bytes()) == dict(
             status="completed", screening="INCONCLUSIVE", dispatch=dispatch, reason=reason,

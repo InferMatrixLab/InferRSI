@@ -6,12 +6,10 @@ from copy import copy
 
 from inferrsi.harness.manager.stream_pool.admission import require
 
-if __package__:
-    from . import host_effects
-else:
-    import host_effects
-
-COLLECTIONS = host_effects.COLLECTIONS
+COLLECTIONS = {
+    "append", "clear", "extend", "insert", "pop", "remove", "reverse", "setdefault", "sort",
+    "update", "copy", "count", "get", "index", "items", "keys", "values",
+}
 METHODS = {
     "_get_num_evictable_blocks", "_has_partial_local_hit", "get_num_blocks_to_allocate",
     "add_local_computed_blocks", "allocate_external_computed_blocks", "allocate_new_blocks",
@@ -77,7 +75,7 @@ def _receiver(expr, aliases, rows="self.req_to_blocks"):
     return None
 
 
-def _aliases(method, rows="self.req_to_blocks", returned=None):
+def _aliases(method, rows="self.req_to_blocks"):
     bindings = Counter()
     assignments = []
     for node in ast.walk(method):
@@ -97,7 +95,6 @@ def _aliases(method, rows="self.req_to_blocks", returned=None):
         aliases["self"] = "self"
     for name, value in assignments:
         if bindings[name] == 1:
-            value = (returned or {}).get(value, value)
             if (rows is None and isinstance(value, ast.Subscript)
                     and isinstance(value.slice, ast.Slice)
                     and _receiver(value.value, aliases, rows) == "collection"):
@@ -229,39 +226,154 @@ def _forwarded_method(method):
     return None
 
 
-def _boundary_calls(calls, aliases, functions, peers, wrappers):
-    """Reserve path comparisons for calls whose effects are not known to be local."""
-    for call in calls:
+def _local_operations(method, helpers, functions, bindings):
+    """Identify calls on values confined to a local scope, without evaluating their contents."""
+    pure = set()
+    allowed = functions & FUNCTIONS
+
+    def closed(nodes, names):
+        targets = {n.func for n in nodes if isinstance(n, ast.Call)}
+        receivers = {t.value for t in targets if isinstance(t, ast.Attribute)
+                     and isinstance(t.value, ast.Name) and t.value.id == "self"
+                     and "self." + t.attr in pure}
+        receivers.update(n.annotation for n in nodes if isinstance(n, ast.AnnAssign))
+        receivers.update(n.value for n in nodes if isinstance(n, ast.keyword) and n.arg == "key"
+                         and isinstance(n.value, ast.Name) and n.value.id in allowed)
+        receivers.update(t.value for t in targets if isinstance(t, ast.Attribute)
+                         and isinstance(t.value, ast.Name)
+                         and t.value.id in {"list", "dict", "set"} & allowed)
+        for target in targets:
+            if isinstance(target, ast.Lambda):
+                params = {a.arg for a in ast.walk(target.args) if isinstance(a, ast.arg)}
+                receivers.update(n for n in ast.walk(target.body)
+                                 if isinstance(n, ast.Name) and n.id in params)
+        return all(n.id in names or n in receivers or n in targets and n.id in allowed | pure
+                   for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
+
+    # A helper may use its parameters and other closed helpers. No result projection,
+    # evaluation of branch conditions or assumption about shallow copies is needed.
+    pending = {}
+    for name, helper in helpers.items():
+        body = list(_nodes(helper))
+        params = {n.arg for n in ast.walk(helper.args) if isinstance(n, ast.arg)}
+        bound = {n.id for n in body if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        pending[name] = body, (params | bound) - {"self"}
+    while resolved := {name for name, data in pending.items() if closed(*data)}:
+        pure.update(resolved)
+        for name in resolved:
+            del pending[name]
+
+    parameters = {n.arg for n in ast.walk(method.args) if isinstance(n, ast.arg)}
+    known, local = set(), set()
+    for statement in method.body:
+        nodes = list(ast.walk(statement))
+        if not closed(nodes, known):
+            if any(isinstance(n, ast.Name) and n.id in known for n in nodes):
+                known.clear()
+            continue
+        local.update(n for n in nodes if isinstance(n, ast.Call))
+        if isinstance(statement, (ast.Assign, ast.AnnAssign)) and statement.value:
+            targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+            known.update(t.id for t in targets if isinstance(t, ast.Name)
+                         and t.id not in parameters and len(bindings[t.id]) == 1)
+    return local
+
+
+def _bindings(nodes):
+    """Keep the sources of inherited receivers fixed when the receiver is not a known peer."""
+    result = {}
+    for n in nodes:
+        if isinstance(n, (ast.Assign, ast.Delete)):
+            sites = n.targets
+        elif isinstance(n, (ast.AnnAssign, ast.NamedExpr, ast.AugAssign,
+                            ast.For, ast.comprehension)):
+            sites = [n.target]
+        else:
+            continue
+        for site in sites:
+            for target in ast.walk(site):
+                if isinstance(target, ast.Name) and not isinstance(target.ctx, ast.Load):
+                    value = n.iter if isinstance(n, (ast.For, ast.comprehension)) else n
+                    sources = {x.id for x in ast.walk(value) if isinstance(x, ast.Name)
+                               and isinstance(x.ctx, ast.Load)}
+                    result.setdefault(target.id, []).append((ast.dump(site), ast.dump(value),
+                                                             sources))
+    return result
+
+
+def _host_calls(nodes, aliases, functions, peers, wrappers, local, scheduler):
+    for call in nodes:
+        if not isinstance(call, ast.Call):
+            continue
         target = call.func
-        callback = any(kw.arg in (None, "key") for kw in call.keywords)
+        callback = any(kw.arg is None or kw.arg == "key" and not (
+            isinstance(kw.value, ast.Name) and kw.value.id in functions & FUNCTIONS
+        ) for kw in call.keywords)
         if not callback and isinstance(target, ast.Name) and target.id in functions:
+            continue
+        if not callback and call in local and isinstance(target, ast.Lambda):
             continue
         receiver = (_receiver(target.value, aliases, rows=None)
                     if isinstance(target, ast.Attribute) else None)
         operations = COLLECTIONS if receiver == "collection" else peers.get(receiver)
-        if not callback and operations is COLLECTIONS and target.attr in COLLECTIONS:
+        if (not callback and isinstance(target, ast.Attribute) and target.attr in COLLECTIONS
+                and (operations is COLLECTIONS or call in local)):
             continue
         callee = operations.get(target.attr) if isinstance(operations, dict) else None
-        original = call
+        canonical = copy(call)
         if receiver and receiver != "collection":
-            original = copy(call)
-            original.func = copy(target)
-            original.func.value = ast.parse(receiver, mode="eval").body
+            canonical.func = copy(target)
+            canonical.func.value = ast.parse(receiver, mode="eval").body
             if callee in wrappers and not call.keywords:
-                original.func.attr = wrappers[callee]
-        yield call, original, callee, callback
+                canonical.func.attr = wrappers[callee]
+        if scheduler and not callback and isinstance(target, ast.Attribute):
+            # Only the isolated scheduler adapter owns these two observable interactions.
+            if (receiver == "self" and target.attr == "reset_connector_cache" and callee is not None
+                    and not call.args and not call.keywords):
+                continue
+            if (receiver == "self.structured_output_manager" and target.attr == "accept_tokens"
+                    and len(call.args) == 2 and not call.keywords):
+                canonical.args = call.args[:1]
+        yield canonical, callee, callback
 
 
 def _host_body(method, baseline, scope, functions, peers, fields, helpers,
-               wrappers, forwarded, reachable):
+               wrappers, forwarded, reachable, scheduler):
     nodes = list(_nodes(method))
     old = list(_nodes(baseline)) if baseline else []
-    returned = host_effects.helper_returns(nodes, helpers)
-    aliases = _aliases(method, rows=None, returned=returned)
-    calls = [n for n in nodes if isinstance(n, ast.Call)]
-    boundaries = list(_boundary_calls(calls, aliases, functions, peers, wrappers))
-    host_effects.verify_boundaries(method, baseline, boundaries, returned, wrappers,
-                                   forwarded, reachable)
+    aliases = _aliases(method, rows=None)
+    prior = _aliases(baseline, rows=None) if baseline else {}
+    inherited = Counter(ast.dump(call) for call, _, _ in _host_calls(
+        old, prior, functions, peers, {}, set(), scheduler,
+    ))
+    bindings, original = _bindings(nodes), _bindings(old)
+    require("self" not in bindings, "unverified host receiver bindings")
+    own = peers.get("self") or {}
+    called = {"self." + n.func.attr: own[n.func.attr] for n in nodes
+              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+              and isinstance(n.func.value, ast.Name) and n.func.value.id == "self"
+              and n.func.attr in own}
+    local = _local_operations(method, helpers | called, functions, bindings)
+    retained = set()
+    for call, callee, callback in _host_calls(
+        nodes, aliases, functions, peers, wrappers, local, scheduler,
+    ):
+        key = ast.dump(call)
+        if inherited[key]:
+            inherited[key] -= 1
+            retained.update(n.id for n in ast.walk(call.func) if isinstance(n, ast.Name))
+            if callee in wrappers:
+                forwarded.add(callee)
+            continue
+        require(callee is not None and not callback, "unclassified host receiver")
+        reachable.add(callee)
+    checked = set()
+    while retained:
+        name = retained.pop()
+        checked.add(name)
+        require(bindings.get(name) == original.get(name), "unverified host receiver bindings")
+        for _, _, sources in bindings.get(name, ()):
+            retained.update(sources - checked)
     names = Counter(n.id for n in old if isinstance(n, ast.Name))
     uses = Counter(n.id for n in nodes if isinstance(n, ast.Name))
     frozen = (ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal, ast.ClassDef,
@@ -274,8 +386,11 @@ def _host_body(method, baseline, scope, functions, peers, fields, helpers,
             and isinstance(n.value, ast.Name) and n.value.id != "self"]
     data_fields = {n.attr for n in data if not n.attr.startswith("__")}
     records = {n.value.id for n in data}
-    targets = {call.func for call in calls}
+    targets = {n.func for n in nodes if isinstance(n, ast.Call)}
+    inline = {n.func for n in local if isinstance(n.func, ast.Lambda)}
     for node in nodes:
+        if node in inline:
+            continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             require(node.id not in functions, "shadowed host function")
         if isinstance(node, frozen + (ast.Attribute,)):
@@ -336,7 +451,8 @@ def validate_host(originals, changes):
             local = {("self." if cls else "") + fn: edited[cls, fn]
                      for cls, fn in helpers if not cls or cls == owner}
             contexts[method] = (symbols, owner, functions, operations,
-                                fields.get(owner, set()), local)
+                                fields.get(owner, set()), local,
+                                module == "vllm.v1.core.sched.scheduler" and owner == "Scheduler")
             baseline = original.get((owner, name))
             if baseline is None:
                 wrapped = _forwarded_method(method) if owner else None
@@ -348,11 +464,11 @@ def validate_host(originals, changes):
                 edits.append((method, baseline))
 
     def verify(method, baseline=None):
-        symbols, owner, functions, peers, fields, helpers = contexts[method]
+        symbols, owner, functions, peers, fields, helpers, scheduler = contexts[method]
         parent = symbols.lookup(owner).get_namespace() if owner else symbols
         scope = parent.lookup(method.name).get_namespace()
         _host_body(method, baseline, scope, functions, peers, fields, helpers,
-                   wrappers, forwarded, pending)
+                   wrappers, forwarded, pending, scheduler)
 
     for method, baseline in edits:
         verify(method, baseline)

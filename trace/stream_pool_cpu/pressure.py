@@ -76,39 +76,97 @@ class Boundary:
     """Record token delivery in request order, independently of inter-request batching."""
 
     def __init__(self, engine):
+        if engine.connector is not None:
+            raise ValueError("Unexpected scheduler connector")
         self.engine = engine
         self.output = engine.structured_output_manager
+        self.reset = engine.reset_connector_cache
+        self.local_reset = "reset_connector_cache" in vars(engine)
         self.tokens = {}
-        engine.structured_output_manager = self
+        self.calls = []
+        self.grammar_calls = []
+        self.connector = None
 
-    def __getattr__(self, name):
-        return getattr(self.output, name)
+        class Output:
+            __slots__ = ()
 
-    def accept_tokens(self, request, tokens):
-        self.tokens.setdefault(request.request_id, []).extend(tokens)
-        return self.output.accept_tokens(request, tokens)
+            def __getattr__(_, name):
+                return getattr(self.output, name)
+
+            def accept_tokens(_, request, new_token_ids):
+                key = request.request_id
+                if engine.requests.get(key) is not request or not new_token_ids:
+                    raise ValueError("Unverified token delivery")
+                self.tokens.setdefault(key, []).extend(new_token_ids)
+                return self.output.accept_tokens(request, new_token_ids)
+
+            def grammar_bitmask(
+                _, requests, structured_output_request_ids, scheduled_spec_decode_tokens,
+            ):
+                self.grammar_calls.append(list(structured_output_request_ids))
+                return None
+
+        def traced_reset():
+            if engine.connector is not self.connector:
+                raise ValueError("Unexpected scheduler connector")
+            self.calls.append("reset_connector_cache")
+            return self.reset()
+
+        self.proxy = engine.structured_output_manager = Output()
+        self.traced_reset = engine.reset_connector_cache = traced_reset
+
+    def _verify(self):
+        if (self.engine.connector is not self.connector
+                or self.engine.structured_output_manager is not self.proxy
+                or self.engine.reset_connector_cache is not self.traced_reset):
+            raise ValueError("Unverified scheduler boundary")
+
+    def progress(self):
+        """Snapshot interactions at the same scheduler boundary as the ledger observation."""
+        self._verify()
+        return dict(accepted={key: list(tokens) for key, tokens in self.tokens.items()},
+                    running_resets=list(self.calls), grammar_calls=list(self.grammar_calls))
+
+    def restore(self):
+        engine = self.engine
+        engine.connector = None
+        engine.structured_output_manager = self.output
+        if self.local_reset:
+            engine.reset_connector_cache = self.reset
+        else:
+            vars(engine).pop("reset_connector_cache", None)
 
     def observe(self):
-        """Exercise both reset branches after drain, without constructing a real connector."""
+        """Probe an empty grammar batch and all connector responses after drain."""
         engine = self.engine
-        if engine.connector is not None or engine.structured_output_manager is not self:
-            raise ValueError("Unverified scheduler boundary")
+        running = self.calls
         resets = []
+
+        def connector(reply, calls):
+            def reset_cache():
+                calls.append("reset_cache")
+                return reply
+
+            return SimpleNamespace(reset_cache=reset_cache) if reply is not None else None
+
         try:
-            for requested in (False, True):
-                calls = []
-
-                def reset_cache(calls=calls):
-                    calls.append("reset_cache")
-                    return False
-
-                engine.connector = SimpleNamespace(reset_cache=reset_cache)
-                result = engine.reset_prefix_cache(reset_connector=requested)
-                resets.append([requested, calls, result])
+            self._verify()
+            grammar = engine.get_grammar_bitmask(SimpleNamespace(
+                has_structured_output_requests=True, num_scheduled_tokens={},
+                scheduled_spec_decode_tokens={},
+            ))
+            self._verify()
+            for acknowledgement in (False, True, None):
+                for requested in (False, True):
+                    self.calls = []
+                    self.connector = engine.connector = connector(acknowledgement, self.calls)
+                    result = engine.reset_prefix_cache(reset_connector=requested)
+                    self._verify()
+                    resets.append([requested, acknowledgement, self.calls, result])
         finally:
-            engine.connector = None
-            engine.structured_output_manager = self.output
-        return dict(accepted=self.tokens, resets=resets)
+            self.restore()
+        return dict(accepted=self.tokens, running_resets=running, resets=resets,
+                    grammar_calls=self.grammar_calls, grammar_empty=grammar is None)
 
 
 def monitor(targets):
@@ -178,9 +236,13 @@ def run():
         return engine
 
     def report(**event):
+        nonlocal boundary
         if event["stage"] == "drained":
             event["boundary"] = boundary.observe()
+            boundary = None
             event["reached"] = {path: sorted(lines) for path, lines in seen.items()}
+        else:
+            event["boundary"] = boundary.progress()
         send(**event)
 
     adapter.scheduler, adapter.send = create, report
@@ -188,8 +250,12 @@ def run():
     adapter.inventory = observe(adapter.inventory)
     adapter.snapshot = observe(adapter.snapshot)
     for line in sys.stdin:
-        if not adapter.exercise(json.loads(line)):
-            break
+        try:
+            if not adapter.exercise(json.loads(line)):
+                break
+        finally:
+            if boundary is not None:
+                boundary.restore()
 
 
 if __name__ == "__main__":
