@@ -101,7 +101,10 @@ def test_moved_ripgrep_test_cannot_silently_skip_on_ready(tmp_path):
     (tmp_path / "test_search.py").write_text(
         "import pytest\n"
         "@pytest.mark.skipif(True, reason='requires ripgrep')\n"
-        "def test_search(): pass\n",
+        "def test_marker(): pass\n"
+        "def test_body(): pytest.skip('requires ripgrep')\n"
+        "def test_other(): pytest.skip('unrelated')\n"
+        "def test_expected_failure(): pytest.xfail('requires ripgrep')\n",
         encoding="utf-8",
     )
     env = dict(os.environ, RUNNER_TEMP=str(tmp_path), PYTEST_DEBUG_TEMPROOT=str(tmp_path),
@@ -114,7 +117,9 @@ def test_moved_ripgrep_test_cannot_silently_skip_on_ready(tmp_path):
         cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, check=False,
     )
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "requires ripgrep on shard a" in result.stdout
+    assert "test_marker requires ripgrep on shard a" in result.stdout
+    assert "test_body requires ripgrep on shard a" in result.stdout
+    assert "1 failed, 1 skipped, 1 xfailed, 1 error" in result.stdout
     assert not (tmp_path / "pytest-nodes.json").exists()
 
 
