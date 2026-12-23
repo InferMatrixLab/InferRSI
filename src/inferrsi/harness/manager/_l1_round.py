@@ -169,6 +169,10 @@ def advance(root, plan, state, pending, frozen, now, cancelled_at, cand_files, e
                             plan[sr.CONFIG].get("probe_thresholds")),
             )
             outcome = {key: result[key] for key in ("verdict", "feedback", "allow_downstream")}
+            if result["basis"] == "task_checks_pending":
+                outcome["task_checks"] = record["l1_plan"]["task_checks"]
+            elif "task_checks" in pc:
+                raise timing.Refusal("conflicting_l1_outcome")
             if settled:
                 timing.match(pc["l1_settlement"], facts, "settlement")
                 timing.match({k: pc.get(k) for k in outcome}, outcome, "outcome")

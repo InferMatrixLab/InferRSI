@@ -1,10 +1,11 @@
-"""Frozen service adapter for one cold-start OpenCL activation operator."""
+"""Frozen service adapter for a single cold-start operator."""
 
 import json
 import os
 import sys
 import threading
 import time
+from contextlib import ExitStack
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -22,13 +23,30 @@ def write(path, value):
     temporary.replace(path)
 
 
-def serve(workspace, attempt, request, receipt):
+def serve(workspace, attempt, request, receipt, resources):
     """Keep one loaded kernel for the entire lifetime, including readiness and measurement."""
+    name = request["effective_config"].get("operator")
+    match = None
+    clean = True
     try:
-        operator = kernel.prepare("service", workspace, attempt, request)
-    except Exception:
+        args = (resources,) if name else ()
+        operator = kernel.prepare("service", workspace, attempt, request, *args)
+        match = True
+    except kernel.IncorrectResult:
+        match, operator = False, None
+    except Exception as exc:
         # Remain available for the supervised stop even if cold-load verification failed.
         operator = None
+        clean = not name or not isinstance(exc, kernel.cann.CleanupError)
+
+    def probe(**kwargs):
+        nonlocal clean
+        try:
+            return kernel.probe(operator, **kwargs)
+        except Exception as exc:
+            if name and isinstance(exc, kernel.cann.CleanupError):
+                clean = False
+            raise
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -38,25 +56,41 @@ def serve(workspace, attempt, request, receipt):
             phase = self.path.lstrip("/")
             body = {"status": "completed", "binding": request}
             if phase == "stop":
-                body.update(cleanup_complete=True)
+                try:
+                    resources.close()
+                    body.update(cleanup_complete=clean)
+                except Exception:
+                    body.update(cleanup_complete=False)
                 threading.Thread(target=self.server.shutdown).start()
             elif phase == "ready":
                 body.update(ready=operator is not None, owner_pid=os.getpid(),
                             ownership="local_process_domain", loaded_root=str(workspace.resolve()),
                             loaded_revision=request["revision"])
+                if name:
+                    body["operator_match"] = match
             elif operator is None:
                 self.send_error(503)
                 return
-            elif phase in ("warmup", "measure"):
-                elapsed = kernel.probe(operator)
-                body["scenarios"] = {"relu": {
-                    "workload": "relu-fp32", "requests": 1, "successes": 1,
-                    "seconds": elapsed, "units": {"compute": "s"},
-                }}
-            elif phase == "quality":
-                kernel.probe(operator, count=513)
-                body.update(dataset="relu-513", scorer="exact", samples=1,
-                            unit="points", quality=1)
+            elif phase in ("warmup", "measure", "quality"):
+                try:
+                    elapsed = probe(count=513) if phase == "quality" else probe()
+                except kernel.IncorrectResult as exc:
+                    body.update(status="candidate_failure", message=str(exc))
+                except ValueError as exc:
+                    if not name:
+                        raise
+                    body.update(status="inconclusive", message=str(exc))
+                else:
+                    if phase == "quality":
+                        body.update(dataset=name or "relu-513",
+                                    scorer="frozen_tolerance" if name else "exact", samples=1,
+                                    unit="points", quality=1)
+                    else:
+                        body["scenarios"] = {name or "relu": {
+                            "workload": request["conditions"]["workload"],
+                            "requests": 1, "successes": 1,
+                            "seconds": elapsed, "units": {"compute": "s"},
+                        }}
             else:
                 self.send_error(404)
                 return
@@ -73,17 +107,23 @@ def serve(workspace, attempt, request, receipt):
 
 def main():
     phase, *arguments = sys.argv[1:]
+    coverage = phase == "precheck" and arguments[-1] == "--continue-on-coverage"
+    if coverage:
+        arguments.pop()
     workspace, attempt, receipt, result = map(Path, arguments)
     request = json.loads((attempt / "request.json").read_bytes())
     if phase == "precheck":
+        if coverage != bool(request["effective_config"].get("operator")):
+            raise ValueError("Inconsistent operator plan")
         try:
-            kernel.prepare(phase, workspace, attempt, request)
+            check = kernel.prepare(phase, workspace, attempt, request)
         except kernel.IncorrectResult:
             write(result, {"status": "completed", "passed": False})
         else:
-            write(result, {"status": "completed", "passed": True})
+            write(result, check if coverage else {"status": "completed", "passed": True})
     elif phase == "service":
-        serve(workspace, attempt, request, receipt)
+        with ExitStack() as resources:
+            serve(workspace, attempt, request, receipt, resources)
     else:
         # The Harness stage deadline bounds startup, each request and cleanup separately.
         while not receipt.is_file():

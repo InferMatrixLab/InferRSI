@@ -56,17 +56,17 @@ generated `summary-chart.svg` when the current evaluation cannot support it.
 ## Use the command line for a campaign figure
 
 ```bash
-python tools/evidence/campaign_summary_chart.py evidence/<campaign-id>/results/summary-chart.json \
-  -o evidence/<campaign-id>/results/summary-chart.svg \
-  --markdown evidence/<campaign-id>/results/summary-chart.md
+python tools/evidence/campaign_summary_chart.py trace/evidence/<campaign-id>/results/summary-chart.json \
+  -o trace/evidence/<campaign-id>/results/summary-chart.svg \
+  --markdown trace/evidence/<campaign-id>/results/summary-chart.md
 ```
 
 Commit the specification next to the figure. The specification is the source of
 truth: it names the measured values, and a reviewer can re-derive the figure and
 check each row against the result files it summarizes. Two shape examples ship
 with the evidence template:
-[chain](../../evidence/_template/results/summary-chart.example.json) and
-[branch](../../evidence/_template/results/summary-chart-branch.example.json).
+[chain](../../trace/evidence/_template/results/summary-chart.example.json) and
+[branch](../../trace/evidence/_template/results/summary-chart-branch.example.json).
 
 ## Specification fields
 

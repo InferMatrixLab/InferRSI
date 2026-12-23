@@ -11,7 +11,7 @@ from tools.knowledge.lifecycle_inputs import DATA, INVENTORIES, Tree
 
 FIXTURE = "tests/fixtures/find/a.txt"
 SOURCE = DATA + "skill_library/records/a.json"
-ASSET = "evidence/legacy/raw.json"
+ASSET = "trace/evidence/legacy/raw.json"
 
 
 def initial():

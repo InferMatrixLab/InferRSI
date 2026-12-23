@@ -28,7 +28,7 @@ class _StartSession(_Session):
     analysis_policy: str | Mapping = "default"
     candidate_static_check: bool = False
     static_check_timeout_seconds: float | None = None
-    candidate_pre_check: Literal["l0", "l1"] | None = None
+    candidate_pre_check: Literal["l0", "l1", "multistage"] | None = None
     l1_probe_timeout_seconds: float | None = None
     l1_probe_manifest: Path | None = None
 
@@ -41,6 +41,8 @@ class StartBenchmarkSession(_StartSession):
     candidate_target_path: str | None = None
     # An opt-in direction-selection policy, frozen by full value (requires up_to rounds).
     direction_policy: Path | None = None
+    research_subagents: bool = False
+    candidate_subagents: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -461,7 +461,7 @@ dependency resources. Imported knowledge supplies guidance for the caller to
 verify against the target workload.
 
 Run evidence remains in the caller-selected run directory. Frozen campaign
-plans, results, patches and validators live under [evidence/](../evidence/).
+plans, results, patches and validators live under [trace/evidence/](../trace/evidence/).
 
 The earlier [component design](assets/component-architecture-en.svg) and
 [complete workflow](assets/gpu-workflow-en.svg) remain long-term references.

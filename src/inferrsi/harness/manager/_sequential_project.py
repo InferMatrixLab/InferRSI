@@ -6,6 +6,7 @@ import uuid
 from functools import cache
 from pathlib import Path
 
+from ..evaluator import _screening
 from ..evaluator.project import assess_project_baseline, assess_project_sequential
 from ..evaluator.reference_guard import (
     REFERENCE_BLOCK_REASONS,
@@ -20,7 +21,7 @@ from ..executor._ordinary import (
     inspect_short_reference_check,
     receipt_mismatches,
 )
-from ..records import knowledge_capture
+from ..records import agent_trace, knowledge_capture
 from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
 from ..records.service_io import execution_plan_view, positive_number, safe_path
@@ -611,6 +612,10 @@ def _settle(root, plan, state, execution, *, recovery=None, static_rejection=Non
             assessment = _assessment(root, plan, pending, execution)
     except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
         assessment = _inconclusive("missing_or_invalid_result")
+    assessment = _screening.finalize(
+        pending, assessment, sequential=True,
+        task_checks=(pending.get("pre_check") or {}).get("task_checks"),
+    )
     verdict = assessment["verdict"]
     record = static_round.sanitize_record({
         **pending, "assessment": assessment, "execution": execution,
@@ -922,6 +927,8 @@ def _attempt(root, plan, state, request, kind, *, deadline, previous):
     if static_round.has_check(pending):
         static_round.retain_record(root, pending)
         return _status(root, plan, state)
+    if kind == "round" and not pending.get("reference_block_reason"):
+        agent_trace.observe_evaluation_start(root, ident)
     try:
         execution = execute_project_single_side(root, directory, plan, deadline, pending)
     except (Exception, SystemExit) as error:

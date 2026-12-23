@@ -76,7 +76,7 @@ def bundle(tmp_path):
 
 @pytest.mark.parametrize("campaign,files", [("minicpm-vllm-seedtts", 56), ("h3-image-ascend", 156)])
 def test_same_reader_normalizes_frozen_pilots(campaign, files):
-    path = ROOT / "evidence" / campaign / "results/artifacts.json"
+    path = ROOT / "trace/evidence" / campaign / "results/artifacts.json"
     original = path.read_bytes()
     normalized = archive.normalize_manifest(archive.read_json(path))
     assert normalized["archive"]["files"] == files
@@ -87,7 +87,7 @@ def test_same_reader_normalizes_frozen_pilots(campaign, files):
 
 
 def test_conflicting_legacy_aliases_are_rejected():
-    manifest = archive.read_json(ROOT / "evidence/h3-image-ascend/results/artifacts.json")
+    manifest = archive.read_json(ROOT / "trace/evidence/h3-image-ascend/results/artifacts.json")
     manifest["archive"]["files"] = manifest["archive"]["original_files"] + 1
     with pytest.raises(archive.VerificationError, match="conflicting files"):
         archive.normalize_manifest(manifest)
@@ -515,14 +515,14 @@ def test_inventory_format_validation_and_budget_projection_are_offline(monkeypat
         "box-vllm-omni-910b1-937",
     }
     for campaign, value in view["bundles"].items():
-        original = archive.read_json(ROOT / "evidence" / campaign / "results/artifacts.json")
+        original = archive.read_json(ROOT / "trace/evidence" / campaign / "results/artifacts.json")
         (asset,) = value["external_assets"]
         assert asset == {key: original["archive"][key] for key in asset}
 
 
 def test_inventory_rejects_duplicate_archive_authority(bundle, tmp_path):
     _, manifest = bundle
-    campaign = tmp_path / "evidence/synthetic"
+    campaign = tmp_path / "trace/evidence/synthetic"
     for segment in ("plan", "results", "patch", "validator"):
         (campaign / segment).mkdir(parents=True)
     (campaign / "results/artifacts.json").write_text(json.dumps(manifest))

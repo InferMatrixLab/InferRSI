@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
 
+# Resolve the build's immutable image before the Docker plugin expands its image field.
+if [[ ${BENCHMARK_TASK:-} == qwen4-35b-ttft-npu ]]; then
+  digest=$(buildkite-agent meta-data get qwen4-ttft-image-digest) || exit 1
+  if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo 'Missing or invalid Qwen4 image digest' >&2
+    exit 2
+  fi
+  export QWEN4_TTFT_IMAGE="${INFERRSI_E2E_IMAGE_REPOSITORY:?}@$digest"
+fi
+
 # The deployment hook reserves the physical devices configured for its queue.
 validate_npu_reservation() {
   local reservation=$1 id
@@ -24,6 +34,33 @@ validate_npu_reservation() {
 if [[ -n ${BUILDKITE_NPU_RESERVED:-} ]]; then
   validate_npu_reservation "$BUILDKITE_NPU_RESERVED" || exit "$?"
   export ASCEND_VISIBLE_DEVICES="$BUILDKITE_NPU_RESERVED"
-  # The agent must own the directory so it can unlink files written by Docker.
-  mkdir -p -- buildkite-artifacts || exit 1
+fi
+
+# Docker writes as root into the mounted checkout. Keep the parent directories
+# owned by the agent so the next checkout can remove the generated files.
+prepare_npu_workspace() {
+  local path
+  for path in buildkite-artifacts runtime runtime/config runtime/report; do
+    if [[ -L $path ]]; then
+      printf 'Refusing a symlink in the NPU workspace: %s\n' "$path" >&2
+      return 1
+    fi
+    mkdir -p -- "$path" || return 1
+    if [[ ! -w $path || ! -x $path ]]; then
+      printf 'Buildkite agent cannot write to %s\n' "$path" >&2
+      return 1
+    fi
+  done
+}
+
+if [[ -n ${BUILDKITE_NPU_RESERVED:-} || -n ${BUILDKITE_NPU_RESERVED_IDS:-} ]]; then
+  prepare_npu_workspace || exit 1
+fi
+
+# Only project jobs need an identity. Never mount the agent token in the container.
+if [[ -n ${INFERRSI_TEST_AGENT_TASK:-} && ${BUILDKITE_STEP_KEY:-} == *-agent-a2 ]]; then
+  case $- in *x*) set +x; restore_trace=1 ;; esac
+  INFERRSI_JOB_OIDC=$(buildkite-agent oidc request-token --audience inferrsi-omni --lifetime 7200) || exit 1
+  export INFERRSI_JOB_OIDC
+  if [[ ${restore_trace:-} == 1 ]]; then unset restore_trace; set -x; fi
 fi

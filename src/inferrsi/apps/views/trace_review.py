@@ -36,6 +36,13 @@ def render_trace(data):
 
 def primary_panel(data, *, live=False):
     """Mount the shared viewer above native details, isolating its styles and events."""
+    from ...harness.records import agent_trace
+
+    if not agent_trace.enabled():
+        data = {**data, "cases": [
+            {**case, "extensions": {k: v for k, v in case.get("extensions", {}).items()
+                                    if k != "agent_trace"}} for case in data["cases"]
+        ]}
     template, search = _templates()
     # Only packaged markup is split here. All untrusted values stay in the JSON block.
     css = template.split("<style>", 1)[1].split("</style>", 1)[0]
@@ -147,7 +154,18 @@ def managed_case(root, path, *, profile=None):
     """Use identical case projection for automatic, native and checkout reviews."""
     if profile is None:
         profile = retained_profile(root, path["campaign_id"])
-    return case_trace.from_search(path, profile=profile, feedback=counters(path))
+    case = case_trace.from_search(path, profile=profile, feedback=counters(path))
+    from ...harness.records import agent_trace
+
+    if agent_trace.enabled():
+        try:
+            if (root / agent_trace.FILENAME).is_file():
+                from .agent_trace import agent_trace_report
+
+                case["extensions"]["agent_trace"] = agent_trace_report(root)
+        except Exception:
+            pass
+    return case
 
 
 def _publish(root, action, start_ns, end_ns):
@@ -183,6 +201,9 @@ def _publish(root, action, start_ns, end_ns):
         data = case_trace.review([case], generator=PRODUCER, campaign_id=path["campaign_id"],
                                  history=raw["history"], prefer_search=True)
         payload, html = render_trace(data)
+        if len(payload.encode()) > MAX_BYTES and "agent_trace" in case["extensions"]:
+            del case["extensions"]["agent_trace"]
+            payload, html = render_trace(data)
         if len(payload.encode()) > MAX_BYTES:
             raise ValueError("Trace too large")
         for output, text in ((trace, payload), (feedback, json.dumps(counts, indent=2)),

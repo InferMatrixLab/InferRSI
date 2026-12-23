@@ -126,7 +126,7 @@ def test_pr_separates_proposal_from_deployment_and_preserves_unrelated_findings(
     put("tests/feedback.log", b"raw")
     head = commit(fork)
     Path("tests/feedback.log").unlink()
-    put("evidence/base/index.md", b"base only")
+    put("trace/evidence/base/index.md", b"base only")
     put(INVENTORIES[0], {"version": 1, "bundles": {"base": {"manifests": []}}})
     base = commit(fork)
     put("tests/feedback.log", b"raw")

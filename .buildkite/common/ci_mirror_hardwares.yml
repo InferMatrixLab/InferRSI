@@ -10,6 +10,7 @@ cpu:
 
 910B4_1: &a2
   secrets: *swr_secrets
+  sandbox_security: [seccomp=unconfined, apparmor=unconfined]
   agents:
     queue: "910B4_1"
   plugins:
@@ -17,12 +18,11 @@ cpu:
     - ./.buildkite/plugins/local-image-cleanup: {}
     - docker#v5.15.0:
         image: "${INFERRSI_E2E_IMAGE_REPOSITORY?}:${BUILDKITE_BUILD_ID?}"
+        entrypoint: ""
+        shell: ["/bin/bash", "-e", "-c"]
         always-pull: true
         workdir: /workspace/inferrsi
         shm-size: "64gb"
-        security-opts:
-          - seccomp=unconfined
-          - apparmor=unconfined
         volumes:
           - /usr/local/dcmi:/usr/local/dcmi:ro
           - /usr/local/bin/npu-smi:/usr/local/bin/npu-smi:ro
@@ -34,24 +34,22 @@ cpu:
           - HF_HOME=/opt/hf-cache
           - HF_HUB_CACHE=/opt/hf-cache/hub
           - HF_ENDPOINT
-          - HF_TOKEN
           - ASCEND_VISIBLE_DEVICES
-          - PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
-          - YIBU_API_KEY
+          - BUILDKITE_STEP_KEY
           - INFERRSI_CODEX_BASE_URL
           - INFERRSI_CODEX_MODEL
-          - INFERRSI_E2E_PREPARE_INTAKE
-          - INFERRSI_E2E_CI_POLICY_JSON
-          - INFERRSI_E2E_CI_RULE
-          - INFERRSI_TEST_AGENT_TASK
-          - BUILDKITE_BUILD_ID
-          - BUILDKITE_BRANCH
-          - BUILDKITE_COMMIT
-          - BUILDKITE_STEP_KEY
-          - DIRECT_CODEX
-          - INFERRSI_E2E_OMNI_COMMIT
+
+910B4_2:
+  <<: *a2
+  agents:
+    queue: "910B4_2"
 
 910B2_4:
   <<: *a2
   agents:
     queue: "910B2_4"
+
+910B2_2:
+  <<: *a2
+  agents:
+    queue: "910B2_2"

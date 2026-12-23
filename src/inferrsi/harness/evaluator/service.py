@@ -228,9 +228,9 @@ def service_assessment(verdict, reason, **fields):
     }
 
 
-def service_ready(ready, *, revision, pid):
+def service_ready(ready, *, revision, pid, expected=True):
     return (
-        ready.get("ready") is True
+        ready.get("ready") is expected
         and ready.get("ownership") == "local_process_domain"
         and ready.get("owner_pid") == pid
         and ready.get("loaded_revision") == revision

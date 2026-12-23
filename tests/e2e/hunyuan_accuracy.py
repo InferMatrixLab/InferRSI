@@ -2,7 +2,6 @@
 
 import json
 import math
-import os
 import shutil
 import subprocess
 import sys
@@ -10,18 +9,13 @@ import time
 from pathlib import Path
 from xml.etree import ElementTree
 
+from agent_measurement import save_redacted_log
+from omni_accuracy import _accuracy_env
+
 from inferrsi.benchmark.omni_http.upstream_omni import stage_upstream_runner
 
 
-def _accuracy_env(runner):
-    env = {k: v for k, v in os.environ.items() if not any(
-        word in k.upper() for word in ("KEY", "TOKEN", "SECRET", "PASSWORD", "POLICY_JSON")
-    )}
-    env.update(PYTHONPATH=str(runner), PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTEST_ADDOPTS="")
-    return env
-
-
-def check_hunyuan(snapshot, model, work, timeout, *, suite):
+def check_hunyuan(snapshot, model, work, artifact, timeout, *, suite):
     """Run the upstream non-quantized DiT regression separately from INT8 timing."""
     label = "dit_tp4_it2i_online"
     test = f"test_hunyuan_image3_{label}"
@@ -86,4 +80,9 @@ def check_hunyuan(snapshot, model, work, timeout, *, suite):
     except (OSError, KeyError, ValueError, TypeError, ElementTree.ParseError,
             subprocess.TimeoutExpired) as error:
         result["error"] = type(error).__name__
-    return result
+    if result["verdict"] != "PASS":
+        destination = artifact.with_name(f"{artifact.stem}-server.log")
+        if save_redacted_log(work / "pytest.log", destination):
+            result["server_log"] = destination.name
+    artifact.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    return result["verdict"]

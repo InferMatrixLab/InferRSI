@@ -546,3 +546,55 @@ def test_class_and_runtime_proofs_use_the_same_participant_module_keys(monkeypat
     assert details["runtime_targets"] == {"model": ["run"], "core@model": []}
     assert details["first_bindings"] == ["core@model", "model"]
     assert details["annotation_writes"] == {"core@model": {"Fields.total": ["class"]}}
+
+
+def test_participants_mutation_receipt_preserves_empty_structure_hashes(monkeypatch):
+    parent = Identity("w", "lease", "test", 1, "parent")
+    command = Command(
+        "uninstall", "op-un", "tx-un", monotonic() + 10, parent, {"patch_id": "p1"}
+    )
+    settled = replace(parent, generation=2, activation_id=command.transaction_id)
+    frames = {
+        "workers/rank0": {"role": "worker", "rank": 0},
+        "workers/rank1": {"role": "worker", "rank": 1},
+    }
+    controller = Participants(None)
+    monkeypatch.setattr(controller, "_evidence", lambda *_: {label: {} for label in frames})
+
+    # Uninstalling the sole first-bound module emits an explicit empty structure_hashes dict.
+    empty_proofs = {
+        label: receipt(command, settled, "ok", phase="committed", details={
+            "patch_stack": [],
+            "removed_patch_ids": ["p1"],
+            "source_hashes": {},
+            "bindings": {},
+            "structure_hashes": {},
+        })
+        for label in frames
+    }
+    details = controller._mutation_receipt(command, frames, empty_proofs, "ok", settled)["details"]
+    assert details["structure_hashes"] == {}
+
+    # When workers omit structure_hashes, the aggregated receipt continues to omit it.
+    omitted_proofs = {
+        label: receipt(command, settled, "ok", phase="committed", details={
+            "patch_stack": [],
+            "removed_patch_ids": ["p1"],
+            "source_hashes": {},
+            "bindings": {},
+        })
+        for label in frames
+    }
+    omitted = controller._mutation_receipt(
+        command, frames, omitted_proofs, "ok", settled
+    )["details"]
+    assert "structure_hashes" not in omitted
+
+    # Disagreement on presence of structure_hashes across ranks fails closed.
+    mixed = {
+        "workers/rank0": empty_proofs["workers/rank0"],
+        "workers/rank1": omitted_proofs["workers/rank1"],
+    }
+    with pytest.raises(BoxError) as exc:
+        controller._mutation_receipt(command, frames, mixed, "ok", settled)
+    assert exc.value.code == "in_doubt"

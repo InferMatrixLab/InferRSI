@@ -26,7 +26,7 @@ exists. In the PR describe the question, the previous answer, the correction,
 the pinned source and the limits. A new campaign or materials PR is unnecessary.
 
 For ordinary human and bot submissions, run
-`git diff --exit-code "$BASE...$HEAD" -- evidence/` with full history.
+`git diff --exit-code "$BASE...$HEAD" -- trace/evidence/ evidence/` with full history.
 Check for raw copies in tests, Knowledge and managed storage too. An exception
 only covers the approved portion of a mixed PR. A campaign-shaped path grants
 no permission to add or remove files.
@@ -48,7 +48,7 @@ inferrsi find "performance ceiling analysis" --skill-root src/inferrsi/knowledge
 
 `skills show` previews the instructions. `find` tests discoverability offline.
 Open the matching hit with `inferrsi` followed by its `decision_card.read_args`
-to check what readers see at L1. For a Record, use `knowledge show ID` to inspect
+to check what readers see at L1. For a Record, use `knowledge read ID --metadata` to inspect
 the catalog view and `find "<question>" --kinds record --no-external` to test discovery.
 For a Case, search with `--kinds case` and open the selected finding's
 `decision_card.read_args`.

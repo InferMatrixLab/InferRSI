@@ -1,7 +1,7 @@
 # Evidence
 
 Reuse the InferRSI four-segment contract. Copy
-[the existing template](https://github.com/InferMatrixLab/InferRSI/tree/main/evidence/_template)
+[the existing template](https://github.com/InferMatrixLab/InferRSI/tree/main/trace/evidence/_template)
 for each campaign; it is Markdown and does not require the InferRSI runtime.
 
 ```text

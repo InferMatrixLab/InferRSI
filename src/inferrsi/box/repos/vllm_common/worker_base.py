@@ -662,14 +662,21 @@ class WorkerService:
             **teardown_info,
         }
 
-    def _commit_uninstall_recapture(self, command, details):
-        extra = self._collect_discarded_uninstall_graphs()
-        self._graphs_torn_down = True
-        targets = tuple(
+    def _managed_graph_targets(self) -> tuple[str, ...]:
+        targets = dict.fromkeys(
             f"{change.module.module.__name__}:{target}"
             for change in self.plan[0]
             for target in (*change.plan.codes, *change.plan.additions)
         )
+        for mod_name, managed in self.endpoint.log.modules.items():
+            for target in managed.registered_bindings:
+                targets.setdefault(f"{mod_name}:{target}", None)
+        return tuple(targets)
+
+    def _commit_uninstall_recapture(self, command, details):
+        extra = self._collect_discarded_uninstall_graphs()
+        self._graphs_torn_down = True
+        targets = self._managed_graph_targets()
         native = self._jit_mutation_bindings()
         site_keys = tuple(
             site
@@ -690,11 +697,7 @@ class WorkerService:
             details["graphs"]["triton"] = self._jit_mutation_proof(native, counts)
 
     def _commit_graphs(self, command, details):
-        targets = tuple(
-            f"{change.module.module.__name__}:{target}"
-            for change in self.plan[0]
-            for target in (*change.plan.codes, *change.plan.additions)
-        )
+        targets = self._managed_graph_targets()
         native = self._jit_mutation_bindings()
         site_keys = tuple(
             site

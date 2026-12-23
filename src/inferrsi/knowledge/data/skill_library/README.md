@@ -37,14 +37,29 @@ inferrsi skills show ascend-graph-mode
 inferrsi skills resource inference-optimization-casebook cases/qwen-ascend-rejected-directions.md
 ```
 
-The runtime catalog links each
-registered procedure through `skill_documents.original`. Core catalog reads do
-not require the optional YAML parser:
+**Sealed release.** Run `inferrsi knowledge find` for the L0 directory.
+Choose a Skill in `materials[].items[]` and pass its complete `read_args`
+to the same launcher. A reference beginning with `checkout:` can identify a
+Skill in the sealed generation. Keep the returned revision and layer.
+To read the procedure, use the same Skill's `ref` and `revision` with
+`inferrsi read REF --revision REV --layer L2`.
+
+**Unsealed source checkout.** The source catalog links each registered
+procedure through `skill_documents.original`. These examples use Skill
+records generated from `skill-index.json`. They need no YAML parser.
+The sealed Record inventory excludes those generated entries.
 
 ```bash
-inferrsi knowledge list --repo-type inferrsi --backend ascend
-inferrsi read inferrsi.ascend.skills.ascend_graph_mode --material
+inferrsi knowledge find --records --repo-type inferrsi --backend ascend
+inferrsi knowledge read inferrsi.ascend.skills.ascend_graph_mode --metadata
+inferrsi knowledge read inferrsi.ascend.skills.ascend_graph_mode --material
 ```
+
+Use `inferrsi find QUERY` for ranked search and `inferrsi read` for a single
+read with the returned arguments. For local Skills and Cases, `--skill-root`
+points to the library.
+For [Record decisions](records/README.md), `--checkout` points to the
+InferRSI repository root.
 
 An explicit `inferrsi skills --root <path>` selects a custom flat tree or a
 categorized library with `skill-index.json`. Backend scope does not certify
@@ -91,14 +106,27 @@ operator development, HCCL, precision and explicit compiler selection.
 Both are source-derived candidates; installed CPU observations do not qualify
 the pinned source build or the required accelerator and distributed backends.
 
-Their registered IDs are `pytorch` and `torch-npu`. Nested SKILL.md files carry their own procedure and metadata and are packaged resources of those roots:
+Their registered IDs are `pytorch` and `torch-npu`. Each nested SKILL.md
+has its own procedure and metadata. To locate the files in either library,
+use the registered root.
 
 ```bash
 inferrsi skills resource pytorch sub-skills/compiler-and-export/SKILL.md
 inferrsi skills resource torch-npu sub-skills/distributed-and-hccl/SKILL.md
+```
+
+**Unsealed source checkout.** Read the generated catalog records by ID.
+
+```bash
 inferrsi read inferrsi.common.skills.pytorch --material
 inferrsi read inferrsi.ascend.skills.torch_npu --material
 ```
+
+**Sealed release.** Run
+`inferrsi knowledge find PyTorch --kinds skill --no-external --json`.
+Choose a matching hit and run its `read_args` unchanged. To find both
+registrations independently of rank, use the [L0 directory](#read-registered-skills).
+Direct `--material` reads by source catalog ID do not apply here.
 
 Choose by the affected responsibility within `pytorch/pytorch`. The compiler
 dependency card and DCP procedure retain different source snapshots and
@@ -192,20 +220,25 @@ with their original inspection dates and source pins.
 See the [collection overview](workflows/research/inference-engine-research/references/overview.md),
 [import boundaries](workflows/research/inference-engine-research/references/import.md) and
 [Strata design-space analysis](systems/engines/strata/references/design-space-analysis.md).
-Catalog records link detailed procedures through `skill_documents.en`;
-`knowledge show` and `context` retain these package-relative pointers.
+Source catalog records link detailed procedures through `skill_documents.en`.
+Use an ID from the current Record inventory with `knowledge read ID --metadata`.
+Search results and filtered Markdown exports depend on the selected catalog.
+An empty filter result can produce a Markdown header without any records.
 
 ```bash
-inferrsi find Radix --repo-type sglang
-inferrsi context --repo-type vllm --backend cuda --scenario llm.serving
+inferrsi knowledge find Radix --no-external --json
+inferrsi knowledge read --format markdown --repo-type vllm --backend cuda --scenario llm.serving
 ```
 
-For an installed wheel, locate a document without assuming a checkout path:
+**Unsealed source checkout or ordinary wheel with the source library.**
+Locate a document without assuming a checkout path. Sealed wheels omit this
+directory. Use their [Knowledge directory](#read-registered-skills) to see
+which materials are available.
 
 ```python
 from importlib.resources import files
 library = files("inferrsi").joinpath("knowledge", "data", "skill_library")
-router = library.joinpath("workflows", "inference-engine-research", "SKILL.md")
+router = library.joinpath("workflows", "research", "inference-engine-research", "SKILL.md")
 print(router.read_text(encoding="utf-8"))
 ```
 
@@ -275,67 +308,3 @@ separates mined mechanisms, unmined source headers and Blackwell-only recipes;
 [source/license qualifications](systems/platforms/cuda/reason-hopper-kernels/references/sources.md)
 retain contradictions and distribution discrepancies. GPU execution and efficacy
 remain not_run.
-
-## DwarfStar portable AREX candidate
-
-[DwarfStar](systems/engines/dwarfstar/SKILL.md) routes memory/SSD, serving-state and
-qualification questions to one source-pinned operating graph. The portable AREX
-create/verify workflow was adapted to native C with the user-approved partial
-backend boundary. CPU checks do not qualify accelerated/model/service execution;
-required backend gaps remain explicit. Its generated catalog ID is
-`inferrsi.common.skills.dwarfstar`.
-## Splash portable AREX candidate
-
-[Splash](systems/engines/splash/SKILL.md) links source-pinned format/memory planning,
-serving/cache identity and DFlash2/Metal/ANE qualification guidance. The portable
-AREX workflow uses the user-approved native/source-module adaptation. CPU logic
-checks do not clear required native backend blocks. Catalog ID:
-`inferrsi.common.skills.splash`.
-## Lily portable AREX candidate
-
-[Lily](systems/engines/lily/SKILL.md) owns exact architecture/MLX-affine-Q4 runtime,
-strict text API/token-prefix state and native/benchmark qualification guidance.
-Its compiler/Metal/model gaps remain blocked; offline Python helpers are not
-Rust execution. Catalog ID: `inferrsi.common.skills.lily`.
-## Husky document-only research candidate
-
-[Husky](systems/engines/husky/SKILL.md) separates an attributed official-page report
-from implementation, reproduction and original research proposals. Repository,
-revision, source license and raw receipts remain unknown; its offline helper
-screens supplied metadata only. This is not complete repo-to-skill or native
-verification. Catalog ID: `inferrsi.common.skills.husky`.
-
-## Project Maya portable AREX candidate
-
-[Project Maya](systems/engines/project-maya/SKILL.md) owns model-family dispatch and
-physical residency planning, API versus native state, and speculation/calibration
-qualification. Selected direct-compiler CPU policies and safe offline helpers do
-not clear CUDA/HIP/model/state/quality/service gaps. New Qwen coverage is shallow
-routing/format/guard evidence, not deep kernel qualification. Catalog ID:
-`inferrsi.common.skills.project_maya`.
-
-## vLLM Metal source and CPU candidate
-
-The [vllm-metal graph](systems/engines/vllm-metal/SKILL.md) routes platform/native ABI, KV/offload lifetime and speculative/deferred/dispatch evidence. Three bundled offline helpers support bounded syntax, dense-pool arithmetic and accounting. Required Apple Metal/MPS/model/service/quality verification remains blocked; CPU source tests do not promote it.
-
-## mistral.rs native paged-attention source candidate
-
-The [mistral-rs graph](systems/engines/mistral-rs/SKILL.md) owns selected Metal decode layout/scales/workspace, prefill coordinates/masks/workspace and actual-model prewarm/evidence. Three offline metadata/formula/inventory helpers add no GPU simulation or execution proof. Rust compilation and Apple native/model/quality/service evidence remain not_run / blocked.
-
-## MLX Swift LM ownership and recurrent Metal source candidate
-
-The [mlx-swift-lm graph](systems/engines/mlx-swift-lm/SKILL.md) adds selected Swift exclusive-access/cancellation/task-settlement and actual GatedDelta native/ops contracts. Two bounded evidence/metadata helpers authenticate neither observations nor dispatch. Swift compilation and required Apple native/model/quality/service evidence remain not_run / blocked; source-only masked-output parity gap is retained.
-
-## MLC LLM compiled Metal source contracts
-
-The [mlc-llm candidate](systems/engines/mlc-llm/SKILL.md) covers opt-in artifact/schema/resource declarations, Apple target and pinned TVM module/storage/stream consumers, and compiled/runtime KV limits. Helpers authenticate no binary/weights/dispatch or memory fit; required native/model/quality/service evidence remains not_run.
-
-## Local Dream Android diffusion source contracts
-
-The [local-dream candidate](systems/engines/local-dream/SKILL.md) separates desired
-and serving process state, grace/restart/readiness and unauthenticated LAN
-exposure, MNN/QNN/Anima/DiT dispatch, shared cancellation/cache lifetimes and
-CPU-library versus DSP-skels/ABI packaging. One offline declaration screen is
-not native evidence. Android/Qualcomm/model/quality/fit/performance remain
-blocked/not_run. Source CC BY-NC 4.0 restrictions remain distinct from API
-`NOASSERTION`. Catalog ID: `inferrsi.common.skills.local_dream`.
