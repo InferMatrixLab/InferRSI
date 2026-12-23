@@ -383,7 +383,7 @@ new harness APIs for a planning model.
 
 | Role | Typical actor | Responsibility |
 | --- | --- | --- |
-| **Planning brain** | Separate LLM worker (e.g. DeepSeek via Jiuwen `arnq-brain`) | Each tick: read campaign `knowledge/` (promotes, history, lane lessons) → update **`knowledge/lane_plan.json`** with per-lane **direction** text |
+| **Planning brain** | Separate LLM worker (e.g. DeepSeek via Jiuwen `arnq-brain`) on a separate Jiuwen home (no NPU) | Each tick: read campaign `knowledge/` (e.g. `knowledge/promotes.md`, history, lane lessons) → update **`knowledge/lane_plan.json`** with per-lane **direction** text (overlay only) |
 | **Lane editors** | One LLM worker per lane | Edit claim-bound globs per direction; globs are **fixed at claim** time |
 | **Babysit / infra** | Watchdog + optional human operator | API/relay health, driver liveness, stale tickets, curate **`knowledge/promotes.md`** so the planning brain has evidence |
 
@@ -394,9 +394,10 @@ new harness APIs for a planning model.
 - **Do not** widen globs from a planning tick without a new campaign spec — the
   harness overlap checks at claim time are authoritative.
 
-**Reference implementation (host paths, not vendored):** AddRmsNorm Continuous Lane
-`brain_tick.py` + `knowledge/lane_plan.json`; operator skill
-`continuous-lane-main-brain` (Cursor skills tree on the campaign host).
+**Reference implementation (host paths, read-only citation, not vendored):** AddRmsNorm
+Continuous Lane `exp_jiuwen_addrmsnorm/lanes4_cl/brain_tick.py` (planning tick) +
+campaign-local `knowledge/lane_plan.json`; operator skill
+`.cursor/skills/continuous-lane-main-brain/SKILL.md` on the NumberWan campaign host.
 
 Playbook cross-refs in `skill_library` (e.g. `parallel-round-campaign` Continuous
 Lane section) must **defer to this contract** for acceptance wording.

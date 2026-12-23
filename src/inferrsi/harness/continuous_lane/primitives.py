@@ -850,7 +850,6 @@ def claim_continuous_lane_ticket(campaign_dir: Path, lane_id: str) -> dict:
     if not recovered.get("ok"):
         return recovered
     plan = _load_plan(campaign_dir)
-    head = _load_head(campaign_dir)
     lane = _lane(plan, lane_id)
     ticket_id = f"{lane_id}-{uuid.uuid4().hex[:8]}"
     work = campaign_dir / "work" / ticket_id
@@ -878,8 +877,11 @@ def claim_continuous_lane_ticket(campaign_dir: Path, lane_id: str) -> dict:
         lease_handle = None
 
     try:
-        # Idle check + durable occupancy + claim lease under one lock.
+        # Idle check + durable occupancy + claim lease under one lock. Read HEAD
+        # under the same lock so a concurrent drain that advances HEAD between
+        # recovery and claim cannot bind the ticket to a stale baseline.
         with _campaign_lock(campaign_dir):
+            head = _load_head(campaign_dir)
             if _lane_busy(campaign_dir, lane_id):
                 return _refusal(reason="lane busy", lane_id=lane_id)
             budget = _load_budget(campaign_dir)
