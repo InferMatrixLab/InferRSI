@@ -26,6 +26,7 @@ from inferrsi.benchmark.comparison import (
     STATUSES,
     allocation_seconds,
     attempt_accounting,
+    final_performance,
     summarize,
     validate_policy,
 )
@@ -1889,11 +1890,13 @@ def report(root):
         trials, plan["config"]["tasks"], plan["config"]["repeats"],
         plan.get("metrics_policy"), arms=arms,
     )
+    result["final_performance"] = final_performance(result["benchmark_metrics"], result["policy"])
     destination = root / "reports" / uuid.uuid4().hex
     paths = write_comparison_report(result, destination)
     state["report"] = {"collection_digest": _collection_digest(state), "paths": paths}
     atomic_write_json(root / "state.json", state)
     return {"assessment": result["assessment"], "benchmark_metrics": result["benchmark_metrics"],
+            "final_performance": result["final_performance"],
             "reports": paths,
             "next_action": _status(root, plan, state, host_views=host_views)["next_action"]}
 

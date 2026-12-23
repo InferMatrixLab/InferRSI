@@ -1,10 +1,12 @@
 """Benchmark metrics use retained observations, never invented costs or generic scores."""
 
 import json
+import math
 from copy import deepcopy
 
 import pytest
 
+from inferrsi.benchmark.comparison import DEFAULT_POLICY, final_performance
 from inferrsi.benchmark.metrics import read_metric, validate_metric
 from inferrsi.benchmark.summary import POLICY, comparison, single, token_usage
 
@@ -147,6 +149,111 @@ def test_partial_acceptance_and_incomparable_identity_do_not_produce_a_pair():
     assert result["acceptance_rate_delta_pp"]["value"] is None
     trials[0]["metrics_comparable"] = False
     assert comparison(trials, ["task"], 1, POLICY)["performance_benefit_ratio"] is None
+
+
+@pytest.mark.parametrize(("factor", "expected"), [
+    (1.2, 1), (1.1, 0), (1.05, 0), (1, 0), (1 / 1.1, 0), (0.8, -1),
+])
+def test_final_direction_uses_the_frozen_reciprocal_speedup_band(factor, expected):
+    trials = [trial("candidate", speedup=factor), trial("baseline", speedup=1)]
+    policy = deepcopy(DEFAULT_POLICY)
+    policy["tolerances"].update(speedup=0.1, tokens=0.5)
+    for arms, direction in [(("candidate", "baseline"), expected),
+                            (("baseline", "candidate"), -expected)]:
+        metrics = comparison(trials, ["task"], 1, POLICY, arms=arms)
+        before = deepcopy(metrics)
+        result = final_performance(metrics, policy)
+        assert metrics == before
+        assert result["inference"] == "descriptive_only"
+        assert result["metric"] == "performance_benefit_ratio"
+        assert (result["treatment"], result["reference"]) == arms
+        assert result["speedup_tolerance"] == 0.1
+        row, = result["tasks"]
+        assert row["direction"] == direction
+        assert row["value"] == metrics["tasks"][0]["metrics"]["performance_benefit_ratio"]["value"]
+        assert row["missing_reasons"] == []
+
+
+def test_complete_final_ratio_is_retained_below_the_minimum_pair_count():
+    trials = [trial("on", speedup=3), trial("off", speedup=1)]
+    metrics = comparison(trials, ["task"], 1, POLICY)
+    policy = {**DEFAULT_POLICY, "minimum_pairs": 2}
+    result = final_performance(metrics, policy)
+    assert result["minimum_pairs"] == 2
+    row, = result["tasks"]
+    assert row == {"task": "task", "eligible_pairs": 1, "planned_pairs": 1, "value": 3,
+                   "direction": None, "missing_reasons": ["minimum_pairs_not_met"]}
+    # Adding the policy gap must leave the versioned metric unchanged.
+    assert not metrics["tasks"][0]["metrics"]["performance_benefit_ratio"]["missing_reasons"]
+
+
+@pytest.mark.parametrize("damage", [
+    "missing", "duplicate", "incomparable", "unknown", "legacy", "no_final", "overflow",
+])
+def test_observed_final_subset_never_gives_a_direction_even_if_it_meets_the_minimum(damage):
+    trials = [trial("on", 1, speedup=4), trial("off", 1), trial("on", 2), trial("off", 2)]
+    if damage == "missing":
+        trials.pop()
+    elif damage == "duplicate":
+        trials.append(deepcopy(trials[-1]))
+    elif damage == "incomparable":
+        trials[-1]["metrics_comparable"] = False
+    elif damage == "unknown":
+        del trials[-1]["metrics_comparable"]
+    elif damage == "legacy":
+        trials[-1]["benchmark_metrics"]["metrics_schema_version"] = True
+    elif damage == "no_final":
+        trials[-1]["benchmark_metrics"]["final_speedup"] = None
+    else:
+        trials[-1] = trial("off", 2, speedup=1e-308)
+
+    metrics = comparison(trials, ["task"], 2, POLICY)
+    performance = metrics["tasks"][0]["metrics"]["performance_benefit_ratio"]
+    assert performance["observed_only"] == 2
+    row, = final_performance(metrics, DEFAULT_POLICY)["tasks"]
+    assert row["value"] is row["direction"] is None
+    assert row["eligible_pairs"] == 1 and row["planned_pairs"] == 2
+    assert row["missing_reasons"] == performance["missing_reasons"]
+    assert any("repeat 2" in reason for reason in row["missing_reasons"])
+
+
+@pytest.mark.parametrize("metrics_policy", [None, {}, {**POLICY, "metrics_schema_version": 2}])
+def test_unsupported_metrics_policy_keeps_final_direction_unknown(metrics_policy):
+    metrics = comparison([trial("on"), trial("off")], ["task"], 1, metrics_policy)
+    row, = final_performance(metrics, DEFAULT_POLICY)["tasks"]
+    assert row["value"] is row["direction"] is None
+    assert row["eligible_pairs"] == 0
+    assert any("input_unavailable" in reason for reason in row["missing_reasons"])
+
+
+def test_final_directions_are_per_task_even_when_the_cross_task_ratio_is_neutral_or_missing():
+    trials = [trial("off", task="first"), trial("on", task="second", speedup=1),
+              trial("on", task="first", speedup=4), trial("off", task="second")]
+    metrics = comparison(trials, ["first", "second"], 1, POLICY)
+    assert metrics["performance_benefit_ratio"] == 1
+    result = final_performance(metrics, DEFAULT_POLICY)
+    assert "direction" not in result
+    first, second = result["tasks"]
+    assert (first["task"], first["direction"]) == ("first", 1)
+    assert (second["task"], second["direction"]) == ("second", -1)
+
+    partial = comparison(trials[:-1], ["first", "second"], 1, POLICY)
+    assert partial["performance_benefit_ratio"] is None
+    complete, missing = final_performance(partial, DEFAULT_POLICY)["tasks"]
+    assert complete == first
+    assert missing["direction"] is None
+
+
+def test_final_direction_uses_unrounded_ratio_and_ignores_cost_selection():
+    benefit = math.nextafter(1.0, math.inf)
+    trials = [trial("on", speedup=benefit), trial("off", speedup=1)]
+    metrics = comparison(trials, ["task"], 1, POLICY)
+    result = final_performance(metrics, DEFAULT_POLICY)
+    row, = result["tasks"]
+    assert row["value"] == benefit and row["direction"] == 1
+    for selected in (["speedup"], ["speedup", "tokens"], ["wall_seconds", "tokens", "speedup"]):
+        policy = {**DEFAULT_POLICY, "metrics": selected}
+        assert final_performance(metrics, policy) == result
 
 
 @pytest.mark.parametrize("on,off", [(1e-300, 1e300), (1e300, 1e-300)])

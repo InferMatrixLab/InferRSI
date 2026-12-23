@@ -273,6 +273,41 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
     }
 
 
+def final_performance(benchmark_metrics: dict, policy: dict) -> dict:
+    """Describe each task's complete final ratio independently of efficiency.
+
+    The versioned summary owns pairing, verification gaps and aggregation.
+    Only the frozen comparison policy defines the neutral band and sample size.
+    """
+    policy = validate_policy(policy)
+    tolerance = policy["tolerances"]["speedup"]
+    minimum = policy["minimum_pairs"]
+    rows = []
+    for task in benchmark_metrics["tasks"]:
+        ratio = task["metrics"]["performance_benefit_ratio"]
+        value = ratio["value"]
+        count = ratio["eligible_pairs"]
+        reasons = list(ratio["missing_reasons"])
+        if count < minimum:
+            reasons.append("minimum_pairs_not_met")
+        direction = None
+        if value is not None and count == ratio["planned_pairs"] and not reasons:
+            # The endpoints belong to the neutral band. log(1 + t) and
+            # log1p(t) can differ by a rounding error even for t = 0.1.
+            upper = 1.0 + tolerance
+            direction = 0 if value in (upper, 1 / upper) else _direction(value, tolerance)
+        rows.append({
+            "task": task["task"], "value": value, "direction": direction,
+            "eligible_pairs": count, "planned_pairs": ratio["planned_pairs"],
+            "missing_reasons": reasons,
+        })
+    return {
+        "inference": "descriptive_only", "metric": "performance_benefit_ratio",
+        "treatment": benchmark_metrics["treatment"], "reference": benchmark_metrics["reference"],
+        "speedup_tolerance": tolerance, "minimum_pairs": minimum, "tasks": rows,
+    }
+
+
 ATTEMPT_FAILURES = ("failed", "blocked")
 
 

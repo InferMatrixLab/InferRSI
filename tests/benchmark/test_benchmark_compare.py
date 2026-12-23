@@ -927,6 +927,10 @@ def test_report_excludes_different_observed_environments(experiment):
     finish(experiment, second, environment_digest="b" * 64)
     report = operation(experiment, "report")
     assert report["assessment"]["counts"]["eligible_pairs"] == 0
+    performance, = report["final_performance"]["tasks"]
+    assert performance["direction"] is performance["value"] is None
+    assert performance["eligible_pairs"] == 0
+    assert any("incomparable_or_missing_trial" in gap for gap in performance["missing_reasons"])
     document = json.loads(Path(report["reports"]["json"]).read_text(encoding="utf-8"))
     assert all("Paired actual Agent/environment settings differ" in trial["gaps"]
                for trial in document["trials"])
@@ -1916,18 +1920,73 @@ def _plain_job(pair, trial, *, parallel=False):
     return agent
 
 
-def _plain_record(pair, trial, *, optimizer="plain"):
+def _plain_record(pair, trial, *, optimizer="plain", usage=True):
     receipt = pair[0] / "plain.json"
-    receipt.write_text(json.dumps({
+    observation = {
         "host": "synthetic", "host_id": None, "session_id": trial,
         "state": "completed", "native_receipt": {"synthetic_host_terminal": True},
         "benchmark_observation": {"model": "synthetic-model", "effort": "high",
             "environment_id": "test-environment", "environment_fingerprint": "a" * 64,
             "knowledge_policy_violation": False, "optimizer": optimizer},
-        "usage_scope": "session_total", "usage": {"input_tokens": 110, "output_tokens": 40},
-    }), encoding="utf-8")
+    }
+    if usage:
+        observation.update(usage_scope="session_total",
+                           usage={"input_tokens": 110, "output_tokens": 40})
+    receipt.write_text(json.dumps(observation), encoding="utf-8")
     operation(pair, "record", trial, "--observation", str(receipt))
     return operation(pair, "collect", trial)["trial"]
+
+
+@pytest.mark.parametrize(("missing", "joint_pairs", "joint_factor"), [
+    (None, 2, 0.5**0.5), (1, 1, 0.25), (2, 1, 2.0),
+])
+def test_final_performance_uses_both_retests_when_selected_tokens_are_missing(
+        experiment, missing, joint_pairs, joint_factor):
+    config = experiment[0].parent / "config.json"
+    settings = json.loads(config.read_bytes())
+    settings["policy"] = {**compare.DEFAULT_POLICY, "metrics": ["speedup", "tokens"]}
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    pair = _optimizer_pair(experiment, "--repeats", "2")
+    # Dispatch in the frozen order. Both arms have the same search result, but
+    # the independently measured final ratios are 2/1 and 1/4.
+    for trial in pair[1]["trials"]:
+        identity, repeat = trial["id"], trial["repeat"]
+        if trial["condition"] == "inferrsi":
+            finish(pair, identity, knowledge=True, final_score=2 if repeat == 1 else 1,
+                   usage_counts={"input_tokens": 110, "output_tokens": 40})
+        else:
+            agent = _plain_job(pair, identity)
+            (agent / "candidate.py").write_text("FACTOR = 2\n", encoding="utf-8")
+            (agent.parent / "campaign/final-score.json").write_text(
+                "1" if repeat == 1 else "4", encoding="utf-8")
+            operation(pair, "grade", identity, "--step", "1", "--description", "Double")
+            _plain_record(pair, identity, usage=repeat != missing)
+
+    result = operation(pair, "report")
+    snapshot = _document(result)
+    assert snapshot["final_performance"] == result["final_performance"]
+    assert snapshot["assessment"] == result["assessment"]
+    for trial in snapshot["trials"]:
+        assert trial["metrics_comparable"] and trial["eligible"] and not trial["gaps"]
+        omitted = trial["condition"] == "plain" and trial["repeat"] == missing
+        assert trial["metrics"]["tokens"] == (None if omitted else 150)
+    joint = result["assessment"]["tasks"][0]
+    assert joint["eligible_pairs"] == joint_pairs
+    assert joint["metrics"]["speedup"]["paired_factor"] == pytest.approx(joint_factor)
+    assert joint["conclusion"]["kind"] == ("regression" if missing is None
+                                           else "insufficient_evidence")
+    performance = result["final_performance"]
+    assert (performance["treatment"], performance["reference"]) == ("inferrsi", "plain")
+    row, = performance["tasks"]
+    assert row["direction"] == -1 and row["value"] == pytest.approx(0.5**0.5)
+    assert row["eligible_pairs"] == row["planned_pairs"] == 2
+    assert not row["missing_reasons"]
+    for name in ("markdown", "html"):
+        body = Path(result["reports"][name]).read_text(encoding="utf-8")
+        assert "Final performance" in body and "inferrsi/plain" in body
+        assert "Lower" in body and "0.707" in body and "2/2" in body
+        assert "Joint pairs with value" in body
+        assert f"{joint_pairs}/2" in body.split("Joint pairs with value", 1)[1]
 
 
 def test_inferrsi_rejects_different_selection_in_either_arm(experiment):
@@ -1985,7 +2044,10 @@ def test_inferrsi_pair_uses_plain_grader_and_independent_finals(experiment):
         assert "Knowledge on" not in body
     candidate, = (campaign / "final").glob("*/candidate.py")
     candidate.write_text("FACTOR = 5\n", encoding="utf-8")
-    assert operation(pair, "report")["assessment"]["counts"]["eligible_pairs"] == 0
+    changed = operation(pair, "report")
+    assert changed["assessment"]["counts"]["eligible_pairs"] == 0
+    assert report["final_performance"]["tasks"][0]["direction"] == 1
+    assert changed["final_performance"]["tasks"][0]["direction"] is None
 
 
 def test_inferrsi_excludes_numeric_final_that_fails_quality(experiment):
@@ -2007,6 +2069,7 @@ def test_inferrsi_excludes_numeric_final_that_fails_quality(experiment):
     report = operation(pair, "report")
     assert report["assessment"]["counts"]["eligible_pairs"] == 0
     assert report["benchmark_metrics"]["performance_benefit_ratio"] is None
+    assert report["final_performance"]["tasks"][0]["direction"] is None
 
 
 def test_inferrsi_plain_steps_are_ordered_and_not_replayed(experiment):
