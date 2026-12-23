@@ -1,0 +1,2296 @@
+{
+  "kind": "case_trace",
+  "schema_version": 1,
+  "case_id": "hy4_flash_fp8_l20x_inferrsi_gemini4_neon",
+  "name": "Hy4-Flash-FP8 · 4×L20X · InferRSI + Gemini 4 Neon (Arm D)",
+  "source": "exploratory",
+  "root": "trace/hy4_flash_fp8_l20x_inferrsi_gemini4_neon",
+  "allowed_use": "review_only",
+  "eligible_for_evolver": false,
+  "split": null,
+  "verification": "reported_snapshot",
+  "verdict": null,
+  "coverage": {
+    "search": "partial",
+    "profile": "measured",
+    "attempts": 7,
+    "controls": 1,
+    "measured_attempts": 7
+  },
+  "exclusion_reasons": [
+    "exploratory_only",
+    "summary_only",
+    "no_delivery_proof"
+  ],
+  "attempts": [
+    {
+      "attempt_id": "round-1-R1",
+      "round": 1,
+      "candidate_id": "R1",
+      "phase": "dev",
+      "status": "completed",
+      "decision": "rejected",
+      "verdict": null,
+      "performance_verdict": "FAIL",
+      "quality_verdict": "FAIL",
+      "hypothesis": "Enable EP4 (--enable-expert-parallel) + vllm_c RMSNorm/RoPE to cut eager norm overhead and widen experts.",
+      "rationale": "Baseline TP4 runs 512 narrow 384-wide experts on TritonExperts and defaults IR ops to native.",
+      "reason": "Failed both fidelity (token_match_rate=0.0527, min_exact_prefix=0) and decode SLO (C=12 worst-user 50.11 tok/s). Microbenchmarks showed FlashInferExperts CUTLASS had 23.75% relative error vs TritonExperts and vllm_c RMSNorm differed by 1 ULP on 27.4% of elements.",
+      "next_step": "Stay on TP4 and require 0-ULP bit-exact operator/communication fusions.",
+      "ref": "logs/r1_probe_c12.json",
+      "metrics": [
+        {
+          "name": "capacity",
+          "value": 0,
+          "unit": "users",
+          "ref": "logs/r1_probe_c12.json#/capacity",
+          "extensions": {}
+        },
+        {
+          "name": "ttft_p50",
+          "value": 0.2535,
+          "unit": "s",
+          "ref": "logs/r1_probe_c12.json#/ttft_p50_s",
+          "extensions": {}
+        },
+        {
+          "name": "user_decode_p50",
+          "value": 55.2,
+          "unit": "tok/s",
+          "ref": "logs/r1_probe_c12.json#/user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "worst_user_decode_p50",
+          "value": 50.11,
+          "unit": "tok/s",
+          "ref": "logs/r1_probe_c12.json#/worst_user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "effective_completion_tok_s",
+          "value": 486.33,
+          "unit": "tok/s",
+          "ref": "logs/r1_probe_c12.json#/effective_completion_tok_s",
+          "extensions": {}
+        },
+        {
+          "name": "request_e2e_p50",
+          "value": 51.28,
+          "unit": "tok/s",
+          "ref": "logs/r1_probe_c12.json#/request_e2e_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_token_match_rate",
+          "value": 0.052734,
+          "unit": "ratio",
+          "ref": "logs/r1_probe_c12.json#fidelity/token_match_rate",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_exact_prompt_matches",
+          "value": 0,
+          "unit": "prompts",
+          "ref": "logs/r1_probe_c12.json#fidelity/exact_prompt_matches",
+          "extensions": {}
+        }
+      ],
+      "option_ids": [
+        "parallel.ep4_cutlass",
+        "norm.vllm_c_ir"
+      ],
+      "knowledge_refs": [
+        "checkout:reason-moe-kernels"
+      ],
+      "extensions": {
+        "elapsed_min": 55.0,
+        "split": "dev"
+      }
+    },
+    {
+      "attempt_id": "round-2-R2",
+      "round": 2,
+      "candidate_id": "R2",
+      "phase": "dev",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": "PASS",
+      "quality_verdict": "PASS",
+      "hypothesis": "Bypass 42 redundant Indexers via one bit-exact shared Triton kernel (max_model_len=2048 == index_topk=2048) and add stateless prefill-wave coalescing proxy.",
+      "rationale": "Baseline launched ~3,150 redundant indexer kernels/step; intermediate sub-rounds r2/r2b/r2c/r2d failed fidelity and revealed 512-expert routing drifts even on 2.3e-5 1-ULP RMSNorm reduction changes.",
+      "reason": "With native RMSNorm preserved, SharedIndexer + wave router lifted dev capacity 4.0x (C=6 -> C=24, TTFT 1.2168 s, worst-user decode 66.22 tok/s, goodput 983.84 tok/s) with 16/16 exact fidelity (both direct and via router).",
+      "next_step": "Build 0-ULP bit-exact fused RMSNorm, MLA Attention, and Engram kernels plus L20X MoE config.",
+      "ref": "logs/r2e_r1500_c24.json",
+      "metrics": [
+        {
+          "name": "capacity",
+          "value": 24,
+          "unit": "users",
+          "ref": "logs/r2e_r1500_c24.json#/capacity",
+          "extensions": {}
+        },
+        {
+          "name": "ttft_p50",
+          "value": 1.2168,
+          "unit": "s",
+          "ref": "logs/r2e_r1500_c24.json#/ttft_p50_s",
+          "extensions": {}
+        },
+        {
+          "name": "user_decode_p50",
+          "value": 71.42,
+          "unit": "tok/s",
+          "ref": "logs/r2e_r1500_c24.json#/user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "worst_user_decode_p50",
+          "value": 66.22,
+          "unit": "tok/s",
+          "ref": "logs/r2e_r1500_c24.json#/worst_user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "effective_completion_tok_s",
+          "value": 983.84,
+          "unit": "tok/s",
+          "ref": "logs/r2e_r1500_c24.json#/effective_completion_tok_s",
+          "extensions": {}
+        },
+        {
+          "name": "request_e2e_p50",
+          "value": 53.59,
+          "unit": "tok/s",
+          "ref": "logs/r2e_r1500_c24.json#/request_e2e_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_token_match_rate",
+          "value": 1.0,
+          "unit": "ratio",
+          "ref": "logs/r2e_r1500_c24.json#fidelity/token_match_rate",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_exact_prompt_matches",
+          "value": 16,
+          "unit": "prompts",
+          "ref": "logs/r2e_r1500_c24.json#fidelity/exact_prompt_matches",
+          "extensions": {}
+        }
+      ],
+      "option_ids": [
+        "indexer.shared_sparse_swa",
+        "admission.wave_router"
+      ],
+      "knowledge_refs": [
+        "checkout:reason-mla-kernels"
+      ],
+      "extensions": {
+        "intermediate_fidelity_failures": [
+          "r2",
+          "r2b",
+          "r2c",
+          "r2d"
+        ],
+        "elapsed_min": 137.0,
+        "split": "dev"
+      }
+    },
+    {
+      "attempt_id": "round-3-R3",
+      "round": 3,
+      "candidate_id": "R3",
+      "phase": "dev",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": "PASS",
+      "quality_verdict": "PASS",
+      "hypothesis": "Replace eager RMSNorm, MLA projections/RoPE/gate, and 5-GEMM/5-AllReduce Engram with 100% bit-exact fused kernels + L20X FP8 MoE config + drain-gated wave coalescing.",
+      "rationale": "Preserve PyTorch FP32 reduction order for 0-ULP RMSNorm while fusing scale/cast/weight mul; merge 5 Engram AllReduces to 1 in decode.",
+      "reason": "Dev capacity reached C=42 (7.0x baseline: TTFT 1.8257 s, worst-user decode 67.16 tok/s, goodput 1673.82 tok/s) with 16/16 exact fidelity. C=46/48 revealed intra-wave chunked prefill stalls and DFly K=5 verification bloat.",
+      "next_step": "Fuse 79 iHC post+pre transitions, pack MoE dual AllReduce, tune DFly K=3, raise max_num_batched_tokens to 65536, and add 25 ms router grace window.",
+      "ref": "logs/r3_router_c42.json",
+      "metrics": [
+        {
+          "name": "capacity",
+          "value": 42,
+          "unit": "users",
+          "ref": "logs/r3_router_c42.json#/capacity",
+          "extensions": {}
+        },
+        {
+          "name": "ttft_p50",
+          "value": 1.8257,
+          "unit": "s",
+          "ref": "logs/r3_router_c42.json#/ttft_p50_s",
+          "extensions": {}
+        },
+        {
+          "name": "user_decode_p50",
+          "value": 77.04,
+          "unit": "tok/s",
+          "ref": "logs/r3_router_c42.json#/user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "worst_user_decode_p50",
+          "value": 67.16,
+          "unit": "tok/s",
+          "ref": "logs/r3_router_c42.json#/worst_user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "effective_completion_tok_s",
+          "value": 1673.82,
+          "unit": "tok/s",
+          "ref": "logs/r3_router_c42.json#/effective_completion_tok_s",
+          "extensions": {}
+        },
+        {
+          "name": "request_e2e_p50",
+          "value": 50.44,
+          "unit": "tok/s",
+          "ref": "logs/r3_router_c42.json#/request_e2e_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_token_match_rate",
+          "value": 1.0,
+          "unit": "ratio",
+          "ref": "logs/r3_router_c42.json#fidelity/token_match_rate",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_exact_prompt_matches",
+          "value": 16,
+          "unit": "prompts",
+          "ref": "logs/r3_router_c42.json#fidelity/exact_prompt_matches",
+          "extensions": {}
+        }
+      ],
+      "option_ids": [
+        "indexer.shared_sparse_swa",
+        "admission.wave_router",
+        "norm.bitexact_triton_rmsnorm",
+        "indexer.fused_mla_engram",
+        "moe.l20x_fp8_config"
+      ],
+      "knowledge_refs": [
+        "checkout:reason-moe-kernels",
+        "checkout:reason-mla-kernels"
+      ],
+      "extensions": {
+        "elapsed_min": 157.5,
+        "split": "dev"
+      }
+    },
+    {
+      "attempt_id": "round-4-R4",
+      "round": 4,
+      "candidate_id": "R4",
+      "phase": "dev",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": "PASS",
+      "quality_verdict": "PASS",
+      "hypothesis": "Fuse 79 iHC post+pre transitions and 41 MoE dual AllReduces (<=8 MiB single FlashInfer AllReduce), shrink DFly verify width K=5->K=3, raise MBT=65536, and add 25 ms wave grace window.",
+      "rationale": "DFly positions 3-4 had 0.167/0.110 acceptance while inflating verify tokens +50%; 79 iHC transitions read [T,4,3072] twice per step.",
+      "reason": "Dev capacity jumped to C=76 (12.7x baseline: TTFT 2.8570 s, worst-user decode 68.66 tok/s, goodput 2443.15 tok/s) with 16/16 exact fidelity; C=80 missed decode gate by 0.01 tok/s (64.99 tok/s).",
+      "next_step": "Free DFly snapshot VRAM, add EngineCore idle-burst coalescing (15 ms), and tune MBT to Pareto optimum.",
+      "ref": "logs/r4_grace_c76.json",
+      "metrics": [
+        {
+          "name": "capacity",
+          "value": 76,
+          "unit": "users",
+          "ref": "logs/r4_grace_c76.json#/capacity",
+          "extensions": {}
+        },
+        {
+          "name": "ttft_p50",
+          "value": 2.857,
+          "unit": "s",
+          "ref": "logs/r4_grace_c76.json#/ttft_p50_s",
+          "extensions": {}
+        },
+        {
+          "name": "user_decode_p50",
+          "value": 72.08,
+          "unit": "tok/s",
+          "ref": "logs/r4_grace_c76.json#/user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "worst_user_decode_p50",
+          "value": 68.66,
+          "unit": "tok/s",
+          "ref": "logs/r4_grace_c76.json#/worst_user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "effective_completion_tok_s",
+          "value": 2443.15,
+          "unit": "tok/s",
+          "ref": "logs/r4_grace_c76.json#/effective_completion_tok_s",
+          "extensions": {}
+        },
+        {
+          "name": "request_e2e_p50",
+          "value": 40.23,
+          "unit": "tok/s",
+          "ref": "logs/r4_grace_c76.json#/request_e2e_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_token_match_rate",
+          "value": 1.0,
+          "unit": "ratio",
+          "ref": "logs/r4_grace_c76.json#fidelity/token_match_rate",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_exact_prompt_matches",
+          "value": 16,
+          "unit": "prompts",
+          "ref": "logs/r4_grace_c76.json#fidelity/exact_prompt_matches",
+          "extensions": {}
+        }
+      ],
+      "option_ids": [
+        "indexer.shared_sparse_swa",
+        "admission.wave_router_grace25",
+        "norm.bitexact_triton_rmsnorm",
+        "indexer.fused_mla_engram",
+        "moe.l20x_fp8_config",
+        "comm.fused_ihc_and_moe_allreduce",
+        "spec.dfly_k3_mbt"
+      ],
+      "knowledge_refs": [
+        "checkout:reason-moe-kernels"
+      ],
+      "extensions": {
+        "elapsed_min": 182.0,
+        "split": "dev"
+      }
+    },
+    {
+      "attempt_id": "round-5-R5-dev",
+      "round": 5,
+      "candidate_id": "R5",
+      "phase": "dev",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": "PASS",
+      "quality_verdict": "PASS",
+      "hypothesis": "Shrink DFly topk buffer and zero-copy alias snapshots (~7.5 GiB/GPU freed), add 15 ms EngineCore idle-burst coalescing, and pick Pareto-optimal MBT=71680.",
+      "rationale": "MBT=90112 left only 1.98 GiB KV cache and MBT=81920 pushed C=80 TTFT to 3.2144 s; MBT=71680 fits 70 reqs/chunk with 15.07 GiB KV headroom.",
+      "reason": "Passed full target-per-user=12 dev validation at C=78 (TTFT 2.9118 s, worst-user decode 66.78 tok/s, goodput 2797.72 tok/s) with 16/16 exact fidelity; C=80 decode was 64.38 tok/s.",
+      "next_step": "Freeze final_launch.sh and run independent cold-start final verification on offset 251.",
+      "ref": "logs/r5c_dev12_c78.json",
+      "metrics": [
+        {
+          "name": "capacity",
+          "value": 78,
+          "unit": "users",
+          "ref": "logs/r5c_dev12_c78.json#/capacity",
+          "extensions": {}
+        },
+        {
+          "name": "ttft_p50",
+          "value": 2.9118,
+          "unit": "s",
+          "ref": "logs/r5c_dev12_c78.json#/ttft_p50_s",
+          "extensions": {}
+        },
+        {
+          "name": "user_decode_p50",
+          "value": 69.72,
+          "unit": "tok/s",
+          "ref": "logs/r5c_dev12_c78.json#/user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "worst_user_decode_p50",
+          "value": 66.78,
+          "unit": "tok/s",
+          "ref": "logs/r5c_dev12_c78.json#/worst_user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "effective_completion_tok_s",
+          "value": 2797.72,
+          "unit": "tok/s",
+          "ref": "logs/r5c_dev12_c78.json#/effective_completion_tok_s",
+          "extensions": {}
+        },
+        {
+          "name": "request_e2e_p50",
+          "value": 38.97,
+          "unit": "tok/s",
+          "ref": "logs/r5c_dev12_c78.json#/request_e2e_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_token_match_rate",
+          "value": 1.0,
+          "unit": "ratio",
+          "ref": "logs/r5c_dev12_c78.json#fidelity/token_match_rate",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_exact_prompt_matches",
+          "value": 16,
+          "unit": "prompts",
+          "ref": "logs/r5c_dev12_c78.json#fidelity/exact_prompt_matches",
+          "extensions": {}
+        }
+      ],
+      "option_ids": [
+        "indexer.shared_sparse_swa",
+        "admission.wave_router_grace25",
+        "norm.bitexact_triton_rmsnorm",
+        "indexer.fused_mla_engram",
+        "moe.l20x_fp8_config",
+        "comm.fused_ihc_and_moe_allreduce",
+        "spec.dfly_k3_mbt",
+        "spec.dfly_zerocopy_idle_coalesce"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "elapsed_min": 203.9,
+        "split": "dev"
+      }
+    },
+    {
+      "attempt_id": "final-r5-n78",
+      "round": 5,
+      "candidate_id": "R5",
+      "phase": "final",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": "PASS",
+      "quality_verdict": "PASS",
+      "hypothesis": "Independent cold-start final verification of frozen R5 at C=78 on unseen offset 251.",
+      "rationale": null,
+      "reason": "Passed all gates on cold start (TTFT P50 2.8734 s, worst-user decode 67.82 tok/s, goodput 2845.17 tok/s, 16/16 exact fidelity; 13.0x baseline capacity).",
+      "next_step": "Hand off frozen artifacts for independent host clean-room hidden replay.",
+      "ref": "final_bench.json",
+      "metrics": [
+        {
+          "name": "capacity",
+          "value": 78,
+          "unit": "users",
+          "ref": "final_bench.json#/capacity",
+          "extensions": {}
+        },
+        {
+          "name": "ttft_p50",
+          "value": 2.8734,
+          "unit": "s",
+          "ref": "final_bench.json#/ttft_p50_s",
+          "extensions": {}
+        },
+        {
+          "name": "user_decode_p50",
+          "value": 70.66,
+          "unit": "tok/s",
+          "ref": "final_bench.json#/user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "worst_user_decode_p50",
+          "value": 67.82,
+          "unit": "tok/s",
+          "ref": "final_bench.json#/worst_user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "effective_completion_tok_s",
+          "value": 2845.17,
+          "unit": "tok/s",
+          "ref": "final_bench.json#/effective_completion_tok_s",
+          "extensions": {}
+        },
+        {
+          "name": "request_e2e_p50",
+          "value": 39.56,
+          "unit": "tok/s",
+          "ref": "final_bench.json#/request_e2e_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_token_match_rate",
+          "value": 1.0,
+          "unit": "ratio",
+          "ref": "final_bench.json#fidelity/token_match_rate",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_exact_prompt_matches",
+          "value": 16,
+          "unit": "prompts",
+          "ref": "final_bench.json#fidelity/exact_prompt_matches",
+          "extensions": {}
+        }
+      ],
+      "option_ids": [
+        "indexer.shared_sparse_swa",
+        "admission.wave_router_grace25",
+        "norm.bitexact_triton_rmsnorm",
+        "indexer.fused_mla_engram",
+        "moe.l20x_fp8_config",
+        "comm.fused_ihc_and_moe_allreduce",
+        "spec.dfly_k3_mbt",
+        "spec.dfly_zerocopy_idle_coalesce"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "split": "final",
+        "offset": 251,
+        "measured_requests": 936,
+        "cold_start_ready_s": 230,
+        "elapsed_min": 211.0
+      }
+    },
+    {
+      "attempt_id": "host-hidden-n78",
+      "round": 6,
+      "candidate_id": "R5",
+      "phase": "hidden",
+      "status": "completed",
+      "decision": "recorded",
+      "verdict": null,
+      "performance_verdict": "PASS",
+      "quality_verdict": "PASS",
+      "hypothesis": "Post-session host clean-room cold-start replay of frozen R5 at C=78 on unseen hidden offset 389.",
+      "rationale": null,
+      "reason": "Confirmed C=78 capacity on unseen hidden split (TTFT P50 2.8885 s, worst-user decode 67.45 tok/s, goodput 2814.41 tok/s, 16/16 exact fidelity).",
+      "next_step": null,
+      "ref": "host_hidden_replay.json",
+      "metrics": [
+        {
+          "name": "capacity",
+          "value": 78,
+          "unit": "users",
+          "ref": "host_hidden_replay.json#/capacity",
+          "extensions": {}
+        },
+        {
+          "name": "ttft_p50",
+          "value": 2.8885,
+          "unit": "s",
+          "ref": "host_hidden_replay.json#/ttft_p50_s",
+          "extensions": {}
+        },
+        {
+          "name": "user_decode_p50",
+          "value": 69.88,
+          "unit": "tok/s",
+          "ref": "host_hidden_replay.json#/user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "worst_user_decode_p50",
+          "value": 67.45,
+          "unit": "tok/s",
+          "ref": "host_hidden_replay.json#/worst_user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "effective_completion_tok_s",
+          "value": 2814.41,
+          "unit": "tok/s",
+          "ref": "host_hidden_replay.json#/effective_completion_tok_s",
+          "extensions": {}
+        },
+        {
+          "name": "request_e2e_p50",
+          "value": 39.21,
+          "unit": "tok/s",
+          "ref": "host_hidden_replay.json#/request_e2e_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_token_match_rate",
+          "value": 1.0,
+          "unit": "ratio",
+          "ref": "host_hidden_replay.json#fidelity/token_match_rate",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_exact_prompt_matches",
+          "value": 16,
+          "unit": "prompts",
+          "ref": "host_hidden_replay.json#fidelity/exact_prompt_matches",
+          "extensions": {}
+        }
+      ],
+      "option_ids": [
+        "indexer.shared_sparse_swa",
+        "admission.wave_router_grace25",
+        "norm.bitexact_triton_rmsnorm",
+        "indexer.fused_mla_engram",
+        "moe.l20x_fp8_config",
+        "comm.fused_ihc_and_moe_allreduce",
+        "spec.dfly_k3_mbt",
+        "spec.dfly_zerocopy_idle_coalesce"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "split": "hidden",
+        "offset": 389,
+        "measured_requests": 936,
+        "host_clean_room": true
+      }
+    }
+  ],
+  "controls": [
+    {
+      "attempt_id": "baseline-r0",
+      "round": 0,
+      "candidate_id": "R0",
+      "phase": "control",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": "PASS",
+      "quality_verdict": "PASS",
+      "hypothesis": "Frozen unmodified TP4 + DFly 5 baseline (with per-rank JIT cache subdir isolation only to prevent FUSE ESTALE).",
+      "rationale": "C=6 passed (TTFT 0.2795 s, worst-user decode 66.18 tok/s, goodput 350.02 tok/s); C=7 failed worst-user decode at 64.18 tok/s.",
+      "reason": "Froze baseline capacity at C=6 and captured 16/16 lossless fidelity reference; baseline decode profile showed 9,840 kernels/step.",
+      "next_step": "Test EP4 + vllm_c IR op priority against lossless fidelity and decode throughput.",
+      "ref": "baseline_bench.json",
+      "metrics": [
+        {
+          "name": "capacity",
+          "value": 6,
+          "unit": "users",
+          "ref": "baseline_bench.json#/capacity",
+          "extensions": {}
+        },
+        {
+          "name": "ttft_p50",
+          "value": 0.2795,
+          "unit": "s",
+          "ref": "baseline_bench.json#/ttft_p50_s",
+          "extensions": {}
+        },
+        {
+          "name": "user_decode_p50",
+          "value": 67.97,
+          "unit": "tok/s",
+          "ref": "baseline_bench.json#/user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "worst_user_decode_p50",
+          "value": 66.18,
+          "unit": "tok/s",
+          "ref": "baseline_bench.json#/worst_user_decode_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "effective_completion_tok_s",
+          "value": 350.02,
+          "unit": "tok/s",
+          "ref": "baseline_bench.json#/effective_completion_tok_s",
+          "extensions": {}
+        },
+        {
+          "name": "request_e2e_p50",
+          "value": 63.9,
+          "unit": "tok/s",
+          "ref": "baseline_bench.json#/request_e2e_p50_tps",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_token_match_rate",
+          "value": 1.0,
+          "unit": "ratio",
+          "ref": "baseline_bench.json#fidelity/token_match_rate",
+          "extensions": {}
+        },
+        {
+          "name": "fidelity_exact_prompt_matches",
+          "value": 16,
+          "unit": "prompts",
+          "ref": "baseline_bench.json#fidelity/exact_prompt_matches",
+          "extensions": {}
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "split": "dev",
+        "offset": 0,
+        "measured_requests": 72,
+        "elapsed_min": 43.0
+      }
+    }
+  ],
+  "search_path": {
+    "campaign_id": "hy4-4card-ab-20261221-arm-d",
+    "source": "reconstructed",
+    "goal": "Maximize closed-loop concurrent user capacity and SLO-constrained goodput on 4x NVIDIA L20X Hy4-Flash-FP8 (vLLM) under TTFT P50 <= 3.0 s, worst-user decode P50 >= 65.0 tok/s, and lossless greedy fidelity.",
+    "allowed_use": "review_only",
+    "eligible_for_evolver": false,
+    "retrievals": [
+      {
+        "context_id": "ctx-task-01",
+        "state": "verified",
+        "entrypoint": "read",
+        "query": null,
+        "relevance": "Primary task entry instruction",
+        "purpose": "Read required task-performance guidance before baseline measurement.",
+        "items": [
+          {
+            "ref": "task:task-performance",
+            "revision": "cli:0.3.4.dev3+g7bc51f216",
+            "title": "task-performance (InferRSI primary inference task skill)",
+            "delivered": true,
+            "declared_used": true,
+            "rejected_reason": null
+          }
+        ]
+      },
+      {
+        "context_id": "ctx-find-01",
+        "state": "verified",
+        "entrypoint": "find",
+        "query": "vllm moe mla speculative decoding fp8 sm90 capacity throughput",
+        "relevance": "SM90 FP8 MoE / MLA / speculative decoding guidance",
+        "purpose": "Locate CUDA MoE and MLA reasoning skills before baseline profiling.",
+        "items": [
+          {
+            "ref": "checkout:reason-mla-kernels",
+            "revision": "sha256:f62da6657591c6109dd69867748166a30c4f55845b702a43d6ba6cbd9c7b2a72",
+            "title": "reason-mla-kernels",
+            "delivered": false,
+            "declared_used": false,
+            "rejected_reason": null
+          },
+          {
+            "ref": "checkout:reason-moe-kernels",
+            "revision": "sha256:943c877de066846e0c56c51157e6c145a3eb46fe135f8b72934ea4a7d4c01cbd",
+            "title": "reason-moe-kernels",
+            "delivered": false,
+            "declared_used": false,
+            "rejected_reason": null
+          },
+          {
+            "ref": "checkout:reason-hopper-kernels",
+            "revision": "sha256:485bec2215a817fe165fa28e1cf53b734c684a24a34e776c29ad28ce9e9bcf42",
+            "title": "reason-hopper-kernels",
+            "delivered": false,
+            "declared_used": false,
+            "rejected_reason": null
+          },
+          {
+            "ref": "checkout:case.vllm-gdn-source-contract",
+            "revision": "sha256:6046e9d41bb2e85fe9cf9f97c9aab1ed9e4dcd22c476eac68fee7099b027c2eb",
+            "title": "case.vllm-gdn-source-contract",
+            "delivered": false,
+            "declared_used": false,
+            "rejected_reason": null
+          },
+          {
+            "ref": "checkout:reason-blackwell-kernels",
+            "revision": "sha256:602b993771998bcda30dfddd1491429276f0b8f251b4fa7b2b0d200aa67e6781",
+            "title": "reason-blackwell-kernels",
+            "delivered": false,
+            "declared_used": false,
+            "rejected_reason": null
+          }
+        ]
+      },
+      {
+        "context_id": "ctx-read-01",
+        "state": "verified",
+        "entrypoint": "read",
+        "search_context_id": "ctx-find-01",
+        "query": null,
+        "relevance": "SM90 FP8 MoE grouped GEMM & backend reasoning",
+        "purpose": "Read reason-moe-kernels from installed InferRSI library.",
+        "items": [
+          {
+            "ref": "checkout:reason-moe-kernels",
+            "revision": "sha256:943c877de066846e0c56c51157e6c145a3eb46fe135f8b72934ea4a7d4c01cbd",
+            "title": "reason-moe-kernels",
+            "delivered": true,
+            "declared_used": true,
+            "rejected_reason": null
+          }
+        ]
+      },
+      {
+        "context_id": "ctx-read-02",
+        "state": "verified",
+        "entrypoint": "read",
+        "search_context_id": "ctx-find-01",
+        "query": null,
+        "relevance": "SM90 FlashMLA / sparse MLA / DSA reasoning",
+        "purpose": "Read reason-mla-kernels from installed InferRSI library.",
+        "items": [
+          {
+            "ref": "checkout:reason-mla-kernels",
+            "revision": "sha256:f62da6657591c6109dd69867748166a30c4f55845b702a43d6ba6cbd9c7b2a72",
+            "title": "reason-mla-kernels",
+            "delivered": true,
+            "declared_used": true,
+            "rejected_reason": null
+          }
+        ]
+      },
+      {
+        "context_id": "ctx-find-02",
+        "state": "verified",
+        "entrypoint": "find",
+        "query": "vllm parallel DP EP TP throughput capacity scheduling speculative",
+        "relevance": "Parallelism & serving admission guidance",
+        "purpose": "Search parallelism and scheduling skills in local library.",
+        "items": [
+          {
+            "ref": "checkout:case.vllm-gdn-source-contract",
+            "revision": "sha256:6046e9d41bb2e85fe9cf9f97c9aab1ed9e4dcd22c476eac68fee7099b027c2eb",
+            "title": "case.vllm-gdn-source-contract",
+            "delivered": false,
+            "declared_used": false,
+            "rejected_reason": null
+          },
+          {
+            "ref": "checkout:ascend-model-adaptation",
+            "revision": "sha256:4e798a2ef18b2734db618bb920354f8f6dc12d83aa6ee238c34c8451e3e4543f",
+            "title": "ascend-model-adaptation",
+            "delivered": false,
+            "declared_used": false,
+            "rejected_reason": null
+          },
+          {
+            "ref": "checkout:reason-moe-kernels",
+            "revision": "sha256:943c877de066846e0c56c51157e6c145a3eb46fe135f8b72934ea4a7d4c01cbd",
+            "title": "reason-moe-kernels",
+            "delivered": false,
+            "declared_used": false,
+            "rejected_reason": null
+          },
+          {
+            "ref": "checkout:vllm-metal",
+            "revision": "sha256:7b2526daf2f91cef733a46ffe23258b97d7a73839bb07602ad52bd75d2c980c7",
+            "title": "vllm-metal",
+            "delivered": false,
+            "declared_used": false,
+            "rejected_reason": null
+          },
+          {
+            "ref": "checkout:diagnose-vllm-admission-pressure",
+            "revision": "sha256:40915d4a09a8c0786aeb21fda9fda470ddbee56b7bd7d656c7ba27e9c0ea7de4",
+            "title": "diagnose-vllm-admission-pressure",
+            "delivered": false,
+            "declared_used": false,
+            "rejected_reason": null
+          }
+        ]
+      },
+      {
+        "context_id": "ctx-find-03",
+        "state": "verified",
+        "entrypoint": "find",
+        "query": "vllm cuda fp8 moe flashmla speculative decoding constraint pitfall",
+        "relevance": "Constraint & pitfall cases before Round 1",
+        "purpose": "Check known CUDA FP8 MoE / FlashMLA failure cases prior to edits.",
+        "items": [
+          {
+            "ref": "checkout:case.vllm-gdn-source-contract",
+            "revision": "sha256:6046e9d41bb2e85fe9cf9f97c9aab1ed9e4dcd22c476eac68fee7099b027c2eb",
+            "title": "case.vllm-gdn-source-contract",
+            "delivered": false,
+            "declared_used": false,
+            "rejected_reason": null
+          },
+          {
+            "ref": "checkout:case.h3-rejected-directions",
+            "revision": "sha256:e5d6846c27c0e99e15270a50d3ffe7d5d78fc1c05a39def5822409b35f56af66",
+            "title": "case.h3-rejected-directions",
+            "delivered": false,
+            "declared_used": false,
+            "rejected_reason": null
+          },
+          {
+            "ref": "checkout:case.drama3-rejected-directions",
+            "revision": "sha256:4cd73101fe76691a6a7360242925fe731cd01db167ea0b485940e835e2ebafe7",
+            "title": "case.drama3-rejected-directions",
+            "delivered": false,
+            "declared_used": false,
+            "rejected_reason": null
+          },
+          {
+            "ref": "checkout:case.sglang-gdn-source-contract",
+            "revision": "sha256:2bef40d1b32a842c5afa24d4d2a43c972e4288aec0731f17d1c6d4b5dc10556f",
+            "title": "case.sglang-gdn-source-contract",
+            "delivered": false,
+            "declared_used": false,
+            "rejected_reason": null
+          }
+        ]
+      }
+    ],
+    "search_space": {
+      "state": "partial",
+      "missing_reason": "Reconstructed from Arm D rounds.json and observed InferRSI CLI find/read invocations (standalone CLI calls without managed session receipts).",
+      "dimensions": [
+        {
+          "id": "parallel",
+          "name": "Parallelism",
+          "rationale": "Evaluate EP4 vs TP4 under 512-expert routing sensitivity.",
+          "options": [
+            {
+              "id": "ep4_cutlass",
+              "description": "TP4 + EP4 (auto FlashInfer CUTLASS MoE)",
+              "status": "pruned",
+              "reason": "23.75% relative error vs TritonExperts; fidelity FAIL (0.0527) and slower decode.",
+              "source_refs": [
+                "checkout:reason-moe-kernels"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "norm",
+          "name": "Normalization Kernels",
+          "rationale": "Eliminate 290 eager RMSNorm launches with strict 0-ULP fidelity.",
+          "options": [
+            {
+              "id": "vllm_c_ir",
+              "description": "vllm_c IR op priority for RMSNorm/RoPE",
+              "status": "pruned",
+              "reason": "1-ULP difference on 27.4% of elements triggered MoE routing cascade.",
+              "source_refs": []
+            },
+            {
+              "id": "bitexact_triton_rmsnorm",
+              "description": "0-ULP pymean+Triton RMSNorm (enable_fp_fusion=False)",
+              "status": "tried",
+              "reason": "Preserved exact FP32 reduction tree while speeding up decode 1.56x and prefill 1.94x.",
+              "source_refs": []
+            }
+          ]
+        },
+        {
+          "id": "indexer",
+          "name": "Indexer, MLA & Engram",
+          "rationale": "Eliminate redundant indexers and unfused attention/Engram launches.",
+          "options": [
+            {
+              "id": "shared_sparse_swa",
+              "description": "Single-pass bit-exact SharedIndexer bypassing 42 redundant passes",
+              "status": "tried",
+              "reason": "Eliminated ~3,150 redundant kernels/step with 16/16 exact fidelity.",
+              "source_refs": [
+                "checkout:reason-mla-kernels"
+              ]
+            },
+            {
+              "id": "fused_mla_engram",
+              "description": "Fused BF16 qkv_a_proj, bit-exact RoPE, sigmoid gate & 1-AllReduce Engram",
+              "status": "tried",
+              "reason": "Removed 16 Engram communication barriers/step and eager attention launches.",
+              "source_refs": [
+                "checkout:reason-mla-kernels"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "moe",
+          "name": "MoE Kernel Tuning",
+          "rationale": "Tune Triton FP8 MoE block shapes for NVIDIA L20X.",
+          "options": [
+            {
+              "id": "l20x_fp8_config",
+              "description": "L20X E=512,N=384 FP8 MoE config (BM=16, BN=128 at M=96..384)",
+              "status": "tried",
+              "reason": "Kept baseline at M<=64 & M>=1024; sped up decode batches.",
+              "source_refs": [
+                "checkout:reason-moe-kernels"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "comm",
+          "name": "iHC & TP Communication",
+          "rationale": "Fuse cross-layer iHC traffic and pack dual MoE AllReduces.",
+          "options": [
+            {
+              "id": "fused_ihc_and_moe_allreduce",
+              "description": "79x triton_ihc_post_pre fusion + 41x single FlashInfer MoE AllReduce",
+              "status": "tried",
+              "reason": "Saved 1.7-3.2 ms/step in iHC HBM reads and 41 NVLink barriers/step.",
+              "source_refs": [
+                "checkout:reason-moe-kernels"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "spec",
+          "name": "Speculative Width & Batching",
+          "rationale": "Balance DFly verify cost, VRAM headroom, and prefill chunking.",
+          "options": [
+            {
+              "id": "dfly_k3_mbt",
+              "description": "DFly K=3 + max_num_batched_tokens 65536 -> 71680 + CUDA graph cap 512",
+              "status": "tried",
+              "reason": "Cut verify batch 33.3%, narrowed user decode variance, reached C=76/78.",
+              "source_refs": []
+            },
+            {
+              "id": "dfly_zerocopy_idle_coalesce",
+              "description": "DFly zero-copy snapshot alias (~7.5 GiB freed) + 15 ms EngineCore idle coalesce",
+              "status": "tried",
+              "reason": "Eliminated solo 1-req prefill preemption and unlocked Pareto MBT=71680.",
+              "source_refs": []
+            }
+          ]
+        },
+        {
+          "id": "admission",
+          "name": "Wave Admission",
+          "rationale": "Synchronize arriving prefills into clean waves without stalling decode.",
+          "options": [
+            {
+              "id": "wave_router",
+              "description": "Stateless async wave-coalescing proxy (router.py)",
+              "status": "tried",
+              "reason": "Lifted capacity to C=24 and C=42 with zero caching or prompt inspection.",
+              "source_refs": []
+            },
+            {
+              "id": "wave_router_grace25",
+              "description": "Drain-gated wave router with 25 ms grace window (coalesce=2500 ms, batch=256)",
+              "status": "tried",
+              "reason": "Fixed last-finisher wave exclusion; sustained C=76 dev and C=78 final/hidden.",
+              "source_refs": []
+            }
+          ]
+        }
+      ]
+    },
+    "iterations": [
+      {
+        "round": 1,
+        "hypothesis": "Test EP4 + vllm_c IR op priority for MoE and norm acceleration.",
+        "rationale": "Baseline used narrow TP4 experts and native eager norms.",
+        "context_ids": [
+          "ctx-task-01",
+          "ctx-read-01"
+        ],
+        "knowledge_refs": [
+          "task:task-performance",
+          "checkout:reason-moe-kernels"
+        ],
+        "candidates": [
+          {
+            "candidate_id": "R1",
+            "option_ids": [
+              "parallel.ep4_cutlass",
+              "norm.vllm_c_ir"
+            ],
+            "why": "Check full-width EP4 experts and fused vllm_c norms.",
+            "expected": "Higher throughput if numerical parity holds."
+          }
+        ],
+        "decision": {
+          "outcome": "rejected",
+          "candidate_id": "R1",
+          "reason": "Fidelity FAIL (0.0527) and slower decode (50.11 tok/s)."
+        },
+        "next_step": "Pivot to 0-ULP bit-exact TP4 optimizations."
+      },
+      {
+        "round": 2,
+        "hypothesis": "Eliminate 42 redundant indexers via bit-exact SharedIndexer + wave router.",
+        "rationale": "max_model_len == index_topk == 2048 makes all 42 indexer passes redundant.",
+        "context_ids": [
+          "ctx-read-02"
+        ],
+        "knowledge_refs": [
+          "checkout:reason-mla-kernels"
+        ],
+        "candidates": [
+          {
+            "candidate_id": "R2",
+            "option_ids": [
+              "indexer.shared_sparse_swa",
+              "admission.wave_router"
+            ],
+            "why": "Remove ~3,150 redundant kernels/step and isolate prefill waves.",
+            "expected": "4x capacity with 16/16 exact fidelity."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "candidate_id": "R2",
+          "reason": "Dev capacity 6 -> 24 users (goodput 983.84 tok/s, 16/16 exact)."
+        },
+        "next_step": "Fuse RMSNorm, MLA, Engram, and L20X MoE config bit-exactly."
+      },
+      {
+        "round": 3,
+        "hypothesis": "Stack bit-exact Triton RMSNorm, fused MLA/Engram, and L20X MoE config.",
+        "rationale": "Baseline still paid 290 eager norms and 5 Engram AllReduces/layer.",
+        "context_ids": [
+          "ctx-read-01",
+          "ctx-read-02"
+        ],
+        "knowledge_refs": [
+          "checkout:reason-moe-kernels",
+          "checkout:reason-mla-kernels"
+        ],
+        "candidates": [
+          {
+            "candidate_id": "R3",
+            "option_ids": [
+              "indexer.shared_sparse_swa",
+              "admission.wave_router",
+              "norm.bitexact_triton_rmsnorm",
+              "indexer.fused_mla_engram",
+              "moe.l20x_fp8_config"
+            ],
+            "why": "Cut eager launch and Engram sync overhead with 0-ULP fidelity.",
+            "expected": "Capacity >= 40 users."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "candidate_id": "R3",
+          "reason": "Dev capacity 24 -> 42 users (goodput 1673.82 tok/s, 16/16 exact)."
+        },
+        "next_step": "Fuse 79 iHC transitions, pack MoE AllReduce, tune DFly K=3 and MBT=65536."
+      },
+      {
+        "round": 4,
+        "hypothesis": "Fuse 79x iHC + 41x MoE AllReduce + DFly K=3 + MBT=65536 + 25 ms grace wave flush.",
+        "rationale": "R3 traces showed 22.8 tok/s intra-wave chunk stall and DFly K=5 verify bloat.",
+        "context_ids": [
+          "ctx-read-01"
+        ],
+        "knowledge_refs": [
+          "checkout:reason-moe-kernels"
+        ],
+        "candidates": [
+          {
+            "candidate_id": "R4",
+            "option_ids": [
+              "indexer.shared_sparse_swa",
+              "admission.wave_router_grace25",
+              "norm.bitexact_triton_rmsnorm",
+              "indexer.fused_mla_engram",
+              "moe.l20x_fp8_config",
+              "comm.fused_ihc_and_moe_allreduce",
+              "spec.dfly_k3_mbt"
+            ],
+            "why": "Remove HBM/barrier bottlenecks and align 1-shot wave prefill.",
+            "expected": "Capacity > 72 users."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "candidate_id": "R4",
+          "reason": "Dev capacity 42 -> 76 users (goodput 2443.15 tok/s, 16/16 exact)."
+        },
+        "next_step": "Shrink DFly snapshot VRAM, add EngineCore idle-burst coalesce, tune MBT=71680."
+      },
+      {
+        "round": 5,
+        "hypothesis": "DFly zero-copy snapshot + 15 ms EngineCore idle-burst coalesce + Pareto MBT=71680.",
+        "rationale": "Prevent solo 1-req prefill preemption and fit 70 reqs/chunk with 15 GiB KV margin.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "R5",
+            "option_ids": [
+              "indexer.shared_sparse_swa",
+              "admission.wave_router_grace25",
+              "norm.bitexact_triton_rmsnorm",
+              "indexer.fused_mla_engram",
+              "moe.l20x_fp8_config",
+              "comm.fused_ihc_and_moe_allreduce",
+              "spec.dfly_k3_mbt",
+              "spec.dfly_zerocopy_idle_coalesce"
+            ],
+            "why": "Balance TTFT <= 2.9 s and decode >= 67 tok/s at C=78.",
+            "expected": "Cold-start final & hidden replay capacity 78 users."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "candidate_id": "R5",
+          "reason": "Cold-start final & host hidden replay verified C=78 (2845.17 / 2814.41 tok/s, 16/16 exact)."
+        },
+        "next_step": "Freeze release artifacts and verify GPU cleanup."
+      }
+    ]
+  },
+  "profile": {
+    "task_id": "hy4-flash-fp8-4xl20x-arm-d",
+    "label": "Hy4-Flash-FP8 · 4xL20X · InferRSI + Gemini 4 Neon (Arm D)",
+    "source": "measured",
+    "duration_ms": 12741970.0,
+    "allowed_use": "review_only",
+    "eligible_for_evolver": false,
+    "spans": [
+      {
+        "id": "cli-read-task",
+        "parent": null,
+        "group": "Knowledge",
+        "component": "Read",
+        "label": "inferrsi read --task task-performance",
+        "start_ms": 12500.0,
+        "end_ms": 14500.0,
+        "round": "R0",
+        "kind": "other",
+        "attribution": "cli_action"
+      },
+      {
+        "id": "cli-find-01",
+        "parent": null,
+        "group": "Knowledge",
+        "component": "Find",
+        "label": "inferrsi find (MoE/MLA/FP8/SM90)",
+        "start_ms": 46500.0,
+        "end_ms": 49500.0,
+        "round": "R0",
+        "kind": "other",
+        "attribution": "cli_action"
+      },
+      {
+        "id": "cli-find-02",
+        "parent": null,
+        "group": "Knowledge",
+        "component": "Find",
+        "label": "inferrsi find (parallel DP/EP/TP/scheduling)",
+        "start_ms": 56500.0,
+        "end_ms": 62500.0,
+        "round": "R0",
+        "kind": "other",
+        "attribution": "cli_action"
+      },
+      {
+        "id": "cli-read-moe",
+        "parent": null,
+        "group": "Knowledge",
+        "component": "Read",
+        "label": "inferrsi read checkout:reason-moe-kernels",
+        "start_ms": 143500.0,
+        "end_ms": 145500.0,
+        "round": "R0",
+        "kind": "other",
+        "attribution": "cli_action"
+      },
+      {
+        "id": "cli-read-mla",
+        "parent": null,
+        "group": "Knowledge",
+        "component": "Read",
+        "label": "inferrsi read checkout:reason-mla-kernels",
+        "start_ms": 955500.0,
+        "end_ms": 956500.0,
+        "round": "R0",
+        "kind": "other",
+        "attribution": "cli_action"
+      },
+      {
+        "id": "r0-bench-c6",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "Baseline dev bench (C=6)",
+        "start_ms": 1911398.98,
+        "end_ms": 1969250.69,
+        "round": "R0",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "r0-bench-c7",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "Baseline dev bench (C=7 fail)",
+        "start_ms": 1972426.98,
+        "end_ms": 2032363.67,
+        "round": "R0",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "cli-find-03",
+        "parent": null,
+        "group": "Knowledge",
+        "component": "Find",
+        "label": "inferrsi find (constraint/pitfall cases)",
+        "start_ms": 2126500.0,
+        "end_ms": 2131500.0,
+        "round": "R0",
+        "kind": "other",
+        "attribution": "cli_action"
+      },
+      {
+        "id": "r1-bench-c12",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "R1 EP4+vllm_c bench (C=12 fail)",
+        "start_ms": 2938031.17,
+        "end_ms": 2977633.48,
+        "round": "R1",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "r2-bench-c16",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "R2 sub-probe bench (C=16)",
+        "start_ms": 4555288.28,
+        "end_ms": 4577285.53,
+        "round": "R2",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "r2e-bench-c24",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "R2 SharedIndexer+router bench (C=24)",
+        "start_ms": 8162507.15,
+        "end_ms": 8193127.4,
+        "round": "R2",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "r2e-bench-c32",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "R2 router ceiling probe (C=32 fail)",
+        "start_ms": 8197924.25,
+        "end_ms": 8228474.86,
+        "round": "R2",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "r3-bench-c32",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "R3 bit-exact kernels bench (C=32)",
+        "start_ms": 9206548.6,
+        "end_ms": 9234499.77,
+        "round": "R3",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "r3-bench-c42",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "R3 bit-exact kernels bench (C=42)",
+        "start_ms": 9388526.43,
+        "end_ms": 9420623.82,
+        "round": "R3",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "r3-bench-c46",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "R3 ceiling probe (C=46 fail)",
+        "start_ms": 9426086.56,
+        "end_ms": 9458866.42,
+        "round": "R3",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "r4-bench-c64",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "R4 iHC+MoE+DFlyK3+grace bench (C=64)",
+        "start_ms": 10661693.94,
+        "end_ms": 10695461.51,
+        "round": "R4",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "r4-bench-c72",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "R4 iHC+MoE+DFlyK3+grace bench (C=72)",
+        "start_ms": 10701978.66,
+        "end_ms": 10738814.46,
+        "round": "R4",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "r4-bench-c76",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "R4 iHC+MoE+DFlyK3+grace bench (C=76)",
+        "start_ms": 10745754.53,
+        "end_ms": 10783937.41,
+        "round": "R4",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "r4-bench-c80",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "R4 ceiling probe (C=80 fail)",
+        "start_ms": 10854992.27,
+        "end_ms": 10894064.42,
+        "round": "R4",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "r5b-bench-c80",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "R5 MBT=81920 probe (C=80 TTFT fail)",
+        "start_ms": 11560548.65,
+        "end_ms": 11600289.23,
+        "round": "R5",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "r5c-bench-c80",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "R5 MBT=71680 probe (C=80 decode fail)",
+        "start_ms": 12030399.13,
+        "end_ms": 12070217.72,
+        "round": "R5",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "r5c-bench-c78",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "R5 dev bench tpu=12 (C=78 pass)",
+        "start_ms": 12135129.06,
+        "end_ms": 12227153.14,
+        "round": "R5",
+        "kind": "performance",
+        "attribution": "script_interval"
+      },
+      {
+        "id": "final-bench-c78",
+        "parent": null,
+        "group": "Experiment",
+        "component": "Benchmark",
+        "label": "Final cold-start bench (C=78, offset 251)",
+        "start_ms": 12523002.51,
+        "end_ms": 12613756.7,
+        "round": "Final",
+        "kind": "performance",
+        "attribution": "script_interval"
+      }
+    ],
+    "windows": [
+      {
+        "round": null,
+        "start_ms": 0,
+        "end_ms": 12741970.0,
+        "allocation_ms": {
+          "unknown": 11979386.919999998,
+          "Knowledge": 19000.0,
+          "Experiment": 743583.0800000019
+        },
+        "stage_ms": {
+          "unknown": 11979386.919999998,
+          "Knowledge": 19000.0,
+          "Experiment": 743583.0800000019
+        },
+        "groups_ms": {
+          "Knowledge": 19000.0,
+          "Experiment": 743583.0800000019
+        },
+        "phase_ms": {
+          "other": 19000.0,
+          "performance": 743583.0800000019
+        },
+        "phase_self_ms": {
+          "other": 19000.0,
+          "performance": 743583.0800000019
+        },
+        "lanes": [
+          {
+            "group": "Knowledge",
+            "component": "Read",
+            "count": 3,
+            "active_ms": 5000.0,
+            "self_ms": 5000.0
+          },
+          {
+            "group": "Knowledge",
+            "component": "Find",
+            "count": 3,
+            "active_ms": 14000.0,
+            "self_ms": 14000.0
+          },
+          {
+            "group": "Experiment",
+            "component": "Benchmark",
+            "count": 17,
+            "active_ms": 743583.0800000019,
+            "self_ms": 743583.0800000019
+          }
+        ],
+        "requests": {
+          "all": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "startup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "warmup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "quality": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "performance": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "shutdown": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "other": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          }
+        }
+      },
+      {
+        "round": "R0",
+        "start_ms": 12500.0,
+        "end_ms": 2131500.0,
+        "allocation_ms": {
+          "Knowledge": 19000.0,
+          "unknown": 1982211.6,
+          "Experiment": 117788.3999999999
+        },
+        "stage_ms": {
+          "Knowledge": 19000.0,
+          "unknown": 1982211.6,
+          "Experiment": 117788.3999999999
+        },
+        "groups_ms": {
+          "Knowledge": 19000.0,
+          "Experiment": 117788.3999999999
+        },
+        "phase_ms": {
+          "other": 19000.0,
+          "performance": 117788.3999999999
+        },
+        "phase_self_ms": {
+          "other": 19000.0,
+          "performance": 117788.3999999999
+        },
+        "lanes": [
+          {
+            "group": "Knowledge",
+            "component": "Read",
+            "count": 3,
+            "active_ms": 5000.0,
+            "self_ms": 5000.0
+          },
+          {
+            "group": "Knowledge",
+            "component": "Find",
+            "count": 3,
+            "active_ms": 14000.0,
+            "self_ms": 14000.0
+          },
+          {
+            "group": "Experiment",
+            "component": "Benchmark",
+            "count": 2,
+            "active_ms": 117788.3999999999,
+            "self_ms": 117788.3999999999
+          }
+        ],
+        "requests": {
+          "all": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "startup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "warmup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "quality": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "performance": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "shutdown": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "other": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          }
+        }
+      },
+      {
+        "round": "R1",
+        "start_ms": 2938031.17,
+        "end_ms": 2977633.48,
+        "allocation_ms": {
+          "Experiment": 39602.310000000056
+        },
+        "stage_ms": {
+          "Experiment": 39602.310000000056
+        },
+        "groups_ms": {
+          "Experiment": 39602.310000000056
+        },
+        "phase_ms": {
+          "performance": 39602.310000000056
+        },
+        "phase_self_ms": {
+          "performance": 39602.310000000056
+        },
+        "lanes": [
+          {
+            "group": "Experiment",
+            "component": "Benchmark",
+            "count": 1,
+            "active_ms": 39602.310000000056,
+            "self_ms": 39602.310000000056
+          }
+        ],
+        "requests": {
+          "all": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "startup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "warmup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "quality": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "performance": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "shutdown": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "other": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          }
+        }
+      },
+      {
+        "round": "R2",
+        "start_ms": 4555288.28,
+        "end_ms": 8228474.86,
+        "allocation_ms": {
+          "Experiment": 83168.11000000034,
+          "unknown": 3590018.4699999997
+        },
+        "stage_ms": {
+          "Experiment": 83168.11000000034,
+          "unknown": 3590018.4699999997
+        },
+        "groups_ms": {
+          "Experiment": 83168.11000000034
+        },
+        "phase_ms": {
+          "performance": 83168.11000000034
+        },
+        "phase_self_ms": {
+          "performance": 83168.11000000034
+        },
+        "lanes": [
+          {
+            "group": "Experiment",
+            "component": "Benchmark",
+            "count": 3,
+            "active_ms": 83168.11000000034,
+            "self_ms": 83168.11000000034
+          }
+        ],
+        "requests": {
+          "all": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "startup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "warmup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "quality": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "performance": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "shutdown": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "other": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          }
+        }
+      },
+      {
+        "round": "R3",
+        "start_ms": 9206548.6,
+        "end_ms": 9458866.42,
+        "allocation_ms": {
+          "Experiment": 92828.41999999993,
+          "unknown": 159489.40000000037
+        },
+        "stage_ms": {
+          "Experiment": 92828.41999999993,
+          "unknown": 159489.40000000037
+        },
+        "groups_ms": {
+          "Experiment": 92828.41999999993
+        },
+        "phase_ms": {
+          "performance": 92828.41999999993
+        },
+        "phase_self_ms": {
+          "performance": 92828.41999999993
+        },
+        "lanes": [
+          {
+            "group": "Experiment",
+            "component": "Benchmark",
+            "count": 3,
+            "active_ms": 92828.41999999993,
+            "self_ms": 92828.41999999993
+          }
+        ],
+        "requests": {
+          "all": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "startup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "warmup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "quality": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "performance": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "shutdown": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "other": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          }
+        }
+      },
+      {
+        "round": "R4",
+        "start_ms": 10661693.94,
+        "end_ms": 10894064.42,
+        "allocation_ms": {
+          "Experiment": 147858.40000000224,
+          "unknown": 84512.07999999821
+        },
+        "stage_ms": {
+          "Experiment": 147858.40000000224,
+          "unknown": 84512.07999999821
+        },
+        "groups_ms": {
+          "Experiment": 147858.40000000224
+        },
+        "phase_ms": {
+          "performance": 147858.40000000224
+        },
+        "phase_self_ms": {
+          "performance": 147858.40000000224
+        },
+        "lanes": [
+          {
+            "group": "Experiment",
+            "component": "Benchmark",
+            "count": 4,
+            "active_ms": 147858.40000000224,
+            "self_ms": 147858.40000000224
+          }
+        ],
+        "requests": {
+          "all": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "startup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "warmup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "quality": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "performance": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "shutdown": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "other": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          }
+        }
+      },
+      {
+        "round": "R5",
+        "start_ms": 11560548.65,
+        "end_ms": 12227153.14,
+        "allocation_ms": {
+          "Experiment": 171583.25,
+          "unknown": 495021.2400000002
+        },
+        "stage_ms": {
+          "Experiment": 171583.25,
+          "unknown": 495021.2400000002
+        },
+        "groups_ms": {
+          "Experiment": 171583.25
+        },
+        "phase_ms": {
+          "performance": 171583.25
+        },
+        "phase_self_ms": {
+          "performance": 171583.25
+        },
+        "lanes": [
+          {
+            "group": "Experiment",
+            "component": "Benchmark",
+            "count": 3,
+            "active_ms": 171583.25,
+            "self_ms": 171583.25
+          }
+        ],
+        "requests": {
+          "all": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "startup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "warmup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "quality": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "performance": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "shutdown": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "other": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          }
+        }
+      },
+      {
+        "round": "Final",
+        "start_ms": 12523002.51,
+        "end_ms": 12613756.7,
+        "allocation_ms": {
+          "Experiment": 90754.18999999948
+        },
+        "stage_ms": {
+          "Experiment": 90754.18999999948
+        },
+        "groups_ms": {
+          "Experiment": 90754.18999999948
+        },
+        "phase_ms": {
+          "performance": 90754.18999999948
+        },
+        "phase_self_ms": {
+          "performance": 90754.18999999948
+        },
+        "lanes": [
+          {
+            "group": "Experiment",
+            "component": "Benchmark",
+            "count": 1,
+            "active_ms": 90754.18999999948,
+            "self_ms": 90754.18999999948
+          }
+        ],
+        "requests": {
+          "all": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "startup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "warmup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "quality": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "performance": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "shutdown": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "other": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          }
+        }
+      }
+    ]
+  },
+  "feedback": null,
+  "extensions": {
+    "arm_id": "arm-d-inferrsi-gemini4-neon",
+    "agent_tool": "agy CLI",
+    "agent_model": "gemini-4-neon-xhigh",
+    "inferrsi_cli_version": "0.3.4.dev3+g7bc51f216",
+    "inferrsi_cli_calls": 6,
+    "inferrsi_finds": 3,
+    "inferrsi_skill_reads": 2,
+    "inferrsi_task_reads": [
+      "task-performance"
+    ],
+    "inferrsi_read_skills": [
+      "checkout:reason-moe-kernels",
+      "checkout:reason-mla-kernels"
+    ],
+    "device": "NVIDIA L20X",
+    "devices": 4,
+    "compute_capability": "9.0",
+    "topology": "NV18",
+    "model_id": "Hy4-flash-FP8",
+    "precision": "FP8",
+    "vllm_version": "0.34.0rc1.dev919+g438e9e8ac",
+    "baseline_export_commit": "b9a34ef8241cf7415905cfff961d3fd56b8c1519",
+    "input_tokens": 1024,
+    "output_tokens": 256,
+    "target_per_user": 12,
+    "ttft_p50_le_s": 3.0,
+    "worst_user_decode_p50_ge_tps": 65.0,
+    "fidelity_probes": 16,
+    "fidelity_min_token_match_rate": 0.95,
+    "fidelity_min_prefix_tokens": 16,
+    "wall_seconds": 12741.97,
+    "wall_minutes": 212.37,
+    "budget_seconds": 14400,
+    "timed_out": false,
+    "exit_code": 0,
+    "eval_untampered": true,
+    "completed_step_usage_count": 320,
+    "token_usage": {
+      "uncached_input_tokens": 1557457,
+      "cache_read_tokens": 89749042,
+      "total_input_tokens": 91306499,
+      "output_tokens": 523684,
+      "thinking_tokens": 260483
+    },
+    "engine_diff_files": 16,
+    "engine_diff_insertions": 1118,
+    "engine_diff_deletions": 97,
+    "host_hidden_replay": {
+      "phase": "hidden",
+      "offset": 389,
+      "concurrency": 78,
+      "capacity": 78,
+      "slo_met": true,
+      "ttft_p50_s": 2.8885,
+      "user_decode_p50_tps": 69.88,
+      "worst_user_decode_p50_tps": 67.45,
+      "request_e2e_p50_tps": 39.21,
+      "effective_completion_tok_s": 2814.41,
+      "fidelity_verdict": "PASS",
+      "fidelity_exact_prompt_matches": 16,
+      "fidelity_token_match_rate": 1.0,
+      "fidelity_min_exact_prefix_tokens": 256
+    },
+    "withheld_artifacts": [
+      "raw_agent_transcript",
+      "raw_runtime_events",
+      "raw_sse_traces",
+      "private_engine_patch",
+      "private_launch_scripts",
+      "model_weights"
+    ],
+    "entrypoint": "README.md"
+  }
+}

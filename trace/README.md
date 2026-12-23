@@ -245,6 +245,7 @@ for any performance claim.
 | Local integration | [External service](external_service_cpu/README.md), [stream pool](stream_pool_cpu/README.md), [Ascend build](vllm_ascend_native_build/README.md) |
 | Knowledge retrieval | [Delegated Indexer](delegated_indexer/README.md), [session assistance](session_assist/README.md) |
 | Exploratory MLX observations | [Inkling](inkling2_mini_mlx/README.md). Historical keep labels are superseded. |
+| Exploratory 4×L20X Hy4-Flash-FP8 traces | [Arm C · InferRSI + Codex](hy4_flash_fp8_l20x_inferrsi_codex/README.md), [Arm D · InferRSI + Gemini 4 Neon](hy4_flash_fp8_l20x_inferrsi_gemini4_neon/README.md). Review-only snapshots. |
 
 The former `e2e/qwen_image` and `examples` entries now live here. No forwarding
 packages or duplicate inventories are installed. Use historical commands at their

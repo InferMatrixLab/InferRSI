@@ -376,6 +376,8 @@ def build(repo, *, record=None, trials=None, result=None, profiles=(), searches=
             case = case_catalog.http_snapshot(repo, entry)
         elif key == "inkling2_mini_mlx":
             case = _record_case(case_catalog.inkling(repo, entry), key)
+        elif key in case_catalog.REVIEWED_SNAPSHOTS:
+            case = case_catalog.reviewed_snapshot(repo, entry)
         else:
             case = ct.make_case(key, entry["name"], entry["kind"], root=entry["path"],
                                 verification="not_run", exclusion_reasons=["protocol_only"])
