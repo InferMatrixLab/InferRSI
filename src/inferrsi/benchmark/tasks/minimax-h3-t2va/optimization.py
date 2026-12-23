@@ -12,9 +12,12 @@ import json
 import math
 import os
 import re
+import shutil
 import statistics
+import struct
 import subprocess
 import tempfile
+from fractions import Fraction
 from pathlib import Path
 
 TASK_DIR = Path(__file__).resolve().parent
@@ -389,6 +392,154 @@ def _verify_snapshot(output, candidate):
         raise ValueError("Evaluated task differs from the frozen task")
 
 
+PSNR_RE = re.compile(r"average:([0-9.]+|inf)")
+SSIM_RE = re.compile(r"All:([0-9.]+)")
+
+
+class InfrastructureError(RuntimeError):
+    """The host, tools, devices or frozen reference cannot produce a score."""
+
+
+class MediaDecodeError(RuntimeError):
+    """A retrieved MP4 could not be probed or fully decoded."""
+
+
+def _media_run(argv, timeout, description):
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=timeout)
+    except FileNotFoundError:
+        raise InfrastructureError(f"{argv[0]} is not installed") from None
+    except subprocess.TimeoutExpired:
+        raise InfrastructureError(f"{description} timed out") from None
+
+
+def require_media_tools():
+    """Fail before model loading when ffmpeg/ffprobe or the metric filters are absent."""
+    for tool in ("curl", "ffprobe", "ffmpeg"):
+        if not shutil.which(tool):
+            raise InfrastructureError(f"{tool} is not installed")
+    for command, required in [(["ffprobe", "-version"], set()),
+                              (["ffmpeg", "-hide_banner", "-filters"], {b"psnr", b"ssim"}),
+                              (["ffmpeg", "-hide_banner", "-encoders"], {b"pcm_f64le"})]:
+        result = _media_run(command, 60, command[-1])
+        if result.returncode or not required.issubset(result.stdout.split()):
+            raise InfrastructureError(f"{command[0]} {command[-1]} check failed: {required}")
+
+
+def _ffprobe_json(path):
+    proc = _media_run(
+        ["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
+         "-count_frames", "-show_entries",
+         "format=duration:stream=index,codec_type,codec_name,width,height,avg_frame_rate,"
+         "r_frame_rate,nb_frames,nb_read_frames,duration,sample_rate,channels,"
+         "channel_layout,start_pts,duration_ts,time_base:stream_disposition=attached_pic",
+         "-of", "json", str(path)],
+        180, "ffprobe")
+    if proc.returncode != 0 or proc.stderr.strip():
+        detail = proc.stderr.decode("utf-8", "replace").strip()[:300]
+        raise MediaDecodeError(f"ffprobe failed: {detail}")
+    try:
+        return json.loads(proc.stdout)
+    except (UnicodeDecodeError, ValueError):
+        raise MediaDecodeError("ffprobe returned invalid JSON") from None
+
+
+def _decode(path, channels):
+    # One demux, two mapped outputs. Only PCM reaches stdout.
+    proc = _media_run(
+        ["ffmpeg", "-nostdin", "-xerror", "-v", "error", "-protocol_whitelist", "file",
+         "-err_detect", "explode", "-f", "mov", "-i", str(path),
+         "-map", "0:V:0", "-an", "-f", "null", "-",
+         "-map", "0:a:0", "-vn", "-c:a", "pcm_f64le", "-f", "f64le", "pipe:1"],
+        300, "audio/video decode")
+    if proc.returncode or proc.stderr.strip():
+        raise MediaDecodeError(proc.stderr.decode("utf-8", "replace")[:300] or "decode failed")
+    pcm = proc.stdout
+    if not pcm:
+        raise MediaDecodeError("decoded audio is empty")
+    frame_bytes = 8 * channels
+    if len(pcm) % frame_bytes:
+        raise MediaDecodeError("decoded audio is not a whole number of frames")
+    for (value,) in struct.iter_unpack("<d", pcm):
+        if not math.isfinite(value):
+            raise MediaDecodeError("decoded audio contains a non-finite sample")
+    return pcm, len(pcm) // frame_bytes
+
+
+def probe_mp4(path):
+    info = {"exists": Path(path).exists(), "size_bytes": 0, "valid_decode": False,
+            "streams": [], "has_video": False, "has_audio": False, "error": None,
+            "audio_sha256": None, "audio": None, "layout": None}
+    path = Path(path)
+    if not path.is_file() or path.stat().st_size == 0:
+        info["error"] = "missing_or_empty"
+        return info
+    info["size_bytes"] = path.stat().st_size
+    try:
+        data = _ffprobe_json(path)
+        streams = data.get("streams") or []
+        info["streams"] = streams
+        videos = [stream for stream in streams if stream.get("codec_type") == "video"
+                  and not (stream.get("disposition") or {}).get("attached_pic")]
+        audios = [stream for stream in streams if stream.get("codec_type") == "audio"]
+        info["has_video"] = bool(videos)
+        info["has_audio"] = bool(audios)
+        if len(videos) != 1 or len(audios) != 1:
+            raise MediaDecodeError("expected exactly one video and one audio stream")
+        video, audio = videos[0], audios[0]
+        width, height = int(video["width"]), int(video["height"])
+        fps = Fraction(video["avg_frame_rate"])
+        frames = int(video.get("nb_read_frames") or video.get("nb_frames") or 0)
+        channels, sample_rate = int(audio["channels"]), int(audio["sample_rate"])
+        channel_layout = audio.get("channel_layout") or ""
+        if min(width, height, fps, frames, channels, sample_rate) <= 0:
+            raise MediaDecodeError("invalid video or audio geometry")
+        if not channel_layout:
+            raise MediaDecodeError("audio stream has no channel layout")
+        layout = {"width": width, "height": height, "fps": str(fps), "frames": frames,
+                  "sample_rate": sample_rate, "channels": channels,
+                  "channel_layout": channel_layout}
+        info["layout"] = layout
+        pcm, samples = _decode(path, channels)
+        info["audio_sha256"] = hashlib.sha256(pcm).hexdigest()
+        info["audio"] = {"channels": channels, "sample_rate": sample_rate,
+                         "layout": channel_layout, "samples": samples, "complete": True}
+        info["valid_decode"] = True
+    except (MediaDecodeError, KeyError, TypeError, ValueError, ZeroDivisionError) as error:
+        info["error"] = str(error)[:500]
+    return info
+
+
+def ffmpeg_metric(reference, candidate, filter_name, pattern):
+    proc = _media_run(
+        ["ffmpeg", "-nostdin", "-xerror", "-v", "info", "-protocol_whitelist", "file",
+         "-err_detect", "explode", "-f", "mov", "-i", str(reference),
+         "-protocol_whitelist", "file", "-f", "mov", "-i", str(candidate),
+         "-lavfi", f"[0:v][1:v]{filter_name}", "-an", "-f", "null", "-"],
+        600, f"{filter_name} comparison")
+    if proc.returncode != 0:
+        raise InfrastructureError(f"{filter_name} comparison failed")
+    stderr = proc.stderr.decode("utf-8", "replace")
+    match = pattern.search(stderr)
+    if not match:
+        raise InfrastructureError(f"{filter_name} produced no score")
+    value = match.group(1)
+    if value == "inf":
+        return "inf"
+    number = float(value)
+    if not math.isfinite(number):
+        raise InfrastructureError(f"{filter_name} produced a non-finite score")
+    if filter_name == "ssim" and not -1 <= number <= 1:
+        raise InfrastructureError("ssim produced an out-of-range score")
+    return number
+
+
+def quality_metrics(source, first, second):
+    return {"determinism_psnr_db": ffmpeg_metric(first, second, "psnr", PSNR_RE),
+            "psnr_db": ffmpeg_metric(source, first, "psnr", PSNR_RE),
+            "ssim": ffmpeg_metric(source, first, "ssim", SSIM_RE)}
+
+
 def audio_digest(mp4):
     """Return the PCM digest only when the stream and decoded layout agree."""
     if not isinstance(mp4, dict) or mp4.get("valid_decode") is not True:
@@ -412,22 +563,42 @@ def audio_digest(mp4):
     return digest
 
 
-def read_measurement(output, name, digest, layout=None):
-    """Validate both phases against the same evidence; derive layout only for a reference."""
-    path = output / "raw" / f"{name}_measure.json"
-    if not path.is_file():
-        raise ValueError(f"Missing measurement evidence for scenario {name}")
-    data = json.loads(path.read_bytes())
+def _check_response(record):
+    if not isinstance(record, dict) or not isinstance(record.get("mp4"), dict):
+        raise ValueError("Missing response evidence")
+    code = record.get("http_code")
+    valid = record["mp4"].get("valid_decode")
+    if (type(record.get("rc")) is not int or record["rc"] != 0
+            or type(code) is not int or not 100 <= code <= 599
+            or type(valid) is not bool or (valid and code != 200)
+            or metric_value(record.get("e2e_s")) <= 0):
+        raise ValueError("Invalid response evidence")
+    return valid
+
+
+def read_measurement(output, name, digest, layout=None, clips=None):
+    """Only an explicit terminal bad response can justify a shortened sample."""
+    data = json.loads((output / "raw" / f"{name}_measure.json").read_bytes())
     if not isinstance(data, dict) or data.get("scenario") != name:
         raise ValueError(f"Measurement evidence does not belong to scenario {name}")
-    measurement = SPEC["measurement"]
     warmups, runs = data.get("warmups"), data.get("runs")
-    if (not isinstance(warmups, list) or not isinstance(runs, list)
-            or len(warmups) != measurement["warmups"]
-            or len(runs) != measurement["runs"]):
+    policy = SPEC["measurement"]
+    if (not isinstance(warmups, list) or len(warmups) != policy["warmups"]
+            or not isinstance(runs, list) or len(runs) > policy["runs"]):
+        raise ValueError(f"Incomplete or malformed measurement for {name}")
+    valid = []
+    for group in ("warmups", "runs"):
+        for i, record in enumerate(data[group], 1):
+            valid.append(_check_response(record))
+            if clips is not None:
+                clips.check(f"measure_{name}_{group[:-1]}{i}.mp4", record)
+    if data.get("failure") == "candidate_failure" and all(valid[:-1]) and not valid[-1]:
         return None, layout
+    if len(runs) != policy["runs"] or "failure" in data or not all(valid):
+        phase = "reference" if layout is None else "candidate"
+        raise ValueError(f"Incomplete {phase} measurement for {name}")
     if layout is None:
-        first = runs[0].get("mp4") if isinstance(runs[0], dict) else None
+        first = runs[0]["mp4"]
         if audio_digest(first) != digest:
             raise ValueError(f"Invalid reference media for {name}")
         layout = first["layout"]
@@ -437,15 +608,11 @@ def read_measurement(output, name, digest, layout=None):
                 or type(layout.get("frames")) is not int or layout["frames"] <= 0
                 or layout["frames"] != SPEC["quality"]["expected_frames"][name]):
             raise ValueError(f"Wrong reference video layout for {name}")
-    for record in (*warmups, *runs):
-        mp4 = record.get("mp4") if isinstance(record, dict) else None
+    for record in warmups + runs:
+        mp4 = record["mp4"]
         if audio_digest(mp4) != digest or mp4.get("layout") != layout:
             return None, layout
-        if record.get("rc") != 0 or record.get("http_code") != 200:
-            raise ValueError(f"Timing evidence for {name} has an invalid response")
-    samples = [metric_value(r.get("e2e_s")) for r in runs]
-    if min(samples) <= 0:
-        raise ValueError(f"Invalid timing sample for {name}")
+    samples = [r["e2e_s"] for r in runs]
     return {"median_s": statistics.median(samples), "samples_s": samples}, layout
 
 
@@ -474,31 +641,76 @@ def quality_decision(thresholds, name, reference, records, metrics):
     return {**scores, "passed": not reasons, "reasons": reasons}
 
 
-def _evaluate_quality(output, tier, reference):
+class _CandidateMedia:
+    """Bind every response to a fixed path. Re-decode distinct bytes once per replay."""
+
+    def __init__(self, output, replay):
+        self.root = output / "mp4"
+        self.digests = {}
+        self.decoded = {} if replay else None
+
+    def check(self, filename, record):
+        path = self.root / filename
+        if self.root.is_symlink() or path.is_symlink() or not path.is_file():
+            raise ValueError("Missing or linked candidate media")
+        digest = sha_file(path)
+        if digest != record.get("mp4_sha256"):
+            raise ValueError("Candidate media digest mismatch")
+        self.digests[filename] = digest
+        if self.decoded is not None and record["http_code"] == 200:
+            if digest not in self.decoded:
+                self.decoded[digest] = probe_mp4(path)
+            actual = self.decoded[digest]
+            fields = ("valid_decode", "layout", "audio", "audio_sha256", "has_video", "has_audio")
+            if any(actual.get(k) != record["mp4"].get(k) for k in fields):
+                raise ValueError("Candidate media disagrees with the recorded decode")
+        return path
+
+
+def check_reference_video(source, reference, name):
+    media = probe_mp4(source)
+    if (audio_digest(media) != reference["audio_sha256"][name]
+            or media["layout"] != reference["layouts"][name]):
+        raise InfrastructureError(f"Missing or inconsistent reference for {name}")
+
+
+def _evaluate_quality(output, tier, reference, clips, reference_dir):
     doc = json.loads((output / "quality.json").read_bytes())
     policy = {"dataset": SPEC["quality"]["dataset"], "tier": tier,
               "thresholds": SPEC["quality"]["tiers"][tier]}
-    if any(doc.get(k) != v for k, v in policy.items()):
+    if not isinstance(doc, dict) or any(doc.get(k) != v for k, v in policy.items()):
         raise ValueError("Quality evidence does not match the frozen policy")
     scenarios = doc.get("scenarios")
     if not isinstance(scenarios, dict) or set(scenarios) != set(SCENARIOS):
         raise ValueError("Quality evidence does not cover every scenario")
     results = {}
     for name, entry in scenarios.items():
-        records = []
+        records, paths = [], []
         for index in (1, 2):
             path = output / "raw" / f"{name}_quality{index}.json"
             if not path.exists():
                 continue
             raw = json.loads(path.read_bytes())
-            runs = raw.get("runs")
-            if (raw.get("scenario") != name or not isinstance(runs, list) or len(runs) != 1
+            runs = raw.get("runs") if isinstance(raw, dict) else None
+            if (not isinstance(runs, list) or raw.get("scenario") != name or len(runs) != 1
                     or len(records) != index - 1 or not isinstance(runs[0], dict)):
                 raise ValueError(f"Invalid quality run {index} for {name}")
+            _check_response(runs[0])
+            paths.append(clips.check(f"quality{index}_{name}_run1.mp4", runs[0]))
             records.extend(runs)
         if not isinstance(entry, dict) or type(entry.get("passed")) is not bool:
             raise ValueError(f"Invalid quality decision for {name}")
+        rel = reference["reference_videos"][name]
+        if entry.get("reference_video") != rel:
+            raise ValueError("Quality evidence names another reference")
         decision = quality_decision(policy["thresholds"], name, reference, records, entry)
+        if reference_dir is not None:
+            source = reference_dir / rel
+            check_reference_video(source, reference, name)
+            if not decision.get("failure"):
+                actual = quality_metrics(source, *paths)
+                if not actual.items() <= decision.items():
+                    raise ValueError(f"Video metrics disagree with retained clips for {name}")
         if not decision.items() <= entry.items():
             raise ValueError(f"Quality decision for {name} disagrees with its metrics")
         decision.pop("failure", None)
@@ -509,11 +721,11 @@ def _evaluate_quality(output, tier, reference):
     return {**policy, "scenarios": results, "passed": passed}
 
 
-def timing_gate(output, reference):
+def timing_gate(output, reference, clips=None):
     scenarios, failed = {}, []
     for name in SCENARIOS:
         sample, _ = read_measurement(output, name, reference["audio_sha256"][name],
-                                     reference["layouts"][name])
+                                     reference["layouts"][name], clips)
         if not sample:
             failed.append(name)
             scenarios[name] = {"failure": "candidate_failure"}
@@ -530,7 +742,7 @@ def timing_gate(output, reference):
             "reason": "cap_exceeded_" + ",".join(violations) if violations else None}
 
 
-def evaluate(output, candidate, settings):
+def evaluate(output, candidate, settings, *, replay=False):
     """Recompute the candidate result from retained measurement evidence."""
     output = Path(output)
     _verify_snapshot(output, candidate)
@@ -545,16 +757,19 @@ def evaluate(output, candidate, settings):
         raise ValueError("Missing frozen reference files")
     if collect_tree_hashes(reference) != reference_files:
         raise ValueError("Frozen reference changed")
+    clips = _CandidateMedia(output, replay)
     result = {"revision": reference_doc["build"]["commit"], "candidate_sha256": sha_file(candidate),
               "patch_sha256": hashlib.sha256(patch).hexdigest(),
               "reference_sha256": reference_files["reference.json"], "quality_passed": None,
-              **timing_gate(output, reference_doc)}
+              **timing_gate(output, reference_doc, clips)}
     if not result["reason"]:
-        quality = _evaluate_quality(output, settings["tier"], reference_doc)
+        quality = _evaluate_quality(output, settings["tier"], reference_doc, clips,
+                                    reference if replay else None)
         result.update(quality=quality, quality_passed=quality["passed"])
         rejected = sorted(n for n, item in quality["scenarios"].items() if not item["passed"])
         if rejected:
             result["reason"] = "quality_rejected_" + ",".join(rejected)
+    result["media_sha256"] = clips.digests
     if result["reason"]:
         return {**result, "status": "candidate_failure", "verdict": "FAIL",
                 "score": None, "eligible": False}
@@ -582,16 +797,23 @@ def _reproduce_static_failure(candidate, settings):
 def assess(directory, settings, execution):
     output = Path(directory) / "measurement"
     result_path = output / "result.json"
-    if not result_path.is_file() or result_path.is_symlink():
-        return {"status": "infrastructure_failure", "verdict": "INCONCLUSIVE",
-                "reason": "missing_task_result", "score": None, "eligible": False,
-                "quality_passed": None}
+    evidence = {}
+
+    def inconclusive(reason):
+        return {"status": "infrastructure_failure", "verdict": "INCONCLUSIVE", "reason": reason,
+                "score": None, "eligible": False, "quality_passed": None,
+                "evidence_files": evidence}
+
+    if output.is_symlink() or not result_path.is_file() or result_path.is_symlink():
+        return inconclusive("missing_task_result")
     try:
-        recorded = json.loads(result_path.read_text(encoding="utf-8"))
+        raw = result_path.read_bytes()
+        evidence["measurement/result.json"] = hashlib.sha256(raw).hexdigest()
+        recorded = json.loads(raw)
     except (OSError, ValueError):
-        return {"status": "infrastructure_failure", "verdict": "INCONCLUSIVE",
-                "reason": "invalid_task_result", "score": None, "eligible": False,
-                "quality_passed": None}
+        return inconclusive("invalid_task_result")
+    if not isinstance(recorded, dict) or not isinstance(recorded.get("reason"), str):
+        return inconclusive("invalid_task_result")
     candidate = Path(directory) / "candidate.py"
     if (recorded.get("status") == "candidate_failure"
             and recorded.get("reason") in STATIC_FAILURE_REASONS):
@@ -603,22 +825,22 @@ def assess(directory, settings, execution):
         if reproduced != reason:
             raise ValueError(
                 f"Recorded failure {reason!r} disagrees with reproduced {reproduced!r}")
-        return {**recorded, "quality_passed": None,
-                "evidence_files": {"measurement/result.json": sha_file(result_path)}}
+        return {**recorded, "quality_passed": None, "evidence_files": evidence}
     rejected = recorded.get("status") == "candidate_failure"
     expected_exit = ("failed", 2) if rejected else ("completed", 0)
     if (type(execution.get("returncode")) is not int
             or (execution.get("status"), execution.get("returncode")) != expected_exit):
-        return {"status": "infrastructure_failure", "verdict": "INCONCLUSIVE",
-                "reason": "incomplete_execution_or_task", "score": None, "eligible": False,
-                "quality_passed": None,
-                "evidence_files": {"measurement/result.json": sha_file(result_path)}}
-    data = evaluate(output, candidate, settings)
+        return inconclusive("incomplete_execution_or_task")
+    try:
+        data = evaluate(output, candidate, settings, replay=True)
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, InfrastructureError):
+        return inconclusive("invalid_retained_evidence")
     if recorded != data:
-        raise ValueError("Evaluation result disagrees with retained evidence")
-    evidence = {"measurement/result.json": sha_file(result_path),
-                "measurement/identity.json": sha_file(output / "identity.json"),
-                "measurement/engine.patch": sha_file(output / "engine.patch")}
+        return inconclusive("result_evidence_mismatch")
+    for name, digest in data["media_sha256"].items():
+        evidence["measurement/mp4/" + name] = digest
+    evidence["measurement/identity.json"] = sha_file(output / "identity.json")
+    evidence["measurement/engine.patch"] = sha_file(output / "engine.patch")
     for path in sorted((output / "snapshot").glob("*")):
         if path.is_file():
             evidence["measurement/snapshot/" + path.name] = sha_file(path)

@@ -26,6 +26,10 @@ All outputs must decode completely and match the reference stream layout and
 decoded PCM audio. After the timing gate, a fresh server repeats each scenario
 twice. Require deterministic repeats (PSNR = inf) and video fidelity to the
 reference: strict (default) PSNR ≥ 40 dB, SSIM ≥ 0.99; parity ≥ 30 dB, ≥ 0.90.
+Keep the MP4 files for every request, including warmups and repeats. Offline
+assessment uses FFmpeg and ffprobe to verify their digests, layout, decoded
+PCM and video metrics against the frozen reference. Missing or inconsistent
+evidence is INCONCLUSIVE, not a scored candidate failure.
 
 ## Submission
 

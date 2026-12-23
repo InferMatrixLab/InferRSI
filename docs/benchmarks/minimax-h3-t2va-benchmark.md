@@ -133,4 +133,7 @@ python3 -c 'import sys; print(repr(sys.stdin.buffer.read().decode()))' \
 ```
 
 查看输出的 `result.json` 和 `raw/`。只有进入质量阶段才会生成 `quality.json`。
+完整候选需保留 `mp4/` 中两组预热、计时和质量复测共 12 份输出。离线评估也需要 FFmpeg 和
+ffprobe：它校验每份摘要，重新解码音画并复算 PSNR、SSIM 和重复一致性。媒体缺失、指标不符，
+或无明确失败响应且计时样本不全时，返回 `INCONCLUSIVE`，不给分，也不计为候选失败。
 评测进程退出码：0 完成、2 候选被拒、1 基础设施或参考失败。

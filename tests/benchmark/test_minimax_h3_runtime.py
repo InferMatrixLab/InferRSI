@@ -256,28 +256,36 @@ def test_http_errors(tmp_path, monkeypatch, bench, rc, stdout):
         with pytest.raises(bench.InfrastructureError):
             bench.run_request(*args)
     else:
+        args[1].write_bytes(b"server error")
         record = bench.run_request(*args)
+        assert record["mp4_sha256"] == hashlib.sha256(b"server error").hexdigest()
         assert record["http_code"] == 500 and not record["mp4"]["valid_decode"]
+
+
+@pytest.fixture
+def media_tools():
+    return load_task_module("minimax-h3-t2va", "optimization")
 
 
 @pytest.mark.parametrize("rc,stderr,metric", [
     (1, b"boom", "psnr"), (0, b"no score", "ssim"), (0, b"average:inf", "psnr")])
-def test_ffmpeg_metric_errors(monkeypatch, bench, rc, stderr, metric):
+def test_ffmpeg_metric_errors(monkeypatch, media_tools, rc, stderr, metric):
     response = subprocess.CompletedProcess([], rc, b"", stderr)
-    monkeypatch.setattr(bench, "_media_run", Mock(return_value=response))
-    args = ("a.mp4", "b.mp4", metric, bench.PSNR_RE if metric == "psnr" else bench.SSIM_RE)
+    monkeypatch.setattr(media_tools, "_media_run", Mock(return_value=response))
+    pattern = media_tools.PSNR_RE if metric == "psnr" else media_tools.SSIM_RE
+    args = ("a.mp4", "b.mp4", metric, pattern)
     if stderr == b"average:inf":
-        assert bench.ffmpeg_metric(*args) == "inf"
+        assert media_tools.ffmpeg_metric(*args) == "inf"
     else:
-        with pytest.raises(bench.InfrastructureError):
-            bench.ffmpeg_metric(*args)
+        with pytest.raises(media_tools.InfrastructureError):
+            media_tools.ffmpeg_metric(*args)
     if rc:
-        with pytest.raises(bench.InfrastructureError):
-            bench.require_media_tools()
+        with pytest.raises(media_tools.InfrastructureError):
+            media_tools.require_media_tools()
 
 
 @pytest.mark.parametrize("missing", [b"psnr", b"ssim", b"pcm_f64le", None])
-def test_media_tools_require_both_filters_and_pcm_encoder(monkeypatch, bench, missing):
+def test_media_tools_require_both_filters_and_pcm_encoder(monkeypatch, media_tools, missing):
     outputs = {"-version": b"", "-filters": b" TS psnr VV->V x\n TS ssim VV->V y",
                "-encoders": b" A.. pcm_f64le"}
 
@@ -285,13 +293,13 @@ def test_media_tools_require_both_filters_and_pcm_encoder(monkeypatch, bench, mi
         listing = outputs[argv[-1]]
         return subprocess.CompletedProcess(argv, 0, listing.replace(missing or b"-", b""), b"")
 
-    monkeypatch.setattr(bench.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(bench, "_media_run", media)
+    monkeypatch.setattr(media_tools.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(media_tools, "_media_run", media)
     if missing:
-        with pytest.raises(bench.InfrastructureError, match=missing.decode()):
-            bench.require_media_tools()
+        with pytest.raises(media_tools.InfrastructureError, match=missing.decode()):
+            media_tools.require_media_tools()
     else:
-        bench.require_media_tools()
+        media_tools.require_media_tools()
 
 
 def _media(sha, *, layout=None, audio=None):
@@ -323,9 +331,9 @@ def test_quality_repeats(tmp_path, monkeypatch, bench, damage, expected):
             media["valid_decode"] = False
         return {"rc": 0, "http_code": 200, "mp4": media}
 
-    monkeypatch.setattr(bench, "probe_mp4", lambda path: _media(digest))
+    monkeypatch.setattr(sys.modules["optimization"], "probe_mp4", lambda path: _media(digest))
     monkeypatch.setattr(bench, "run_request", request)
-    monkeypatch.setattr(bench, "ffmpeg_metric",
+    monkeypatch.setattr(sys.modules["optimization"], "ffmpeg_metric",
                         lambda a, b, name, pattern: "inf" if name == "psnr" else 0.995)
     doc = bench.quality_check(tmp_path, 19701, "strict", ref, tmp_path)
     json.dumps(doc, allow_nan=False)

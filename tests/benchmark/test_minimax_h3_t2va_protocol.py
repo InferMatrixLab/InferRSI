@@ -272,15 +272,27 @@ def test_wrong_frame_count_cannot_become_the_reference(engine):
 
 
 @pytest.fixture
-def measured(engine, bench):
+def measured(engine, bench, monkeypatch):
     root, repo, commit, task, model, reference = engine
     settings = settings_for(task, reference, repo, model)
     attempt = root / "attempt"
     output = attempt / "measurement"
 
+    def retain(record, filename):
+        path = output / "mp4" / filename
+        path.write_text(json.dumps(record["mp4"]))
+        return dict(record, mp4_sha256=sha(path))
+
+    def fake_probe(path):
+        if path.parent == reference / "reference":
+            return run_record(1., path.name.split("_")[0])["mp4"]
+        return json.loads(path.read_bytes())
+
+    monkeypatch.setattr(PROTOCOL, "probe_mp4", fake_probe)
+
     def make(*, patch="diff --git a/vllm_omni/a.py b/vllm_omni/a.py\n", medians=(90., 180.),
              quality=None, repeats=None, runs=None):
-        output.mkdir(parents=True)
+        (output / "mp4").mkdir(parents=True)
         candidate = attempt / "candidate.py"
         candidate.write_text(repr(patch), encoding="utf-8")
         bench.write_snapshot(output, candidate)
@@ -288,16 +300,29 @@ def measured(engine, bench):
         raw, entries = output / "raw", {}
         for name, value in zip(SCENARIOS, medians, strict=True):
             samples = runs if name == "8step" and runs else [run_record(value, name)] * 3
-            write_json(raw / f"{name}_measure.json", {
-                "scenario": name, "warmups": [run_record(30., name)], "runs": samples})
+            data = {"scenario": name,
+                    "warmups": [retain(run_record(30., name), f"measure_{name}_warmup1.mp4")],
+                    "runs": [retain(r, f"measure_{name}_run{i}.mp4")
+                             for i, r in enumerate(samples, 1)]}
+            if not samples[-1]["mp4"]["valid_decode"]:
+                data["failure"] = "candidate_failure"
+            write_json(raw / f"{name}_measure.json", data)
             records = repeats if name == "50step" and repeats else [run_record(1., name)] * 2
             for i, record in enumerate(records, 1):
-                write_json(raw / f"{name}_quality{i}.json", {"scenario": name, "runs": [record]})
-            entries[name] = quality if name == "50step" and quality else quality_entry()
+                row = retain(record, f"quality{i}_{name}_run1.mp4")
+                write_json(raw / f"{name}_quality{i}.json", {"scenario": name, "runs": [row]})
+            entry = quality if name == "50step" and quality else quality_entry()
+            entries[name] = {"reference_video": f"reference/{name}_run1.mp4", **entry}
         write_json(output / "quality.json", {
             "dataset": SPEC["quality"]["dataset"], "tier": "strict", "scenarios": entries,
             "thresholds": SPEC["quality"]["tiers"]["strict"],
             "passed": all(entry["passed"] for entry in entries.values())})
+
+        def fake_metrics(source, first, second):
+            entry = entries[source.name.split("_")[0]]
+            return {k: entry[k] for k in ("psnr_db", "ssim", "determinism_psnr_db")}
+
+        monkeypatch.setattr(PROTOCOL, "quality_metrics", fake_metrics)
         return candidate
 
     def assess(result):
@@ -305,10 +330,154 @@ def measured(engine, bench):
         accepted = result["status"] == "completed"
         execution = {"status": "completed" if accepted else "failed",
                      "returncode": 0 if accepted else 2}
-        return run_task_protocol(task, sha(task / "optimization.py"), "assess", directory=attempt,
-                                 settings=settings, execution=execution)
+        return PROTOCOL.assess(attempt, settings, execution)
 
     return make, lambda c: PROTOCOL.evaluate(output, c, settings), assess, commit
+
+
+def assert_inconclusive(result):
+    assert result["verdict"] == "INCONCLUSIVE" and result["status"] == "infrastructure_failure"
+    assert result["score"] is None and result["eligible"] is False
+
+
+@pytest.mark.parametrize("damage", ["truncated", "false_terminal", "malformed", "missing_warmup"])
+def test_incomplete_timing_is_not_a_candidate_failure(measured, damage):
+    make, evaluate, assess, _ = measured
+    candidate = make()
+    result = evaluate(candidate)
+    path = candidate.parent / "measurement/raw/8step_measure.json"
+    raw = json.loads(path.read_bytes())
+    if damage == "malformed":
+        raw["runs"][-1] = {}
+    elif damage == "missing_warmup":
+        raw["warmups"].clear()
+    else:
+        raw["runs"].pop()
+        if damage == "false_terminal":
+            raw["failure"] = "candidate_failure"
+    write_json(path, raw)
+    with pytest.raises(ValueError, match="measurement|response"):
+        evaluate(candidate)
+    result["scenarios"]["8step"] = {"failure": "candidate_failure"}
+    result.pop("quality")
+    result.update(status="candidate_failure", verdict="FAIL", eligible=False, score=None,
+                  reason="invalid_output_8step", quality_passed=None, speedup=None, gate_ratio=None)
+    assert_inconclusive(assess(result))
+
+
+@pytest.mark.parametrize("stage", ["warmup", "second_run"])
+def test_observed_terminal_error_still_rejects_candidate(measured, stage):
+    make, evaluate, assess, _ = measured
+    candidate = make(runs=[run_record(90., "8step"), run_record(90., "8step", valid=False)])
+    if stage == "warmup":
+        output = candidate.parent / "measurement"
+        path = output / "raw/8step_measure.json"
+        raw = json.loads(path.read_bytes())
+        raw["warmups"], raw["runs"] = [raw["runs"][-1]], []
+        shutil.copyfile(output / "mp4/measure_8step_run2.mp4",
+                        output / "mp4/measure_8step_warmup1.mp4")
+        write_json(path, raw)
+    result = assess(evaluate(candidate))
+    assert result["verdict"] == "FAIL" and result["reason"] == "invalid_output_8step"
+
+
+def test_real_media_replay(engine, bench, monkeypatch):
+    if not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")):
+        pytest.skip("requires FFmpeg and ffprobe")
+    root, repo, _, task, model, reference = engine
+    clip = root / "sample.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=24:d=0.25",
+                    "-f", "lavfi", "-i", "sine=d=0.25", "-c:v", "mpeg4", "-c:a", "aac", str(clip)],
+                   check=True, timeout=30)
+    media = bench.probe_mp4(clip)
+    assert media["valid_decode"] and media["layout"]["frames"] == 6
+    manifest = json.loads((task / "task.json").read_bytes())
+    manifest["request"].update(width=64, height=36)
+    manifest["quality"]["expected_frames"] = dict.fromkeys(SCENARIOS, 6)
+    write_json(task / "task.json", manifest)
+    for key in ("request", "quality"):
+        monkeypatch.setitem(PROTOCOL.SPEC, key, manifest[key])
+    monkeypatch.setattr(bench, "TASK_DIR", task)
+    settings = {"reference": str(reference), "tier": "strict"}
+    output = root / "measurement"
+    (output / "mp4").mkdir(parents=True)
+    candidate = root / "candidate.py"
+    patch = repo_patch(repo, {"vllm_omni/a.py": "VALUE = 2\n"})
+    candidate.write_text(repr(patch))
+    bench.write_snapshot(output, candidate)
+    (output / "engine.patch").write_bytes(patch.encode())
+    ref = json.loads((reference / "reference.json").read_bytes())
+    ref["workload_sha256"] = PROTOCOL.workload_sha256()
+    record = {"http_code": 200, "rc": 0, "mp4": media, "mp4_sha256": sha(clip), "e2e_s": 10}
+    for name in SCENARIOS:
+        shutil.copyfile(clip, reference / ref["reference_videos"][name])
+        ref["audio_sha256"][name] = media["audio_sha256"]
+        for folder, latency in ((reference, ref["e2e"][name]), (output, 10)):
+            row = dict(record, e2e_s=latency)
+            write_json(folder / f"raw/{name}_measure.json",
+                       {"scenario": name, "warmups": [row], "runs": [row] * 3})
+        for tag in ("warmup1", "run1", "run2", "run3"):
+            shutil.copyfile(clip, output / f"mp4/measure_{name}_{tag}.mp4")
+    write_json(reference / "reference.json", ref)
+    settings["reference_files"] = PROTOCOL.collect_tree_hashes(reference)
+
+    def request(port, path, spec):
+        shutil.copyfile(clip, path)
+        return record
+
+    monkeypatch.setattr(bench, "run_request", request)
+    quality = bench.quality_check(output, 19701, "strict", PROTOCOL.reference_static(reference),
+                                  reference)
+    write_json(output / "quality.json", quality)
+    result = PROTOCOL.evaluate(output, candidate, settings)
+    write_json(output / "result.json", result)
+
+    def replay():
+        return run_task_protocol(
+            task, sha(task / "optimization.py"), "assess", directory=root, settings=settings,
+            execution={"status": "completed", "returncode": 0})
+
+    accepted = replay()
+    assert accepted["eligible"] and accepted["score"] == 10
+    target = output / "mp4/quality2_50step_run1.mp4"
+    target.unlink()
+    assert_inconclusive(replay())
+    target.write_bytes(clip.read_bytes() + b"changed")
+    assert_inconclusive(replay())
+    shutil.copyfile(clip, target)
+    target = output / "mp4/measure_8step_run3.mp4"
+    target.rename(target.with_suffix(".renamed"))
+    assert_inconclusive(replay())
+    shutil.copyfile(clip, target)
+    for field, value in (("psnr_db", 45), ("ssim", .999)):
+        for doc in (quality, result["quality"]):
+            doc["scenarios"]["8step"][field] = value
+        write_json(output / "quality.json", quality)
+        write_json(output / "result.json", result)
+        assert_inconclusive(replay())
+        for doc in (quality, result["quality"]):
+            doc["scenarios"]["8step"][field] = "inf" if field == "psnr_db" else 1.
+    sealed = {k: v for k, v in accepted["evidence_files"].items() if k.endswith(".mp4")}
+    assert len(sealed) == 12 and set(sealed.values()) == {sha(clip)}
+    write_json(output / "quality.json", quality)
+    write_json(output / "result.json", result)
+    assert replay()["eligible"]
+    raw = output / "raw/50step_quality2.json"
+    second = json.loads(raw.read_bytes())
+    repeat = output / "mp4/quality2_50step_run1.mp4"
+    # Even matching file digests cannot stand in for decoded PCM or repeat fidelity.
+    for video, audio in (("testsrc2=s=64x36:r=24:d=0.25", "sine=f=880:d=0.25"),
+                         ("color=blue:s=64x36:r=24:d=0.25", "sine=d=0.25")):
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", video,
+                        "-f", "lavfi", "-i", audio, "-c:v", "mpeg4", "-c:a", "aac", str(repeat)],
+                       check=True, timeout=30)
+        changed = bench.probe_mp4(repeat)
+        assert changed["layout"] == media["layout"] and sha(repeat) != sha(clip)
+        assert (changed["audio_sha256"] != media["audio_sha256"]) == ("880" in audio)
+        result["media_sha256"][repeat.name] = second["runs"][0]["mp4_sha256"] = sha(repeat)
+        write_json(raw, second)
+        write_json(output / "result.json", result)
+        assert_inconclusive(replay())
 
 
 @pytest.mark.parametrize("patch,medians,ratio,eligible", [
@@ -406,7 +575,8 @@ def test_tampered_candidate_cannot_be_assessed(measured):
     assert result["quality_passed"] is True
     candidate.write_text(repr("diff --git a/b b/b\n"))
     with pytest.raises(ValueError, match="bound to another candidate"):
-        assess(result)
+        evaluate(candidate)
+    assert_inconclusive(assess(result))
 
 
 @pytest.mark.parametrize("edits,reason", [
@@ -476,15 +646,16 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(engine, bench, mon
     def fake_request(port, out_path, spec, timeout=3600):
         out_path = Path(out_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_bytes(b"fake-mp4")
-        return run_record(times[spec["id"]].pop(0), spec["id"])
+        out_path.write_bytes(spec["id"].encode())
+        return dict(run_record(times[spec["id"]].pop(0), spec["id"]), mp4_sha256=sha(out_path))
 
     monkeypatch.setattr(bench, "probe_mp4", fake_probe)
+    monkeypatch.setattr(PROTOCOL, "probe_mp4", fake_probe)
     monkeypatch.setattr(bench, "start_server", lambda *a, **k: (
         object(), PROTOCOL.serve_defaults(k.get("backend") or "ascend")))
     monkeypatch.setattr(bench, "stop_server", lambda proc: None)
     monkeypatch.setattr(bench, "run_request", fake_request)
-    monkeypatch.setattr(bench, "ffmpeg_metric",
+    monkeypatch.setattr(PROTOCOL, "ffmpeg_metric",
                         lambda reference, candidate, filter_name, pattern: (
                             "inf" if filter_name == "psnr" and "quality2" in str(candidate)
                             else (0.995 if filter_name == "ssim" else 45.0)))
@@ -523,9 +694,7 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(engine, bench, mon
     assert result["score"] == pytest.approx(1 / 0.9)
 
     settings = settings_for(task, reference_dir, repo, model)
-    assessed = run_task_protocol(
-        task, sha(task / "optimization.py"), "assess", directory=tmp_path,
-        settings=settings, execution={"status": "completed", "returncode": 0})
+    assessed = PROTOCOL.assess(tmp_path, settings, {"status": "completed", "returncode": 0})
     assert assessed["status"] == "completed"
     assert assessed["score"] == pytest.approx(1 / 0.9)
 

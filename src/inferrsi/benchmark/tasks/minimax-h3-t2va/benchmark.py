@@ -4,14 +4,12 @@
 import datetime
 import hashlib
 import json
-import math
 import os
 import re
 import shutil
 import signal
 import socket
 import statistics
-import struct
 import subprocess
 import sys
 import tempfile
@@ -19,7 +17,6 @@ import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
-from fractions import Fraction
 from importlib import metadata
 from pathlib import Path
 
@@ -29,17 +26,22 @@ from optimization import (
     SPEC,
     TASK_DIR,
     TASK_FILES,
+    InfrastructureError,
     PatchError,
     audio_digest,
     check_inputs,
+    check_reference_video,
     checkout_engine,
     collect_tree_hashes,
     effective_serve_args,
     evaluate,
     parser,
+    probe_mp4,
     quality_decision,
+    quality_metrics,
     read_measurement,
     read_patch,
+    require_media_tools,
     serve_overrides,
     sha_file,
     static_patch_result,
@@ -48,20 +50,9 @@ from optimization import (
     workload_sha256,
 )
 
-PSNR_RE = re.compile(r"average:([0-9.]+|inf)")
-SSIM_RE = re.compile(r"All:([0-9.]+)")
-
-
-class InfrastructureError(RuntimeError):
-    """The host, tools, devices or frozen reference cannot produce a score."""
-
 
 class ServiceStartError(RuntimeError):
     """The launched server exited or did not become healthy."""
-
-
-class MediaDecodeError(RuntimeError):
-    """A retrieved MP4 could not be probed or fully decoded."""
 
 
 def log(message):
@@ -178,28 +169,6 @@ def model_revision(root):
 def reference_identity(root):
     return {"devices": device_uuids(), "host": host_name(), "runtime_id": runtime_id(),
             "workload_sha256": workload_sha256(), "model_revision": model_revision(root)}
-
-
-def _media_run(argv, timeout, description):
-    try:
-        return subprocess.run(argv, capture_output=True, timeout=timeout)
-    except FileNotFoundError:
-        raise InfrastructureError(f"{argv[0]} is not installed") from None
-    except subprocess.TimeoutExpired:
-        raise InfrastructureError(f"{description} timed out") from None
-
-
-def require_media_tools():
-    """Fail before model loading when ffmpeg/ffprobe or the metric filters are absent."""
-    for tool in ("curl", "ffprobe", "ffmpeg"):
-        if not shutil.which(tool):
-            raise InfrastructureError(f"{tool} is not installed")
-    for command, required in [(["ffprobe", "-version"], set()),
-                              (["ffmpeg", "-hide_banner", "-filters"], {b"psnr", b"ssim"}),
-                              (["ffmpeg", "-hide_banner", "-encoders"], {b"pcm_f64le"})]:
-        result = _media_run(command, 60, command[-1])
-        if result.returncode or not required.issubset(result.stdout.split()):
-            raise InfrastructureError(f"{command[0]} {command[-1]} check failed: {required}")
 
 
 def serve_argv(python, engine, root, port, overrides=None, *, backend):
@@ -347,89 +316,6 @@ def start_server(python, engine, root, port, log_path, timeout_s=1800, *, backen
         raise
 
 
-def _ffprobe_json(path):
-    proc = _media_run(
-        ["ffprobe", "-v", "error", "-count_frames", "-show_entries",
-         "format=duration:stream=index,codec_type,codec_name,width,height,avg_frame_rate,"
-         "r_frame_rate,nb_frames,nb_read_frames,duration,sample_rate,channels,"
-         "channel_layout,start_pts,duration_ts,time_base:stream_disposition=attached_pic",
-         "-of", "json", str(path)],
-        180, "ffprobe")
-    if proc.returncode != 0 or proc.stderr.strip():
-        detail = proc.stderr.decode("utf-8", "replace").strip()[:300]
-        raise MediaDecodeError(f"ffprobe failed: {detail}")
-    try:
-        return json.loads(proc.stdout)
-    except (UnicodeDecodeError, ValueError):
-        raise MediaDecodeError("ffprobe returned invalid JSON") from None
-
-
-def _decode(path, channels):
-    # One demux, two mapped outputs. Only PCM reaches stdout.
-    proc = _media_run(
-        ["ffmpeg", "-nostdin", "-xerror", "-v", "error", "-protocol_whitelist", "file",
-         "-err_detect", "explode", "-f", "mov", "-i", str(path),
-         "-map", "0:V:0", "-an", "-f", "null", "-",
-         "-map", "0:a:0", "-vn", "-c:a", "pcm_f64le", "-f", "f64le", "pipe:1"],
-        300, "audio/video decode")
-    if proc.returncode or proc.stderr.strip():
-        raise MediaDecodeError(proc.stderr.decode("utf-8", "replace")[:300] or "decode failed")
-    pcm = proc.stdout
-    if not pcm:
-        raise MediaDecodeError("decoded audio is empty")
-    frame_bytes = 8 * channels
-    if len(pcm) % frame_bytes:
-        raise MediaDecodeError("decoded audio is not a whole number of frames")
-    for (value,) in struct.iter_unpack("<d", pcm):
-        if not math.isfinite(value):
-            raise MediaDecodeError("decoded audio contains a non-finite sample")
-    return pcm, len(pcm) // frame_bytes
-
-
-def probe_mp4(path):
-    info = {"exists": Path(path).exists(), "size_bytes": 0, "valid_decode": False,
-            "streams": [], "has_video": False, "has_audio": False, "error": None,
-            "audio_sha256": None, "audio": None, "layout": None}
-    path = Path(path)
-    if not path.is_file() or path.stat().st_size == 0:
-        info["error"] = "missing_or_empty"
-        return info
-    info["size_bytes"] = path.stat().st_size
-    try:
-        data = _ffprobe_json(path)
-        streams = data.get("streams") or []
-        info["streams"] = streams
-        videos = [stream for stream in streams if stream.get("codec_type") == "video"
-                  and not (stream.get("disposition") or {}).get("attached_pic")]
-        audios = [stream for stream in streams if stream.get("codec_type") == "audio"]
-        info["has_video"] = bool(videos)
-        info["has_audio"] = bool(audios)
-        if len(videos) != 1 or len(audios) != 1:
-            raise MediaDecodeError("expected exactly one video and one audio stream")
-        video, audio = videos[0], audios[0]
-        width, height = int(video["width"]), int(video["height"])
-        fps = Fraction(video["avg_frame_rate"])
-        frames = int(video.get("nb_read_frames") or video.get("nb_frames") or 0)
-        channels, sample_rate = int(audio["channels"]), int(audio["sample_rate"])
-        channel_layout = audio.get("channel_layout") or ""
-        if min(width, height, fps, frames, channels, sample_rate) <= 0:
-            raise MediaDecodeError("invalid video or audio geometry")
-        if not channel_layout:
-            raise MediaDecodeError("audio stream has no channel layout")
-        layout = {"width": width, "height": height, "fps": str(fps), "frames": frames,
-                  "sample_rate": sample_rate, "channels": channels,
-                  "channel_layout": channel_layout}
-        info["layout"] = layout
-        pcm, samples = _decode(path, channels)
-        info["audio_sha256"] = hashlib.sha256(pcm).hexdigest()
-        info["audio"] = {"channels": channels, "sample_rate": sample_rate,
-                         "layout": channel_layout, "samples": samples, "complete": True}
-        info["valid_decode"] = True
-    except (MediaDecodeError, KeyError, TypeError, ValueError, ZeroDivisionError) as error:
-        info["error"] = str(error)[:500]
-    return info
-
-
 def run_request(port, out_path, spec, timeout=3600):
     request = SPEC["request"]
     extra_params = {"task": request["task"],
@@ -467,6 +353,7 @@ def run_request(port, out_path, spec, timeout=3600):
     http_code = int(status[1])
     record = {"e2e_s": round(elapsed, 4), "rc": proc.returncode, "http_code": http_code,
               "stderr": proc.stderr.strip()[:500]}
+    record["mp4_sha256"] = sha_file(out_path)
     if http_code == 200:
         record["mp4"] = probe_mp4(out_path)
     else:
@@ -495,39 +382,14 @@ def run_scenario(name, port, out_dir):
     return document
 
 
-def ffmpeg_metric(reference, candidate, filter_name, pattern):
-    proc = _media_run(
-        ["ffmpeg", "-nostdin", "-xerror", "-v", "info", "-protocol_whitelist", "file",
-         "-err_detect", "explode", "-f", "mov", "-i", str(reference), "-i", str(candidate),
-         "-lavfi", f"[0:v][1:v]{filter_name}", "-an", "-f", "null", "-"],
-        600, f"{filter_name} comparison")
-    if proc.returncode != 0:
-        raise InfrastructureError(f"{filter_name} comparison failed")
-    stderr = proc.stderr.decode("utf-8", "replace")
-    match = pattern.search(stderr)
-    if not match:
-        raise InfrastructureError(f"{filter_name} produced no score")
-    value = match.group(1)
-    if value == "inf":
-        return "inf"
-    number = float(value)
-    if not math.isfinite(number):
-        raise InfrastructureError(f"{filter_name} produced a non-finite score")
-    if filter_name == "ssim" and not -1 <= number <= 1:
-        raise InfrastructureError("ssim produced an out-of-range score")
-    return number
-
-
 def quality_check(output, port, tier, reference, reference_dir):
     thresholds = SPEC["quality"]["tiers"][tier]
     results = {}
     for name in SCENARIOS:
         rel = reference["reference_videos"][name]
         source = reference_dir / rel
-        media = probe_mp4(source)
+        check_reference_video(source, reference, name)
         layout = reference["layouts"][name]
-        if audio_digest(media) != reference["audio_sha256"][name] or media["layout"] != layout:
-            raise InfrastructureError(f"missing or inconsistent reference for {name}")
         records, paths, metrics = [], [], {}
         for index in (1, 2):
             path = output / "mp4" / f"quality{index}_{name}_run1.mp4"
@@ -539,9 +401,7 @@ def quality_check(output, port, tier, reference, reference_dir):
             if not record["mp4"]["valid_decode"] or record["mp4"]["layout"] != layout:
                 break
         else:
-            metrics = {"determinism_psnr_db": ffmpeg_metric(*paths, "psnr", PSNR_RE),
-                       "psnr_db": ffmpeg_metric(source, paths[0], "psnr", PSNR_RE),
-                       "ssim": ffmpeg_metric(source, paths[0], "ssim", SSIM_RE)}
+            metrics = quality_metrics(source, *paths)
         result = quality_decision(thresholds, name, reference, records, metrics)
         results[name] = {"reference_video": rel, **result}
     return {"dataset": SPEC["quality"]["dataset"], "tier": tier, "thresholds": thresholds,
