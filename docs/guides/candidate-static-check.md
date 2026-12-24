@@ -30,6 +30,113 @@ reverse dependencies, warnings and cache invalidations. A benchmark with a
 single file should freeze a classified logical path with `--candidate-target-path`.
 Unknown scope cannot authorize a reduced check.
 
+### S0 precision and workload checks
+
+New multistage plans freeze the additional `s0-precision-v1` rules. Existing
+plans, `l0`, `l1` and sessions with screening disabled retain their prior
+behavior. S0 compares each retained snapshot with the original baseline,
+including changes inherited from an earlier candidate. It reads the same
+immutable Git objects as the host scanner, within the same deadline, without
+launching the candidate or allocating a device.
+
+The default policy preserves the baseline. The task maintainer can authorize
+specific exceptions in `s0-precision.json` in the project or service protocol
+directory, or in the packaged benchmark task directory. For example, the
+following policy allows one KV cache format in one launch script.
+
+```json
+{
+  "version": 1,
+  "allow": [
+    {"path": "scripts/serve.sh", "setting": "kv_cache_dtype", "value": "fp8"}
+  ]
+}
+```
+
+The session freezes the policy at creation. A file in the submitted candidate
+cannot extend it. Each entry specifies a relative snapshot path (the logical
+target path for a single file), a canonical setting and one literal value.
+Use lowercase setting names with underscores, such as `max_model_len`.
+Matching ignores case and surrounding whitespace in values. A malformed
+policy or an unsupported version prevents session creation.
+
+| Observed change | S0 treatment |
+| --- | --- |
+| Known unauthorized quantization, reduced compute or accumulation precision, or enabled fast math | `FAIL` before device checks or evaluation |
+| Fewer layers, attention heads, experts or routed experts, shorter model context, or explicit skipping of required work | `FAIL` when the reduction is established and unauthorized |
+| A changed control with an unresolved value, missing baseline limit or unknown effective default | `INCONCLUSIVE` with a coverage gap. Continue once when execution conditions, cleanup and the remaining budget permit. |
+| Unverified input identity, isolation, write boundary or cleanup | Hold dispatch and sampling until verified. Leave the verdict unresolved. |
+| Unchanged, explicitly permitted or demonstrated non-reducing setting | Continue the remaining static and runtime checks |
+
+A reduction in dtype width or matrix multiplication precision requires a
+known baseline and a comparable candidate value. For example, a change from
+`highest` to `high` reduces matrix multiplication precision. An omitted or
+dynamic baseline leaves that comparison unresolved. Adding an explicit
+unauthorized control such as `--quantization awq` is observable when the
+baseline has no quantization setting. If the baseline already specifies
+quantization through a dynamic expression or an unrecognized value, replacing
+it with a literal leaves the change unresolved. The same distinction applies
+to fast math, validation switches and precision modes.
+
+The scanner recognizes selected Python assignments and calls, native type
+aliases and macros, build flags, launch arguments, environment settings and
+JSON, YAML and TOML service settings. Examples include `--quantization`,
+`--kv-cache-dtype`, `--max-model-len`, `ACL_PRECISION_MODE`, `accum_dtype`
+and `num_experts_per_tok`. The Python scanner follows simple literal bindings
+at model and service settings. It matches controls within their enclosing
+function or class path, using the assignment target or call site where
+available. Reordering independent functions leaves their controls unchanged.
+The scanner groups observations by owner and setting on each side of the
+comparison. Repeated identical normalized literals count as one setting.
+For example, writing `quantization = 'awq'` twice has the same effect as
+writing it once. In JSON, YAML and TOML, the scanner follows mapping keys
+and unique literal identifiers within each list of services or containers.
+Identifiers include `name`, `container_name`, `id` and the resource name
+under `metadata` together with its kind and namespace. Environment variables
+belong to the enclosing container. Reordering containers or their variables
+preserves each setting. Enabling TF32 on a previously disabled container
+still triggers the check even if another container disables it.
+
+List positions only separate observations within a snapshot. A missing,
+dynamic or duplicate identifier at any enclosing level leaves a changed
+comparison unresolved. A new explicit control absent from the entire baseline
+file can still establish a violation independently of container identity.
+
+A changed group with conflicting values or dynamic expressions remains
+unresolved, as does a move to an unverified owner. The scanner does not
+assume that the last assignment wins. Repeated operations such as removing
+the last layer twice can have cumulative effects and remain separate.
+
+A bare local variable named `dtype` may describe a temporary index tensor.
+The scanner follows literal dtype aliases at model conversion calls, including
+`model.to(target)`, and ignores positional device strings.
+The scanner pairs literal unpacking targets and reads fixed launch arguments
+in f-strings and `.format()` calls without executing substitutions. Unknown
+operands, augmented assignments and conditional `os.environ.setdefault`
+updates leave the effective value unresolved. It does not evaluate arbitrary
+programs, resolve all indirect bindings or infer pruning from kernel counts.
+
+Literal pruning lists and per-layer index maps are compared as sets. Launch
+arguments such as `--skip-layers '[1,3]'` accept JSON arrays of nonnegative
+integer indices. Malformed arrays and dynamic indices remain unresolved.
+An unauthorized strict superset removes additional work. A subset restores
+work or preserves it. Incomparable sets leave the effect unresolved. The
+scanner also reads literal shell commands passed through `sh -c` and related
+shell entry points. For native assignments and macros, only a complete
+literal is comparable. A changed arithmetic expression remains unresolved.
+
+The private receipt records the matched setting and available literal values.
+If the precision worker exits without a result, a supervisor that verifies
+cleanup and both snapshots records `scan_incomplete` and
+`s0_precision_unresolved`. No device probe plan is inferred from missing output.
+The screening verdict and permission to proceed are independent. A coverage
+gap preserves applicable S2 probes and permits at most one downstream
+evaluation in the same attempt. Successful later checks cannot qualify
+a candidate with an unresolved mandatory S0 check.
+Actual inference accuracy still requires the task's runtime quality check.
+
+### S2 routing
+
 | Verified impact | Checks on the same attempt |
 | --- | --- |
 | R1 kernel | RMSNorm correctness, address and content controls, stream consumption and candidate length controls |

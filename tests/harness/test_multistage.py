@@ -202,7 +202,7 @@ def test_service_s2_manifest_and_frozen_precheck_both_required(tmp_path, capsys,
 
 
 @pytest.mark.parametrize("fault", [
-    "none", "center", "domain", "trace", "compact", "mixed_complete", "mixed_gap",
+    "none", "center", "domain", "trace", "compact", "mixed_complete", "mixed_gap", "precision",
 ])
 def test_s2_checks_frozen_assets_online_and_in_replay(tmp_path, monkeypatch, fault):
     from tests.harness.test_screening_replay import _install_device_probe_dispatch, _make_manifest
@@ -230,7 +230,10 @@ def test_s2_checks_frozen_assets_online_and_in_replay(tmp_path, monkeypatch, fau
     c.start(candidate_pre_check="multistage", l1_probe_manifest=manifest)
     c.run(manager.BaselineSession)
     c.diagnose()
-    c.write("kernels/op.py", "def kernel(x):\n    return x + 1\n")
+    source = "def kernel(x):\n    return x + 1\n"
+    if fault == "precision":
+        source += "quantization = choose()\n"
+    c.write("kernels/op.py", source)
     _, proof = run(PROFILE, {38: 10, 39: 10, 40: 10})
     proof.update(stage="S2", trace_attribution_ok=True)
     if fault.startswith("mixed_"):
@@ -246,6 +249,13 @@ def test_s2_checks_frozen_assets_online_and_in_replay(tmp_path, monkeypatch, fau
     assert record["assessment"]["verdict"] == verdict
     assert replay(c.root, record["path"])["verdict"] == expected
     assert replay_project(c.root, record["path"])["status"] == "verified"
+    if fault == "precision":
+        checked = replay(c.root, record["path"])
+        assert checked["device_executed"] and checked["allow_downstream"]
+        assert checked["l1_plan"]["required_probes"] == ["L1_A"]
+        audit = c.root / ".private" / f"precheck-{record['attempt_id']}.json"
+        assert json.loads(audit.read_bytes())["coverage_gaps"] == ["s0_precision_unresolved"]
+        assert not json.loads((c.root / "state.json").read_bytes())["accepted_attempt_ids"]
     if fault == "trace":
         path = c.root / ".private" / f"precheck-{record['attempt_id']}.json"
         audit = json.loads(path.read_bytes())
