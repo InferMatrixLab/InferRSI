@@ -535,6 +535,35 @@ def cold(campaign, tmp_path, monkeypatch, request):
     return campaign
 
 
+@pytest.mark.parametrize("cold", ["cpu_only"], indirect=True)
+def test_recover_interrupted_mindie_keeps_original_scan(cold, monkeypatch, capsys):
+    from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
+    from inferrsi.harness.executor.serving import _mindie
+    from inferrsi.harness.manager import _static_round
+
+    class Interrupted(Exception):
+        pass
+
+    root = cold["root"]
+    commit(cold["repo"], "candidate")
+    with monkeypatch.context() as hook:
+        hook.setattr(_mindie, "begin", Mock(side_effect=Interrupted))
+        with pytest.raises(Interrupted):
+            call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "S1 interruption")
+    capsys.readouterr()
+    pending = json.loads((root / "state.json").read_bytes())["pending"]
+    scan = _static_round.read_l0_handoff(root, pending, exact=True)
+    assert scan and scan["attempt_id"] == pending["attempt_id"]
+    monkeypatch.setattr(_static_round, "scan_handoff", lambda *a, **kw: pytest.fail("rescanned"))
+    monkeypatch.setattr(_mindie, "begin", lambda *a, **kw: pytest.fail("repeated S1"))
+    result = call(cold, "recover")
+    row = result["latest_observation"]
+    assert row["attempt_id"] == pending["attempt_id"]
+    assert row["assessment"]["verdict"] == "PASS" and result["completed_rounds"] == 1
+    assert _static_round.read_l0_handoff(root, pending, exact=True) == scan
+    assert replay_screening_attempt_evidence(root, row["path"])["status"] == "verified"
+
+
 @pytest.mark.parametrize("cold", ["mindie", "cpu_only", "stale_stack"], indirect=True)
 def test_private_mindie_short_measurement(cold, request):
     from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence

@@ -19,7 +19,7 @@ def _publish(root, attempt_id, kind, record):
     timing.match(timing.read_evidence(root, attempt_id, kind), record, kind)
 
 
-def _derive(root, plan, pending, at, *, s2_at=None):
+def _derive(root, plan, pending, at):
     attempt_id = pending["attempt_id"]
     pc = pending[sr.PRE_CHECK]
     config = plan[sr.CONFIG]
@@ -41,7 +41,7 @@ def _derive(root, plan, pending, at, *, s2_at=None):
     handoff = sr.read_l0_handoff(root, pending, exact=True)
     admitted, record = timing.admission(
         handoff, attempt_id=attempt_id, snapshot_id=snapshot, baseline_id=baseline,
-        workload_id=workload, config=config, started_at=started, outer=outer, at=at, s2_at=s2_at,
+        workload_id=workload, config=config, started_at=started, outer=outer, at=at,
     )
     return admitted, record, handoff
 
@@ -58,10 +58,7 @@ def load(root, plan, pending):
                 or "l1_settlement" in pc):
             raise timing.Refusal("missing_l1_admission")
         return None
-    admitted, expected, handoff = _derive(
-        root, plan, pending, timing.clock(record, "admitted_at"),
-        s2_at=timing.s2_start(plan, record),
-    )
+    admitted, expected, handoff = _derive(root, plan, pending, timing.clock(record, "admitted_at"))
     timing.check_admission(record, expected, audit, before_audit=waiting and not
                            sr.private_audit_path(root, attempt_id).exists())
     if (not waiting or pc.get("l1_deadline") is not None) and (
@@ -79,7 +76,11 @@ def predict(root, plan, pending, handoff):
         return
     from ..executor.serving import _mindie
 
+    # Reserve at least half the remaining S0 window for publication and lock reacquisition.
     now = time.time()
+    remaining = pending[sr.PRE_CHECK]["deadline"] - now
+    if remaining <= 0.1:
+        return
     directory = service_io.safe_path(root, pending["path"])
     if (_mindie.defer_to_box(root, plan)
             or sr.cancellation_at(directory, pending["attempt_id"]) is not None):
@@ -87,7 +88,7 @@ def predict(root, plan, pending, handoff):
     admitted = sr.admit_handoff(pending, handoff, now=now)
     if admitted.get("l1_plan") and admitted["action"] in ("run_probes", "settle"):
         _mindie.begin(root, plan, pending, admitted["l1_plan"]["matched_buckets"],
-                      box=bool(plan.get("box_round")), before=pending[sr.PRE_CHECK]["deadline"])
+                      box=bool(plan.get("box_round")), before=now + remaining / 2)
 
 
 def freeze(root, plan, pending, handoff, now):

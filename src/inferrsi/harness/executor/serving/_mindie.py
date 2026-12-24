@@ -207,7 +207,9 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False, before=None):
     settings = plan["evaluation_settings"]
     policy = settings["mindie_screening"]
     mode = startup(root, box)
-    parent = pending["parent"]
+    parent = pending.get("parent")
+    if not parent or not parent.get("attempt_id"):
+        return
     budget = 0.0
     try:
         conditions = pending["conditions"]

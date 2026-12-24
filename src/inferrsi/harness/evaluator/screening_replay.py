@@ -995,7 +995,6 @@ def _replay_l1(
             baseline_id=expected_baseline, workload_id=workload_id, config=config,
             started_at=started_at_f, outer=outer_deadline,
             at=timing.clock(admission, "admitted_at"),
-            s2_at=timing.s2_start(plan, admission),
         )
         timing.check_admission(admission, expected, audit)
     elif handoff is not None:
