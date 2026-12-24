@@ -15,7 +15,15 @@ from ..executor.artifact_sandbox import read_regular
 from ..executor.protocol_child import loads_strict
 from ..records import service_io
 from ..records.artifact_primitives import digest
-from . import _diagnostics, _l1_gate, _l1_legacy, _screening, _static_check, service_evidence
+from . import (
+    _diagnostics,
+    _l1_gate,
+    _l1_legacy,
+    _screening,
+    _screening_evidence,
+    _static_check,
+    service_evidence,
+)
 from . import _l1_timing as timing
 from .project_replay import _replay_project_attempt
 
@@ -1256,11 +1264,13 @@ def _replay_l1(
                 raise ValueError("Failed or unresolved screening cannot select a candidate")
             if recomputed["allow_downstream"]:
                 _verify_s4(root, plan, state, record, tasks)
-        if not is_unrun and _screening.outstanding(record):
+        if not is_unrun and _screening_evidence.outstanding(record):
             if mode == "service":
-                incomplete = _screening.service_incomplete(root, record, tasks)
+                incomplete = _screening_evidence.service_incomplete(root, record, tasks)
             else:
-                incomplete = _screening.incomplete(record, recorded_assessment, task_checks=tasks)
+                incomplete = _screening_evidence.incomplete(
+                    record, recorded_assessment, task_checks=tasks,
+                )
             choice = (record.get("selection") or {}).get("outcome")
             selected = record.get("selected") or choice == "adopted"
             if incomplete or (recorded_assessment.get("verdict") != "PASS" and selected):

@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from ..records import service_io
-from . import _s4_matrix, _screening, reference_guard, s4, service
+from . import _s4_matrix, _screening_evidence, reference_guard, s4, service
 
 _COVERAGE_FLAG = "--continue-on-coverage"
 
@@ -892,12 +892,12 @@ def service_round_choice(plan, record, incumbent):
 
 
 def _incomplete_screening(root, plan, record, task_checks=None):
-    if record["kind"] != "round" or plan.get("candidate_pre_check") != _screening.LEVEL:
+    if record["kind"] != "round" or plan.get("candidate_pre_check") != _screening_evidence.LEVEL:
         return False
     check = record.get("pre_check") or {}
-    return (check.get("candidate_pre_check") != _screening.LEVEL
+    return (check.get("candidate_pre_check") != _screening_evidence.LEVEL
             or check.get("verdict") not in ("PASS", "INCONCLUSIVE", "timeout")
-            or _screening.service_incomplete(root, record, task_checks))
+            or _screening_evidence.service_incomplete(root, record, task_checks))
 
 
 def service_references_reason(root, plan, state, *references, operator=None):
@@ -912,7 +912,8 @@ def service_references_reason(root, plan, state, *references, operator=None):
         record = records.get(ref["attempt_id"])
         if record is None:
             return "unverifiable_selected_attempt_binding"
-        if (record["kind"] == "round" and plan.get("candidate_pre_check") == _screening.LEVEL
+        if (record["kind"] == "round"
+                and plan.get("candidate_pre_check") == _screening_evidence.LEVEL
                 and record.get("selected") is not True):
             return "unverifiable_selected_attempt_binding"
         expected = service_choice(record, record["execution"])

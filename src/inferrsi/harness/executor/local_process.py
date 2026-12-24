@@ -8,7 +8,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..records.atomic_json import atomic_write_json
-from ._private import command_prefix
 
 # H local process control domain (moved from infra in H02): one command inside its
 # Windows Job or POSIX process group, deadline and cancellation, and tree cleanup.
@@ -324,6 +323,15 @@ def _normalize_drain_seconds(drain_seconds: float | None) -> float | None:
     return bound
 
 
+def _launch_argv(argv, environment):
+    """Load the isolation launcher only for commands with a private evidence directory."""
+    if not environment or "INFERRSI_S4_PRIVATE" not in environment:
+        return argv
+    from ._private import command_prefix
+
+    return [*command_prefix(environment), *argv]
+
+
 @contextmanager
 def supervised_service(
     argv,
@@ -354,7 +362,7 @@ def supervised_service(
         ).open("wb") as stderr:
             try:
                 process = subprocess.Popen(
-                    [*command_prefix(environment), *argv], cwd=cwd, env=environment,
+                    _launch_argv(argv, environment), cwd=cwd, env=environment,
                     stdin=subprocess.DEVNULL,
                     stdout=stdout, stderr=stderr, shell=False, **options,
                 )
@@ -452,7 +460,7 @@ def _supervise(
                     before_spawn()
                 spawned = None
                 process = subprocess.Popen(
-                    [*command_prefix(environment), *argv],
+                    _launch_argv(argv, environment),
                     cwd=cwd,
                     env=environment,
                     stdin=subprocess.DEVNULL,

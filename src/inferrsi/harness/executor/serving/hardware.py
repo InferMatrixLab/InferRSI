@@ -11,6 +11,23 @@ _FLAGS = {
 _ROLES = ("prefill", "decode")
 
 
+def normalize_pd_plan(plan, *, error_cls=ValueError) -> tuple[tuple[str, str, dict], ...]:
+    """Normalize a 1P1D or xPyD plan into ordered ``(instance_name, role, row)`` tuples."""
+    if not isinstance(plan, dict) or any(role not in plan for role in _ROLES):
+        raise error_cls("invalid PD device or transport declaration")
+    instances: list[tuple[str, str, dict]] = []
+    for role in _ROLES:
+        entry = plan[role]
+        if isinstance(entry, dict):
+            instances.append((role, role, entry))
+        elif isinstance(entry, list) and entry and all(isinstance(item, dict) for item in entry):
+            for idx, item in enumerate(entry):
+                instances.append((f"{role}-{idx}", role, item))
+        else:
+            raise error_cls("invalid PD device or transport declaration")
+    return tuple(instances)
+
+
 def _service_topology(service):
     if not isinstance(service, dict):
         raise ValueError("Missing hardware profile service")
@@ -100,8 +117,6 @@ def validate_hardware(conditions, adapter=None):
     if not isinstance(args, dict):
         raise ValueError("Invalid Box engine arguments")
     if "pd" in native:
-        from .pd_search import normalize_pd_plan
-
         instances = normalize_pd_plan(native["pd"])
         if len(instances) != len(_ROLES) or any(
             not isinstance(row.get("devices"), list) for _, _, row in instances
