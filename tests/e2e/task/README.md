@@ -97,6 +97,9 @@ a report is incomplete or the kernel timings are unusable, only the affected
 scenario gets one replay within the original deadline. A second failure
 stops the run. The profile log includes profiler warnings and errors plus
 redacted pytest output from the retry. Timed measurements never use this retry.
+On Linux the driver isolates profiling and final image checks in process groups.
+A live process left in the profiling session or an unverified cleanup stops
+further attempts. The profile log retains worker exits and SHMEM crash markers.
 
 The project driver uses the Harness deadline from session start. Baseline
 measurement, agent work and all profile attempts share the search window.
@@ -378,8 +381,10 @@ from the frozen upstream checkout against that candidate. It compares a
 This checks a separate image editing path. It does not establish pixel
 equivalence for the timed INT8 generation workload. The runner needs access
 to the two input images referenced by the upstream `it2i.jsonl`.
-The prefixed `accuracy.json` records the scores, device profile, thresholds
-and verdict.
+The accuracy artifact records the scores, device profile, thresholds
+and verdict. A mismatch between the metrics, pytest exit code and JUnit
+result is inconclusive. Missing or unreadable failure logs are recorded
+separately and do not change the quality verdict.
 
 The step inherits the shared Omni agent sandbox and credentials. It follows
 the group condition for all build sources. The separate Publish PR step runs

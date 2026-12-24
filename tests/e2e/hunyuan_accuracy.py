@@ -9,8 +9,8 @@ import time
 from pathlib import Path
 from xml.etree import ElementTree
 
-from agent_measurement import save_redacted_log
-from omni_accuracy import _accuracy_env, validate_ssim
+from agent_measurement import run_measurement
+from omni_accuracy import _accuracy_env, record_accuracy, validate_ssim
 
 from inferrsi.benchmark.omni_http.upstream_omni import stage_upstream_runner
 
@@ -20,6 +20,7 @@ def check_hunyuan(snapshot, model, work, artifact, timeout, *, suite):
     label = "dit_tp4_it2i_online"
     test = f"test_hunyuan_image3_{label}"
     result = {"case": label, "verdict": "INCONCLUSIVE"}
+    log = None
     deadline = time.monotonic() + timeout
     try:
         if timeout <= 0:
@@ -39,12 +40,12 @@ def check_hunyuan(snapshot, model, work, artifact, timeout, *, suite):
             ACC_BENCH_RESULT_DIR=str(output), PYTHONUNBUFFERED="1",
         )
         with log.open("xb") as stream:
-            proc = subprocess.run(
+            proc = run_measurement(
                 [sys.executable, "-m", "pytest", "-o", "addopts=", "-p", "no:cacheprovider",
                  "-sv", f"tests/e2e/accuracy/test_hunyuan_image3.py::{test}",
                  "--run-level", "full_model", "--junitxml", str(junit)],
                 cwd=runner, env=env, stdout=stream, stderr=subprocess.STDOUT,
-                timeout=deadline - time.monotonic(), check=False,
+                timeout=deadline - time.monotonic(),
             )
         result["returncode"] = proc.returncode
         item, = ElementTree.parse(junit).findall(".//testcase")
@@ -72,18 +73,16 @@ def check_hunyuan(snapshot, model, work, artifact, timeout, *, suite):
         if any(type(value) not in (int, float) or not math.isfinite(value) for value in numbers):
             raise ValueError("Invalid HunyuanImage similarity metrics")
         result.update(metrics=metrics, thresholds=thresholds, device_profile=profile)
-        if (proc.returncode == 0 and item.find("failure") is None
-                and metrics["ssim"] >= thresholds["ssim"]
-                and float(metrics["psnr"]) >= thresholds["psnr"]):
+        passed = (metrics["ssim"] >= thresholds["ssim"]
+                  and float(metrics["psnr"]) >= thresholds["psnr"])
+        failed_test = item.find("failure") is not None
+        if passed and not failed_test and proc.returncode == 0:
             result["verdict"] = "PASS"
-        elif proc.returncode == 1 and item.find("failure") is not None:
+        elif not passed and failed_test and proc.returncode == 1:
             result["verdict"] = "FAIL"
+        else:
+            result["error"] = "InconsistentAccuracyResult"
     except (OSError, KeyError, ValueError, TypeError, OverflowError, ElementTree.ParseError,
             subprocess.TimeoutExpired) as error:
         result["error"] = type(error).__name__
-    if result["verdict"] != "PASS":
-        destination = artifact.with_name(f"{artifact.stem}-server.log")
-        if save_redacted_log(work / "pytest.log", destination):
-            result["server_log"] = destination.name
-    artifact.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-    return result["verdict"]
+    return record_accuracy(result, artifact, log)

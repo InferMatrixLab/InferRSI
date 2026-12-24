@@ -6,7 +6,6 @@ import math
 import os
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -20,6 +19,7 @@ from agent_measurement import (
     private_log_values,
     redact_log_line,
     run_agent,
+    run_measurement,
     save_redacted_log,
     stream_measurement_logs,
 )
@@ -88,19 +88,11 @@ def _run_profile(command, cwd, environment, deadline):
     if remaining <= 0:
         raise subprocess.TimeoutExpired(command, 0)
     command = [*command, "--timeout-seconds", str(remaining)]
-    with subprocess.Popen(
-        command, cwd=cwd, env=environment, start_new_session=True,
-    ) as process:
-        try:
-            code = process.wait(timeout=max(0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            raise
-    if code:
-        raise subprocess.CalledProcessError(code, command)
+    env = environment.copy()
+    if sys.platform == "linux":
+        env["INFERRSI_PROFILE_SESSION"] = "1"
+    result = run_measurement(command, cwd=cwd, env=env, timeout=deadline - time.monotonic())
+    result.check_returncode()
 
 
 def _verified_task(config_path, token):

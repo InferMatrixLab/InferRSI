@@ -5,9 +5,10 @@ import math
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
-from agent_measurement import save_redacted_log
+from agent_measurement import run_measurement, save_redacted_log
 
 TURBO_CASE = Path("tests/e2e/accuracy/qwen_image_21")
 
@@ -44,6 +45,7 @@ def check_turbo(snapshot, model, work, artifact, timeout, *,
                 suite=Path("/opt/inferrsi/turbo-suite")):
     """Keep the measured engine separate from the trusted tests and reference."""
     result = {"case": "t2i", "verdict": "INCONCLUSIVE"}
+    deadline = time.monotonic() + timeout
     server_log = None
     try:
         if timeout <= 0:
@@ -66,9 +68,9 @@ def check_turbo(snapshot, model, work, artifact, timeout, *,
         if os.path.lexists(output):
             raise FileExistsError("Turbo accuracy output already exists")
         server_log = output / "accuracy/native/server.log"
-        proc = subprocess.run(
+        proc = run_measurement(
             ["bash", str(TURBO_CASE / "run_ci.sh"), str(model), str(output), "accuracy"],
-            cwd=runner, env=_accuracy_env(runner), timeout=timeout, check=False,
+            cwd=runner, env=_accuracy_env(runner), timeout=deadline - time.monotonic(),
         )
         result["returncode"] = proc.returncode
         report = json.loads((output / "accuracy/accuracy.json").read_bytes())
@@ -79,17 +81,17 @@ def check_turbo(snapshot, model, work, artifact, timeout, *,
         _validate_quality(report)
         json.dumps(evidence, allow_nan=False)
         result.update(evidence)
-        if report["accuracy_passed"] is False:
+        if report["accuracy_passed"] is False and proc.returncode == 1:
             result["verdict"] = "FAIL"
         elif report["accuracy_passed"] is True and proc.returncode == 0:
             result["verdict"] = "PASS"
     except (OSError, KeyError, ValueError, TypeError, OverflowError,
             subprocess.TimeoutExpired) as error:
         result["error"] = type(error).__name__
-    return _record_accuracy(result, artifact, server_log)
+    return record_accuracy(result, artifact, server_log)
 
 
-def _record_accuracy(result, artifact, server_log):
+def record_accuracy(result, artifact, server_log):
     if result["verdict"] != "PASS" and server_log is not None:
         # The server can exit before the upstream accuracy report exists.
         destination = artifact.with_name(f"{artifact.stem}-server.log")

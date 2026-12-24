@@ -158,17 +158,23 @@ def test_profile_retry_log_redacts_and_preserves_diagnostics(tmp_path):
         server_log=archive,
     ):
         first.write_text("[omni-profile] stage-2 worker-1 [ERROR] CANN fault private-marker\n")
+        first.with_name("server.log").write_text(
+            "Segfault encountered private-marker\nDiffusion worker exit codes: [(17, -11)]\n"
+        )
         retry.write_text("Failed to start service: private-marker")
         retry.with_name("server.log").write_text("worker replay private-marker")
     text = output.read_text()
     assert "stage-2 worker-1 [ERROR] CANN fault [redacted]" in text
     assert "Failed to start service" in text and "private-marker" not in text
+    assert "Segfault encountered [redacted]" in text
+    assert "Diffusion worker exit codes: [(17, -11)]" in text
     assert "worker replay [redacted]" in archive.read_text()
     assert "Failed to start service" not in archive.read_text()
 
 
 @pytest.mark.parametrize("failure", [
     "missing", "partial", "persistent", "exit", "invalid", "timeout", "expired", "always_exit",
+    "dirty",
 ])
 def test_profile_retries_only_incomplete_scenario(tmp_path, monkeypatch, failure):
     frozen = tmp_path / "upstream-omni"
@@ -186,7 +192,7 @@ def test_profile_retries_only_incomplete_scenario(tmp_path, monkeypatch, failure
         traces = output / profile_case / "traces"
         traces.mkdir(parents=True)
         if profile_case == "edit" and (calls.count("edit") == 1 or failure == "always_exit"):
-            if failure in ("exit", "always_exit"):
+            if failure in ("exit", "always_exit", "dirty"):
                 raise subprocess.CalledProcessError(1, ["pytest"])
             if failure == "invalid":
                 raise upstream_omni.UpstreamReportError("No upstream server source receipt")
@@ -204,6 +210,16 @@ def test_profile_retries_only_incomplete_scenario(tmp_path, monkeypatch, failure
         (traces / "kernel_details.csv").write_text(f"Name,Duration(us)\nMatMul,{duration}\n")
 
     monkeypatch.setattr(trial, "run_upstream", replay)
+    if failure == "dirty":
+        def cleanup():
+            if "edit" in calls:
+                raise RuntimeError("Profiling cleanup incomplete")
+
+        monkeypatch.setattr(trial, "_check_profile_cleanup", cleanup)
+        with pytest.raises(RuntimeError, match="cleanup incomplete"):
+            trial.profile_snapshot(tmp_path, tmp_path, tmp_path, 123)
+        assert calls == ["t2i", "edit"]
+        return
     if failure == "expired":
         with pytest.raises(TimeoutError, match="deadline expired"):
             trial.profile_snapshot(tmp_path, tmp_path, tmp_path, 123)
