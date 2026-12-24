@@ -459,6 +459,16 @@ and actual campaign wall time; token usage is displayed separately. Add tokens
 to policy.metrics only with comparable whole-session observations. Tolerances
 are frozen relative neutral bands, not statistical significance tests.
 
+Efficiency and final performance use the same arithmetic on their respective
+pairs. For an odd count, the middle ratio supplies the factor. For an even
+count, the factor is the geometric mean of the two middle ratios. Benchmark
+retains their original operands through multiplication, so swapping the same
+two measurements between repeats gives exactly 1. The reported factor is
+neutral at both ends of the reciprocal band. For example, 2.1 versus 2 is
+neutral at a 5% tolerance in either arm order. No extra margin is added.
+Recomputing older reports can change the last digits of a ratio and correct
+a direction at a boundary. Historical reports remain unchanged.
+
 Conclusions distinguish observed improvement, no gain, regression, tradeoff and
 insufficient evidence. Missing/invalid declared pairs stay in denominators and
 make the overall comparison insufficient. Statistics are per-task medians of
