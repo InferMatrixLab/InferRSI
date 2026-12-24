@@ -209,6 +209,8 @@ def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
                     params["benchmark_env"].update(SEED_TTS_WER_EVAL="0", SEED_TTS_SIM_EVAL="0")
             shutil.copyfile(Path(__file__).with_name("omni_profile.py"), runner / "omni_profile.py")
             profile_args = ["-p", "omni_profile"]
+            if profile.get("warmup_before_profile"):
+                profile_args.append("--inferrsi-warmup-before-profile")
             stages = profile.get("stages", ())
             profile_args.extend(f"--inferrsi-profile-stage={stage}" for stage in stages)
         config = directory / "case.json"

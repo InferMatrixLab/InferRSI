@@ -15,6 +15,7 @@ import pytest
 
 
 def pytest_addoption(parser):
+    parser.addoption("--inferrsi-warmup-before-profile", action="store_true")
     parser.addoption("--inferrsi-profile-stage", action="append", type=int, default=[])
 
 
@@ -47,6 +48,19 @@ def pytest_runtest_call(item):
             with urlopen(request, timeout=timeout) as response:
                 if response.status != 200:
                     raise RuntimeError(f"Omni profiler {action} returned {response.status}")
+
+        if stage is None and item.config.getoption("--inferrsi-warmup-before-profile"):
+            # Initialize symmetric memory on the same workers before tracing SHMEM barriers.
+            warmup_args = list(args)
+            warmup_args[warmup_args.index("--num-prompts") + 1] = "1"
+            reports = Path(os.environ["BENCHMARK_DIR"]).with_name("profile-warmup")
+            reports.mkdir(exist_ok=True)
+            print("[omni-profile] Warming up one request before capture", flush=True)
+            with pytest.MonkeyPatch.context() as env:
+                env.setenv("BENCHMARK_DIR", str(reports))
+                result = original(args=warmup_args, **{**kwargs, "num_prompt": 1, "num_warmups": 0})
+            if result["completed"] != 1:
+                raise RuntimeError("Omni profile warmup request failed")
 
         control("start", 60)
         try:

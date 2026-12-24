@@ -721,3 +721,39 @@ def test_hunyuan_freezes_c1_and_accuracy_helpers(tmp_path):
     assert (frozen / helper).read_text() == "frozen"
     with pytest.raises(ValueError, match="num_warmups"):
         freeze(tmp_path / "drift", {**benchmark["expected_params"], "num_warmups": 0})
+
+
+@pytest.mark.parametrize("completed", [0, 1])
+def test_hunyuan_warms_up_before_profile(tmp_path, monkeypatch, completed):
+    task = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
+    reports = tmp_path / "reports"
+    monkeypatch.setenv("BENCHMARK_DIR", str(reports))
+    events = []
+
+    def control(request, *, timeout):
+        events.append(request.full_url.rsplit("/", 1)[-1])
+        return nullcontext(SimpleNamespace(status=200))
+
+    def measure(*, args, num_prompt, num_warmups):
+        assert args[-1] == str(num_prompt) and num_warmups == 0
+        events.append((num_prompt, Path(os.environ["BENCHMARK_DIR"])))
+        return {"completed": completed if num_prompt == 1 else num_prompt}
+
+    options = {"--inferrsi-profile-stage": [],
+               "--inferrsi-warmup-before-profile": task["profiling"]["warmup_before_profile"]}
+    monkeypatch.setattr(omni_profile, "urlopen", control)
+    module = SimpleNamespace(run_benchmark=measure)
+    item = SimpleNamespace(module=module, addfinalizer=lambda fn: None,
+                           config=SimpleNamespace(getoption=options.__getitem__))
+    omni_profile.pytest_runtest_call(item)
+    args = ["--host", "localhost", "--port", "8091", "--num-prompts", "2"]
+    expected = [(1, tmp_path / "profile-warmup")]
+    if completed:
+        assert module.run_benchmark(args=args, num_prompt=2, num_warmups=0) == {"completed": 2}
+        expected.extend(["start_profile", (2, reports), "stop_profile"])
+    else:
+        with pytest.raises(RuntimeError, match="warmup request failed"):
+            module.run_benchmark(args=args, num_prompt=2, num_warmups=0)
+    assert events == expected
+    assert os.environ["BENCHMARK_DIR"] == str(reports)
+    assert args[-1] == "2"
