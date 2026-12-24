@@ -5,7 +5,7 @@ import shutil
 import struct
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -498,6 +498,9 @@ def cold(campaign, tmp_path, monkeypatch, request):
     directory = tmp_path / "prepared"
     data = profile()
     operator = getattr(request, "param", "rmsnorm")
+    if operator in ("contended_on", "contended_off"):
+        campaign["start"].extend(["--static-check-timeout-seconds", "6"])
+        operator = "cpu_only" if operator == "contended_on" else "multistage"
     advisory = operator in ("mindie", "cpu_only", "stale_stack")
     if operator == "multistage" or advisory:
         campaign["start"].extend(["--candidate-pre-check", "multistage"])
@@ -515,7 +518,8 @@ def cold(campaign, tmp_path, monkeypatch, request):
                          "protocol_id": policy["protocol_id"],
                          "model": "synthetic", "sku": "Ascend910_9362", "tp": 1},
             "reuse": 10, "preparation_seconds": 1.0, "noise": 0.01,
-            "history": {"cold": [100, 101]}, "short_measurement": request.param != "cpu_only",
+            "history": {"cold": [100, 101]},
+            "short_measurement": request.param in ("mindie", "stale_stack"),
             "table": [{"phase": "decode", "ms": 1, "lengths": [1], "prefix": 0}],
             "hotspot": {"trace": data["trace"], "operator": operator,
                         "driver": data["driver"], "cann": data["cann"],
@@ -533,6 +537,53 @@ def cold(campaign, tmp_path, monkeypatch, request):
     campaign["config"].write_text(json.dumps(policy))
     begin(campaign)
     return campaign
+
+
+@pytest.mark.parametrize("cold", ["contended_on", "contended_off"], indirect=True)
+def test_mindie_cannot_delay_admission_under_session_lock_contention(cold, monkeypatch, request):
+    import time
+    from types import SimpleNamespace
+
+    from inferrsi.harness.evaluator import _l1_timing
+    from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
+    from inferrsi.harness.executor.serving import _mindie
+    from inferrsi.harness.manager import _state, _static_round
+
+    root = cold["root"]
+    enabled = request.node.callspec.params["cold"] == "contended_on"
+    scan, begin_prediction = _static_round.scan_handoff, _mindie.begin
+    clock = SimpleNamespace(time=time.time, monotonic=time.monotonic)
+
+    def hold_lock(inputs, deadline, *args, **kwargs):
+        result = scan(inputs, deadline, *args, **kwargs)
+        clock.now = deadline - 2
+        clock.time = lambda: clock.now
+        owner.enter_context(_state.file_lock(root / ".session.lock"))
+        return result
+
+    def release_lock(_):
+        clock.now += 1.2
+        owner.close()
+
+    def predict(*args, **kwargs):
+        clock.now += 0.9
+        return begin_prediction(*args, **kwargs)
+
+    commit(cold["repo"], "candidate")
+    with ExitStack() as owner:
+        clock.sleep = release_lock
+        monkeypatch.setattr(_state, "time", clock)
+        monkeypatch.setattr(_static_round, "scan_handoff", hold_lock)
+        monkeypatch.setattr(_mindie, "begin", predict)
+        result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "Lock contention")
+    row = result["latest_observation"]
+    aid = row["attempt_id"]
+    receipt = _l1_timing.read_evidence(root, aid, "admission")
+    original = json.loads(_static_round.private_l0_handoff_path(root, aid).read_bytes())
+    assert original["deadline"] - receipt["admitted_at"] == pytest.approx(0.8)
+    assert (root / ".private/mindie" / aid / "s1.json").exists() == enabled
+    assert result["completed_rounds"] == 1 and row["assessment"]["verdict"] == "PASS"
+    assert replay_screening_attempt_evidence(root, row["path"])["status"] == "verified"
 
 
 @pytest.mark.parametrize("cold", ["cpu_only"], indirect=True)

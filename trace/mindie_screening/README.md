@@ -65,8 +65,12 @@ and KV cache dtype. An unsupported configuration yields no prediction.
 * The optional scheduler window supports a standalone Python candidate file
   exposing `evaluate(requests, table)`. It returns batches of request indices
   such as `[[0, 1]]`. The existing bubblewrap sandbox exposes system Python
-  without device access. Replay runs outside the session lock. Each request
-  must appear once. The virtual clock
+  without device access. S1 reads a committed admission. For a cold operator
+  or scheduler, the manager releases the session lock for replay before
+  dispatching the service precheck. Where a separate S2 device probe is
+  mandatory, it retains its original clock and runs before the advisory work.
+  Box resolves hot reuse before deciding whether to run S1.
+  Each request must appear once. The virtual clock
   advances by arrival times and matching prefill or decode costs. Missing
   shapes, isolation, decisions or comparable parents give no direction. This
   adapter cannot import a full vLLM runtime.

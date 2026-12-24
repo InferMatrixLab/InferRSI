@@ -25,15 +25,6 @@ def _write(root, attempt, name, data, *, started=None):
         atomic_write_json(path.with_suffix(".time.json"), {"seconds": time.monotonic() - started})
 
 
-def defer_to_box(root, plan):
-    """Wait for the existing Box admission to resolve reuse or a cold fallback."""
-    if not plan.get("box_round"):
-        return False
-    from .box_resident import read_owner_record
-
-    return read_owner_record(root) is not None
-
-
 def startup(root, box):
     if box:
         from .box_resident import session_zygote_cleanup_pending
@@ -194,7 +185,16 @@ def _advice(change, noise):
     return "regression" if change > 0 else "improvement"
 
 
-def begin(root, plan, pending, buckets, *, box=False, hot=False, before=None):
+def predict(root, plan, pending, *, box=False):
+    """Read only the committed admission for this attempt."""
+    from ...evaluator import _l1_timing
+
+    admission = _l1_timing.read_evidence(root, pending["attempt_id"], "admission", optional=True)
+    if admission is not None:
+        begin(root, plan, pending, admission["l1_plan"]["matched_buckets"], box=box)
+
+
+def begin(root, plan, pending, buckets, *, box=False, hot=False):
     """Reuse an existing observation when recovering the same attempt."""
     start = time.monotonic()
     path = _path(root, pending, "s1")
@@ -224,10 +224,7 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False, before=None):
                           preparation_seconds=group.get("preparation_seconds",
                                                         policy["preparation_seconds"]))
             budget = _budget(root, pending, policy, mode, group)
-            outer = pending["evaluation_deadline"]
-            if before is not None:
-                outer = min(outer, before)
-            available = min(budget, outer - time.time())
+            available = min(budget, pending["evaluation_deadline"] - time.time())
             deadline = start + available - min(0.05, available * 0.1)
             if not policy["table"]:
                 result = _skip(prepared.get("unavailable", policy.get("unavailable", "no_table")))
@@ -311,14 +308,9 @@ class Attempt:
         self.mode = ("hot" if managed is not None and managed.reused
                      else startup(root, managed is not None))
         self.service = self.ready = self.cleaned = None
-        if self.mode != "hot" and plan.get("box_round") and pending["kind"] == "round":
-            from ...evaluator import _l1_timing
-
-            admission = _l1_timing.read_evidence(root, pending["attempt_id"], "admission",
-                                                 optional=True)
-            if admission is not None:
-                begin(root, plan, pending, admission["l1_plan"]["matched_buckets"],
-                      box=managed is not None)
+        if (self.mode != "hot" and pending["kind"] == "round"
+                and (plan.get("box_round") or pending["pre_check"].get("s2") == "device")):
+            predict(root, plan, pending, box=managed is not None)
 
     def prechecked(self, passed, leased, deadline, environment, cancellation, record):
         if self.mode == "hot" or self.pending["kind"] != "round":

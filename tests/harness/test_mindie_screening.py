@@ -164,25 +164,6 @@ def test_skip_before_dispatch(task, tmp_path, monkeypatch, condition, reason):
     assert read(tmp_path, "s3")["reason"] == reason
 
 
-@pytest.mark.parametrize("remaining", [0.05, 2.0])
-def test_prediction_reserves_time_for_admission(task, tmp_path, monkeypatch, remaining):
-    from inferrsi.harness.manager import _l1_round
-
-    plan, pending, _, _ = task
-    plan["candidate_pre_check"] = "multistage"
-    pending["pre_check"]["deadline"] = 100 + remaining
-    admitted = {"action": "run_probes", "l1_plan": {"matched_buckets": ["R2_scheduler"]}}
-    monkeypatch.setattr(_l1_round, "time", SimpleNamespace(time=lambda: 100))
-    monkeypatch.setattr(_l1_round.sr, "admit_handoff", Mock(return_value=admitted))
-    predict = Mock()
-    monkeypatch.setattr(screening, "begin", predict)
-    _l1_round.predict(tmp_path, plan, pending, {"completed_at": 99})
-    if remaining < 0.1:
-        predict.assert_not_called()
-    else:
-        assert predict.call_args.kwargs["before"] == 101
-
-
 def test_reference_without_parent_skips_prediction(task, tmp_path):
     plan, pending, _, _ = task
     screening.begin(tmp_path, plan, dict(pending, parent=None), ["R1_kernel"])

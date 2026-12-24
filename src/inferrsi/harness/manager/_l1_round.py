@@ -68,29 +68,6 @@ def load(root, plan, pending):
     return admitted, record, handoff
 
 
-def predict(root, plan, pending, handoff):
-    """Hold only the per-attempt scanner lock while the CPU sandbox is active."""
-    if (plan.get("candidate_pre_check") != "multistage"
-            or "mindie_screening" not in plan.get("evaluation_settings", {})
-            or not handoff or handoff.get("cancel")):
-        return
-    from ..executor.serving import _mindie
-
-    # Reserve at least half the remaining S0 window for publication and lock reacquisition.
-    now = time.time()
-    remaining = pending[sr.PRE_CHECK]["deadline"] - now
-    if remaining <= 0.1:
-        return
-    directory = service_io.safe_path(root, pending["path"])
-    if (_mindie.defer_to_box(root, plan)
-            or sr.cancellation_at(directory, pending["attempt_id"]) is not None):
-        return
-    admitted = sr.admit_handoff(pending, handoff, now=now)
-    if admitted.get("l1_plan") and admitted["action"] in ("run_probes", "settle"):
-        _mindie.begin(root, plan, pending, admitted["l1_plan"]["matched_buckets"],
-                      box=bool(plan.get("box_round")), before=now + remaining / 2)
-
-
 def freeze(root, plan, pending, handoff, now):
     admitted, record, original = _derive(root, plan, pending, now)
     timing.match(handoff, original, "handoff")

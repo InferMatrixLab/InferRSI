@@ -1893,6 +1893,10 @@ def _advance_pre_check(
         return _settle_pre_check_rejection(root, plan, state, pending, assess, pc["feedback"])
     if not pc["allow_downstream"]:
         return _stop_static_round(root, plan, state, pending)
+    if (owns_scan_lock and frozen and pc.get("candidate_pre_check") == _screening.LEVEL
+            and "mindie_screening" in plan.get("evaluation_settings", {})
+            and not plan.get("box_round") and pc.get("s2") != "device"):
+        return None
     return _dispatch_downstream_after_precheck(
         root, plan, state, pending, assess, outer_deadline
     )
@@ -1962,8 +1966,7 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
                 inputs, l0_deadline, root / observed["path"] / "static-cancellation.json",
                 options=options,
             )
-            if static_round.persist_l0_handoff(root, scan_pending, handoff):
-                l1_round.predict(root, plan, scan_pending, handoff)
+            static_round.persist_l0_handoff(root, scan_pending, handoff)
             with _reacquire_session(root, lock_deadline):
                 plan, state = _control(root)
                 pending = state["pending"]
@@ -1985,6 +1988,10 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
                         pc["l1_deadline"],
                         min(pc["evaluation_deadline"], pc["search_deadline"]),
                     )
+            if pc["phase"] == "settled":
+                from ..executor.serving import _mindie
+
+                _mindie.predict(root, plan, pending)
 
     if wait_l0_deadline is not None:
         return _wait_for_l1_static_deadline(
@@ -1993,6 +2000,7 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
 
     if dispatch_args is not None:
         l1_worker.dispatch(root, *dispatch_args)
+    if dispatch_args is not None or pc["phase"] == "settled":
         with _reacquire_session(root, lock_deadline):
             plan, state = _control(root)
             pending = state["pending"]
