@@ -4,7 +4,7 @@ import ast
 import json
 import re
 import shlex
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from dataclasses import field as data_field
 from pathlib import Path
@@ -53,6 +53,7 @@ _TEXT = {".sh", ".bash", ".env", ".ini", ".cfg", ".conf", ".cmake", ".mk"}
 _BUILD = {"Makefile", "CMakeLists.txt", "Dockerfile", ".env"}
 _COMMANDS = {"command", "cmd", "args", "entrypoint", "environment", "cflags", "cxxflags",
              "nvccflags", "extra_compile_args", "serve_args"}
+Scope = str | tuple[str | int | tuple[str, ...], ...]
 
 
 @dataclass(frozen=True)
@@ -60,9 +61,14 @@ class Setting:
     key: str
     value: str | None
     line: int = data_field(compare=False)
-    scope: str = ""
+    scope: Scope = ""
     expression: str = ""
     pruned: frozenset[int | tuple[int, int]] | None = None
+
+    @property
+    def positional(self) -> bool:
+        """List positions distinguish siblings only within the same snapshot."""
+        return isinstance(self.scope, tuple) and any(isinstance(part, int) for part in self.scope)
 
 
 def supported(path: str) -> bool:
@@ -96,6 +102,10 @@ def _pruned_indices(value):
     return None
 
 
+def _dynamic(value: str) -> bool:
+    return any(mark in value for mark in ("$", "{{", "\x60"))
+
+
 def _literal(key, value, line, scope=""):
     if key in PRUNING and isinstance(value, (list, dict)):
         pruned = _pruned_indices(value)
@@ -104,7 +114,7 @@ def _literal(key, value, line, scope=""):
         return Setting(key, None, line, scope, repr(value))
     if isinstance(value, (list, dict)):
         return Setting(key, None, line, scope, repr(value))
-    if isinstance(value, str) and any(mark in value for mark in ("$", "{{", "\x60")):
+    if isinstance(value, str) and _dynamic(value):
         return Setting(key, None, line, scope, str(value))
     return Setting(key, normalize(value), line, scope)
 
@@ -413,36 +423,59 @@ def _python(source: bytes):
     return result
 
 
-def _config(value, scope="", seen=None):
+def _identity(item) -> tuple[str, ...] | None:
+    """Accept only literal identifiers, retaining the resource kind and namespace when present."""
+    if not isinstance(item, dict):
+        return None
+    metadata = item.get("metadata")
+    if isinstance(metadata, dict) and "name" in metadata:
+        identity = ("metadata", item.get("kind", ""), metadata.get("namespace", ""),
+                    metadata["name"])
+    else:
+        key = next((key for key in ("name", "container_name", "id") if key in item), None)
+        if key is None:
+            return None
+        identity = (key, item[key])
+    if any(not isinstance(part, str) or _dynamic(part) for part in identity):
+        return None
+    return identity if identity[-1].strip() else None
+
+
+def _config(value, scope=(), ancestors=frozenset()):
+    """Keep mapping keys, unique sibling identities and unverified positions distinct."""
     if not isinstance(value, (dict, list)):
         return
-    if seen is None:
-        seen = set()
-    if id(value) in seen:
-        return
-    seen.add(id(value))
+    if id(value) in ancestors:
+        raise ValueError("Recursive service configuration")
+    ancestors = ancestors | {id(value)}
+    if not scope and (root := _identity(value)):
+        scope = (root,)
+    parent = scope[-1].lower() if scope and isinstance(scope[-1], str) else ""
     if isinstance(value, list):
         if all(isinstance(item, str) for item in value):
             yield from _arguments(value, 0, scope)
-        items = enumerate(value)
-    else:
-        parent, _, index = scope.rpartition("/")
-        if (parent.endswith(("/env", "/environment")) and index.isdecimal()
-                and isinstance(value.get("name"), str)):
-            name = _key(value["name"])
-            if name in SETTINGS:
-                yield _literal(name, value.get("value", "$dynamic"), 0, parent)
-        items = value.items()
-    for name, item in items:
+            return
+        identities = [_identity(item) for item in value]
+        counts = Counter(identities)
+        for index, (item, identity) in enumerate(zip(value, identities)):
+            if (parent in {"env", "environment"} and isinstance(item, dict)
+                    and isinstance(item.get("name"), str)):
+                key = _key(item["name"])
+                if key in SETTINGS:
+                    yield _literal(key, item.get("value", "$dynamic"), 0, scope)
+            owner = identity if identity and counts[identity] == 1 else index
+            yield from _config(item, scope + (owner,), ancestors)
+        return
+    for name, item in value.items():
         key = _key(str(name))
-        if key == "top_k" and scope.rsplit("/", 1)[-1].lower() in {"moe", "moe_config"}:
+        if key == "top_k" and parent in {"moe", "moe_config"}:
             key = "moe_top_k"
+        child = scope + (str(name),)
         if key in SETTINGS:
             yield _literal(key, item, 0, scope)
-        elif key in _COMMANDS:
-            if isinstance(item, str):
-                yield from _arguments(shlex.split(item), 0, scope)
-        yield from _config(item, f"{scope}/{name}", seen)
+        elif key in _COMMANDS and isinstance(item, str):
+            yield from _arguments(shlex.split(item), 0, child)
+        yield from _config(item, child, ancestors)
 
 
 def _text(source: str, native: bool):
@@ -490,7 +523,8 @@ def extract(path: str, source: bytes) -> list[Setting]:
         import yaml
 
         try:
-            return [s for doc in yaml.safe_load_all(source) for s in _config(doc)]
+            documents = list(yaml.safe_load_all(source))
+            return list(_config(documents[0] if len(documents) == 1 else documents))
         except yaml.YAMLError as error:
             raise ValueError("Unresolved service configuration") from error
     return list(_text(source.decode(), suffix in CPP_EXTS))

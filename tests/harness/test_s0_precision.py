@@ -357,6 +357,133 @@ def test_service_environment_controls_belong_to_the_container_and_variable():
     assert separate["severity"] == "BLOCK"
 
 
+def _service(name, value):
+    service = {"env": [{"name": "NVIDIA_TF32_OVERRIDE", "value": value}]}
+    if name is not None:
+        service["name"] = name
+    return service
+
+
+def test_service_reordering_preserves_the_owner_of_each_control():
+    def config(*services):
+        return json.dumps({"services": services})
+
+    a, b = _service("gpu-a", "1"), _service("gpu-b", "0")
+    baseline = config(a, b)
+    assert not inspect("serve.json", baseline, config(b, a))
+    assert not inspect("serve.json", baseline, config({"name": "new"}, b, a))
+    for candidate in (config(_service("gpu-b", "1"), a),
+                      config(_service("gpu-b", "1"), _service("gpu-a", "0"))):
+        finding, = inspect("serve.json", baseline, candidate)
+        assert finding["severity"] == "BLOCK" and finding["setting"] == "allow_tf32"
+        assert (finding["baseline_value"], finding["candidate_value"]) == ("0", "1")
+    renamed = inspect("serve.json", baseline, config(_service("new", "1"), a))
+    assert {f["severity"] for f in renamed} == {"UNRESOLVED"}
+    allow = [{"path": "serve.json", "setting": "allow_tf32", "value": "1"}]
+    assert not inspect("serve.json", baseline, config(_service("gpu-b", "1"), a), allow)
+
+
+@pytest.mark.parametrize("identifier", ["name", "id", "container_name"])
+def test_sibling_identity_is_local_to_the_enclosing_service(identifier):
+    def service(name, dtype):
+        return {identifier: name, "containers": [{"name": "worker", "model": {"dtype": dtype}}]}
+
+    a, b = service("Gpu/A", "fp16"), service("gpu/a", "fp32")
+    baseline = json.dumps([a, b])
+    assert not inspect("model.json", baseline, json.dumps([b, a]))
+    candidate = json.dumps([service("gpu/a", "fp16"), a])
+    finding, = inspect("model.json", baseline, candidate)
+    assert finding["severity"] == "BLOCK" and finding["baseline_value"] == "fp32"
+
+
+def test_mapping_keys_cannot_alias_nested_control_paths():
+    def config(first, second):
+        services = {"gpu/a": {"dtype": first}, "gpu": {"a": {"dtype": second}}}
+        return json.dumps({"services": services})
+
+    finding, = inspect("model.json", config("fp32", "fp16"), config("fp16", "fp16"))
+    assert finding["severity"] == "BLOCK" and finding["baseline_value"] == "fp32"
+
+
+@pytest.mark.parametrize("path, template", [
+    ("serve.toml", '[[services]]\nname = "{name}"\nargs = ["--max-model-len", "{limit}"]\n'),
+    ("serve.yaml", '- name: {name}\n  command: "vllm serve m --max-model-len {limit}"\n'),
+    ("serve.yml", "---\nkind: Pod\nmetadata: {{name: pod, namespace: {name}}}\n"
+                  "spec:\n  containers:\n    - name: gpu\n      max_model_len: {limit}\n"),
+])
+def test_nested_configuration_controls_follow_named_owners(path, template):
+    def config(name, limit):
+        return template.format(name=name, limit=limit)
+
+    small, large = config("a", 1024), config("b", 4096)
+    assert not inspect(path, small + large, large + small)
+    finding, = inspect(path, small + large, config("b", 1024) + config("a", 4096))
+    assert finding["severity"] == "BLOCK" and finding["setting"] == "max_model_len"
+    assert (finding["baseline_value"], finding["candidate_value"]) == ("4096", "1024")
+
+
+@pytest.mark.parametrize("identity", [{}, {"name": ""}, {"name": "${NAME}"},
+                                      {"name": "duplicate"}, {"name": 123}])
+def test_ambiguous_ancestor_cannot_establish_a_change_by_position(identity):
+    def group(value):
+        return {**identity, "containers": [_service("gpu", value)]}
+
+    a, b = group("1"), group("0")
+    findings = inspect("serve.json", json.dumps([a, b]), json.dumps([b, a]))
+    assert {f["severity"] for f in findings} == {"UNRESOLVED"}
+    assert all(f["baseline_value"] is None for f in findings)
+
+
+def test_service_aliases_and_conflicts_keep_the_verified_baseline():
+    baseline = """containers:
+  - name: a
+    env: &controls
+      - {name: NVIDIA_TF32_OVERRIDE, value: 0}
+  - name: b
+    env: *controls
+"""
+    changed = baseline.replace("*controls", "[{name: NVIDIA_TF32_OVERRIDE, value: 1}]")
+    finding, = inspect("serve.yaml", baseline, changed)
+    assert finding["severity"] == "BLOCK" and finding["baseline_value"] == "0"
+    conflict = changed.replace("value: 1}]", "value: 1}, {name: NVIDIA_TF32_OVERRIDE, value: 0}]")
+    findings = inspect("serve.yaml", baseline, conflict)
+    assert {f["severity"] for f in findings} == {"UNRESOLVED"}
+    assert {f["baseline_value"] for f in findings} == {"0"}
+
+
+def test_yaml_document_boundaries_preserve_resource_identity():
+    pod = "kind: Pod\nmetadata: {name: pod}\nspec: {dtype: fp32}\n"
+    other = "kind: Service\nmetadata: {name: pod}\n"
+    assert not inspect("serve.yml", pod, other + "---\n" + pod)
+    with pytest.raises(ValueError, match="Recursive"):
+        _s0_settings.extract("serve.yaml", b"services: &loop [*loop]")
+
+
+@pytest.mark.parametrize("names, values, expected", [
+    (("gpu-a", "gpu-b"), ("0", "1"), "PASS"),
+    (("gpu-a", "gpu-b"), ("1", "0"), "FAIL"),
+    (("gpu", "gpu"), ("0", "1"), "INCONCLUSIVE"),
+    ((None, None), ("0", "1"), "INCONCLUSIVE"),
+])
+def test_container_identity_verdict_survives_replay(tmp_path, names, values, expected):
+    def config(owners, modes):
+        return json.dumps({"services": [_service(n, v) for n, v in zip(owners, modes)]})
+
+    c = _make_harness(tmp_path, sequential=True)
+    path = "scheduler/services.json"
+    c.write(path, config(names, ("1", "0")))
+    c.start(candidate_pre_check="multistage")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.write(path, config(reversed(names), values))
+    c.submit("Reorder the service declarations")
+    attempt = c.latest_attempt()
+    assert attempt["pre_check"]["verdict"] == expected
+    result = replay(c.root, attempt["path"])
+    assert result["status"] == "verified" and result["verdict"] == expected
+    assert result["allow_downstream"] == (expected != "FAIL")
+
+
 @pytest.mark.parametrize("old, expected", [("", "INCONCLUSIVE"), ("highest", "FAIL")])
 def test_matmul_precision_requires_evidence_before_rejection(tmp_path, old, expected):
     c = _make_harness(tmp_path, sequential=True)

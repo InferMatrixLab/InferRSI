@@ -11,6 +11,7 @@ from ._s0_settings import (
     REQUIRED,
     SETTINGS,
     WORK_REDUCTION,
+    Scope,
     Setting,
     normalize,
 )
@@ -130,7 +131,7 @@ def _finding(path: str, current: Setting, previous: Setting | None, reduced: boo
     }
 
 
-def _by_site(settings: list[Setting]) -> dict[tuple[str, str], list[Setting]]:
+def _by_site(settings: list[Setting]) -> dict[tuple[Scope, str], list[Setting]]:
     """Collapse a site only when every observation supplies the same literal value."""
     sites = defaultdict(list)
     for setting in settings:
@@ -149,20 +150,23 @@ def compare(path: str, baseline: list[Setting], candidate: list[Setting],
     allowed = {(item["setting"], normalize(item["value"])) for item in policy["allow"]
                if item["path"] == path}
     prior, incoming = _by_site(baseline), _by_site(candidate)
+    prior_keys = {key for _, key in prior}
     displaced = {key for _, key in prior.keys() - incoming.keys()}
     findings = []
     for site, records in incoming.items():
         matches = prior.pop(site, [])
         if matches == records:
             continue
-        if len(records) > 1 or len(matches) > 1 or (not matches and site[1] in displaced):
-            findings.extend(_finding(path, item, None, False) for item in records
+        positional = records[0].positional and site[1] in prior_keys
+        previous = matches[0] if len(matches) == 1 and not positional else None
+        if (positional or len(records) > 1 or len(matches) > 1
+                or (not matches and site[1] in displaced)):
+            findings.extend(_finding(path, item, previous, False) for item in records
                             if (item.key, item.value) not in allowed)
             continue
         current, = records
         if (current.key, current.value) in allowed:
             continue
-        previous = matches[0] if matches else None
         reduced = _reduction(current, previous)
         if reduced is False:
             continue

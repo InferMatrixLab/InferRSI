@@ -89,8 +89,18 @@ available. Reordering independent functions leaves their controls unchanged.
 The scanner groups observations by owner and setting on each side of the
 comparison. Repeated identical normalized literals count as one setting.
 For example, writing `quantization = 'awq'` twice has the same effect as
-writing it once. Reordering environment entries within a container preserves
-their identity. Different containers keep independent settings.
+writing it once. In JSON, YAML and TOML, the scanner follows mapping keys
+and unique literal identifiers within each list of services or containers.
+Identifiers include `name`, `container_name`, `id` and the resource name
+under `metadata` together with its kind and namespace. Environment variables
+belong to the enclosing container. Reordering containers or their variables
+preserves each setting. Enabling TF32 on a previously disabled container
+still triggers the check even if another container disables it.
+
+List positions only separate observations within a snapshot. A missing,
+dynamic or duplicate identifier at any enclosing level leaves a changed
+comparison unresolved. A new explicit control absent from the entire baseline
+file can still establish a violation independently of container identity.
 
 A changed group with conflicting values or dynamic expressions remains
 unresolved, as does a move to an unverified owner. The scanner does not
