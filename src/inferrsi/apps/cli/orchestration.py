@@ -165,7 +165,6 @@ def guidance(root: Path, action: str, receipt: dict, plan: dict,
 
             analysis = feedback(root, plan, receipt, expected)
         except Exception:
-            # Optional diagnostics cannot change a receipt or suppress other guidance.
             analysis = None
         if analysis:
             hint["performance_analysis"] = analysis

@@ -330,8 +330,6 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
         _optimization_start(sources.add_parser("project"), project=True)
         benchmark = sources.add_parser("benchmark")
         _optimization_start(benchmark, project=False)
-        # Compatibility for already deployed launchers. New autonomous sessions
-        # discover host-authorized scopes without asking the user to select them.
         benchmark.add_argument("--research-subagents", action="store_true", help=argparse.SUPPRESS)
         benchmark.add_argument("--candidate-subagents", action="store_true", help=argparse.SUPPRESS)
     else:

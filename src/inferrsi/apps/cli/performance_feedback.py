@@ -32,9 +32,7 @@ def _provisional(root, plan, pending, spec):
     def measured(name):
         return _document(root, f"{path}/measurement/ci/performance/{name}")
 
-    baseline_s = baseline("summary.json")["latency_median_s"]
-    current_s = qwen.provisional_http(measured, spec, baseline("protocol.json"))
-    return baseline_s, current_s
+    return qwen.provisional_http(measured, spec, baseline)
 
 
 def _sample(root, record, duration, measurement):
@@ -93,7 +91,6 @@ def feedback(root: Path, plan: dict, receipt: dict, expected: str | None) -> dic
         samples.append(_sample(root, record, assessment["candidate_s"], measurement))
     if pending:
         samples.append(_sample(root, pending, duration, measurement))
-        # A settlement or a different attempt during the read invalidates the preview.
         fresh = snapshot(root, plan)
         if not fresh or fresh.get("pending") != pending:
             return None

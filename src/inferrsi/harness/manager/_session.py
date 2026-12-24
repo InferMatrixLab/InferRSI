@@ -397,8 +397,6 @@ def run_session(
                 **static_settings}
         plan["comparison"] = {"protocol": comparison}
         if not project:
-            # Legacy explicit grants remain narrow. Never infer additional
-            # privileges from the environment on resume or from Trace alone.
             discover = (agent_trace.autonomous() and not request.research_subagents
                         and not request.candidate_subagents and not plan.get("grading_job")
                         and not service_io.is_service_record(plan))

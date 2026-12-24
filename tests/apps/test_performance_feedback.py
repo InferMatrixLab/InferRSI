@@ -33,10 +33,15 @@ def observation(tmp_path, monkeypatch):
     spec_hash = write(tmp_path, "frozen/task.json", spec)
     base = PATH + "/measurement/baseline/"
     protocol = {"visible_devices": "device-a", "workload": "test"}
-    refs = {"performance/summary.json": write(tmp_path, base + "performance/summary.json",
-                                               {"latency_median_s": 6}),
-            "performance/protocol.json": write(tmp_path, base + "performance/protocol.json",
-                                                protocol)}
+    manifest = [{"size": [1024, 1024], "mode": "RGBA", "seed": seed} for seed in (42, 43)]
+    server = {"checkout": "engine", "import": "engine/vllm_omni/__init__.py", "commit": "one",
+              "command": ["python", "-m", "serve", "serve", "demo", "--omni", "--host", "localhost",
+                          "--port", "8000", "--enforce-eager"]}
+    encoding = {"png_level": 6, "output_compression": 33}
+    files = {"summary.json": {"latency_median_s": 6, **encoding}, "protocol.json": protocol,
+             "manifest.json": manifest, "server.json": server}
+    refs = {"performance/" + k: write(tmp_path, base + "performance/" + k, v)
+            for k, v in files.items()}
     plan = {"task_source": "benchmark", "task": TASK, "frozen_files": {"task.json": spec_hash},
             "evaluation_settings": {"reference_files": refs}}
     write(tmp_path, "plan.json", plan)
@@ -54,8 +59,10 @@ def observation(tmp_path, monkeypatch):
     write(tmp_path, out + "prompts.json", raw)
     write(tmp_path, out + "warmup.json", {**raw, "completed_requests": 1})
     write(tmp_path, out + "protocol.json", {**protocol, "visible_devices": "device-b"})
-    write(tmp_path, out + "manifest.json", [{}, {}])
-    write(tmp_path, out + "summary.json", {**raw, "latency_median_s": 3.4})
+    write(tmp_path, out + "manifest.json", manifest)
+    server["command"][9] = "8001"
+    write(tmp_path, out + "server.json", server)
+    write(tmp_path, out + "summary.json", {**raw, **encoding, "latency_median_s": 3.4})
     for item, times in ((first, [10, 3.1, 3.3]), (pending, [12, 3.2, 3.3])):
         log = tmp_path / item["path"] / "measurement/ci/performance/server.log"
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -132,6 +139,24 @@ def test_invalid_previews_leave_normal_responses(observation, failure, monkeypat
             monkeypatch.delenv(flag, raising=False)
         assert present(args, receipt) is receipt
     assert "performance_analysis" not in present(args, receipt).get("agent_guidance", {})
+
+
+@pytest.mark.parametrize(("file", "field", "value"), [
+    ("manifest", "size", [512, 1024]), ("manifest", "mode", "RGB"), ("manifest", "seed", 42),
+    ("summary", "png_level", 0), ("summary", "output_compression", 1),
+    ("server", "commit", "other"), ("server", "import", "elsewhere"),
+    ("server", "command", ["python"] * 9 + ["8001"]),
+])
+def test_different_performance_workload_has_no_preview(observation, file, field, value):
+    args, receipt, _ = observation
+    path = args.session / PATH / "measurement/ci/performance" / (file + ".json")
+    data = json.loads(path.read_bytes())
+    row = data[1] if file == "manifest" else data
+    row[field] = value
+    path.write_text(json.dumps(data), encoding="utf-8")
+    result = present(args, receipt)
+    assert result["receipt"] == receipt
+    assert "performance_analysis" not in result["agent_guidance"]
 
 
 def test_missing_timing_has_no_inferred_engine_cost(observation):

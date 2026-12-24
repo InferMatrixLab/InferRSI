@@ -20,19 +20,33 @@ def engine_median(log: bytes | None, measurement: dict) -> float | None:
     return median(values) if all(0 < x < float("inf") for x in values) else None
 
 
-def provisional_http(load, spec: dict, reference: dict) -> float:
-    """Require the completed timed workload, consistent with the frozen reference."""
+def _workload(load, spec, summary):
+    protocol = load("protocol.json")
+    protocol.pop("visible_devices", None)
+    server = load("server.json")
+    cmd = server["command"]
+    if (server["commit"] != spec["revision"]
+            or server["import"] != server["checkout"] + "/vllm_omni/__init__.py"
+            or not cmd[9].isdigit()):
+        raise ValueError("Unexpected performance server")
+    manifest = load("manifest.json")
+    if not isinstance(manifest, list) or len(manifest) != spec["measurement"]["requests"]:
+        raise ValueError("Incomplete performance image set")
+    images = [(row["size"], row["mode"], row["seed"]) for row in manifest]
+    return protocol, cmd[1:9], cmd[10:], images, summary["png_level"], summary["output_compression"]
+
+
+def provisional_http(load, spec: dict, baseline) -> tuple[float, float]:
+    """Match the timed workload to the frozen reference validated by inspect_ci."""
+    reference = baseline("summary.json")
     summary = load("summary.json")
+    if _workload(load, spec, summary) != _workload(baseline, spec, reference):
+        raise ValueError("Performance workload differs from the reference")
     raw = load("prompts.json")
     warm = load("warmup.json")
-    protocol = load("protocol.json")
-    manifest = load("manifest.json")
-    for doc in (protocol, reference):
-        doc.pop("visible_devices", None)
     measurement = spec["measurement"]
     count = measurement["requests"]
-    if (protocol != reference or not isinstance(manifest, list) or len(manifest) != count
-            or summary["latency_median_s"] != raw["latency_median"]
+    if (summary["latency_median_s"] != raw["latency_median"]
             or summary["model"] != spec["model"]):
         raise ValueError("Performance data does not match the assignment")
     for row, size in ((summary, count), (raw, count), (warm, measurement["warmups"])):
@@ -42,4 +56,4 @@ def provisional_http(load, spec: dict, reference: dict) -> float:
         if (row["endpoint"] != "/v1/images/generations" or row["task"] != "t2i"
                 or row["model"] != spec["model"]):
             raise ValueError("Different HTTP workload")
-    return summary["latency_median_s"]
+    return reference["latency_median_s"], summary["latency_median_s"]
