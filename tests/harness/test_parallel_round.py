@@ -350,41 +350,13 @@ except LeaseError as error:
                 proof.confirm_cleanup()
             assert not (tmp_path / f"{valid}.quarantined").exists()
 
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
-    def test_leases_reject_symlink_and_non_regular_lock_and_marker_paths(self, tmp_path):
+    def test_leases_reject_non_regular_lock_and_marker_paths(self, tmp_path):
         leases_dir = tmp_path / "leases"
-        outside_live = tmp_path / "outside-live.txt"
-        outside_live.write_text("original\n", encoding="utf-8")
-        outside_missing = tmp_path / "outside-missing.txt"
         lease = DeviceLease(leases_dir)
 
-        (leases_dir / "gpu-live-lock").symlink_to(outside_live)
-        with pytest.raises(LeaseError, match="symlink"):
-            lease.acquire("gpu-live-lock")
-        assert outside_live.read_text(encoding="utf-8") == "original\n"
-
-        (leases_dir / "gpu-dangling-lock").symlink_to(outside_missing)
-        with pytest.raises(LeaseError, match="symlink"):
-            lease.acquire("gpu-dangling-lock")
-        assert not outside_missing.exists()
-
         (leases_dir / "gpu-dir-lock").mkdir()
-        with pytest.raises(LeaseError, match="regular file"):
+        with pytest.raises(LeaseError, match="regular"):
             lease.acquire("gpu-dir-lock")
-
-        (leases_dir / "gpu-dangling-marker.quarantined").symlink_to(outside_missing)
-        with pytest.raises(LeaseError, match="symlink"):
-            lease.acquire("gpu-dangling-marker")
-        with pytest.raises(LeaseError, match="symlink"):
-            lease.quarantine("gpu-dangling-marker", "should fail closed")
-        assert not outside_missing.exists()
-
-        (leases_dir / "gpu-live-marker.quarantined").symlink_to(outside_live)
-        with pytest.raises(LeaseError, match="symlink"):
-            lease.acquire("gpu-live-marker")
-        with pytest.raises(LeaseError, match="symlink"):
-            lease.quarantine("gpu-live-marker", "should fail closed")
-        assert outside_live.read_text(encoding="utf-8") == "original\n"
 
         (leases_dir / "gpu-dir-marker.quarantined").mkdir()
         with pytest.raises(LeaseError, match="regular file"):
@@ -392,20 +364,10 @@ except LeaseError as error:
         with pytest.raises(LeaseError, match="regular file"):
             lease.quarantine("gpu-dir-marker", "should fail closed")
 
-        with pytest.raises(LeaseError, match="symlink"):
-            with lease.guard("gpu-guard") as proof:
-                marker = leases_dir / "gpu-guard.quarantined"
-                marker.unlink()
-                marker.symlink_to(outside_live)
-                proof.confirm_cleanup()
-        assert (leases_dir / "gpu-guard.quarantined").is_symlink()
-        assert outside_live.read_text(encoding="utf-8") == "original\n"
-
-        with lease.acquire("gpu-protect") as held:
-            (leases_dir / "gpu-protect.quarantined").symlink_to(outside_missing)
-            with pytest.raises(LeaseError, match="symlink"):
-                held.protect({"attempt_id": "a1"})
-        assert not outside_missing.exists()
+        file_as_dir = tmp_path / "not-a-dir"
+        file_as_dir.write_text("x\n", encoding="utf-8")
+        with pytest.raises(LeaseError, match="non-symlink directory"):
+            DeviceLease(file_as_dir)
 
     def test_quarantine_write_is_atomic_and_cleans_staging_on_failure(self, tmp_path, monkeypatch):
         lease = DeviceLease(tmp_path)
@@ -422,6 +384,61 @@ except LeaseError as error:
 
         assert marker.read_text(encoding="utf-8") == "initial reason\n"
         assert sorted(p.name for p in tmp_path.iterdir()) == ["gpu0.quarantined"]
+
+
+@requires_posix_round_storage
+def test_leases_reject_symlink_directory_lock_and_marker_paths(tmp_path):
+    real_leases = tmp_path / "real-leases"
+    real_leases.mkdir()
+    symlink_leases = tmp_path / "symlink-leases"
+    symlink_leases.symlink_to(real_leases, target_is_directory=True)
+    with pytest.raises(LeaseError, match="non-symlink directory"):
+        DeviceLease(symlink_leases)
+
+    leases_dir = tmp_path / "leases"
+    outside_live = tmp_path / "outside-live.txt"
+    outside_live.write_text("original\n", encoding="utf-8")
+    outside_missing = tmp_path / "outside-missing.txt"
+    lease = DeviceLease(leases_dir)
+
+    (leases_dir / "gpu-live-lock").symlink_to(outside_live)
+    with pytest.raises(LeaseError, match="symlink"):
+        lease.acquire("gpu-live-lock")
+    assert outside_live.read_text(encoding="utf-8") == "original\n"
+
+    (leases_dir / "gpu-dangling-lock").symlink_to(outside_missing)
+    with pytest.raises(LeaseError, match="symlink"):
+        lease.acquire("gpu-dangling-lock")
+    assert not outside_missing.exists()
+
+    (leases_dir / "gpu-dangling-marker.quarantined").symlink_to(outside_missing)
+    with pytest.raises(LeaseError, match="symlink"):
+        lease.acquire("gpu-dangling-marker")
+    with pytest.raises(LeaseError, match="symlink"):
+        lease.quarantine("gpu-dangling-marker", "should fail closed")
+    assert not outside_missing.exists()
+
+    (leases_dir / "gpu-live-marker.quarantined").symlink_to(outside_live)
+    with pytest.raises(LeaseError, match="symlink"):
+        lease.acquire("gpu-live-marker")
+    with pytest.raises(LeaseError, match="symlink"):
+        lease.quarantine("gpu-live-marker", "should fail closed")
+    assert outside_live.read_text(encoding="utf-8") == "original\n"
+
+    with pytest.raises(LeaseError, match="symlink"):
+        with lease.guard("gpu-guard") as proof:
+            marker = leases_dir / "gpu-guard.quarantined"
+            marker.unlink()
+            marker.symlink_to(outside_live)
+            proof.confirm_cleanup()
+    assert (leases_dir / "gpu-guard.quarantined").is_symlink()
+    assert outside_live.read_text(encoding="utf-8") == "original\n"
+
+    with lease.acquire("gpu-protect") as held:
+        (leases_dir / "gpu-protect.quarantined").symlink_to(outside_missing)
+        with pytest.raises(LeaseError, match="symlink"):
+            held.protect({"attempt_id": "a1"})
+    assert not outside_missing.exists()
 
 
 @requires_posix_round_storage

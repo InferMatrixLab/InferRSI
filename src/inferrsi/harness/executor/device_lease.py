@@ -1,5 +1,6 @@
 """Host-local device leases. The key is the caller's device identity, not a CUDA probe."""
 
+import errno
 import json
 import os
 import stat
@@ -142,9 +143,28 @@ def _atomic_write_text(path: Path, payload: str) -> None:
 
 def _owned_by(marker: Path, owner: dict) -> bool:
     try:
-        if marker.is_symlink() or not marker.is_file():
+        info = _lstat_path(marker)
+        if info is None or stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
             return False
-        if marker.stat().st_size > _OWNER_RECORD_LIMIT:
+        if hasattr(os, "O_NOFOLLOW"):
+            flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+            try:
+                fd = os.open(marker, flags)
+            except OSError as exc:
+                if exc.errno in (errno.ENOENT, errno.ELOOP, errno.EISDIR, errno.ENXIO):
+                    return False
+                raise
+            try:
+                fd_info = os.fstat(fd)
+                if not stat.S_ISREG(fd_info.st_mode) or fd_info.st_size > _OWNER_RECORD_LIMIT:
+                    return False
+                with os.fdopen(fd, "r", encoding="utf-8") as stream:
+                    fd = -1
+                    return json.loads(stream.read()) == owner
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+        if info.st_size > _OWNER_RECORD_LIMIT:
             return False
         return json.loads(marker.read_text(encoding="utf-8")) == owner
     except (FileNotFoundError, ValueError, RecursionError):
@@ -189,12 +209,37 @@ class _CleanupProof:
 class DeviceLease:
     def __init__(self, directory: Path) -> None:
         self.directory = Path(directory)
+        if self.directory.is_symlink() or (
+            self.directory.exists() and not self.directory.is_dir()
+        ):
+            raise LeaseError("device lease directory must be a non-symlink directory")
         self.directory.mkdir(parents=True, exist_ok=True)
+
+    def _ensure_safe_directory(self) -> None:
+        info = _lstat_path(self.directory)
+        if info is None or stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise LeaseError("device lease directory must be a non-symlink directory")
 
     def _lock(self, device_id: str) -> _Held:
         _validate_device_id(device_id)
+        self._ensure_safe_directory()
         lock_path = self.directory / device_id
         _ensure_not_unsafe_path(lock_path, kind="lock", device_id=device_id)
+        if hasattr(os, "O_NOFOLLOW"):
+            flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+            try:
+                fd = os.open(lock_path, flags, 0o600)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.EISDIR, errno.ENXIO):
+                    raise LeaseError(
+                        f"device lock must be a regular non-symlink file: {device_id}"
+                    ) from exc
+                raise
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise LeaseError(f"device lock must be a regular file: {device_id}")
+            finally:
+                os.close(fd)
         lock = file_lock(lock_path)
         try:
             lock.__enter__()
@@ -278,6 +323,7 @@ class DeviceLease:
         Call it while holding the lease, so no acquire can slip in before the marker.
         """
         _validate_device_id(device_id)
+        self._ensure_safe_directory()
         marker = self._marker(device_id)
         _ensure_not_unsafe_path(marker, kind="quarantine marker", device_id=device_id)
         _atomic_write_text(marker, reason + "\n")
