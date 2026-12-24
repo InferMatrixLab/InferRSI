@@ -516,9 +516,13 @@ and [GitHub's workflow execution policy guide](https://docs.github.com/en/action
    For both runs, record the run URL, full PR head SHA, status state and
    description, and the status's `target_url`. Expect a fresh
    `success / Not applicable` status pointing at each corresponding run.
-2. On the same head, record the Skill PR evaluation run URL. Expect
-   `startup_failure` with zero jobs and check **Policy insights** for the
-   event block on `.github/workflows/skill-eval-pr.yml`.
+2. After the manual-only workflow reaches `main`, record a PR update that
+   touches a previously matched path such as `src/inferrsi/knowledge/data/skill_library/**`.
+   Check the event time, PR head and Actions history for `skill-eval-pr.yml`.
+   No `pull_request_target` run should appear for that event. With dispatch
+   access, [request a manual plan](skill-eval-pr.md#run-a-manual-plan) on
+   `main`. Record the run, the advisory revision and the skipped execution job.
+   Leave the Actions policies unchanged.
 3. Confirm that `protect-main` still requires `knowledge-model-policy` from
    GitHub Actions.
 

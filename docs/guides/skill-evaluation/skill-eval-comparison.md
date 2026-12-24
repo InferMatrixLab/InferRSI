@@ -13,8 +13,8 @@ revision for old standalone plans. For retained PR data use the
 [trusted report bridge](../../skill-eval-pr.md). A changed plan needs fresh
 authorization before execution.
 
-The [PR integration](../../skill-eval-pr.md) adds automatic planning, explicit operator
-authorization and retained-result publication around these interfaces.
+The [PR integration](../../skill-eval-pr.md) supports manual planning and
+verified publication of retained results. Paid dispatch is disabled.
 The [offline improvement MVP](../harness-improvement.md) reuses the same interfaces
 for bounded INV/DOM probes, successor rerun and a one-shot held-out gate.
 

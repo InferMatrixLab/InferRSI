@@ -5,25 +5,13 @@ run-name: >-
       || format('skill-eval plan or publish PR {0}', inputs.pr || github.event.pull_request.number) }}
 
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, closed]
-    paths:
-      - src/inferrsi/knowledge/data/skill_library/**
-      - tools/skill_eval/pr/**
-      - tools/skill_eval/compare/**
-      - tools/skill_eval/historical/**
-      - tools/skill_eval/cloud/**
-      - tools/governance/github_errors.py
-      - tests/fixtures/skill-comparison/**
-      - .github/workflows/skill-eval-pr.yml
   workflow_dispatch:
     inputs:
       action:
         type: choice
         options: [plan, execute, publish]
         required: true
-        description: Plan prepares and publishes without execution; execute consumes approval once
+        description: Plan prepares an advisory, publish retries an existing report, execute is disabled
       pr:
         required: true
         description: PR number
@@ -94,6 +82,7 @@ jobs:
           retention-days: 30
 
   execute:
+    # This legacy controller must remain unreachable from every manual action.
     if: github.event_name == 'pull_request_target' && needs.plan.outputs.auto_candidate == 'true'
     needs: plan
     runs-on: ubuntu-latest
