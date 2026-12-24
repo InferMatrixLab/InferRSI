@@ -35,9 +35,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "729d223c229d30f99f6aa57c4382b799d335fbf5",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/planning/training-resource-budget/references/papers-20261015/notes/training-memory-scheduling.md",
-        "sha256": "9aa6d3e01452dff95c8a8940ff62ead8c146ce215c9175b78c9f2ef508a7b2de"
+        "sha256": "000be4ec0c428f0bcf6a4363506995e65b82ee45d7a4a90c07bd0cc915972f6b"
       },
       {
         "type": "unknown",
@@ -61,9 +61,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/planning/training-resource-budget/references/papers-20261015/notes/training-memory-scheduling.md",
         "byte_range": [
           0,
-          18660
+          18457
         ],
-        "sha256": "9aa6d3e01452dff95c8a8940ff62ead8c146ce215c9175b78c9f2ef508a7b2de"
+        "sha256": "000be4ec0c428f0bcf6a4363506995e65b82ee45d7a4a90c07bd0cc915972f6b"
       }
     }
   },
