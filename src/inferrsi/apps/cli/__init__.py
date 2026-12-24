@@ -305,8 +305,18 @@ def _session_assist(args, argument_parser):
 
     from ...harness.manager import consult_session
     from ...knowledge.atomic.knowledge_find import require_find_limit
-    from ..integrations.session_assist import make_provider
+    from ..integrations.external_channels import assistant_channels
+    from ..integrations.session_assist import make_provider, preview_recipient
 
+    if args.search_public:
+        from .atomic_knowledge import AtomicKnowledgeCLI
+
+        if AtomicKnowledgeCLI.installed() is not None:
+            raise ValueError("Public search is unavailable for sealed knowledge")
+        if args.search_mode != "find" or args.advice:
+            raise ValueError("--search-public requires Find mode without --advice")
+        if args.provider_base_url is None:
+            raise ValueError("--search-public requires --provider-base-url and --model")
     if args.search_mode == "ripgrep" and shutil.which("rg") is None:
         raise ValueError("Install ripgrep (rg on PATH) before requesting a literal search")
     provider = make_provider(model=args.model, effort=args.effort, base_url=args.provider_base_url,
@@ -330,8 +340,15 @@ def _session_assist(args, argument_parser):
             raise ValueError("Expected a scoped Read from Find")
         return _session_read(argument_parser.parse_args(argv))
 
+    registry_for = None
+    if args.search_public:
+        recipient = preview_recipient(model=args.model, base_url=args.provider_base_url,
+                                      api_key_env=args.api_key_env)
+        registry_for = partial(assistant_channels, recipient=recipient)
+
     return consult_session(args.session, args.question, provider=provider, find=find, read=read,
-                           advice=args.advice, search_mode=args.search_mode)
+                           advice=args.advice, search_mode=args.search_mode,
+                           public_registry_for=registry_for)
 
 
 def _session_request(args):
@@ -351,6 +368,10 @@ def _session_request(args):
         )
         operation = {request.action: request for request in operations}[args.session_action]
     values = vars(args)
+    if getattr(args, "public_sources", False):
+        from ..integrations.public_repository import approved_sources
+
+        values = {**values, "public_repo": approved_sources(args.repo)}
     if getattr(args, "ranking_policy_file", None) is not None:
         values = {**values, "ranking_policy": _policy_configuration(
             args.ranking_policy_file, flag="--ranking-policy-file",

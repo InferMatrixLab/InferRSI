@@ -229,6 +229,8 @@ def _optimization_start(start, *, project):
         start.add_argument("--box-profile", type=Path,
                            help="Qualified registered profile for approved Box round reuse")
         start.add_argument("--repo", type=Path, required=True)
+        start.add_argument("--public-sources", action="store_true",
+                           help="Allow the assistant to choose one approved public source")
         start.add_argument("--include", action="append", required=True,
                            help="Project-relative input file/directory; repeat for dependencies")
         start.add_argument("--protocol", type=Path, required=True)
@@ -1848,6 +1850,9 @@ def _session_arguments(commands) -> None:
                          "base URL (requires --model)")
     consult.add_argument("--api-key-env", help="Credential variable for HTTPS endpoints "
                          "(default: OPENAI_API_KEY)")
+    consult.add_argument("--search-public", action="store_true",
+                         help="Consult one approved pinned source with a named Chat Completions "
+                              "model and --provider-base-url (Find shortlist only)")
     consult.add_argument("--search-mode", choices=("find", "ripgrep"), default="find",
                          help="Rank with Find (default) or refine up to three literal body "
                          "searches with rg (shortlist only)")
