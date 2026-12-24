@@ -1,3 +1,4 @@
+import io
 import json
 import math
 import random
@@ -17,16 +18,21 @@ RANKS = Path(__file__).parents[1] / "fixtures/ranking/minionerec_ranks.json"
 
 
 def rows(n, hit=lambda i: i % 5 == 0):
-    """n one-target rows of 10 items; the target is first where hit(i), else it is missing."""
     return [{"id": i, "targets": ["t"],
              "items": ["t" if hit(i) else "x", *(f"o{j}" for j in range(9))]} for i in range(n)]
 
 
+def rows_with_target_at(ranks, n):
+    fillers = [f"o{j}" for j in range(9)]
+    return [{"id": i, "targets": ["t"],
+             "items": [*fillers[:rank - 1], "t", *fillers[rank - 1:]] if rank else ["x", *fillers]}
+            for i, rank in enumerate([*ranks, *[None] * (n - len(ranks))])]
+
+
 def run(tmp_path, ref, cand, plan=(), used=CONDITIONS, catalog=CATALOG, **split):
-    """ref and cand: {split: rows}. The bounds are for these tests; campaigns freeze their own."""
     known = tmp_path / "items.txt"
-    # Like the MiniOneRec item file: semantic ID, title, item number. Only the first is read.
-    known.write_text("".join(f"{item}\ttitle {n}\t{n}\n" for n, item in enumerate(catalog)) + "\n")
+    semantic_id_title_number = (f"{item}\ttitle {n}\t{n}\n" for n, item in enumerate(catalog))
+    known.write_text("".join(semantic_id_title_number) + "\n")
     paths = {"ref": {}, "cand": {}}
     for side, splits, conditions in (("ref", ref, CONDITIONS), ("cand", cand, used)):
         for name, data in splits.items():
@@ -51,25 +57,46 @@ def test_scores():
     assert score(items, ["a", "d", "z"], "recall@4") == 2 / 3
     assert score(items, ["a", "b"], "ndcg@4") == 1
     assert score(["a", "a", "b"], ["a"], "recall@3") == 1
-    # The item after a repeated one keeps rank 3; moving it up would score 0.63, not 0.5.
+
+
+def test_an_item_after_a_repeated_one_keeps_its_rank():
     assert score(["x", "x", "b"], ["b"], "ndcg@3") == 1 / math.log2(4) == 0.5
 
 
-def test_verdict_uses_the_measured_loss(tmp_path):
-    ref = {"a": rows(1000)}  # 200 hits
-    lost = {"a": rows(1000, lambda i: i % 5 == 0 and i >= 50)}  # 190 hits: 5% lost
-    assert run(tmp_path, ref, ref, max_loss_pct=0)["verdict"] == "PASS"
-    # Losing exactly the bound passes. In binary floats this loss is 5.000000000000004.
-    report = run(tmp_path, ref, lost, max_loss_pct=5)
+def test_no_loss_passes_a_zero_bound(tmp_path):
+    same = {"a": rows(1000)}
+    assert run(tmp_path, same, same, max_loss_pct=0)["verdict"] == "PASS"
+
+
+@pytest.mark.parametrize("gate", ["hr@10", "recall@10", "ndcg@10"])
+@pytest.mark.parametrize("n, ref, cand", [
+    (22, [1] * 20, [1] * 19), (1000, [1] * 200, [1] * 190), (22, [2] * 20, [2] * 19),
+], ids=["19 of 20 hits in 22 rows", "190 of 200 hits in 1000 rows", "19 of 20 hits at rank 2"])
+def test_a_loss_equal_to_the_bound_passes_and_a_lower_bound_fails(tmp_path, gate, n, ref, cand):
+    ref, cand = ({"a": rows_with_target_at(ranks, n)} for ranks in (ref, cand))
+    report = run(tmp_path, ref, cand, gate=gate, max_loss_pct=5)
     assert report["verdict"] == "PASS" and report["relative_loss_pct"] == {"a": 5}
-    report = run(tmp_path, ref, lost, max_loss_pct=4.9999)
+    report = run(tmp_path, ref, cand, gate=gate, max_loss_pct=4.9999)
     assert report["verdict"] == "FAIL"
     assert report["splits"]["a"]["reason"] == "relative_loss_exceeds_gate"
 
 
-def test_every_split_must_pass(tmp_path):
+def test_a_loss_just_above_the_bound_fails(tmp_path):
+    ref, cand = ({"a": rows_with_target_at([1] * hits, 40)} for hits in (30, 29))
+    assert run(tmp_path, ref, cand, max_loss_pct=3.33333333)["verdict"] == "FAIL"
+    assert run(tmp_path, ref, cand, max_loss_pct=3.33333334)["verdict"] == "PASS"
+
+
+def test_ndcg_equal_to_the_bound_through_other_ranks_passes(tmp_path):
+    three_hits_at_rank_7_equal_one_at_rank_1 = [1] * 18 + [7] * 3
+    ref, cand = ({"a": rows_with_target_at(ranks, 22)}
+                 for ranks in ([1] * 20, three_hits_at_rank_7_equal_one_at_rank_1))
+    report = run(tmp_path, ref, cand, max_loss_pct=5)
+    assert report["verdict"] == "PASS" and report["relative_loss_pct"] == {"a": 5}
+
+
+def test_a_gain_on_one_split_does_not_pay_for_a_loss_on_another(tmp_path):
     ref = {"a": rows(1000), "b": rows(1000)}
-    # A large gain on a does not pay for a loss on b.
     mixed = {"a": rows(1000, lambda i: i % 5 < 2), "b": rows(1000, lambda i: i % 5 == 0 and i > 99)}
     report = run(tmp_path, ref, mixed)
     assert report["verdict"] == "FAIL"
@@ -92,26 +119,27 @@ def test_reported_metrics_do_not_decide(tmp_path):
     report = run(tmp_path, ref, lower, gate="hr@10")
     assert report["splits"]["a"]["metrics"]["hr@5"]["relative_loss_pct"] == 100
     assert report["verdict"] == "PASS"
-    assert run(tmp_path, ref, lower)["verdict"] == "FAIL"  # ndcg@10 sees the lower rank
-    # A zero reference score is invalid evidence for the gate only.
+    assert run(tmp_path, ref, lower, gate="ndcg@10")["verdict"] == "FAIL"
+
+
+def test_a_zero_reference_score_is_invalid_evidence_for_the_gate_only(tmp_path):
+    ref = {"a": rows(1000)}
+    lower = {"a": [{**r, "items": r["items"][1:] + r["items"][:1]} for r in rows(1000)]}
     report = run(tmp_path, lower, ref, gate="hr@10")
     assert report["splits"]["a"]["metrics"]["hr@5"]["relative_loss_pct"] is None
     assert report["verdict"] == "PASS"
     assert run(tmp_path, lower, ref, gate="hr@5")["verdict"] == "INCONCLUSIVE"
 
 
-def test_a_shared_semantic_id_is_one_item(tmp_path):
-    # Catalog items 0 and 1 are different items with one semantic ID.
+def test_two_catalog_items_with_one_semantic_id_hit_at_its_first_rank(tmp_path):
     shared = "<a_1><b_2><c_3>"
     catalog = [shared, shared, "x", *(f"o{j}" for j in range(9))]
     ref = {"a": [{**r, "targets": [shared], "items": [shared, *r["items"][1:]]} for r in rows(100)]}
-    # The repeated x keeps rank 2. Ranks 3 and 4 stand for items 0 and 1. Even if item 1 is the
-    # true one, the hit counts at rank 3: 0.5. An item lookup would give 1/log2(5), 0.43.
-    again = {"a": [{**r, "items": ["x", "x", shared + "\n", shared, *r["items"][4:]]}
-                   for r in ref["a"]]}
-    split = run(tmp_path, ref, again, catalog=catalog)["splits"]["a"]
+    shared_id_at_ranks_3_and_4 = {"a": [
+        {**r, "items": ["x", "x", shared + "\n", shared, *r["items"][4:]]} for r in ref["a"]]}
+    split = run(tmp_path, ref, shared_id_at_ranks_3_and_4, catalog=catalog)["splits"]["a"]
     assert split["metrics"]["ndcg@10"]["reference"] == 1
-    assert split["metrics"]["ndcg@10"]["candidate"] == 0.5
+    assert split["metrics"]["ndcg@10"]["candidate"] == 1 / math.log2(3 + 1)
     assert split["candidate"]["invalid_item_rate"] == 0
     assert split["candidate"]["repeated_item_rate"] == 0.2
 
@@ -130,8 +158,9 @@ def test_invalid_and_repeated_items_are_misses_and_are_reported(tmp_path):
     lambda c: [{**r, "items": r["items"][:9]} for r in c],
     lambda c: [{**r, "items": "abc"} for r in c], lambda c: [{**r, "targets": ["o1"]} for r in c],
     lambda c: [{"id": r["id"]} for r in c], lambda c: "text",
+    lambda c: [c[0], {**c[1], "id": True}, *c[2:]], lambda c: [c[0], {**c[1], "id": 1.0}, *c[2:]],
 ], ids=["missing row", "repeated row", "other row", "short list", "no list", "other target",
-        "no items", "no rows"])
+        "no items", "no rows", "id true for 1", "id 1.0 for 1"])
 def test_broken_evidence_is_inconclusive(tmp_path, break_it):
     report = run(tmp_path, {"a": rows(100)}, {"a": break_it(rows(100))})
     assert report["verdict"] == "INCONCLUSIVE"
@@ -146,6 +175,27 @@ def test_changed_inputs_are_inconclusive(tmp_path, change):
     ref = {"a": rows(100)}
     assert run(tmp_path, ref, ref)["verdict"] == "PASS"
     assert run(tmp_path, ref, ref, **change)["verdict"] == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize("name", ["items.txt", "ref-a.json", "cand-a.json"])
+def test_hash_and_scores_come_from_one_read_of_each_file(tmp_path, monkeypatch, name):
+    same = {"a": rows(100)}
+    expected = run(tmp_path, same, same)
+    replaced, original, reads = tmp_path / name, Path.open, []
+
+    def replace_after_first_read(path, *args, **kwargs):
+        if path != replaced or reads:
+            return original(path, *args, **kwargs)
+        with original(path, "rb") as stream:
+            reads.append(stream.read())
+        with original(path, "wb") as stream:
+            stream.write(b"{}")
+        return io.BytesIO(reads[0])
+
+    monkeypatch.setattr(Path, "open", replace_after_first_read)
+    report = assess(expected["plan"], {"a": tmp_path / "items.txt"},
+                    {"a": tmp_path / "ref-a.json"}, {"a": tmp_path / "cand-a.json"})
+    assert reads and report == expected and report["verdict"] == "PASS"
 
 
 def test_unusable_references_are_inconclusive(tmp_path):
@@ -186,7 +236,6 @@ def test_a_plan_without_splits_or_dataset_is_refused(tmp_path, plan):
 @pytest.mark.parametrize("candidate, status, reason", [
     (rows(100), "completed", None),
     (rows(100, lambda i: False), "candidate_failure", "candidate_check_rejected"),
-    # Missing evidence must reach the missing-evidence branch, not a rejection.
     (rows(99), "infrastructure_failure", "missing_boolean_quality_evidence"),
 ], ids=["pass", "fail", "inconclusive"])
 def test_report_maps_onto_the_project_harness(tmp_path, bound, candidate, status, reason):
@@ -202,7 +251,6 @@ def test_report_maps_onto_the_project_harness(tmp_path, bound, candidate, status
 
 
 def test_planted_faults_on_the_minionerec_baseline_ranks(tmp_path):
-    """The faults, row counts and losses of issue #1855, on the ranks of a full saved run."""
     fillers = [f"o{j}" for j in range(50)]
     ref, moved, wrong = {}, {}, {}
     for name, ranks in json.loads(RANKS.read_text())["splits"].items():

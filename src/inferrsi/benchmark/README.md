@@ -24,7 +24,8 @@ delivers Knowledge context where the workflow calls for it.
   supply their own workload semantics and correctness rules.
 - [`validators/ranking.py`](validators/ranking.py) compares top-K recommendation lists
   on fully run test splits with a frozen reference. The campaign plan gives each split
-  one gating metric and a relative loss bound. The report's `quality_passed` is `true`,
+  one gating metric and a relative loss bound, and no split may lose more than its bound.
+  The verdict uses the measured scores only. The report's `quality_passed` is `true`,
   `false`, or `null` when evidence is missing or invalid.
 - [`video_quality.py`](video_quality.py) and
   [`video_quality_sequential.py`](video_quality_sequential.py) execute fixed-target
