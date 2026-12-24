@@ -7,6 +7,96 @@ from statistics import mean, median
 from ..records import service_io
 from .project import meets_target, quality_score_in_unit
 
+INCOMPARABLE_REASONS = {"invalid_service_request_evidence", "service_success_ids_changed"}
+
+
+def _fixed_request_receipt(scenario, result):
+    """Return the receipt summary and the P95 computed from validated successes."""
+    spec = scenario["fixed_requests"]
+    manifest = spec["manifest"]
+    groups = {}
+    for group in manifest.values():
+        counts = groups.setdefault(group, {"planned": 0, "succeeded": 0})
+        counts["planned"] += 1
+
+    errors = set()
+    outcomes = result.get("request_results")
+    if not isinstance(outcomes, list):
+        errors.add("missing_request_results")
+        outcomes = []
+    successes = {}
+    seen = set()
+    for outcome in outcomes:
+        request_id = outcome.get("id") if isinstance(outcome, dict) else None
+        if not isinstance(request_id, str) or request_id not in manifest:
+            errors.add("unknown_request_id")
+            continue
+        if request_id in seen:
+            errors.add("duplicate_request_id")
+            continue
+        seen.add(request_id)
+        status, duration = outcome.get("status"), outcome.get("duration")
+        if status not in ("success", "timeout", "failure") or not (
+            service_io.finite_number(duration) and duration >= 0
+        ):
+            errors.add("invalid_request_outcome")
+            continue
+        if status == "success":
+            successes[request_id] = duration
+            groups[manifest[request_id]]["succeeded"] += 1
+
+    if seen != manifest.keys():
+        errors.add("missing_request_ids")
+    if (
+        result.get("workload") != scenario["workload"]
+        or result.get("timing_unit") != spec["timing_unit"]
+        or type(result.get("requests")) is not int
+        or result["requests"] != scenario["requests"]
+        or type(result.get("successes")) is not int
+        or result["successes"] != len(successes)
+    ):
+        errors.add("inconsistent_request_summary")
+    if len(successes) < scenario["required_successes"]:
+        errors.add("insufficient_successes")
+
+    for counts in groups.values():
+        counts["completion_rate"] = counts["succeeded"] / counts["planned"]
+    summary = {"success_ids": sorted(successes), "groups": groups, "errors": sorted(errors)}
+    if errors:
+        return summary, None
+    rank = (95 * len(successes) + 99) // 100
+    return summary, sorted(successes.values())[rank - 1]
+
+
+def _fixed_request_gate(measured, references):
+    cohorts = measured.get("request_cohorts")
+    if not cohorts or any(row["errors"] for repeats in cohorts.values() for row in repeats):
+        return {"passed": False, "metrics": {}, "inconclusive": True,
+                "reason": "invalid_service_request_evidence"}
+
+    def success_sets(observations):
+        return {scenario: [row["success_ids"] for row in repeats]
+                for scenario, repeats in observations.items()}
+
+    expected = success_sets(cohorts)
+    mismatches = []
+    for kind, reference in references.items():
+        prior = (reference or {}).get("measurements", {}).get("request_cohorts")
+        if not prior or any(row["errors"] for repeats in prior.values() for row in repeats):
+            return {"passed": False, "metrics": {}, "inconclusive": True,
+                    "reason": "invalid_service_request_evidence", "reference": kind}
+        actual = success_sets(prior)
+        for scenario in sorted(expected.keys() | actual.keys()):
+            candidate, baseline = expected.get(scenario, []), actual.get(scenario, [])
+            for i in range(max(len(candidate), len(baseline))):
+                if i >= len(candidate) or i >= len(baseline) or candidate[i] != baseline[i]:
+                    mismatches.append({"reference": kind, "scenario": scenario,
+                                       "repetition": i + 1})
+    if mismatches:
+        return {"passed": False, "metrics": {}, "inconclusive": True,
+                "reason": "service_success_ids_changed", "mismatches": mismatches}
+    return None
+
 
 def _metric_value(document, key):
     for part in key.split("."):
@@ -19,6 +109,8 @@ def _metric_value(document, key):
 def aggregate_service_measurements(settings, documents, role):
     if len(documents) != settings["sampling"][role]["repetitions"]:
         raise ValueError("Incomplete performance repetitions")
+    if settings.get("schema_version") == service_io.FIXED_REQUEST_SCHEMA:
+        return _aggregate_fixed_requests(settings, documents)
     samples = {obj["id"]: [] for obj in settings["objectives"]}
     for document in documents:
         for scenario in settings["scenarios"]:
@@ -41,6 +133,10 @@ def aggregate_service_measurements(settings, documents, role):
             ):
                 raise ValueError(f"Invalid metric domain or unit: {obj['id']}")
             samples[obj["id"]].append(metric)
+    return _aggregate_service_samples(settings, samples)
+
+
+def _aggregate_service_samples(settings, samples):
     aggregates = {
         obj["id"]: (median if obj["aggregate"] == "median" else mean)(samples[obj["id"]])
         for obj in settings["objectives"]
@@ -48,6 +144,40 @@ def aggregate_service_measurements(settings, documents, role):
     if not all(service_io.finite_number(v) for v in aggregates.values()):
         raise ValueError("Nonfinite aggregate")
     return {"values": aggregates, "samples": samples}
+
+
+def _aggregate_fixed_requests(settings, documents):
+    objectives = {obj["scenario"]: obj for obj in settings["objectives"]}
+    cohorts = {scenario["id"]: [] for scenario in settings["scenarios"]}
+    samples = {obj["id"]: [] for obj in objectives.values()}
+    for document in documents:
+        results = document.get("scenarios")
+        for scenario in settings["scenarios"]:
+            name = scenario["id"]
+            result = results.get(name) if isinstance(results, dict) else None
+            result = result if isinstance(result, dict) else {}
+            summary, p95 = _fixed_request_receipt(scenario, result)
+            cohorts[name].append(summary)
+            if p95 is None:
+                continue
+            obj = objectives[name]
+            units = result.get("units")
+            try:
+                reported = _metric_value(result, obj["key"])
+            except ValueError:
+                reported = None
+            if (
+                not isinstance(units, dict) or units.get(obj["id"]) != obj["unit"]
+                or not service_io.finite_number(reported) or reported != p95
+                or not obj["domain"]["min"] <= p95 <= obj["domain"]["max"]
+            ):
+                summary["errors"].append("inconsistent_reported_p95")
+            else:
+                samples[obj["id"]].append(p95)
+    report = {"values": {}, "samples": samples}
+    if not any(row["errors"] for repeats in cohorts.values() for row in repeats):
+        report = _aggregate_service_samples(settings, samples)
+    return {**report, "request_cohorts": cohorts}
 
 
 def service_metric_change(obj, candidate, reference):
@@ -111,6 +241,13 @@ def service_trial_gate(plan, attempt, measured, *, final_baseline=None):
     settings = plan["evaluation_settings"]
     parent = attempt.get("parent")
     initial = attempt.get("initial")
+    if settings.get("schema_version") == service_io.FIXED_REQUEST_SCHEMA:
+        references = {kind: ref for kind, ref in (("parent", parent), ("initial", initial))
+                      if ref is not None}
+        if attempt["role"] == "final" and refresh_final_baseline(plan):
+            references["final_baseline"] = final_baseline
+        if rejection := _fixed_request_gate(measured, references):
+            return rejection
     gate = {"passed": True, "metrics": {}}
     if parent is not None:
         if not plan.get("stage_parent_only") and initial is None:
@@ -255,6 +392,11 @@ def service_precheck_passed(receipt):
 
 
 def service_measurement_decision(role, reference_kind, gate, quality, *, require_quality=False):
+    if gate.get("inconclusive"):
+        return ServiceStageDecision(
+            service_assessment("INCONCLUSIVE", gate["reason"], performance=gate),
+            ((("quality", "profile"), gate["reason"]),),
+        )
     if not gate["passed"] and not require_quality:
         skipped = ((("quality",), "performance_gate_not_met"),)
         if role != "candidate":

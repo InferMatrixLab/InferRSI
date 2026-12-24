@@ -724,6 +724,13 @@ def evaluation_reason(root, plan, record, *, operator=None):
         )
         if gate != assessed["performance"]:
             return "unverifiable_evaluation_evidence"
+        if gate.get("inconclusive"):
+            decision = service.service_measurement_decision(
+                role, record.get("reference_kind"), gate, settings["quality"]
+            )
+            if assessed != decision.assessment or execution["quality_score"] is not None:
+                return "unverifiable_evaluation_evidence"
+            return None
         # Legacy condition refreshes and the independent final baseline collect performance only.
         if record.get("reference_kind") in ("parent", "final_baseline"):
             if assessed["verdict"] != "PASS" or execution["quality_score"] is not None:
@@ -847,7 +854,10 @@ def service_settlement_reason(root, plan, state, record, *, operator=None):
     if (coverage_rejection or kind in ("baseline", "round")
             and assessed["reason"] in reference_guard.REFERENCE_BLOCK_REASONS):
         return evaluation_reason(root, plan, record, operator=operator)
-    if kind not in ("baseline", "round", "final") or assessed["verdict"] not in ("PASS", "FAIL"):
+    if kind not in ("baseline", "round", "final") or (
+        assessed["verdict"] not in ("PASS", "FAIL")
+        and assessed["reason"] not in service.INCOMPARABLE_REASONS
+    ):
         return None
     if (kind == "round" and assessed["verdict"] == "FAIL"
             and (record.get("static_check", {}).get("status") == "rejected"

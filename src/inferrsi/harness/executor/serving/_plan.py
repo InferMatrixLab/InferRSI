@@ -195,8 +195,12 @@ def validate_service_settings(
     for name in ("conditions", "commands", "sampling", "quality", "stagnation"):
         if not isinstance(settings.get(name), dict):
             raise ValueError(f"{name} must be an explicit object")
-    if type(settings.get("schema_version")) is not int or settings["schema_version"] != 1:
-        raise ValueError("Service evaluation schema_version must be 1")
+    version = settings.get("schema_version")
+    if type(version) is not int or version not in (1, service_io.FIXED_REQUEST_SCHEMA):
+        raise ValueError("Unsupported service evaluation schema_version")
+    fixed = version == service_io.FIXED_REQUEST_SCHEMA
+    if fixed and (staged or "staged_evaluation" in settings or "screening" in settings):
+        raise ValueError("Fixed requests require ordinary service evaluation without screening")
     if not isinstance(settings.get("protocol_id"), str) or not settings["protocol_id"].strip():
         raise ValueError("Explicit protocol_id required")
     validate_service_conditions(settings.get("conditions"))
@@ -238,6 +242,9 @@ def validate_service_settings(
             raise ValueError(f"Nonnegative {role} warmups required")
         if config["warmups"] == 0 and not config.get("warmup_reason"):
             raise ValueError("Explain why no warmup is necessary")
+    if fixed and any(sampling[r]["repetitions"] != sampling["baseline"]["repetitions"]
+                     for r in ("candidate", "final")):
+        raise ValueError("Fixed requests require equal baseline, candidate and final repetitions")
     scenarios = settings.get("scenarios")
     if not isinstance(scenarios, list) or not scenarios:
         raise ValueError("Declare scenarios")
@@ -254,6 +261,8 @@ def validate_service_settings(
         ):
             raise ValueError("Declare scenario workload, request and success counts")
         ids.append(item["id"])
+        if fixed:
+            service_io.validate_fixed_requests(item)
     if len(set(ids)) != len(ids):
         raise ValueError("Duplicate scenario")
     objectives = settings.get("objectives")
@@ -300,6 +309,13 @@ def validate_service_settings(
             if not service_io.finite_number(obj.get(key)) or obj[key] < 0:
                 raise ValueError(f"Nonnegative finite {key} required")
     ranking = settings.get("ranking")
+    if fixed:
+        units = {s["id"]: s["fixed_requests"]["timing_unit"] for s in scenarios}
+        if sorted(obj["scenario"] for obj in objectives) != sorted(ids) or any(
+            obj["direction"] != "minimize" or obj["unit"] != units[obj["scenario"]]
+            for obj in objectives
+        ):
+            raise ValueError("Fixed requests require one P95 latency objective per scenario")
     if len(set(names)) != len(names) or not any(obj["gain"] for obj in objectives):
         raise ValueError("Unique objectives and at least one gain objective required")
     if (
