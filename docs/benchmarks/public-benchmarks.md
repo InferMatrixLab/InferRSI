@@ -185,6 +185,32 @@ Each retains the upstream status, reason and scores with `receipts_verified`
 and `trial_checks_passed` both false. Keep the original receipt unchanged.
 Today's task files cannot establish which rule was in effect for an older run.
 
+For a receipt with `full_window_sec`, keep the original `performance.window`
+inside `verifier/benchmark-summary.json`. The scalar copy in `performance.raw`
+omits the counter validity flag and request counts. The
+[pinned verifier](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/infer_verifier.py#L263-L272)
+requires a positive duration of at most 3,600 seconds. The
+[window checks](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/clean_benchmark.py#L117-L174)
+allow one microsecond of absolute error in elapsed time. A clean deadline
+can include one partially served request. It counts as attempted. A
+completed window must finish every selected request.
+
+The [producer's projection](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/clean_benchmark.py#L175-L202)
+sets `output_throughput` to the exact quotient of received output tokens
+and elapsed seconds. Only the raw `output_tps` comparison uses relative
+and absolute tolerances of 1e-9. Replay checks the six request counts,
+success rate, prompt limit, arrival mode, request rate and protocol for
+internal consistency. The receipt independently pins the duration.
+
+Existing measurement, cleanup and accuracy errors take precedence.
+A missing or null embedded window yields `missing_window_evidence`.
+An invalid duration, malformed counters or a disagreement with the
+projection yields `window_mismatch`. Both leave the grade
+and scores visible with both verification flags false. This applies to
+older full-window trials too. Separate diagnostic files cannot replace
+the embedded record. Trials without a full-duration requirement retain
+their existing checks.
+
 Read the original trial on the same filesystem. If you also supply a restored
 copy, the [A7 rule](https://github.com/InferMatrixLab/InferRSI/issues/1750)
 counts the trial once. The summary checks each distinct resolved directory's

@@ -109,20 +109,87 @@ def _accuracy_passes(accuracy: float, rule: dict) -> bool:
     return abs(accuracy - rule["center"]) <= rule["tolerance"]
 
 
-def _measured_accuracy(trial: Path, verifier: str, record: dict, receipt: dict) -> float | None:
-    """Return the observed accuracy only when the full measurement checks out."""
+def _window_counts_match(perf: dict, window: dict, tokens: int) -> bool:
+    """Replay the C1 request denominator, including a clean in-flight cutoff."""
+    counts = window.get("request_counts")
+    states = {"finished", "partial_deadline", "not_started", "failure",
+              "partial_cancelled", "running"}
+    if (not isinstance(counts, dict) or counts.keys() != states
+            or any(type(n) is not int or n < 0 for n in counts.values())
+            or counts["failure"] or counts["partial_cancelled"] or counts["running"]
+            or counts["partial_deadline"] > 1):
+        return False
+
+    selected = window.get("selected_request_count", window.get("trace_request_count"))
+    trace_count = window.get("trace_request_count", selected)
+    limit = perf.get("num_prompts")
+    if (type(selected) is not int or type(limit) is not int or not 0 < selected <= limit
+            or type(trace_count) is not int or trace_count != selected
+            or selected != sum(counts.values())
+            or (window["status"] == "completed" and counts["finished"] != selected)):
+        return False
+    attempted = counts["finished"] + counts["partial_deadline"]
+    if tokens < counts["finished"] or (not attempted and tokens):
+        return False
+    expected = {
+        "max_concurrency": 1, "requests_selected": selected, "requests_attempted": attempted,
+        "completed": counts["finished"], "partial_deadline": counts["partial_deadline"],
+        "not_started": counts["not_started"], "request_failures": 0, "output_tokens": tokens,
+    }
+    return (all(type(perf.get(k)) is int and perf[k] == n for k, n in expected.items())
+            and _fraction(perf.get("request_success_rate"))
+            and perf["request_success_rate"] == int(attempted > 0))
+
+
+def _window_matches(perf: dict, window: dict, duration: float) -> bool:
+    """Check the embedded measurement using the pinned clean_benchmark._window_performance."""
+    if (not isinstance(window, dict) or window.get("status") not in ("deadline", "completed")
+            or window.get("measured") is not True or window.get("counter_valid") is not True
+            or window.get("error") or window.get("error_type")):
+        return False
+
+    mode = perf.get("arrival_mode")
+    protocol = ("c1-fixed-window-token-ids-asap-v1" if mode == "asap"
+                else "c1-fixed-window-token-ids-v1")
+    rate = "inf" if mode == "asap" else "trace"
+    if (mode not in ("trace", "asap") or window.get("arrival_mode", "trace") != mode
+            or window.get("measurement_protocol", "c1-fixed-window-token-ids-v1") != protocol
+            or perf.get("measurement_protocol") != protocol
+            or window.get("request_rate", "trace") != rate or perf.get("request_rate") != rate):
+        return False
+
+    elapsed = window.get("actual_elapsed_wall_sec")
+    tokens = window.get("actual_received_output_tokens")
+    declared = perf.get("window_duration_sec")
+    if (not _number(duration) or not 0 < duration <= 3600
+            or not _number(declared) or declared != duration
+            or not _number(elapsed) or elapsed <= 0
+            or not math.isclose(elapsed, duration, rel_tol=0, abs_tol=1e-6)
+            or not _number(perf.get("wall_time_sec")) or perf["wall_time_sec"] != elapsed
+            or type(tokens) is not int or tokens < 0
+            or not _window_counts_match(perf, window, tokens)):
+        return False
+    # Only the raw counter's output_tps is approximate. The projection uses tokens / elapsed.
+    throughput = tokens / elapsed
+    return (_number(window.get("output_tps"))
+            and math.isclose(window["output_tps"], throughput, rel_tol=1e-9, abs_tol=1e-9)
+            and perf["output_throughput"] == throughput)
+
+
+def _measurement_error(trial: Path, verifier: str, record: dict, receipt: dict) -> str | None:
+    """Retain the upstream grade while explaining why the measurement cannot verify."""
     baseline = _object(trial, verifier + "baseline-usage.json")
     summary = _object(trial, verifier + "benchmark-summary.json")
     raw = _object(trial, verifier + "reward.json")
     for key in SCORE_KEYS:
         if receipt["harbor_scores"].get(key) != raw[key]:
-            return None
+            return "measurement_unverified"
     gate = _object(trial, verifier + "gate-result.json")
     # JSON booleans compare equal to 0 or 1. Check every copy before comparing them.
     if not all(_fraction(value) for value in (
         gate.get("accuracy"), summary["gate"].get("accuracy"), raw.get("gate_accuracy")
     )):
-        return None
+        return "measurement_unverified"
     perf = summary["performance"]
     throughput = perf["output_throughput"]
     reference = baseline["baseline_output_throughput"]
@@ -135,18 +202,39 @@ def _measured_accuracy(trial: Path, verifier: str, record: dict, receipt: dict) 
             or raw["output_throughput"] != throughput
             or raw["request_success_rate"] != perf["request_success_rate"]
             or raw["benchmark_wall_time_sec"] != perf["wall_time_sec"]):
-        return None
-    window = receipt.get("full_window_sec")
-    if window and (perf["window_duration_sec"] != window
-                   or not math.isclose(perf["wall_time_sec"], window, abs_tol=1e-6, rel_tol=0)):
-        return None
+        return "measurement_unverified"
     expected = throughput / reference if perf["request_success_rate"] == 1 else 0
     if record["reward"] == 0 and record["reason"] not in (
             "accuracy_failed", "compliance_failed", "rollout_failed"):
-        return None
-    if (record["deploy_success"] == 1 and record["performance_score"] == expected
-            and perf["wall_time_sec"] > 0):
-        return gate["accuracy"]
+        return "measurement_unverified"
+    if (record["deploy_success"] != 1 or record["performance_score"] != expected
+            or not perf["wall_time_sec"] > 0):
+        return "measurement_unverified"
+
+    if not record["serve_terminated"]:
+        return "serve_cleanup_unverified"
+    if "accuracy_rule" not in receipt:
+        return "missing_accuracy_rule"
+    rule = receipt["accuracy_rule"]
+    if not valid_accuracy_rule(rule):
+        return "invalid_accuracy_rule"
+    if _accuracy_passes(gate["accuracy"], rule) != record["accuracy_within_tolerance"]:
+        return "accuracy_gate_mismatch"
+
+    duration = receipt.get("full_window_sec")
+    if duration is not None:
+        if perf.get("window") is None:
+            return "missing_window_evidence"
+        try:
+            matches = (_number(raw["output_throughput"])
+                       and _fraction(raw["request_success_rate"])
+                       and _number(raw["benchmark_wall_time_sec"])
+                       and _window_matches(perf, perf["window"], duration))
+        except OverflowError:
+            # A JSON integer may exceed the range of the verifier's float arithmetic.
+            matches = False
+        if not matches:
+            return "window_mismatch"
     return None
 
 
@@ -251,18 +339,9 @@ def inspect_trial(trial: Path, receipt: dict, calls: Path) -> dict:
         deployed = _deployed_changes(trial, record, serve, receipt)
         if not deployed:
             return dict(record, evidence_error="deployment_unverified")
-        accuracy = _measured_accuracy(trial, verifier, record, receipt)
-        if accuracy is None:
-            return dict(record, evidence_error="measurement_unverified")
-        if not record["serve_terminated"]:
-            return dict(record, evidence_error="serve_cleanup_unverified")
-        if "accuracy_rule" not in receipt:
-            return dict(record, evidence_error="missing_accuracy_rule")
-        rule = receipt["accuracy_rule"]
-        if not valid_accuracy_rule(rule):
-            return dict(record, evidence_error="invalid_accuracy_rule")
-        if _accuracy_passes(accuracy, rule) != record["accuracy_within_tolerance"]:
-            return dict(record, evidence_error="accuracy_gate_mismatch")
+        error = _measurement_error(trial, verifier, record, receipt)
+        if error:
+            return dict(record, evidence_error=error)
         record.update(receipts_verified=True, call_location=dict(trajectory_file=trace, **location))
         edit = _change_location(trajectory["steps"], location["step_index"], deployed)
         if edit is None:
