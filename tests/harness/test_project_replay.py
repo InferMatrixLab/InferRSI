@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,14 +13,16 @@ import pytest
 
 from inferrsi.apps import delivery
 from inferrsi.harness import evaluator, executor, manager
-from inferrsi.harness.evaluator import project_replay as project_replay_module
 from inferrsi.harness.evaluator import (
+    inspect_project_step,
     replay_delivery_bundle_evidence,
     replay_project_attempt_evidence,
 )
+from inferrsi.harness.evaluator import project_replay as project_replay_module
 from inferrsi.harness.manager import _round_worker as round_worker
 from inferrsi.harness.manager import _sequential_project as sequential_manager
 from inferrsi.harness.manager import _static_round as static_round
+from inferrsi.harness.records import service_io
 from inferrsi.harness.records.artifact_primitives import digest, sha256
 from inferrsi.harness.records.atomic_json import atomic_write_json
 from inferrsi.knowledge.ranking_policy import managed_ranking_policy
@@ -1327,3 +1330,126 @@ def test_project_replay_replays_round_one_after_state_grows_past_8mib(
     assert refused["status"] == "refused"
     assert "verdict" not in refused
     assert _snapshot(c.root) == after_tamper
+
+
+def test_inspect_project_step_retained_evidence_uses_safe_path_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    definition = {"id": "quality-candidate", "phase": "quality", "side": "candidate"}
+    settings = {"quality_key": "correct", "metric_key": "metric"}
+    execution = {"status": "completed"}
+
+    attempt = tmp_path / "attempt"
+    step_dir = attempt / "execution" / "quality-candidate"
+    nested_dir = step_dir / "nested"
+    nested_dir.mkdir(parents=True)
+    nested_file = nested_dir / "details.json"
+    nested_file.write_text('{"score": 1}\n', encoding="utf-8")
+    nested_digest = sha256(nested_file)
+
+    result_path = step_dir / "result.json"
+    result_path.write_text(
+        json.dumps({"correct": True, "retained_evidence": {"nested/details.json": nested_digest}}),
+        encoding="utf-8",
+    )
+
+    ok = inspect_project_step(attempt, settings, definition, execution)
+    assert ok["status"] == "completed"
+    expected_key = "execution/quality-candidate/nested/details.json"
+    assert ok["evidence_files"][expected_key] == nested_digest
+    assert service_io.safe_path(attempt, expected_key) == nested_file
+
+    resolved_nested = nested_file.resolve()
+    result_path.write_text(
+        json.dumps({"correct": True, "retained_evidence": {str(resolved_nested): nested_digest}}),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    abs_relative_dir = inspect_project_step(Path("attempt"), settings, definition, execution)
+    assert abs_relative_dir["status"] == "infrastructure_failure"
+    assert abs_relative_dir["reason"] == "retained_quality_evidence_changed"
+    assert expected_key not in abs_relative_dir["evidence_files"]
+
+    outside_file = tmp_path / "outside.json"
+    outside_file.write_text('{"secret": true}\n', encoding="utf-8")
+    outside_digest = sha256(outside_file)
+
+    for bad_name, bad_digest in (
+        ("nested/../nested/details.json", nested_digest),
+        ("../../../outside.json", outside_digest),
+        ("nested\\details.json", nested_digest),
+        ("nested:details.json", nested_digest),
+        ("", nested_digest),
+        ("nested/details.json", 123),
+    ):
+        result_path.write_text(
+            json.dumps({"correct": True, "retained_evidence": {bad_name: bad_digest}}),
+            encoding="utf-8",
+        )
+        rejected = inspect_project_step(attempt, settings, definition, execution)
+        assert rejected["status"] == "infrastructure_failure", bad_name
+        assert rejected["reason"] == "retained_quality_evidence_changed", bad_name
+        assert set(rejected["evidence_files"]) == {"execution/quality-candidate/result.json"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks")
+def test_inspect_project_step_retained_evidence_rejects_symlinks_under_step_root(
+    tmp_path: Path,
+):
+    definition = {"id": "quality-candidate", "phase": "quality", "side": "candidate"}
+    settings = {"quality_key": "correct", "metric_key": "metric"}
+    execution = {"status": "completed"}
+
+    attempt = tmp_path / "attempt"
+    step_dir = attempt / "execution" / "quality-candidate"
+    nested_dir = step_dir / "nested"
+    nested_dir.mkdir(parents=True)
+    nested_file = nested_dir / "details.json"
+    nested_file.write_text('{"score": 1}\n', encoding="utf-8")
+    nested_digest = sha256(nested_file)
+
+    symlink_root = tmp_path / "attempt-link"
+    symlink_root.symlink_to(attempt, target_is_directory=True)
+    result_path = step_dir / "result.json"
+
+    result_path.write_text(
+        json.dumps({"correct": True, "retained_evidence": {"nested/details.json": nested_digest}}),
+        encoding="utf-8",
+    )
+    ok_under_symlink_parent = inspect_project_step(symlink_root, settings, definition, execution)
+    assert ok_under_symlink_parent["status"] == "completed"
+    assert (
+        ok_under_symlink_parent["evidence_files"]["execution/quality-candidate/nested/details.json"]
+        == nested_digest
+    )
+
+    result_path.write_text(
+        json.dumps(
+            {"correct": True, "retained_evidence": {str(nested_file.resolve()): nested_digest}}
+        ),
+        encoding="utf-8",
+    )
+    abs_symlink_parent = inspect_project_step(symlink_root, settings, definition, execution)
+    assert abs_symlink_parent["status"] == "infrastructure_failure"
+    assert abs_symlink_parent["reason"] == "retained_quality_evidence_changed"
+
+    outside_file = tmp_path / "outside.json"
+    outside_file.write_text('{"secret": true}\n', encoding="utf-8")
+    outside_digest = sha256(outside_file)
+    link_dir = step_dir / "linkdir"
+    link_dir.symlink_to(nested_dir, target_is_directory=True)
+    escape_link = step_dir / "escape-link"
+    escape_link.symlink_to(tmp_path, target_is_directory=True)
+
+    for bad_name, bad_digest in (
+        ("linkdir/details.json", nested_digest),
+        ("escape-link/outside.json", outside_digest),
+    ):
+        result_path.write_text(
+            json.dumps({"correct": True, "retained_evidence": {bad_name: bad_digest}}),
+            encoding="utf-8",
+        )
+        rejected = inspect_project_step(attempt, settings, definition, execution)
+        assert rejected["status"] == "infrastructure_failure", bad_name
+        assert rejected["reason"] == "retained_quality_evidence_changed", bad_name
+        assert set(rejected["evidence_files"]) == {"execution/quality-candidate/result.json"}
