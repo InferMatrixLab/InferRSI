@@ -142,6 +142,21 @@ def test_single_use_grant_and_private_run(tmp_path, monkeypatch):
         external_benchmark.command(args)
 
 
+def window_performance():
+    """A complete C1 window with one in-flight request at the deadline."""
+    counts = dict(finished=1, partial_deadline=1, not_started=1,
+                  failure=0, partial_cancelled=0, running=0)
+    protocol = dict(arrival_mode="asap", request_rate="inf",
+                    measurement_protocol="c1-fixed-window-token-ids-asap-v1")
+    window = dict(**protocol, status="deadline", measured=True, counter_valid=True,
+                  request_counts=counts, selected_request_count=3, trace_request_count=3,
+                  actual_elapsed_wall_sec=60, actual_received_output_tokens=120, output_tps=2)
+    return dict(**protocol, window=window, max_concurrency=1, num_prompts=3,
+                requests_selected=3, requests_attempted=2, completed=1, partial_deadline=1,
+                not_started=1, request_failures=0, output_tokens=120, output_throughput=2,
+                request_success_rate=1, window_duration_sec=60, wall_time_sec=60)
+
+
 def make_trial(tmp, task, step, *, changed="engine.py"):
     trial = tmp / "trial"
     p = trial / "steps/optimize" if step else trial
@@ -186,8 +201,9 @@ def make_trial(tmp, task, step, *, changed="engine.py"):
         policy="reuse_resources", baseline_source="test"))
     gate = {"accuracy": 0.9}
     write(p / "verifier/gate-result.json", gate)
-    write(p / "verifier/benchmark-summary.json", dict(gate=gate, performance=dict(
-        output_throughput=2, request_success_rate=1, window_duration_sec=60, wall_time_sec=60)))
+    perf = (window_performance() if task in (TASK, "infer-museglimmer-30b") else
+            dict(output_throughput=2, request_success_rate=1, wall_time_sec=60))
+    write(p / "verifier/benchmark-summary.json", dict(gate=gate, performance=perf))
     write(p / "verifier/reward.json", dict(
         gate_accuracy=0.9, output_throughput=2, request_success_rate=1, benchmark_wall_time_sec=60,
         deploy_success=1, performance_score=1, reward=1, accuracy_within_tolerance=1,
@@ -203,7 +219,8 @@ def make_trial(tmp, task, step, *, changed="engine.py"):
                    accuracy_rule=dict(center=0.8, tolerance=0.05, comparison="lower_bound"),
                    harbor_scores=dict(performance_score=1, reward=1, sol_score=0.5,
                                       sol_score_valid=1),
-                   full_window_sec=60, runtime_sha256="runtime", files=evidence.fingerprints(trial))
+                   full_window_sec=perf.get("window_duration_sec"), runtime_sha256="runtime",
+                   files=evidence.fingerprints(trial))
     return trial, p, receipt, calls
 
 
@@ -308,8 +325,12 @@ def test_missing_or_contradictory_at_collection(tmp_path, change):
         receipt["harbor_scores"].update(reward=0, sol_score=0, performance_score=0)
         update(verifier / "reward.json", performance_score=0, reward=0, sol_score=0,
                output_throughput=0)
-        update(verifier / "benchmark-summary.json", performance=dict(
-            output_throughput=0, request_success_rate=1, window_duration_sec=60, wall_time_sec=60))
+        perf = window_performance()
+        perf.update(output_tokens=0, output_throughput=0, completed=0, not_started=2,
+                    requests_attempted=1)
+        perf["window"].update(actual_received_output_tokens=0, output_tps=0)
+        perf["window"]["request_counts"].update(finished=0, not_started=2)
+        update(verifier / "benchmark-summary.json", performance=perf)
     elif change == "other_plugin":
         update(calls, plugin_sha256="different")
     elif change == "other_job":

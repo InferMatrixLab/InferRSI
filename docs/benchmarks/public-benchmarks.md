@@ -185,6 +185,26 @@ Each retains the upstream status, reason and scores with `receipts_verified`
 and `trial_checks_passed` both false. Keep the original receipt unchanged.
 Today's task files cannot establish which rule was in effect for an older run.
 
+For a receipt with `full_window_sec`, keep the original `performance.window`
+inside `verifier/benchmark-summary.json`. The scalar copy in `performance.raw`
+omits the counter validity flag and request counts. Benchmark follows the
+[pinned producer](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/clean_benchmark.py#L117-L202)
+and divides output tokens received by elapsed seconds. A clean deadline
+can include one partially served request. It counts as attempted, and
+only tokens received before the cutoff contribute to throughput. A
+completed window must finish every selected request. Both must cover the
+full duration. Replay checks the request counts, success rate, arrival
+mode and protocol against the summary. Only the duration is independently
+pinned by the receipt.
+
+A missing or null embedded window yields `missing_window_evidence`.
+Malformed counters or disagreement with the projected measurement yield
+`window_mismatch` on an otherwise consistent trial. Both leave the grade
+and scores visible with both verification flags false. This applies to
+older full-window trials too. Separate diagnostic files cannot replace
+the embedded record. Trials without a full-duration requirement retain
+their existing checks.
+
 Read the original trial on the same filesystem. If you also supply a restored
 copy, the [A7 rule](https://github.com/InferMatrixLab/InferRSI/issues/1750)
 counts the trial once. The summary checks each distinct resolved directory's
