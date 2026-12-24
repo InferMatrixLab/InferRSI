@@ -8,7 +8,9 @@ runs and campaigns. The manual-install preview implements the DSH slice of
 
 ## Build and install
 
-From the InferRSI source checkout, build the native bundle with Python 3.10+.
+Build and verify the DSH tarball manually from the same InferRSI source
+checkout with Python 3.10+. The tag workflow publishes plugin ZIPs for Codex
+and WorkSwarm only.
 
 ```text
 python -m tools.plugins.build_dsh_plugin
@@ -134,22 +136,30 @@ native entry skill remains available in other profiles.
 
 ## Submit an optimization trace
 
-After reporting an interactive optimization result, the agent offers to preview
-a redacted trace locally. You can also ask `使用inferrsi-feedback反馈优化trace`
-later. Prompts and measurements stay private by default.
+After delivering an interactive optimization result, the agent asks once
+whether to preview a redacted trace locally. The run stays private by default.
+If you decline or do not reply, the agent stops without exporting anything.
+It skips the question for private, offline or unattended work. You can still
+ask `使用inferrsi-feedback反馈优化trace` later.
 
 For a remote run, the bridge confines both export paths to the selected
 repository. A session outside that root requires a separately authorized local
 delivery. Export creates a private snapshot that can contain sensitive data.
 Use a fresh, private, Git-ignored temporary directory inside the repository
 and outside the session. Verify the output is ignored before exporting.
-Obtain separate permission to transfer the four files, verify the local copy,
-and remove only the temporary remote copy using the authorized cleanup method.
-If these steps are unavailable, skip remote export. The bridge provides no
-delete operation. It can read files inside the repository, so the agent must
-enforce the transfer permission step. The bridge cannot publish feedback.
-Review the exact staged files and PR text before approving a public PR to
-InferMatrixLab/InferRSI. Publication uses local Git and an authenticated GitHub CLI.
+The only new remote CLI operation for feedback is `export`. The bridge has no
+delete operation. Arrange an authorized cleanup method outside the bridge
+before exporting. If none is available, skip the export.
+
+The agent must ask separately for transfer permission before reading the four
+files. The bridge cannot enforce this check. With permission, verify the local
+copy after transfer. Otherwise, leave the files unread. In either case, use the
+agreed method to remove only the temporary remote copy. Preserve the session
+and report any files left behind if cleanup fails.
+
+The bridge cannot publish feedback. Separately confirm the exact staged files,
+PR text and destination (`InferMatrixLab/InferRSI`) before publication using
+local Git and an authenticated GitHub CLI.
 
 ## Import a task from YAML
 

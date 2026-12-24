@@ -6,8 +6,8 @@ run or campaign.
 
 ## Build and install
 
-From the InferRSI source checkout, build the standalone Antigravity plugin
-bundle:
+Build and verify the Antigravity ZIP manually from the same InferRSI source
+checkout. The tag workflow publishes plugin ZIPs for Codex and WorkSwarm only.
 
 ```bash
 python tools/plugins/build_antigravity_plugin.py
@@ -43,11 +43,14 @@ The bundle includes the canonical InferRSI runtime and knowledge corpus, so no
 separate `pip install` is required for core knowledge and harness operations.
 Requires Python 3.10 or newer on the execution host.
 
-After reporting an interactive optimization result, the agent offers to
-preview a redacted trace locally. You can also invoke `inferrsi-feedback`
-later for one native run. Prompts and measurements stay private by default.
-A public PR requires Git, authenticated GitHub CLI and separate approval
-of the exact files and PR text.
+After delivering an interactive optimization result, the agent asks once
+whether to preview a redacted trace locally. The run stays private by default.
+If you decline or do not reply, the agent stops without exporting anything.
+It skips the question for private, offline or unattended work. You can still
+invoke `inferrsi-feedback` later for one native run.
+
+A public PR requires Git, authenticated GitHub CLI and separate approval of
+the exact files, PR text and destination repository.
 
 ### Install into Antigravity
 
