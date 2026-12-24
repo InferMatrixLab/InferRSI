@@ -44,8 +44,9 @@ def _settle(root, state, *, verdict, reason, proof=None):
         **state["pending"],
         "verdict": verdict,
         "reason": reason,
-        "progress": _PROGRESS,
     }
+    if attempt.get("dispatch_permitted") is not False or (root / _PROGRESS).is_file():
+        attempt["progress"] = _PROGRESS
     if proof is not None:
         attempt.update(cleanup_proof=proof, cleanup_proof_sha256=digest(proof))
     state["ledger"].append({
@@ -92,7 +93,9 @@ def run_service_comparison(root: Path, plan: dict, *, cancellation=None) -> dict
                 "plan_sha256": digest(plan),
                 "host": socket.gethostname(),
                 "budget": {"attempts_debited": 1, "run_seconds": plan["run_seconds"]},
-                "pending": {"attempt_id": attempt_id, "admitted_at": _now()},
+                "pending": {
+                    "attempt_id": attempt_id, "admitted_at": _now(), "dispatch_permitted": False,
+                },
                 "attempts": [],
                 "ledger": [{"event": "admitted", "attempt_id": attempt_id, "attempt_debit": 1}],
             }
@@ -108,12 +111,19 @@ def run_service_comparison(root: Path, plan: dict, *, cancellation=None) -> dict
 def _execute_and_settle(root, state, deadline, cancellation):
     plan = state["plan"]
     attempt_id = state["pending"]["attempt_id"]
+
+    def permit_dispatch():
+        pending = {**state["pending"], "dispatch_permitted": True}
+        durable_write_json(root / _STATE, {**state, "pending": pending})
+        state["pending"] = pending
+
     try:
         progress = execute_service_comparison(
             root, plan, attempt_id, deadline=deadline, cancellation=cancellation,
+            before_dispatch=permit_dispatch,
         )
     except (ValueError, OSError) as error:
-        if isinstance(error, InterruptedError):
+        if isinstance(error, InterruptedError) or not state["pending"]["dispatch_permitted"]:
             raise
         if (root / _PROGRESS).is_file():
             progress = read_document(root / _PROGRESS)
@@ -189,7 +199,20 @@ def _validate_cleanup_proof(root, state, attempt, proof):
     ):
         raise ComparisonError("Cleanup proof does not match the pending comparison")
 
-    progress = read_document(service_io.safe_path(root, _PROGRESS))
+    path = service_io.safe_path(root, _PROGRESS)
+    before_dispatch = "lease_binding_sha256" in state and attempt.get("dispatch_permitted") is False
+    if before_dispatch:
+        if proof.get("services") != {} or proof.get("adapters", {}) != {}:
+            raise ComparisonError("Unexpected process observations before dispatch")
+        # Only a durable negative permission can establish non-dispatch.
+        # Older states and permitted attempts always require execution evidence.
+        if not path.exists():
+            return
+    progress = read_document(path)
+    if before_dispatch and any(
+        progress[key] for key in ("services", "samples", "unconfirmed_adapters")
+    ):
+        raise ComparisonError("Execution evidence contradicts non-dispatch")
     if any(progress.get(key) != value for key, value in binding.items()):
         raise ComparisonError("Execution evidence does not match the pending comparison")
     if "interrupted_at" in progress and observed_at < observation_time(progress["interrupted_at"]):
@@ -219,6 +242,8 @@ def recover_service_comparison(root: Path, cleanup_proof: Path | None = None) ->
     Supply any missing adapter cleanup observations in ``adapters``, keyed by
     the original relative execution record path. They use the service process
     observation fields and leave the original execution records intact.
+    Admission may stop before dispatch is permitted. Only that durable state
+    allows an empty process observation without an execution progress file.
     If the Manager exited between durable settlement and release, finish only
     the release. Use the same host and shared temporary lease directory.
     """
@@ -250,11 +275,15 @@ def recover_service_comparison(root: Path, cleanup_proof: Path | None = None) ->
         owner = _lease_owner(leases, root, state, attempt["attempt_id"])
         if managed and state["lease_binding_sha256"] != owner["binding_sha256"]:
             raise LeaseError("Lease directory, host or run does not match the attempt")
-        if settled and not leases.protected_by(device, owner):
+        owns_marker = managed and leases.protected_by(device, owner)
+        if settled and not owns_marker:
             return state
-        # Pre-upgrade attempts can settle under an ordinary lock. They can
-        # neither bypass a quarantine nor remove another attempt's marker.
-        guard = leases.recover(device, owner) if managed else leases.acquire(device)
+        # Before publication and on older versions there may be no marker.
+        # An ordinary lock refuses any other owner's protection.
+        if not managed or (attempt.get("dispatch_permitted") is False and not owns_marker):
+            guard = leases.acquire(device)
+        else:
+            guard = leases.recover(device, owner)
         with guard:
             if settled:
                 return state

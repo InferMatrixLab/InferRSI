@@ -309,18 +309,69 @@ def test_interrupt_then_recover_original_attempt_once(
     assert _snapshot(root) == after
 
 
-def test_failed_marker_publication_prevents_dispatch(tmp_path, monkeypatch, leases):
-    def fail(*args, **kwargs):
-        raise OSError("marker unavailable")
-
-    monkeypatch.setattr(device_lease, "durable_write_json", fail)
+@pytest.mark.parametrize("failure", ["marker", "progress", "permission"])
+def test_recover_unfinished_admission_without_dispatch(tmp_path, monkeypatch, leases, failure):
     root = tmp_path / "run"
     plan = create_plan(tmp_path / "fixture")
-    with pytest.raises(OSError, match="marker unavailable"):
-        run_service_comparison(root, plan)
-    assert not (root / "execution").exists()
-    with leases.acquire(plan["device_id"]):
-        assert not comparison_status(root)["attempts"]
+    device = plan["device_id"]
+    commit = manager.durable_write_json
+
+    def fail(*args, **kwargs):
+        raise OSError("admission failed")
+
+    def fail_permission(path, state):
+        if state["pending"].get("dispatch_permitted"):
+            fail()
+        commit(path, state)
+
+    monkeypatch.setattr(comparison._Comparison, "stage", lambda *a, **k: pytest.fail("dispatch"))
+    with monkeypatch.context() as mp:
+        if failure == "marker":
+            mp.setattr(device_lease, "durable_write_json", fail)
+        elif failure == "progress":
+            mp.setattr(comparison, "_write_receipt", fail)
+        else:
+            mp.setattr(manager, "durable_write_json", fail_permission)
+        with pytest.raises(OSError, match="admission failed"):
+            run_service_comparison(root, plan)
+    pending = comparison_status(root)
+    assert pending["pending"]["dispatch_permitted"] is False
+    assert (root / "execution" / "progress.json").exists() == (failure == "permission")
+    with pytest.raises(ComparisonError, match="proof is required"):
+        recover_service_comparison(root)
+    proof = tmp_path / "proof.json"
+    observation = observe_cleanup(root)
+    write(proof, {**observation, "services": {"unexpected": {}}})
+    with pytest.raises(ComparisonError):
+        recover_service_comparison(root, proof)
+    write(proof, observation)
+    if failure == "permission":
+        progress_path = root / "execution" / "progress.json"
+        original = read(progress_path)
+        write(progress_path, {**original, "services": [{"service_id": "unexpected"}]})
+        with pytest.raises(ComparisonError, match="contradicts non-dispatch"):
+            recover_service_comparison(root, proof)
+        write(progress_path, original)
+    if failure == "marker":
+        with leases.guard(device) as later:
+            with pytest.raises(LeaseError, match="device busy"):
+                recover_service_comparison(root, proof)
+            later.confirm_cleanup()
+    else:
+        _assert_quarantined(leases, device)
+    assert comparison_status(root) == pending
+    settled = recover_service_comparison(root, proof)
+    attempt, = settled["attempts"]
+    assert attempt["attempt_id"] == pending["pending"]["attempt_id"]
+    assert attempt["verdict"] == "INCONCLUSIVE"
+    assert settled["budget"] == pending["budget"]
+    assert [event["attempt_debit"] for event in settled["ledger"]] == [1, 0]
+    with leases.acquire(device):
+        leases.quarantine(device, "later owner")
+    before = _snapshot(root)
+    assert recover_service_comparison(root, proof) == settled
+    assert _snapshot(root) == before
+    _assert_quarantined(leases, device)
 
 
 def _exit_before_preflight(root, plan):
@@ -351,6 +402,14 @@ def test_manager_exit_leaves_device_quarantined_before_first_launch(tmp_path, le
     _assert_quarantined(leases, plan["device_id"])
     proof = tmp_path / "proof.json"
     write(proof, observe_cleanup(root))
+    # Once dispatch is permitted, missing progress can never prove non-dispatch.
+    progress = root / "execution" / "progress.json"
+    saved = progress.read_bytes()
+    progress.unlink()
+    with pytest.raises(ComparisonError, match="progress.json"):
+        recover_service_comparison(root, proof)
+    _assert_quarantined(leases, plan["device_id"])
+    progress.write_bytes(saved)
     assert recover_service_comparison(root, proof)["pending"] is None
     with leases.acquire(plan["device_id"]):
         assert comparison_status(root)["budget"]["attempts_debited"] == 1
@@ -444,6 +503,7 @@ def test_pending_comparisons_from_before_persistent_leases(tmp_path, leases, mon
 
     # A pre-upgrade run has neither a binding in Manager state nor a marker.
     pending.pop("lease_binding_sha256", None)
+    pending["pending"].pop("dispatch_permitted", None)
     write(root / "state.json", pending)
     other_leases = DeviceLease(other / leases.directory.name)
     with other_leases.acquire(plan["device_id"]):
