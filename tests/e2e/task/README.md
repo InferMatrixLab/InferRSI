@@ -379,8 +379,13 @@ performance target, the driver runs
 from the frozen upstream checkout against that candidate. It compares a
 1280×720 BF16 TP4 edit with the upstream NPU reference using SSIM and PSNR.
 This checks a separate image editing path. It does not establish pixel
-equivalence for the timed INT8 generation workload. The runner needs access
-to the two input images referenced by the upstream `it2i.jsonl`.
+equivalence for the timed INT8 generation workload. The Omni image build caches the two
+[upstream IT2I inputs](https://github.com/Tencent-Hunyuan/HunyuanImage-3.0/tree/main/assets/demo_instruct_imgs)
+in `/opt/inferrsi/hunyuan-inputs`. It tries GitHub Raw and then the GitHub Contents API,
+validating SHA-256 before storing either file. The HunyuanImage job checks the
+frozen `it2i.jsonl` URLs and cached bytes before measurement. The accuracy test
+reads only these local inputs. If upstream changes them, review the URLs and
+digests in `hunyuan_inputs.py` and rebuild the image.
 The accuracy artifact records the scores, device profile, thresholds
 and verdict. A mismatch between the metrics, pytest exit code and JUnit
 result is inconclusive. Missing or unreadable failure logs are recorded

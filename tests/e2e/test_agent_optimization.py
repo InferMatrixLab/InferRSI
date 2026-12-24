@@ -24,6 +24,7 @@ from agent_measurement import (
     stream_measurement_logs,
 )
 from hunyuan_accuracy import check_hunyuan
+from hunyuan_inputs import check_inputs
 from omni_accuracy import check_turbo
 from optimization_artifacts import metric_prefix, optimization_metrics, record_metrics
 
@@ -426,6 +427,9 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
         expected_params=omni_config.get("expected_params"),
         image_accuracy=config.get("final_accuracy") == "hunyuan-dit-it2i",
     )
+
+    if config.get("final_accuracy") == "hunyuan-dit-it2i":
+        check_inputs(staged / "upstream-omni")
 
     campaign = tmp_path / "campaign"
     export = tmp_path / "delivery"

@@ -126,6 +126,10 @@ print("HunyuanImage INT8 MindIE-SD import and quantization check passed")
 PY
 SH
 
+# Keep verified IT2I inputs in a reusable layer before the rolling Omni revision.
+RUN --mount=type=bind,source=hunyuan_inputs.py,target=/tmp/hunyuan_inputs.py \
+    python3 /tmp/hunyuan_inputs.py
+
 ARG TURBO_TEST_URL
 ARG QWEN_REVISION
 ARG VLLM_OMNI_COMMIT

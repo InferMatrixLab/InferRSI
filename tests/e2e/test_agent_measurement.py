@@ -1254,6 +1254,7 @@ def test_hunyuan_final_accuracy(tmp_path, monkeypatch, outcome, verdict):
     def run(argv, *, cwd, env, stdout, **kwargs):
         test = "test_hunyuan_image3_dit_tp4_it2i_online"
         assert "tests/e2e/accuracy/test_hunyuan_image3.py::" + test in argv
+        assert "hunyuan_inputs" in argv and (cwd / "hunyuan_inputs.py").is_file()
         assert "YIBU_API_KEY" not in env and env["HUNYUAN_IMAGE3_MODEL"] == "weights"
         assert (cwd / "benchmarks/accuracy/common.py").is_file()
         assert env["INFERRSI_OMNI_SOURCE"] == str(snapshot.resolve())

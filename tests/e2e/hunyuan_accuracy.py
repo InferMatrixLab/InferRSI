@@ -30,6 +30,7 @@ def check_hunyuan(snapshot, model, work, artifact, timeout, *, suite):
         runner = work / "runner"
         stage_upstream_runner(snapshot, suite, runner)
         shutil.copytree(suite / "benchmarks", runner / "benchmarks")
+        shutil.copyfile(Path(__file__).with_name("hunyuan_inputs.py"), runner / "hunyuan_inputs.py")
         output = work / "results"
         output.mkdir()
         junit = work / "pytest.xml"
@@ -42,7 +43,8 @@ def check_hunyuan(snapshot, model, work, artifact, timeout, *, suite):
         with log.open("xb") as stream:
             proc = run_measurement(
                 [sys.executable, "-m", "pytest", "-o", "addopts=", "-p", "no:cacheprovider",
-                 "-sv", f"tests/e2e/accuracy/test_hunyuan_image3.py::{test}",
+                 "-p", "hunyuan_inputs", "-sv",
+                 f"tests/e2e/accuracy/test_hunyuan_image3.py::{test}",
                  "--run-level", "full_model", "--junitxml", str(junit)],
                 cwd=runner, env=env, stdout=stream, stderr=subprocess.STDOUT,
                 timeout=deadline - time.monotonic(),
