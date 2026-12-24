@@ -19,13 +19,18 @@ from tests.fixtures.service_reuse import campaign as campaign
 from tests.harness.test_service_reference_evidence import assert_round_blocked
 
 
-def configuration(*, builtin=True):
+def configuration(*, builtin=True, balanced=True):
     config = settings()
     config["scenarios"] = [
         {"id": "text", "workload": "mixed", "requests": 32, "required_successes": 32}
     ]
     config["objectives"] = config["objectives"][:1]
     config["objectives"][0].update(scenario="text", key="e2e")
+    if balanced:
+        config["objectives"][0].update(
+            key="geomean_e2e_rate", unit="1/s", direction="maximize",
+            bucket_regression_pct=dict.fromkeys(("S", "M", "P", "D", "X", "H1", "H2"), 10),
+        )
     config["ranking"] = ["a"]
     config["commands"]["measure"][1] = "{protocol}/s4_client.py"
     for role in ("baseline", "candidate", "final"):
@@ -341,6 +346,9 @@ def test_performance_observation_requires_full_measurement_and_quality(campaign,
     execution = observed["execution"]
     assert execution["cleanup_verified"] and "s4_stop" not in execution
     assert execution["measurements"] is not None and execution["quality_score"] is not None
+    score = observed["assessment"]["performance"]["metrics"]["a"]
+    assert score["parent_speedup"] < 1 and len(score["buckets"]) == 7
+    assert not score["limits_passed"]
     path = campaign["root"] / observed["path"] / "execution/measure-001/result.json"
     summary = json.loads(path.read_text())["s4"]
     assert summary["performance_observation"]["boundary"] == 12

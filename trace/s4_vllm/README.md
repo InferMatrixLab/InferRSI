@@ -30,7 +30,9 @@ for r in matrix("mixed"):
 validate_inputs("mixed", json.loads(Path("workload.json").read_text())["prompts"])
 ```
 
-Use the guide's single text scenario and objectives. Select the deployment
+Use the guide's single text scenario, `geomean_e2e_rate` gain objective and
+seven per-kind latency limits. The overall speedup compares complete matrices
+using one equal vote per request kind. Select the deployment
 from [task.json](task.json) before calling `configure` and freezing the protocol.
 The sample uses TP1, DP1, PP1, EP disabled and a served name of `s4-qwen`.
 Set the local model directory, vLLM executable and allocated port in the

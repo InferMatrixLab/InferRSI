@@ -39,13 +39,14 @@ def write_review(path, context, measurements, targets):
 
 
 def service_review(root, conditions, revision, config, protocol, *, python, evaluation_prefix,
-                   attainable_value=90):
+                   attainable_value=None):
     objectives = [obj for obj in config["objectives"] if obj["gain"]]
     measurements = {
         obj["id"]: {
             **calibration(obj["unit"], obj["direction"]),
             "metric": obj["key"], "baseline_samples": [100, 100],
-            "attainable_value": attainable_value,
+            "attainable_value": (attainable_value if attainable_value is not None
+                                 else 110 if obj["direction"] == "maximize" else 90),
             "aggregate": obj["aggregate"], "scenario": obj["scenario"],
             "threshold_type": obj["threshold_type"],
         }

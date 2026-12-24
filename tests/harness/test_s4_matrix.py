@@ -12,7 +12,11 @@ import pytest
 from inferrsi.harness.evaluator import _s4_matrix as matrix
 from inferrsi.harness.evaluator import _s4_precision as precision
 from inferrsi.harness.evaluator import s4
-from inferrsi.harness.evaluator.service import aggregate_service_measurements
+from inferrsi.harness.evaluator.service import (
+    aggregate_service_measurements,
+    assess_service_performance,
+    prefer_service_measurements,
+)
 from inferrsi.harness.executor.serving import s4 as client
 from tests.harness.test_s4 import configuration
 
@@ -67,7 +71,7 @@ def test_only_frozen_settings(key, value):
 
 
 def measurement(profile="mixed"):
-    config = configuration()
+    config = configuration(balanced=False)
     policy = config["sampling"]["s4"]
     policy.update(profile=profile, top_k=0)
     requests = matrix.matrix(profile)
@@ -384,8 +388,85 @@ def test_full_run_preserves_all_output_work_but_only_selected_predictions():
     assert sum(g["retained"] for g in doc["s4"]["coverage"]) == 21
     assert "goodput" not in scenario and "misses" not in scenario
     assert all("goodput" not in group for group in doc["s4"]["groups"])
-    reduced = aggregate_service_measurements(configuration(), [doc], "candidate")
+    reduced = aggregate_service_measurements(configuration(balanced=False), [doc], "candidate")
     assert reduced["s4_groups"] == [{"e2e": 100}] * 4
+
+
+def _balanced_trial(config, *repetitions):
+    profile = config["sampling"]["s4"]["profile"]
+    documents = []
+    for latencies in repetitions:
+        run = measurement(profile)
+        run.scope.update(candidate=False, objectives=config["objectives"],
+                         scenario=config["scenarios"][0])
+        starts = dict.fromkeys(range(1, len(run.requests) + 1), 0)
+        for request in run.requests:
+            row = terminal(run, request.ordinal, latencies.get(request.kind, 100))
+            run.finish(row, starts)
+        documents.append(run.result())
+    config["sampling"]["candidate"]["repetitions"] = len(documents)
+    return aggregate_service_measurements(config, documents, "candidate")
+
+
+@pytest.mark.parametrize("profile", ["short", "mixed", "long", "media"])
+def test_equal_bucket_speedup_and_independent_latency_limits(profile):
+    config = configuration()
+    policy = config["sampling"]["s4"]
+    policy["profile"] = profile
+    config["quality"] = matrix.quality(profile)
+    if profile == "media":
+        policy["noise_pct"] = []
+        config["scenarios"][0].update(requests=18, required_successes=18)
+    kinds = {r.kind for r in matrix.matrix(profile)}
+    obj = config["objectives"][0]
+    obj["bucket_regression_pct"] = dict.fromkeys(kinds, 10)
+    matrix.validate(config)
+    fast, slow = ("I", "V+") if profile == "media" else ("S", "H2")
+    base = _balanced_trial(config, {})
+    trial = _balanced_trial(config, {fast: 50, slow: 111})
+    gate = assess_service_performance(config, trial, base, base)
+    metric = gate["metrics"]["a"]
+    assert metric["parent_speedup"] == pytest.approx((2 * 100 / 111) ** (1 / len(kinds)))
+    assert metric["initial_speedup"] == metric["parent_speedup"]
+    assert metric["gain_passed"] and not gate["passed"]
+    assert not metric["buckets"][slow]["limits_passed"]
+    assert metric["buckets"][fast]["limits_passed"]
+    # Equality is allowed. A slower parent cannot hide drift from the initial baseline.
+    limit = _balanced_trial(config, {fast: 50, slow: 110})
+    assert assess_service_performance(config, limit, base, base)["passed"]
+    parent = _balanced_trial(config, {slow: 110})
+    assert assess_service_performance(config, trial, parent, None)["passed"]
+    assert not assess_service_performance(config, trial, parent, base)["passed"]
+
+
+def test_bucket_repetitions_are_reduced_before_ranking():
+    config = configuration()
+    trial = _balanced_trial(config, {"S": 50}, {"M": 50}, {"H2": 50})
+    assert trial["values"]["a"] == pytest.approx(10)
+    assert all(rate > 10 for rate in trial["samples"]["a"])
+    # A large win on the most frequent workload loses to a smaller broad gain.
+    narrow = _balanced_trial(config, {"S": 50})
+    broad = _balanced_trial(config, {k: 88 for k in trial["s4_e2e_ms"]})
+    assert prefer_service_measurements(config, broad["values"], narrow["values"])
+    config["objectives"][0]["aggregate"] = "mean"
+    reduced = _balanced_trial(config, {"S": 50}, {}, {})
+    assert reduced["s4_e2e_ms"]["S"] == pytest.approx(250 / 3)
+
+
+@pytest.mark.parametrize("bad", [None, 0, -1, float("inf"), float("nan")])
+def test_bucket_score_requires_complete_positive_latencies_and_caps(bad):
+    with pytest.raises(ValueError):
+        matrix.geomean_rate({"S": 10, "H2": bad})
+    config = configuration()
+    caps = config["objectives"][0]["bucket_regression_pct"]
+    if bad is None:
+        del caps["H2"]
+    elif bad == 0:
+        caps["unknown"] = 0
+    else:
+        caps["H2"] = bad
+    with pytest.raises(ValueError, match="regression limit"):
+        matrix.validate(config)
 
 
 @pytest.mark.parametrize(

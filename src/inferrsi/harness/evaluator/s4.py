@@ -188,7 +188,7 @@ class Measurement:
     def _performance(self, boundary, now, starts):
         scope, parent = self.scope, self.scope["parent"]
         obj = next(o for o in scope["objectives"] if o["id"] == scope["ranking"][0])
-        key = obj["key"]
+        key = "e2e" if obj["key"] == matrix.GEOMEAN_RATE else obj["key"]
         if (
             not scope["candidate"]
             or self.config["phase"] != "A"
@@ -205,6 +205,25 @@ class Measurement:
             loss = observed - base if key == "e2e" else base - observed
             if base <= 0 or 100 * loss <= threshold * base:
                 return
+        if obj["key"] == matrix.GEOMEAN_RATE:
+            # Unseen workloads have no positive latency floor, so a finite upper
+            # bound on their speedup is unavailable. Observe only unavoidable
+            # breaches of a workload's own latency cap.
+            bounds = {}
+            reduce = mean if obj["aggregate"] == "mean" else median
+            for kind, limit in obj["bucket_regression_pct"].items():
+                ids = [r.ordinal for r in self.requests if r.kind == kind]
+                current = fsum(_metrics(self.rows[i])["e2e"] for i in ids if i in self.rows)
+                values = [s[kind]["e2e"] for s in scope["previous"]] + [current / len(ids)]
+                best = reduce(values + [0] * (scope["repetitions"] - len(values)))
+                base = parent["s4_e2e_ms"][kind]
+                if 100 * (best - base) > limit * base:
+                    bounds[f"{kind}.e2e"] = best
+            if bounds:
+                self.performance_observation = self._event(
+                    now, starts, reason="performance", boundary=boundary, bounds=bounds,
+                )
+            return
         bounds = {}
         for goal in scope["objectives"]:
             if not goal["gain"]:
@@ -450,6 +469,12 @@ class Measurement:
             values["misses"] = sum(not self._slo(r) for r in rows)
             values["goodput"] = 1000 * (count - values["misses"]) / duration
         for obj in self.scope["objectives"]:
+            if obj["key"] == matrix.GEOMEAN_RATE:
+                if interrupted:
+                    continue
+                values[matrix.GEOMEAN_RATE] = matrix.geomean_rate(
+                    {kind: values[kind]["e2e"] for kind in sizes}
+                )
             service_measurement_metric(obj, values, optimistic=not complete)
         if interrupted:
             return document

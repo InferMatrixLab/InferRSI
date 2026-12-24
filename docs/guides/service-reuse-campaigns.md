@@ -245,12 +245,12 @@ uses streamed completions and engine counters for text. The CPU
 and [campaign tests](../../tests/harness/test_s4.py) demonstrate the contract
 with synthetic responses.
 
-For example, a new interactive task can use `e2e` in ms as its primary
-minimization objective, then add regression limits on `ttft`, `tpot`,
-`S.e2e`, `D.e2e` and `H2.e2e`. The following calibration values are illustrative.
+For a new matrix, use `geomean_e2e_rate` as the primary and sole gain
+objective. Other objectives such as `ttft`, `tpot` or `H2.ttft` can constrain
+regressions with `gain=false`. The following calibration values are illustrative.
 Measure noise in each cohort over independent baseline repetitions. Check
-probability overhead, dispatch lag and the rate of incorrect early rejections
-in observation mode before authorizing stops.
+probability overhead, dispatch lag and false precision alarms in observation
+mode before authorizing precision stops.
 
 ```python
 from inferrsi.harness.executor.serving.s4 import configure
@@ -258,6 +258,15 @@ from inferrsi.harness.executor.serving.s4 import configure
 settings["scenarios"] = [
     {"id": "text", "workload": "mixed-16k", "requests": 32, "required_successes": 32}
 ]
+settings["objectives"] = [{
+    "id": "balanced", "scenario": "text", "key": "geomean_e2e_rate",
+    "unit": "1/s", "direction": "maximize", "aggregate": "median",
+    "domain": {"min": 0, "max": 10000}, "threshold_type": "relative_percent",
+    "gain": True, "gain_threshold": 3,
+    "parent_regression_limit": 3, "cumulative_regression_limit": 5,
+    "bucket_regression_pct": {"S": 5, "M": 5, "P": 5, "X": 5, "D": 5, "H1": 8, "H2": 8},
+}]
+settings["ranking"] = ["balanced"]
 settings["commands"]["measure"] = [
     "{python}", "{protocol}/client.py", "{service_receipt}", "{result}"
 ]
@@ -301,6 +310,29 @@ groups, each request generating 24 tokens. The last group uses two bursts.
 Image sides are 448 or 896 pixels, mono 16 kHz audio lasts 2 or 6 seconds
 and two-second video uses 4 or 8 square frames of side 336. Freeze
 `noise_pct` as an empty list. This matrix has no three comparable groups.
+
+#### Comparing complete matrices
+
+For each repetition, average end-to-end latency within each request kind.
+Reduce each kind across repetitions using the declared mean or median to
+obtain its latency in milliseconds, recorded in `measurements.s4_e2e_ms`.
+Every kind has equal weight. For text, the twelve S requests and the two
+H2 requests each account for one seventh of the score as groups. For media,
+declare one cap each for `I`, `I+`, `U`, `U+`, `V` and `V+`.
+
+The ranked value is `1000 / geometric_mean(latencies_ms)`, in inverse seconds.
+Its ratio to a reference equals the geometric mean of the per-kind ratios
+`reference_ms / candidate_ms`. The ratio is independent of the number of
+requests per kind. Actual throughput and SLO goodput remain separate metrics.
+Use the same rate and unit when preparing target calibration. An improvement
+of 3% requires at least 1.03 times the reference rate.
+
+The performance assessment reports `parent_speedup`, `initial_speedup` and
+`buckets` for the available references. For each kind, the latency increase
+against each applicable reference must be at most its `bucket_regression_pct`.
+A breach fails the performance gate even when the aggregate gain is sufficient.
+Missing or nonpositive latencies cannot yield a score. A matrix using another
+explicit primary objective retains that objective's units and ranking.
 
 #### Trusted client
 
@@ -378,10 +410,14 @@ observation remains available if a later precision violation interrupts the run.
 Performance checks wait for all planned terminal IDs 1–12 or 1–16, in any arrival order.
 Only `phase="A"` permits three comparable text cohorts. Use B or C for later
 effects. Each of the last three groups must regress strictly beyond its noise
-allowance plus `regression_pct` on the primary mean E2E or fixed-period goodput.
-Every gain must also be unreachable after including previous repetitions,
-the optimistic bound for this one and ideal future repetitions under the
-declared mean or median. Unsupported bounds produce no observation.
+allowance plus `regression_pct` on mean E2E or fixed-period goodput.
+For the geometric mean rate, unobserved kinds have no positive latency floor.
+Record an observation only when a per-kind latency cap against the parent
+would still be exceeded with all remaining work assigned zero latency.
+For direct E2E or goodput objectives, every gain must be unreachable after
+including previous repetitions, the optimistic bound for this one and ideal
+future repetitions under the declared mean or median. Unsupported bounds
+produce no observation.
 
 For precision, `stop="observe"` records a trigger and continues. With
 `stop="enforce"`, only a confirmed precision violation can stop dispatch
