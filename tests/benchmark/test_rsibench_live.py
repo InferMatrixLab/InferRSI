@@ -28,6 +28,13 @@ def update(path, **fields):
     write(path, json.loads(path.read_bytes()) | fields)
 
 
+def record_accuracy(verifier, accuracy, **fields):
+    gate = {"accuracy": accuracy}
+    write(verifier / "gate-result.json", gate)
+    update(verifier / "benchmark-summary.json", gate=gate)
+    update(verifier / "reward.json", gate_accuracy=accuracy, **fields)
+
+
 def arguments(tmp_path):
     return Namespace(external_action="run", suite=lite.SUITE, mode="agent", task=TASK,
                      agent="codex", model="example", inferrsi_plugin=tmp_path / "plugin",
@@ -193,6 +200,7 @@ def make_trial(tmp, task, step, *, changed="engine.py"):
                    task_checksum="checksum", model="example", calls_sha256=evidence.digest(calls),
                    engine_repo="/work/engine", launch_sha256="original",
                    baseline_policy="reuse_resources", baseline_source="test", baseline_throughput=2,
+                   accuracy_rule=dict(center=0.8, tolerance=0.05, comparison="lower_bound"),
                    harbor_scores=dict(performance_score=1, reward=1, sol_score=0.5,
                                       sol_score_valid=1),
                    full_window_sec=60, runtime_sha256="runtime", files=evidence.fingerprints(trial))
@@ -213,7 +221,7 @@ def test_receipt_bound_to_one_trial(tmp_path, task, step):
         step_index=0, tool_index=0)
     assert "SYNTHETIC_PRIVATE_TRACE" not in json.dumps(result)
     reward = p / "verifier/reward.json"
-    update(reward, reward=0, sol_score=0, accuracy_within_tolerance=0)
+    record_accuracy(p / "verifier", 0.5, reward=0, sol_score=0, accuracy_within_tolerance=0)
     wrong = evidence.inspect_trial(trial, receipt, calls)
     assert wrong["status"] == "graded" and wrong["evidence_error"] == "trial_mismatch"
     receipt.update(files=evidence.fingerprints(trial))

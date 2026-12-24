@@ -8,7 +8,7 @@ import pytest
 
 from inferrsi.benchmark.external import rsibench_infra as lite
 from inferrsi.benchmark.external import rsibench_trial as evidence
-from tests.benchmark.test_rsibench_live import TASK, make_trial, update, write
+from tests.benchmark.test_rsibench_live import TASK, make_trial, record_accuracy, update, write
 
 
 def _output(path, *, step=True, task=TASK, job_id="job", trial_id="trial"):
@@ -144,7 +144,8 @@ def test_matching_non_successes_are_not_conflicts(original, tmp_path, case, stat
     work = original / "private"
     trial = work / "jobs/trial"
     if case == "zero":
-        update(_reward(original), reward=0, sol_score=0, accuracy_within_tolerance=0)
+        record_accuracy(_reward(original).parent, 0.5, reward=0, sol_score=0,
+                        accuracy_within_tolerance=0)
         scores = json.loads((work / "receipt.json").read_bytes())["harbor_scores"]
         scores.update(reward=0, sol_score=0)
         update(work / "receipt.json", files=evidence.fingerprints(trial), harbor_scores=scores)
