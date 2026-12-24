@@ -21,9 +21,16 @@ BASELINE_BYTES = {
     "source": 5_934_508, "derived": 7_753_128, "fixtures": 936_540,
     "evidence": 23_833_029, "external": 127_714_219, "installed": 25_145_279,
 }
-# Fixed ceilings for the first cutover. Recheck before switching and at first release.
+# Fixed ceilings. Recheck before switching and at first release.
+# Fixtures and evidence match verified totals at 3175dfa8, after #1790 moved
+# evidence/ to trace/evidence/; raised under #1519.
 # https://github.com/InferMatrixLab/InferRSI/issues/1393#issuecomment-7668682255
-LIMITS = {**BASELINE_BYTES, "source": 6_136_225, "fixtures": 987_224}
+LIMITS = {
+    **BASELINE_BYTES,
+    "source": 6_136_225,
+    "fixtures": 1_509_730,
+    "evidence": 24_506_434,
+}
 
 
 @dataclass
