@@ -77,6 +77,207 @@ def diagnose(root, capsys):
     capsys.readouterr()
 
 
+_RESEARCH_HOST_FLAGS = (
+    "INFERRSI_AGENT_GUIDANCE", "INFERRSI_AGENT_TRACE", "INFERRSI_AGENT_TASK_DELEGATION",
+    "INFERRSI_AGENT_ISOLATED",
+)
+
+
+@pytest.mark.parametrize("missing", [*_RESEARCH_HOST_FLAGS, None])
+def test_manager_checks_research_host_before_creation(task, tmp_path, monkeypatch, missing):
+    from inferrsi.knowledge.ranking_policy import managed_ranking_policy
+
+    for key in _RESEARCH_HOST_FLAGS:
+        monkeypatch.setenv(key, "1")
+    monkeypatch.delenv("INFERRSI_AGENT_DRAFT_ISOLATED", raising=False)
+    root = tmp_path / "research"
+    request = manager.StartBenchmarkSession(
+        session=root, task=task.name, evaluation_args="", condition="synthetic-research",
+        rounds=3, max_minutes=5, evaluation_timeout_seconds=15, research_subagents=True,
+    )
+    start = partial(manager.run_session, request, task_source=task,
+                    ranking_policy_for=managed_ranking_policy,
+                    assess_packaged=executor.assess_packaged_task)
+    if missing:
+        monkeypatch.delenv(missing)
+        with pytest.raises(ValueError, match="--research-subagents"):
+            start()
+        assert not root.exists()
+    else:
+        start()
+        plan, _, _ = manager.read_session_records(root)
+        assert plan["research_subagents"] is True
+        assert "candidate_subagents" not in plan
+
+
+def test_research_subagents_require_host_at_start_and_status(task, tmp_path, capsys, monkeypatch):
+    root = tmp_path / "research"
+    start = ["session", "start", "benchmark", task.name, "--session", str(root),
+             "--rounds", "3", "--max-minutes", "5", "--evaluation-timeout-seconds", "15",
+             "--condition", "synthetic-research", "--evaluation-args", "", "--research-subagents"]
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TASK_DELEGATION", "1")
+    monkeypatch.delenv("INFERRSI_AGENT_ISOLATED", raising=False)
+    with pytest.raises(SystemExit) as error:
+        main(start)
+    assert error.value.code == 2
+    assert "explicit host permission" in capsys.readouterr().err
+    assert not (root / "plan.json").exists()
+    monkeypatch.setenv("INFERRSI_AGENT_ISOLATED", "1")
+    assert main(start) == 0
+    assert json.loads((root / "plan.json").read_bytes())["research_subagents"] is True
+    assert "before_wait" not in json.loads(capsys.readouterr().out)["agent_guidance"]
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+    assert main(["session", "status", "--session", str(root)]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["agent_guidance"]["before_wait"]["delegation"]["scope"] == "read_only_research"
+    assert "delegation" not in view["receipt"]
+    events = [json.loads(line) for line in (root / "agent_trace.jsonl").read_bytes().splitlines()]
+    assert events[-1]["constraints"]["research_scope"] == "analysis_and_knowledge"
+    before = (root / "state.json").read_bytes()
+    monkeypatch.delenv("INFERRSI_AGENT_TASK_DELEGATION")
+    assert main(["session", "status", "--session", str(root)]) == 0
+    revoked = json.loads(capsys.readouterr().out)["agent_guidance"]["before_wait"]
+    assert not revoked["delegation_allowed"] and "delegation" not in revoked
+    assert (root / "state.json").read_bytes() == before
+
+
+def test_opted_in_cli_and_dashboard_share_report(session, capsys, monkeypatch):
+    from inferrsi.apps.views.agent_trace import agent_trace_report
+    from inferrsi.apps.views.dashboard import dashboard_snapshot, render_dashboard
+
+    before = (session / "state.json").read_bytes()
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    assert main(["session", "status", "--session", str(session)]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["receipt"]["state"] == "active"
+    assert "agent_guidance" not in view["receipt"]
+    assert "before_wait" in view["agent_guidance"]
+    assert view["agent_guidance"]["before_wait"]["evaluation_window"]["sample_count"] == 0
+    assert view["agent_guidance"]["skill_reference"] == "references/agent-trace.md"
+    assert (session / "state.json").read_bytes() == before
+    decision = ["--session", str(session), "--work-id", "audit"]
+    assert main(["trace", "decision", *decision, "--task", "analysis", "--action", "local",
+                 "--reason", "layout_check"]) == 0
+    capsys.readouterr()
+    receipt = submit(session, 2, capsys)
+    assert receipt["receipt"]["completed_rounds"] == 1
+    forecast = receipt["agent_guidance"]["before_wait"]["evaluation_window"]
+    assert forecast["sample_count"] == 1 and forecast["remaining_seconds"] is None
+    observed = receipt["receipt"]["latest_observation"]
+    assert forecast["typical_seconds"] == observed["elapsed_seconds"]
+    assert b"agent_guidance" not in (session / "state.json").read_bytes()
+    report = agent_trace_report(session)
+    assert report["guidance"] and report["decisions"][0]["reason"] == "layout_check"
+    snapshot = dashboard_snapshot(session)
+    assert "agent_trace" not in snapshot["data"]
+    case = snapshot["case_review"]["cases"][0]
+    assert case["extensions"]["agent_trace"] == report
+    saved = json.loads((session / "trace/trace.json").read_bytes())["cases"][0]
+    assert saved["extensions"]["agent_trace"] == report
+    assert report["calls"][-1]["end"] and not report["issues"].get("unpaired_cli")
+    assert "layout_check" in (session / "trace/dashboard.html").read_text(encoding="utf8")
+    assert "layout_check" not in (session / "trace/feedback.json").read_text(encoding="utf8")
+    html = render_dashboard(snapshot)
+    assert 'data-page="activity"' in html and 'id="agent-observations"' not in html
+    assert "layout_check" in html
+    monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE")
+    assert "layout_check" not in render_dashboard(snapshot)
+    assert main(["session", "status", "--session", str(session)]) == 0
+    legacy = json.loads(capsys.readouterr().out)
+    assert "agent_guidance" not in legacy and legacy["completed_rounds"] == 1
+    original = dashboard_snapshot(session)
+    assert "agent_trace" not in original["data"]
+    assert "agent_trace" not in original["case_review"]["cases"][0]["extensions"]
+    assert "layout_check" not in render_dashboard(original)
+    before_trace = (session / "agent_trace.jsonl").read_bytes()
+    assert submit(session, 3, capsys)["completed_rounds"] == 2
+    assert (session / "agent_trace.jsonl").read_bytes() == before_trace
+
+
+def test_optional_activity_failure_preserves_case_and_feedback(session, capsys, monkeypatch):
+    from inferrsi.apps.views import agent_trace, trace_review
+    from inferrsi.apps.views.dashboard import dashboard_snapshot
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+
+    def unavailable(root):
+        raise OSError("optional journal unavailable")
+
+    monkeypatch.setattr(agent_trace, "agent_trace_report", unavailable)
+    submit(session, 2, capsys)
+    case = dashboard_snapshot(session)["case_review"]["cases"][0]
+    assert case["coverage"]["attempts"] == 1 and "agent_trace" not in case["extensions"]
+    assert case["feedback"]["attempts"] == 1
+    monkeypatch.setattr(trace_review, "MAX_BYTES", 100_000)
+    monkeypatch.setattr(agent_trace, "agent_trace_report", lambda root: {"label": "a" * 110_000})
+    submit(session, 3, capsys)
+    saved = json.loads((session / "trace/trace.json").read_bytes())["cases"][0]
+    assert saved["coverage"]["attempts"] == 2 and "agent_trace" not in saved["extensions"]
+
+
+def test_reassess_inside_original_benchmark_call(session, capsys, monkeypatch):
+    from inferrsi.harness.records import agent_trace
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    first = submit(session, 2, capsys)
+    expected = first["receipt"]["latest_observation"]["elapsed_seconds"]
+    execute = executor.execute_ordinary
+    checkpoints = []
+
+    def while_pending(root, directory, plan, deadline):
+        for work in ("review", "draft"):
+            args = ["--session", str(root), "--work-id", work, "--span-id", work]
+            assert main(["trace", "span-start", *args, "--actor", "main"]) == 0
+            capsys.readouterr()
+            assert main(["trace", "span-end", *args, "--status", "ok"]) == 0
+            checkpoints.append(json.loads(capsys.readouterr().out))
+        return execute(root, directory, plan, deadline)
+
+    monkeypatch.setattr(executor, "execute_ordinary", while_pending)
+    second = submit(session, 3, capsys)
+    assert second["receipt"]["completed_rounds"] == len(checkpoints) == 2
+    for result in checkpoints:
+        assert result["receipt"].keys() == {"event_id", "time"}
+        hint = result["agent_guidance"]
+        assert hint["attempt_id"] == second["agent_guidance"]["attempt_id"]
+        assert hint["before_wait"]["evaluation_window"]["typical_seconds"] == expected
+        assert hint["before_wait"]["delegation_allowed"] is False
+        assert "suggestions" not in hint["before_wait"]
+    events, invalid = agent_trace.read_events(session)
+    assert not invalid and sum(e.get("action") == "span_end" for e in events) == 2
+    assert (session / "calls.log").read_text().splitlines() == ["2", "3"]
+
+
+def test_trace_links_real_benchmark_process_without_claiming_unobserved_work(
+    session, capsys, monkeypatch,
+):
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    assert main([
+        "trace", "decision", "--session", str(session), "--work-id", "draft",
+        "--task", "candidate", "--action", "local", "--reason", "single_change",
+    ]) == 0
+    capsys.readouterr()
+    submit(session, 2, capsys)
+    before = (session / "state.json").read_bytes()
+    assert main(["trace", "report", "--session", str(session)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["call_counts"] == {"benchmarks session round": 1}
+    assert report["decision_counts"] == {"local": 1}
+    assert report["issues"] == {}
+    window, = report["experiments"]
+    assert window["source"].endswith("execution/launch-task.json")
+    assert report["overlap"]["experiment_seconds"] > 0
+    assert report["overlap"]["work_overlap_seconds"] is None
+    assert (session / "state.json").read_bytes() == before
+
+
 def test_campaign_trace_contains_one_complete_object_per_round(session, capsys):
     steps = diagnosis_steps()
     source = session.parent / "steps.json"
@@ -1322,7 +1523,11 @@ def recovery_corpus(monkeypatch):
     return source
 
 
-def test_catalog_connects_directory_citation_to_candidate_round(session, capsys, recovery_corpus):
+@pytest.mark.parametrize("trace", ["0", "1"])
+def test_catalog_connects_directory_citation_to_candidate_round(
+    session, capsys, recovery_corpus, monkeypatch, trace,
+):
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", trace)
     assert main(["plugin", "capabilities", "--json"]) == 0
     actions = {row["id"]: row for row in json.loads(capsys.readouterr().out)["cli_actions"]}
 
@@ -1347,6 +1552,15 @@ def test_catalog_connects_directory_citation_to_candidate_round(session, capsys,
     candidate = session / "work/candidate.py"
     candidate.write_text("FACTOR = 2\n", encoding="utf-8")
     result = invoke("candidate.evaluate", PATH=str(candidate), TEXT="Test factor 2", RECEIPT=ref)
+    if trace == "1":
+        assert "before_wait" in result["agent_guidance"]
+        result = result["receipt"]
+        assert main(["trace", "report", "--session", str(session)]) == 0
+        assert json.loads(capsys.readouterr().out)["call_counts"] == {
+            "knowledge directory": 1, "knowledge cite": 1, "session round": 1,
+        }
+    else:
+        assert not (session / "agent_trace.jsonl").exists()
     assert result["latest_observation"]["knowledge_refs"] == [ref]
 
 
@@ -1697,6 +1911,48 @@ def test_citation_recovers_after_process_exit(
     assert main([*round_arguments(session, 2)[1:], "--knowledge-ref", ref["path"]]) == 0
     receipt = json.loads(capsys.readouterr().out)
     assert receipt["latest_observation"]["knowledge_refs"] == [ref["path"]]
+
+
+@pytest.mark.parametrize("local, managed", [
+    pytest.param([], [], id="short"),
+    pytest.param(["knowledge"], ["knowledge"], id="namespaced"),
+    pytest.param(["plugin", "invoke", "standalone_local"],
+                 ["plugin", "invoke", "session_bound"], id="plugin"),
+])
+def test_knowledge_trace_requires_explicit_session(session, capsys, monkeypatch, local, managed):
+    from inferrsi.apps.views.agent_trace import agent_trace_report
+
+    monkeypatch.chdir(session)
+    monkeypatch.setenv("INFERRSI_AUTO_TRACE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    monkeypatch.setenv("INFERRSI_TRACE_WORK_ID", "check")
+    assert main(["trace", "decision", "--session", str(session), "--work-id", "check",
+                 "--task", "knowledge", "--action", "local", "--reason", "audit"]) == 0
+    capsys.readouterr()
+
+    def find_and_read(*scope):
+        prefix = managed if scope else local
+        assert main([*prefix, "find", "cache per-step masks ran out of device memory",
+                     "--no-external", "--limit", "1", "--json", *scope]) == 0
+        hit, = json.loads(capsys.readouterr().out)["items"]
+        read = hit["read_args"]
+        assert ("--session" in read) == bool(scope)
+        assert main([*prefix, *read]) == 0
+        assert json.loads(capsys.readouterr().out)["content"]
+
+    before = _session_hashes(session)
+    find_and_read()
+    assert _session_hashes(session) == before
+    find_and_read("--session", str(session))
+    after = _session_hashes(session)
+    find_and_read()
+    assert _session_hashes(session) == after
+    report = agent_trace_report(session)
+    assert report["call_counts"] == {"find": 1, "read": 1}
+    assert all(c["work_id"] == "check" and c["status"] == "ok" for c in report["calls"])
+    saved = json.loads((session / "trace/trace.json").read_bytes())["cases"][0]
+    assert saved["extensions"]["agent_trace"] == report
 
 
 def test_knowledge_delivery_is_retained_and_bound_to_round(session, capsys):

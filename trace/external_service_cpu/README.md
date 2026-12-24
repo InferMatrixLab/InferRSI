@@ -37,7 +37,9 @@ python external_service_cpu/prepare.py another-new-directory
 ```
 
 Use `prepare.py --fixed-requests another-new-directory` to select the separate
-v2 fixed-request protocol. The prepared evaluation configuration freezes each
+v2 fixed-request protocol. Baseline, candidate and final runs must use the same
+number of repetitions so each round has a matching reference.
+The prepared evaluation configuration freezes each
 scenario's request IDs, groups, timing unit and nearest-rank P95 rule. Each
 measured repetition returns an outcome and duration for every planned ID.
 Warmup output does not enter the calculation.

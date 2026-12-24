@@ -10,7 +10,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ...evaluator.reference_guard import validate_reference_guard
-from ...evaluator.service_requests import FIXED_REQUEST_SCHEMA, validate_fixed_requests
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, private_git_environment, retain, stage_frozen_inputs
@@ -170,10 +169,25 @@ def validate_service_conditions(conditions):
     service_io.no_fingerprints(conditions)
 
 
+def cold_device(settings):
+    """A single attempt must own the device across the probe-to-service restart."""
+    if "cold_device_lease" not in settings:
+        return None
+    device = settings["cold_device_lease"]
+    if not isinstance(device, str) or not device.strip():
+        raise ValueError("Expected a cold device lease identity")
+    for name in ("box_zygote", "box_resident"):
+        option = settings.get(name)
+        if not isinstance(option, dict) or option.get("enabled") is not False:
+            raise ValueError(f"Cold device precheck requires explicit {name} opt-out")
+    return device
+
+
 def validate_service_settings(
     settings, *, new_campaign=False, staged=False, require_reference_guard=False,
 ):
     service_io.no_fingerprints(settings)
+    cold_device(settings)
     if "reference_guard" in settings:
         validate_reference_guard(settings["reference_guard"], allow_disabled_without_intake=True)
     elif require_reference_guard:
@@ -182,9 +196,9 @@ def validate_service_settings(
         if not isinstance(settings.get(name), dict):
             raise ValueError(f"{name} must be an explicit object")
     version = settings.get("schema_version")
-    if type(version) is not int or version not in (1, FIXED_REQUEST_SCHEMA):
+    if type(version) is not int or version not in (1, service_io.FIXED_REQUEST_SCHEMA):
         raise ValueError("Unsupported service evaluation schema_version")
-    fixed = version == FIXED_REQUEST_SCHEMA
+    fixed = version == service_io.FIXED_REQUEST_SCHEMA
     if fixed and (staged or "staged_evaluation" in settings or "screening" in settings):
         raise ValueError("Fixed requests require ordinary service evaluation without screening")
     if not isinstance(settings.get("protocol_id"), str) or not settings["protocol_id"].strip():
@@ -228,6 +242,9 @@ def validate_service_settings(
             raise ValueError(f"Nonnegative {role} warmups required")
         if config["warmups"] == 0 and not config.get("warmup_reason"):
             raise ValueError("Explain why no warmup is necessary")
+    if fixed and any(sampling[r]["repetitions"] != sampling["baseline"]["repetitions"]
+                     for r in ("candidate", "final")):
+        raise ValueError("Fixed requests require equal baseline, candidate and final repetitions")
     scenarios = settings.get("scenarios")
     if not isinstance(scenarios, list) or not scenarios:
         raise ValueError("Declare scenarios")
@@ -245,7 +262,7 @@ def validate_service_settings(
             raise ValueError("Declare scenario workload, request and success counts")
         ids.append(item["id"])
         if fixed:
-            validate_fixed_requests(item)
+            service_io.validate_fixed_requests(item)
     if len(set(ids)) != len(ids):
         raise ValueError("Duplicate scenario")
     objectives = settings.get("objectives")

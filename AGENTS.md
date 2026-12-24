@@ -4,7 +4,7 @@ Coding agents (Cursor, Codex, Claude, etc.) should treat this file as the **entr
 
 ## What this repo is
 
-**InferRSI** is InferMatrixLab’s canonical home for a **portable RSI / evidence-driven scaffold**. Work is organized as **SIAS**: harness × model × infra planes of the system being optimized, with runnable examples and a first-class `evidence/` tree. InferRSI's own code lives under `src/inferrsi/` (rename on copy) in four cores: Knowledge, Harness, Benchmark and Apps.
+**InferRSI** is InferMatrixLab’s canonical home for a **portable RSI / evidence-driven scaffold**. Work is organized as **SIAS**: harness × model × infra planes of the system being optimized, with runnable examples and a first-class `trace/evidence/` tree. InferRSI's own code lives under `src/inferrsi/` (rename on copy) in four cores: Knowledge, Harness, Benchmark and Apps.
 
 This entry contract is portable for derived scaffolds. The repository itself is the maintained workbench: delivering an independent engine uses the [engine delivery template](docs/template/README.md) and does not copy or depend on this runtime. Route your task: modify InferRSI via [contributing](docs/contributing.md); run experiments via [quickstart](docs/quickstart.md); find any CLI/Python operation via the [operation guide](docs/guides/operations.md).
 
@@ -72,20 +72,23 @@ Parameterized or manual acceptance runs are issue-scoped; they are not the defau
 - **Freeze gates before search** — checklist and `validator/` locked in `plan/` before Phase 3 candidate experiments ([validation levels](docs/contributing.md#validation-levels)).
 - **One plane per campaign step** — change only the declared SIAS plane of the target system per step: `harness` | `model` | `infra`. These planes are not InferRSI packages.
 - **Emit RunSpec snapshots** — record repo × revision × backend × device × model × scenario (`contracts/runspec.py`, campaign `plan/`).
-- **Evaluator + evidence win** — never treat agent narrative as `PASS`; verdicts follow frozen gates and `evidence/<campaign-id>/` artifacts.
+- **Evaluator + evidence win** — never treat agent narrative as `PASS`; verdicts follow frozen gates and `trace/evidence/<campaign-id>/` artifacts.
 
 ## Issues, claims and evidence
+
+In older Skills, read repository-relative `evidence/` paths as `trace/evidence/`
+for this checkout. Keep paths at pinned revisions and run-local output paths unchanged.
 
 - Open or update an **acceptance issue before claiming `PASS`** (or publishing numbers). Cite **acceptance issues + pinned SHAs** in downstream text.
 - Do **not** invent thresholds, gain or quality bars in the tree; pins and numeric gates stay **issue-scoped** only.
 - **Public wording only after `PASS`** — follow [evidence and claim rules](docs/contributing.md#evidence-and-claims) (including external demo scope); until then, label unverified or `INCONCLUSIVE`.
-- Use [cite-check-downstream-pr](src/inferrsi/knowledge/data/skill_library/workflows/governance/cite-check-downstream-pr/SKILL.md) and [competitor-scan](src/inferrsi/knowledge/data/skill_library/workflows/research/competitor-scan/SKILL.md) as **operators**, not campaign scripts (no pins in skill bodies).
+- Use [cite-check-downstream-pr](src/inferrsi/knowledge/data/skill_library/workflows/governance/cite-check-downstream-pr/SKILL.md) as an **operator**, not a campaign script (no pins in skill bodies).
 
 Verdicts are **`PASS`**, **`FAIL`**, or **`INCONCLUSIVE`** only (`src/inferrsi/contracts/claim.py`). A public **`PASS`** requires:
 
 1. Pinned baseline and candidate revisions (in the issue, cited in results)
 2. Validators **frozen** before candidate search (`validator/` + gate checklist in `plan/`)
-3. A complete evidence tree under `evidence/<campaign-id>/` ([layout](evidence/README.md)): `plan/`, `results/`, `patch/`, `validator/`
+3. A complete evidence tree under `trace/evidence/<campaign-id>/` ([layout](trace/evidence/README.md)): `plan/`, `results/`, `patch/`, `validator/`
 
 Agents and human reviewers **clear** work only with artifacts—not vibes. Green draft/ready CI does not imply campaign `PASS`.
 

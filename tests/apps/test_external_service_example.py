@@ -1,30 +1,20 @@
 """CPU integration of the relocatable external-service walkthrough."""
 
 import json
-import sys
+import runpy
 from pathlib import Path
 
 import pytest
 
-from inferrsi.harness.executor import service_revision
-from tests.fixtures.target_review import service_review
+from inferrsi.harness.executor.serving._plan import validate_service_settings
+from tests.fixtures.target_review import functional_cpu_calibration
 from tests.repository import check_external_service_example as checker
-
-
-def functional_calibration(root, protocol):
-    config = json.loads((root / "evaluation.json").read_text(encoding="utf-8"))
-    revision = service_revision(root / "project", ["config.json"])
-    return Path(service_review(
-        root / "session", config["conditions"], revision, config, protocol,
-        python=getattr(sys, "_base_executable", sys.executable), evaluation_prefix=[],
-        attainable_value=25,
-    ))
 
 
 @pytest.mark.parametrize("fixed_requests", [False, True], ids=["v1", "fixed-requests-v2"])
 def test_external_service_walkthrough(tmp_path, fixed_requests):
     example = Path(__file__).resolve().parents[2] / "trace/external_service_cpu"
-    result = checker.verify(tmp_path, example, calibrate=functional_calibration,
+    result = checker.verify(tmp_path, example, calibrate=functional_cpu_calibration,
                             fixed_requests=fixed_requests)
     assert result["cancelled_owned_cleanup_verified"] is True
 
@@ -48,7 +38,7 @@ def test_precheck_crash_does_not_pass_as_functional_rejection(tmp_path, monkeypa
     monkeypatch.setattr(checker, "commit", break_precheck)
     example = Path(__file__).resolve().parents[2] / "trace/external_service_cpu"
     with pytest.raises(AssertionError):
-        checker.verify(tmp_path, example, calibrate=functional_calibration)
+        checker.verify(tmp_path, example, calibrate=functional_cpu_calibration)
     session = tmp_path / "rejected/session"
     (execution,) = session.rglob("execution/execution.json")
     record = json.loads(execution.read_text(encoding="utf-8"))
@@ -71,3 +61,18 @@ def test_other_prelaunch_failure_with_cleanup_is_not_functional_rejection(tmp_pa
     assert not list(tmp_path.rglob("service.json"))
     with pytest.raises(AssertionError):
         checker.assert_precheck_rejection(tmp_path)
+
+
+@pytest.mark.parametrize("role", ["baseline", "candidate", "final"])
+@pytest.mark.parametrize("fixed", [False, True])
+def test_unequal_repetitions_require_v1(tmp_path, role, fixed):
+    example = Path(__file__).resolve().parents[2] / "trace/external_service_cpu"
+    prepare = runpy.run_path(str(example / "prepare.py"))["prepare"]
+    root = prepare(tmp_path / "example", with_calibration=False, fixed_requests=fixed)
+    settings = json.loads((root / "evaluation.json").read_text(encoding="utf-8"))
+    settings["sampling"][role]["repetitions"] = 2
+    if fixed:
+        with pytest.raises(ValueError, match="equal baseline, candidate and final repetitions"):
+            validate_service_settings(settings)
+    else:
+        validate_service_settings(settings)

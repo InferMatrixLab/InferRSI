@@ -135,7 +135,9 @@ def test_admission_rechecked_without_running_device(tmp_path, monkeypatch, chang
         durable_write_json(directory / "static-cancellation.json", {
             "attempt_id": "a" if change == "queued_cancel" else "other", "at": time.time(),
         })
-    durable_write_json(directory / device.TICKET, {"submitted_at": time.time() - 2})
+    durable_write_json(directory / device.TICKET, {
+        "submitted_at": time.time() - 2, "preparation_seconds": 0.125,
+    })
     if change == "invalid_cancel":
         with pytest.raises(ValueError, match="does not match"):
             device.allocated(tmp_path, "attempt", "a")
@@ -145,6 +147,8 @@ def test_admission_rechecked_without_running_device(tmp_path, monkeypatch, chang
     result = device.measurement(tmp_path, "a", pc["snapshot_id"])["evidence"]
     expected = {"queued_expiry": "timeout", "queued_cancel": "cancelled"}
     assert result["status"] == expected.get(change, "input_changed")
+    assert result["preparation_seconds"] == 0.125
+    assert result["queue_seconds"] >= 2
     assert result["device_executed"] is False
     assert (work / "started.json").exists() == (change == "snapshot_changed")
 

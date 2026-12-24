@@ -1,7 +1,8 @@
 """Paired comparison rules over normalized retained facts; no execution or I/O."""
 
 import math
-import statistics
+
+from .summary import median_ratio, paired_ratio
 
 DEFAULT_TASKS = ("qwen21-denoise-npu", "moe-forward-npu")
 DEFAULT_POLICY = {
@@ -45,22 +46,17 @@ def _factor(on, off, metric):
     if metric == "tokens" and (type(on) is not int or type(off) is not int):
         return None
     if metric == "tokens" and on == off == 0:
-        return 1.0
+        return paired_ratio(1, 1)
     if on <= 0 or off <= 0:
         return None
-    try:
-        value = math.exp(math.log(on) - math.log(off) if metric == "speedup"
-                         else math.log(off) - math.log(on))
-    except (ValueError, OverflowError):
-        return None
-    return value if math.isfinite(value) and value > 0 else None
+    return paired_ratio(on, off) if metric == "speedup" else paired_ratio(off, on)
 
 
 def _direction(factor, tolerance):
     # Reciprocal bounds make swapping on/off symmetric. Tolerance is a relative
     # neutral band, not a significance test or an acceptance threshold.
-    log_factor, band = math.log(factor), math.log1p(tolerance)
-    return 1 if log_factor > band else -1 if log_factor < -band else 0
+    upper = 1.0 + tolerance
+    return 1 if factor > upper else -1 if factor < 1 / upper else 0
 
 
 def _median(values):
@@ -229,8 +225,7 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
         for metric in METRICS:
             observed = [pair["metrics"][metric] for pair in eligible
                         if pair["metrics"][metric]["factor"] is not None]
-            factor = (math.exp(statistics.median(math.log(row["factor"]) for row in observed))
-                      if observed else None)
+            factor = median_ratio(row["factor"] for row in observed) if observed else None
             direction = (_direction(factor, policy["tolerances"][metric])
                          if factor is not None else None)
             metrics[metric] = {
@@ -256,6 +251,10 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
                           ),
                           "gaps": gaps})
         all_signs.extend(signs)
+    for pair in pairs:
+        for metric in pair["metrics"].values():
+            if metric["factor"] is not None:
+                metric["factor"] = float(metric["factor"])
     complete = all(row["conclusion"]["kind"] != "insufficient_evidence" for row in task_rows)
     kind = _kind(all_signs, complete)
     return {
@@ -270,6 +269,34 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
             "missing_trials": len(tasks) * repeats * 2 - len(trials),
         },
         "pairs": pairs,
+    }
+
+
+def final_performance(benchmark_metrics: dict, policy: dict) -> dict:
+    """Describe each task's complete final ratio independently of efficiency."""
+    policy = validate_policy(policy)
+    tolerance = policy["tolerances"]["speedup"]
+    minimum = policy["minimum_pairs"]
+    rows = []
+    for task in benchmark_metrics["tasks"]:
+        ratio = task["metrics"]["performance_benefit_ratio"]
+        value = ratio["value"]
+        count = ratio["eligible_pairs"]
+        reasons = list(ratio["missing_reasons"])
+        if count < minimum:
+            reasons.append("minimum_pairs_not_met")
+        direction = None
+        if value is not None and count == ratio["planned_pairs"] and not reasons:
+            direction = _direction(value, tolerance)
+        rows.append({
+            "task": task["task"], "value": value, "direction": direction,
+            "eligible_pairs": count, "planned_pairs": ratio["planned_pairs"],
+            "missing_reasons": reasons,
+        })
+    return {
+        "inference": "descriptive_only", "metric": "performance_benefit_ratio",
+        "treatment": benchmark_metrics["treatment"], "reference": benchmark_metrics["reference"],
+        "speedup_tolerance": tolerance, "minimum_pairs": minimum, "tasks": rows,
     }
 
 

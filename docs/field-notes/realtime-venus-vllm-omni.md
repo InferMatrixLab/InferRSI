@@ -131,7 +131,7 @@ on the same 38 audio/video units with speech synthesis disabled and greedy
 decoding. It also produced incorrect descriptions on the complex fixture.
 The adapted service used its default sampling, so these runs do not establish
 token parity or identify the cause of either model's wrong answers. The
-[functional summary](../../evidence/realtime-venus-day0/results/duplex-functional.json)
+[functional summary](../../trace/evidence/realtime-venus-day0/results/duplex-functional.json)
 retains the outputs and separates them from the prior managed performance round.
 
 Review subsequently found that the archived lifecycle script's gate could also
@@ -140,7 +140,7 @@ a historical observation, but that script cannot qualify a new run. The
 [revised probe](../../tools/experiments/realtime_venus_lifecycle.py) waits for matching cancel
 and input-clear acknowledgements, binds a new response to the fresh-input
 phase, and requires nonempty audio plus terminal `completed`. Its
-[replay instructions](../../evidence/realtime-venus-day0/validator/README.md)
+[replay instructions](../../trace/evidence/realtime-venus-day0/validator/README.md)
 distinguish offline regression coverage from the unperformed live-model rerun.
 
 ## Validation and experiment boundaries
@@ -209,7 +209,7 @@ quality gate and budget; freeze its protocol before measuring. Do not copy the
 exploratory latency threshold as an acceptance default for other hardware or
 service traffic.
 
-The [compact evidence bundle](../../evidence/realtime-venus-day0/README.md) retains
+The [compact evidence bundle](../../trace/evidence/realtime-venus-day0/README.md) retains
 the frozen measurement scripts and derived summary. The local original logs
 and managed source snapshots remain retained by the
 operator. They are not a published, independently downloadable archive; external

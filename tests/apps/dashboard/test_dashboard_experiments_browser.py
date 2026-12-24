@@ -670,6 +670,33 @@ def test_blank_configuration_renders_isolated_points_and_reason(
         page.close()
 
 
+def test_activity_tab_in_saved_and_native_case(session, capsys, monkeypatch, browser):
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    args = ["--session", str(session), "--work-id", "check"]
+    assert main(["trace", "decision", *args, "--task", "analysis", "--action", "local",
+                 "--reason", "compare_layout"]) == 0
+    capsys.readouterr()
+    submit(session, 2, capsys)
+    page = browser.new_page()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        for output in (session / "trace/dashboard.html", write_dashboard(session)):
+            page.goto(output.as_uri())
+            page.locator('nav [data-page="activity"]').click()
+            assert "compare_layout" in page.locator("#view").inner_text()
+            assert page.locator(".agentlane").count() == 1
+            page.locator('nav [data-page="search"]').click()
+            assert page.locator(".agentlane").count() == 0
+        monkeypatch.setenv("INFERRSI_AGENT_TRACE", "0")
+        page.goto(write_dashboard(session).as_uri())
+        assert page.locator('nav [data-page="activity"]').is_hidden()
+        assert not errors
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("live", [False, True])
 def test_managed_session_preserves_objective_and_token_chart(browser, session, capsys, live):
     submit(session, 2, capsys, usage={"input_tokens": 100, "output_tokens": 20})

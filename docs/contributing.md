@@ -39,7 +39,7 @@ it does not qualify a model or measure an accelerator.
 Run the [Codex Qwen-Image E2E case](e2e-qwen-image-codex.md) on a prepared
 Ascend A2 host to optimize the model and independently measure the delivered patch.
 
-Git treats recorded bundles under `evidence/` and `tests/fixtures/legacy/` as
+Git treats recorded bundles under `trace/evidence/` and `tests/fixtures/legacy/` as
 exact bytes (`-text`), so checkout and add do not normalize their line endings.
 The evidence README and reusable `_template/` remain ordinary LF text. This
 policy does not renormalize existing blobs or authorize edits to frozen files.
@@ -214,7 +214,7 @@ research spikes.
 ## Evidence and claims
 
 ```text
-evidence/<campaign-id>/
+trace/evidence/<campaign-id>/
   plan/        Hypothesis, RunSpec, frozen gates and environment
   results/     Metric summaries, complete trial index, archive references and rationale
   patch/       Candidate diff or exact revision pointer
@@ -222,7 +222,7 @@ evidence/<campaign-id>/
 ```
 
 Follow the [archiving contract](guides/evidence-archiving.md) and
-[bundle template](../evidence/_template/README.md). Keep large raw measurements,
+[bundle template](../trace/evidence/_template/README.md). Keep large raw measurements,
 logs, profiler data and generated inventories in versioned external archives.
 The campaign's `results/artifacts.json` owns metadata; index every attempt and
 retain executable replay and comparison criteria. Existing frozen evidence is
@@ -332,6 +332,14 @@ Keep the existing four lanes:
 | [Merge](../.github/workflows/ci-merge.yml) | Manifest check and lightweight CPU smoke on main |
 | [Nightly](../.github/workflows/ci-nightly.yml) | Scheduled lint/tests, evidence layout and label drift |
 
+On draft PRs the Ready workflow defers Φ-Bench grading, parallel pytest and
+both downstream full checks. Both wheel smoke tests still run as
+`draft-wheel-smoke`. Neither those jobs nor the skipped full checks publish
+the required `installed-package` or `full-check` names. PR references, knowledge
+checks and advisory hosts still run. Marking the PR ready starts a fresh run
+with both CPU grades, all pytest groups and both full checks. The same gates run
+for new commits on reviewable PRs, reopened reviewable PRs and merge groups.
+
 Ready CI builds the source distribution and wheel, installs the core wheel
 without extras in a fresh virtual environment, and runs
 `tests/repository/check_installed.py` outside the checkout with `PYTHONPATH` unset and Python
@@ -341,13 +349,35 @@ The ready test and installed-package jobs cover the declared minimum Python
 3.10 alongside Python 3.11. This matrix does not certify later Python releases
 or accelerator runtime compatibility.
 
-Ready runs parallel pytest in three module groups per Python version. Each
+Each required Ready `installed-package` job also grades the pinned Φ-Bench
+CPU task in parallel with the pytest shards. After the isolated wheel smoke
+step, the grader uses a separate development environment. Both Python
+versions must execute and pass the task. The combined job has a 40-minute
+timeout. A hard timeout can prevent upload of the grading artifacts.
+
+Ready runs parallel pytest in eight module groups per Python version.
+The [partition helper](../tests/repository/ready_shards.py) assigns whole files
+by sorted path. Each boundary starts the next group, even if the named file is
+renamed or removed. To rebalance, sum JUnit case times per module, take the
+median across recent runs of both interpreters, then cut the sorted list near
+equal cumulative weights. Check the busiest group on separate runs.
+
+Workers skip other groups' `test_*.py` files before import, then filter collected
+node IDs to cover custom file names. The reference collection has no filter
+for groups. Each
 `ready-pytest-<python>-parallel-<group>` artifact contains JUnit and log output,
 plus the finished node IDs on success. The two required `full-check` jobs wait
 for the entire matrix. Each compares its interpreter's reports with a fresh
 unsharded collection, rejects missing, repeated or misplaced items and runs the
 serial suite on its own runner. The separate architecture check remains advisory.
 This trades extra runner starts and collection work for shorter elapsed time.
+
+The reference collection and serial pass use native Python assertions with
+`PYTHONOPTIMIZE=0`. Both passes import the full suite, so enabling pytest's
+assertion rewriting in either one would rewrite every test module on the
+summary runner. Serial failures retain the traceback and explicit assertion
+messages. To see pytest's expanded comparisons, rerun `pytest -m serial`
+locally. Parallel workers keep the default assertion rewriting.
 
 The ready `host-compatibility` jobs on Windows and macOS are **advisory and
 non-blocking**. They continue to run the selected host tests and installed-wheel
@@ -414,7 +444,7 @@ lanes. Dependency drift and hardware qualification require their own evidence.
 
 When copying the repository, rename `src/inferrsi`, update package metadata,
 imports and tests, and keep the three module boundaries explicit. Copy the
-[evidence template](../evidence/_template/) for each campaign. Reuse portable
+[evidence template](../trace/evidence/_template/) for each campaign. Reuse portable
 [workflows](../src/inferrsi/knowledge/data/skill_library/workflows/) as workflow guidance; keep campaign pins out of them.
 
 For a standalone engine delivery, start with the
@@ -426,7 +456,7 @@ The engine owns implementation and recipes; catalog maintainers own collection,
 schema and website; the acceptance owner owns performance verdicts. Follow the
 template's copy, validation and catalog-registration steps. Missing hardware
 verification remains explicit. Workbench experiments use the
-[quickstart](quickstart.md) and [evidence template](../evidence/_template/);
+[quickstart](quickstart.md) and [evidence template](../trace/evidence/_template/);
 the four CI lanes retain their current roles.
 
 For feedback-coupled models, stochastic audio and streaming/graph experiments,

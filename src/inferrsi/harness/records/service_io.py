@@ -10,6 +10,7 @@ from .artifact_primitives import digest
 from .evidence import validate_quality_unit
 
 JSON_SIZE_LIMIT = 4 * 1024 * 1024
+FIXED_REQUEST_SCHEMA = 2
 LEGACY_PLAN_SCHEMA = 3
 ATTEMPT_PLAN_SCHEMA = 5
 _LEGACY_MODE = "service_reuse"
@@ -104,6 +105,24 @@ def screening_workload_id(plan: dict) -> str:
         "conditions": plan.get("conditions"),
         "evaluation_settings": plan.get("evaluation_settings"),
     })
+
+
+def validate_fixed_requests(scenario):
+    spec = scenario.get("fixed_requests")
+    if not isinstance(spec, dict) or set(spec) != {"manifest", "timing_unit", "percentile"}:
+        raise ValueError("Fixed requests require a manifest, timing unit and percentile rule")
+    if (spec["timing_unit"] not in ("s", "ms", "us", "ns")
+            or spec["percentile"] != "nearest_rank_p95"):
+        raise ValueError("Unsupported fixed-request timing unit or percentile rule")
+    manifest = spec["manifest"]
+    if (
+        not isinstance(manifest, dict)
+        or len(manifest) != scenario["requests"]
+        or any(not isinstance(key, str) or not key.strip()
+               or not isinstance(group, str) or not group.strip()
+               for key, group in manifest.items())
+    ):
+        raise ValueError("Fixed-request manifest must group every planned request ID")
 
 
 def finite_number(value):

@@ -361,6 +361,39 @@ independent final speedup, accepted/assessed steps and token coverage, followed
 by paired performance benefit and token consumption ratios. This versioned
 summary preserves the existing comparison conclusion and old factor directions.
 
+**Final performance** describes how each task's independently retested speedups
+compare. Read `final_performance.tasks[]` in the command output or JSON report.
+Its `value` is the task's complete `performance_benefit_ratio.value` from
+`benchmark_metrics`. The numerator is the treatment arm and the denominator
+is the reference arm. The report names both arms.
+
+| `direction` | Meaning for the treatment arm |
+| --- | --- |
+| `1` | Higher final speedup than the reference, beyond the frozen tolerance |
+| `0` | Within the inclusive reciprocal band from `1 / (1 + tolerance)` to `1 + tolerance` |
+| `-1` | Lower final speedup than the reference, beyond the frozen tolerance |
+| `null` | Insufficient evidence. Check `eligible_pairs`, `planned_pairs` and `missing_reasons` |
+
+Every planned pair must have comparable finals. Missing verification, mismatched
+environments or an unsupported metrics policy leave the direction unknown.
+If all finals are present but the planned count falls below `minimum_pairs`,
+the ratio stays visible with `minimum_pairs_not_met`. Neither `observed_only`
+nor the cross-task average supplies a direction.
+
+The performance ratio follows the versioned metric's `metrics_comparable` gate.
+For example, in a Knowledge comparison a host can report failure after a
+verified final. The final measurement can still be comparable while the
+trial is ineligible for efficiency. In `--focus inferrsi`, a trial gap
+also clears `metrics_comparable`. Check the trial gaps in either case.
+
+**Efficiency** uses pairs with every selected metric available. For example,
+two final ratios of 2 and 0.25 give a performance ratio of about 0.707 across
+both pairs. If tokens are selected and the second pair lacks usage, the speed
+factor in `assessment` is 2 from the one remaining joint pair. Its direction
+describes that subset only. Efficiency remains `insufficient_evidence`.
+The complete final result cannot establish a same-budget win or explain which
+search method caused the difference.
+
 **Campaign window overlap** shows whether the two selected attempts for each
 task and repeat have overlapping recorded campaign windows. The report uses the
 campaign start and settlement times. Touching windows are disjoint with zero
@@ -425,6 +458,16 @@ wall time or tokens. The default efficiency basis is final optimization speedup
 and actual campaign wall time; token usage is displayed separately. Add tokens
 to policy.metrics only with comparable whole-session observations. Tolerances
 are frozen relative neutral bands, not statistical significance tests.
+
+Efficiency and final performance use the same arithmetic on their respective
+pairs. For an odd count, the middle ratio supplies the factor. For an even
+count, the factor is the geometric mean of the two middle ratios. Benchmark
+retains their original operands through multiplication, so swapping the same
+two measurements between repeats gives exactly 1. The reported factor is
+neutral at both ends of the reciprocal band. For example, 2.1 versus 2 is
+neutral at a 5% tolerance in either arm order. No extra margin is added.
+Recomputing older reports can change the last digits of a ratio and correct
+a direction at a boundary. Historical reports remain unchanged.
 
 Conclusions distinguish observed improvement, no gain, regression, tradeoff and
 insufficient evidence. Missing/invalid declared pairs stay in denominators and

@@ -4,7 +4,7 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-from .evidence_archives import parse_json, safe_name
+from .evidence_archives import EVIDENCE_ROOT, parse_json, safe_name
 from .optimization_records import number, public_id, regular
 
 _FIELDS = {"schema_version", "case_id", "name", "kind", "entrypoint", "artifacts"}
@@ -56,6 +56,8 @@ def catalog(repo, tracked):
     """Enumerate only Git-tracked case directories. Never import their entry points."""
     directories = defaultdict(set)
     for path in tracked:
+        if path.startswith(EVIDENCE_ROOT + "/"):
+            continue  # The evidence inventory owns this subtree, including any case.json files.
         if path.startswith("trace/") and path.count("/") >= 2:
             _, case_id, name = safe_name(path).split("/", 2)
             if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", case_id):

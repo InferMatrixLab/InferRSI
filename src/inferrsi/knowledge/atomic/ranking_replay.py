@@ -117,6 +117,12 @@ def ranked_items(items: Iterable[Mapping]) -> list[dict]:
     return [_project_hit(item) for item in items]
 
 
+def _require_ranked(request):
+    if (request.get("search_mode") == "ripgrep"
+            or request.get("relevance_method") == "ripgrep-literal-v1"):
+        raise ValueError("An unranked ripgrep search cannot be replayed as a lexical ranking")
+
+
 def replay_find(binding: Mapping, corpus: Corpus, *,
                 pack: Callable[[list, RankingPolicy, int], Mapping] | None = None) -> dict:
     """Recompute the ranking, and optionally the delivery, bound in ``binding``.
@@ -132,6 +138,7 @@ def replay_find(binding: Mapping, corpus: Corpus, *,
     integrity is still verified and ``scoring_matches`` is returned as ``False``
     without attempting to rebuild the rule under the newer runtime version.
     """
+    _require_ranked(binding)
     missing = [name for name in BINDING_FIELDS if name not in binding]
     if missing:
         raise ValueError(f"Replay binding lacks {', '.join(missing)}")
@@ -194,6 +201,9 @@ def verify_replay(binding: Mapping, retained: Mapping, corpus: Corpus, *,
     state is ``reproduced`` only when the scoring version and corpus match and
     every checked rank, delivery and omission is identical.
     """
+    _require_ranked(retained)
+    if isinstance(retained.get("request"), Mapping):
+        _require_ranked(retained["request"])
     has_delivery = (
         binding.get("context_bytes") is not None
         or "delivered" in retained

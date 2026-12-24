@@ -33,6 +33,7 @@ from inferrsi.harness.records.atomic_json import atomic_write_json
 from inferrsi.knowledge.ranking_policy import managed_ranking_policy
 from tests.fixtures.campaign_intake import approved_start
 from tests.fixtures.diagnosis import diagnosis_args
+from tests.fixtures.l1_probe import finish_measurement
 from tests.fixtures.service_reuse import begin, call, settings
 from tests.fixtures.service_reuse import campaign as campaign  # noqa: F401
 from tests.fixtures.target_review import calibrated_request
@@ -148,6 +149,28 @@ def _start_benchmark_cli(task, root: Path, capsys, extra: list[str]):
     capsys.readouterr()
     assert main(diagnosis_args(root, "benchmarks", "session")) == 0
     capsys.readouterr()
+
+
+def test_multistage_benchmark_precision_uses_frozen_logical_path(tmp_path, capsys, monkeypatch):
+    task = _make_benchmark_task(tmp_path, monkeypatch)
+    root = tmp_path / "session"
+    path = "scheduler/policy.py"
+    policy = {"version": 1, "allow": [{"path": path, "setting": "quantization", "value": "awq"}]}
+    (task / "s0-precision.json").write_text(json.dumps(policy))
+    _start_benchmark_cli(task, root, capsys, [
+        "--candidate-pre-check", "multistage", "--candidate-target-path", path,
+    ])
+    candidate = root / "work/candidate.py"
+    for value, expected in [("awq", "PASS"), ("int4", "FAIL")]:
+        candidate.write_text(f"FACTOR = 2\nquantization = '{value}'\n")
+        assert main([
+            "benchmarks", "session", "round", "--session", str(root),
+            "--candidate", str(candidate), "--hypothesis", "Change weight storage",
+        ]) == 0
+        observation = json.loads(capsys.readouterr().out)["latest_observation"]
+        assert observation["pre_check"]["verdict"] == expected
+        assert (observation["execution"] is not None) == (expected == "PASS")
+        assert "S0_PRECISION" not in json.dumps(observation["pre_check"])
 
 
 @pytest.mark.parametrize(("marker", "interrupt"), [
@@ -488,6 +511,10 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
 
     def fake_l1_compile_fail(root, pending, l1_deadline, eval_deadline):
         directory = root / pending["path"]
+        atomic_write_json(directory / _l1_worker.ACCEPTED, {
+            "attempt_id": pending["attempt_id"], "snapshot_id": pending["pre_check"]["snapshot_id"],
+            "accepted_at": time.time(),
+        })
         receipt = {
             "attempt_id": pending["attempt_id"],
             "snapshot_id": pending["pre_check"]["snapshot_id"],
@@ -506,8 +533,7 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
                 "cleanup_verified": True,
             },
         }
-        atomic_write_json(directory / _l1_worker.FINISHED, receipt)
-        return "finished", receipt
+        return "finished", finish_measurement(root, directory, receipt)
 
     with monkeypatch.context() as hook:
         hook.setattr(_static_round, "scan_handoff", fake_handoff)
@@ -600,7 +626,9 @@ def _setup_service_classified_r3(service):
     (repo / "models/layer.py").write_text(
         "CONFIG = {'version': 'baseline', 'a': 100, 'b': 100, 'quality': 1}\n", encoding="utf-8",
     )
-    (repo / "engine.py").write_text("from models.layer import CONFIG\n", encoding="utf-8")
+    (repo / "engine.py").write_text(
+        "from models.layer import CONFIG\n", encoding="utf-8", newline="\n"
+    )
     for args in (
         ("add", "engine.py", "models/layer.py"),
         (
@@ -1112,8 +1140,7 @@ def test_service_cleanup_receipt_preserves_timely_finished_l1_fail(
                 "cleanup_verified": False,
             },
         }
-        atomic_write_json(directory / _l1_worker.FINISHED, receipt)
-        return "finished", receipt
+        return "finished", finish_measurement(root_dir, directory, receipt)
 
     downstream_called: list[str] = []
     with monkeypatch.context() as hook:
@@ -1347,6 +1374,10 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
 
     def late_fail_dispatch(root, pending, l1_deadline, eval_deadline):
         directory = root / pending["path"]
+        atomic_write_json(directory / _l1_worker.ACCEPTED, {
+            "attempt_id": pending["attempt_id"], "snapshot_id": pending["pre_check"]["snapshot_id"],
+            "accepted_at": time.time(),
+        })
         receipt = {
             "attempt_id": pending["attempt_id"],
             "snapshot_id": pending["pre_check"]["snapshot_id"],
@@ -1360,8 +1391,7 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
                 "precision_ok": False,
             },
         }
-        atomic_write_json(directory / _l1_worker.FINISHED, receipt)
-        return "finished", receipt
+        return "finished", finish_measurement(root, directory, receipt)
 
     with monkeypatch.context() as hook:
         hook.setattr(_l1_worker, "dispatch", late_fail_dispatch)
@@ -1429,6 +1459,11 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
         ]) == 0
         pending_cancel = json.loads(capsys.readouterr().out)["pending"]
     att_cancel = sess_cancel / pending_cancel["path"]
+    pc = json.loads((sess_cancel / "state.json").read_bytes())["pending"]["pre_check"]
+    atomic_write_json(att_cancel / _l1_worker.ACCEPTED, {
+        "attempt_id": pending_cancel["attempt_id"], "snapshot_id": pc["snapshot_id"],
+        "accepted_at": time.time(),
+    })
     with file_lock(att_cancel / _l1_worker.LOCK):
         assert main([
             "benchmarks", "session", "recover", "--session", str(sess_cancel),
@@ -1437,7 +1472,7 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
         capsys.readouterr()
         assert (att_cancel / "static-cancellation.json").is_file()
     # Probe finishes after cancellation -> MUST settle cancelled INCONCLUSIVE, 0 DS, 0 rounds!
-    atomic_write_json(att_cancel / _l1_worker.FINISHED, {
+    finish_measurement(sess_cancel, att_cancel, {
         "attempt_id": pending_cancel["attempt_id"],
         "snapshot_id": json.loads((sess_cancel / "state.json").read_bytes())[
             "pending"

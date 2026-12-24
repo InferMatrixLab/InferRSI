@@ -6,14 +6,17 @@ Use `plan --help` and `run --help`. Reuse the user's benchmark and quality
 scripts, workload, accepted revisions, criteria and budget. For missing criteria,
 use the route for your build:
 
-- Sealed library: find `checkout:performance-ceiling-analysis` in `knowledge
-  navigation`. Run `read <ref> --revision <revision> --layer L2` for its body.
-  With the same ref and revision, use `--layer L3 --resource
+- Sealed library: run `knowledge find` without a query. Use the ref and revision
+  for `checkout:performance-ceiling-analysis` in both reads. Run
+  `knowledge read <ref> --revision <revision> --layer L2` for the body and
+  `knowledge read <ref> --revision <revision> --layer L3 --resource
   playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md`
   for the criteria.
-- Source build: run `read inferrsi.common.skills.performance_ceiling_analysis
-  --material`. Reuse the returned ref and revision in `read <ref> --revision
-  <revision> --material --resource references/acceptance-criteria.md`.
+- Source build: run
+  `knowledge read inferrsi.common.skills.performance_ceiling_analysis --material`.
+  Reuse the returned ref and revision in
+  `knowledge read <ref> --revision <revision> --material --resource
+  references/acceptance-criteria.md`.
 
 Keep the supplied criteria and derive only missing fields. Record who supplied
 each criterion, calibration, uncertainty and freeze authority. Keep missing

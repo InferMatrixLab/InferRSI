@@ -42,7 +42,7 @@ metadata:
         "Attribute the state and separate a capacity failure from a throughput bottleneck before choosing an offload surface.",
         "Verify the consumer of buffer_size before calculating bytes or tuning it, and measure the executing path before claiming a knob ran.",
         "Compare the whole step's critical path, not host capacity alone.",
-        "Use plan-activation-residency, choose-parallel-training-plan and assess-split-backward-schedule for live-range, parallel-plan and backward-ordering questions."
+        "Use choose-parallel-training-plan for stage, mesh and sharding questions."
       ],
       "limitations": [
         "Source-derived candidate; no local efficacy validation.",
@@ -143,15 +143,9 @@ step's critical path, not host capacity alone. Delayed parameter updates change
 training semantics and require explicit approval and quality evidence; ordinary
 overlap does not imply permission for staleness.
 
-Use [activation residency](../plan-activation-residency/SKILL.md) for live-range,
-address-packing and rematerialization choices;
-[parallel training plans](../choose-parallel-training-plan/SKILL.md) for stage,
-mesh and sharding choices; and
-[split backward](../assess-split-backward-schedule/SKILL.md) for input-gradient
-versus weight-gradient ordering and optimizer post-validation. These are distinct
-contracts: activation checkpoints are not restart snapshots, Alpa's conditional
-plans are not unrestricted global optima, and Zero Bubble's rollback preserves
-semantics rather than authorizing ZeRO-Offload's stale updates.
+Use [parallel training plans](../choose-parallel-training-plan/SKILL.md) for stage,
+mesh and sharding choices. Activation checkpoints are not restart snapshots,
+and Alpa's conditional plans are not unrestricted global optima.
 
 The [mechanism comparison](references/papers-20261015/notes/training-memory-scheduling.md),
 [readset](references/papers-20261015/references/source-readset.md) and

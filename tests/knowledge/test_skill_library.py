@@ -81,7 +81,6 @@ def test_previous_twelve_records_keep_their_ids_and_scopes():
         "common": (
             "measurement_and_profiling",
             "production_integration_gates",
-            "upstream_review_gates",
         ),
         "cuda": (
             "minimax_h3_adaln_schedule_cache",

@@ -74,9 +74,8 @@ Optimize / Verify cells (attribution and overlap planning). Partial OS
 bridge: host-event coverage of device bubbles (uncertainty-aware only).
 
 Related skills: `ascend-performance-analysis` (5-layer step-trace
-analysis), `ascend-operator-profiling` (single-operator measurement),
-`ascend-distributed-parallel` (strategy-level comm), `ascend-operator-tuning`
-(the campaign that runs after a target is chosen).
+analysis), `ascend-distributed-parallel` (strategy-level comm),
+`ascend-operator-tuning` (the campaign that runs after a target is chosen).
 
 ---
 

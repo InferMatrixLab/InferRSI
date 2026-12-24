@@ -323,7 +323,9 @@ class _Comparison:
         return self.progress
 
 
-def execute_service_comparison(root, plan, attempt_id, *, deadline, cancellation=None) -> dict:
+def execute_service_comparison(
+    root, plan, attempt_id, *, deadline, cancellation=None, before_dispatch=None,
+) -> dict:
     """Produce receipts under an attempt already admitted by Manager.
 
     The launch and adapter commands receive a JSON request via INFERRSI_COMPARISON_REQUEST.
@@ -331,6 +333,11 @@ def execute_service_comparison(root, plan, attempt_id, *, deadline, cancellation
     The retained requests and results associate the workload and samples with OS ownership.
     """
     try:
-        return _Comparison(root, plan, attempt_id, deadline, cancellation).run()
+        comparison = _Comparison(root, plan, attempt_id, deadline, cancellation)
+        # Empty progress is durable. No adapter or service can start before
+        # Manager has committed its permission to dispatch.
+        if before_dispatch is not None:
+            before_dispatch()
+        return comparison.run()
     except (KeyError, TypeError, subprocess.SubprocessError) as error:
         raise ComparisonError(f"Incomplete comparison evidence: {error}") from error
