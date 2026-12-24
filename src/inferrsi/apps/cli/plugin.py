@@ -194,6 +194,12 @@ def capabilities(bundle_identity: dict | None = None) -> dict:
 
         traced = agent_trace.enabled()
         actions = _CLI_ACTIONS + _TRACE_ACTIONS if traced else _CLI_ACTIONS
+        if agent_trace.autonomous():
+            actions += (("Session", "session.feedback", "session wait", "observe",
+                         "Wake on performance feedback or completion; retain the round handle",
+                         "synchronous_qwen_image_npu_round",
+                         "--session DIR --attempt ID --until feedback [--timeout SECONDS]",
+                         "Attempt-bound status with optional provisional guidance"),)
         if traced and os.getenv("INFERRSI_AGENT_DRAFT_ISOLATED") == "1":
             from ...harness.manager import draft_host_available
 

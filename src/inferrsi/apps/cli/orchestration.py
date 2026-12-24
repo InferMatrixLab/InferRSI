@@ -169,8 +169,16 @@ def guidance(root: Path, action: str, receipt: dict, plan: dict,
         if analysis:
             hint["performance_analysis"] = analysis
             if analysis["phase"] == "provisional":
+                before = _before_wait(plan)
+                choices = ["analyze_locally", "wait_for_original_round"]
+                if "delegation" in before:
+                    choices.append("consider_hosted_research")
+                if "candidate_draft" in before and receipt.get("round_limit", 0) > (
+                        receipt["completed_rounds"] + 1):
+                    choices.append("consider_private_draft")
+                before["suggestions"] = choices
                 hint.update(attempt_id=expected, progress="provisional", authoritative=False,
-                            verdict=None, before_wait=_before_wait(plan))
+                            verdict=None, before_wait=before)
                 hint["suggestions"].append("await_quality_before_adoption")
             else:
                 hint["suggestions"].append("compare_latency_changes")

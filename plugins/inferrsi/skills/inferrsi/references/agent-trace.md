@@ -27,8 +27,19 @@ Use an available profiler in a separate permitted window if attribution is
 missing. You may keep investigating a useful local change even if the
 end-to-end result did not improve.
 
-For Qwen Image NPU the host can deliver an early snapshot through
-`session status --session "$S" --attempt ID` after the performance phase.
+For a synchronous Qwen Image NPU round, hosts advertising `session.feedback`
+can run `session wait --session "$S" --until feedback --attempt ID` once
+beside the original handle, using the attempt from `evaluation_start`.
+Wake the owner on the first of provisional feedback or the original result.
+If both arrive, use the result. If the host already delivers the event,
+use its normal wait tool. Do not start a second observer.
+
+At that wake-up, check `before_wait.evaluation_window.remaining_seconds`.
+An unknown or short window can justify waiting. Would a concrete check
+or private draft help even if quality fails? Is it independent enough
+to give a host-authorized helper while you work on something else?
+Consider setup and review time. Choose locally, delegate within the
+offered scope, or wait. Trace the decision and any later use of the output.
 Treat `phase: provisional` as a lead for analysis or private drafts only.
 Quality is pending. Keep the submitted files frozen, wait for the original
 receipt and recheck the parent before adoption. If no snapshot arrives,

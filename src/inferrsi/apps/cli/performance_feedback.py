@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
+import time
+from argparse import Namespace
 from pathlib import Path
 
 from ...benchmark import qwen_image_feedback as qwen
@@ -13,11 +17,67 @@ from ...harness.records.evidence import bounded_record_bytes
 from .evaluation_window import round_id, snapshot
 
 
-def _document(root, path, digest=None):
-    data, _ = bounded_record_bytes(root, path, 1 << 20)
+def _document(root, path, digest=None, *, limit=1 << 20):
+    data, _ = bounded_record_bytes(root, path, limit)
     if not data or (digest is not None and hashlib.sha256(data).hexdigest() != digest):
         raise ValueError("Missing or inconsistent measurement")
     return json.loads(data)
+
+
+def _ready(root, pending):
+    path = pending["path"] + "/measurement/ci/performance/"
+    try:
+        return all(_document(root, path + name) for name in ("summary.json", "manifest.json"))
+    except (OSError, ValueError):
+        return False
+
+
+def wait_for_feedback(args, session):
+    """Observe one synchronous round. Only the original caller can settle it."""
+    from .orchestration import present
+
+    attempt = args.attempt
+    if not agent_trace.autonomous() or not re.fullmatch("[0-9a-f]{32}", attempt or ""):
+        raise ValueError("Autonomous feedback requires an explicit --attempt ID")
+    if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout < 0):
+        raise ValueError("Expected a finite, nonnegative --timeout")
+    deadline = time.monotonic() + args.timeout if args.timeout is not None else None
+    root = Path(args.session).resolve()
+    plan = _document(root, "plan.json", limit=8 << 20)
+    if (not isinstance(plan, dict) or plan.get("task_source") != "benchmark"
+            or plan.get("task") != qwen.TASK or plan.get("grading_job")):
+        raise ValueError("Feedback requires a synchronous Qwen Image NPU benchmark")
+    status = Namespace(**{**vars(args), "session_action": "status", "round_receipt": None})
+    checked = False
+    while True:
+        state = snapshot(root, plan)
+        if not state or state["schema_version"] != 1:
+            raise ValueError("No active benchmark. Check the original round handle")
+        pending = state.get("pending")
+        current = pending or (state.get("rounds") or [{}])[-1]
+        if (round_id(current) != attempt or current.get("kind") != "round"
+                or current.get("async_round") or current.get("admission_failure")):
+            raise ValueError("Feedback does not match the current synchronous attempt")
+        # Avoid repeated status calls, profile replay or repeated guidance on bad evidence.
+        if not pending or (not checked and _ready(root, pending)):
+            checked = True
+            receipt = session(status)
+            observed = receipt.get("pending") or receipt.get("latest_observation") or {}
+            if (round_id(observed) != attempt or receipt.get("state") != "active"
+                    or receipt.get("blocked_action") or receipt.get("cleanup_unconfirmed")):
+                raise ValueError("Status changed. Check the original round handle")
+            view = present(status, receipt)
+            if not receipt.get("pending"):
+                return view, 0
+            hint = view.get("agent_guidance", {})
+            if (hint.get("attempt_id") == attempt
+                    and hint.get("performance_analysis", {}).get("phase") == "provisional"
+                    and (snapshot(root, plan) or {}).get("pending") == pending):
+                return view, 0
+        delay = 1.0 if deadline is None else min(1.0, deadline - time.monotonic())
+        if delay <= 0:
+            return {"attempt_id": attempt, "status": "timeout", "authoritative": False}, 124
+        time.sleep(delay)
 
 
 def _provisional(root, plan, pending, spec):

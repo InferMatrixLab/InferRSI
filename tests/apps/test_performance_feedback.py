@@ -2,11 +2,16 @@
 
 import hashlib
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
 
+from inferrsi.apps import cli
+from inferrsi.apps.cli.evaluation_window import estimate
 from inferrsi.apps.cli.orchestration import present
+from inferrsi.apps.cli.performance_feedback import wait_for_feedback
+from inferrsi.apps.cli.plugin import capabilities
 from inferrsi.benchmark.qwen_image_feedback import TASK
 from inferrsi.harness.analyzer.performance import LatencySample, latency_feedback
 from inferrsi.harness.records import agent_trace
@@ -49,7 +54,8 @@ def observation(tmp_path, monkeypatch):
              "candidate_sha256": "1" * 64,
              "assessment": {"status": "completed", "quality_passed": True, "baseline_s": 6,
                             "candidate_s": 4, "revision": "one", "candidate_sha256": "1" * 64}}
-    pending = {"path": PATH, "kind": "round", "candidate_sha256": "2" * 64}
+    pending = {"path": PATH, "kind": "round", "candidate_sha256": "2" * 64,
+               "started_at": time.time() - 2}
     state = {"schema_version": 1, "plan_digest": digest(plan), "state": "active",
              "rounds": [first], "pending": pending}
     write(tmp_path, "state.json", state)
@@ -69,11 +75,100 @@ def observation(tmp_path, monkeypatch):
         log.write_text("".join(f"[OmniTiming] req=r{i} total={t}s engine={t}s stages=[]\n"
                                for i, t in enumerate(times)), encoding="utf-8")
     agent_trace.observe_evaluation_start(tmp_path, ATTEMPT)
-    args = SimpleNamespace(session=tmp_path, session_action="status", attempt=ATTEMPT)
+    args = SimpleNamespace(session=tmp_path, session_action="status", attempt=ATTEMPT, timeout=0)
     receipt = {"state": "active", "completed_rounds": 1, "round_limit": 8,
                "remaining_search_seconds": 80, "pending": pending, "latest_observation": first,
                "next_action": "recover_existing_attempt_without_relaunch"}
     return args, receipt, state
+
+
+def test_feedback_cli_observes_once_without_dispatching_wait(observation, monkeypatch, capsys):
+    args, receipt, state = observation
+    calls = []
+
+    def status(request):
+        calls.append((request.session_action, request.attempt))
+        return receipt
+
+    monkeypatch.setattr(cli, "_optimization_session", status)
+    assert any(a["id"] == "session.feedback" for a in capabilities()["cli_actions"])
+    cmd = ["session", "wait", "--until", "feedback", "--session", str(args.session),
+           "--attempt", ATTEMPT, "--timeout", "0"]
+    assert cli.main(cmd) == 0
+    hint = json.loads(capsys.readouterr().out)["agent_guidance"]
+    assert hint["progress"] == "provisional"
+    before = hint["before_wait"]
+    assert before["suggestions"] == ["analyze_locally", "wait_for_original_round"]
+    assert before["evaluation_window"]["remaining_seconds"] is None
+    assert calls == [("status", ATTEMPT)]
+    assert json.loads((args.session / "state.json").read_bytes()) == state
+    monkeypatch.delenv("INFERRSI_AUTONOMOUS")
+    assert not any(a["id"] == "session.feedback" for a in capabilities().get("cli_actions", []))
+    with pytest.raises(SystemExit):
+        cli.main(cmd)
+
+
+def test_wait_for_settlement_when_no_usable_feedback(observation, monkeypatch):
+    args, receipt, state = observation
+    write(args.session, PATH + "/measurement/ci/performance/manifest.json", [{}])
+    view, code = wait_for_feedback(args, lambda _: receipt)
+    assert code == 124 and view["authoritative"] is False
+    args.timeout = 10
+
+    def settle(seconds):
+        assert 0 < seconds <= 1 and state["pending"]
+        record = state["pending"]
+        state["rounds"].append(record)
+        state["pending"] = None
+        write(args.session, "state.json", state)
+        receipt.update(pending=None, completed_rounds=2, latest_observation=record)
+
+    monkeypatch.setattr(time, "sleep", settle)
+    (args.session / PATH / "measurement/ci/performance/summary.json").unlink()
+    view, code = wait_for_feedback(args, lambda _: receipt)
+    assert code == 0 and view.get("receipt", view)["pending"] is None
+    assert "performance_analysis" not in view.get("agent_guidance", {})
+
+
+@pytest.mark.parametrize("failure", ["stale", "missing", "async", "timeout", "switched"])
+def test_wait_refuses_ambiguous_attempts(observation, failure):
+    args, receipt, state = observation
+    if failure == "async":
+        state["pending"]["async_round"] = True
+        write(args.session, "state.json", state)
+    elif failure == "timeout":
+        args.timeout = float("nan")
+    elif failure == "switched":
+        receipt["pending"] = state["rounds"][0]
+    else:
+        args.attempt = "a" * 32 if failure == "stale" else None
+    with pytest.raises(ValueError):
+        wait_for_feedback(args, lambda _: receipt)
+
+
+def test_estimate_uses_paired_same_clock_feedback_or_runtime(observation):
+    args, receipt, state = observation
+    first = state["rounds"][0]
+    first.update(started_at=1, elapsed_seconds=600,
+                 execution={"status": "completed", "elapsed_seconds": 600})
+    first["assessment"]["verdict"] = "FAIL"
+    write(args.session, "state.json", state)
+    before = present(args, receipt)["agent_guidance"]["before_wait"]
+    window = before["evaluation_window"]
+    assert window["remaining_source"] == "runtime_minus_elapsed"
+    assert 0 < window["remaining_seconds"] < 600
+    events, _ = agent_trace.read_events(args.session)
+    start, preview = events
+    old = {**start, "attempt_id": "a" * 32, "time": "1970-01-01T01:00:00+00:00"}
+    signal = {**preview, "attempt_id": "a" * 32, "time": "1970-01-01T01:06:00+00:00"}
+    end = {**signal, "action": "round", "suggestions": [], "time": "1970-01-01T01:10:00+00:00"}
+    events.extend([old, signal, end])
+    window = estimate(state, events, ATTEMPT, preview=True)
+    assert window["remaining_seconds"] == 240 and window["remaining_sample_count"] == 1
+    assert window["remaining_range_seconds"] == [240, 240]
+    for bad in ([*events, signal], [*events[:-1], {**end, "clock_id": "9" * 32}]):
+        assert estimate(state, bad, ATTEMPT, preview=True)["remaining_source"] == (
+            "runtime_minus_elapsed")
 
 
 def test_early_feedback_is_read_only_and_separate_from_settlement(observation):

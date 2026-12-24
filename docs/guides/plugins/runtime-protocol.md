@@ -382,14 +382,27 @@ events and read-only `trace report` remain available in either mode. Never parse
 
 ### Performance feedback
 
-In an autonomous Qwen Image NPU session the host may bind one
-`session status --session DIR --attempt ID` call to the active synchronous
-round's `evaluation_start`. Trigger it on completion of the performance
-summary and manifest, before independent quality finishes. Forward only
-`agent_guidance` to the agent. This optional observation does not release
+In an autonomous Qwen Image NPU session, discover `session.feedback` and
+bind one `session wait --session DIR --until feedback --attempt ID`
+call to the active synchronous round's `evaluation_start`. Run it alongside
+the original handle. On a matching provisional response, interrupt the
+owner's wait once and forward only `agent_guidance`. Prefer the original
+result if both are ready. A subsequent wait uses the original handle.
+An optional `--timeout SECONDS` limits observation (exit 124), leaving
+the evaluator alone. A host with an existing performance notification
+can instead call `session status --session DIR --attempt ID` once.
+This optional observation does not release
 the lock, grant access to the measurement directory or launch a second
 evaluation. If notification or evidence is missing, wait for the original
 round. A provisional hint has no verdict or selection authority.
+
+At the first preview, `before_wait.evaluation_window` estimates remaining
+seconds from unique, same-clock preview and round-response pairs among
+the five most recent comparable successful evaluations. It reports
+the median, sample count and observed range. Without pairs it falls back
+to typical runtime minus elapsed evaluation time when available. A missing
+estimate is unknown. The estimate excludes later transfer and queueing
+and is never a deadline or a promise of available work.
 
 The `performance_analysis` field compares the HTTP median with the frozen
 goal and prior quality-qualified rounds. Round zero is the frozen baseline.

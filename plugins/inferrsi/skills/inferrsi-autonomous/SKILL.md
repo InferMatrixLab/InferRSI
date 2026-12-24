@@ -20,6 +20,9 @@ At session start the host supplies only authorized, isolated capabilities.
 Use `agent_guidance.before_wait` to decide whether [read-only research](../inferrsi/references/agent-trace.md#benchmark-research)
 or [candidate implementation](../inferrsi/references/agent-trace.md#candidate-drafts)
 is worth delegating. If a capability is unavailable, work locally.
+The owner may request a bounded task through a host that explicitly
+authorizes that role. Keep the optimization session with the owner.
+Never start an extra session outside that host or delegate recursively.
 
 Check `plugin capabilities --json` for protocol 1.1 and the recognized
 `cli_actions` before using the [component guide](../inferrsi/references/optimization-components.md).
@@ -32,3 +35,7 @@ work, waits and outcomes. While an evaluation runs, is there an independent
 check or draft worth doing even if it fails? Choose whether to work or wait.
 Use [performance feedback](../inferrsi/references/agent-trace.md#performance-feedback)
 when available. Keep the original handle and follow the settled receipt.
+When the host offers a feedback wake-up, wait for the first of feedback
+or settlement. On early feedback, compare the remaining window with the
+cost of useful independent work, including review. Record the choice and
+reason even if waiting again. Do not poll for more previews.

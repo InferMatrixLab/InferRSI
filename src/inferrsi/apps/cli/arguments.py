@@ -419,9 +419,15 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                          "immediately (non-authoritative submission receipt)",
                 )
         if name == "wait":
+            targets = ("measured", "settled")
+            description = ("Wait target: non-authoritative measured hint or "
+                           "authoritative settled result")
+            if agent_trace.autonomous():
+                targets += ("feedback",)
+                description += ("; feedback observes a synchronous Qwen Image NPU round "
+                                "(requires --attempt; keep the original handle)")
             stage.add_argument(
-                "--until", choices=("measured", "settled"), default="settled",
-                help="Wait target: non-authoritative measured hint or authoritative settled result",
+                "--until", choices=targets, default="settled", help=description,
             )
             stage.add_argument(
                 "--attempt", metavar="ATTEMPT_ID",
