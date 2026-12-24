@@ -49,10 +49,6 @@
       "path": "playbooks/planning/assess-serving-preemption",
       "backend": "common"
     },
-    "assess-split-backward-schedule": {
-      "path": "playbooks/planning/assess-split-backward-schedule",
-      "backend": "common"
-    },
     "audit-afd-p2p-exchanges": {
       "path": "systems/engines/afd-plugin/audit-afd-p2p-exchanges",
       "backend": "cuda"
@@ -131,10 +127,6 @@
     },
     "comfy-ui": {
       "path": "systems/engines/comfy-ui",
-      "backend": "common"
-    },
-    "competitor-scan": {
-      "path": "workflows/research/competitor-scan",
       "backend": "common"
     },
     "dcp-async-save-performance": {
@@ -231,10 +223,6 @@
     },
     "performance-ceiling-analysis": {
       "path": "playbooks/measurement/performance-ceiling-analysis",
-      "backend": "common"
-    },
-    "plan-activation-residency": {
-      "path": "playbooks/planning/plan-activation-residency",
       "backend": "common"
     },
     "pytorch": {
