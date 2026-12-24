@@ -139,7 +139,7 @@ RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh set -eu; \
         git -C "$checkout" remote add origin "$VLLM_OMNI_GIT_URL"; \
         fetch_upstream() { sh /tmp/git-retry.sh -C "$checkout" fetch --no-tags "$@"; }; \
         if [ "$VLLM_OMNI_TRACK_MAIN" = 1 ]; then \
-            fetch_upstream origin "$VLLM_OMNI_COMMIT"; \
+            fetch_upstream --depth=1 origin "$VLLM_OMNI_COMMIT"; \
             git -C "$checkout" update-ref refs/remotes/origin/main "$VLLM_OMNI_COMMIT"; \
         else \
             refspec="refs/heads/$VLLM_OMNI_BRANCH:refs/remotes/origin/$VLLM_OMNI_BRANCH"; \
