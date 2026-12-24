@@ -211,6 +211,16 @@ def _measurement_error(trial: Path, verifier: str, record: dict, receipt: dict) 
             or not perf["wall_time_sec"] > 0):
         return "measurement_unverified"
 
+    if not record["serve_terminated"]:
+        return "serve_cleanup_unverified"
+    if "accuracy_rule" not in receipt:
+        return "missing_accuracy_rule"
+    rule = receipt["accuracy_rule"]
+    if not valid_accuracy_rule(rule):
+        return "invalid_accuracy_rule"
+    if _accuracy_passes(gate["accuracy"], rule) != record["accuracy_within_tolerance"]:
+        return "accuracy_gate_mismatch"
+
     duration = receipt.get("full_window_sec")
     if duration is not None:
         if perf.get("window") is None:
@@ -225,16 +235,6 @@ def _measurement_error(trial: Path, verifier: str, record: dict, receipt: dict) 
             matches = False
         if not matches:
             return "window_mismatch"
-
-    if not record["serve_terminated"]:
-        return "serve_cleanup_unverified"
-    if "accuracy_rule" not in receipt:
-        return "missing_accuracy_rule"
-    rule = receipt["accuracy_rule"]
-    if not valid_accuracy_rule(rule):
-        return "invalid_accuracy_rule"
-    if _accuracy_passes(gate["accuracy"], rule) != record["accuracy_within_tolerance"]:
-        return "accuracy_gate_mismatch"
     return None
 
 

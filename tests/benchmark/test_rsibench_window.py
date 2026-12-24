@@ -223,3 +223,45 @@ def test_legacy_summary_keeps_observation_without_embedded_window(tmp_path, step
     _unchecked(changed, "trial_mismatch")
     conflict, = evidence.summarize([out, copy])
     assert conflict["reason"] == "conflicting_evidence" and "reward" not in conflict
+
+
+@pytest.mark.parametrize("failure", [
+    "serve_cleanup_unverified", "missing_accuracy_rule", "invalid_accuracy_rule",
+    "accuracy_gate_mismatch",
+])
+@pytest.mark.parametrize("missing", [True, False])
+def test_window_gap_preserves_existing_failure(collected, failure, missing):
+    _, step, receipt, _ = collected
+    perf = window_performance()
+    if missing:
+        del perf["window"]
+    else:
+        perf["window"]["counter_valid"] = False
+    if failure == "serve_cleanup_unverified":
+        update(step / "verifier/runtime-lifecycle.json", serve_terminal_status=None)
+    elif failure == "missing_accuracy_rule":
+        del receipt["accuracy_rule"]
+    elif failure == "invalid_accuracy_rule":
+        receipt["accuracy_rule"] = None
+    else:
+        receipt["accuracy_rule"].update(center=1, tolerance=0)
+    row = _inspect(collected, perf)
+    _unchecked(row, failure)
+    assert row["serve_terminated"] is (failure != "serve_cleanup_unverified")
+    assert row["reward"] == 1
+
+
+@pytest.mark.parametrize("seconds", [3600, 3601])
+def test_full_window_duration_limit_even_when_all_copies_agree(collected, seconds):
+    _, step, receipt, _ = collected
+    receipt["full_window_sec"] = seconds
+    perf = window_performance()
+    perf.update(window_duration_sec=seconds, wall_time_sec=seconds, output_tokens=2 * seconds)
+    perf["window"].update(actual_elapsed_wall_sec=seconds,
+                          actual_received_output_tokens=2 * seconds)
+    update(step / "verifier/reward.json", benchmark_wall_time_sec=seconds)
+    row = _inspect(collected, perf)
+    if seconds == 3600:
+        assert row["trial_checks_passed"]
+    else:
+        _unchecked(row)
