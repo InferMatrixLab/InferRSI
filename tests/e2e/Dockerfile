@@ -136,15 +136,17 @@ ARG VLLM_OMNI_COMMIT
 ARG VLLM_OMNI_TRACK_MAIN=0
 ARG VLLM_OMNI_BRANCH=main
 ARG VLLM_OMNI_GIT_URL=https://github.com/vllm-project/vllm-omni.git
-RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh set -eu; \
+RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh \
+    --mount=type=bind,source=fetch-omni-main.sh,target=/tmp/fetch-omni-main.sh \
+    --mount=type=cache,id=inferrsi-omni-main,target=/tmp/omni-main,sharing=locked \
+    set -eu; \
     if [ -n "$VLLM_OMNI_COMMIT" ]; then \
         checkout=/workspace/vllm-omni; \
         git init -q "$checkout"; \
         git -C "$checkout" remote add origin "$VLLM_OMNI_GIT_URL"; \
         fetch_upstream() { sh /tmp/git-retry.sh -C "$checkout" fetch --no-tags "$@"; }; \
         if [ "$VLLM_OMNI_TRACK_MAIN" = 1 ]; then \
-            fetch_upstream --depth=1 origin "$VLLM_OMNI_COMMIT"; \
-            git -C "$checkout" update-ref refs/remotes/origin/main "$VLLM_OMNI_COMMIT"; \
+            sh /tmp/fetch-omni-main.sh "$checkout" "$VLLM_OMNI_COMMIT" /tmp/omni-main; \
         else \
             refspec="refs/heads/$VLLM_OMNI_BRANCH:refs/remotes/origin/$VLLM_OMNI_BRANCH"; \
             fetch_upstream origin "$refspec"; \
