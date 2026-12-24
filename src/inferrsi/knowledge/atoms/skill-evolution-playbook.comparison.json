@@ -1,7 +1,7 @@
 {
   "authority": "checkout",
   "metadata": {
-    "title": "Skill factory design detail (historical, 2026-10-14/15)",
+    "title": "Comparison: choose the artifact before choosing the learning method",
     "origin": [
       "external"
     ],
@@ -9,14 +9,14 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/skill-factory-design-20261014.md",
-        "sha256": "0b2e05bb6a4a3b3f6df0b04abc40ec125be60714b87f609a390246ee2a292d2d"
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/COMPARISON.md",
+        "sha256": "38587678a96581f5c2dc697d982127343565504bffa191352811dffcc165aa23"
       }
     ],
     "applicability": {
       "scope": "InferRSI skill lifecycle management",
-      "workflow": "checkout:npu-skill-factory"
+      "workflow": "checkout:skill-evolution-playbook"
     },
     "state": "candidate",
     "limitations": [
@@ -65,9 +65,9 @@
       }
     ],
     "empirical_validation": "not_run",
-    "id": "npu-skill-factory.skill-factory-design-20261014",
+    "id": "skill-evolution-playbook.comparison",
     "kind": "knowledge",
-    "entrypoint": "skill-factory-design-20261014.md",
+    "entrypoint": "COMPARISON.md",
     "atom": {
       "when": {},
       "license": "Apache-2.0",
@@ -79,17 +79,17 @@
       "layer": "L3",
       "source_span": {
         "source_index": 0,
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/skill-factory-design-20261014.md",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/COMPARISON.md",
         "byte_range": [
           0,
-          9435
+          4267
         ],
-        "sha256": "0b2e05bb6a4a3b3f6df0b04abc40ec125be60714b87f609a390246ee2a292d2d"
+        "sha256": "38587678a96581f5c2dc697d982127343565504bffa191352811dffcc165aa23"
       }
     }
   },
   "content": {
-    "skill-factory-design-20261014.md": {
+    "COMPARISON.md": {
       "source_span": true
     }
   }

@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/SKILL.md",
-        "sha256": "f988a0569be93fec550da52484d22d970b0a6c31394ea463ad6ee40e0877ede6"
+        "sha256": "193a18a0f9778242a7c926d8224e09b124ecd673fadd87ee2e3c3e9448a835b5"
       },
       {
         "type": "unknown",
@@ -61,9 +61,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/SKILL.md",
         "byte_range": [
           0,
-          13082
+          13860
         ],
-        "sha256": "f988a0569be93fec550da52484d22d970b0a6c31394ea463ad6ee40e0877ede6"
+        "sha256": "193a18a0f9778242a7c926d8224e09b124ecd673fadd87ee2e3c3e9448a835b5"
       }
     }
   },
@@ -87,18 +87,18 @@
       "layer": "L1",
       "byte_range": [
         0,
-        4074
+        4936
       ],
-      "sha256": "646c40f2c81f52b664edf678b60bbc340223daa5127540db15ee0dae6a60af06"
+      "sha256": "923ed48bdc3c7b9f7d06ff6f769306d4f67eac5c0e70479cc0c2de7141ea4ec8"
     },
     "procedure": {
       "skill_section": "procedure",
       "layer": "L2",
       "byte_range": [
-        4074,
-        13082
+        4936,
+        13860
       ],
-      "sha256": "9c508cb8a510cf055dc298d575f8a06be11fc1eac131e73f8d0a26b1ee46d2ce"
+      "sha256": "ef69154e332c0b0abcc00e96dff719c5957ba28b9bc641de3a2c1bb6c8cce6f8"
     }
   }
 }

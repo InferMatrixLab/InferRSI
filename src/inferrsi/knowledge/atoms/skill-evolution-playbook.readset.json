@@ -9,14 +9,14 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/papers-20261015/references/readset.md",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/readset.md",
         "sha256": "6f953d20d8958c68339c9ceeae348604d0fea3e9c6ccb9b64a63d3b210426a22"
       }
     ],
     "applicability": {
       "scope": "InferRSI skill lifecycle management",
-      "workflow": "checkout:npu-skill-factory"
+      "workflow": "checkout:skill-evolution-playbook"
     },
     "state": "candidate",
     "limitations": [
@@ -65,7 +65,7 @@
       }
     ],
     "empirical_validation": "not_run",
-    "id": "npu-skill-factory.readset",
+    "id": "skill-evolution-playbook.readset",
     "kind": "knowledge",
     "entrypoint": "readset.md",
     "atom": {
@@ -79,7 +79,7 @@
       "layer": "L3",
       "source_span": {
         "source_index": 0,
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/papers-20261015/references/readset.md",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/readset.md",
         "byte_range": [
           0,
           7086

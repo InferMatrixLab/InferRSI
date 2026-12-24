@@ -12,7 +12,11 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -42,16 +46,17 @@ def installed_plans(tmp_path_factory):
     shutil.copytree(RELEASE_ROOT, release)
     for name, expected in RELEASED.items():
         composition = ATOMS.parent / "compositions" / (name + ".json")
-        shutil.copyfile(composition, authored / "compositions" / composition.name)
+        declaration = stage_historical_composition(composition, authored)
         released = {}
         for relative in ["SKILL.md", *expected["attachments"]]:
             guide = relative == "SKILL.md"
             part = "original" if guide else PurePosixPath(relative).stem
             descriptor = ATOMS / f"{name}.{part}.json"
-            raw = stage_library_atom(descriptor, authored, release)
+            raw = stage_historical_atom(descriptor, authored, release)
             logical = PurePosixPath("playbooks/planning", name, relative)
             released[logical.as_posix()] = digest(raw)
         assert digest(canonical(released)) == expected["resource_set_sha256"]
+        revise_composition_nodes(authored, release, declaration, composition)
     target = root / "installed"
     generation = build_generation(authored, target, permits=allow,
                                   source_roots={RELEASE_COMMIT: release})

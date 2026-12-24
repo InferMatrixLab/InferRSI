@@ -1,7 +1,7 @@
 {
   "authority": "checkout",
   "metadata": {
-    "title": "Paper and handoff source manifest",
+    "title": "Candidate knowledge: evidence-to-artifact admission",
     "origin": [
       "external"
     ],
@@ -9,14 +9,14 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/papers-20261015/references/source-manifest.json",
-        "sha256": "716cd49ed01824ee9f6b6fc55ebf2b24fdd5d5a3e677f6e28e34a472616bbe25"
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/knowledge/evidence-routing.md",
+        "sha256": "406d5d74c3fef4c1a23d495492e21a084c3c46495a1a84b385703ed104358874"
       }
     ],
     "applicability": {
       "scope": "InferRSI skill lifecycle management",
-      "workflow": "checkout:npu-skill-factory"
+      "workflow": "checkout:skill-evolution-playbook"
     },
     "state": "candidate",
     "limitations": [
@@ -65,9 +65,9 @@
       }
     ],
     "empirical_validation": "not_run",
-    "id": "npu-skill-factory.source-manifest",
+    "id": "skill-evolution-playbook.evidence-routing",
     "kind": "knowledge",
-    "entrypoint": "source-manifest.json",
+    "entrypoint": "evidence-routing.md",
     "atom": {
       "when": {},
       "license": "Apache-2.0",
@@ -79,17 +79,17 @@
       "layer": "L3",
       "source_span": {
         "source_index": 0,
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/papers-20261015/references/source-manifest.json",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/knowledge/evidence-routing.md",
         "byte_range": [
           0,
-          2431
+          5282
         ],
-        "sha256": "716cd49ed01824ee9f6b6fc55ebf2b24fdd5d5a3e677f6e28e34a472616bbe25"
+        "sha256": "406d5d74c3fef4c1a23d495492e21a084c3c46495a1a84b385703ed104358874"
       }
     }
   },
   "content": {
-    "source-manifest.json": {
+    "evidence-routing.md": {
       "source_span": true
     }
   }

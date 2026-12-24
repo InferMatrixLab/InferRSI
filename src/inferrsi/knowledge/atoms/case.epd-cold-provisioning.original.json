@@ -1,0 +1,65 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "case.epd-cold-provisioning.original",
+    "kind": "knowledge",
+    "title": "EPD GPU allocation from cold-stage capacity",
+    "backend": "common",
+    "origin": [
+      "external"
+    ],
+    "state": "author_reported",
+    "applicability": [
+      "Cold E+PD serving with one GPU per effective stage instance",
+      "Four H800, Qwen2.5-VL-3B-Instruct, prepared vLLM 0.33.0 overlay, filesystem EC connector",
+      "720 single-image preprocessed MMMU validation requests, fixed 64 output tokens, zero embedding reuse"
+    ],
+    "limitations": [
+      "External author report. InferRSI campaign acceptance INCONCLUSIVE.",
+      "Published JSON and code hashes checked. Raw worker traces, image bytes, model weights and container were not independently replayed or verified.",
+      "Model weight revision absent. Overlay identity is partly represented by recorded script digests.",
+      "Original reverse-order rounds fixed 2E:2PD in the middle. The nine-wave follow-up balances all positions with one observation per split and position, with limited predecessor and variability coverage.",
+      "One offered rate in each single-node comparison, with a central arrival window of about 12.5 seconds. The interrupted six-wave follow-up is retained separately from the complete rerun.",
+      "700 of 720 images resized into calibration range. Fixed-length completion does not evaluate MMMU answer accuracy.",
+      "First cold attempt failed on inconsistent media keys. Complete rerun uses corrected keys and explicitly forwards seed 9197."
+    ],
+    "attribution": "Kelvin-Al/epd-provisioning, Apache-2.0 source and published cold-serving observations.",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
+        "path": "src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/epd-cold-provisioning.json",
+        "sha256": "68e471335193e2027779e1377ee22e3384f6c3c66034f0a7b7631e1b67d2e245"
+      }
+    ],
+    "entrypoint": "case.json",
+    "atom": {
+      "layer": "L3",
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/epd-cold-provisioning.json",
+        "byte_range": [
+          0,
+          6601
+        ],
+        "sha256": "68e471335193e2027779e1377ee22e3384f6c3c66034f0a7b7631e1b67d2e245"
+      },
+      "source_pointers": [
+        ""
+      ]
+    }
+  },
+  "content": {
+    "case.json": {
+      "source_span": true
+    }
+  }
+}

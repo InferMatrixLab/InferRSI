@@ -4,7 +4,7 @@
     "id": "ascend-distributed-parallel",
     "kind": "skill",
     "entrypoint": "systems/platforms/ascend/ascend-distributed-parallel/SKILL.md",
-    "title": "Select and validate distributed parallelism strategy on Ascend NPU: topology-aware  card-group selection, USP/CP/TP/PP strategy choice, communication masking setup and  verification, attribution of parallelism gains, and diagnosis of strategies that appear  to activate but have no effect. Covers native HCCL multi-rank AllReduce dispatch, scratch and synchronization boundaries, AlltoAllV defect workaround, and source-scoped communication-test timing and correctness coverage.\n",
+    "title": "Select and validate distributed parallelism strategy on Ascend NPU: topology-aware card-group selection, USP/CP/TP/PP strategy choice, communication masking setup and verification, attribution of parallelism gains, and diagnosis of strategies that appear to activate but have no effect. Covers native HCCL multi-rank AllReduce dispatch, scratch and synchronization boundaries, and the AlltoAllV defect workaround.",
     "origin": [
       "external"
     ],
@@ -12,23 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-distributed-parallel/SKILL.md",
-        "sha256": "cd9a681bd117a38004a6374e9aacba773cbc6cdfea6f7a3eb465bda564175ddf"
-      },
-      {
-        "type": "git",
-        "url": "https://github.com/ascend-ai-coding/awesome-ascend-skills",
-        "commit": "75ec89ce9d401be8ac95980e1c3f42f8d4315057",
-        "paths": [
-          "README.md",
-          "skills/training/hccl-test/scripts/quick-verify.sh",
-          "skills/training/hccl-test/scripts/parse-hccl-result.py",
-          "skills/training/torch-npu-comm-test/scripts/comm-bench.py",
-          "skills/training/torch-npu-comm-test/references/supported-ops.md"
-        ],
-        "readset": "references/awesome-ascend-communication-tests.md",
-        "revision_precision": "full"
+        "sha256": "6895b6fdc580e125d9d9d46ace91a3b02f4bac1855dc1fb422f218602ff102af"
       },
       {
         "type": "git",
@@ -56,8 +42,7 @@
         "source_channel": "official_repository",
         "inspected_scope": "selected_native_implementation_and_simulator_test_definitions",
         "license": "CANN Open Software License Agreement Version 2.0",
-        "readset": "references/hccl-allreduce-readset.json",
-        "revision_precision": "full"
+        "readset": "references/hccl-allreduce-readset.json"
       }
     ],
     "applicability": {
@@ -69,8 +54,6 @@
     "state": "candidate",
     "limitations": [
       "Source-derived candidate; no local efficacy validation.",
-      "Only the declared communication-test and native HCCL source slices are normalized; inherited strategy guidance and its source identities remain unchanged.",
-      "Wrapper inspection does not qualify native HCCL/TorchNPU implementations, transport algorithms, numerical correctness, backend compatibility or measured gains.",
       "Native source coverage is one selected multi-rank AICPU mesh one-shot AllReduce path at the HCCL pin; legacy device routes, other engines/collectives and HCOMM transport/runtime implementations are not qualified.",
       "Inspected upstream tests use simulated task-graph semantics; neither those tests nor native numerical, memory, bandwidth, model-quality or service experiments were run.",
       "Checkout-only local skill; no automatic execution or promotion.",
@@ -78,19 +61,6 @@
       "Historical revisions require a matching checkout or a retained store."
     ],
     "attribution": [
-      {
-        "type": "git",
-        "url": "https://github.com/ascend-ai-coding/awesome-ascend-skills",
-        "commit": "75ec89ce9d401be8ac95980e1c3f42f8d4315057",
-        "paths": [
-          "README.md",
-          "skills/training/hccl-test/scripts/quick-verify.sh",
-          "skills/training/hccl-test/scripts/parse-hccl-result.py",
-          "skills/training/torch-npu-comm-test/scripts/comm-bench.py",
-          "skills/training/torch-npu-comm-test/references/supported-ops.md"
-        ],
-        "readset": "references/awesome-ascend-communication-tests.md"
-      },
       {
         "type": "git",
         "url": "https://gitcode.com/cann/hccl",
@@ -123,7 +93,6 @@
     "empirical_validation": "not_run",
     "required_resources": [
       "systems/platforms/ascend/ascend-distributed-parallel/SKILL.md",
-      "systems/platforms/ascend/ascend-distributed-parallel/references/awesome-ascend-communication-tests.md",
       "systems/platforms/ascend/ascend-distributed-parallel/references/hccl-LICENSE.md",
       "systems/platforms/ascend/ascend-distributed-parallel/references/hccl-allreduce-readset.json",
       "systems/platforms/ascend/ascend-distributed-parallel/references/hccl-allreduce.md"
@@ -139,39 +108,35 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:ascend-distributed-parallel.original.navigation",
-          "revision": "sha256:9b864cbd0c57fa818c4b0395cf1dd0d7ccb43d610398e5c6d41572a418c5b497"
+          "revision": "sha256:f4e357e8e75ccaefd7d9baaa494fd7888219c7717c9db6b7bedffe6727e66472"
         },
         "decision": {
           "ref": "checkout:ascend-distributed-parallel.original.decision",
-          "revision": "sha256:2893b885b6085f1982b076f996e5d10d6199fe1ddd99a47574205d6e25150eb7"
+          "revision": "sha256:a3ba7cae61afd62e9e98fe21bd29d9aee931383bbdb5323c384daac86b9dcaf1"
         },
         "procedure": {
           "ref": "checkout:ascend-distributed-parallel.original.procedure",
-          "revision": "sha256:6ffb57ef0f588f3ae3040f23aa417f48391b364e414ee0d92ab512893b1c5dc1",
+          "revision": "sha256:d3f3a00be1e4332c3f90df63cb0f332f418992efe602128e1917d3963cb24cf4",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:ascend-distributed-parallel.original",
-          "revision": "sha256:21549af1fe68379134501e67da0d1ba779cbc19db8f366ac725121298c2da5a0"
-        },
-        "awesome-ascend-communication-tests": {
-          "ref": "checkout:ascend-distributed-parallel.awesome-ascend-communication-tests",
-          "revision": "sha256:bfc1385b8bd5aa29c5c738a7b8f736b10564ab559241b505eada30d858533497"
+          "revision": "sha256:de2814e21fe8b386be7d9bdcf820136cf82fc11a814a698a0dab750698735c6c"
         },
         "hccl-license": {
           "role": "license-notice",
           "ref": "checkout:ascend-distributed-parallel.hccl-license",
-          "revision": "sha256:8f1fcafc4ec28352c9cb8d965ce39e8869b7bfa1aa8be8fe3b3d7d40034e2edd"
+          "revision": "sha256:3c5e3ccccca8c6d0357f5878e3a9c978931f7859385cc488b87db1c29e84ab23"
         },
         "hccl-allreduce-readset": {
           "ref": "checkout:ascend-distributed-parallel.hccl-allreduce-readset",
-          "revision": "sha256:dd36b403df9dcea029e83489f00a54b1d3a2b5380bd861a97decab705914a4b4"
+          "revision": "sha256:f24b1e5203a2799fd06f8b3aa3a3b1e1e321b9e559a29ec34c1835baf97754ea"
         },
         "hccl-allreduce": {
           "ref": "checkout:ascend-distributed-parallel.hccl-allreduce",
-          "revision": "sha256:7c4305c0be16c95b196564a163a01205090f927bf76990518d08ff6a6f9ca71d"
+          "revision": "sha256:a8eba798b7ae9c3f467e361388cd933beff9031acc4043ad5ffda8a5e0c494de"
         }
       },
       "routes": {
@@ -191,7 +156,6 @@
           "layer": "L2",
           "required": [
             "procedure",
-            "awesome-ascend-communication-tests",
             "hccl-allreduce",
             "hccl-allreduce-readset"
           ]
@@ -200,7 +164,6 @@
           "layer": "L3",
           "required": [
             "original",
-            "awesome-ascend-communication-tests",
             "hccl-license",
             "hccl-allreduce-readset",
             "hccl-allreduce"
@@ -211,7 +174,6 @@
   },
   "directory_resources": {
     "systems/platforms/ascend/ascend-distributed-parallel/SKILL.md": "original",
-    "systems/platforms/ascend/ascend-distributed-parallel/references/awesome-ascend-communication-tests.md": "awesome-ascend-communication-tests",
     "systems/platforms/ascend/ascend-distributed-parallel/references/hccl-LICENSE.md": "hccl-license",
     "systems/platforms/ascend/ascend-distributed-parallel/references/hccl-allreduce-readset.json": "hccl-allreduce-readset",
     "systems/platforms/ascend/ascend-distributed-parallel/references/hccl-allreduce.md": "hccl-allreduce"

@@ -1,0 +1,61 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "case.h3-rejected-directions.original",
+    "kind": "knowledge",
+    "title": "MiniMax-H3: rejected directions to check before retrying",
+    "backend": "common",
+    "origin": [
+      "external"
+    ],
+    "state": "author_reported",
+    "applicability": [
+      "MiniMax-H3 T2VA on four Accelerators: Ascend 910B/910B1 and NVIDIA H200",
+      "Only the individual directions recorded in the four pull requests; the campaigns themselves are not rerun here"
+    ],
+    "limitations": [
+      "Three of the four sources are open pull requests whose bodies can change; the recorded commit is the head at access time.",
+      "The 8-step memory baseline belongs to the CI case on H100; the peak figures were measured on H200.",
+      "The cross-engine row compares two engines' own serving stacks, not one operator in isolation.",
+      "This is the first rejected-direction case filed as backend: common. The rows genuinely span Ascend and CUDA; splitting them per backend would duplicate the shared DLO and cross-engine rows."
+    ],
+    "attribution": "Author-reported directions from the four cited vllm-project/vllm-omni pull requests; revisit conditions are diagnostic suggestions, not observed causes",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
+        "path": "src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/h3-rejected-directions.json",
+        "sha256": "da29e9da784da95bb40815123a8d1827ce3936c2c1a30582ea59063cb8901ef9"
+      }
+    ],
+    "entrypoint": "case.json",
+    "atom": {
+      "layer": "L3",
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/h3-rejected-directions.json",
+        "byte_range": [
+          0,
+          6563
+        ],
+        "sha256": "da29e9da784da95bb40815123a8d1827ce3936c2c1a30582ea59063cb8901ef9"
+      },
+      "source_pointers": [
+        ""
+      ]
+    }
+  },
+  "content": {
+    "case.json": {
+      "source_span": true
+    }
+  }
+}

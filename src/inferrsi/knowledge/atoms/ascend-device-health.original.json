@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-device-health/SKILL.md",
-        "sha256": "526bc4c3a277e3d1773a2bed81db60ad99f077aa1569302351ff66a4a4c27f7d"
+        "sha256": "90451064bc377c143f4e1100a6424e09801c22d46befa8da056ae71e963617f6"
       },
       {
         "type": "unknown",
@@ -52,9 +52,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-device-health/SKILL.md",
         "byte_range": [
           0,
-          7979
+          7951
         ],
-        "sha256": "526bc4c3a277e3d1773a2bed81db60ad99f077aa1569302351ff66a4a4c27f7d"
+        "sha256": "90451064bc377c143f4e1100a6424e09801c22d46befa8da056ae71e963617f6"
       }
     }
   },
@@ -87,9 +87,9 @@
       "layer": "L2",
       "byte_range": [
         2385,
-        7979
+        7951
       ],
-      "sha256": "cedc5096d8b2d4fb96707ec73869f06e4c09f98e1fbf12d5385c20e1b48bf377"
+      "sha256": "2041852358b2bfe4a410a601c88fbec4ff8b5a1f72bceb25323cba729a91a216"
     }
   }
 }

@@ -13,8 +13,6 @@
     "state": "candidate",
     "limitations": [
       "Source-derived candidate; no local efficacy validation.",
-      "Only the declared communication-test and native HCCL source slices are normalized; inherited strategy guidance and its source identities remain unchanged.",
-      "Wrapper inspection does not qualify native HCCL/TorchNPU implementations, transport algorithms, numerical correctness, backend compatibility or measured gains.",
       "Native source coverage is one selected multi-rank AICPU mesh one-shot AllReduce path at the HCCL pin; legacy device routes, other engines/collectives and HCOMM transport/runtime implementations are not qualified.",
       "Inspected upstream tests use simulated task-graph semantics; neither those tests nor native numerical, memory, bandwidth, model-quality or service experiments were run.",
       "Checkout-only local skill; no automatic execution or promotion.",
@@ -24,19 +22,6 @@
     "empirical_validation": "not_run",
     "title": "hccl-allreduce.md",
     "attribution": [
-      {
-        "type": "git",
-        "url": "https://github.com/ascend-ai-coding/awesome-ascend-skills",
-        "commit": "75ec89ce9d401be8ac95980e1c3f42f8d4315057",
-        "paths": [
-          "README.md",
-          "skills/training/hccl-test/scripts/quick-verify.sh",
-          "skills/training/hccl-test/scripts/parse-hccl-result.py",
-          "skills/training/torch-npu-comm-test/scripts/comm-bench.py",
-          "skills/training/torch-npu-comm-test/references/supported-ops.md"
-        ],
-        "readset": "references/awesome-ascend-communication-tests.md"
-      },
       {
         "type": "git",
         "url": "https://gitcode.com/cann/hccl",
@@ -70,23 +55,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-distributed-parallel/references/hccl-allreduce.md",
         "sha256": "4770bba0090ed5ead3d2fd3b2cce2d21ba708acae3e0b4d859cc503499da5b93"
-      },
-      {
-        "type": "git",
-        "url": "https://github.com/ascend-ai-coding/awesome-ascend-skills",
-        "commit": "75ec89ce9d401be8ac95980e1c3f42f8d4315057",
-        "paths": [
-          "README.md",
-          "skills/training/hccl-test/scripts/quick-verify.sh",
-          "skills/training/hccl-test/scripts/parse-hccl-result.py",
-          "skills/training/torch-npu-comm-test/scripts/comm-bench.py",
-          "skills/training/torch-npu-comm-test/references/supported-ops.md"
-        ],
-        "readset": "references/awesome-ascend-communication-tests.md",
-        "revision_precision": "full"
       },
       {
         "type": "git",

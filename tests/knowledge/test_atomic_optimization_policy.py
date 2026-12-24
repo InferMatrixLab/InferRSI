@@ -10,6 +10,10 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -36,14 +40,14 @@ def installed(tmp_path_factory):
     release = root / "pinned"
     shutil.copytree(RELEASE_ROOT, release)
     source = ATOMS.parent / "compositions" / (NAME + ".json")
-    shutil.copyfile(source, author / "compositions" / source.name)
-    spec = json.loads(source.read_bytes())
+    spec = stage_historical_composition(source, author)
     nodes = spec["metadata"]["composition"]["nodes"]
     hashes = {
         path: stage_atom(author, release, nodes[label])
         for path, label in spec["directory_resources"].items()
     }
     assert hashes == RELEASE["required_resources"]
+    revise_composition_nodes(author, release, spec, source)
     target = root / "installed"
     generation = build_generation(
         author, target, permits=allow, source_roots={RELEASE_COMMIT: release}
