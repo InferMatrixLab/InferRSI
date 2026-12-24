@@ -57,5 +57,7 @@ def load(image, config):
         return (2.0 if image == b"baseline" else 1.0), [*buffers[:2], bytes(out)]
 
     yield [9, 1, 0], readback, invoke
+    if image == b"unclean-short" and not service and calls == 3:
+        raise CleanupError("Short measurement cleanup unverified")
     if image == b"late-unclean" or (image == b"unclean-service" and service):
         raise CleanupError("Cleanup unverified")

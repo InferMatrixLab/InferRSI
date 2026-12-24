@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import time
@@ -14,16 +13,25 @@ from statistics import median
 
 def predict(case):
     """Bound SDK startup and the complete batch with a single wall-clock timeout."""
+    deadline = time.monotonic() + case["budget_seconds"]
+    from inferrsi.harness.executor.local_process import execute_command
+
     serving = Path(__file__).resolve().parents[2] / "src/inferrsi/harness/executor/serving"
     worker = serving / "_mindie_sim.py"
     with tempfile.TemporaryDirectory() as work:
         job = Path(work) / "job.json"
-        output = Path(work) / "table.json"
         job.write_text(json.dumps(case), encoding="utf-8")
-        subprocess.run([sys.executable, "-I", "-B", worker, job, output], check=True,
-                       env=dict(os.environ, CUDA_VISIBLE_DEVICES="", ASCEND_RT_VISIBLE_DEVICES=""),
-                       timeout=case["budget_seconds"], stderr=subprocess.PIPE)
-        result = json.loads(output.read_bytes())
+        command = (sys.executable, "-I", "-B", str(worker), str(job), "{result}")
+        env = dict(os.environ, CUDA_VISIBLE_DEVICES="", ASCEND_RT_VISIBLE_DEVICES="")
+        run = execute_command(command, Path(work), Path(work) / "simulation", deadline,
+                              environment=env, include_cleanup=True)
+        if run.get("cleanup_verified") is not True:
+            raise RuntimeError("Verify SDK worker cleanup before preparing a campaign")
+        if run["status"] != "completed":
+            case["unavailable"] = ("preparation_timeout" if run["status"] == "timeout"
+                                   else "simulation_unavailable")
+            return []
+        result = json.loads(Path(run["result_path"]).read_bytes())
         case["cpu_seconds"] = result["cpu_seconds"]
         return result["table"]
 
@@ -84,13 +92,10 @@ def prepare(settings, case, *, report=None, cached=None):
             job["budget_seconds"] = limit
             if estimate:
                 job["steps"] = missing[:int(limit / estimate)]
-            try:
-                for row in predict(job):
-                    rows[_key(row)] = row
-            except subprocess.TimeoutExpired:
-                prepared["unavailable"] = "preparation_timeout"
-            except subprocess.CalledProcessError:
-                prepared["unavailable"] = "simulation_unavailable"
+            for row in predict(job):
+                rows[_key(row)] = row
+            if "unavailable" in job:
+                prepared["unavailable"] = job["unavailable"]
     prepared["table"] = [rows[k] for k in shapes if k in rows]
     if not prepared["table"] and "deferred" not in prepared and "unavailable" not in prepared:
         raise ValueError("No prepared step fits the budget. Reuse a compatible table.")

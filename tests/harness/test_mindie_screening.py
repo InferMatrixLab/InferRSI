@@ -265,9 +265,24 @@ def test_only_baseline_prepares_deferred_table(task, tmp_path, monkeypatch):
     assert read(tmp_path, "s1")["s1"]["step"] == policy["table"][0]
 
 
+@pytest.mark.parametrize("cleanup", [False, None, True])
+def test_offline_preparation_requires_verified_cleanup(monkeypatch, cleanup):
+    from inferrsi.harness.executor import local_process
+
+    worker = Mock(return_value={"status": "timeout", "cleanup_verified": cleanup})
+    monkeypatch.setattr(local_process, "execute_command", worker)
+    case = {"identity": {}, "steps": [], "budget_seconds": 1}
+    if cleanup:
+        assert prepare.predict(case) == [] and case["unavailable"] == "preparation_timeout"
+    else:
+        with pytest.raises(RuntimeError, match="cleanup"):
+            prepare.predict(case)
+
+
 @pytest.mark.parametrize("cleanup", [False, None])
 def test_unverified_cpu_cleanup_preserves_baseline(task, tmp_path, monkeypatch, cleanup):
     from inferrsi.harness.executor import local_process
+    from inferrsi.harness.manager import _state
 
     plan, pending, _, case = task
     settings = plan["evaluation_settings"]
@@ -281,16 +296,13 @@ def test_unverified_cpu_cleanup_preserves_baseline(task, tmp_path, monkeypatch, 
     deadline = time.time() + 30
     baseline.finish(record, deadline)
     baseline.finish(record, deadline)
-    screening.begin(tmp_path, plan, pending, ["R2_scheduler"])
+    assert _state._service_preparation_pending(tmp_path, pending["parent"])
     worker.assert_called_once()
     assert record["cleanup_verified"] is True
     history = json.loads((tmp_path / ".private/mindie/history.json").read_bytes())
     group, = history["groups"]
     assert group["cold"] == [20] and group["steady"] == [10]
     assert group["prepared"] == {"unavailable": "preparation_cleanup_unverified"}
-    assert read(tmp_path, "s1")["s1"] == {
-        "status": "skipped", "reason": "preparation_cleanup_unverified",
-    }
 
 
 def test_resolved_precision_must_match_the_requested_deployment(task):
@@ -338,6 +350,32 @@ def test_s3_supervisor_interrupts_slow_child_and_requires_release(task, tmp_path
         assert run()["reason"] == "timeout"
     worker = tmp_path / ".private/mindie/first/worker"
     assert (worker / "started").exists() and not (worker / "finished").exists()
+
+
+@pytest.mark.parametrize("fault", ["previous_worker", "interrupted", "missing_cleanup"])
+def test_s3_supervisor_loss_is_not_a_prediction_gap(task, tmp_path, monkeypatch, fault):
+    from inferrsi.harness.executor import local_process
+
+    plan, pending, policy, _ = task
+    plan["python"] = sys.executable
+    policy.update(short_measurement=True, hotspot={"operator": "rmsnorm"})
+    pending["kind"] = "round"
+    screening.begin(tmp_path, plan, pending, ["R1_kernel"])
+
+    def interrupted(command, directory, trial, deadline, **kwargs):
+        if fault == "missing_cleanup":
+            return {"status": "completed", "returncode": 0}
+        trial.mkdir()
+        raise OSError("Lost supervisor")
+
+    if fault == "previous_worker":
+        (tmp_path / ".private/mindie/first/worker").mkdir()
+    monkeypatch.setattr(local_process, "execute_command", interrupted)
+    record = {}
+    attempt = screening.Attempt(tmp_path, plan, pending, None)
+    with pytest.raises(screening.UnverifiedDevice):
+        attempt.prechecked(True, True, time.monotonic() + 10, {}, None, record)
+    assert record == {"failed_stage": "s3", "cleanup_verified": False}
 
 
 def test_s3_advisory_storage_fault_preserves_s2(task, tmp_path, monkeypatch):

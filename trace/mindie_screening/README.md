@@ -52,15 +52,23 @@ and KV cache dtype. An unsupported configuration yields no prediction.
   times in seconds on this task, protocol and deployment. With history,
   `estimate_seconds` limits the number of missing rows to prepare. The SDK
   process has a wall-clock timeout of 10% of the smaller median times `reuse`.
+  If its process group cannot be confirmed empty, the preparation command
+  stops before writing a configuration. Check cleanup before trying again.
   Without history, preparation freezes the missing shapes and the absolute
   path of the trusted SDK interpreter in the reviewed configuration. Make
   that environment available on the campaign host. After the original
   baseline releases its lease, one CPU worker may fill the missing rows
   within the allowance derived from that baseline. The worker runs before
-  the first candidate and never retries during search. If its process group
-  cannot be confirmed empty, the harness discards the worker output and
-  records `preparation_cleanup_unverified` in the private history. The
-  completed baseline and any previously prepared rows remain available.
+  the first candidate and never retries during search. A failed simulation
+  with verified cleanup leaves the existing rows available for prediction.
+  If cleanup is uncertain, the harness discards the new output, retains
+  the completed baseline receipt and holds the baseline attempt pending.
+  No candidate or final measurement can start. After cleanup, run
+  `inferrsi session recover --session SESSION` on the original host.
+  Recovery checks the private `launch-simulation.json` for this attempt.
+  A live or unobservable group keeps the session blocked, even with a
+  service cleanup receipt. Once the group is verified empty, recovery
+  commits the original baseline without rerunning it or the SDK.
 * Pass `--reuse previous.json` to reuse matching rows from an earlier prepared
   evaluation. Matching covers the SDK version, deployment conditions, protocol,
   model, SKU, TP, phase, ordered lengths and optional `prefix`. One SDK scenario

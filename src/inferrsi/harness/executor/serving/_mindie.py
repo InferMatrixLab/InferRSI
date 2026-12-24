@@ -52,6 +52,7 @@ def _prepare_missing(root, pending, policy, seconds, deadline):
     """One bounded CPU worker after the original baseline, outside the device lease."""
     import os
 
+    from ..launch_records import LaunchRecord
     from ..local_process import execute_command
 
     spec = policy["deferred"]
@@ -70,8 +71,10 @@ def _prepare_missing(root, pending, policy, seconds, deadline):
     atomic_write_json(job, {"identity": policy["identity"], "steps": steps})
     command = (spec["python"], "-I", "-B", _mindie_sim.__file__, str(job), "{result}")
     env = dict(os.environ, CUDA_VISIBLE_DEVICES="", ASCEND_RT_VISIBLE_DEVICES="")
-    run = execute_command(command, directory, trial, limit, environment=env, include_cleanup=True)
-    if run["cleanup_verified"] is not True:
+    launch = LaunchRecord(directory / "launch-simulation.json", command, fingerprint=False)
+    run = execute_command(command, directory, trial, limit, environment=env,
+                          include_cleanup=True, record_launch=lambda _: launch)
+    if run.get("cleanup_verified") is not True:
         return {"unavailable": "preparation_cleanup_unverified"}
     if run["status"] != "completed":
         return {"unavailable": "simulation_" + run["status"]}
@@ -346,13 +349,21 @@ def _dispatch(root, plan, pending, job, deadline, environment, cancellation):
     remaining = deadline - time.monotonic()
     # Leave time for process reaping and publication. Do not start a partial window.
     reserve = max(0.01, remaining * 0.05)
-    if remaining <= 3 * job["parent_s"] + reserve or trial.exists():
+    if trial.exists():
+        raise UnverifiedDevice("Previous S3 worker has no final receipt")
+    if remaining <= 3 * job["parent_s"] + reserve:
         return _skip("insufficient_budget")
     job["deadline"] = deadline - reserve
     command = (plan["python"], "-I", "-B", str(worker), str(directory), json.dumps(job))
-    run = execute_command(command, worker.parent, trial, job["deadline"], environment=environment,
-                          include_cleanup=True, cancellation=cancellation)
-    if (not run["cleanup_verified"] or (trial / "device-active").exists()
+    try:
+        run = execute_command(command, worker.parent, trial, job["deadline"],
+                              environment=environment, include_cleanup=True,
+                              cancellation=cancellation)
+    except (OSError, ValueError) as error:
+        if trial.exists():
+            raise UnverifiedDevice("Missing S3 cleanup receipt") from error
+        raise
+    if (run.get("cleanup_verified") is not True or (trial / "device-active").exists()
             or run["returncode"] == 78):
         raise UnverifiedDevice("S3 device identity or cleanup unverified")
     if run["status"] != "completed":
@@ -373,7 +384,7 @@ def after_precheck(root, plan, pending, passed, *, leased, deadline, environment
             try:
                 result = _dispatch(root, plan, pending, job, cutoff, environment, cancellation)
             except UnverifiedDevice:
-                with suppress(OSError):
+                with suppress(OSError, ValueError):
                     _write(root, pending, "s3", {"status": "inconclusive",
                                                  "reason": "unverified_device"}, started=started)
                 raise

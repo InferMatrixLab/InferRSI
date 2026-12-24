@@ -5,6 +5,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -17,7 +18,7 @@ from inferrsi.harness.evaluator import _cold_operator, service_evidence
 from inferrsi.harness.evaluator import _operator_diff as diff
 from inferrsi.harness.manager import _service_stages
 from inferrsi.harness.manager.stream_pool.settlement import collect_settlement
-from tests.fixtures.service_reuse import begin, call
+from tests.fixtures.service_reuse import begin, call, diagnose, rejected
 from tests.fixtures.service_reuse import campaign as campaign
 from tests.harness.run_store_child import child_env
 
@@ -501,7 +502,7 @@ def cold(campaign, tmp_path, monkeypatch, request):
     if operator in ("contended_on", "contended_off"):
         campaign["start"].extend(["--static-check-timeout-seconds", "6"])
         operator = "cpu_only" if operator == "contended_on" else "multistage"
-    advisory = operator in ("mindie", "cpu_only", "stale_stack")
+    advisory = operator in ("mindie", "cpu_only", "stale_stack", "deferred")
     if operator == "multistage" or advisory:
         campaign["start"].extend(["--candidate-pre-check", "multistage"])
         operator = "rmsnorm"
@@ -526,6 +527,12 @@ def cold(campaign, tmp_path, monkeypatch, request):
                         "sku": data["soc"], "occurrence": [0, 1, 0, operator],
                         "predicted_us": 5, "observed_us": 6},
         }
+        if request.param == "deferred":
+            policy["mindie_screening"].update(
+                table=[], history={}, reuse=100, preparation_seconds=0,
+                deferred={"steps": [{"phase": "decode", "lengths": [1]}],
+                          "python": sys.executable, "estimate_seconds": 0},
+            )
     if operator == "repeated":
         policy["sampling"]["candidate"]["repetitions"] = 2
     assert policy["conditions"]["effective_config"]["operator"] == operator
@@ -535,8 +542,114 @@ def cold(campaign, tmp_path, monkeypatch, request):
                     protocol / "cann.py")
     campaign["start"][campaign["start"].index("engine.py")] = "hotspot.cpp"
     campaign["config"].write_text(json.dumps(policy))
-    begin(campaign)
+    if getattr(request, "param", None) == "deferred":
+        call(campaign, "start")
+    else:
+        begin(campaign)
     return campaign
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux process-group observation")
+@pytest.mark.parametrize("cold", ["deferred"], indirect=True)
+@pytest.mark.parametrize("cleanup", [False, None, "interrupted"])
+def test_deferred_cleanup_holds_dispatch_until_same_baseline_recovers(cold, monkeypatch, cleanup):
+    from inferrsi.harness.executor import launch_records, local_process
+    from inferrsi.harness.executor.serving import _mindie
+
+    root = cold["root"]
+    execute = local_process.execute_command
+    launches = []
+
+    def simulate(command, directory, trial, deadline, **kwargs):
+        if trial.name != "simulation":
+            return execute(command, directory, trial, deadline, **kwargs)
+        launches.append(trial)
+        trial.mkdir()
+        launch = kwargs["record_launch"](command)
+        run = dict(pid=worker.pid, process_group_id=worker.pid, started_at="start")
+        launch.launched(run)
+        if cleanup == "interrupted":
+            raise OSError("Lost supervisor before terminal receipt")
+        launch.ended(dict(run, status="completed", domain_empty=cleanup, ended_at="end"), True)
+        return {"status": "completed", "cleanup_verified": cleanup}
+
+    monkeypatch.setattr(local_process, "execute_command", simulate)
+    if cleanup == "interrupted":
+        publish = _mindie.durable_write_json
+
+        def lose_history(path, *args, **kwargs):
+            if path.name == "history.json":
+                raise OSError("Interrupted before publishing optional history")
+            return publish(path, *args, **kwargs)
+
+        monkeypatch.setattr(_mindie, "durable_write_json", lose_history)
+    with subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE,
+                          start_new_session=True) as worker:
+        result = call(cold, "baseline", expected=2)
+        assert len(launches) == 1
+        assert result["next_action"] == "recover_existing_attempt_without_relaunch"
+        pending = result["pending"]
+        path = root / pending["path"] / "execution/execution.json"
+        original = path.read_bytes()
+        assert json.loads(original)["assessment"]["verdict"] == "PASS"
+        assert call(cold, "recover", expected=2)["pending"] == pending
+        proof = root.parent / "cleanup.json"
+        proof.write_text(json.dumps({
+            "attempt_id": pending["attempt_id"], "cleanup_complete": True, "services": [],
+            "observed_at": time.time(), "reason": "Checked service owners",
+        }))
+        with pytest.raises(SystemExit):
+            call(cold, "recover", "--cleanup-receipt", proof)
+        assert "MindIE preparation process domain" in cold["capsys"].readouterr().err
+        for args in (["round", "--candidate", str(cold["repo"]), "--hypothesis", "Test"],
+                     ["final", "--reason", "Independent check"],
+                     ["resume", "--reason", "Investigated"]):
+            assert rejected(["session", *args, "--session", str(root)]) == 2
+            cold["capsys"].readouterr()
+        state = json.loads((root / "state.json").read_bytes())
+        assert state["state"] == "blocked" and not state["attempts"] and not state["rounds"]
+        assert worker.poll() is None
+        worker.communicate(b"\n")
+    with monkeypatch.context() as patch:
+        patch.setattr(launch_records, "linux_process_domain", lambda: ("unknown", "unknown"))
+        assert call(cold, "recover", expected=2)["pending"] == pending
+    resumed = call(cold, "recover")
+    assert resumed["best"]["attempt_id"] == pending["attempt_id"]
+    assert path.read_bytes() == original
+    assert call(cold, "recover")["pending"] is None
+    diagnose(cold)
+    commit(cold["repo"], "candidate")
+    result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "After cleanup")
+    assert result["completed_rounds"] == 1
+    row = result["latest_observation"]
+    assert row["assessment"]["verdict"] == "PASS"
+    if cleanup != "interrupted":
+        path = root / ".private/mindie" / row["attempt_id"] / "s1.json"
+        assert json.loads(path.read_bytes())["s1"] == {
+            "status": "skipped", "reason": "preparation_cleanup_unverified",
+        }
+    assert len(launches) == 1
+
+
+@pytest.mark.parametrize("cold", ["deferred"], indirect=True)
+def test_cleaned_simulation_failure_allows_measurement(cold, monkeypatch, tmp_path):
+    from inferrsi.harness.executor.serving import _mindie_sim
+
+    worker = tmp_path / "unavailable.py"
+    worker.write_text("raise SystemExit(1)\n")
+    monkeypatch.setattr(_mindie_sim, "__file__", str(worker))
+    baseline = call(cold, "baseline")["best"]
+    private = cold["root"] / ".private/mindie"
+    launch = private / baseline["attempt_id"] / "launch-simulation.json"
+    assert json.loads(launch.read_bytes())["domain_empty"] is True
+    diagnose(cold)
+    commit(cold["repo"], "candidate")
+    result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "No prediction")
+    row = result["latest_observation"]
+    assert row["assessment"]["verdict"] == "PASS"
+    assert json.loads((private / row["attempt_id"] / "s1.json").read_bytes())["s1"] == {
+        "status": "skipped", "reason": "simulation_failed",
+    }
 
 
 @pytest.mark.parametrize("cold", ["contended_on", "contended_off"], indirect=True)
@@ -842,6 +955,20 @@ def test_unverified_probe_stops_remaining_measurements(cold):
     steps = [step["id"] for step in row["execution"]["steps"]]
     assert "measure-001" in steps and "measure-002" not in steps
     assert "stop" in steps and row["execution"]["cleanup_verified"] is True
+
+
+@pytest.mark.parametrize("cold", ["mindie"], indirect=True)
+def test_s3_cleanup_failure_quarantines_device_before_service(cold, tmp_path):
+    commit(cold["repo"], "unclean-short")
+    result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "Missing cleanup",
+                  expected=2)
+    assert result["completed_rounds"] == 0
+    path, = cold["root"].glob("rounds/round-01/*/execution/execution.json")
+    execution = json.loads(path.read_bytes())
+    assert execution["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert execution["cleanup_verified"] is False and execution["failed_stage"] == "s3"
+    assert not (path.parents[1] / "service").exists()
+    assert list((tmp_path / "leases").glob("*.quarantined"))
 
 
 def test_service_cleanup_failure_quarantines_the_device(cold, tmp_path):

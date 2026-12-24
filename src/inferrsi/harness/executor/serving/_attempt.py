@@ -27,15 +27,15 @@ from .profile_receipt import (
 )
 
 
-def short_check_domain(directory):
+def command_domain(root, folder, name):
     try:
-        launch = service_io.safe_path(directory, "execution/launch-short-check.json")
+        launch = service_io.safe_path(root, f"{folder}/launch-{name}.json")
         if launch.exists():
             record = service_io.read(launch)
             if record.get("schema_version") == 1 and record.get("stage") == launch.stem:
                 return observe(record)
             return "invalid_record"
-        if service_io.safe_path(directory, "execution/short-check").exists():
+        if service_io.safe_path(root, f"{folder}/{name}").exists():
             return "missing_launch_record"
     except (OSError, ValueError):
         return "unreadable_launch_record"
@@ -54,7 +54,7 @@ def discard_short_check_workspace(directory):
         shutil.rmtree(workspace)
 
 
-SHORT_CHECK_DOMAIN_CLEAR = frozenset({"not_spawned", "recorded_empty", "observed_empty"})
+COMMAND_DOMAIN_CLEAR = frozenset({"not_spawned", "recorded_empty", "observed_empty"})
 
 
 def execute_service_attempt(
@@ -453,8 +453,8 @@ def _execute_stages(
             executed = {"status": "failed",
                         "error": service_io.error_excerpt(str(error))}
         finally:
-            domain = short_check_domain(directory)
-            cleaned = domain is None or domain in SHORT_CHECK_DOMAIN_CLEAR
+            domain = command_domain(directory, "execution", name)
+            cleaned = domain is None or domain in COMMAND_DOMAIN_CLEAR
             step["cleanup_verified"] = cleaned
             if cleaned:
                 discard_short_check_workspace(directory)
