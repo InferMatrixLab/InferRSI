@@ -1052,7 +1052,6 @@ def test_wait_timeout_escalates_to_abort_and_recovers(tmp_path: Path):
         tmp_path,
         "Ascend",
         enable_prefix_caching=False,
-        wait_timeout=0.3,
         abort_timeout=2.0,
         timeout=6.0,
     )
@@ -1062,6 +1061,7 @@ def test_wait_timeout_escalates_to_abort_and_recovers(tmp_path: Path):
         with ThreadPoolExecutor() as pool:
             hung = pool.submit(_status, lab, "/v1/completions", {"prompt": "hang-stuck"})
             _wait(lambda: (tmp_path / "hang-stuck.waiting").is_file())
+            lab.wait_timeout = 0.3
             _ok(box.install(patch))
             assert hung.result() == 499
         assert lab.last_drain_audit == {"mode": "abort", "residual_aborted": True}
@@ -1082,7 +1082,6 @@ def test_abort_escalation_with_disabled_cache_fails_closed_when_reset_fails(tmp_
         "Ascend",
         enable_prefix_caching=False,
         fixture_flags={"fail_reset_cache_once": True},
-        wait_timeout=0.3,
         abort_timeout=2.0,
         timeout=6.0,
     )
@@ -1092,6 +1091,7 @@ def test_abort_escalation_with_disabled_cache_fails_closed_when_reset_fails(tmp_
         with ThreadPoolExecutor() as pool:
             hung = pool.submit(_status, lab, "/v1/completions", {"prompt": "hang-abort-reset"})
             _wait(lambda: (tmp_path / "hang-abort-reset.waiting").is_file())
+            lab.wait_timeout = 0.3
             res = box.install(patch)
             assert hung.result() == 499
         assert res["code"] == "in_doubt"
@@ -1112,7 +1112,6 @@ def test_abort_timeout_fails_closed_to_in_doubt_and_respawns(tmp_path: Path):
         tmp_path,
         "Ascend",
         fixture_flags={"abort_hang": True},
-        wait_timeout=0.2,
         abort_timeout=0.3,
     )
     try:
@@ -1120,6 +1119,7 @@ def test_abort_timeout_fails_closed_to_in_doubt_and_respawns(tmp_path: Path):
         with ThreadPoolExecutor() as pool:
             pool.submit(_status, lab, "/v1/completions", {"prompt": "hang-wedged"})
             _wait(lambda: (tmp_path / "hang-wedged.waiting").is_file())
+            lab.wait_timeout = 0.2
             res = box.install(patch)
             assert (res["code"], res["phase"]) == ("in_doubt", "in_doubt"), res
             assert "mode=abort timed out" in res["details"]["reason"]
@@ -2478,14 +2478,7 @@ def test_run_check_residual_aborted_prefix_cache_reset_controls(
     """Verify independent negative, pre-check, post-check, and refusal prefix-cache resets."""
     from inferrsi.box.protocol import Command, Identity, encode, receipt
 
-    lab, box = _launch_http(
-        tmp_path,
-        "Ascend",
-        enable_prefix_caching=False,
-        wait_timeout=0.25,
-        abort_timeout=2.0,
-        timeout=8.0,
-    )
+    lab, box = _launch_http(tmp_path, "Ascend", enable_prefix_caching=False)
     try:
         _ok(box.source(MODULE))
 
@@ -2695,9 +2688,6 @@ def test_run_check_refused_prefix_cache_reset_transition_isolates_until_respawn(
         "Ascend",
         enable_prefix_caching=False,
         fixture_flags={"fail_reset_cache_once": True},
-        wait_timeout=0.25,
-        abort_timeout=2.0,
-        timeout=8.0,
     )
     try:
         _ok(box.source(MODULE))
@@ -2742,6 +2732,7 @@ def test_run_check_refused_prefix_cache_reset_transition_isolates_until_respawn(
                     _status, lab, "/v1/completions", {"prompt": "hang-precheck-refuse"}
                 )
                 _wait(lambda: (tmp_path / "hang-precheck-refuse.waiting").is_file())
+                lab.wait_timeout = 0.25
                 check_fut = pool.submit(
                     box.check,
                     "generate",
