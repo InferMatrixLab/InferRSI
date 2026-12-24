@@ -42,7 +42,11 @@ operator comparisons, seven failed starts and both R19 comparisons. It projects
 snapshots and evaluations. The two calibration files per R19 run are controls,
 outside the six timed trials. Runs after R19 are outside this comparison.
 
-The archive retains the earlier 132 files under `history/` for provenance.
+The archive ID includes `48f7d3fc` for the [historical tree](https://github.com/BLANKETusers/InferRSI/tree/48f7d3fcf12889b3601d9f733fe6c7194fa34a24/trace/evidence/hunyuan-image3-ar-a2).
+All 132 previous files are represented under `history/`. The separate
+`archive.source_revision` pins [the replay code and plan](https://github.com/BLANKETusers/InferRSI/tree/5169099855a9ba10db42d7c542c77e2e0929be2e/trace/evidence/hunyuan-image3-ar-a2)
+at `51690998`. All six plan and validator members match that revision byte for
+byte. No archive member changed when the metadata was clarified.
 Two scheduling scripts replace local paths with environment variables. The
 historical manifest describes the earlier tree. Use the current archive index
 to check the redacted files. Old PASS labels are historical reports. Only

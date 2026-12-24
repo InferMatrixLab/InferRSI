@@ -18,7 +18,7 @@
     "retention_owner": "BLANKETusers",
     "root": "hunyuan-image3-ar-a2",
     "sha256": "31dbb3275fc8549d3131d4feaf2d7d0f48dd11c2f3fdd17f7934f26be9bc04f8",
-    "source_revision": "48f7d3fcf12889b3601d9f733fe6c7194fa34a24",
+    "source_revision": "5169099855a9ba10db42d7c542c77e2e0929be2e",
     "uncompressed_bytes": 3118558,
     "url": "https://github.com/BLANKETusers/InferRSI/releases/download/hunyuan-image3-ar-a2-48f7d3fc-v1/hunyuan-image3-ar-a2-48f7d3fc-v1.tar.gz"
   },
@@ -27,6 +27,12 @@
     "R19 timing lines retain four decimal places. The archive excludes full process logs, absolute paths and host details.",
     "Earlier rounds are historical records. Only the two R19 comparisons have token and timing replay here."
   ],
+  "history_source_revision": "48f7d3fcf12889b3601d9f733fe6c7194fa34a24",
+  "provenance": {
+    "history": "The archive ID labels the 132-file historical source tree. Two scheduling scripts have redacted paths.",
+    "observations": "The controller export and R19 observations come from the recorded runs. Their content identities are in index.json.",
+    "replay": "archive.source_revision pins all four plan inputs and both offline validator files. The archive bytes and SHA-256 are unchanged."
+  },
   "publication_status": "controlled_offline",
   "retention_policy": "The owner retains the controlled copy while referenced. Corrections require a new version.",
   "schema_version": 2,
