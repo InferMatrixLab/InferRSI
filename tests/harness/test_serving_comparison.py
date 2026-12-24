@@ -132,10 +132,28 @@ def test_backend_evidence_failure_never_advances_to_another_service(tmp_path, fa
         assert all(item["slot"] != "B2" for item in progress["samples"])
 
 
+@pytest.mark.parametrize("interrupt_at", ["raw", "progress"])
 @pytest.mark.parametrize("unconfirmed_adapter", [False, True])
-def test_interrupt_then_recover_original_attempt_once(tmp_path, monkeypatch, unconfirmed_adapter):
+def test_interrupt_then_recover_original_attempt_once(
+    tmp_path, monkeypatch, unconfirmed_adapter, interrupt_at,
+):
     root = tmp_path / "run"
     plan = create_plan(tmp_path / "fixture")
+    cancellation = InterruptAfterB2(root)
+    if interrupt_at == "raw":
+        stage = comparison._Comparison.stage
+
+        def interrupt_after_raw(self, name, directory, binding, **options):
+            result = stage(self, name, directory, binding, **options)
+            # The real stage has synced the file. Interrupt before sample() can append
+            # B2: interrupt handling saves the in-memory samples again.
+            if name == "measure" and binding["slot"] == "B2":
+                raise InterruptedError("B2 raw result synced")
+            return result
+
+        monkeypatch.setattr(comparison._Comparison, "stage", interrupt_after_raw)
+        cancellation = None
+
     if unconfirmed_adapter:
         execute_trial = comparison.execute_trial
 
@@ -153,40 +171,62 @@ def test_interrupt_then_recover_original_attempt_once(tmp_path, monkeypatch, unc
         monkeypatch.setattr(comparison, "execute_trial", withhold_stop_cleanup)
     expected = ComparisonError if unconfirmed_adapter else InterruptedError
     with pytest.raises(expected):
-        run_service_comparison(root, plan, cancellation=InterruptAfterB2(root))
+        run_service_comparison(root, plan, cancellation=cancellation)
     pending = comparison_status(root)
     progress = _progress(root)
-    assert [sample["slot"] for sample in progress["samples"]] == ["A1", "B1", "B2"]
-    assert (root / progress["samples"][-1]["raw"]).is_file()
-    assert len(progress["services"]) == 2
+    expected_slots = ["A1", "B1"] if interrupt_at == "raw" else ["A1", "B1", "B2"]
+    samples = progress["samples"]
+    assert [sample["slot"] for sample in samples] == expected_slots
+    service_a, service_b = progress["services"]
+    assert samples[0]["service_id"] == service_a["service_id"]
+    assert samples[1]["service_id"] == service_b["service_id"]
+    raw = root / "execution" / service_b["service_id"] / "B2" / "measure" / "result.json"
+    binding = read(raw)["binding"]
+    assert binding["slot"] == "B2"
+    assert binding["sample_id"] != samples[1]["sample_id"]
+    for key in ("attempt_id", "service_id", "device_id", "pid", "started_at"):
+        assert binding[key] == samples[1][key]
+    assert binding["attempt_id"] == pending["pending"]["attempt_id"]
+    assert binding["device_id"] == plan["device_id"]
+    if interrupt_at == "progress":
+        assert samples[2]["sample_id"] == binding["sample_id"]
+        assert root / samples[2]["raw"] == raw
+        assert samples[2]["raw_sha256"] == hashlib.sha256(raw.read_bytes()).hexdigest()
     assert all(service["cleaned"] for service in progress["services"])
     assert "interrupted_at" in progress
     assert pending["pending"]["attempt_id"] == progress["attempt_id"]
+    assert pending["attempts"] == []
     before = _snapshot(root)
     assert comparison_status(root) == pending
     with pytest.raises(ComparisonError, match="proof is required"):
         recover_service_comparison(root)
+    assert _snapshot(root) == before
 
     proof = observe_cleanup(root)
     assert proof["cleanup_complete"] is True
     proof_path = tmp_path / "proof.json"
     for wrong_proof in (
         {**proof, "attempt_id": "other"},
+        {**proof, "device_id": "other"},
         {**proof, "observed_at": "2000-01-01T00:00:00+00:00"},
         {**proof, "services": {}},
     ):
         write(proof_path, wrong_proof)
         with pytest.raises(ComparisonError):
             recover_service_comparison(root, proof_path)
-    service_id, observation = next(iter(proof["services"].items()))
+        assert _snapshot(root) == before
+    service_id = service_b["service_id"]
+    observation = proof["services"][service_id]
     write(proof_path, {
         **proof, "services": {**proof["services"], service_id: {**observation, "pid": 1}},
     })
     with pytest.raises(ComparisonError, match="original service process"):
         recover_service_comparison(root, proof_path)
+    assert _snapshot(root) == before
 
     if unconfirmed_adapter:
         record_path, = progress["unconfirmed_adapters"]
+        assert record_path == f"execution/{service_id}/stop/execution.json"
         record = read(root / record_path)
         assert record["cleanup_verified"] is False
         adapter = proof["adapters"][record_path]
@@ -207,12 +247,15 @@ def test_interrupt_then_recover_original_attempt_once(tmp_path, monkeypatch, unc
         with pytest.raises(ComparisonError, match="predates the original adapter process"):
             recover_service_comparison(root, proof_path)
     else:
+        assert progress["unconfirmed_adapters"] == []
         assert "adapters" not in proof
     assert _snapshot(root) == before
 
     write(proof_path, proof)
     recovered = recover_service_comparison(root, proof_path)
     assert recovered["pending"] is None
+    assert len(recovered["attempts"]) == 1
+    assert recovered["budget"]["attempts_debited"] == 1
     assert recovered["attempts"][0]["attempt_id"] == pending["pending"]["attempt_id"]
     assert recovered["attempts"][0]["verdict"] == "INCONCLUSIVE"
     assert recovered["attempts"][0]["cleanup_proof"] == proof
