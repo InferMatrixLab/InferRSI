@@ -7,9 +7,10 @@ import sys
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from statistics import median
 
 from inferrsi.harness.evaluator._cold_operator import device_code
-from inferrsi.harness.evaluator._device_runtime import allocation
+from inferrsi.harness.evaluator._device_runtime import CoverageGap, allocation
 from inferrsi.harness.evaluator._operator_diff import (
     GUARD,
     SEEDS,
@@ -24,6 +25,8 @@ from inferrsi.harness.records.atomic_json import durable_write_json
 if __package__:
     from . import cann
 else:
+    if __name__ == "__main__":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
     import cann
 
 
@@ -32,9 +35,9 @@ def _capture(path, data):
         output.write(data)
 
 
-def probe(operator, count=257):
+def probe(operator, count=257, *, short=False):
     config, invoke, attempt, phase = operator
-    timed = phase == "service" and count != SEEDS[-1]
+    timed = short or (phase == "service" and count != SEEDS[-1])
     elapsed = observed = None
 
     def reference(initial, suffix):
@@ -55,10 +58,36 @@ def probe(operator, count=257):
     try:
         check_probe(config, count, capture, expected, timed=timed, inputs=inputs)
     except IncorrectResult:
-        if timed:
+        if timed and not short:
             _capture(attempt / f"{phase}-{count}.bin", b"".join(observed))
         raise
     return elapsed
+
+
+def _short_measurement(operator, job):
+    """Use fresh readbacks with the formal launch-to-sync timing boundary."""
+    samples = []
+    result = {"status": "inconclusive", "advice": "unknown", "samples_s": samples}
+    estimate = job["parent_s"]
+    try:
+        for count in range(3):
+            before = time.monotonic()
+            if before + (3 - count) * estimate >= job["deadline"]:
+                return dict(result, reason="insufficient_budget")
+            elapsed = probe(operator, SEEDS[0], short=True)
+            if not elapsed or elapsed <= 0:
+                raise ValueError("Invalid device timing")
+            samples.append(elapsed)
+            estimate = max(estimate, time.monotonic() - before)
+    except (IncorrectResult, ValueError, OSError):
+        return dict(result, reason="unverified_sample")
+    observed = median(samples)
+    delta = observed / job["parent_s"] - 1
+    noise = max(job["noise"], (max(samples) - min(samples)) / job["parent_s"])
+    if abs(delta) > noise:
+        result["advice"] = "regression" if delta > 0 else "improvement"
+    return dict(result, status="completed", parent_s=job["parent_s"], median_s=observed,
+                relative_change=delta, hotspot=job["hotspot"])
 
 
 def source(workspace):
@@ -186,3 +215,40 @@ def prepare(phase, workspace, attempt, request, resources=None):
         raise
     finally:
         durable_write_json(raw, witness)
+
+
+def _run_short(attempt, job, output):
+    """Only a sealed S2 pass may supply the image for this supervised child."""
+    request = json.loads((attempt / "request.json").read_bytes())
+    previous = json.loads((attempt / "precheck-operator.json").read_bytes())
+    config = request["effective_config"]
+    allocation("npu")
+    if (job["attempt_id"] != request["attempt_id"] or previous["binding"] != request
+            or previous["verdict"] != "PASS" or previous["dispatch"] != "continue"
+            or config["lease"] != os.environ.get("INFERRSI_COLD_DEVICE")
+            or config["visible_device"] != os.environ["ASCEND_RT_VISIBLE_DEVICES"]):
+        raise ValueError("Unverified S3 allocation or precheck")
+    if cann.software_versions() != (config["driver"], config["cann"]):
+        return {"status": "skipped", "reason": "unverified_software"}
+    image = (attempt / "precheck-build.bin").read_bytes()
+    expected = (attempt / "precheck-loaded.bin").read_bytes()
+    if (not expected or image != (attempt / "hotspot.o").read_bytes()
+            or device_code(image, len(expected)) != expected):
+        raise ValueError("S3 image does not match the verified build")
+    active = output.with_name("device-active")
+    active.touch(exist_ok=False)
+    with cann.load(image, config) as (version, read, invoke):
+        if version != previous["acl_version"] or read() != expected or read() != expected:
+            raise ValueError("S3 device or image changed")
+        result = _short_measurement((config, invoke, attempt, "short"), job)
+    active.unlink()
+    return result
+
+
+if __name__ == "__main__":
+    output = Path(os.environ["INFERRSI_RESULT_PATH"])
+    try:
+        result = _run_short(Path(sys.argv[1]), json.loads(sys.argv[2]), output)
+    except (ValueError, CoverageGap, cann.CleanupError):
+        sys.exit(78)
+    durable_write_json(output, result, exclusive=True)

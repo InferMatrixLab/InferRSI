@@ -3,10 +3,37 @@
 import ctypes as c
 import time
 from contextlib import ExitStack, contextmanager
+from pathlib import Path
 
 
 class CleanupError(RuntimeError):
     pass
+
+
+def _version(path):
+    try:
+        fields = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    return next((line.partition("=")[2].strip() for line in fields
+                 if line.lower().startswith("version=")), None)
+
+
+def software_versions():
+    """Bind the toolkit record to the mapped AscendCL library in this process."""
+    c.CDLL("libascendcl.so")
+    libraries = {Path(line.split()[-1]) for line in Path("/proc/self/maps").read_text().splitlines()
+                 if "/libascendcl.so" in line}
+    if len(libraries) != 1:
+        return None
+    library = libraries.pop().resolve()
+    driver = _version(Path("/usr/local/Ascend/driver/version.info"))
+    for parent in library.parents:
+        toolkit = (_version(parent / "ascend_toolkit_install.info")
+                   or _version(parent / "version.info"))
+        if toolkit:
+            return driver, toolkit
+    return None
 
 
 def _release(api, *args):

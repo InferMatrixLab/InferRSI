@@ -27,15 +27,15 @@ from .profile_receipt import (
 )
 
 
-def short_check_domain(directory):
+def command_domain(root, folder, name):
     try:
-        launch = service_io.safe_path(directory, "execution/launch-short-check.json")
+        launch = service_io.safe_path(root, f"{folder}/launch-{name}.json")
         if launch.exists():
             record = service_io.read(launch)
             if record.get("schema_version") == 1 and record.get("stage") == launch.stem:
                 return observe(record)
             return "invalid_record"
-        if service_io.safe_path(directory, "execution/short-check").exists():
+        if service_io.safe_path(root, f"{folder}/{name}").exists():
             return "missing_launch_record"
     except (OSError, ValueError):
         return "unreadable_launch_record"
@@ -54,13 +54,13 @@ def discard_short_check_workspace(directory):
         shutil.rmtree(workspace)
 
 
-SHORT_CHECK_DOMAIN_CLEAR = frozenset({"not_spawned", "recorded_empty", "observed_empty"})
+COMMAND_DOMAIN_CLEAR = frozenset({"not_spawned", "recorded_empty", "observed_empty"})
 
 
 def execute_service_attempt(
     root, directory, plan, pending, deadline, *, final_baseline=None,
     managed_search=None, cancellation=None, before_runtime=None, resident_cold=False,
-    progress=None, device_lease=None,
+    progress=None, device_lease=None, advisory=None,
 ):
     """Run the frozen stages against an independently started or owned search service."""
     device = cold_device(plan["evaluation_settings"])
@@ -82,16 +82,18 @@ def execute_service_attempt(
             root, directory, plan, pending, deadline, final_baseline=final_baseline,
             managed_search=managed_search, cancellation=cancellation, before_runtime=before_runtime,
             resident_cold=resident_cold, progress=progress, device=device,
-            acquire=acquire if defer else None,
+            acquire=acquire if defer else None, advisory=advisory,
         )
         if proof is not None and result["cleanup_verified"] is True:
             proof.confirm_cleanup()
-        return result
+    if advisory:
+        advisory.finish(result, deadline)
+    return result
 
 
 def _execute_stages(
     root, directory, plan, pending, deadline, *, final_baseline, managed_search, cancellation,
-    before_runtime, resident_cold, progress, device, acquire=None,
+    before_runtime, resident_cold, progress, device, acquire=None, advisory=None,
 ):
     searching = pending.get("kind") == "search"
     formal = bool(plan.get("box_round")) and pending["kind"] == "round"
@@ -451,8 +453,8 @@ def _execute_stages(
             executed = {"status": "failed",
                         "error": service_io.error_excerpt(str(error))}
         finally:
-            domain = short_check_domain(directory)
-            cleaned = domain is None or domain in SHORT_CHECK_DOMAIN_CLEAR
+            domain = command_domain(directory, "execution", name)
+            cleaned = domain is None or domain in COMMAND_DOMAIN_CLEAR
             step["cleanup_verified"] = cleaned
             if cleaned:
                 discard_short_check_workspace(directory)
@@ -977,6 +979,9 @@ def _execute_stages(
             acquire()
         precheck = stage("precheck", bound=False)
         continuation = service_evidence.coverage_dispatch(settings, precheck, expected)
+        if advisory:
+            advisory.prechecked(not continuation and precheck.get("passed") is True,
+                                bool(device and acquire), end, environment, cancellation, record)
         if continuation:
             check_coverage_budget()
             durable_write_json(dispatch, continuation, exclusive=True)
@@ -1005,6 +1010,8 @@ def _execute_stages(
             if progress is not None:
                 progress.enter("installing")
             service_step = {"id": "service", "status": "running", "started_at": time.time()}
+            if advisory:
+                advisory.service = time.monotonic()
             record["steps"].append(service_step)
             save()
             service_argv = [*plan["evaluation_prefix"], *command(settings["commands"]["service"])]
@@ -1045,6 +1052,8 @@ def _execute_stages(
                 save()
                 try:
                     ready = stage("ready")
+                    if advisory:
+                        advisory.ready = time.monotonic()
                     loaded_revision = (
                         managed_search.loaded_revision if managed_search else expected["revision"]
                     )
@@ -1133,6 +1142,8 @@ def _execute_stages(
                 )
                 if not record["cleanup_verified"]:
                     raise ValueError(record.get("cleanup_error") or "Service cleanup is unverified")
+            if advisory and quality_ok:
+                advisory.cleaned = time.monotonic()
             if prepared_profile is not None:
                 try:
                     if wrapped:

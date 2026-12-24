@@ -1893,6 +1893,10 @@ def _advance_pre_check(
         return _settle_pre_check_rejection(root, plan, state, pending, assess, pc["feedback"])
     if not pc["allow_downstream"]:
         return _stop_static_round(root, plan, state, pending)
+    if (owns_scan_lock and frozen and pc.get("candidate_pre_check") == _screening.LEVEL
+            and "mindie_screening" in plan.get("evaluation_settings", {})
+            and not plan.get("box_round") and pc.get("s2") != "device"):
+        return None
     return _dispatch_downstream_after_precheck(
         root, plan, state, pending, assess, outer_deadline
     )
@@ -1984,6 +1988,10 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
                         pc["l1_deadline"],
                         min(pc["evaluation_deadline"], pc["search_deadline"]),
                     )
+            if pc["phase"] == "settled":
+                from ..executor.serving import _mindie
+
+                _mindie.predict(root, plan, pending)
 
     if wait_l0_deadline is not None:
         return _wait_for_l1_static_deadline(
@@ -1992,6 +2000,7 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
 
     if dispatch_args is not None:
         l1_worker.dispatch(root, *dispatch_args)
+    if dispatch_args is not None or pc["phase"] == "settled":
         with _reacquire_session(root, lock_deadline):
             plan, state = _control(root)
             pending = state["pending"]
@@ -3099,7 +3108,7 @@ def _service_establish_guard(plan, state):
 
 def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None):
     from .. import executor
-    from ..executor.serving._attempt import SHORT_CHECK_DOMAIN_CLEAR, discard_short_check_workspace
+    from ..executor.serving._attempt import COMMAND_DOMAIN_CLEAR, discard_short_check_workspace
 
     if state["pending"] is None or state["pending"]["attempt_id"] != pending["attempt_id"]:
         raise ValueError("Pending attempt identity mismatch")
@@ -3180,10 +3189,12 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
         if plan.get("comparison", {}).get("reference_guard", {}).get("short_check")
         else {}
     )
-    if short_checks and (
-        any(domain not in SHORT_CHECK_DOMAIN_CLEAR for domain in short_checks.values())
+    checks_pending = short_checks and (
+        any(domain not in COMMAND_DOMAIN_CLEAR for domain in short_checks.values())
         or not _service_cleanup_confirmed(root, state, {**pending, "execution": execution})
-    ):
+    )
+    deferred = plan["evaluation_settings"].get("mindie_screening", {}).get("deferred")
+    if checks_pending or (deferred and _service_preparation_pending(root, pending)):
         state["state"] = "blocked"
         atomic_write_json(root / "state.json", state)
         return _service_command_result(root, plan, state, execution)
@@ -3491,13 +3502,22 @@ def _service_cleanup_confirmed(root, state, attempt):
     return False
 
 
+def _service_preparation_pending(root, attempt):
+    from ..executor.serving._attempt import COMMAND_DOMAIN_CLEAR, command_domain
+
+    if attempt.get("kind") != "baseline":
+        return False
+    domain = command_domain(root, f".private/mindie/{attempt['attempt_id']}", "simulation")
+    return domain is not None and domain not in COMMAND_DOMAIN_CLEAR
+
+
 def _service_short_check_domains(root, attempt, execution=None):
-    from ..executor.serving._attempt import short_check_domain
+    from ..executor.serving._attempt import command_domain
 
     domains = {}
     for suffix in ("", "/baseline", "/parent"):
         directory = service_io.safe_path(root, attempt["path"] + suffix)
-        domain = short_check_domain(directory)
+        domain = command_domain(directory, "execution", "short-check")
         if domain is None:
             record = execution if not suffix else None
             path = service_io.safe_path(directory, "execution/execution.json")
@@ -3517,7 +3537,7 @@ def _service_short_check_domains(root, attempt, execution=None):
 
 def _service_validate_cleanup(root, attempt, proof, *, stage="runtime"):
     from ..executor import process_group_empty
-    from ..executor.serving._attempt import SHORT_CHECK_DOMAIN_CLEAR
+    from ..executor.serving._attempt import COMMAND_DOMAIN_CLEAR
 
     if (
         attempt is None
@@ -3550,7 +3570,9 @@ def _service_validate_cleanup(root, attempt, proof, *, stage="runtime"):
         if (not service_io.positive_number(accepted_at)
                 or not accepted_at < proof["observed_at"] <= time.time()):
             raise ValueError(f"Cleanup inspection must observe the {stage} worker after acceptance")
-    if any(domain not in SHORT_CHECK_DOMAIN_CLEAR for domain in (
+    if _service_preparation_pending(root, attempt):
+        raise ValueError("MindIE preparation process domain is live or its cleanup is unverified")
+    if any(domain not in COMMAND_DOMAIN_CLEAR for domain in (
         _service_short_check_domains(root, attempt).values()
     )):
         raise ValueError("Recorded short-check process domain is live or its cleanup is unverified")
