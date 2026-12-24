@@ -1710,6 +1710,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         self._lab = None
         self._stage_identity = None
         self._active_profile_stage_id: str | None = None
+        self._drain_window_failed_for: dict | None = None
+        self._open_drain_stage: tuple[dict, str] | None = None
         self._profile_trace_rel: str | None = None
         self._profile_trace_dir: Path | None = None
         self._witness_instrumentation_disabled = False
@@ -2326,6 +2328,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
     ):
         self.end = end
         self._active_profile_stage_id = None
+        self._drain_window_failed_for = None
+        self._open_drain_stage = None
         started = time.monotonic()
         if self.process is None:
             launch_root = Path(launch["workspace"]) if launch else workspace
@@ -2574,6 +2578,38 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             "remaining_entries": remaining_entries,
         }
 
+    def _current_drain_window(self) -> dict | None:
+        evidence = getattr(self, "_current_evidence", None)
+        if not isinstance(evidence, dict):
+            return None
+        dwv = evidence.get("drain_window_verification")
+        return dwv if isinstance(dwv, dict) else None
+
+    def _reset_drain_window_verified(self, *, failed: bool = False) -> dict | None:
+        dwv = self._current_drain_window()
+        if dwv is not None:
+            dwv["verified"] = False
+            if failed:
+                self._drain_window_failed_for = dwv
+        return dwv
+
+    def _recompute_drain_window_verified(self) -> None:
+        dwv = self._current_drain_window()
+        if dwv is None:
+            return
+        if getattr(self, "_drain_window_failed_for", None) is dwv:
+            dwv["verified"] = False
+            return
+        stages = dwv.get("stages")
+        dwv["verified"] = (
+            isinstance(stages, list)
+            and bool(stages)
+            and all(
+                isinstance(stage, dict) and stage.get("verified") is True
+                for stage in stages
+            )
+        )
+
     def begin_stage(self, name, deadline, *, requests=None):
         phase = name.split("-", 1)[0]
         profiling = (self.formal or self._search_profiling_enabled()) and phase == "profile"
@@ -2583,43 +2619,53 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             return None
         if profiling:
             self.end = deadline
-        self.require_owner()
-        self._assert_admission_open()
-        if getattr(self._lab, "profiler_active", False):
-            raise BoxSearchError("native HTTP Box profiler is still active before stage")
-        if self.box is None or self.box.identity != self._stage_identity:
-            raise BoxSearchError("native Box activation identity drifted before stage")
-        if requests is not None:
-            required = requests
-        elif profiling:
-            required = 0
-        elif phase == "warmup":
-            required = self.profile.warmup_requests
-        elif phase == "quality":
-            required = self.settings["quality"]["samples"]
-        else:
-            required = sum(row["requests"] for row in self.settings["scenarios"])
-        if phase == "warmup" and required == 0:
-            return None
-        stage_id = uuid4().hex
-        check_deadline = min(deadline, self.end, time.monotonic() + self._timeout)
         try:
-            if self._lab.is_paused(check_deadline) is not False:
-                raise BoxSearchError(
-                    "native HTTP Box engine is unexpectedly paused before stage"
+            self.require_owner()
+            self._assert_admission_open()
+            if getattr(self._lab, "profiler_active", False):
+                raise BoxSearchError("native HTTP Box profiler is still active before stage")
+            if self.box is None or self.box.identity != self._stage_identity:
+                raise BoxSearchError("native Box activation identity drifted before stage")
+            if requests is not None:
+                required = requests
+            elif profiling:
+                required = 0
+            elif phase == "warmup":
+                required = self.profile.warmup_requests
+            elif phase == "quality":
+                required = self.settings["quality"]["samples"]
+            else:
+                required = sum(row["requests"] for row in self.settings["scenarios"])
+            if phase == "warmup" and required == 0:
+                return None
+            dwv = self._current_drain_window()
+            open_stage = getattr(self, "_open_drain_stage", None)
+            abandoned = open_stage is not None and open_stage[0] is dwv
+            self._reset_drain_window_verified(failed=abandoned)
+            stage_id = uuid4().hex
+            check_deadline = min(deadline, self.end, time.monotonic() + self._timeout)
+            try:
+                if self._lab.is_paused(check_deadline) is not False:
+                    raise BoxSearchError(
+                        "native HTTP Box engine is unexpectedly paused before stage"
+                    )
+                metrics_before = self._lab.request_success_total(check_deadline)
+                stage_begin = getattr(self._lab, "begin_inference_stage", None)
+                stage_finish = getattr(self._lab, "finish_inference_stage", None)
+                stage_owned = (
+                    callable(stage_begin)
+                    and callable(stage_finish)
+                    and bool(stage_begin(stage_id))
                 )
-            metrics_before = self._lab.request_success_total(check_deadline)
-            stage_begin = getattr(self._lab, "begin_inference_stage", None)
-            stage_finish = getattr(self._lab, "finish_inference_stage", None)
-            stage_owned = (
-                callable(stage_begin)
-                and callable(stage_finish)
-                and bool(stage_begin(stage_id))
-            )
-        except (BoxError, OSError, TimeoutError) as error:
-            raise BoxSearchError(
-                f"native HTTP Box control check failed before stage: {error}"
-            ) from error
+            except (BoxError, OSError, TimeoutError) as error:
+                raise BoxSearchError(
+                    f"native HTTP Box control check failed before stage: {error}"
+                ) from error
+        except BaseException:
+            self._reset_drain_window_verified(failed=True)
+            raise
+        if dwv is not None:
+            self._open_drain_stage = (dwv, stage_id)
         self._active_profile_stage_id = (
             stage_id if (profiling and name == "profile-active") else None
         )
@@ -2627,9 +2673,14 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
 
     def finish_stage(self, scope, document, deadline, definition):
         if scope is None:
-            self.require_owner()
+            try:
+                self.require_owner()
+            except BaseException:
+                self._reset_drain_window_verified(failed=True)
+                raise
             return
         stage_id, stage_name, required, stage_owned, metrics_before = scope
+        self._reset_drain_window_verified()
         try:
             self.require_owner()
             self._assert_admission_open()
@@ -2686,14 +2737,16 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 if measured or doc_status == "completed":
                     audit["completed_requests_delta"] = completed_requests_delta
             definition["box_request_audit"] = audit
-            if self._current_evidence is not None:
-                dwv = self._current_evidence["drain_window_verification"]
-                dwv["stages"].append(audit)
-                if measured:
-                    dwv["verified"] = False
+            dwv = self._current_drain_window()
             if doc_status != "completed":
                 audit["stage_status"] = doc_status
+                self._reset_drain_window_verified(failed=True)
+                if dwv is not None:
+                    dwv["stages"].append(audit)
                 return
+            if measured and dwv is not None:
+                dwv["stages"].append(audit)
+                dwv["verified"] = False
             s4_count = self._s4_requests(stage_name, document, required)
             if s4_count is not None:
                 required = s4_count
@@ -2732,9 +2785,16 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 metrics_delta=metrics_delta,
                 verified=True,
             )
-            if self._current_evidence is not None:
-                dwv["verified"] = True
+            if not measured and dwv is not None:
+                dwv["stages"].append(audit)
+            self._recompute_drain_window_verified()
+        except BaseException:
+            self._reset_drain_window_verified(failed=True)
+            raise
         finally:
+            open_stage = getattr(self, "_open_drain_stage", None)
+            if open_stage is not None and open_stage[1] == stage_id:
+                self._open_drain_stage = None
             if getattr(self, "_active_profile_stage_id", None) == stage_id:
                 self._active_profile_stage_id = None
 
