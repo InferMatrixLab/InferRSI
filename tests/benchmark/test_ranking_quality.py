@@ -29,12 +29,13 @@ def rows_with_target_at(ranks, n):
             for i, rank in enumerate([*ranks, *[None] * (n - len(ranks))])]
 
 
-def run(tmp_path, ref, cand, plan=(), used=CONDITIONS, catalog=CATALOG, **split):
+def run(tmp_path, ref, cand, plan=(), used=CONDITIONS, ref_used=CONDITIONS, catalog=CATALOG,
+        **split):
     known = tmp_path / "items.txt"
     semantic_id_title_number = (f"{item}\ttitle {n}\t{n}\n" for n, item in enumerate(catalog))
     known.write_text("".join(semantic_id_title_number) + "\n")
     paths = {"ref": {}, "cand": {}}
-    for side, splits, conditions in (("ref", ref, CONDITIONS), ("cand", cand, used)):
+    for side, splits, conditions in (("ref", ref, ref_used), ("cand", cand, used)):
         for name, data in splits.items():
             paths[side][name] = tmp_path / f"{side}-{name}.json"
             paths[side][name].write_text(json.dumps({"conditions": conditions, "rows": data}))
@@ -177,6 +178,18 @@ def test_changed_inputs_are_inconclusive(tmp_path, change):
     assert run(tmp_path, ref, ref, **change)["verdict"] == "INCONCLUSIVE"
 
 
+@pytest.mark.parametrize("planned, used, verdict", [
+    (True, True, "PASS"), (True, 1, "INCONCLUSIVE"), (0, False, "INCONCLUSIVE"),
+    (1, 1.0, "INCONCLUSIVE"), ([{"top_k": 1}], [{"top_k": True}], "INCONCLUSIVE"),
+    (float("nan"), float("nan"), "INCONCLUSIVE")], ids=str)
+def test_conditions_are_compared_with_their_json_types(tmp_path, planned, used, verdict):
+    same = {"a": rows(100)}
+    frozen = {**CONDITIONS, "setting": planned}
+    for side in ("used", "ref_used"):
+        sides = {"used": frozen, "ref_used": frozen, side: {"setting": used, **CONDITIONS}}
+        assert run(tmp_path, same, same, conditions=frozen, **sides)["verdict"] == verdict
+
+
 @pytest.mark.parametrize("name", ["items.txt", "ref-a.json", "cand-a.json"])
 def test_hash_and_scores_come_from_one_read_of_each_file(tmp_path, monkeypatch, name):
     same = {"a": rows(100)}
@@ -210,7 +223,8 @@ def test_unusable_references_are_inconclusive(tmp_path):
       for bound in (None, "3", True, -1, 100, float("nan"))),
     ({"gate": "hr"}, "is not hr@K"), ({"gate": "mrr@10"}, "is not hr@K"),
     ({"gate": "ndcg@11"}, "more items than a row holds"), ({"rows": 0}, "positive integers"),
-    ({"conditions": {}}, "Freeze the split's inputs")], ids=str)
+    *(({"conditions": conditions}, "conditions must be an object")
+      for conditions in ({}, [], ["beam_width"], "beam_width 10", None))], ids=str)
 def test_an_unusable_split_plan_is_inconclusive(tmp_path, change, detail):
     same = {"a": rows(100)}
     split = run(tmp_path, same, same, **change)["splits"]["a"]

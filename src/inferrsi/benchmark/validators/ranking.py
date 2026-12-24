@@ -58,13 +58,15 @@ def _check_split(split):
     bound = split["max_loss_pct"]
     if type(bound) not in (int, float) or not 0 <= bound < 100:
         raise ValueError("max_loss_pct must be a number in [0, 100)")
-    if not split["conditions"]:
-        raise ValueError("Freeze the split's inputs and decoding in conditions")
+    if type(split["conditions"]) is not dict or not split["conditions"]:
+        raise ValueError("conditions must be an object that names the inputs and decoding")
 
 
 def _load(data, split, catalog):
     result = json.loads(data)
-    if result["conditions"] != split["conditions"]:
+    used, frozen = (json.dumps(side["conditions"], sort_keys=True, allow_nan=False)
+                    for side in (result, split))
+    if used != frozen:
         raise ValueError("inputs or decoding differ from the plan")
     rows, invalid, repeated = {}, 0, 0
     for row in result["rows"]:
@@ -132,6 +134,7 @@ def assess(plan, catalogs, reference, candidate):
     ``evaluator_identity`` and ``splits``. Each split holds ``gate``, ``reported``,
     ``max_loss_pct``, ``rows``, ``items_per_row``, ``conditions``, ``catalog_sha256`` and
     ``reference_sha256``. A missing or unusable value there makes the split INCONCLUSIVE.
+    ``conditions`` must match in JSON type and value: ``true``, ``1`` and ``1.0`` all differ.
     """
     if not isinstance(plan["dataset"], str) or not plan["dataset"]:
         raise ValueError("dataset must name the frozen sample set")
