@@ -91,14 +91,38 @@ def _deployed_changes(trial: Path, record: dict, serve: dict, receipt: dict) -> 
     return deployed if has_launch else {}
 
 
-def _measurement(trial: Path, verifier: str, record: dict, receipt: dict) -> bool:
+def _fraction(value: object) -> bool:
+    return type(value) in (int, float) and 0 <= value <= 1
+
+
+def valid_accuracy_rule(rule: object) -> bool:
+    """Require an explicit rule on both sides of the controller receipt."""
+    return (isinstance(rule, dict)
+            and _fraction(rule.get("center")) and _fraction(rule.get("tolerance"))
+            and rule.get("comparison") in ("lower_bound", "two_sided"))
+
+
+def _accuracy_passes(accuracy: float, rule: dict) -> bool:
+    # Keep the pinned verifier's operation order even at floating-point boundaries.
+    if rule["comparison"] == "lower_bound":
+        return accuracy >= rule["center"] - rule["tolerance"]
+    return abs(accuracy - rule["center"]) <= rule["tolerance"]
+
+
+def _measured_accuracy(trial: Path, verifier: str, record: dict, receipt: dict) -> float | None:
+    """Return the observed accuracy only when the full measurement checks out."""
     baseline = _object(trial, verifier + "baseline-usage.json")
     summary = _object(trial, verifier + "benchmark-summary.json")
     raw = _object(trial, verifier + "reward.json")
     for key in SCORE_KEYS:
         if receipt["harbor_scores"].get(key) != raw[key]:
-            return False
+            return None
     gate = _object(trial, verifier + "gate-result.json")
+    # JSON booleans compare equal to 0 or 1. Check every copy before comparing them.
+    if not all(_fraction(value) for value in (
+        gate.get("accuracy"), summary["gate"].get("accuracy"), raw.get("gate_accuracy")
+    )):
+        return None
     perf = summary["performance"]
     throughput = perf["output_throughput"]
     reference = baseline["baseline_output_throughput"]
@@ -111,17 +135,19 @@ def _measurement(trial: Path, verifier: str, record: dict, receipt: dict) -> boo
             or raw["output_throughput"] != throughput
             or raw["request_success_rate"] != perf["request_success_rate"]
             or raw["benchmark_wall_time_sec"] != perf["wall_time_sec"]):
-        return False
+        return None
     window = receipt.get("full_window_sec")
     if window and (perf["window_duration_sec"] != window
                    or not math.isclose(perf["wall_time_sec"], window, abs_tol=1e-6, rel_tol=0)):
-        return False
+        return None
     expected = throughput / reference if perf["request_success_rate"] == 1 else 0
     if record["reward"] == 0 and record["reason"] not in (
             "accuracy_failed", "compliance_failed", "rollout_failed"):
-        return False
-    return (record["deploy_success"] == 1 and record["performance_score"] == expected
-            and perf["wall_time_sec"] > 0)
+        return None
+    if (record["deploy_success"] == 1 and record["performance_score"] == expected
+            and perf["wall_time_sec"] > 0):
+        return gate["accuracy"]
+    return None
 
 
 def _call_location(trajectory: dict, receipt: dict, calls: Path) -> dict | None:
@@ -225,10 +251,18 @@ def inspect_trial(trial: Path, receipt: dict, calls: Path) -> dict:
         deployed = _deployed_changes(trial, record, serve, receipt)
         if not deployed:
             return dict(record, evidence_error="deployment_unverified")
-        if not _measurement(trial, verifier, record, receipt):
+        accuracy = _measured_accuracy(trial, verifier, record, receipt)
+        if accuracy is None:
             return dict(record, evidence_error="measurement_unverified")
         if not record["serve_terminated"]:
             return dict(record, evidence_error="serve_cleanup_unverified")
+        if "accuracy_rule" not in receipt:
+            return dict(record, evidence_error="missing_accuracy_rule")
+        rule = receipt["accuracy_rule"]
+        if not valid_accuracy_rule(rule):
+            return dict(record, evidence_error="invalid_accuracy_rule")
+        if _accuracy_passes(accuracy, rule) != record["accuracy_within_tolerance"]:
+            return dict(record, evidence_error="accuracy_gate_mismatch")
         record.update(receipts_verified=True, call_location=dict(trajectory_file=trace, **location))
         edit = _change_location(trajectory["steps"], location["step_index"], deployed)
         if edit is None:
