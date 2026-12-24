@@ -239,6 +239,15 @@ and `assess`. The package `LICENSE` covers InferRSI task code only.
    reject an omitted field or an older numeric value where `null` is expected.
    Fully measured windows replay unchanged.
 
+   `pd_summary.decode_external_kv_queries` and `pd_summary.decode_preemptions` follow
+   the same diagnostic presence and replay rules independently per counter in each
+   quality or throughput window. Both Decode scrapes must report the counter for a
+   numeric delta; a missing reading at either end yields an explicit `null`, while a
+   measured zero remains `0.0` and an observed decrease still invalidates the window,
+   even if another optional counter is unavailable. `assess` and `verify-baseline`
+   recompute availability from `present_metrics` and reject an omitted key or an
+   older numeric value where `null` is expected.
+
    Exit codes are `0` (`PASS`), `1` (`FAIL`), or `2` (`INCONCLUSIVE`).
 
 ## Native iterative optimization (`session start benchmark`)
