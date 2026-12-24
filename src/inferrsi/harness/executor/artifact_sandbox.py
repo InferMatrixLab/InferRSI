@@ -137,6 +137,8 @@ def sandbox_command(work: Path, *, probe=False):
 
 
 def _invoke(work, arguments=None, *, probe=False, deadline=None):
+    if deadline is not None and time.monotonic() >= deadline:
+        return None
     # Files, not PIPE capture: child output cannot grow parent memory. Hard
     # RLIMIT_FSIZE in the trusted runner bounds each retained stream to 64 KiB.
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:

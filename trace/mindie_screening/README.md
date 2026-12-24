@@ -57,7 +57,10 @@ and KV cache dtype. An unsupported configuration yields no prediction.
   that environment available on the campaign host. After the original
   baseline releases its lease, one CPU worker may fill the missing rows
   within the allowance derived from that baseline. The worker runs before
-  the first candidate and never retries during search.
+  the first candidate and never retries during search. If its process group
+  cannot be confirmed empty, the harness discards the worker output and
+  records `preparation_cleanup_unverified` in the private history. The
+  completed baseline and any previously prepared rows remain available.
 * Pass `--reuse previous.json` to reuse matching rows from an earlier prepared
   evaluation. Matching covers the SDK version, deployment conditions, protocol,
   model, SKU, TP, phase, ordered lengths and optional `prefix`. One SDK scenario
@@ -118,6 +121,9 @@ S1 and S3 share 10% after deducting the estimated preparation share. The
 outer deadline still applies. Unknown or noisy results never trigger a retry.
 
 Read `.private/mindie/<attempt_id>/s1.json` and `s3.json` under the session.
+A running S1 that exhausts its budget, including during sandbox preflight,
+records `deadline`. A sandbox that cannot start within an otherwise available
+budget records `cpu_isolation_unavailable`.
 A completed formal run can also write `reference.json`. Replay uses existing
 evidence and never launches either stage. To check the effect of stopping a
 campaign earlier than planned, run

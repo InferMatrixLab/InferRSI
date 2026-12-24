@@ -71,8 +71,8 @@ def _prepare_missing(root, pending, policy, seconds, deadline):
     command = (spec["python"], "-I", "-B", _mindie_sim.__file__, str(job), "{result}")
     env = dict(os.environ, CUDA_VISIBLE_DEVICES="", ASCEND_RT_VISIBLE_DEVICES="")
     run = execute_command(command, directory, trial, limit, environment=env, include_cleanup=True)
-    if not run["cleanup_verified"]:
-        raise RuntimeError("MindIE simulator cleanup unverified")
+    if run["cleanup_verified"] is not True:
+        return {"unavailable": "preparation_cleanup_unverified"}
     if run["status"] != "completed":
         return {"unavailable": "simulation_" + run["status"]}
     return io.read(trial / "result.json")
@@ -233,7 +233,7 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False):
             else:
                 result = _prediction(root, plan, pending, policy, buckets, deadline)
                 if time.monotonic() >= deadline:
-                    result = {"status": "inconclusive", "reason": "timeout", "advice": "unknown"}
+                    result = {"status": "inconclusive", "reason": "deadline", "advice": "unknown"}
     except (KeyError, ValueError, TypeError, OSError, ArithmeticError, IndexError, AttributeError):
         result = {"status": "inconclusive", "reason": "unavailable_input", "advice": "unknown"}
     with suppress(OSError):

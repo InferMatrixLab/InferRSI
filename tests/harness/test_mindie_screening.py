@@ -117,6 +117,36 @@ def test_cpu_replay_and_recovery(task, tmp_path):
     assert read(tmp_path, "s1")["s1"] == result
 
 
+def test_s1_expired_budget_starts_no_sandbox(monkeypatch, tmp_path):
+    start = Mock()
+    monkeypatch.setattr(artifact_sandbox.subprocess, "Popen", start)
+    deadline = time.monotonic()
+    assert artifact_sandbox._invoke(tmp_path, probe=True, deadline=deadline) is None
+    assert artifact_sandbox._invoke(tmp_path, [], deadline=deadline) is None
+    start.assert_not_called()
+
+
+@pytest.mark.parametrize("expired,reason", [
+    (True, "deadline"), (False, "cpu_isolation_unavailable"),
+])
+def test_s1_preflight_failure_reason(task, tmp_path, monkeypatch, expired, reason):
+    plan, pending, _, _ = task
+    clock = Mock(return_value=100.0)
+    monkeypatch.setattr(screening, "time", SimpleNamespace(monotonic=clock, time=time.time))
+
+    def fail_preflight(work, *, probe, deadline):
+        assert probe
+        if expired:
+            clock.return_value = deadline
+        return None
+
+    monkeypatch.setattr(artifact_sandbox, "_invoke", fail_preflight)
+    screening.begin(tmp_path, plan, pending, ["R2_scheduler"])
+    result = read(tmp_path, "s1")["s1"]
+    assert result["status"] == "inconclusive" and result["advice"] == "unknown"
+    assert result["reason"] == reason
+
+
 @pytest.mark.parametrize("batches,reason", [
     ([[0, 0]], "unavailable_input"), ([[0]], "unavailable_input"),
     (None, "missing_decisions"), ([[1, 0]], "uncovered_window"),
@@ -233,6 +263,34 @@ def test_only_baseline_prepares_deferred_table(task, tmp_path, monkeypatch):
     worker.assert_called_once()
     screening.begin(tmp_path, plan, pending, ["R1_kernel"])
     assert read(tmp_path, "s1")["s1"]["step"] == policy["table"][0]
+
+
+@pytest.mark.parametrize("cleanup", [False, None])
+def test_unverified_cpu_cleanup_preserves_baseline(task, tmp_path, monkeypatch, cleanup):
+    from inferrsi.harness.executor import local_process
+
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    case.pop("history")
+    settings["mindie_screening"] = prepare.prepare(settings, case)
+    worker = Mock(return_value={"status": "completed", "cleanup_verified": cleanup})
+    monkeypatch.setattr(local_process, "execute_command", worker)
+    baseline = screening.Attempt(tmp_path, plan, pending["parent"], None)
+    baseline.service, baseline.ready, baseline.cleaned = 10, 20, 30
+    record = {"cleanup_verified": True, "measurements": pending["parent"]["measurements"]}
+    deadline = time.time() + 30
+    baseline.finish(record, deadline)
+    baseline.finish(record, deadline)
+    screening.begin(tmp_path, plan, pending, ["R2_scheduler"])
+    worker.assert_called_once()
+    assert record["cleanup_verified"] is True
+    history = json.loads((tmp_path / ".private/mindie/history.json").read_bytes())
+    group, = history["groups"]
+    assert group["cold"] == [20] and group["steady"] == [10]
+    assert group["prepared"] == {"unavailable": "preparation_cleanup_unverified"}
+    assert read(tmp_path, "s1")["s1"] == {
+        "status": "skipped", "reason": "preparation_cleanup_unverified",
+    }
 
 
 def test_resolved_precision_must_match_the_requested_deployment(task):
