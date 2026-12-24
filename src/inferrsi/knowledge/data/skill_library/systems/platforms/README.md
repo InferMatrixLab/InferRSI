@@ -1,10 +1,10 @@
 # Hardware skill navigation
 
-The existing **22 registered owners** comprise 14 Ascend, 3 CUDA and 5 host
+The existing **21 registered owners** comprise 13 Ascend, 3 CUDA and 5 host
 skills in this source inventory. The Ascend optimization casebook now lives in
-[casebooks/ascend](../../casebooks/ascend/); the other 21 entries live here.
+[casebooks/ascend](../../casebooks/ascend/); the other 20 entries live here.
 Start with the question below, then read the selected procedure,
-its frontmatter and its source references. All 22 remain **candidate** with
+its frontmatter and its source references. All 21 remain **candidate** with
 empirical validation **not_run**.
 
 The [source inventory](source-inventory.json) describes the evidence actually
@@ -39,13 +39,12 @@ measured gain, compatible combined stack or new empirical coverage.
 | --- | --- |
 | [ACLGraph capture/replay](ascend/ascend-aclgraph-capture-replay/SKILL.md) | Supplied bounded vLLM-Ascend wrapper/docs/test readset; caller ownership and other runtime owners remain separate |
 | [Device health](ascend/ascend-device-health/SKILL.md) | MindIE-SD and profiling skill guidance; environment observations are not a driver audit |
-| [Distributed parallelism](ascend/ascend-distributed-parallel/SKILL.md) | Inherited strategy documents and wrapper tests, plus a separate direct HCCL multi-rank AICPU mesh AllReduce read; HCOMM/ACL transport/runtime bodies and other routes uninspected |
+| [Distributed parallelism](ascend/ascend-distributed-parallel/SKILL.md) | Inherited strategy documents plus a direct HCCL multi-rank AICPU mesh AllReduce read; HCOMM/ACL transport/runtime bodies and other routes uninspected |
 | [Graph-mode configuration](ascend/ascend-graph-mode/SKILL.md) | Direct pinned TorchAir Python config-to-capture/replay and input/output lifetime readset; historical mirror retained separately, native TorchNPU/CANN bodies uninspected |
 | [Model adaptation](ascend/ascend-model-adaptation/SKILL.md) | Historical vLLM-Ascend lesson documents; separate from the newer ACLGraph wrapper pin |
-| [Operator profiling](ascend/ascend-operator-profiling/SKILL.md) | Imported mirrored profiling procedure; named summary helper is not bundled |
 | [Operator tuning](ascend/ascend-operator-tuning/SKILL.md) | Mirrored PyPTO skill/playbook distillation; reported analyzer behavior and cases are not native validation |
 | [Optimization casebook](../../casebooks/ascend/ascend-optimization-casebook/SKILL.md) | Upstream skill-derived cases and inferences; no independent local reruns |
-| [Performance analysis](ascend/ascend-performance-analysis/SKILL.md) | MindIE-SD guidance plus direct CannBot workflow/callback/helper reads; callback completion is not numerical evidence |
+| [Performance analysis](ascend/ascend-performance-analysis/SKILL.md) | MindIE-SD guidance plus a direct MindStudio service attribution read; service requests and kernel activity remain separate evidence |
 | [Video diffusion](ascend/ascend-video-diffusion-optimization/SKILL.md) | First-hand workflow/field notes, explicitly non-reproducible as published |
 | [AscendC tiling](ascend/ascendc-tiling-design/SKILL.md) | Mirrored skill/reference distillation; chip-specific formulas and unwritten operator classes retain their limits |
 | [CANN attribution and overlap](ascend/cann-attribution-overlap/SKILL.md) | Supplied skill/reference/script pack; import and later revisions remain separate, original lineage equivalence unknown |
@@ -80,7 +79,7 @@ does not clear a mirrored UNKNOWN declaration or a third-party payload.
 Hardware questions can cross framework, dependency and repository boundaries.
 Follow the existing owner below for its complete procedure, pinned evidence and
 validation limits. These links add no owner, source read or compatibility result
-to the 22-owner inventory.
+to the 21-owner inventory.
 
 | Need | Existing owner and retained boundary |
 | --- | --- |

@@ -91,11 +91,9 @@ def test_complete_index_retains_metadata_states_and_unknown_license(inventory):
             **{f"{directory}/{path}": digest for path, digest in owner.items()},
         }
         assert metadata["status"] == "candidate"
-    profiling = next(r for r in records if r["title"] == "ascend-operator-profiling")
-    assert profiling["skill_metadata"]["license"] == "UNKNOWN"
-    assert profiling["skill_metadata"]["synced-commit"] == (
-        "ac5bbd2b4cf427d011874e11f8d1e8b1bef66eda"
-    )
+    titles = {r["title"] for r in records}
+    assert "ascend-operator-profiling" not in titles
+    assert "npu-skill-factory" not in titles
 
 
 def test_generated_index_matches_reviewed_sources_without_historical_git_objects(reviewed_library):
@@ -323,10 +321,10 @@ def test_index_cli_search_show_context_and_execution_boundary(capsys):
     ]) == 0
     records = json.loads(capsys.readouterr().out)
     assert records and all(record["repo"] == "inferrsi" for record in records)
-    identity = "inferrsi.ascend.skills.ascend_operator_profiling"
+    identity = "inferrsi.ascend.skills.ascend_performance_analysis"
     assert main(["knowledge", "show", identity]) == 0
     shown = json.loads(capsys.readouterr().out)
-    assert shown["skill_metadata"]["license"] == "UNKNOWN"
+    assert shown["skill_metadata"]["name"] == "ascend-performance-analysis"
     assert main(["context", "--id", "package:" + identity]) == 0
     context = capsys.readouterr().out
     assert identity in context and "not the original skill" in context
