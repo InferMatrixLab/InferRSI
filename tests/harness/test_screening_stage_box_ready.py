@@ -206,7 +206,7 @@ def test_multistage_s4_stop_drains_hot_box_and_reuses_parent(tmp_path, monkeypat
     monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease_dir))
     root, candidate = _formal_box_screening_campaign(tmp_path, "s4")
 
-    def run_round(number, stop_reason):
+    def run_round(number, signal):
         completed, _ = _run_round_cli(root, candidate, lease_dir)
         attempt = next((root / f"rounds/round-{number:02d}").glob("attempt-*"))
         obs = service_io.read(attempt / "observation.json")
@@ -217,7 +217,7 @@ def test_multistage_s4_stop_drains_hot_box_and_reuses_parent(tmp_path, monkeypat
         plan = service_io.read(root / "plan.json")
         assert service_evidence.evaluation_reason(root, plan, obs) is None
         box = execution["box"]
-        if stop_reason:
+        if signal == "precision":
             assert obs["assessment"]["reason"] == "s4_early_stop"
             assert obs["selected"] is False and box["handoff"]["retained"] is False
             assert box["handoff"]["revision"] == obs["parent"]["revision"]
@@ -245,11 +245,17 @@ def test_multistage_s4_stop_drains_hot_box_and_reuses_parent(tmp_path, monkeypat
             changed = deepcopy(obs)
             changed["execution"]["steps"].append({"id": "quality", "status": "completed"})
             assert service_evidence.evaluation_reason(root, plan, changed) is not None
-            assert execution["s4_stop"]["trigger"]["reason"] == stop_reason
+            assert execution["s4_stop"]["trigger"]["reason"] == "precision"
             count = execution["s4_stop"]["requests"]
             assert 0 < count < 32
-            if stop_reason == "performance":
-                assert execution["s4_stop"]["trigger"]["boundary"] == 12
+        elif signal == "performance":
+            assert obs["assessment"]["reason"] == "performance_gate_not_met"
+            assert obs["selected"] is False and box["handoff"]["retained"] is False
+            assert "s4_stop" not in execution and execution["measurements"] is not None
+            summary = service_io.read(attempt / "execution/measure-001/result.json")["s4"]
+            assert summary["performance_observation"]["boundary"] == 12
+            assert summary["trigger"] is None and not summary["interrupted"]
+            count = 32
         else:
             assert obs["selected"] is True and box["handoff"]["retained"] is True
             count = 32

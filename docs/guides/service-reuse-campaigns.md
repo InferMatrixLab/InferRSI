@@ -369,19 +369,26 @@ Allow four units in the last place at 1.0 for rounding in these comparisons.
 `require_full_tv=true` also requires the upper bound to certify the point cap.
 Unresolved intervals without a confirmed failure yield `INCONCLUSIVE`.
 
-`stop="observe"` records a decision and continues. `"enforce"` can stop
-dispatch in standalone candidates and audited hot Box rounds using the
-built-in gate. Business quality scripts, reference runs, staged evaluations,
-resident cold enrollment and finals retain their full schedules.
-Confirmed precision violations can stop dispatch during generation. Mean
-violations use the largest possible final sample denominator. Performance
-checks wait for all planned terminal IDs 1–12 or 1–16, in any arrival order.
+Performance signals are observation-only under both stop settings. The
+first qualifying bound is retained in `s4.performance_observation`. It cannot
+interrupt dispatch, skip a repetition, settle the round or influence ranking.
+Only a complete formal measurement can fail the performance gate. The
+observation remains available if a later precision violation interrupts the run.
+
+Performance checks wait for all planned terminal IDs 1–12 or 1–16, in any arrival order.
 Only `phase="A"` permits three comparable text cohorts. Use B or C for later
 effects. Each of the last three groups must regress strictly beyond its noise
 allowance plus `regression_pct` on the primary mean E2E or fixed-period goodput.
 Every gain must also be unreachable after including previous repetitions,
 the optimistic bound for this one and ideal future repetitions under the
-declared mean or median. Unsupported bounds keep dispatch running.
+declared mean or median. Unsupported bounds produce no observation.
+
+For precision, `stop="observe"` records a trigger and continues. With
+`stop="enforce"`, only a confirmed precision violation can stop dispatch
+during generation in standalone candidates and audited hot Box rounds using
+the built-in gate. Mean violations use the largest possible final sample
+denominator. Business quality scripts, reference runs, staged evaluations,
+resident cold enrollment and finals retain their full schedules.
 
 On interruption the client drains dispatched work. Harness checks the stop
 acknowledgement and each measurement client's working directory, result path,
@@ -400,8 +407,8 @@ and keeps the service available for the next candidate. Replay checks the
 removed patch, restored stack, service identity and owner PID. The read-only
 quality command needs no Box request window.
 
-When mandatory S0 or S2 evidence is outstanding, a performance-only stop
-leaves the logical round open for retry. A confirmed quality violation can
+When mandatory S0 or S2 evidence is outstanding, a failed performance gate
+alone leaves the logical round open for retry. A confirmed quality violation can
 reject the candidate. See [task checks](candidate-static-check.md#s2-routing)
 for mixed changes.
 
@@ -441,6 +448,8 @@ samples enter the aggregates.
 | Failed | Skipped | FAIL | Attempt when configured |
 | Passed | Passed | PASS | Attempt when configured |
 | Passed | Failed | FAIL | Skipped |
+| Failed on the complete S4 matrix | Built-in check completed | FAIL | Subject to quality and profile policy |
+| Interrupted by a verified S4 precision violation | Confirmed violation | FAIL | Skipped |
 | Missing, invalid or interrupted | Skipped | INCONCLUSIVE | Skipped |
 | Passed | Missing, invalid or interrupted | INCONCLUSIVE | Skipped |
 

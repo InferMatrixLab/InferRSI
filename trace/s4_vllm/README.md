@@ -56,7 +56,8 @@ settings["commands"]["measure"] = [
 Start with `profile="mixed"`, `stop="observe"`, `top_k=5`,
 `concurrency=4`, `interval_ms=0` and `burst_gap_ms=0`. Omit `max_lag_ms`
 for this fixed-concurrency run. Freeze calibrated probability, regression
-and noise tolerances before permitting early stops.
+and noise tolerances. Performance bounds are recorded for observation only.
+Only a confirmed precision violation can stop dispatch under `stop="enforce"`.
 
 ## Connect the service
 

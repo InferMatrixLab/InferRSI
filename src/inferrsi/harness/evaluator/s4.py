@@ -39,9 +39,10 @@ def private_directory(root, directory):
 
 
 def stop_assessment(summary):
-    """A proven quality violation survives missing coverage upstream of S4."""
-    fields = {"quality_passed": False} if summary["violations"] else {}
-    return service_assessment("FAIL", "s4_early_stop", **fields)
+    """Only a confirmed precision violation can settle an interrupted matrix."""
+    if not summary["violations"] or (summary.get("trigger") or {}).get("reason") != "precision":
+        raise ValueError("Missing S4 precision violation for early stop")
+    return service_assessment("FAIL", "s4_early_stop", quality_passed=False)
 
 
 def context(
@@ -174,6 +175,7 @@ class Measurement:
         self.comparisons = {}
         self.prefix = 0
         self.groups = []
+        self.performance_observation = None
         self.trigger = None
         self.signal = None
         self.stopped_ms = None
@@ -231,10 +233,14 @@ class Measurement:
             if change >= goal["gain_threshold"]:
                 return
             bounds[goal["id"]] = optimistic
-        self._trigger(now, starts, reason="performance", boundary=boundary, bounds=bounds)
+        # A bound is diagnostic even in enforce mode. It must never consume the
+        # precision trigger or change the set of requests used for formal scoring.
+        self.performance_observation = self._event(
+            now, starts, reason="performance", boundary=boundary, bounds=bounds,
+        )
 
-    def _trigger(self, now, starts, **reason):
-        self.trigger = {
+    def _event(self, now, starts, **reason):
+        return {
             **reason,
             "time_ms": now,
             "completed": len(self.rows),
@@ -258,7 +264,7 @@ class Measurement:
             base and sample[-1][0] != base[0] and not self.config["max_divergences"]
         ):
             self.signal = {"id": index, "position": len(sample), "after": len(self.rows), "ms": now}
-            self._trigger(now, starts, reason="precision", position=len(sample))
+            self.trigger = self._event(now, starts, reason="precision", position=len(sample))
 
     def _score(self, complete):
         return precision.score(
@@ -328,7 +334,7 @@ class Measurement:
             and ("sample" in row or "probability_error" in row)
             and self._score(False)["violations"]
         ):
-            self._trigger(row["end"], starts, reason="precision")
+            self.trigger = self._event(row["end"], starts, reason="precision")
         # A fast later response cannot replace a missing member of a planned cohort.
         while self.prefix + 1 in self.rows:
             self.prefix += 1
@@ -338,7 +344,7 @@ class Measurement:
                 if self.config["slo_ms"]:
                     metrics["goodput"] = sum(self._slo(r) for r in group)
                 self.groups.append(metrics)
-                if self.trigger is None and self.prefix >= 12:
+                if self.performance_observation is None and self.prefix >= 12:
                     self._performance(self.prefix, row["end"], starts)
 
     def _check_dispatch(self):
@@ -399,6 +405,7 @@ class Measurement:
             **score,
             "coverage": coverage,
             "groups": self.groups,
+            "performance_observation": self.performance_observation,
             "trigger": self.trigger,
             "prefix": self.prefix,
             "requests": len(self.rows),

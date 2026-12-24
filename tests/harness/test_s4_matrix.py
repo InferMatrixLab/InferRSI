@@ -121,11 +121,13 @@ def test_late_receipt_advances_two_boundaries_once():
     starts = dict.fromkeys(range(1, 17), 0)
     for i in [*range(1, 12), 13, 14, 15, 16]:
         run.finish(terminal(run, i), starts)
-    assert run.prefix == 11 and run.trigger is None and len(run.groups) == 2
+    assert run.prefix == 11 and run.performance_observation is None and len(run.groups) == 2
     run.finish(terminal(run, 12), starts)
-    assert run.prefix == 16 and len(run.groups) == 4 and run.trigger["boundary"] == 12
-    run.stopped_ms = 1300
-    assert run.result()["s4"]["unsent"] == list(range(17, 33))
+    assert run.prefix == 16 and len(run.groups) == 4
+    assert run.performance_observation["boundary"] == 12
+    assert run.trigger is None
+    with pytest.raises(ValueError, match="Incomplete S4 matrix"):
+        run.result()
     run.finish(terminal(run, 12), starts)
     assert len(run.groups) == 4
     for row in (terminal(run, 12, 900), terminal(run, 17)):
@@ -176,16 +178,17 @@ def test_optimistic_bound_never_spends_pending_work(case):
         scope["objectives"][0]["aggregate"] = case
     for i in range(1, 13):
         run.finish(terminal(run, i, latency), starts)
+    assert run.trigger is None
     if case in ("mean", "observe", "in_flight"):
-        assert run.trigger["reason"] == "performance"
+        observation = run.performance_observation
+        assert observation["reason"] == "performance"
         if case == "in_flight":
-            assert run.trigger["bounds"]["a"] == 500
-            assert run.trigger["in_flight"] == [13, 14]
-        elif case == "observe":
-            with pytest.raises(ValueError):
-                run.result()
+            assert observation["bounds"]["a"] == 500
+            assert observation["in_flight"] == [13, 14]
+        with pytest.raises(ValueError, match="Incomplete S4 matrix"):
+            run.result()
     else:
-        assert run.trigger is None
+        assert run.performance_observation is None
 
 
 def test_single_spike_resets_three_cohort_check():
@@ -194,15 +197,53 @@ def test_single_spike_resets_three_cohort_check():
     for i in range(1, 17):
         run.finish(terminal(run, i, 400 if i <= 4 else 1500), starts)
         if i < 16:
-            assert run.trigger is None
-    assert run.trigger["boundary"] == 16
+            assert run.performance_observation is None
+    assert run.performance_observation["boundary"] == 16
+    assert run.trigger is None
+
+
+def test_performance_observation_preserves_later_precision_stop_and_replay(tmp_path):
+    run = measurement()
+    path = tmp_path / "s4.json"
+    run.scope.update(protocol="fixture", anchor={}, ledger=str(path))
+    starts = dict.fromkeys(range(1, 13), 0)
+    for i in starts:
+        run.finish(terminal(run, i), starts)
+    assert run.performance_observation["boundary"] == 12
+    assert run.trigger is None
+    # The next retained stream diverges after the performance observation.
+    index = min(i for i in run.selected if i > 12)
+    starts.update(dict.fromkeys(range(13, index + 1), 1301))
+    run.signal_point(index, [[2, None]], 1302, starts)
+    assert run.trigger["reason"] == "precision"
+    run.stopped_ms = 1302
+    for i in range(13, index + 1):
+        row = terminal(run, i, start=1301)
+        if i == index:
+            row["sample"][0][0] = 2
+        run.finish(row, starts)
+    doc = run.result()
+    path.write_text(json.dumps({
+        **run.scope, "selected": run.selected, "rows": list(run.rows.values()),
+        "signal": run.signal, "stopped_ms": run.stopped_ms,
+    }))
+    summary = s4.verify(run.scope, doc, set())
+    assert summary["interrupted"] and summary["performance_observation"]["boundary"] == 12
+    assert s4.stop_assessment(summary)["quality_passed"] is False
+    with pytest.raises(ValueError, match="precision violation"):
+        s4.stop_assessment({**summary, "trigger": summary["performance_observation"]})
+    with pytest.raises(ValueError, match="precision violation"):
+        s4.stop_assessment({**summary, "violations": 0})
+    doc["s4"]["performance_observation"] = None
+    with pytest.raises(ValueError, match="does not match"):
+        s4.verify(run.scope, doc, set())
 
 
 @pytest.mark.parametrize(
     ("received", "key", "minimum", "maximum"),
     [
         (12, "e2e", 0, 120),
-        (13, "e2e", 0, 150),  # The thirteenth receipt drains after a valid trigger.
+        (13, "e2e", 0, 150),  # The thirteenth receipt drains after a precision violation.
         (12, "M.e2e", 0, 299),
         (12, "throughput", 81, 100),
         (32, "e2e", 401, 600),
@@ -220,8 +261,11 @@ def test_interruption_cannot_bypass_metric_domains(received, key, minimum, maxim
     objective.update(domain={"min": minimum, "max": maximum})
     starts = dict.fromkeys(range(1, received + 1), 0)
     for index in starts:
-        run.finish(terminal(run, index, elapsed=400), starts)
-    assert run.trigger["boundary"] == 12
+        row = terminal(run, index, elapsed=400)
+        if index == 12:
+            row["sample"][0][0] = 2
+        run.finish(row, starts)
+    assert run.trigger["reason"] == "precision"
     run.stopped_ms = 400
     with pytest.raises(ValueError, match="metric domain"):
         run.result()
@@ -321,7 +365,8 @@ def test_fixed_period_goodput_uses_joint_slos_and_full_denominator():
     for i in range(1, 13):
         starts[i] = (i - 1) * 10
         run.finish(terminal(run, i, elapsed=5, start=starts[i]), starts)
-    assert run.trigger["bounds"]["a"] == 62.5
+    assert run.performance_observation["bounds"]["a"] == 62.5
+    assert run.trigger is None
     assert all(g["goodput"] == 0 for g in run.groups)
 
 
@@ -373,6 +418,8 @@ def test_replay_rejects_impossible_dispatch(tmp_path, case, message):
         elif case == "late" and i == 12:
             start += 1
         rows.append(terminal(run, i + 1, latency, start))
+    if interrupted:
+        rows[11]["sample"][0][0] = 2
     if case == "unordered":
         rows[2], rows[3] = terminal(run, 4, 99, 100), terminal(run, 3, 99, 101)
     if case == "response_tail":
@@ -618,4 +665,6 @@ def test_performance_evidence_is_identical_for_send_and_completion_order():
         row = terminal(online, i, elapsed=1300.01 + 0.1 * (i - 1))
         online.finish(row, dict.fromkeys(range(12, 0, -1), 0))
         replay.finish(row, dict.fromkeys(range(1, 13), 0))
-    assert online.trigger == replay.trigger
+    assert online.performance_observation is not None
+    assert online.performance_observation == replay.performance_observation
+    assert online.trigger is replay.trigger is None

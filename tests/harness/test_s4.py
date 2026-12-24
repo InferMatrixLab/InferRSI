@@ -148,10 +148,13 @@ def test_missing_s2_evidence_distinguishes_performance_and_precision(campaign, l
     record = result["latest_observation"]
     assert record["pre_check"]["verdict"] == "INCONCLUSIVE"
     assert record["assessment"]["verdict"] == verdict
-    assert record["execution"]["assessment"]["reason"] == "s4_early_stop"
-    assert record["execution"]["s4_stop"]["trigger"]["reason"] == (
-        "performance" if latency == 500 else "precision"
-    )
+    execution = record["execution"]
+    if latency == 500:
+        assert execution["assessment"]["reason"] == "performance_gate_not_met"
+        assert execution["measurements"] is not None and "s4_stop" not in execution
+    else:
+        assert execution["assessment"]["reason"] == "s4_early_stop"
+        assert execution["s4_stop"]["trigger"]["reason"] == "precision"
     assert result["completed_rounds"] == int(verdict == "FAIL")
     assert result["best"] == baseline["best"]
     assert replay(campaign["root"], record["path"])["status"] == "verified"
@@ -326,7 +329,7 @@ def test_observe_keeps_full_matrix_and_rejects_at_quality(campaign):
 
 
 @pytest.mark.parametrize("invalid", [60, 61])
-def test_performance_stop_after_twelve_requests_and_incomplete_work(campaign, invalid):
+def test_performance_observation_requires_full_measurement_and_quality(campaign, invalid):
     config = configuration()
     policy = config["sampling"]["s4"]
     for field in ("max_tv", "mean_tv", "max_mass_delta"):
@@ -334,15 +337,17 @@ def test_performance_stop_after_twelve_requests_and_incomplete_work(campaign, in
     policy.update(top_k=0, token_only_reason="Synthetic endpoint without model scores")
     start(campaign, config)
     observed = submit(campaign, a=500)["latest_observation"]
-    assert observed["assessment"]["reason"] == "s4_early_stop"
+    assert observed["assessment"]["reason"] == "performance_gate_not_met"
     execution = observed["execution"]
-    assert execution["cleanup_verified"]
-    assert execution["measurements"] is None and execution["quality_score"] is None
-    summary = execution["s4_stop"]
-    assert summary["trigger"]["reason"] == "performance"
-    assert summary["trigger"]["boundary"] == 12
-    assert summary["requests"] + len(summary["unsent"]) == 32
-    assert 12 <= summary["requests"] < 32
+    assert execution["cleanup_verified"] and "s4_stop" not in execution
+    assert execution["measurements"] is not None and execution["quality_score"] is not None
+    path = campaign["root"] / observed["path"] / "execution/measure-001/result.json"
+    summary = json.loads(path.read_text())["s4"]
+    assert summary["performance_observation"]["boundary"] == 12
+    assert summary["trigger"] is None and summary["stopped_ms"] is None
+    assert summary["complete"] and not summary["interrupted"] and not summary["unsent"]
+    assert summary["requests"] == 32 and summary["samples"] == 21
+    assert replay(campaign["root"], observed["path"])["status"] == "verified"
     failed = submit(campaign, a=invalid, expected=2)["latest_observation"]
     assert failed["assessment"]["verdict"] == "INCONCLUSIVE"
     assert "s4_stop" not in failed["execution"]
