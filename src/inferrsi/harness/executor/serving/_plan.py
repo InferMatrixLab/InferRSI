@@ -9,10 +9,12 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from ...evaluator import _s4_matrix, s4
 from ...evaluator.reference_guard import validate_reference_guard
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, private_git_environment, retain, stage_frozen_inputs
+from .hardware import validate_hardware
 
 DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS = 300.0
 DEFAULT_ZYGOTE_HBM_TOLERANCE_MB = 2048.0
@@ -156,7 +158,7 @@ def parse_box_zygote_settings(settings: dict | None) -> dict:
     return parsed
 
 
-def validate_service_conditions(conditions):
+def validate_service_conditions(conditions, *, adapter=None):
     if not isinstance(conditions, dict):
         raise ValueError("Explicit test conditions required")
     if not isinstance(conditions.get("id"), str) or not conditions["id"].strip():
@@ -166,6 +168,7 @@ def validate_service_conditions(conditions):
             raise ValueError(f"conditions.{key} is required")
     if not isinstance(conditions.get("effective_config"), dict):
         raise ValueError("conditions.effective_config must be an object")
+    validate_hardware(conditions, adapter)
     service_io.no_fingerprints(conditions)
 
 
@@ -199,7 +202,7 @@ def validate_service_settings(
         raise ValueError("Service evaluation schema_version must be 1")
     if not isinstance(settings.get("protocol_id"), str) or not settings["protocol_id"].strip():
         raise ValueError("Explicit protocol_id required")
-    validate_service_conditions(settings.get("conditions"))
+    validate_service_conditions(settings.get("conditions"), adapter=settings.get("box_adapter"))
     commands = settings.get("commands", {})
     stages = ("precheck", "service", "ready", "warmup", "measure", "quality", "stop")
     if "profiler" in settings:
@@ -209,6 +212,10 @@ def validate_service_settings(
         stages += ("profile_workload",)
     if "profile" in commands:
         stages += ("profile",)
+    if "screening_checks" in commands:
+        if not _s4_matrix.builtin(settings):
+            raise ValueError("Task quality commands must report their own screening_checks")
+        stages += ("screening_checks",)
     for name in stages:
         command = commands.get(name)
         if (
@@ -331,6 +338,7 @@ def validate_service_settings(
         gate == "tolerance" and quality[gate] < 0
     ):
         raise ValueError("Explicit quality gate required")
+    _s4_matrix.validate(settings)
     reminder = settings.get("stagnation", {})
     if reminder != {"disabled": True} and (
         type(reminder.get("rounds")) is not int
@@ -527,9 +535,11 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     from inferrsi import __version__
 
     settings = service_io.read(args.evaluation_config)
+    level = getattr(args, "candidate_pre_check", None)
     validate_service_settings(
         settings, new_campaign=True, require_reference_guard=require_reference_guard,
     )
+    s4.mode(settings, level)
     source, protocol = args.repo.resolve(), args.protocol.resolve()
     if args.repo.is_symlink() or args.protocol.is_symlink():
         raise ValueError("Project and protocol roots cannot be symbolic")
@@ -538,6 +548,8 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     from ._stage_plan import stages
 
     transitions = stages(settings, protocol, args.rounds)
+    for row in transitions:
+        s4.mode(row["settings"], level)
     if any("reference_guard" in row["settings"]
            and row["settings"]["reference_guard"] != settings.get("reference_guard")
            for row in transitions):

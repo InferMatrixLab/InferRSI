@@ -6,7 +6,7 @@ from ..evaluator import _l1_timing as timing
 from ..records import service_io
 from ..records.artifact_primitives import digest
 from ..records.atomic_json import durable_write_json
-from . import _l1_device, _l1_manifest
+from . import _l1_device, _l1_manifest, _service_stages
 from . import _static_round as sr
 
 
@@ -27,6 +27,9 @@ def _derive(root, plan, pending, at):
     started = pending["started_at"]
     baseline = plan.get("baseline_sha256") or config["baseline_id"]
     snapshot = pending.get("candidate_sha256") or pc["snapshot_id"]
+    # Both the manager and probe worker reopen the initial plan after admission.
+    if "stage_id" in pending:
+        plan = _service_stages.settings_for(root, plan, pending)
     workload = service_io.screening_workload_id(plan)
     if (pc["attempt_id"] != attempt_id or pc["snapshot_id"] != snapshot
             or pc["baseline_id"] != baseline or pc["workload_id"] != workload

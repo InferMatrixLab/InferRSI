@@ -15,7 +15,15 @@ from ..executor.artifact_sandbox import read_regular
 from ..executor.protocol_child import loads_strict
 from ..records import service_io
 from ..records.artifact_primitives import digest
-from . import _diagnostics, _l1_gate, _l1_legacy, _screening, _static_check
+from . import (
+    _diagnostics,
+    _l1_gate,
+    _l1_legacy,
+    _screening,
+    _screening_evidence,
+    _static_check,
+    service_evidence,
+)
 from . import _l1_timing as timing
 from .project_replay import _replay_project_attempt
 
@@ -1251,11 +1259,18 @@ def _replay_l1(
                  if recomputed["basis"] == "task_checks_pending" else ())
         if audit.get("coverage_gaps") != recomputed.get("coverage_gaps"):
             raise ValueError("Retained coverage gaps differ from screening replay")
-        if not is_unrun and _screening.outstanding(record):
+        if mode == "service" and not is_unrun:
+            if recorded_assessment.get("verdict") != "PASS" and record.get("selected"):
+                raise ValueError("Failed or unresolved screening cannot select a candidate")
+            if recomputed["allow_downstream"]:
+                _verify_s4(root, plan, state, record, tasks)
+        if not is_unrun and _screening_evidence.outstanding(record):
             if mode == "service":
-                incomplete = _screening.service_incomplete(root, record, tasks)
+                incomplete = _screening_evidence.service_incomplete(root, record, tasks)
             else:
-                incomplete = _screening.incomplete(record, recorded_assessment, task_checks=tasks)
+                incomplete = _screening_evidence.incomplete(
+                    record, recorded_assessment, task_checks=tasks,
+                )
             choice = (record.get("selection") or {}).get("outcome")
             selected = record.get("selected") or choice == "adopted"
             if incomplete or (recorded_assessment.get("verdict") != "PASS" and selected):
@@ -1299,6 +1314,61 @@ def _replay_l1(
     }
 
 
+def _stage_plan(root, plan, state, record):
+    """Recover the protocol bound to the retained screening workload."""
+    settings = plan["evaluation_settings"]
+    mandatory = plan["stage_transitions"]
+    transitions = state["stage_transitions"]
+    if transitions[:len(mandatory)] != mandatory:
+        raise ValueError("Changed mandatory stage protocol")
+    if record["stage_id"] != settings["staged_evaluation"]["initial_stage_id"]:
+        stage, = (row for row in transitions if row["stage_id"] == record["stage_id"])
+        settings = stage["settings"]
+    if settings != service_io.read(service_io.safe_path(root, record["stage_protocol"])):
+        raise ValueError("Changed retained stage protocol")
+    return {**plan, "evaluation_settings": settings, "selection": {"ranking": settings["ranking"]}}
+
+
+def _verify_s4(root, plan, state, record, tasks):
+    """Replay a round against its own protocol and the references available at admission."""
+    if "s4" not in plan["evaluation_settings"]["sampling"]:
+        return
+    execution = record["execution"]
+    assessment = execution["assessment"]
+    if assessment["verdict"] == "INCONCLUSIVE" and record["assessment"] == assessment:
+        return
+    if assessment["verdict"] not in ("PASS", "FAIL"):
+        raise ValueError("Missing S4 execution decision")
+    if assessment["reason"] == "functional_check_rejected":
+        if ("s4_mode" in execution or "s4_stop" in execution
+                or assessment["verdict"] != "FAIL"):
+            raise ValueError("Functional rejection conflicts with S4 evidence")
+    elif execution.get("s4_mode") != "matrix":
+        raise ValueError("Missing S4 matrix execution")
+
+    # A subsequent refresh may have changed both the stage and the reference epoch.
+    history = {k: record[k] for k in ("conditions", "reference_epoch", "stage_id",
+                                       "stage_protocol", "protocol_id") if k in record}
+    history["attempts"] = state["attempts"][:state["attempts"].index(record)]
+    original = {**record, "assessment": assessment}
+    reason = service_evidence.service_settlement_reason(
+        root, plan, history, original, task_checks=tasks,
+    )
+    if reason == "incomplete_screening":
+        if (record["assessment"].get("reason") != "incomplete_screening"
+                or record["assessment"].get("verdict") != "INCONCLUSIVE"
+                or record.get("assessment_before_settlement") != assessment):
+            raise ValueError("Missing S4 screening deferral")
+    elif reason:
+        raise ValueError(reason)
+    elif record["assessment"] != assessment:
+        raise ValueError("Inconsistent S4 settlement")
+    choice, selected = service_evidence.service_round_choice(plan, record, record["parent"])
+    if (record.get("selected") is not selected
+            or record.get("best_after") != (choice if selected else record["parent"])):
+        raise ValueError("Inconsistent S4 selection")
+
+
 def replay_multistage_project_attempt_evidence(session_root: Path, attempt_path: str) -> dict:
     def screening(root, path, record, replayed, sequential):
         check = replay_screening_attempt_evidence(root, path)
@@ -1338,6 +1408,8 @@ def replay_screening_attempt_evidence(session_root: Path, attempt_path: str) -> 
                 timing.read_admission(root, attempt_id, _read_strict_private_object(path))
         record, is_unrun = _find_settled_attempt(state, attempt_path, mode=mode)
         recorded_assessment = _verify_observation(root, record, attempt_path, mode=mode)
+        if mode == "service" and "stage_transitions" in plan:
+            plan = _stage_plan(root, plan, state, record)
         if level == "l0":
             return _replay_l0(
                 root, directory, plan, state, config, record, recorded_assessment, attempt_path,

@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "case_id": "s4_vllm",
+  "name": "S4 streamed text measurements on vLLM V1",
+  "kind": "protocol",
+  "entrypoint": "client.py",
+  "artifacts": []
+}

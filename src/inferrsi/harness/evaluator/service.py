@@ -5,7 +5,20 @@ from decimal import Decimal
 from statistics import mean, median
 
 from ..records import service_io
+from . import _s4_matrix
 from .project import meets_target, quality_score_in_unit
+
+
+def service_client_completed(step, process):
+    """A zero exit code alone cannot establish that the client process group drained."""
+    return (
+        step["execution_status"] == process["status"] == "completed"
+        and process["cleanup_verified"] is True and step["cleanup_verified"] is True
+        and type(process["pid"]) is int and process["pid"] > 0
+        and process["process_exited"] is True and process["termination_requested"] is False
+        and type(process["returncode"]) is int and process["returncode"] == 0
+        and all(step.get(k) == v for k, v in process.items())
+    )
 
 
 def _metric_value(document, key):
@@ -16,7 +29,20 @@ def _metric_value(document, key):
     return document
 
 
-def aggregate_service_measurements(settings, documents, role):
+def service_measurement_metric(obj, result, *, optimistic=False):
+    """For partial matrices reject only domain violations no completion can repair."""
+    metric = _metric_value(result, obj["key"])
+    if (
+        result.get("units", {}).get(obj["id"]) != obj["unit"]
+        or not service_io.finite_number(metric)
+        or (metric < obj["domain"]["min"] and (not optimistic or obj["direction"] == "maximize"))
+        or (metric > obj["domain"]["max"] and (not optimistic or obj["direction"] == "minimize"))
+    ):
+        raise ValueError(f"Invalid metric domain or unit: {obj['id']}")
+    return metric
+
+
+def aggregate_service_measurements(settings, documents, role, *, screening=False):
     if len(documents) != settings["sampling"][role]["repetitions"]:
         raise ValueError("Incomplete performance repetitions")
     samples = {obj["id"]: [] for obj in settings["objectives"]}
@@ -33,21 +59,39 @@ def aggregate_service_measurements(settings, documents, role):
                 raise ValueError("Incomplete or incompatible scenario requests")
         for obj in settings["objectives"]:
             result = document["scenarios"][obj["scenario"]]
-            metric = _metric_value(result, obj["key"])
-            if (
-                result.get("units", {}).get(obj["id"]) != obj["unit"]
-                or not service_io.finite_number(metric)
-                or not (obj["domain"]["min"] <= metric <= obj["domain"]["max"])
-            ):
-                raise ValueError(f"Invalid metric domain or unit: {obj['id']}")
-            samples[obj["id"]].append(metric)
+            samples[obj["id"]].append(service_measurement_metric(obj, result))
     aggregates = {
         obj["id"]: (median if obj["aggregate"] == "median" else mean)(samples[obj["id"]])
         for obj in settings["objectives"]
     }
     if not all(service_io.finite_number(v) for v in aggregates.values()):
         raise ValueError("Nonfinite aggregate")
-    return {"values": aggregates, "samples": samples}
+    result = {"values": aggregates, "samples": samples}
+    if not screening and "s4" in settings["sampling"]:
+        primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
+        reduce_group = median if primary["aggregate"] == "median" else mean
+        if primary["key"] == _s4_matrix.GEOMEAN_RATE:
+            # Reduce repetitions within each workload before assigning equal weight
+            # across workloads. A median of per-repetition rates is not equivalent.
+            bucket_samples = {k: [] for k in primary["bucket_regression_pct"]}
+            for doc in documents:
+                scenario = doc["scenarios"][primary["scenario"]]
+                latencies = {k: scenario.get(k, {}).get("e2e") for k in bucket_samples}
+                if _s4_matrix.geomean_rate(latencies) != scenario[primary["key"]]:
+                    raise ValueError("Inconsistent S4 bucket measurements")
+                for k, value in latencies.items():
+                    bucket_samples[k].append(value)
+            result["s4_e2e_ms"] = {k: reduce_group(v) for k, v in bucket_samples.items()}
+            rate = _s4_matrix.geomean_rate(result["s4_e2e_ms"])
+            if not primary["domain"]["min"] <= rate <= primary["domain"]["max"]:
+                raise ValueError("Aggregate S4 rate outside metric domain")
+            aggregates[primary["id"]] = rate
+        keys = ("e2e", "goodput") if settings["sampling"]["s4"]["slo_ms"] else ("e2e",)
+        result["s4_groups"] = [
+            {key: reduce_group(group[key] for group in cohort) for key in keys}
+            for cohort in zip(*(doc["s4"]["groups"] for doc in documents), strict=True)
+        ]
+    return result
 
 
 def service_metric_change(obj, candidate, reference):
@@ -80,6 +124,11 @@ def assess_service_performance(settings, measured, parent, initial, *, screening
             thresholds["cumulative_regression_limit"] = obj["cumulative_regression_limit"]
             bounded &= change >= -obj["cumulative_regression_limit"]
             cumulative["initial_change"] = change
+        if (not screening and "s4" in settings.get("sampling", {})
+                and obj["key"] == _s4_matrix.GEOMEAN_RATE):
+            report = _s4_matrix.compare_buckets(obj, measured, parent, initial)
+            bounded &= all(row["limits_passed"] for row in report["buckets"].values())
+            cumulative.update(report)
         improved = obj["gain"] and p is not None and p > 0
         metrics[name] = {
             "value": measured["values"][name],
