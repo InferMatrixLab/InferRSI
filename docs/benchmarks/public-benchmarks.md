@@ -160,8 +160,31 @@ from inferrsi.benchmark.external.rsibench_trial import summarize
 rows = summarize([Path("private-output-a"), Path("private-output-b")])
 ```
 
-Read the original trial on the same filesystem. The summary de-duplicates
-job/trial IDs, rejects conflicting receipts and retains independent failures.
+Read the original trial on the same filesystem. If you also supply a restored
+copy, the [A7 rule](https://github.com/InferMatrixLab/InferRSI/issues/1750)
+counts the trial once. The summary checks each distinct resolved directory's
+request, controller result and receipt before opening any trial. A failed
+controller or unreadable control record keeps its own failure row. Otherwise,
+nonblank string `job_id` and `trial_id` values in the receipt identify a trial,
+even if its call log is missing. The first occurrence of each pair of IDs
+determines its row position.
+
+- Different receipts for one pair yield `conflicting_receipts` before any trial
+  files are opened for that pair. JSON key order and whitespace do not matter.
+  Preserve the value types when copying receipts. Changing an integer `1` to
+  `1.0` or `true` in one copy creates a receipt conflict.
+- With matching receipts, the reader checks each copy against its own request
+  and evidence. Identical results retain the original row, including a verified
+  zero or an ungraded result. If both copies lack the call log, they yield
+  one `unreadable_run` row without a score. If one copy passes and the other
+  lacks the log, their results differ and the group yields `conflicting_evidence`.
+  Each directory costs at most one recheck. The first disagreement ends the group.
+
+Both conflicts return one `invalid_result` with only the IDs, reason, status
+and unverified flags. No score survives. Check the original records against
+the separately retained receipt before relying on that trial. Rechecking
+never dispatches a new job or grants a formal score.
+
 The controller sets `receipts_verified=true` after checking the same trial's
 call, submission, deployment and score records. In a later trajectory step,
 Codex must use `apply_patch` to add or update an absolute engine path listed in
