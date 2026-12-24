@@ -10,7 +10,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 from agent_measurement import save_redacted_log
-from omni_accuracy import _accuracy_env
+from omni_accuracy import _accuracy_env, validate_ssim
 
 from inferrsi.benchmark.omni_http.upstream_omni import stage_upstream_runner
 
@@ -65,7 +65,8 @@ def check_hunyuan(snapshot, model, work, artifact, timeout, *, suite):
         profile = report["device_profile"]
         metrics = {key: report[key] for key in ("ssim", "psnr")}
         thresholds = {key: report["baseline"][profile][key] for key in metrics}
-        numbers = [*thresholds.values(), metrics["ssim"]]
+        validate_ssim(metrics["ssim"], thresholds["ssim"])
+        numbers = [thresholds["psnr"]]
         if metrics["psnr"] != "inf":  # Upstream encodes identical images this way.
             numbers.append(metrics["psnr"])
         if any(type(value) not in (int, float) or not math.isfinite(value) for value in numbers):
@@ -77,7 +78,7 @@ def check_hunyuan(snapshot, model, work, artifact, timeout, *, suite):
             result["verdict"] = "PASS"
         elif proc.returncode == 1 and item.find("failure") is not None:
             result["verdict"] = "FAIL"
-    except (OSError, KeyError, ValueError, TypeError, ElementTree.ParseError,
+    except (OSError, KeyError, ValueError, TypeError, OverflowError, ElementTree.ParseError,
             subprocess.TimeoutExpired) as error:
         result["error"] = type(error).__name__
     if result["verdict"] != "PASS":

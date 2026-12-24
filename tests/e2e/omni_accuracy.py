@@ -20,14 +20,18 @@ def _accuracy_env(runner):
     return env
 
 
+def validate_ssim(score, threshold):
+    for value in (score, threshold):
+        if type(value) not in (int, float) or not -1 <= value <= 1:
+            raise ValueError("Invalid SSIM")
+
+
 def _validate_quality(report):
     metrics, bounds = report["metrics"], report["thresholds"]
     ssim, psnr = metrics["ssim"], metrics["psnr_db"]
-    for value in (ssim, bounds["ssim"], bounds["psnr"]):
-        if type(value) not in (float, int) or not math.isfinite(value):
-            raise ValueError("Invalid Turbo metric or threshold")
-    if not -1 <= ssim <= 1 or not -1 <= bounds["ssim"] <= 1:
-        raise ValueError("Invalid SSIM")
+    validate_ssim(ssim, bounds["ssim"])
+    if type(bounds["psnr"]) not in (float, int) or not math.isfinite(bounds["psnr"]):
+        raise ValueError("Invalid Turbo metric or threshold")
     # The pinned upstream runner encodes identical images as the string "inf".
     if psnr != "inf" and (type(psnr) not in (float, int) or not math.isfinite(psnr)):
         raise ValueError("Invalid PSNR")

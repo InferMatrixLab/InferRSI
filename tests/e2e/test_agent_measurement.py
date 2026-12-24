@@ -1229,6 +1229,10 @@ def test_nightly_rejects_unchanged_source_in_frozen_scope(tmp_path, monkeypatch,
     ("wrong_source", "INCONCLUSIVE"), ("missing_score", "INCONCLUSIVE"),
     ("wrong_reference", "INCONCLUSIVE"), ("timeout", "INCONCLUSIVE"),
     ("false_pass", "INCONCLUSIVE"),
+    ("high_ssim", "INCONCLUSIVE"), ("low_ssim", "INCONCLUSIVE"),
+    ("high_threshold", "INCONCLUSIVE"), ("low_threshold", "INCONCLUSIVE"),
+    ("huge_ssim", "INCONCLUSIVE"), ("huge_threshold", "INCONCLUSIVE"),
+    ("huge_psnr", "INCONCLUSIVE"), ("lower_bound", "PASS"),
 ])
 def test_hunyuan_final_accuracy(tmp_path, monkeypatch, outcome, verdict):
     config = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
@@ -1266,6 +1270,15 @@ def test_hunyuan_final_accuracy(tmp_path, monkeypatch, outcome, verdict):
             "ssim": 0.1 if outcome in ("below_threshold", "false_pass") else 1.0, "psnr": "inf",
             "baseline": {"default": {"ssim": 0.95, "psnr": 29.0}},
         }
+        invalid = {"high": 1.5, "low": -1.5, "huge": 10**400}
+        kind, _, field = outcome.partition("_")
+        if kind in invalid:
+            if field == "threshold":
+                receipt["baseline"]["default"]["ssim"] = invalid[kind]
+            else:
+                receipt[field] = invalid[kind]
+        if outcome == "lower_bound":
+            receipt["ssim"] = receipt["baseline"]["default"]["ssim"] = -1
         if outcome == "wrong_reference":
             receipt["reference"] = "other.png"
         if outcome == "missing_score":
@@ -1287,6 +1300,9 @@ def test_hunyuan_final_accuracy(tmp_path, monkeypatch, outcome, verdict):
     saved = json.loads(artifact.read_bytes())
     assert actual == saved["verdict"] == verdict
     if verdict == "PASS":
-        assert saved["metrics"] == {"ssim": 1.0, "psnr": "inf"}
+        expected = -1 if outcome == "lower_bound" else 1.0
+        assert saved["metrics"] == {"ssim": expected, "psnr": "inf"}
+    elif outcome.startswith(("high_", "low_", "huge_")):
+        assert "metrics" not in saved and "thresholds" not in saved
     else:
         assert "private-test-value" not in (tmp_path / saved["server_log"]).read_text()
