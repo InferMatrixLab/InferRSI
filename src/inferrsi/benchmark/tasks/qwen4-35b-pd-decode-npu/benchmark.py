@@ -2256,9 +2256,10 @@ def _compute_and_verify_pd_metrics(
             raise ValueError(f"Negative /metrics delta for {key}")
         return max(0.0, diff)
 
-    def _mtp_delta(key: str) -> float | None:
-        # The parser zero-fills absent counters. Check each pair independently
-        # so a missing sample cannot hide a reset of the other counter.
+    def _optional_decode_delta(key: str) -> float | None:
+        # The parser zero-fills absent counters. Check each optional Decode
+        # counter independently so a missing sample cannot hide a reset of
+        # another counter.
         if key not in d_before["present_metrics"] or key not in d_after["present_metrics"]:
             return None
         return _delta(d_before, d_after, key)
@@ -2268,10 +2269,10 @@ def _compute_and_verify_pd_metrics(
     d_prompt = _delta(d_before, d_after, "prompt_tokens_total")
     d_gen = _delta(d_before, d_after, "generation_tokens_total")
     d_ext_hits = _delta(d_before, d_after, "external_prefix_cache_hits_total")
-    d_ext_queries = _delta(d_before, d_after, "external_prefix_cache_queries_total")
-    d_drafts = _mtp_delta("spec_decode_num_drafts_total")
-    d_accepted = _mtp_delta("spec_decode_num_accepted_tokens_total")
-    d_preempt = _delta(d_before, d_after, "num_preemptions_total")
+    d_ext_queries = _optional_decode_delta("external_prefix_cache_queries_total")
+    d_drafts = _optional_decode_delta("spec_decode_num_drafts_total")
+    d_accepted = _optional_decode_delta("spec_decode_num_accepted_tokens_total")
+    d_preempt = _optional_decode_delta("num_preemptions_total")
 
     total_in = sum(int(r["usage"]["prompt_tokens"]) for r in records)
     total_out = sum(int(r["usage"]["completion_tokens"]) for r in records)
@@ -3327,6 +3328,15 @@ def _verify_trial(
     return document
 
 
+_OPTIONAL_PD_SUMMARY_KEYS = frozenset(
+    {
+        "decode_external_kv_queries",
+        "decode_mtp_accepted_per_draft",
+        "decode_preemptions",
+    }
+)
+
+
 def _verify_pd_history(document: dict, ident: dict, min_external_kv_hit_ratio: float) -> None:
     """Replay one launch in collection order, starting after warmup."""
     previous = None
@@ -3382,7 +3392,7 @@ def _verify_pd_history(document: dict, ident: dict, min_external_kv_hit_ratio: f
             raise ValueError(f"{name}: missing or invalid pd_summary")
         for key, expected in summary.items():
             value = retained.get(key)
-            if key == "decode_mtp_accepted_per_draft" and expected is None:
+            if key in _OPTIONAL_PD_SUMMARY_KEYS and expected is None:
                 matches = key in retained and value is None
             else:
                 matches = (
