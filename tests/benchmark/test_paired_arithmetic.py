@@ -73,8 +73,6 @@ def test_neutral_in_both_arm_orders(pairs, tolerance, expected):
 
 
 def test_same_v1_aggregate_replays_the_same_direction_after_serialization():
-    # The original inputs differ at the multiplication boundary, but the
-    # two v1 summaries are identical. A replay only has that document.
     policy = deepcopy(DEFAULT_POLICY)
     policy["tolerances"]["speedup"] = 0.05
     reports = []
@@ -133,8 +131,6 @@ def test_representable_middle_survives_extreme_products(a, b, expected):
 
 @pytest.mark.parametrize("offset", [1, 3, 5, 7])
 def test_even_median_rounds_halfway_values_once(offset):
-    # Each middle product is the square of a number exactly halfway
-    # between two adjacent floats. The two pairs have different ratios.
     denominator = 2**53
     numerator = denominator + offset
     trials = observations([(numerator, 2 * denominator), (2 * numerator, denominator)])

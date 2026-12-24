@@ -251,7 +251,6 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
                           ),
                           "gaps": gaps})
         all_signs.extend(signs)
-    # Keep the original ratios through aggregation, including for an even median.
     for pair in pairs:
         for metric in pair["metrics"].values():
             if metric["factor"] is not None:

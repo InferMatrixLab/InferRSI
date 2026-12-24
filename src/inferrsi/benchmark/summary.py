@@ -118,17 +118,19 @@ def paired_ratio(numerator, denominator) -> Fraction | None:
 
 
 def median_ratio(ratios) -> float:
-    """Median in log space, using the original operands of the middle pair."""
+    """Return the paired median rounded once to binary64.
+
+    The exact middle product may exceed float range. Round its scaled
+    square root to odd with at least two guard bits so the final division
+    preserves halfway cases, as in Python's statistics module
+    (https://bugs.python.org/msg407078).
+    """
     ordered = sorted(ratios)
     middle = len(ordered) // 2
     if len(ordered) % 2:
         return float(ordered[middle])
-    # The product can lie outside float range even when both factors fit.
     product = ordered[middle - 1] * ordered[middle]
     n, d = product.as_integer_ratio()
-    # Round the root to odd with at least two guard bits, as in Python's
-    # statistics module (https://bugs.python.org/msg407078). Preserve exact
-    # halfway cases and leave the only float rounding to the final division.
     shift = sys.float_info.mant_dig + 2 + d.bit_length() // 2
     scaled = n << (2 * shift)
     root = math.isqrt(scaled // d)
