@@ -43,6 +43,10 @@ def private_l0_handoff_path(root: Path, attempt_id: str) -> Path:
     return service_io.safe_path(root, f"{_PRIVATE_DIR}/precheck-l0-{attempt_id}.json")
 
 
+def private_static_cache_path(root: Path) -> Path:
+    return service_io.safe_path(root, f"{_PRIVATE_DIR}/static-cache")
+
+
 def _handoff_bindings_match(pending: dict, record: dict) -> bool:
     check = pending[PRE_CHECK]
     return (
@@ -329,7 +333,7 @@ def freeze_precision(root: Path, plan: dict) -> None:
     plan[CONFIG].update(precision_policy=policy, rules_version=_s0_precision.rules_version())
 
 
-def scan_options(plan: dict, pending: dict) -> dict:
+def scan_options(plan: dict, pending: dict, *, root: Path | None = None) -> dict:
     level = effective_level(plan)
     options = {
         "mode": "l1" if level == _screening.LEVEL else level,
@@ -342,6 +346,8 @@ def scan_options(plan: dict, pending: dict) -> dict:
     if level in ("l1", _screening.LEVEL):
         options.update(workload_id=pending[PRE_CHECK]["workload_id"],
                        attempt_id=pending["attempt_id"])
+    if root is not None and "precision_policy" not in options:
+        options["cache_dir"] = str(private_static_cache_path(root))
     return options
 
 
@@ -379,23 +385,63 @@ def _candidate_files_from_path(candidate: Path, single_file_name: str = "candida
     return set()
 
 
+def _session_cache_for_scan(inputs, cancellation: Path) -> Path | None:
+    try:
+        attempt = cancellation.parent
+        round_dir = attempt.parent
+        rounds_dir = round_dir.parent
+        root = rounds_dir.parent
+        if (
+            rounds_dir.name != "rounds"
+            or not round_dir.name.startswith("round-")
+            or not attempt.name.startswith("attempt-")
+        ):
+            return None
+        if any(path.is_symlink() for path in (attempt, round_dir, rounds_dir, root)):
+            return None
+        plan_file = root / "plan.json"
+        state_file = root / "state.json"
+        if (
+            plan_file.is_symlink()
+            or not plan_file.is_file()
+            or state_file.is_symlink()
+            or not state_file.is_file()
+        ):
+            return None
+        resolved_root = root.resolve()
+        resolved_attempt = attempt.resolve()
+        if (
+            not Path(inputs[0]).resolve().is_relative_to(resolved_root)
+            or not Path(inputs[1]).resolve().is_relative_to(resolved_attempt)
+        ):
+            return None
+        return private_static_cache_path(root)
+    except (OSError, ValueError, IndexError, TypeError):
+        return None
+
+
 def _run_scan(inputs, deadline, cancellation, *, options=None, candidate_files=None):
     """Kill a slow scanner and its Git children without involving the runtime evaluator."""
-    extra = (json.dumps(options, ensure_ascii=True),) if options else ()
-    handoff = (options or {}).get("mode") == "l1"
+    effective_options = dict(options) if options else {}
+    worker = "_s0_worker" if "precision_policy" in effective_options else "_static_check"
+    if worker == "_static_check" and "cache_dir" not in effective_options:
+        cache_path = _session_cache_for_scan(inputs, cancellation)
+        if cache_path is not None:
+            effective_options["cache_dir"] = str(cache_path)
+    extra = (json.dumps(effective_options, ensure_ascii=True),) if effective_options else ()
+    handoff = effective_options.get("mode") == "l1"
     if not handoff and candidate_files is None:
         candidate_files = _candidate_files_from_path(
-            Path(inputs[1]), (options or {}).get("single_file_name", "candidate.py")
+            Path(inputs[1]), effective_options.get("single_file_name", "candidate.py")
         )
     with _git_worker.scratch(cancellation.parent, _git_worker.SCAN_PREFIX) as directory:
-        worker = "_s0_worker" if "precision_policy" in (options or {}) else "_static_check"
         run = _git_worker.run(
             child_command(f"inferrsi.harness.evaluator.{worker}", *inputs, deadline,
                           directory / "inputs", *extra),
             child_directory(), directory, deadline,
             cancellation=_Cancellation(cancellation),
         )
-        if ((options or {}).get("require_cleanup") and run["pid"] is not None
+        if (effective_options.get("require_cleanup") and run["pid"] is not None
                 and run["domain_empty"] is not True):
             return {"status": "cleanup_unverified"}
         if run["status"] == "completed":
@@ -431,9 +477,14 @@ def scan(inputs, deadline, cancellation):
     return _run_scan(inputs, deadline, cancellation)
 
 
+_DEFAULT_SCAN = scan
+
+
 def scan_l0(inputs, deadline, cancellation, *, options=None, candidate_files=None):
-    """Run L0 scan, preserving 3-arg scan() when no custom single-file target is set."""
-    if not options or options.get("single_file_name", "candidate.py") == "candidate.py":
+    """Run L0 scan, preserving 3-arg scan() when monkeypatched without a custom target."""
+    if scan is not _DEFAULT_SCAN and (
+        not options or options.get("single_file_name", "candidate.py") == "candidate.py"
+    ):
         return scan(inputs, deadline, cancellation)
     return _run_scan(
         inputs, deadline, cancellation, options=options, candidate_files=candidate_files,
