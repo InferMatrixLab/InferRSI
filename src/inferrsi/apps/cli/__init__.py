@@ -513,6 +513,15 @@ def _publish_trace(session, action, start, end):
 def _session_command(args) -> int:
     from ..delivery import after_final
 
+    if getattr(args, "candidate_impact_ms", None) is not None:
+        import math
+        import re
+
+        if not re.fullmatch("[0-9a-f]{32}", args.attempt or "") or args.round_receipt is not None:
+            raise ValueError("--candidate-impact-ms requires --attempt without --round-receipt")
+        if not all(math.isfinite(v) and v >= 0 for v in args.candidate_impact_ms):
+            raise ValueError("Expected nonnegative finite millisecond estimates")
+
     if args.session_action == "wait" and args.until == "feedback":
         from .performance_feedback import wait_for_feedback
 

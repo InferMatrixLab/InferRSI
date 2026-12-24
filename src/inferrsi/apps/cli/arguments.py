@@ -358,6 +358,12 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
         if name == "status":
             if agent_trace.enabled():
                 stage.add_argument("--attempt", help="Bind optional progress hints to this attempt")
+            if agent_trace.autonomous() and project:
+                stage.add_argument(
+                    "--candidate-impact-ms", type=float, nargs=2, metavar=("SAVING", "COST"),
+                    help="Estimate a candidate against --attempt using exposed time removed and "
+                         "new serial cost in ms. Requires comparable performance feedback.",
+                )
             stage.add_argument("--round-receipt", type=int, metavar="N",
                                help="Read the verified submission receipt for completed round N")
         if name == "profile":

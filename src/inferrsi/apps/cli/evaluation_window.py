@@ -98,7 +98,8 @@ def _feedback_delays(records, events, pending):
         matching = [e for e in events if e.get("attempt_id") == attempt]
         starts = [e for e in matching if e["type"] == "evaluation_start"]
         hints = [e for e in matching if e["type"] == "guidance"]
-        early = [e for e in hints if "await_quality_before_adoption" in e["suggestions"]]
+        early = [e for e in hints if e["action"] != "candidate_impact"
+                 and "await_quality_before_adoption" in e["suggestions"]]
         ends = [e for e in hints if e["action"] == "round"]
         if (len(starts) != 1 or len(early) != 1 or len(ends) != 1
                 or any(e["clock_id"] != clock for e in starts + early + ends)

@@ -412,3 +412,40 @@ HTTP minus engine difference includes multiple unmeasured costs. Neither
 it nor a provisional improvement is a prediction of achievable gain.
 Settled feedback accompanies round and status when evidence is comparable.
 Use the original receipt for all quality, selection and final decisions.
+
+The optional `performance_analysis.target_budget` expresses the remaining
+reduction relative to the current HTTP latency. When the engine estimate
+is available it also reports whether removing the entire residual would
+cover the gap and the engine reduction needed if the residual were fixed.
+A requirement over 100% is infeasible under that assumption. The change
+pattern compares consecutive comparable samples, without inferring lineage
+or statistical significance. Missing timings omit the corresponding fields.
+
+An autonomous host advertising `candidate.impact` accepts
+`session status --session DIR --attempt ID --candidate-impact-ms SAVING COST`
+with two finite nonnegative millisecond estimates. This advisory calculation
+subtracts exposed savings and adds serial costs to the matched HTTP median.
+It is separate from measured history. Missing or mismatched evidence gives
+no estimate. No new measurements, ranking, approvals or scoring are implied.
+
+### Reusing a private knowledge delivery
+
+The optional Python host adapter `inferrsi.apps.host.knowledge_transfer`
+works with immutable, private snapshots of one authorized benchmark session.
+The host owns the transport and access controls. Acknowledgements convey
+no access rights. Never use a shared or agent-writable cache.
+
+1. Deliver the complete initial snapshot. Use the directory ID from
+   `knowledge directory`. On the receiver, store
+   `acknowledge(previous, identifier)` with this session's verified copy.
+2. Before sending a later settled snapshot, check
+   `can_omit(current, identifier, token)` on the sender. Only a true result
+   allows omitting exactly the named top-level directory. Preserve plan,
+   state, receipt, citations and all other evidence. Bind the omission and
+   token to the transport record. For a cache miss or a fresh directory,
+   send a complete snapshot through the normal validated path.
+3. After validating the transfer in private staging, call
+   `restore_directory(staged, previous, identifier, token)` on the receiver.
+   Verify the completed snapshot before publication. On any error, reject
+   the incomplete snapshot and retrieve the same frozen evidence in full.
+   Never rerun the evaluation to recover a transfer or write into a live session.

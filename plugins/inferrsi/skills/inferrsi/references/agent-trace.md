@@ -45,6 +45,30 @@ Quality is pending. Keep the submitted files frozen, wait for the original
 receipt and recheck the parent before adoption. If no snapshot arrives,
 continue normally. Do not poll or access in-flight measurement files.
 
+## Candidate estimates
+
+Read `performance_analysis.target_budget` before attributing a change.
+If `residual_only_sufficient` is false, even reducing the entire difference
+between HTTP and engine medians to zero would leave a gap. Check the engine
+critical path. If the two contributions moved in opposite directions, look
+for an offsetting cost. These observations alone cannot locate a bottleneck.
+Use a profile if authorized and useful, or identify what to measure next.
+The previous comparable observation may be from a different parent.
+
+For a concrete hypothesis with an exposed saving and a new serial cost,
+use `candidate.impact` when advertised. For example, an estimated 240 ms
+removed and 60 ms added would save 180 ms on the referenced observation.
+
+```sh
+inferrsi session status --session "$S" --attempt "$ID" --candidate-impact-ms 240 60
+```
+
+Use the current attempt ID from the guidance. Check the base round, candidate
+hash and phase. An estimate against an in-flight candidate is conditional
+on quality. Avoid counting overlapping work twice or extrapolating a kernel
+speedup to the entire request. Leave unknown estimates absent. A partial
+gain may still be useful. Only a measured receipt can establish a result.
+
 ## Knowledge as a library
 
 When session knowledge is available, decide whether a lookup would change

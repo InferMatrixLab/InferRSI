@@ -39,3 +39,11 @@ When the host offers a feedback wake-up, wait for the first of feedback
 or settlement. On early feedback, compare the remaining window with the
 cost of useful independent work, including review. Record the choice and
 reason even if waiting again. Do not poll for more previews.
+
+When the hint includes a latency budget, compare the target gap with
+the cost the next change could actually remove from the critical path.
+Include new serial work. Check the evidence behind your estimate, especially
+if engine and end-to-end times move in opposite directions. You may still
+test a small step that enables a larger follow-up. Use the optional
+[candidate estimate](../inferrsi/references/agent-trace.md#candidate-estimates)
+only when the inputs are supportable.
