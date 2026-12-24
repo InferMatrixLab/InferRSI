@@ -1,0 +1,185 @@
+{
+  "metadata": {
+    "id": "inferrsi.common.skills.task_performance",
+    "kind": "skill",
+    "title": "task-performance",
+    "summary": "Improve a measured inference metric on a working baseline, or implement an explicitly requested native CANN or vLLM-Ascend operator. Select the workflow by the requested acceptance result.",
+    "state": "candidate",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
+        "sha256": "bf5a137504566b6ee4eeaee18400d52aae99a1db3c8247dea7247d653103df0b"
+      },
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "3b39dba9a02b14f5959a1be9740f9884226f8cca",
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
+        "sha256": "5848e89d493d4006cdb2e1fc47eb3cf1e18e378ee949ee0a230a9f3a6f8b4aed"
+      },
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "3b39dba9a02b14f5959a1be9740f9884226f8cca",
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/intake.json",
+        "sha256": "b39a68bc2605953f6928344948762fda59a99933958ebb563f465c489e1849fb"
+      },
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "80d0a33f24517e0cf4ab725786d380592b758a70",
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
+        "sha256": "66d3aec1142261c487ad422bc777e2e8e3bb22c564333af94c48dc3f058e0682"
+      },
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "85baa5263b92ff871ddec4e87638bd3f77381b08",
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
+        "sha256": "400321d3a74d8cf4be6338c2e271396ec8314ec13959c21061a9a0832a8574bb"
+      }
+    ],
+    "applicability": {
+      "scope": "Optimize a specified inference metric under fixed workload, quality and resource constraints, or implement an explicitly requested CANN or vLLM-Ascend native operator.",
+      "input_contract": "For measured optimization, capture the hardware, model, engine, script, flags, benchmark, acceptance criteria, current diagnosis, permitted changes and budget. For native development, identify the target versions, checkout, operator contract, baseline/reference and validation boundary.",
+      "produced_artifact": "For measured optimization, report paired baseline/candidate measurements, quality checks, trade-offs and final replay. For native development, produce the smallest supported patch and test evidence for the pinned target, with device checks pending where needed.",
+      "refusal_point": "Record missing evidence or an exhausted search budget and identify the smallest discriminating test before declaring success. An existing performance task requires both device evidence and authorization before changing native code."
+    },
+    "limitations": [],
+    "attribution": "InferRSI contributors",
+    "empirical_validation": "not_run",
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "navigation": {
+          "ref": "package:task-performance-navigation",
+          "revision": "sha256:680781210be0683fd3683dc2a814002d135bb50a1543b437e55e7023f95ccbb8"
+        },
+        "condition": {
+          "ref": "package:task-performance-condition",
+          "revision": "sha256:de1ad1bfae3b28693dd2662ca096a3568036f440f85ed227b38c8ee82c132ba5"
+        },
+        "procedure": {
+          "ref": "package:task-performance-release-procedure",
+          "revision": "sha256:96093df38bb656ae232bd97df7fc03ea6c3eca6b09ff39db29e50186081ae3a9",
+          "requires": [
+            "condition",
+            "capture"
+          ]
+        },
+        "support": {
+          "ref": "package:task-performance-support",
+          "revision": "sha256:8b7ddba83e951e083f804edd2950b0333d7c5f3438aea6cb143ff5177957e7b6"
+        },
+        "acceptance": {
+          "ref": "package:task-performance-acceptance",
+          "revision": "sha256:f33720e95f767c80ed624ede6f5fe91c72c15ac3b2b6fc0aeb5adb962d1b5a80"
+        },
+        "route-card": {
+          "ref": "package:task-performance-route-card",
+          "revision": "sha256:52cd3166acddb7536dd74461fbf3157541ac8ccbfd61e2ce3cb8b2a2e8748674"
+        },
+        "capture": {
+          "ref": "package:task-capture-run",
+          "revision": "sha256:4568b234dd60323423d75a563cf98236dfabfd8e34da0f04aa11dd552a6d741b"
+        },
+        "intake-prelude": {
+          "ref": "package:task-performance-intake-prelude",
+          "revision": "sha256:d5b663837d53cb1a1f664625a3220357a012de0559bfebbbc2bdbf99b19a91c5"
+        },
+        "intake-spec": {
+          "ref": "package:task-performance-intake-schema",
+          "revision": "sha256:ef504d75c1e3f1390551e8d38edbcccd030682289c80a65f548983197dabbc7f"
+        }
+      },
+      "routes": {
+        "navigation": {
+          "layer": "L0",
+          "required": [
+            "navigation"
+          ]
+        },
+        "decision": {
+          "layer": "L1",
+          "required": [
+            "condition",
+            "support",
+            "acceptance"
+          ],
+          "when": {
+            "task": [
+              "task-performance"
+            ]
+          }
+        },
+        "procedure": {
+          "layer": "L2",
+          "required": [
+            "intake-prelude",
+            "procedure",
+            "support",
+            "acceptance"
+          ],
+          "when": {
+            "task": [
+              "task-performance"
+            ]
+          }
+        },
+        "route-card": {
+          "layer": "L3",
+          "required": [
+            "route-card"
+          ],
+          "when": {
+            "task": [
+              "task-performance"
+            ]
+          }
+        },
+        "intake-schema": {
+          "layer": "L3",
+          "required": [
+            "intake-spec"
+          ],
+          "resource": "references/intake.json"
+        }
+      },
+      "skill": {
+        "name": "task-performance",
+        "description": "Improve a measured inference metric on a working baseline, or implement an explicitly requested native CANN or vLLM-Ascend operator. Select the workflow by the requested acceptance result.",
+        "frontmatter": "release-host-header.yaml",
+        "body": "navigation",
+        "sections": [
+          "intake-prelude",
+          "procedure",
+          "support",
+          "acceptance"
+        ],
+        "resources": {
+          "references/intake.json": "intake-spec"
+        }
+      }
+    }
+  },
+  "content": {
+    "host-header.yaml": {
+      "path": "task-performance-header.yaml"
+    },
+    "release-host-header.yaml": {
+      "text": "---\nname: task-performance\ndescription: Improve a measured inference metric on a working baseline, or implement an explicitly requested native CANN or vLLM-Ascend operator. Select the workflow by the requested acceptance result.\nmetadata:\n  inferrsi: |\n    {\n      \"schema_version\": 1,\n      \"profile\": \"local-skill-v1\",\n      \"kind\": \"skill\",\n      \"discovery_role\": \"task-entry\",\n      \"status\": \"candidate\",\n      \"origin\": [\n        \"first-party\"\n      ],\n      \"consumption_mode\": \"packaged\",\n      \"tags\": [\n        \"inference-task\",\n        \"primary-task\",\n        \"performance\"\n      ],\n      \"empirical_validation\": \"not_run\",\n      \"searchspace_not_applicable\": \"The procedure selects supporting evidence and tests within the caller's declared search space.\",\n      \"applicability\": {\n        \"scope\": \"Measured optimization under fixed conditions or explicitly requested native Ascend operator development.\",\n        \"input_contract\": \"For optimization, the existing baseline, workload, acceptance gate, diagnosis, permitted changes and budget. For a new operator, the target revision and toolchain, caller contract, reference and authorized edits and checks.\",\n        \"produced_artifact\": \"Baseline and final replay for optimization, or a native implementation with caller and correctness checks for a new operator.\",\n        \"refusal_point\": \"Record missing evidence or an exhausted search budget and identify the smallest discriminating test before declaring success.\"\n      },\n      \"provenance_readsets\": []\n    }\n---\n\n"
+    }
+  },
+  "host_original_resources": {
+    "references/intake.json": "intake-spec"
+  }
+}

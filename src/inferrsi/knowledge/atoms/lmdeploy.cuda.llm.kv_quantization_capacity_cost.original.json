@@ -1,0 +1,202 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "LMDeploy KV quantization: preserve capacity gains and latency counterexamples",
+    "summary": "KV compression can increase cache capacity yet reduce throughput; distinguish engine-specific quantizers and validate long-context quality.",
+    "applicability": {
+      "hardware": [
+        "INT4/INT8 source support spans NVIDIA Volta and later; the TurboQuant example is specifically H200"
+      ],
+      "software": [
+        "InternLM/lmdeploy at 822dddb8b3bc895eaf6cffb45a5514768e7ecb84; later revisions need reinspection"
+      ],
+      "conditions": [
+        "Record engine, quant_policy, attention architecture, head dimension and quantizer dependencies"
+      ]
+    },
+    "limitations": [
+      "Source quality slogans are not exactness guarantees. INT4/INT8 and TurboQuant are distinct techniques with different engine support.",
+      "The reported table is not accompanied here by raw request samples or frozen validators; its numbers are neither locally reproduced nor a general gain claim.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "upstream_reported"
+    },
+    "repo": "lmdeploy",
+    "backend": "cuda",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/lmdeploy.cuda.llm.kv_quantization_capacity_cost.json",
+        "sha256": "8d9ff51e9c2c54869867dea883270236c48aa5b18971aa2aa189fec068c14b96"
+      },
+      {
+        "url": "https://github.com/InternLM/lmdeploy/blob/822dddb8b3bc895eaf6cffb45a5514768e7ecb84/docs/en/quantization/kv_quant.md",
+        "type": "technical_document",
+        "commit": "822dddb8b3bc895eaf6cffb45a5514768e7ecb84",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "58d41fe148d80b2b1ee4c8e3210a7ab6cf1d7f51943f1cb61690e6b1dde329e3",
+        "id": "quantization",
+        "locator": "KV quantization guide lines 3–15, 58–80, 100–102 and 122–129. INT4/8, H200 comparison, K4V2 limitations and engine selector."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/InternLM/lmdeploy/blob/822dddb8b3bc895eaf6cffb45a5514768e7ecb84/docs/en/quantization/kv_quant.md",
+        "type": "technical_document",
+        "commit": "822dddb8b3bc895eaf6cffb45a5514768e7ecb84",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "58d41fe148d80b2b1ee4c8e3210a7ab6cf1d7f51943f1cb61690e6b1dde329e3",
+        "id": "quantization",
+        "locator": "KV quantization guide lines 3–15, 58–80, 100–102 and 122–129. INT4/8, H200 comparison, K4V2 limitations and engine selector."
+      }
+    ],
+    "id": "lmdeploy.cuda.llm.kv_quantization_capacity_cost.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/lmdeploy.cuda.llm.kv_quantization_capacity_cost.json",
+        "byte_range": [
+          0,
+          5505
+        ],
+        "sha256": "8d9ff51e9c2c54869867dea883270236c48aa5b18971aa2aa189fec068c14b96"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/tier",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        393
+      ],
+      "sha256": "1b9b5c1c6983fe938ffe27d25bfa885bc2794e609e2b90faa058ee453e8aa938"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        553,
+        659
+      ],
+      "sha256": "a40feb8463467f56dda656d347bc401a7b622132f70e4d1bab4a9af95e69906f"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        397,
+        549
+      ],
+      "sha256": "9d1b725b382e7a6690c4977acd80cb4da8ac2d4d60f084a1b69dceafe67c8b2f"
+    },
+    "claim-quantizer-modes": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        2105,
+        2957
+      ],
+      "sha256": "26c63b1e7ed095005c9b463803fac04bf0529cb18a613352fea5de9350ef8464"
+    },
+    "claim-capacity-counterexample": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        2963,
+        4023
+      ],
+      "sha256": "5195a4b9bca15148613063fe2c420b2c1641ed72865eca21891770d3cb5b1cb2"
+    },
+    "transfer": {
+      "layer": "L1",
+      "pointers": [
+        "/downstream_impact"
+      ],
+      "byte_range": [
+        4031,
+        4334
+      ],
+      "sha256": "a7318550dc0506f1ecee141f48e6e73b700aa42aa4a8ea1116a1c060ae6cabc9"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        4338,
+        5211
+      ],
+      "sha256": "f50d1583acf8af607e4b8b17210657944cc09ca803a7bb6325a103645882fa85"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        5215,
+        5502
+      ],
+      "sha256": "61a6f469779030fcd1d8ef7c0d53ba313924d24cee9d0207135164208f23aa53"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        663,
+        2085
+      ],
+      "sha256": "a6b2d7e6324b339521f44d3c931e1a9c5ff55782517724f1cf02f70b19e2970b"
+    }
+  }
+}

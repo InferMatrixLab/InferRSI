@@ -1,0 +1,15 @@
+Source: https://github.com/hao-ai-lab/veriserve
+Revision: 8345c9c9da1e45b4988599e488c8566130a2fc19
+License: MIT; see LICENSE in this directory.
+
+Vendored files:
+- verification/pd-disagg/trace/check_descriptor.py
+- verification/pd-disagg/trace/check_ddesc.py
+- verification/pd-disagg/trace/observe.py
+- verification/pd-disagg/trace/kargs_check.py
+
+The only local changes to those upstream files are package-relative imports in
+check_descriptor.py, check_ddesc.py, and observe.py. The package __init__.py,
+adapter, and worker are InferRSI-owned and are included in the runtime identity.
+CLOSED covers captured descriptor and ordered argument equality only; it does
+not establish RDMA visibility or service quality.

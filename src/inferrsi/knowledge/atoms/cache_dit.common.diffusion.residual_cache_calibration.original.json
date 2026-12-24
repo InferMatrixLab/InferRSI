@@ -1,0 +1,221 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Cache-DiT residual reuse needs model- and schedule-specific calibration",
+    "summary": "DBCache skips intermediate transformer work using residual similarity, with computed boundary blocks and warmup controlling approximation.",
+    "applicability": {
+      "hardware": [
+        "Upstream advertises NVIDIA, AMD and Ascend support; individual model/backend combinations remain unverified here"
+      ],
+      "software": [
+        "vipshop/cache-dit at a57c826d3527736a0d1f1b0243d47568c350eb5f; later revisions need reinspection"
+      ],
+      "conditions": [
+        "A supported block adapter/forward pattern and explicit request-local cache state",
+        "Model, dtype, CFG branches, scheduler, step count and thresholds are fixed for an evaluation"
+      ]
+    },
+    "limitations": [
+      "Residual reuse is approximate; thresholds from example prompts are not portable quality guarantees.",
+      "Combined README speedup illustrations do not isolate the contribution of caching, and are not imported as local gains.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "cache_dit",
+    "backend": "common",
+    "scenario": "diffusion.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/cache_dit.common.diffusion.residual_cache_calibration.json",
+        "sha256": "5ca947bda84e5889b2de7552ed09fe3280ba7109109c600d12e45d08bf84ce1b"
+      },
+      {
+        "url": "https://github.com/vipshop/cache-dit/blob/a57c826d3527736a0d1f1b0243d47568c350eb5f/docs/user_guide/CACHE_API.md",
+        "type": "technical_document",
+        "commit": "a57c826d3527736a0d1f1b0243d47568c350eb5f",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "586b1acf878bb997da80dfda18de0b450cbc36a62c66901aef889ab3d8267265",
+        "id": "cache-api",
+        "locator": "CACHE_API.md lines 214–250 and 290–321. Per-block overrides, DBCache boundary blocks, disabled caching during warmup and the residual threshold."
+      },
+      {
+        "url": "https://github.com/vipshop/cache-dit/blob/a57c826d3527736a0d1f1b0243d47568c350eb5f/README.md",
+        "type": "technical_document",
+        "commit": "a57c826d3527736a0d1f1b0243d47568c350eb5f",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "470f81bdae9fedd777eed9fde6a8ccef895fd190252f7503b6d15d36941c8f30",
+        "id": "feature-matrix",
+        "locator": "README lines 15 and 93. Combined caching, calibration, parallelism, quantization and offloading features."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vipshop/cache-dit/blob/a57c826d3527736a0d1f1b0243d47568c350eb5f/docs/user_guide/CACHE_API.md",
+        "type": "technical_document",
+        "commit": "a57c826d3527736a0d1f1b0243d47568c350eb5f",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "586b1acf878bb997da80dfda18de0b450cbc36a62c66901aef889ab3d8267265",
+        "id": "cache-api",
+        "locator": "CACHE_API.md lines 214–250 and 290–321. Per-block overrides, DBCache boundary blocks, disabled caching during warmup and the residual threshold."
+      },
+      {
+        "url": "https://github.com/vipshop/cache-dit/blob/a57c826d3527736a0d1f1b0243d47568c350eb5f/README.md",
+        "type": "technical_document",
+        "commit": "a57c826d3527736a0d1f1b0243d47568c350eb5f",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "470f81bdae9fedd777eed9fde6a8ccef895fd190252f7503b6d15d36941c8f30",
+        "id": "feature-matrix",
+        "locator": "README lines 15 and 93. Combined caching, calibration, parallelism, quantization and offloading features."
+      }
+    ],
+    "id": "cache_dit.common.diffusion.residual_cache_calibration.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/cache_dit.common.diffusion.residual_cache_calibration.json",
+        "byte_range": [
+          0,
+          6563
+        ],
+        "sha256": "5ca947bda84e5889b2de7552ed09fe3280ba7109109c600d12e45d08bf84ce1b"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/tier",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        408
+      ],
+      "sha256": "6b44e6c1c3b68217cce63ee4c49b011d312065e045286cf442b62241f2a09dfb"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        567,
+        664
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        412,
+        563
+      ],
+      "sha256": "57f10000aae902a1f9b459af760c086e76d919cc71368c4b564929f5ae2a801e"
+    },
+    "claim-boundary-blocks": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        2662,
+        3640
+      ],
+      "sha256": "9e4aaf1fb21cd059f668c826291daa1269bb3bfcbe15c82af5bcb3ae337505cd"
+    },
+    "claim-context-overrides": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        3646,
+        4433
+      ],
+      "sha256": "e4c0ec534730d7dce2ff57608d6d8bb53973d76d1eff4273249f22d8fe7e5e1e"
+    },
+    "transfer": {
+      "layer": "L1",
+      "pointers": [
+        "/downstream_impact"
+      ],
+      "byte_range": [
+        4441,
+        4880
+      ],
+      "sha256": "62c034b9e50e859c4ea261a235164c316c8029126ede2e35957c39f383768dee"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        4884,
+        6109
+      ],
+      "sha256": "6694a061e0266b660f9bf0b5c67eaecae9bcbd64bd86117285df2bffce444b46"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        6113,
+        6560
+      ],
+      "sha256": "cfb54fbd724c412c7beac9915c6d10502bc756f3a2ac097ec0ea9643d130266a"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        668,
+        2642
+      ],
+      "sha256": "9387745a113659b371df0dd7a25cfda0d35305961b39fd43136ba90708ca57f1"
+    }
+  }
+}

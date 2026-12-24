@@ -2,9 +2,74 @@
 
 This release uses CLI args and a **local executor on a prepared machine**. Install it directly on the remote machine where the target engine already works. It does not set up models, CUDA/ROCm/CANN, services, SSH workers or autonomous Agents.
 
+## Agent setup
+
+**No experiment machine required.** To list benchmarks, skip SSH unless the
+user explicitly requests a connection. Don't ask for a machine, download
+weights, allocate devices or start task intake, a campaign or an experiment.
+
+1. Identify the client and check for an enabled InferRSI plugin. If the user
+   requested a connection, also check for an existing connection Skill.
+   Ask for any missing details in one question. Follow the client's guide:
+   [Codex](guides/plugins/codex-plugin.md#install-from-the-release-zip),
+   [DeepSeek Harness](guides/plugins/dsh-plugin.md),
+   [WorkSwarm](guides/plugins/workswarm-plugin.md#download-and-install) or
+   [Antigravity](guides/plugins/antigravity-plugin.md#build-and-install).
+2. For a fresh Codex install, get the plugin ZIP and `SHA256SUMS` from the
+   [latest stable release](https://github.com/InferMatrixLab/InferRSI/releases/latest).
+   Verify the ZIP against its entry before import. Stop on a missing or
+   mismatched checksum. `codex plugin add` doesn't take ZIP paths. If the
+   client needs a manual step, report setup as pending and give only the next
+   action, such as importing the verified ZIP in a client with archive support.
+3. Once the client recognizes the enabled Skill, use **its** launcher with
+   Python 3.10+ (start a new conversation if needed). For Codex, substitute
+   the installed plugin root, not a checkout or an unpacked download:
+
+   ```text
+   python -X utf8 "<PLUGIN_ROOT>/skills/inferrsi/scripts/inferrsi.py" --plugin-info
+   python -X utf8 "<PLUGIN_ROOT>/skills/inferrsi/scripts/inferrsi.py" benchmarks list
+   ```
+
+   Report the version and one task name from the output. If either command
+   fails, show where it stopped. Listing tasks does not run them.
+
+### Optional: check an existing machine
+
+Replace the prompt's last sentence with “Check my SSH alias `<SSH_ALIAS>`
+and remember it if successful.” This is a check by your coding agent, not
+an InferRSI SSH worker or a change to the local executor.
+
+Reuse the agent's connection tool or private Skill. Check only the specified
+alias with a read-only command and strict host key verification. Never ask
+for passwords or private keys, edit SSH configuration or `known_hosts`, or
+fall back to local execution. On an unknown or changed host key, authentication
+failure or disconnect, report the error and stop. Leave existing records intact.
+
+Only after success and with explicit permission, remember **just the alias**
+in the user's private Skill directory. If the directory is unknown, include
+it in the question above; without a confirmed location, don't save anything.
+If there is no existing Skill, adapt this `SKILL.md` template to the client:
+
+```markdown
+---
+name: check-machine
+description: Recheck the saved SSH alias when the user requests it.
+---
+Use the existing SSH tool to run a read-only identity check on `<SSH_ALIAS>`
+only. Require a trusted host key. On failure, stop. Never update SSH files,
+request credentials or run the check locally.
+```
+
+Give the user the absolute Skill path. In a new conversation, use only the
+alias and that path to load the Skill and recheck the same target. If the
+client can't find the Skill, say so and stop. After a successful check,
+confirm the [target checkout and workload](#real-remote-experiment) and
+[quality criteria](#establish-acceptance-criteria) before any later experiment.
+
 ## Install and smoke
 
-From the checked-out PR branch:
+Build from a clean checkout with Python 3.10+ and Git 2.45+. The build verifies
+skill sources against the checked-out commit.
 
 ```bash
 python -m venv .venv
@@ -14,71 +79,150 @@ inferrsi --help
 inferrsi doctor --repo . --repo-type vllm_omni --backend cpu
 ```
 
-Package-only knowledge commands (`knowledge`, `context`, package `collect`/`read`)
-work with this base install. Reading skill libraries — the `skills` command and
-any `--skill-root` selection — additionally requires
-`python -m pip install '.[skills]'` (PyYAML); without it those operations fail
-with that install hint instead of a traceback.
+With older Git or offline, replace `.` with the path to a
+[release wheel](https://github.com/InferMatrixLab/InferRSI/releases). Installing
+a wheel needs no Git. Stage dependencies locally for offline use. For offline
+`find`, use a wheel with a knowledge snapshot or a full checkout.
 
-For the maintained model examples, see [Qwen B300](qwen-image-2.1-turbo-b300.md)
-and [Qwen Ascend](qwen-image-2.1-turbo-ascend.md). Continue below for the generic
+To rebuild without Git, replace `.` with a sealed setuptools sdist built with
+`python -m build --sdist` from a clean checkout. The build verifies the skill
+library digest in the sdist. GitHub's automatic source archives lack this
+digest and can omit skill files.
+
+The base install supports `read --task <task-id>`, `find`, Case reads and
+package-only knowledge operations. PyYAML is a core dependency, so it also supports
+commands that parse skill frontmatter, including direct reads from a checkout or a
+custom skill root, and the read-only [YAML task file](guides/task-input.md) commands
+`inferrsi task validate|preview`. The `skills` extra remains as a compatibility alias.
+
+For the maintained model examples, see [Qwen B300](field-notes/qwen-image-2.1-turbo-b300.md)
+and [Qwen Ascend](field-notes/qwen-image-2.1-turbo-ascend.md). Continue below for the generic
 benchmark/quality command contract; set the acceptance threshold from your plan.
+
+## MLX discovery and source knowledge
+
+On the target checkout, use its existing repo type to probe Apple Silicon and
+list MLX dependency records in the installed catalog. A catalog without MLX
+records returns an empty list.
+
+```bash
+inferrsi doctor --repo . --repo-type vllm_omni --backend mlx
+inferrsi knowledge find --records --tier dependency --repo-type mlx --backend mlx --json
+```
+
+The probe reads chip and package metadata. See the
+[MLX discovery options and limits](guides/operations.md#discover-mlx-hardware--doctor---backend-mlx).
 
 ## Discover knowledge and skills
 
-Read-only discovery and export — the [operation guide](operations.md) maps every
-entry point, effect class and boundary:
+For an inference engineering task, select the [primary skill for the user's
+goal](guides/knowledge/knowledge-layout.md#seven-deliverables), run `inferrsi read --task <task-id>`
+and read the returned procedure before searching. For example, when inference
+succeeds but output quality regresses, load `inferrsi read --task task-accuracy`.
+Use the observed run to choose supporting evidence. Standalone `find` ranks
+supporting skills, imported records and casebook entries together:
 
 ```bash
-inferrsi knowledge search 'Qwen-Image-2.1' --repo-type vllm_omni --backend ascend
-inferrsi context --repo-type vllm_omni --backend cuda --output context.md
-inferrsi skills list --json   # requires python -m pip install '.[skills]'
-inferrsi read inferrsi.ascend.skills.ascend_graph_mode --material
+inferrsi find 'cache per-step masks ran out of device memory'
+inferrsi find '算子测过了但整图质量没过' --limit 3
 ```
 
-Normalized Collect, exact-revision reads and resource access are available as
-CLI commands and as the Python `KnowledgeReader`
-([contract](knowledge-operations.md)); authorized local candidate Create/Update
-remains a Python `KnowledgeStore` operation ([contract](knowledge-store.md)).
-The `--skill-root` examples below require the `skills` extra from above:
+Choose a relevant hit with an `open` command. Run it to inspect the entry,
+source, applicability, limitations and revision. Add `--kinds case` to focus the search
+on recorded observations and failed directions. On a base install, an indexed
+Skill in the installed library opens its original text through the corresponding
+package record.
+
+Unmatched query terms do not exclude results that match other terms. If no
+query terms match the index, `find` returns `no_match`. Read the reported state,
+`scope` and bounds before acting on a hit. Run `inferrsi skills list --json` to
+list registered Skills. See the [operation guide](guides/operations.md) for
+command boundaries.
+
+### Browse a release wheel with a sealed Knowledge generation
+
+Run `knowledge find` without a query to browse Tasks and supporting entries.
+For a short inventory, use `knowledge read --limit 2 --json`. Choose an item
+and pass its `read_args` unchanged to `inferrsi` to read L0 at that revision.
 
 ```bash
-inferrsi collect 'Ascend OOM' --kind case --limit 3 --material --skill-root src/inferrsi/data/skill_library
-inferrsi read calibrate-serving-simulation --skill-root src/inferrsi/data/skill_library --material
-inferrsi resource weight-loading-optimization methods/weight-loading-optimization/SKILL.md \
-  --revision <sha256-from-collect-or-read> --skill-root src/inferrsi/data/skill_library --output SKILL.md
+inferrsi knowledge find
+inferrsi knowledge read --limit 2 --json
 ```
 
-The revision for `resource` is the second field of the `collect` text-mode line,
-or the `revision` field in `collect --json` / `read` output. The JSON mode returns
-the complete normalized envelope; fields kept only in a package record's original
-entrypoint document are read with `--material` or `resource`, not projected into
-the normalized metadata.
+These examples list Ascend records and export a cited CUDA selection from a
+snapshot containing vLLM Omni. Filters can match different records or none in
+another build.
 
-Sources are selected explicitly: the installed package by default, an explicit
-skills root via `--skill-root`, an existing store opened read-only via `--store`.
-A store records the skills root it reserves and rejects a mismatched or missing
-`--skill-root` on open.
+```bash
+inferrsi knowledge find --records --repo-type vllm_omni --backend ascend --json
+inferrsi knowledge read --format markdown --repo-type vllm_omni --backend cuda --output context.md
+```
 
-The `skills` command defaults to the installed library's 48 registered skills;
-its full bodies and resources are packaged. `--skill-root` in the normalized
-examples above explicitly adds that root's skill and case IDs.
+### Assemble known material from a source build
+
+Use these examples in a source checkout or a plain `pip install .` build
+without a sealed Knowledge generation. The first command requests two Ascend
+Skills within 65,536 bytes. The second opens a Case from the bundled library.
+Copy the Case's returned `revision` into the third command to save its file.
+
+```bash
+inferrsi knowledge read --id package:inferrsi.ascend.skills.ascend_graph_mode \
+  --id package:inferrsi.ascend.skills.ascend_device_health \
+  --context-bytes 65536 --json
+inferrsi read checkout:case.qwen-ascend-rejected-directions --installed-library --material
+inferrsi knowledge read checkout:case.qwen-ascend-rejected-directions \
+  --resource qwen-ascend-rejected-directions.md \
+  --revision '<revision from read>' --installed-library --output case.md
+```
+
+For a local library, replace `--installed-library` with `--skill-root PATH`
+on both Case commands, including when the CLI comes from a release wheel.
+Use the same source for every follow-up. In a batch, pin each known revision
+with `--revision 'ID=REV'`. Use `read --material` for the entrypoint or
+`read --resource KEY` for a UTF-8 resource named in `content_resource`.
+
+The Python [KnowledgeReader](knowledge-operations.md) also supports Collect,
+exact reads and resources. A read-only `--store` needs its recorded skills
+root if configured. Authorized local candidate Create/Update uses the Python
+[KnowledgeStore](knowledge-store.md).
+
+During a managed project or benchmark, use `find "<question>" --session <dir>`
+after diagnosis when the frozen plan permits knowledge. The command records
+the hits. Run a selected hit's scoped `read` command to receive the body and
+record that delivery. It returns the selected material without automatically
+adding linked files. To open an attachment, add `--resource PATH` to the
+same read arguments. A byte cap supplied on an ordinary session search applies
+to these attachments.
+At candidate submission, cite the receipt for material that informed the decision.
+A benchmark that specifies a required card supplies the frozen Find request;
+read that card at the supplied byte limit before the first round.
+
+## Establish acceptance criteria
+
+Use criteria supplied by the user or their referenced accepted plan. If absent,
+the agent uses the packaged ceiling-analysis skill to formulate targets.
+
+```bash
+inferrsi knowledge find "performance ceiling analysis" --json
+```
+
+Choose `performance-ceiling-analysis` and pass its `read_args` unchanged to
+`inferrsi`. Use `next_read_args` if the body spans multiple pages. A sealed
+generation returns an L0 overview for this hit. For the full procedure, see
+the skill's [acceptance-criteria procedure](../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md).
+Preserve partial requirements; record derived targets with their baseline,
+calibration, uncertainty and authority in the acceptance issue and frozen plan.
+Missing evidence requires calibration, not a guessed threshold. This is agent
+preparation: `plan`/`run` do not invoke the skill or infer acceptance criteria
+from omitted flags. CLI defaults are not accepted campaign goals.
 
 ## The actual configuration interface
 
-```text
-doctor: --repo --repo-type --backend --device-ids --device-model --python
-plan/run: all doctor flags, plus
-  --candidate-repo --scenario --mode --agent --executor local
-  --baseline-command --candidate-command --validation-command
-  --metric-key --metric-unit --comparison-scope --direction
-  --repetitions --min-improvement-pct --max-minutes
-  --workload-id --model --model-revision --output-dir --dry-run
-status/report: --run-id --output-dir
-knowledge search: QUERY --tier --repo-type --backend --scenario --limit --json
-knowledge show: ID
-context: QUERY --tier --repo-type --backend --scenario --limit --output
-```
+Use `inferrsi plan --help` or `inferrsi run --help` for the installed
+version's flags. The [operation guide](guides/operations.md#intent-map) maps tasks to
+commands. Use [YAML task input](guides/task-input.md) to validate or preview a saved
+configuration.
 
 Scenario/model/workload/Agent fields retain caller declarations. They do not start an Agent or automatically generate model recipes. The initial evaluator checks one positive numeric metric and the caller's validation command. It does not implement all SLO/quality metrics from the target design.
 
@@ -140,18 +284,14 @@ A trial script can read `INFERRSI_RESULT_PATH` when it constructs the native `--
 ```bash
 inferrsi status --run-id RUN_ID --output-dir /work/inferrsi-runs
 inferrsi report --run-id RUN_ID --output-dir /work/inferrsi-runs
-inferrsi knowledge search 'Qwen-Image-2.1' --repo-type vllm_omni --backend ascend
-inferrsi context --repo-type vllm_omni --backend cuda \
-  --scenario diffusion.image_generation --output /work/image-context.md
 ```
 
 Read `report.html`, execution logs, per-trial `source.json`, `source_checks.json`, validation logs and raw results. Retain committed source revisions or dirty source files/patches separately. Ctrl-C records cancellation and cleans owned child jobs; there is no `cancel` or `resume` subcommand in this first release.
 
-Context is a cited reference bundle for manual use with Codex/third-party Agents. Its imported source text is data, not authorization to execute upstream instructions. All imported knowledge remains unverified locally until your remote evidence is linked to it.
+Use the [cited context export](guides/operations.md#export-cited-material-with-knowledge-read---format-markdown)
+for manual review of source material. Qualify imported observations against
+your target run before citing them as local evidence.
 
-Browse external sources with `inferrsi knowledge search --tier dependency --limit 20`
-or `--tier peer`. Export one source explicitly, for example
-`inferrsi context --repo-type xdit --backend cuda --tier peer`.
-`--repo-type` names the source owner; vllm_omni queries do not automatically
-include its dependencies or peers. See the
-[three-tier guide](../src/inferrsi/data/knowledge_packs/README.md) for all sources.
+For per-trial completeness, lifecycle and graph qualification, see the
+[Omni experiment contract](../src/inferrsi/knowledge/data/skill_library/workflows/governance/rsi-evidence/references/omni-experiments.md). These optional checks
+are frozen in RunSpec and do not replace the quality command.

@@ -1,0 +1,220 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang-Omni stage DAG, process replicas and transport lifetime",
+    "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang-omni source snapshot 2cfb3b67becb437b70751defe37e63d3af4eedb0"
+      ],
+      "conditions": [
+        "Resolve the exact PipelineConfig, model variant, process placement and device topology.",
+        "Annotate scheduler, process replica, TP ranks, tensor device and state owner per stage."
+      ]
+    },
+    "limitations": [
+      "This revision has no generic public transport selector and no supported OmniScheduler.event_loop_overlap toggle.",
+      "Stage-list order need not equal execution order; transport implementation files do not imply selectable production support.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang_omni",
+    "backend": "common",
+    "scenario": "omni.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.omni.pipeline_state_and_transport.json",
+        "sha256": "1dd6913aaa8af1720c092123d8cc8183357227d8df58099fd992311ee4fb5708"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/config/schema.py#L257-L395",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "placement",
+        "locator": "Lines 257–266, 319–395. Logical process replicas, stage edges and tensor parallel device checks."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/comm/router.py#L147-L412",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "transport",
+        "locator": "Lines 147–169, 215–252, 301–333, 409–412. Local delivery, payload and stream routing, fallback and relay cleanup."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/omni_scheduler.py#L2463-L2623",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "abort",
+        "locator": "Lines 2463–2486, 2578–2623. Stream events and deferred cleanup of a running abort."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/config/schema.py#L257-L395",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "placement",
+        "locator": "Lines 257–266, 319–395. Logical process replicas, stage edges and tensor parallel device checks."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/comm/router.py#L147-L412",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "transport",
+        "locator": "Lines 147–169, 215–252, 301–333, 409–412. Local delivery, payload and stream routing, fallback and relay cleanup."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/omni_scheduler.py#L2463-L2623",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "abort",
+        "locator": "Lines 2463–2486, 2578–2623. Stream events and deferred cleanup of a running abort."
+      }
+    ],
+    "id": "sglang_omni.common.omni.pipeline_state_and_transport.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.omni.pipeline_state_and_transport.json",
+        "byte_range": [
+          0,
+          5144
+        ],
+        "sha256": "1dd6913aaa8af1720c092123d8cc8183357227d8df58099fd992311ee4fb5708"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        341
+      ],
+      "sha256": "5ab0ea12adf44619cd989b7bbc1af1fae960838993d19130a19c67b1d3090d0c"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        497,
+        594
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        345,
+        493
+      ],
+      "sha256": "c252f1744bb5071859e412e2cad8161f1d39b0ba0c70e2a60cb29e46144a86a8"
+    },
+    "translation": {
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        4790,
+        5017
+      ],
+      "sha256": "b29764aa86ad3f04825a15d90385d278b96227349c7f43802c2010017b3c91ce"
+    },
+    "skill-documents": {
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        5021,
+        5141
+      ],
+      "sha256": "2e07aff16a9968f500e87c08d235ff91e31b74285c0c2a4cb1f33505f46feb6d"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2863,
+        4539
+      ],
+      "sha256": "72f4cb892489e743232616bd39d3145abacc11e9ae911778938210ec68b965ca"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        4543,
+        4786
+      ],
+      "sha256": "0277af4c3d3720e168ade82f862a718959ca474018de96bc738483ed65f76e7d"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        598,
+        2859
+      ],
+      "sha256": "bd8b9fc811d35322bc729ce565095f6fbfa63fe15c6c7e14d15e65b502fab04d"
+    }
+  }
+}

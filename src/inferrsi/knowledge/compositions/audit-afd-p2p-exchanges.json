@@ -1,0 +1,186 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "audit-afd-p2p-exchanges",
+    "kind": "skill",
+    "entrypoint": "systems/engines/afd-plugin/audit-afd-p2p-exchanges/SKILL.md",
+    "title": "Audit CUDA P2pNccl Attention/FFN rank namespaces and per-stage, per-peer hidden-state ownership when uneven worker counts or a mismatched return slice make an AFD exchange ambiguous.",
+    "origin": [
+      "external"
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/afd-plugin/audit-afd-p2p-exchanges/SKILL.md",
+        "sha256": "2325744f75fcb60608da0715aee5a5fc6160cf8a672de18a379fa46ec394e022"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/vllm-project/afd-plugin",
+        "commit": "df8d6a0c403c3ca1b4ed9cf1687e7204908bebec",
+        "paths": [
+          "README.md",
+          "LICENSE",
+          "afd_plugin/config.py",
+          "afd_plugin/distributed/topology.py",
+          "afd_plugin/connectors/factory.py",
+          "afd_plugin/connectors/metadata.py",
+          "afd_plugin/connectors/gpu/p2p.py",
+          "afd_plugin/v1/worker/attention_metadata.py",
+          "afd_plugin/v1/worker/attention_model_runner_v2.py",
+          "afd_plugin/v1/worker/ffn_worker.py",
+          "afd_plugin/v1/worker/ffn_model_runner.py",
+          "afd_plugin/model_executor/models/deepseek_v2.py",
+          "afd_plugin/model_executor/models/forward_context.py",
+          "tests/unit/distributed/test_topology_partition.py"
+        ],
+        "readset": "references/source-notes.md",
+        "revision_precision": "full"
+      }
+    ],
+    "applicability": {
+      "scope": "Source-based CUDA P2pNccl rank/payload audit; selected eager dense-FFN path with compute_gate_on_attention=false. Repository identity afd_plugin; runtime/backend compatibility unverified.",
+      "prerequisites": "Access to the pinned source ledger and caller-level evidence for the selected eager dense FFN path with Attention-side gating disabled; any proposed cross-stream reuse needs an established communicator completion contract.",
+      "input_contract": "Plugin and dependency revisions, connector and role, A/F worker counts, DP/PCP/TP coordinates, worker/device ranks, subgroup roster, stage, per-peer token counts, payload shape/dtype/device, transfer context and returned slices.",
+      "produced_artifact": "A bounded rank-namespace and per-peer payload ownership ledger, the earliest evidenced mismatch or missing edge, and a proposed verification plan.",
+      "failure_modes": "Inferring data peers from control senders, accepting equal total row counts despite a peer permutation, or treating an even-split fallback or Python return as proof of ownership/completion can produce a wrong exchange diagnosis.",
+      "refusal_point": "Stop on A < F, invalid role ranks, duplicate/missing assignments or an unresolved rank namespace; return the conflicting callers and ledger entries without inventing ranks or attributing the fault to networking."
+    },
+    "state": "candidate",
+    "limitations": [
+      "Source-derived candidate; native exchange, model quality, backend compatibility, performance and agent efficacy not_run.",
+      "Selected Python readset is Apache-2.0; the retained MIT notice concerns excluded NPU async CAM implementation and adapted bindings.",
+      "No qualification of graph/DBO, remote-expert MoE, multi-host transport, complete token-count projection or underlying communicator completion semantics.",
+      "Checkout-only local skill; no automatic execution or promotion.",
+      "Only declared references are required; other cross-skill links are navigation.",
+      "Historical revisions require a matching checkout or a retained store."
+    ],
+    "attribution": [
+      {
+        "type": "git",
+        "url": "https://github.com/vllm-project/afd-plugin",
+        "commit": "df8d6a0c403c3ca1b4ed9cf1687e7204908bebec",
+        "paths": [
+          "README.md",
+          "LICENSE",
+          "afd_plugin/config.py",
+          "afd_plugin/distributed/topology.py",
+          "afd_plugin/connectors/factory.py",
+          "afd_plugin/connectors/metadata.py",
+          "afd_plugin/connectors/gpu/p2p.py",
+          "afd_plugin/v1/worker/attention_metadata.py",
+          "afd_plugin/v1/worker/attention_model_runner_v2.py",
+          "afd_plugin/v1/worker/ffn_worker.py",
+          "afd_plugin/v1/worker/ffn_model_runner.py",
+          "afd_plugin/model_executor/models/deepseek_v2.py",
+          "afd_plugin/model_executor/models/forward_context.py",
+          "tests/unit/distributed/test_topology_partition.py"
+        ],
+        "readset": "references/source-notes.md"
+      }
+    ],
+    "empirical_validation": "not_run",
+    "required_resources": [
+      "playbooks/measurement/dense-performance-evidence/SKILL.md",
+      "playbooks/measurement/inference-benchmark-design/SKILL.md",
+      "systems/engines/afd-plugin/audit-afd-p2p-exchanges/SKILL.md",
+      "systems/engines/afd-plugin/audit-afd-p2p-exchanges/references/afd-plugin-LICENSE.md",
+      "systems/engines/afd-plugin/audit-afd-p2p-exchanges/references/source-notes.md",
+      "systems/engines/vllm/audit-vllm-kv-lifetimes/SKILL.md"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "navigation": {
+          "ref": "checkout:audit-afd-p2p-exchanges.original.navigation",
+          "revision": "sha256:d9059908d96f4d8aadae3a3dd2142521f107e7ae26b1f06b486fca0d7d94e9c6"
+        },
+        "decision": {
+          "ref": "checkout:audit-afd-p2p-exchanges.original.decision",
+          "revision": "sha256:6ca120d2cb9ee77528425a21b1f80169b85c40d7a98359c12165b61efb4dfa5d"
+        },
+        "procedure": {
+          "ref": "checkout:audit-afd-p2p-exchanges.original.procedure",
+          "revision": "sha256:ce85e6f1dab9f248c4270fd3f822b9ecdacaef1e9e6efe2e853266796f04fdea",
+          "requires": [
+            "decision"
+          ]
+        },
+        "dense": {
+          "ref": "checkout:dense-performance-evidence.original",
+          "revision": "sha256:79a73ea91c8c2bfe4db5659537d925a95ce0b77f5e5fb3c6c47e0bfccba36694"
+        },
+        "benchmark": {
+          "ref": "checkout:inference-benchmark-design.original",
+          "revision": "sha256:e51aa08fadf993f79b595d2e6e6999dc2b2910bb72de87884414bb91a5b3759f"
+        },
+        "original": {
+          "ref": "checkout:audit-afd-p2p-exchanges.original",
+          "revision": "sha256:5fe17dde43113f69fde1ae3384c67f5cf11dd23c555e77390c9bc3911f683778"
+        },
+        "references-afd-plugin-license": {
+          "ref": "checkout:audit-afd-p2p-exchanges.references-afd-plugin-license",
+          "revision": "sha256:7188bd8558a55ed7b94f26c3a68179e3fc666924a712415925cd163b94a61fc3"
+        },
+        "references-source-notes": {
+          "ref": "checkout:audit-afd-p2p-exchanges.references-source-notes",
+          "revision": "sha256:40fc84962eeb1fd7183f456b75534476e9d27ba7880b29ff5309b74417b478a9"
+        },
+        "vllm-kv": {
+          "ref": "checkout:audit-vllm-kv-lifetimes.original",
+          "revision": "sha256:9729dfa8993016684e073fbdb439cce502a3d59bd2b350f02667d15707ad9c08"
+        }
+      },
+      "routes": {
+        "navigation": {
+          "layer": "L0",
+          "required": [
+            "navigation"
+          ]
+        },
+        "decision": {
+          "layer": "L1",
+          "required": [
+            "decision"
+          ]
+        },
+        "procedure": {
+          "layer": "L2",
+          "required": [
+            "procedure",
+            "vllm-kv",
+            "benchmark",
+            "dense"
+          ]
+        },
+        "originals": {
+          "layer": "L3",
+          "required": [
+            "dense",
+            "benchmark",
+            "original",
+            "references-afd-plugin-license",
+            "references-source-notes",
+            "vllm-kv"
+          ]
+        }
+      }
+    }
+  },
+  "directory_resources": {
+    "playbooks/measurement/dense-performance-evidence/SKILL.md": "dense",
+    "playbooks/measurement/inference-benchmark-design/SKILL.md": "benchmark",
+    "systems/engines/afd-plugin/audit-afd-p2p-exchanges/SKILL.md": "original",
+    "systems/engines/afd-plugin/audit-afd-p2p-exchanges/references/afd-plugin-LICENSE.md": "references-afd-plugin-license",
+    "systems/engines/afd-plugin/audit-afd-p2p-exchanges/references/source-notes.md": "references-source-notes",
+    "systems/engines/vllm/audit-vllm-kv-lifetimes/SKILL.md": "vllm-kv"
+  }
+}

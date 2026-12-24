@@ -1,0 +1,63 @@
+{
+  "version": "0.0.0+source",
+  "package_type": "plugin",
+  "id": "inferrsi",
+  "name": "InferRSI",
+  "description": "Bring up models and engines, align inference stacks, diagnose performance, accuracy and runtime failures, and verify changes against evidence.",
+  "display_name": {"en": "InferRSI", "zh": "InferRSI"},
+  "display_description": {
+    "en": "Bring up models and engines, align versions, investigate performance, failures and accuracy, and inspect benchmark evidence.",
+    "zh": "接入模型、开发推理引擎、对齐版本、诊断性能与运行故障、修复精度问题，并核对基准测试证据。"
+  },
+  "category": "Engineering",
+  "source": "local",
+  "default_init_input": {
+    "en": "Use InferRSI to research an inference bottleneck in this project and cite the relevant knowledge.",
+    "zh": "使用 InferRSI 分析当前项目的推理瓶颈，检索相关知识并列出依据。"
+  },
+  "tags": [
+    {"en": "Inference knowledge", "zh": "推理知识"},
+    {"en": "Controlled comparisons", "zh": "受控对比"},
+    {"en": "Experiment evidence", "zh": "实验证据"}
+  ],
+  "quick_inputs": [
+    {
+      "en": "Use InferRSI to research an inference bottleneck in this project and cite the relevant knowledge.",
+      "zh": "使用 InferRSI 分析当前项目的推理瓶颈，检索相关知识并列出依据。"
+    },
+    {
+      "en": "Use InferRSI to prepare a controlled baseline/candidate comparison without starting an experiment.",
+      "zh": "使用 InferRSI 准备受控的基线与候选对比方案，先不启动实验。"
+    },
+    {
+      "en": "Use InferRSI to inspect the experiment directory I provide and explain its verdict and missing evidence.",
+      "zh": "使用 InferRSI 读取我提供的实验目录，解释验证结论和缺失证据。"
+    }
+  ],
+  "skills": [{"dir": "./skills/inferrsi", "mode": "all"}],
+  "tools": [{
+    "file": "tools/runtime_info_tool.py",
+    "class": "InferRSIRuntimeInfoTool",
+    "display_name": {"en": "Locate InferRSI runtime", "zh": "定位 InferRSI 运行时"},
+    "display_description": {
+      "en": "Read the installed launcher's absolute path without executing it.",
+      "zh": "只读获取已安装启动器的绝对路径，不执行命令。"
+    }
+  }, {
+    "file": "tools/knowledge_tool.py",
+    "class": "InferRSIFindTool",
+    "display_name": {"en": "Find InferRSI knowledge", "zh": "查找 InferRSI 知识"},
+    "display_description": {
+      "en": "Find relevant entries and return their pinned Read targets.",
+      "zh": "查找相关条目并返回固定版本的读取目标。"
+    }
+  }, {
+    "file": "tools/knowledge_tool.py",
+    "class": "InferRSIReadTool",
+    "display_name": {"en": "Read InferRSI knowledge", "zh": "读取 InferRSI 知识"},
+    "display_description": {
+      "en": "Read the exact revision returned by Find.",
+      "zh": "读取查找结果指定的版本。"
+    }
+  }]
+}

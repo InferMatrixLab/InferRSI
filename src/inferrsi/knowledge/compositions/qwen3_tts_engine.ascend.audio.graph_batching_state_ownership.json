@@ -1,0 +1,210 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Qwen3-TTS NPU graphs: batch prefill while preserving request state",
+    "summary": "Amortize host dispatch with captured prefill/decode and codec graphs, bounded admission and reusable request slots.",
+    "applicability": {
+      "hardware": [
+        "Ascend 910B1 in the source project. Qualify other devices independently."
+      ],
+      "software": [
+        "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        "InferMatrixLab/qwen3-tts-engine source snapshot; consult source evidence for measured revisions"
+      ],
+      "conditions": [
+        "Ascend graph support and prepared buffers for supported shapes.",
+        "Decode capacity, prefill admission and codec batching must be tuned under the actual workload."
+      ]
+    },
+    "limitations": [
+      "Unseen shapes can incur capture work during service.",
+      "Larger admission batches may improve throughput while delaying first audio.",
+      "Standalone combined-stack measurements do not isolate graph or scheduler contributions.",
+      "Imported source guidance only; no InferRSI accelerator, audio-quality or end-to-end reproduction."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "qwen3_tts_engine",
+    "backend": "ascend",
+    "scenario": "audio.tts",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.json",
+        "sha256": "713a9a31737a111b3ae6cddda12996661111427019422e446072bdc592f136dc"
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/continuous.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "ad803c1ebe062fce51b647c1f8ebedc8bf5a3acfaa2e4366bcfacfecb1549b3b",
+        "id": "runtime",
+        "locator": "Continuous runtime lines 83–106, 244–255, 280–288, 385–425 and 478–501, admission, KV cropping and cancellation."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/prefill_graph.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "7d2941dcf74e73168b3f6d4ecbda913532572a2b710c65053d08f1a32304fd2e",
+        "id": "prefill",
+        "locator": "PrefillGraph lines 6–15, 29–44 and 60–66, dummy rows, masks, output clones and cache lifetime."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/codec_slots.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "ac2187d6c85e052c3c06f1a761eb6f59f7324f0b9c79635687a7cb6ea129f838",
+        "id": "slots",
+        "locator": "CodecSlots lines 77–97 and 143–166, capture, shape keys, replay, reset and move."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/continuous.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "ad803c1ebe062fce51b647c1f8ebedc8bf5a3acfaa2e4366bcfacfecb1549b3b",
+        "id": "runtime",
+        "locator": "Continuous runtime lines 83–106, 244–255, 280–288, 385–425 and 478–501, admission, KV cropping and cancellation."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/prefill_graph.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "7d2941dcf74e73168b3f6d4ecbda913532572a2b710c65053d08f1a32304fd2e",
+        "id": "prefill",
+        "locator": "PrefillGraph lines 6–15, 29–44 and 60–66, dummy rows, masks, output clones and cache lifetime."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/codec_slots.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "ac2187d6c85e052c3c06f1a761eb6f59f7324f0b9c79635687a7cb6ea129f838",
+        "id": "slots",
+        "locator": "CodecSlots lines 77–97 and 143–166, capture, shape keys, replay, reset and move."
+      }
+    ],
+    "id": "qwen3_tts_engine.ascend.audio.graph_batching_state_ownership",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.original",
+          "revision": "sha256:f5d4e480e268410e7b9b86f771f427c7456bd9e18d9357671a2ee5e57955f47e"
+        },
+        "identity": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.original.identity",
+          "revision": "sha256:96df6c54bb89a79cd179b3212da5d104bc4a7898fddce228704be6e8ebfd11fc"
+        },
+        "status": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.original.status",
+          "revision": "sha256:ecd2334ca6011c4d4c7a384a3c93d55f42b5b0d88cf381041fea44a4fffb2fb6"
+        },
+        "summary": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.original.summary",
+          "revision": "sha256:c21bff8e71fd1ffc9a5152ac67f7b34996ee15130e28983e306cd582c1eb69e2"
+        },
+        "claim-slot-ownership": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.original.claim-slot-ownership",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:565d594b9d8f6184e3592923ff9d43ef95b79a4449a7e6fdde13ec614119448f"
+        },
+        "claim-prefill-padding": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.original.claim-prefill-padding",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:9cffdd8a4d73372ca5310d5b4d933ecd4acaaa74d0341fba3161b59ec0a34bd6"
+        },
+        "transfer": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.original.transfer",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:6578ac9605fa3af7aa63b0c9059a099b9220365bc61773b93dcab659fc6a091d"
+        },
+        "actions": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:8cfe40c9709442dd301764ed9ac7b3a00ef20a12195601d782036c35d529ce48"
+        },
+        "validation": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.original.validation",
+          "revision": "sha256:17d4d04c0207e3fe90f5c7300a1f43943e951d67093352d64b3736de827c8610"
+        },
+        "when": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.original.when",
+          "revision": "sha256:9a1ee824aaf822c6efb26d4fdd9d2d31cd1d2de316012704fd795d9353f81bfd"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-slot-ownership",
+            "claim-prefill-padding",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}

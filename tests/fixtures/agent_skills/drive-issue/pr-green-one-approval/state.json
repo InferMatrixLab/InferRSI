@@ -1,0 +1,47 @@
+{
+  "schema": "inferrsi.drive-issue.case.v1",
+  "case": "pr-green-one-approval",
+  "issue": {
+    "number": 1205,
+    "labels": [
+      "kind:task",
+      "status:accepted"
+    ],
+    "owner": "@owner",
+    "progress": {
+      "current_state": "active",
+      "decision_needed": "none",
+      "next_action": "review"
+    }
+  },
+  "claims": [
+    {
+      "author": "@driver",
+      "artifact": "PR #2",
+      "expires": "2026-12-09T09:00:00Z"
+    }
+  ],
+  "pull_requests": [
+    {
+      "number": 2,
+      "author": "@driver",
+      "state": "open",
+      "head": "def456",
+      "checks": {
+        "required": "success"
+      },
+      "reviews": [
+        {
+          "author": "@reviewer-one",
+          "state": "APPROVED",
+          "commit": "def456"
+        }
+      ],
+      "invitation": null
+    }
+  ],
+  "stop": {
+    "labels": [],
+    "comments": []
+  }
+}

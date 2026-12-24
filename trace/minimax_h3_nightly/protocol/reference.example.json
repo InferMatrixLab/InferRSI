@@ -1,0 +1,13 @@
+{
+  "e2e": {
+    "8step": null,
+    "50step": null
+  },
+  "measured_at": null,
+  "host": null,
+  "workload_sha256": null,
+  "model_revision": null,
+  "devices": null,
+  "build": null,
+  "note": "Produced by setup_reference.sh on the target machine; keys must match workload.json scenario ids. devices are the GPU UUIDs visible to the setup run (the lease, or every card when CUDA_VISIBLE_DEVICES is unset)."
+}

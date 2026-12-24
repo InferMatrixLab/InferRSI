@@ -1,0 +1,17 @@
+{
+  "name": "inferrsi",
+  "displayName": "InferRSI",
+  "version": "0.0.0+source",
+  "description": "Bring up models and engines, align inference stacks, diagnose performance, accuracy and runtime failures, and verify changes against evidence.",
+  "logo": "assets/infermatrix-icon.png",
+  "suggestedPrompts": [
+    "Use InferRSI to research an inference bottleneck in this repository.",
+    "Use InferRSI to prepare a controlled baseline/candidate comparison without starting an experiment.",
+    "Use InferRSI to inspect an existing run or campaign directory and explain its verdict."
+  ],
+  "author": {
+    "name": "InferMatrixLab"
+  },
+  "homepage": "https://github.com/InferMatrixLab/InferRSI",
+  "repository": "https://github.com/InferMatrixLab/InferRSI"
+}

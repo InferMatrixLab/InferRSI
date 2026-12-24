@@ -1,0 +1,171 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Triton fusion trades memory traffic for register and shared-memory pressure",
+    "summary": "Fuse a bandwidth-bound reduction when its working set fits on chip; choose launch geometry using the compiled resource footprint.",
+    "applicability": {
+      "hardware": [
+        "The tutorial includes CUDA and HIP target-specific occupancy calculations; each device still needs qualification"
+      ],
+      "software": [
+        "triton-lang/triton at 4eda6cc91e86553a2517d1c764ea2967985553ad; later revisions need reinspection"
+      ],
+      "conditions": [
+        "Rows fit the kernel resource envelope; the input stride and masked padded width are accounted for"
+      ]
+    },
+    "limitations": [
+      "Tutorial speedups are tied to its reference implementations and shapes; they are not predictions for current torch.compile or a service.",
+      "Fusion can regress when register pressure, padding or shared-memory demand reduces occupancy.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "triton",
+    "backend": "common",
+    "scenario": "kernel.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/triton.common.kernel.bandwidth_fusion_resource_limits.json",
+        "sha256": "e98dda304847a0d365340ff55e55b0ddc0fe509346feec260ba84d82861db1ac"
+      },
+      {
+        "url": "https://github.com/triton-lang/triton/blob/4eda6cc91e86553a2517d1c764ea2967985553ad/python/tutorials/02-fused-softmax.py",
+        "type": "source_code",
+        "commit": "4eda6cc91e86553a2517d1c764ea2967985553ad",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "4dbf82027df6149efaec19569e5b10b4c7600f53d4041dedc315a86c75b9141e",
+        "id": "tutorial",
+        "locator": "Fused softmax tutorial lines 64–69, 97–109, 128 and 142–169. DRAM traffic, padding masks, exponentiation and occupancy."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/triton-lang/triton/blob/4eda6cc91e86553a2517d1c764ea2967985553ad/python/tutorials/02-fused-softmax.py",
+        "type": "source_code",
+        "commit": "4eda6cc91e86553a2517d1c764ea2967985553ad",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "4dbf82027df6149efaec19569e5b10b4c7600f53d4041dedc315a86c75b9141e",
+        "id": "tutorial",
+        "locator": "Fused softmax tutorial lines 64–69, 97–109, 128 and 142–169. DRAM traffic, padding masks, exponentiation and occupancy."
+      }
+    ],
+    "id": "triton.common.kernel.bandwidth_fusion_resource_limits",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:triton.common.kernel.bandwidth_fusion_resource_limits.original",
+          "revision": "sha256:9def50130df2597b64a0348195925ee989a159af8ca1d32976d5512a424eb36f"
+        },
+        "identity": {
+          "ref": "package:triton.common.kernel.bandwidth_fusion_resource_limits.original.identity",
+          "revision": "sha256:e9355d481ce94fa52a2033568ac6e937b8cf5027241b5ef3f508c1b2128a8525"
+        },
+        "status": {
+          "ref": "package:triton.common.kernel.bandwidth_fusion_resource_limits.original.status",
+          "revision": "sha256:75ef36392580b60652a9e979c2c50fb902577a15173b189d8125e3b5b420b699"
+        },
+        "summary": {
+          "ref": "package:triton.common.kernel.bandwidth_fusion_resource_limits.original.summary",
+          "revision": "sha256:32ba9e14b4f527e06979c3594a8d5e2647189e5c3f04752126fe969123a5f621"
+        },
+        "claim-masked-reduction": {
+          "ref": "package:triton.common.kernel.bandwidth_fusion_resource_limits.original.claim-masked-reduction",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:591567de1c0028b6c11f925abe4b44ae7f5f7fdc5514888008e2c97df077ab45"
+        },
+        "claim-occupancy": {
+          "ref": "package:triton.common.kernel.bandwidth_fusion_resource_limits.original.claim-occupancy",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:ca82e1523dfaab6821bd9d5b00e4a0109c07aeaf0917d3f916a073ea5e11578c"
+        },
+        "transfer": {
+          "ref": "package:triton.common.kernel.bandwidth_fusion_resource_limits.original.transfer",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:e56989cc9ff53e6c6b588207714be7b1cdb670dd904fe140355c4d6e5f7066b1"
+        },
+        "actions": {
+          "ref": "package:triton.common.kernel.bandwidth_fusion_resource_limits.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:ac34ae8ec8bd86348ff67b94bf516427d9901e9da590edd46469592743eb22d9"
+        },
+        "validation": {
+          "ref": "package:triton.common.kernel.bandwidth_fusion_resource_limits.original.validation",
+          "revision": "sha256:91376c14f39ea31f551d7ab0e589b1158c9d23844033dbe0461c609ce563c2e7"
+        },
+        "when": {
+          "ref": "package:triton.common.kernel.bandwidth_fusion_resource_limits.original.when",
+          "revision": "sha256:a133d4010c033685afecefb45f2305b2124504c9ea96ba47162e864737719156"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-masked-reduction",
+            "claim-occupancy",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}

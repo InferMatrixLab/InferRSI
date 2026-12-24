@@ -1,0 +1,251 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Qwen3-TTS codec: cache fixed codebooks and retain request-owned causal state",
+    "summary": "Avoid repeated codec normalization and history reconstruction under fixed evaluation weights; preserve per-request convolution and attention state.",
+    "applicability": {
+      "hardware": [
+        "Ascend 910B1 in the source project. Qualify other devices independently."
+      ],
+      "software": [
+        "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        "InferMatrixLab/qwen3-tts-engine source snapshot; consult source evidence for measured revisions"
+      ],
+      "conditions": [
+        "Frozen evaluation weights and a stable model/device/dtype for the cache lifetime.",
+        "Streaming decoder semantics and history window must match the reference model."
+      ]
+    },
+    "limitations": [
+      "The source helper assumes immutable evaluation weights and does not implement general cache invalidation.",
+      "Codec fusion can lose to eager execution for some shapes; do not infer an operator gain from whole-engine throughput.",
+      "Imported source guidance only; no InferRSI accelerator, audio-quality or end-to-end reproduction."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "qwen3_tts_engine",
+    "backend": "ascend",
+    "scenario": "audio.tts",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/qwen3_tts_engine.ascend.audio.codec_constants_and_state.json",
+        "sha256": "4d3aef1dd726750d779ca243b6148ae2000db087188fe047cc080b37e13c1322"
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/cached_quantizer.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "75207d415dbe425f677c4974880b56a066785e10a1715e058a9e790507c0498a",
+        "id": "quantizer",
+        "locator": "CachedQuantizer lines 5–30, evaluation guard, normalization and ordered decode."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/incremental_codec.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "cb555a40604f06981db409f5fc0773b39a556eb87930aababb56299e37e7acc4",
+        "id": "incremental",
+        "locator": "IncrementalCodec lines 13–49, 51–77 and 99–109, constant guards, activation branches, causal history and frame offsets."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/codec_slots.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "ac2187d6c85e052c3c06f1a761eb6f59f7324f0b9c79635687a7cb6ea129f838",
+        "id": "slots",
+        "locator": "CodecSlots lines 10–74 and 143–166, indexed history, KV and frame state, slot validation, reset and move."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/cached_quantizer.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "75207d415dbe425f677c4974880b56a066785e10a1715e058a9e790507c0498a",
+        "id": "quantizer",
+        "locator": "CachedQuantizer lines 5–30, evaluation guard, normalization and ordered decode."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/incremental_codec.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "cb555a40604f06981db409f5fc0773b39a556eb87930aababb56299e37e7acc4",
+        "id": "incremental",
+        "locator": "IncrementalCodec lines 13–49, 51–77 and 99–109, constant guards, activation branches, causal history and frame offsets."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/codec_slots.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "ac2187d6c85e052c3c06f1a761eb6f59f7324f0b9c79635687a7cb6ea129f838",
+        "id": "slots",
+        "locator": "CodecSlots lines 10–74 and 143–166, indexed history, KV and frame state, slot validation, reset and move."
+      }
+    ],
+    "id": "qwen3_tts_engine.ascend.audio.codec_constants_and_state.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/qwen3_tts_engine.ascend.audio.codec_constants_and_state.json",
+        "byte_range": [
+          0,
+          7295
+        ],
+        "sha256": "4d3aef1dd726750d779ca243b6148ae2000db087188fe047cc080b37e13c1322"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/tier",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        367
+      ],
+      "sha256": "d786d24a0b8d055a8cb17b3be95f83abadb52614b9da7f7a89fa7e4543ace621"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        535,
+        632
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        371,
+        531
+      ],
+      "sha256": "d43bb6582f6551010d20a7c8fba9fa5c1fba8a3005aa2f5c09236c3351a0ca72"
+    },
+    "claim-codebooks": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        3178,
+        3899
+      ],
+      "sha256": "2fd8d4d94a6e2abe6065d43b7704a7337826f2689b815dddb526a0cc772d2efa"
+    },
+    "claim-stream-history": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        3905,
+        4728
+      ],
+      "sha256": "e489bfc9181a4d5ed57cf4ac48b16ef8fbf697999bf44321cc0dc1cf71b9732d"
+    },
+    "claim-snake-dispatch": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/2"
+      ],
+      "byte_range": [
+        4734,
+        5566
+      ],
+      "sha256": "e23bd8bf8675e9024424374e6a8e357f49aed8a4e47a34f8a04aa8bd602d2bb1"
+    },
+    "transfer": {
+      "layer": "L1",
+      "pointers": [
+        "/downstream_impact"
+      ],
+      "byte_range": [
+        5574,
+        5947
+      ],
+      "sha256": "9915b07eafe089b08a3236a0352627f348455fdc001c8c3c86e4cd707cbea23b"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        5951,
+        6909
+      ],
+      "sha256": "1fe99fd70295072f16bb61b115b4311bdafdd37531f4e6b0d3dbb16e225f8ebc"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        6913,
+        7292
+      ],
+      "sha256": "73fc6fa2efdd095c3b32c28a567480b380d68a810c22e635f439169b975a6929"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        636,
+        3158
+      ],
+      "sha256": "e784b72160654ca275c4dee44a4dc4258cfd728718ac369a2b2816f7953e6a50"
+    }
+  }
+}

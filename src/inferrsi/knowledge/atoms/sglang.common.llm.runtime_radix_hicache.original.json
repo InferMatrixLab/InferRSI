@@ -1,0 +1,220 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang scheduler, RadixCache and HiCache state ownership",
+    "summary": "Separate request state, physical KV slots, prefix-cache nodes and pending transfers when tuning chunked prefill, memory or speculation.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang source snapshot 16176278d0180f1a1a578e53e6eef432577876c2"
+      ],
+      "conditions": [
+        "Record prompt/output lengths, prefix reuse, arrivals, sampling, cache state and model state type.",
+        "Identify the selected plain RadixCache or UnifiedRadixCache and its allocator/component contracts."
+      ]
+    },
+    "limitations": [
+      "Full-attention assumptions do not automatically apply to SWA or Mamba components.",
+      "Fewer OOMs do not prove request-state correctness or improved service throughput.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.common.llm.runtime_radix_hicache.json",
+        "sha256": "f51e1b58f11c3570877324c47b9a1ccfbe14b728225ed13b550abc51cd56835c"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/mem_cache/radix_cache.py#L552-L616",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14",
+        "id": "radix",
+        "locator": "Radix cache lines 552–616. Physical eviction and lock reference transitions."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/mem_cache/unified_cache/components/README.md#L1-L121",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14",
+        "id": "components",
+        "locator": "Unified cache components lines 3–11 and 50–55. Per-component resources, locks and cascade eviction."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/managers/scheduler.py#L3766-L3835",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14",
+        "id": "scheduler",
+        "locator": "Scheduler lines 3766–3811. Pending chunk aborts, HiCache events and exclusion of staged requests."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/mem_cache/radix_cache.py#L552-L616",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14",
+        "id": "radix",
+        "locator": "Radix cache lines 552–616. Physical eviction and lock reference transitions."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/mem_cache/unified_cache/components/README.md#L1-L121",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14",
+        "id": "components",
+        "locator": "Unified cache components lines 3–11 and 50–55. Per-component resources, locks and cascade eviction."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/managers/scheduler.py#L3766-L3835",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14",
+        "id": "scheduler",
+        "locator": "Scheduler lines 3766–3811. Pending chunk aborts, HiCache events and exclusion of staged requests."
+      }
+    ],
+    "id": "sglang.common.llm.runtime_radix_hicache.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.common.llm.runtime_radix_hicache.json",
+        "byte_range": [
+          0,
+          5176
+        ],
+        "sha256": "f51e1b58f11c3570877324c47b9a1ccfbe14b728225ed13b550abc51cd56835c"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        330
+      ],
+      "sha256": "c3082ca5e5d38bb7ae1384032790a5adc45d063bf97136a8913c016c8db18e79"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        486,
+        583
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        334,
+        482
+      ],
+      "sha256": "a01c4a5d0b3e84c650b600393abf0fc95f6de9c67470ca6183469643c584af58"
+    },
+    "translation": {
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        4827,
+        5057
+      ],
+      "sha256": "88f6f27f37a8e2147affa8ec1ae1fee792609840aafc5c8e6870857387e45a21"
+    },
+    "skill-documents": {
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        5061,
+        5173
+      ],
+      "sha256": "693a92d474a6edb683f8f21f402dbfcc1d3a2a891acefcca7ba326476dbe18d6"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2801,
+        4578
+      ],
+      "sha256": "9baca1934a6bc1f426dac992ffe3849569c073915c4fc2946e156d9abcd5d078"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        4582,
+        4823
+      ],
+      "sha256": "b181cb3801a0d1967c8f455ba2ffaa5a62c3a446cdae5d752f0730aed20bf2d5"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        587,
+        2797
+      ],
+      "sha256": "0203ff314f2e46bf1f53cc0019516b26a8c4f4a981a7a5cdcc428c62065d352e"
+    }
+  }
+}

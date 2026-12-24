@@ -1,0 +1,202 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Transformers cache strategies trade compilation, capacity and latency",
+    "summary": "Dynamic, static, offloaded and quantized KV caches have different contracts; select by workload and API support rather than a universal ranking.",
+    "applicability": {
+      "hardware": [
+        "Device and quantization-backend support must be checked for the chosen model; this is API guidance"
+      ],
+      "software": [
+        "huggingface/transformers at 2126f65b0ab267e113e78a002447fc7094de83d5; later revisions need reinspection"
+      ],
+      "conditions": [
+        "Autoregressive generation with known length distribution, attention type and memory budget"
+      ]
+    },
+    "limitations": [
+      "Memory reduction alone is not throughput evidence.",
+      "This source documents Transformers interfaces; downstream serving-cache compatibility remains an unverified transfer hypothesis.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "transformers",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/transformers.common.llm.kv_cache_strategy_contracts.json",
+        "sha256": "c9ab218a040997c679ee088ed619fed30b0b5d021fc9381ee25edd961858df24"
+      },
+      {
+        "url": "https://github.com/huggingface/transformers/blob/2126f65b0ab267e113e78a002447fc7094de83d5/docs/source/en/kv_cache.md",
+        "type": "technical_document",
+        "commit": "2126f65b0ab267e113e78a002447fc7094de83d5",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "70b4f34a7a10862ac48a697f998f65ecf446f423ab9adbd9d23137a259ba7dd0",
+        "id": "strategies",
+        "locator": "KV cache guide lines 25–37, 72–76, 117–129 and 185. Support matrix, attention windows, static allocation, offloading and quantization."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/huggingface/transformers/blob/2126f65b0ab267e113e78a002447fc7094de83d5/docs/source/en/kv_cache.md",
+        "type": "technical_document",
+        "commit": "2126f65b0ab267e113e78a002447fc7094de83d5",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "70b4f34a7a10862ac48a697f998f65ecf446f423ab9adbd9d23137a259ba7dd0",
+        "id": "strategies",
+        "locator": "KV cache guide lines 25–37, 72–76, 117–129 and 185. Support matrix, attention windows, static allocation, offloading and quantization."
+      }
+    ],
+    "id": "transformers.common.llm.kv_cache_strategy_contracts.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/transformers.common.llm.kv_cache_strategy_contracts.json",
+        "byte_range": [
+          0,
+          5102
+        ],
+        "sha256": "c9ab218a040997c679ee088ed619fed30b0b5d021fc9381ee25edd961858df24"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/tier",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        393
+      ],
+      "sha256": "bd056729880be6621dc6e34c18bb375da9c1dc60459c7aa1a4191ff960aac6b3"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        558,
+        655
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        397,
+        554
+      ],
+      "sha256": "cf73851aa857314ffa570bec525f1853d9621acc95e5146fec4e1b6d25303ca3"
+    },
+    "claim-static-cache": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        2001,
+        2761
+      ],
+      "sha256": "9268314c0bf34bd9622033567693e6f6099b2a117baacb22df40ee89f9df4cce"
+    },
+    "claim-cache-tradeoffs": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        2767,
+        3629
+      ],
+      "sha256": "2b9045b30459a0ec4a6e7d48dc104d67f1bbc2b80bc4457f01b991a3874b2f15"
+    },
+    "transfer": {
+      "layer": "L1",
+      "pointers": [
+        "/downstream_impact"
+      ],
+      "byte_range": [
+        3637,
+        3950
+      ],
+      "sha256": "9893bbcf4f697e53426703067941b36b01dda88d643b43f5315b3ea2a6459842"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        3954,
+        4851
+      ],
+      "sha256": "f72876cbddb6ecceb81f8d06dd5f48aa7405500ad53fc49978749d6c64cf53c8"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        4855,
+        5099
+      ],
+      "sha256": "8558a54b02c26fdad7235e436c8a722e19ec72e15979de002fffff6a41b51b37"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        659,
+        1981
+      ],
+      "sha256": "e52f20558a5387877758909d839aecb5cc3e146387a6a31ec0872e2b6287cccc"
+    }
+  }
+}

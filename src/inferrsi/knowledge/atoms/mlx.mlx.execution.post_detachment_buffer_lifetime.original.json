@@ -1,0 +1,253 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "MLX buffers: graph detachment does not end in-flight storage ownership",
+    "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+    "applicability": {
+      "software": [
+        "ml-explore/mlx at bff10220c742907f0c68e55ff174aaea56f74e3d; later revisions require reinspection"
+      ],
+      "conditions": [
+        "Actual backend, streams, shapes/dtypes and evaluation boundary are recorded.",
+        "CPU, Metal and CUDA source paths are distinguished; discovery or catalog placement is not runtime qualification."
+      ]
+    },
+    "limitations": [
+      "This card establishes retention obligations, not allocator eviction, a universal reclamation threshold, zero-copy or memory savings.",
+      "Backend mechanisms are not interchangeable. No native lifetime, memory, model or service validation was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "mlx",
+    "backend": "mlx",
+    "scenario": "execution.buffer_lifetime",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/mlx.mlx.execution.post_detachment_buffer_lifetime.json",
+        "sha256": "962bd9ef1c35f601c1c24083682dcb6a5eea56633a3d490ac644434f6b93c5c4"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/array.cpp#L114-L127",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "1b00e14138d085ae990c2db3f97a8bf28315ea46218d7ee7f9bcade22977a643",
+        "id": "detach",
+        "locator": "Lines 114–127. Clearing graph references on arrays and siblings."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/transforms.cpp#L306-L315",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da",
+        "id": "dispatch",
+        "locator": "Lines 306–315. Evaluation status, fences and tracer guard."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/backend/cpu/eval.cpp#L24-L51",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "c672eb013f28f7ad41d2eca12fc3fca115d714ca2536d0b034aebb18c683718d",
+        "id": "cpu",
+        "locator": "Lines 24–51. Command captures and donation."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/backend/metal/eval.cpp#L29-L68",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "b03bd6c3aabda6f246a5d15ae21dc7e856d18f5af0d488c25e02e484718dce50",
+        "id": "metal",
+        "locator": "Lines 29–68. Commit or completion capture."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/backend/cuda/eval.cpp#L43-L78",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "b29e659d510fba268b0617bdc6ab899d76ff24d83561bc70611ee1f43585fafb",
+        "id": "cuda",
+        "locator": "Lines 43–78. Encoder temporaries and completion handler."
+      }
+    ],
+    "attribution": "Copyright © 2023 Apple Inc. Source observations are paraphrased; no implementation code is copied.",
+    "id": "mlx.mlx.execution.post_detachment_buffer_lifetime.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/mlx.mlx.execution.post_detachment_buffer_lifetime.json",
+        "byte_range": [
+          0,
+          6736
+        ],
+        "sha256": "962bd9ef1c35f601c1c24083682dcb6a5eea56633a3d490ac644434f6b93c5c4"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/tier",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        365
+      ],
+      "sha256": "033800604f62cda1c86db75debf430612f97e4a999c99e2bb7b5a28814b982d5"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        526,
+        623
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "license": {
+      "layer": "L1",
+      "pointers": [
+        "/license",
+        "/skill_documents"
+      ],
+      "byte_range": [
+        6475,
+        6613
+      ],
+      "sha256": "2d7b5e1d48d3b46fa711af55ef684927921e4f7fbbbcf4f9ec7274abfd41bc87"
+    },
+    "attribution": {
+      "layer": "L1",
+      "pointers": [
+        "/attribution"
+      ],
+      "byte_range": [
+        6617,
+        6733
+      ],
+      "sha256": "9d34e7d93014c46fbd474ef0f8f976cc9d19ee8244bb1a2a69fcb92e21bace7d"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        369,
+        522
+      ],
+      "sha256": "31ce52dcb266898c0ab441a8870bd9d5799a4242367c20092724914cd0383f69"
+    },
+    "claim-graph-release": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        3771,
+        4491
+      ],
+      "sha256": "2b2a6e7ba4dabd0a22285959aaab73f04024c279e2b1fb07735f5b5ee81054c1"
+    },
+    "claim-backend-retention": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        4497,
+        5254
+      ],
+      "sha256": "d78c1e3b9df90863bdbc225066b9373e3c420ffa0814fb77f3a755e05a56bdcd"
+    },
+    "transfer": {
+      "layer": "L1",
+      "pointers": [
+        "/downstream_impact"
+      ],
+      "byte_range": [
+        5262,
+        5414
+      ],
+      "sha256": "11e8bd34d5fa78ea9ae964fc54c7a645fac68fe28c18c0147ac6e5b5e77ab8b7"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        5418,
+        6266
+      ],
+      "sha256": "c7ba4ce142fc35e5b5903eabc37bb2782448265f037e188f12d64c357f7ba7ec"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        6270,
+        6471
+      ],
+      "sha256": "a0a281f4b949851ff80dac150caebc51088884fb722f65ce8f03146d2979fd59"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        627,
+        3751
+      ],
+      "sha256": "fb6a846eb675a89240c7f8febd692a88c39b99b961fbe6b13cc96fb2ed20bd80"
+    }
+  }
+}

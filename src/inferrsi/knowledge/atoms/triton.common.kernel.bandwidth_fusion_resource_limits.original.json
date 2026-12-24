@@ -1,0 +1,202 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Triton fusion trades memory traffic for register and shared-memory pressure",
+    "summary": "Fuse a bandwidth-bound reduction when its working set fits on chip; choose launch geometry using the compiled resource footprint.",
+    "applicability": {
+      "hardware": [
+        "The tutorial includes CUDA and HIP target-specific occupancy calculations; each device still needs qualification"
+      ],
+      "software": [
+        "triton-lang/triton at 4eda6cc91e86553a2517d1c764ea2967985553ad; later revisions need reinspection"
+      ],
+      "conditions": [
+        "Rows fit the kernel resource envelope; the input stride and masked padded width are accounted for"
+      ]
+    },
+    "limitations": [
+      "Tutorial speedups are tied to its reference implementations and shapes; they are not predictions for current torch.compile or a service.",
+      "Fusion can regress when register pressure, padding or shared-memory demand reduces occupancy.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "triton",
+    "backend": "common",
+    "scenario": "kernel.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/triton.common.kernel.bandwidth_fusion_resource_limits.json",
+        "sha256": "e98dda304847a0d365340ff55e55b0ddc0fe509346feec260ba84d82861db1ac"
+      },
+      {
+        "url": "https://github.com/triton-lang/triton/blob/4eda6cc91e86553a2517d1c764ea2967985553ad/python/tutorials/02-fused-softmax.py",
+        "type": "source_code",
+        "commit": "4eda6cc91e86553a2517d1c764ea2967985553ad",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "4dbf82027df6149efaec19569e5b10b4c7600f53d4041dedc315a86c75b9141e",
+        "id": "tutorial",
+        "locator": "Fused softmax tutorial lines 64–69, 97–109, 128 and 142–169. DRAM traffic, padding masks, exponentiation and occupancy."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/triton-lang/triton/blob/4eda6cc91e86553a2517d1c764ea2967985553ad/python/tutorials/02-fused-softmax.py",
+        "type": "source_code",
+        "commit": "4eda6cc91e86553a2517d1c764ea2967985553ad",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "4dbf82027df6149efaec19569e5b10b4c7600f53d4041dedc315a86c75b9141e",
+        "id": "tutorial",
+        "locator": "Fused softmax tutorial lines 64–69, 97–109, 128 and 142–169. DRAM traffic, padding masks, exponentiation and occupancy."
+      }
+    ],
+    "id": "triton.common.kernel.bandwidth_fusion_resource_limits.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/triton.common.kernel.bandwidth_fusion_resource_limits.json",
+        "byte_range": [
+          0,
+          4978
+        ],
+        "sha256": "e98dda304847a0d365340ff55e55b0ddc0fe509346feec260ba84d82861db1ac"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/tier",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        383
+      ],
+      "sha256": "0b279d8eb0c81ecfc343a5e96ebb6cee6837ee92e12484497b46267df6a35c02"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        533,
+        630
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        387,
+        529
+      ],
+      "sha256": "0aa7e95795813218dc450e7a70cbf9e788765ea22d7d0a212766d05223738525"
+    },
+    "claim-masked-reduction": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        2049,
+        2749
+      ],
+      "sha256": "7e18a51c997fe624947932d18da28189d3dbcd073a5cd336b124dc6fd1863f83"
+    },
+    "claim-occupancy": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        2755,
+        3526
+      ],
+      "sha256": "a51b6d1a91da548786b7840039c9bbfde7cf1acade4c030fca1791e68e42b17e"
+    },
+    "transfer": {
+      "layer": "L1",
+      "pointers": [
+        "/downstream_impact"
+      ],
+      "byte_range": [
+        3534,
+        3810
+      ],
+      "sha256": "72f2ce611ffd22922d19a6462a92327461196cfb38eeae858648fff66c7a2617"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        3814,
+        4736
+      ],
+      "sha256": "1f3510e109309e147e261c2dc44d3e7d35432aa0bdc03cde4b36d278d6b8e1ae"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        4740,
+        4975
+      ],
+      "sha256": "7826f6609345a49136eec68c469ab7b8454dab9eaccd3a4585a6b0c801246dc4"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        634,
+        2029
+      ],
+      "sha256": "cf16e72b13248bea888fec6b60721df520ebdaf99bb8cdda84a4443a8fe32e18"
+    }
+  }
+}

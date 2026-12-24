@@ -1,46 +1,38 @@
 ---
 name: Scoped task
-about: Propose a bounded issue for human or agent work; use Campaign acceptance for performance claims.
+about: Describe a bounded change and how to verify it. Use Campaign acceptance for formal performance gates.
 title: "task: "
+labels:
+  - kind:task
 ---
 
-<!-- A proposal does not grant execution or merge authority.
-Use the existing Campaign acceptance form for formal model/performance gates.
-For bug reports, use the title form "bug: <observable symptom>".
-Unknown items may remain TBD while the issue is proposed.
-Conventions: docs/agent-collaboration.md -->
+**Current state:** proposed
 
-## Goal and acceptance
+**Decision needed:**
 
-<!-- What should change? What observable result would satisfy the goal? -->
+**Next action:**
 
-- **Problem / desired outcome:**
-- **Completion criteria:**
+<!-- Name who decides, or write "none". Record who acts next. Keep these
+lines current using proposed, active, blocked, delivered or done, with evidence.
+For a bug, use "bug: <observable symptom>" and the kind:bug label. -->
 
-## Scope and constraints
+## What should change?
 
-- **In scope / out of scope:**
-- **Relevant dependencies, shared interfaces or limits (if any):**
+- **Goal:**
+- **Scope:**
+- **How we’ll verify it:**
 
-## Ownership and authorization
+<!-- Link relevant inputs. If this is a sub-issue, attach its one native parent
+and spell out any prerequisite. Name the merged deliverable or check that
+satisfies this Issue’s own goal. -->
 
-- **Proposed by / actual requester:**
-- **Status:** Proposed / Accepted / Deferred / Rejected
-- **Accountable parent (Issue-level owner, if assigned):**
-- **Slice implementer(s) / acting contributor (if assigned):**
-- **Goal-acceptance owner:**
-- **Accepted decision or scoped delegation:** Not yet granted / `<link>`
+## Who owns it?
 
-## Inputs and deliverables
+- **Issue owner:**
+- **Implementer:**
+- **Acceptance owner:**
+- **Accepted scope or delegation:**
 
-- **Relevant sources, revisions or linked issues:**
-- **Expected artifacts:**
-
-## Completion and closure
-
-<!-- On completion, link changed artifacts and evidence, then let the named
-acceptance owner decide closure. A merged PR does not itself satisfy this goal.
-Subtasks can be delegated; they do not auto-close a human-owned parent goal. -->
-
-- **Who accepts completion and may close:**
-- **Remaining uncertainty / next decision:**
+<!-- Use TBD for pending assignments or decisions. Link the owner’s decision
+before implementation. Record delivery evidence and authorized closure on this
+Issue. See docs/agent-collaboration.md. -->

@@ -7,7 +7,12 @@ __pycache__/
 .venv/
 dist/
 build/
+src/inferrsi/_version.py
 .coverage
 htmlcov/
 
 runs/
+
+# Optional local knowledge exports
+/docs/skill-coverage.generated.md
+/docs/searchspace-index.json

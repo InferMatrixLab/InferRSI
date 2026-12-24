@@ -1,0 +1,39 @@
+{
+  "source_commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+  "entrypoint": "systems/engines/afd-plugin/audit-afd-p2p-exchanges/SKILL.md",
+  "revision": "sha256:e2c1f2ff0758fd990fbb20c1b6e1bdcb6ef30d5539ae18896302dc5077f99e7c",
+  "resources": {
+    "playbooks/measurement/dense-performance-evidence/SKILL.md": "8fc261fce4be42ef66b3f98cf35bf3b5f8ee6f622494083ddb343f2645d6bf15",
+    "playbooks/measurement/inference-benchmark-design/SKILL.md": "d2a78d46556eb49eb711e0ae842ddf248dd00966a3837489d7762f6a2abff641",
+    "systems/engines/afd-plugin/audit-afd-p2p-exchanges/SKILL.md": "2325744f75fcb60608da0715aee5a5fc6160cf8a672de18a379fa46ec394e022",
+    "systems/engines/afd-plugin/audit-afd-p2p-exchanges/references/afd-plugin-LICENSE.md": "0e8566ea362276878e1f38f97da49964dbea301c15d4aa9d727f97a4c39fd943",
+    "systems/engines/afd-plugin/audit-afd-p2p-exchanges/references/source-notes.md": "5073d87450cb60d1b245308dff8807e73749c07de976d50f2fa26694fad81a72",
+    "systems/engines/vllm/audit-vllm-kv-lifetimes/SKILL.md": "10f7ad0b6c04089fa32e9d08b2e0b45b159659ac0e42de8fb91eb19bfe07bb06"
+  },
+  "l2_resources": [
+    "systems/engines/vllm/audit-vllm-kv-lifetimes/SKILL.md",
+    "playbooks/measurement/inference-benchmark-design/SKILL.md",
+    "playbooks/measurement/dense-performance-evidence/SKILL.md"
+  ],
+  "dependencies": {
+    "playbooks/measurement/dense-performance-evidence/SKILL.md": "sha256:8fc261fce4be42ef66b3f98cf35bf3b5f8ee6f622494083ddb343f2645d6bf15",
+    "playbooks/measurement/inference-benchmark-design/SKILL.md": "sha256:d2a78d46556eb49eb711e0ae842ddf248dd00966a3837489d7762f6a2abff641",
+    "systems/engines/vllm/audit-vllm-kv-lifetimes/SKILL.md": "sha256:10f7ad0b6c04089fa32e9d08b2e0b45b159659ac0e42de8fb91eb19bfe07bb06"
+  },
+  "metadata_sha256": "c0daa7c102a46e5324dd5d6d25f32b88a1dd4069b14692a5df59e7c112f9f474",
+  "missing_fields": [
+    "validation"
+  ],
+  "state": "candidate",
+  "empirical_validation": "not_run",
+  "card_bytes": 6311,
+  "card_sha256": "ecb00b1c95b14eb7248ac1b7531fc1291b47399bd15e19a02531fa0e378e37f9",
+  "original_bytes": 114299,
+  "relative_links": [
+    "references/source-notes.md",
+    "../../vllm/audit-vllm-kv-lifetimes/SKILL.md",
+    "../../../../playbooks/measurement/inference-benchmark-design/SKILL.md",
+    "../../../../playbooks/measurement/dense-performance-evidence/SKILL.md"
+  ],
+  "authored_license": "Apache-2.0"
+}

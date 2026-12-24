@@ -1,0 +1,202 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "FlashAttention generations have distinct hardware and API contracts",
+    "summary": "Select an attention generation using its actual GPU, dtype and interface requirements; package names and installation paths are not interchangeable.",
+    "applicability": {
+      "hardware": [
+        "FA2 CUDA: Ampere/Ada/Hopper; FA3: H100/H800; FA4 CuTeDSL targets Hopper/Blackwell in the inspected README"
+      ],
+      "software": [
+        "Dao-AILab/flash-attention at 1fc0221183e799363001394a12dd9e78e15f5dda; later revisions need reinspection"
+      ],
+      "conditions": [
+        "Qualify exact head dimensions, masks, variable lengths and dtypes on the selected implementation"
+      ]
+    },
+    "limitations": [
+      "Different algorithms and FP8 can change numerical error; mathematical attention equivalence is not bitwise parity.",
+      "ROCm has separate implementation requirements in the source and is outside this CUDA card.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "flashattention",
+    "backend": "cuda",
+    "scenario": "attention.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/flashattention.cuda.attention.generation_specific_dispatch.json",
+        "sha256": "dfd53778d0597c1e31dff3889dfb8af311d71b437e5aebd56883f1c5af6f490a"
+      },
+      {
+        "url": "https://github.com/Dao-AILab/flash-attention/blob/1fc0221183e799363001394a12dd9e78e15f5dda/README.md",
+        "type": "technical_document",
+        "commit": "1fc0221183e799363001394a12dd9e78e15f5dda",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "0dbaba56da1c8372d460956e2609bfb89acf8f3aadd65d132b1697d221069619",
+        "id": "generations",
+        "locator": "README lines 30–61 and 80–96. FlashAttention-3 beta requirements, Hopper build and FlashAttention-4 CuTeDSL imports."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/Dao-AILab/flash-attention/blob/1fc0221183e799363001394a12dd9e78e15f5dda/README.md",
+        "type": "technical_document",
+        "commit": "1fc0221183e799363001394a12dd9e78e15f5dda",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "0dbaba56da1c8372d460956e2609bfb89acf8f3aadd65d132b1697d221069619",
+        "id": "generations",
+        "locator": "README lines 30–61 and 80–96. FlashAttention-3 beta requirements, Hopper build and FlashAttention-4 CuTeDSL imports."
+      }
+    ],
+    "id": "flashattention.cuda.attention.generation_specific_dispatch.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/flashattention.cuda.attention.generation_specific_dispatch.json",
+        "byte_range": [
+          0,
+          4894
+        ],
+        "sha256": "dfd53778d0597c1e31dff3889dfb8af311d71b437e5aebd56883f1c5af6f490a"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/tier",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        392
+      ],
+      "sha256": "098eb232a90b549f6f53df99c8a28ad00003e0d1dd8568f4d5e56e9805d49fc1"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        561,
+        658
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        396,
+        557
+      ],
+      "sha256": "4aea013d76649217ad1f9c80640ba506966f8a552df70f8cc27c103ea0299b6a"
+    },
+    "claim-fa3-capability": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        2009,
+        2718
+      ],
+      "sha256": "d9b8b30ff68c2fc7cee59dac9fa481b5056e259b5d9ff3f6c72c8da9bfb96e02"
+    },
+    "claim-entry-points": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        2724,
+        3500
+      ],
+      "sha256": "8aaccb8beef4d0a86257395a0bde8227583217f5268bc84a485e9ea383306df4"
+    },
+    "transfer": {
+      "layer": "L1",
+      "pointers": [
+        "/downstream_impact"
+      ],
+      "byte_range": [
+        3508,
+        3798
+      ],
+      "sha256": "fc521fc2c9482e80db7f4cec61d4a11d70d04a87bf06b645dedc634b3df5b1f6"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        3802,
+        4576
+      ],
+      "sha256": "ba7e023524d363320bc3a09ce19c150f118bcd2e9b4c73a74b75f0f6d6974a48"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        4580,
+        4891
+      ],
+      "sha256": "1cf44f84f5fdbb07d38ca45e87ded7f9913026cc806b73d1f47abd05a872ed75"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        662,
+        1989
+      ],
+      "sha256": "a4dde6bb0b53dea932efdca1318bca729a7d0f6a304af4879b57ca0ee20febdf"
+    }
+  }
+}

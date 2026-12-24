@@ -1,0 +1,187 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM extension boundaries and correctness gates",
+    "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm source snapshot 2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5"
+      ],
+      "conditions": [
+        "Write the trigger, current/desired behavior, affected owners and allowed numerical differences.",
+        "Verify the requested behavior is not already available through the resolved configuration."
+      ]
+    },
+    "limitations": [
+      "Greedy equality alone does not validate stochastic speculative decoding.",
+      "Native inference tests depend on repository fixtures and compatible dependencies; bypassing conftest is not engine validation.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.extension_correctness_gates.json",
+        "sha256": "cbc2679c013ac300260ea813b0b2ebdb15c241f4d4c1575516ae0efadf264a32"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/attention/selector.py#L105-L225",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "selector",
+        "locator": "Attention selector lines 105–123 and 180–194. Dtype check, per-kind override and global fallback."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/distributed/kv_transfer/kv_connector/v1/base.py#L371-L408",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "connector",
+        "locator": "KV connector base lines 371–408. Save synchronization, asynchronous ownership and transfer result sets."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/sample/rejection_sampler.py#L46-L71",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "sampler",
+        "locator": "Rejection sampler lines 46–65. Accepted, recovered and target-only bonus token semantics."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/attention/selector.py#L105-L225",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "selector",
+        "locator": "Attention selector lines 105–123 and 180–194. Dtype check, per-kind override and global fallback."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/distributed/kv_transfer/kv_connector/v1/base.py#L371-L408",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "connector",
+        "locator": "KV connector base lines 371–408. Save synchronization, asynchronous ownership and transfer result sets."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/sample/rejection_sampler.py#L46-L71",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "sampler",
+        "locator": "Rejection sampler lines 46–65. Accepted, recovered and target-only bonus token semantics."
+      }
+    ],
+    "id": "vllm.common.llm.extension_correctness_gates",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/vllm/sub-skills/extend-validate/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original",
+          "revision": "sha256:ac8889d2680f440458c7cfc548486fc80e6e5611d263462e6b01f3cf3a4d2128"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.vllm.extension-guide.original",
+          "revision": "sha256:bfeb26952c194b95f970974453561c4cb7253fa41d1116facc3174b64b3c501d"
+        },
+        "identity": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.identity",
+          "revision": "sha256:7a82eaccd9719f4e74485a4d359ea420c62603aab51b1ca704a7fd35f7fb21d8"
+        },
+        "status": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.status",
+          "revision": "sha256:bda72458ca0fa38e9533e13b1244b2b9a750929d9aff575391719f129f7b6ff9"
+        },
+        "summary": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.summary",
+          "revision": "sha256:54b55624f00434c51180ada14dd7d28ce5fffb51992cf4e0597d6a17f8e8cfcc"
+        },
+        "translation": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.translation",
+          "revision": "sha256:dcb6ca81a562906498453b786d931d2665c754d7564666ee515e80a7df395cfc"
+        },
+        "skill-documents": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.skill-documents",
+          "revision": "sha256:a329e4ee651b751b93c503d38a093cb2360f38c57df10b1809e1e4aa3334eaad"
+        },
+        "actions": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:d58dc27d236f18960f8faa5ec845dc802a3a4baecc065b80a57546a5416990e2"
+        },
+        "validation": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.validation",
+          "revision": "sha256:3545ba6cf3e7fc04d395fe60a2ae058c63f2275dc1823cef6db97d7216a54528"
+        },
+        "when": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.when",
+          "revision": "sha256:f8cbcdbfdbda6dbfb3f1ca76deff73bb7bcb76ab30e205a7690f028d426bf82c"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/vllm/sub-skills/extend-validate/SKILL.md": "attachment-1"
+  }
+}

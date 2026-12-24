@@ -1,0 +1,68 @@
+# Benchmark
+
+Benchmark owns task definitions, resource preparation, measurement rules,
+and independent assessment. Apps assembles task execution with Harness and
+delivers Knowledge context where the workflow calls for it.
+
+## Entry points
+
+- [`registry.py`](registry.py) discovers and describes packaged tasks without
+  loading their execution runtimes. Use `inferrsi benchmarks list`,
+  `show <name>`, and `run <name> ...` through the Apps CLI.
+- [`preparation.py`](preparation.py) exposes `PreparationService` to validate a
+  frozen protocol and pin its resources. [`assessment.py`](assessment.py)
+  exposes `AssessmentService` to assess fixed retained evidence offline.
+- [`external/`](external/) reads [Φ-Bench](external/phibench.py) and
+  [OpenRSI](external/openrsi.py) task packages and judges their graders' output;
+  Apps runs them with `inferrsi benchmarks external`. For
+  [RSIBench-Infra Lite](external/rsibench_infra.py), Apps only lists tasks and
+  previews configurations. The Python reader checks existing trial files offline.
+  See [public benchmarks](../../../docs/benchmarks/public-benchmarks.md).
+- [`paired_agent/`](paired_agent/) checks [offline paired comparisons](../../../docs/benchmarks/paired-agent-protocol.md)
+  of native tools and optional knowledge lookup. It accepts recorded observations only.
+- [`metrics.py`](metrics.py) reads and validates trial metrics. Task packages
+  supply their own workload semantics and correctness rules.
+- [`video_quality.py`](video_quality.py) and
+  [`video_quality_sequential.py`](video_quality_sequential.py) execute fixed-target
+  VBench recipes through an injected Harness launcher. The
+  [video quality guide](../../../docs/guides/video-quality.md) covers full-result
+  replay, bounded count adapters and generation-saving statistical stopping.
+  [`confidence_sequence.py`](confidence_sequence.py) owns the pure finite-population
+  statistical engine; Harness owns persistent whole-session risk accounting.
+  [`video_quality_qualification.py`](video_quality_qualification.py) checks scoped
+  scoring against retained complete baseline results before statistical admission.
+- [`indexer_comparison.py`](indexer_comparison.py) holds pure CPU comparison
+  and descriptive scoring rules for two Indexer `RankingPolicy` arms over
+  normalized retrieval/delivery facts (`inferrsi benchmarks indexer-compare`).
+- [`analyzer_comparison.py`](analyzer_comparison.py) holds pure CPU comparison
+  and descriptive scoring rules for two paired Analyzer `AnalysisPolicy` arms
+  over normalized `compare_manifest` replay facts
+  (`inferrsi benchmarks analyzer-compare`).
+- [`analyzer_evolution.py`](analyzer_evolution.py) holds pure CPU evolution
+  rules (disjoint dev/held-out suite validation, proposal envelope verification,
+  development selection, mandatory rerun agreement, deterministic coordinate
+  control, and single-use held-out gate) for P2 Analyzer rule iteration
+  (`inferrsi benchmarks analyzer-evolve`).
+
+## Add an engineering task
+
+1. Create a package under [`tasks/`](tasks/) with `task.json`, `TASK.md`, and
+   `benchmark.py`. Keep the baseline, inputs or input requirements, checks, and
+   license with the package. Include task qualification and integration tests.
+2. Add the directory name to `packages` in [`tasks/index.json`](tasks/index.json).
+   Schema version 1 requires unique lowercase alphanumeric names separated by
+   hyphens. The common list, show, and run commands discover it through the registry.
+3. For an iterative task, supply the task's `optimization.py`. Discovery for
+   `list --iterative` checks file presence without importing task code or
+   probing devices.
+
+The [Apps launcher](../../../docs/guides/apps.md#benchmark-launcher) forwards the task's
+arguments and returns its exit status. Tasks own device setup, timing, and
+correctness. The MoE entry passes the injected `execute_trial` callback to
+its evaluation code, then supplies its metric reader and metric key to the
+executor.
+
+See the [engineering workloads](../../../docs/benchmarks/engineering-benchmarks.md)
+and [iterative workflow](../../../docs/benchmarks/optimization-benchmarks.md). The
+[registry, launcher, and engineering task tests](../../../tests/benchmark/test_benchmark_operations.py)
+and [assessment tests](../../../tests/benchmark/test_benchmark_assessment.py) cover these seams.

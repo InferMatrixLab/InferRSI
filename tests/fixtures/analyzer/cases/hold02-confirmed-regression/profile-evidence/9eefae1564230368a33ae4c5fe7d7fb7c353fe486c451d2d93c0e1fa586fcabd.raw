@@ -1,0 +1,1 @@
+{"distributedInfo":{"rank":0},"traceEvents":[{"cat":"user_annotation","dur":110,"name":"ffn","ph":"X","pid":1,"tid":1,"ts":2000},{"cat":"user_annotation","dur":15,"name":"allreduce","ph":"X","pid":1,"tid":1,"ts":2120},{"cat":"user_annotation","dur":17,"name":"embed","ph":"X","pid":1,"tid":1,"ts":2145}]}

@@ -1,0 +1,233 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "MLX streams: preserve producer-consumer dependency ordering",
+    "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+    "applicability": {
+      "software": [
+        "ml-explore/mlx at bff10220c742907f0c68e55ff174aaea56f74e3d; later revisions require reinspection"
+      ],
+      "conditions": [
+        "Actual backend, streams, shapes/dtypes and evaluation boundary are recorded.",
+        "CPU, Metal and CUDA source paths are distinguished; discovery or catalog placement is not runtime qualification."
+      ]
+    },
+    "limitations": [
+      "Ordering a consumer does not itself prove a host-completion wait or permission to release its storage.",
+      "CPU/Metal/CUDA implementations require separate execution qualification; this source observation establishes neither cross-device compatibility nor throughput."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "mlx",
+    "backend": "mlx",
+    "scenario": "execution.stream_dependency",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/mlx.mlx.execution.cross_stream_dependency.json",
+        "sha256": "d0c755f90e830e013b274c1df37ef88fc3468b0c8d447d3e901512dbda79cbc6"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/transforms.cpp#L130-L159",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da",
+        "id": "collect",
+        "locator": "Lines 130–159. Stream comparison and the cross-device fence flag."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/transforms.cpp#L255-L275",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da",
+        "id": "wait",
+        "locator": "Lines 255–275. Fence and event waits before dispatch."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/scheduler.cpp#L14-L32",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "eb155cffd2b8715be847447037f3a0245ffc062d9b091e25d22647b801cebc63",
+        "id": "sync",
+        "locator": "Lines 14–32. Explicit and default stream synchronization."
+      }
+    ],
+    "attribution": "Copyright © 2023 Apple Inc. Source observations are paraphrased; no implementation code is copied.",
+    "id": "mlx.mlx.execution.cross_stream_dependency.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/mlx.mlx.execution.cross_stream_dependency.json",
+        "byte_range": [
+          0,
+          5682
+        ],
+        "sha256": "d0c755f90e830e013b274c1df37ef88fc3468b0c8d447d3e901512dbda79cbc6"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/tier",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        331
+      ],
+      "sha256": "d2105184fc2cdf3bba4fb987ba4c089ef5a51e343b48a02f2c6b7a7af43216ac"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        529,
+        626
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "license": {
+      "layer": "L1",
+      "pointers": [
+        "/license",
+        "/skill_documents"
+      ],
+      "byte_range": [
+        5421,
+        5559
+      ],
+      "sha256": "2d7b5e1d48d3b46fa711af55ef684927921e4f7fbbbcf4f9ec7274abfd41bc87"
+    },
+    "attribution": {
+      "layer": "L1",
+      "pointers": [
+        "/attribution"
+      ],
+      "byte_range": [
+        5563,
+        5679
+      ],
+      "sha256": "9d34e7d93014c46fbd474ef0f8f976cc9d19ee8244bb1a2a69fcb92e21bace7d"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        335,
+        525
+      ],
+      "sha256": "ac3e4ad953fb7ba32412229b4e9aab4db7adf688d4f6bebcb79664b5f0bf9c03"
+    },
+    "claim-dependencies": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        2827,
+        3607
+      ],
+      "sha256": "c6f26ed46a4886186ff2a4da91f5e9866e9bc830633d42594f35ed4f84b6a733"
+    },
+    "claim-sync-target": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        3613,
+        4258
+      ],
+      "sha256": "225440d40fa2c82681a957bae0519b8d54dbe7cebf0974cab9fef9c15651f6ce"
+    },
+    "transfer": {
+      "layer": "L1",
+      "pointers": [
+        "/downstream_impact"
+      ],
+      "byte_range": [
+        4266,
+        4418
+      ],
+      "sha256": "11e8bd34d5fa78ea9ae964fc54c7a645fac68fe28c18c0147ac6e5b5e77ab8b7"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        4422,
+        5204
+      ],
+      "sha256": "7ec889a7876ef89452735f9fe66e327a9e669775f2125ccc200c4db7dc24eee2"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        5208,
+        5417
+      ],
+      "sha256": "40259f8b1bd851b855ae792681c175728423f766a9a2c61cb8a6b36bc53df9ad"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        630,
+        2807
+      ],
+      "sha256": "ec3dc11349fa719524e127d82ea5cb81b3a09fa68f204f6ac8a7fffb11f2b40a"
+    }
+  }
+}

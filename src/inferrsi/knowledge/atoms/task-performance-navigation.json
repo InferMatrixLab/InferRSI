@@ -1,0 +1,51 @@
+{
+  "metadata": {
+    "id": "task-performance-navigation",
+    "kind": "knowledge",
+    "entrypoint": "body.md",
+    "title": "Improve a measured result or develop a native Ascend operator",
+    "state": "candidate",
+    "applicability": {
+      "scope": "Optimization of a specified metric under fixed workload, quality and resource constraints.",
+      "input_contract": "Actual hardware, model, engine, script and flags, benchmark, acceptance criteria, current diagnosis, permitted changes and budget.",
+      "produced_artifact": "Paired baseline/candidate measurements, quality checks, trade-offs and final replay.",
+      "refusal_point": "Record missing evidence or an exhausted search budget and identify the smallest discriminating test before declaring success."
+    },
+    "limitations": [],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "80d0a33f24517e0cf4ab725786d380592b758a70",
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
+        "sha256": "66d3aec1142261c487ad422bc777e2e8e3bb22c564333af94c48dc3f058e0682"
+      }
+    ],
+    "attribution": "InferRSI contributors",
+    "empirical_validation": "not_run",
+    "atom": {
+      "layer": "L0",
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
+        "byte_range": [
+          1536,
+          1601
+        ],
+        "sha256": "37fbd66bd8a1be3ef34471f2923adf6510f470155f43736c8f12b3cdf676fa11"
+      }
+    }
+  },
+  "content": {
+    "body.md": {
+      "source_span": true
+    }
+  }
+}

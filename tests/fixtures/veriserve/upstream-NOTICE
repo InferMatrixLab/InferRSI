@@ -1,0 +1,11 @@
+Source: https://github.com/hao-ai-lab/veriserve
+Revision: 8345c9c9da1e45b4988599e488c8566130a2fc19
+Source fixture: verification/pd-disagg/trace/example.pdt
+Generator: verification/pd-disagg/trace/check.py
+License: MIT; see LICENSE in this directory.
+
+The six traces are the unmodified calibration cases emitted by the pinned
+upstream check.py. expected.json is an independent InferRSI-side expectation
+record; it is not derived while the observer runs. require_engine.pdt is
+intentionally byte-identical to baseline.pdt and selects the engine-capture
+requirement through observer scope rather than trace content.

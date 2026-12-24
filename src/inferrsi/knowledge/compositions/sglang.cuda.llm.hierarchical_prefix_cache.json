@@ -1,0 +1,190 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang HiCache: reuse prefixes only when transfer beats recomputation",
+    "summary": "Move reusable prefix KV across device, host and storage tiers while accounting for sharing scope, layout conversion and prefetch policy.",
+    "applicability": {
+      "hardware": [
+        "GPU plus CPU memory and optional storage/network backend; CUDA transfer path is the scope of this candidate"
+      ],
+      "software": [
+        "sgl-project/sglang at f7ad4345b86d147a1c3095a3cebabca9a33ebaa1; later revisions need reinspection"
+      ],
+      "conditions": [
+        "Repeated prefixes or long contexts with measurable reuse",
+        "Model/cache identity and distributed-rank agreement must be maintained"
+      ]
+    },
+    "limitations": [
+      "No SGLang benchmark gain is imported as an InferRSI result.",
+      "Larger private host caches do not create a shared distributed cache; low reuse or slow storage can regress latency.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang",
+    "backend": "cuda",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.cuda.llm.hierarchical_prefix_cache.json",
+        "sha256": "b46085edc3abfaa61ad3e967974315324110777bf4d933f8c148b265ccbc85c6"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/f7ad4345b86d147a1c3095a3cebabca9a33ebaa1/docs/docs/advanced_features/hicache_design.mdx",
+        "type": "technical_document",
+        "commit": "f7ad4345b86d147a1c3095a3cebabca9a33ebaa1",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "ea9e7896aeeba4f648c3484b382780ce735bba74e0a74dd5403bf7a0438305b5",
+        "id": "hierarchy",
+        "locator": "hicache_design.mdx lines 25–65 and 95–136. Tier ownership, prefetch termination, selective write-through and minimum reductions across ranks."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/f7ad4345b86d147a1c3095a3cebabca9a33ebaa1/docs/docs/advanced_features/hicache_best_practices.mdx",
+        "type": "technical_document",
+        "commit": "f7ad4345b86d147a1c3095a3cebabca9a33ebaa1",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "1b23cd3668a11a1dce0f8be6104afdc9c8b735d14b86c3c36387f303c2daf31b",
+        "id": "io-layout",
+        "locator": "hicache_best_practices.mdx lines 38–47 and 66–74. Memory layout compatibility and storage prefetch policies."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/f7ad4345b86d147a1c3095a3cebabca9a33ebaa1/docs/docs/advanced_features/hicache_design.mdx",
+        "type": "technical_document",
+        "commit": "f7ad4345b86d147a1c3095a3cebabca9a33ebaa1",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "ea9e7896aeeba4f648c3484b382780ce735bba74e0a74dd5403bf7a0438305b5",
+        "id": "hierarchy",
+        "locator": "hicache_design.mdx lines 25–65 and 95–136. Tier ownership, prefetch termination, selective write-through and minimum reductions across ranks."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/f7ad4345b86d147a1c3095a3cebabca9a33ebaa1/docs/docs/advanced_features/hicache_best_practices.mdx",
+        "type": "technical_document",
+        "commit": "f7ad4345b86d147a1c3095a3cebabca9a33ebaa1",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "1b23cd3668a11a1dce0f8be6104afdc9c8b735d14b86c3c36387f303c2daf31b",
+        "id": "io-layout",
+        "locator": "hicache_best_practices.mdx lines 38–47 and 66–74. Memory layout compatibility and storage prefetch policies."
+      }
+    ],
+    "id": "sglang.cuda.llm.hierarchical_prefix_cache",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:sglang.cuda.llm.hierarchical_prefix_cache.original",
+          "revision": "sha256:f443fdef790f571ee2f885c056b706bcba7cd046f85ad578df9ed355f4856a83"
+        },
+        "identity": {
+          "ref": "package:sglang.cuda.llm.hierarchical_prefix_cache.original.identity",
+          "revision": "sha256:6ffc3d980820c3873e5522d67738ca416040b35bf3ec564ae5a9d36fac4a1f36"
+        },
+        "status": {
+          "ref": "package:sglang.cuda.llm.hierarchical_prefix_cache.original.status",
+          "revision": "sha256:ba8041e7cb230c13b7e8b5c1aa86e69121e4018a2e19102a71263b21647719e3"
+        },
+        "summary": {
+          "ref": "package:sglang.cuda.llm.hierarchical_prefix_cache.original.summary",
+          "revision": "sha256:1b79afda2dc4e009a85db03e0c3ac13dbc5b6e5172501dae4ed63a10f3f1625b"
+        },
+        "claim-tier-ownership": {
+          "ref": "package:sglang.cuda.llm.hierarchical_prefix_cache.original.claim-tier-ownership",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:b92ea662de9f33b32a29f1cdb6fd1f0c176ed658b3a00292f5adb28b872c5cd8"
+        },
+        "claim-prefetch-consensus": {
+          "ref": "package:sglang.cuda.llm.hierarchical_prefix_cache.original.claim-prefetch-consensus",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:e19c7f0906cd6184162c724a41e0aacc038ddc1277213dae8de20ce7f5f1a90c"
+        },
+        "transfer": {
+          "ref": "package:sglang.cuda.llm.hierarchical_prefix_cache.original.transfer",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:c43cd3f96cf21599d6b28048dede2e822ca5194a035034dc93d20666f2ff0d9d"
+        },
+        "actions": {
+          "ref": "package:sglang.cuda.llm.hierarchical_prefix_cache.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:5fb8b2eb95d831b75baa92b8ea61ac7244edfe45730a48c9b2be129901dcfad7"
+        },
+        "validation": {
+          "ref": "package:sglang.cuda.llm.hierarchical_prefix_cache.original.validation",
+          "revision": "sha256:b11cac94c6cc88653582a7e76f454aaa905f756c768b110421c74d6872d49253"
+        },
+        "when": {
+          "ref": "package:sglang.cuda.llm.hierarchical_prefix_cache.original.when",
+          "revision": "sha256:5b7e239f0383d74d738ac3216fbd1a5c7b4ba7dbbe33e87edc07179470f03b27"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-tier-ownership",
+            "claim-prefetch-consensus",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}

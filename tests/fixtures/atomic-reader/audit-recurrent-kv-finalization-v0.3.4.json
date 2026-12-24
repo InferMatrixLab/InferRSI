@@ -1,0 +1,31 @@
+{
+  "source_commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+  "entrypoint": "systems/engines/vllm-rlt/audit-recurrent-kv-finalization/SKILL.md",
+  "revision": "sha256:a6e56602b29202af5478389dd0514af221e6e28868c439596ced22c82ce85629",
+  "resources": {
+    "systems/engines/vllm-rlt/audit-recurrent-kv-finalization/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "systems/engines/vllm-rlt/audit-recurrent-kv-finalization/SKILL.md": "fb59f58e1c1ee9490f9c933b9c5ac7788bff367511e6f947c96f53939fc8f521",
+    "systems/engines/vllm-rlt/audit-recurrent-kv-finalization/references/NOTICE.md": "cca794656897ecdc37f983f7f23c4cd12306dbe3c9cd2f54fece6340753ae4cf",
+    "systems/engines/vllm-rlt/audit-recurrent-kv-finalization/references/source-identity.json": "5e52db0a0bda4673b9aac46a3fc035b824780def72921fee6796edb2ed9fca65",
+    "systems/engines/vllm-rlt/audit-recurrent-kv-finalization/references/source-notes.md": "0956f59cd9a1fac27da53228dd60c51a07b87639a43c09bfab296c4aeeceaab9"
+  },
+  "l2_resources": [],
+  "dependencies": {},
+  "metadata_sha256": "ca84d4561f1fcf61505fcc2563b0967465afbbb107fea7ed2886e9ffef0e8330",
+  "missing_fields": [
+    "validation"
+  ],
+  "state": "candidate",
+  "empirical_validation": "not_run",
+  "card_bytes": 6851,
+  "card_sha256": "bfd83009277fbdd05e3cd2a36ab51e5ca3230e2b40d7f9e4633899e61b0d693f",
+  "original_bytes": 45833,
+  "relative_links": [
+    "references/source-notes.md",
+    "references/source-notes.md",
+    "references/source-identity.json",
+    "LICENSE",
+    "references/NOTICE.md"
+  ],
+  "authored_license": "Apache-2.0"
+}

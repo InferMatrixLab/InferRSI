@@ -1,0 +1,220 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang-Omni serving recipes and streaming audio measurements",
+    "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang-omni source snapshot 2cfb3b67becb437b70751defe37e63d3af4eedb0"
+      ],
+      "conditions": [
+        "Choose a supported model recipe, endpoint, reference audio and matching checkpoint/config class.",
+        "Retain platform dependencies, resolved config/diff/provenance and per-process memory budgets."
+      ]
+    },
+    "limitations": [
+      "Config resolution can import optional model dependencies or require cached/network metadata; it is not a dependency-free smoke test.",
+      "Chunking and asynchronous decode options are model-specific, with no universal latency gain.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang_omni",
+    "backend": "common",
+    "scenario": "audio.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.audio.serving_and_streaming_quality.json",
+        "sha256": "c798b4c5646a2356c0bd1870f93efaadf187bc4bc598cd9021234d518bbfd118"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_omni_streaming_ttft.py#L170-L205",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "audio-delta",
+        "locator": "Lines 170–205. First nonempty audio data, chunk count and stream errors."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_tts_seedtts.py#L641-L672",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "outcomes",
+        "locator": "Lines 641–672. Successful first audio, queue rejection and failure counts."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_bench.md#L7-L327",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "tts-run",
+        "locator": "Lines 7–45, 260–274, 320–327. SeedTTS EN non-streaming protocol, smoke test and WER coverage."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_omni_streaming_ttft.py#L170-L205",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "audio-delta",
+        "locator": "Lines 170–205. First nonempty audio data, chunk count and stream errors."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_tts_seedtts.py#L641-L672",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "outcomes",
+        "locator": "Lines 641–672. Successful first audio, queue rejection and failure counts."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_bench.md#L7-L327",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "tts-run",
+        "locator": "Lines 7–45, 260–274, 320–327. SeedTTS EN non-streaming protocol, smoke test and WER coverage."
+      }
+    ],
+    "id": "sglang_omni.common.audio.serving_and_streaming_quality.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.audio.serving_and_streaming_quality.json",
+        "byte_range": [
+          0,
+          5290
+        ],
+        "sha256": "c798b4c5646a2356c0bd1870f93efaadf187bc4bc598cd9021234d518bbfd118"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        337
+      ],
+      "sha256": "09eb586a95a900cd5d80fb2358c29ace37cb51ea3dd081c21bb9b4fe4cd5c376"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        499,
+        596
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        341,
+        495
+      ],
+      "sha256": "f03ed6c9355dc39d9f122afc5bca92d4e99f3e0ab86a82aeaf326545b75cf298"
+    },
+    "translation": {
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        4950,
+        5168
+      ],
+      "sha256": "01bff19bc190dd711b924e765283e0cf6835b2857970eb01a987476d0f9943e9"
+    },
+    "skill-documents": {
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        5172,
+        5287
+      ],
+      "sha256": "6d369951cc82a494f538d97b3c6546734b76ef8639bba9359c17ab596f22a308"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2841,
+        4658
+      ],
+      "sha256": "14caddafe070dfe642f326b36dfec77dfb752c2c8a56ec6b13790a547d81c733"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        4662,
+        4946
+      ],
+      "sha256": "f141bffba975ad1e874bc199beb00379d546f53eb7f30ae6864d41be636b3056"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        600,
+        2837
+      ],
+      "sha256": "aa486c1a7d0a3eceb650ff216bef54dcd4133a0d3778d84f32c1311ce85a4381"
+    }
+  }
+}

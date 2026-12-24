@@ -1,44 +1,99 @@
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=80", "setuptools-scm>=8", "PyYAML>=6.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "inferrsi"
-version = "0.1.0"
+dynamic = ["version"]
 description = "CLI-first reproducible inference experiments and source-grounded tuning knowledge"
 readme = "README.md"
+license = "Apache-2.0"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["PyYAML>=6.0", "tomli>=2.0; python_version < '3.11'"]
 
 [project.scripts]
-inferrsi = "inferrsi.cli:main"
+inferrsi = "inferrsi.apps.cli:main"
+
+[project.entry-points."inferrsi.host_profilers"]
+wrap = "inferrsi.apps.host.profilers:WrapBackend"
 
 [project.urls]
 Repository = "https://github.com/InferMatrixLab/InferRSI"
 Issues = "https://github.com/InferMatrixLab/InferRSI/issues"
+
+[tool.setuptools.cmdclass]
+sdist = "_catalog_build.CatalogSdist"
+build_py = "_catalog_build.CatalogBuild"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 namespaces = false
 
 [tool.setuptools.package-data]
-inferrsi = ["data/**/*.json", "data/**/*.md", "data/**/LICENSE", "data/**/scripts/*.py"]
+inferrsi = [
+    "_release_intake_generation.txt",
+    "apps/views/*.html",
+    "apps/cli/task-input/v1/*.json",
+    "apps/cli/task-input/v1/*.yaml",
+]
+"inferrsi.knowledge" = [
+    "data/**/*.json",
+    "data/**/*.md",
+    "data/**/*.txt",
+    "data/**/*.py",
+    "data/**/LICENSE",
+    "data/**/THIRD_PARTY_NOTICES",
+    "data/**/upstream-NOTICE",
+]
+"inferrsi.resources" = ["repo_packs/*.json"]
+"inferrsi.benchmark" = ["tasks/**/*.py", "tasks/**/*.json", "tasks/**/*.md", "tasks/**/*.jsonl", "tasks/**/LICENSE", "validators/veriserve_observer/LICENSE", "validators/veriserve_observer/upstream-NOTICE"]
+
+[tool.setuptools_scm]
+version_file = "src/inferrsi/_version.py"
+# Select release tags before parsing the version. Evidence tags share this history.
+git_describe_command = """
+git describe --dirty --tags --long --abbrev=40 \
+  --match v[0-9]*.[0-9]*.[0-9]* --exclude v*[!0-9.]* --exclude *.*.*.*
+"""
+tag_regex = '^v(?P<version>[0-9]+\.[0-9]+\.[0-9]+)$'
+
+[tool.inferrsi.release]
+initial_version = "0.1.0"
+prerelease = true
+knowledge_mode = "atomic"
+knowledge_grant = ".github/release-knowledge/grant.json"
 
 [project.optional-dependencies]
+# PyYAML is a core dependency; the skills extra stays as a compatibility alias.
 skills = ["PyYAML>=6.0"]
-dev = ["pytest>=7.4", "ruff>=0.6", "PyYAML>=6.0"]
+dev = ["setuptools>=80", "pytest>=7.4", "pytest-xdist==3.8.0", "ruff>=0.6", "PyYAML>=6.0", "jsonschema>=4.18"]
 image = ["numpy>=1.24", "Pillow>=10", "scikit-image>=0.21"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "."]
+# Import case directories directly in tests. The stdlib owns the name "trace".
+pythonpath = ["src", ".", "trace"]
 addopts = "-q"
+markers = [
+    "serial: inspects every process of the current user, so CI runs it outside pytest-xdist workers",
+]
 
 [tool.ruff]
 line-length = 100
 target-version = "py310"
-# Immutable historical snapshots retain their original formatting.
-extend-exclude = ["tests/fixtures/legacy"]
+# Immutable historical snapshots and the pinned third-party observer retain their original formatting. The pre-removal session
+# is a whole session written by an older runtime; its plan pins the hashes of these files.
+extend-exclude = [
+    "src/inferrsi/benchmark/validators/veriserve_observer",
+    "tests/fixtures/legacy",
+    "tests/fixtures/optimization-session/pre-infra-removal-session",
+    "tests/fixtures/optimization-session/pre-trials-rename-session",
+    "tests/fixtures/optimization-session/pre-target-review-session",
+    "tests/fixtures/optimization-session/pre-recovery-closure-session",
+]
 
 [tool.ruff.lint]
 select = ["E", "F", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["inferrsi"]

@@ -1,0 +1,171 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "LMDeploy KV quantization: preserve capacity gains and latency counterexamples",
+    "summary": "KV compression can increase cache capacity yet reduce throughput; distinguish engine-specific quantizers and validate long-context quality.",
+    "applicability": {
+      "hardware": [
+        "INT4/INT8 source support spans NVIDIA Volta and later; the TurboQuant example is specifically H200"
+      ],
+      "software": [
+        "InternLM/lmdeploy at 822dddb8b3bc895eaf6cffb45a5514768e7ecb84; later revisions need reinspection"
+      ],
+      "conditions": [
+        "Record engine, quant_policy, attention architecture, head dimension and quantizer dependencies"
+      ]
+    },
+    "limitations": [
+      "Source quality slogans are not exactness guarantees. INT4/INT8 and TurboQuant are distinct techniques with different engine support.",
+      "The reported table is not accompanied here by raw request samples or frozen validators; its numbers are neither locally reproduced nor a general gain claim.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "upstream_reported"
+    },
+    "repo": "lmdeploy",
+    "backend": "cuda",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/lmdeploy.cuda.llm.kv_quantization_capacity_cost.json",
+        "sha256": "8d9ff51e9c2c54869867dea883270236c48aa5b18971aa2aa189fec068c14b96"
+      },
+      {
+        "url": "https://github.com/InternLM/lmdeploy/blob/822dddb8b3bc895eaf6cffb45a5514768e7ecb84/docs/en/quantization/kv_quant.md",
+        "type": "technical_document",
+        "commit": "822dddb8b3bc895eaf6cffb45a5514768e7ecb84",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "58d41fe148d80b2b1ee4c8e3210a7ab6cf1d7f51943f1cb61690e6b1dde329e3",
+        "id": "quantization",
+        "locator": "KV quantization guide lines 3–15, 58–80, 100–102 and 122–129. INT4/8, H200 comparison, K4V2 limitations and engine selector."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/InternLM/lmdeploy/blob/822dddb8b3bc895eaf6cffb45a5514768e7ecb84/docs/en/quantization/kv_quant.md",
+        "type": "technical_document",
+        "commit": "822dddb8b3bc895eaf6cffb45a5514768e7ecb84",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "58d41fe148d80b2b1ee4c8e3210a7ab6cf1d7f51943f1cb61690e6b1dde329e3",
+        "id": "quantization",
+        "locator": "KV quantization guide lines 3–15, 58–80, 100–102 and 122–129. INT4/8, H200 comparison, K4V2 limitations and engine selector."
+      }
+    ],
+    "id": "lmdeploy.cuda.llm.kv_quantization_capacity_cost",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:lmdeploy.cuda.llm.kv_quantization_capacity_cost.original",
+          "revision": "sha256:4fe8881752dd98462a0d3c005a2830ae22fb4dcbe3d877c49e9b7b83007f959f"
+        },
+        "identity": {
+          "ref": "package:lmdeploy.cuda.llm.kv_quantization_capacity_cost.original.identity",
+          "revision": "sha256:92600ba56f787fe5a247f94078adc18c403ae742ce6e3765ab87425231d1aea1"
+        },
+        "status": {
+          "ref": "package:lmdeploy.cuda.llm.kv_quantization_capacity_cost.original.status",
+          "revision": "sha256:2c5fcfd72e5e4eb4fc6cf57578aae8539e5a661c2c9879d3cd05a86f9b4c093b"
+        },
+        "summary": {
+          "ref": "package:lmdeploy.cuda.llm.kv_quantization_capacity_cost.original.summary",
+          "revision": "sha256:93531da01b3c5eef3ebfe9336d8e3b084c0d947d81d7a1a77028d9defab5a55a"
+        },
+        "claim-quantizer-modes": {
+          "ref": "package:lmdeploy.cuda.llm.kv_quantization_capacity_cost.original.claim-quantizer-modes",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:074f9ce3154c758d06a9309436e8468e29add4ca5513c29f2564e970e3232a97"
+        },
+        "claim-capacity-counterexample": {
+          "ref": "package:lmdeploy.cuda.llm.kv_quantization_capacity_cost.original.claim-capacity-counterexample",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:928a149a49f002c66bbc1ac22febc5842e32f635733700468313889c90469f39"
+        },
+        "transfer": {
+          "ref": "package:lmdeploy.cuda.llm.kv_quantization_capacity_cost.original.transfer",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:ee8afdfcbcd3641c4117433d3c23a2c7f9235506de880dbc1baf00223cdb90af"
+        },
+        "actions": {
+          "ref": "package:lmdeploy.cuda.llm.kv_quantization_capacity_cost.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:02447ab79e4d3ae626eee05668264cea9ec155c59fac761df26f768ff022f248"
+        },
+        "validation": {
+          "ref": "package:lmdeploy.cuda.llm.kv_quantization_capacity_cost.original.validation",
+          "revision": "sha256:f9547c31c5723bbae61337c38b5d5933efa9d78799eb8ccf51d0eeb57ebec113"
+        },
+        "when": {
+          "ref": "package:lmdeploy.cuda.llm.kv_quantization_capacity_cost.original.when",
+          "revision": "sha256:1c5e4a86e3274c72883b503491fbe0324795da72ea3384a0ec8d2ef7d4fc647b"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-quantizer-modes",
+            "claim-capacity-counterexample",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}

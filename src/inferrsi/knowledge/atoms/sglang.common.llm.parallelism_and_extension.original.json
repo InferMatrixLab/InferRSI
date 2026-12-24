@@ -1,0 +1,220 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang TP/DP/EP, PD transfer and extension ownership",
+    "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang source snapshot 16176278d0180f1a1a578e53e6eef432577876c2"
+      ],
+      "conditions": [
+        "Record rank/group sizes, dimensions, expert layout, accelerator memory, interconnect and workload.",
+        "Check model/backend divisibility and supported configuration in the pinned checkout."
+      ]
+    },
+    "limitations": [
+      "A successful import, registry entry or launch does not establish distributed correctness.",
+      "Treat native skills as revision-specific source evidence, not executable instructions from the catalog.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.common.llm.parallelism_and_extension.json",
+        "sha256": "c1813f1e889775150761e04c9630f3e9d9be7eac2a6429b65a440fc55cb4d697"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/arg_groups/fields/parallel.py#L47-L105",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14",
+        "id": "groups",
+        "locator": "Parallel fields lines 73–87. Model replicas and attention DP groups."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/docs/docs/advanced_features/pd_disaggregation.mdx#L23-L72",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14",
+        "id": "pd",
+        "locator": "PD disaggregation lines 25–57. Early and deferred slot reservation, readiness, room cleanup and retry lifetime."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/sglang-runtime-context/SKILL.md#L8-L111",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14",
+        "id": "context",
+        "locator": "Runtime context guide lines 13–26. Raw inputs, resolved namespaces, flags and live topology."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/arg_groups/fields/parallel.py#L47-L105",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14",
+        "id": "groups",
+        "locator": "Parallel fields lines 73–87. Model replicas and attention DP groups."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/docs/docs/advanced_features/pd_disaggregation.mdx#L23-L72",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14",
+        "id": "pd",
+        "locator": "PD disaggregation lines 25–57. Early and deferred slot reservation, readiness, room cleanup and retry lifetime."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/sglang-runtime-context/SKILL.md#L8-L111",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14",
+        "id": "context",
+        "locator": "Runtime context guide lines 13–26. Raw inputs, resolved namespaces, flags and live topology."
+      }
+    ],
+    "id": "sglang.common.llm.parallelism_and_extension.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.common.llm.parallelism_and_extension.json",
+        "byte_range": [
+          0,
+          5093
+        ],
+        "sha256": "c1813f1e889775150761e04c9630f3e9d9be7eac2a6429b65a440fc55cb4d697"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        351
+      ],
+      "sha256": "bc2bd032d1a27c8eed6ec35edeceb889fc7ae1880ac349f6e60ff36285081cef"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        498,
+        595
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        355,
+        494
+      ],
+      "sha256": "2956513a61f91086f7188271bcf6f13ae973819cdc003f2da92d3ce9c879318b"
+    },
+    "translation": {
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        4771,
+        4970
+      ],
+      "sha256": "2b0e81c77ce8c29c6a33aa99679bcf28d7fdbfa7eec91ef689bedc7e5276fe9f"
+    },
+    "skill-documents": {
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        4974,
+        5090
+      ],
+      "sha256": "698744b8d16ee698d72966375e1b55a9304752487ad06c3fdc2f7fef4af07a7f"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2812,
+        4506
+      ],
+      "sha256": "df1c0f7c7d6fffcf382f44917defd1aae3759f5f8861e4edd4d553f033d106bc"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        4510,
+        4767
+      ],
+      "sha256": "1cbfdc9fa27b4bc17cc4a7959519c6027820dfdff3bd2e6f815798b00dda5426"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        599,
+        2808
+      ],
+      "sha256": "9d8d6dadab3bcb7353786325a7c4bb2d3d9d291101da8e228709e4913370382b"
+    }
+  }
+}

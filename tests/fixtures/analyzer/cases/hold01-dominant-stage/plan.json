@@ -1,0 +1,9 @@
+{
+  "profiler": {
+    "scopes": [
+      "epilogue",
+      "gemm"
+    ],
+    "workload": "load"
+  }
+}

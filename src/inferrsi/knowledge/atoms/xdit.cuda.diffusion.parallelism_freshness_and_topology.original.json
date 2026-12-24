@@ -1,0 +1,225 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "xDiT parallelism: separate current-state attention from stale-state pipelines",
+    "summary": "USP, CFG splitting and PipeFusion have different topology, memory and quality tradeoffs; qualify each before combining them.",
+    "applicability": {
+      "hardware": [
+        "Multiple CUDA GPUs with recorded interconnect topology; model support is method-specific"
+      ],
+      "software": [
+        "xdit-project/xDiT at f7c16aa958379a9f0a0302350fe0e1bfcec5f23c; later revisions need reinspection"
+      ],
+      "conditions": [
+        "A supported diffusion pipeline and compatible sequence/head partitioning",
+        "Record CFG setting, denoising schedule and all parallel degrees"
+      ]
+    },
+    "limitations": [
+      "Backend-specific implementations and model matrices do not transfer with the high-level method.",
+      "Current-state attention still requires numerical validation; stale-state methods must not be advertised as lossless from a speed benchmark.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "xdit",
+    "backend": "cuda",
+    "scenario": "diffusion.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/xdit.cuda.diffusion.parallelism_freshness_and_topology.json",
+        "sha256": "15d26fe1a6886515a34416a12d9d138c1c3fad9f6b4137cb887f5ecad4db1785"
+      },
+      {
+        "url": "https://github.com/xdit-project/xDiT/blob/f7c16aa958379a9f0a0302350fe0e1bfcec5f23c/README.md",
+        "type": "technical_document",
+        "commit": "f7c16aa958379a9f0a0302350fe0e1bfcec5f23c",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "07bfd6874db892623db179ca9cc7e51d3b7c2036bf624e50b7a6e314081979e9",
+        "id": "methods",
+        "locator": "README lines 60–66, 247–265 and 387–408, sequence and CFG parallelism, hybrid launch example, warmup and attention KV cost table."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/xdit-project/xDiT/blob/f7c16aa958379a9f0a0302350fe0e1bfcec5f23c/README.md",
+        "type": "technical_document",
+        "commit": "f7c16aa958379a9f0a0302350fe0e1bfcec5f23c",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "07bfd6874db892623db179ca9cc7e51d3b7c2036bf624e50b7a6e314081979e9",
+        "id": "methods",
+        "locator": "README lines 60–66, 247–265 and 387–408, sequence and CFG parallelism, hybrid launch example, warmup and attention KV cost table."
+      }
+    ],
+    "id": "xdit.cuda.diffusion.parallelism_freshness_and_topology.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/xdit.cuda.diffusion.parallelism_freshness_and_topology.json",
+        "byte_range": [
+          0,
+          6998
+        ],
+        "sha256": "15d26fe1a6886515a34416a12d9d138c1c3fad9f6b4137cb887f5ecad4db1785"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/tier",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        402
+      ],
+      "sha256": "f12207283652e2d5ea4830b4d7745d532f493352bb188b1c1c8748441979f418"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        547,
+        644
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        406,
+        543
+      ],
+      "sha256": "4270abf72d01b2b8ec2d72ec0befea36953ee3ff9bef513ac6e3cba920ea240b"
+    },
+    "claim-usp": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        2064,
+        2663
+      ],
+      "sha256": "cd5565bc1ae01c4eedfa8519896dbcdf42b7fb0c9fd68359bde154336d68955e"
+    },
+    "claim-cfg": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        2669,
+        3292
+      ],
+      "sha256": "cb5b3b58179894363dbfc6c6859031cdc8207788ea1853fe6b46be95361b6cd6"
+    },
+    "claim-freshness": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/2"
+      ],
+      "byte_range": [
+        3298,
+        3940
+      ],
+      "sha256": "bc36b219a20945641e4e693f7b3661758a0bdcdee23e6cb0317f7ef3a176feb4"
+    },
+    "claim-warmup": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/3"
+      ],
+      "byte_range": [
+        3946,
+        4651
+      ],
+      "sha256": "86a0ef564149d898877523b429c105d432e9edfbb28a4143a24abff35341c75a"
+    },
+    "transfer": {
+      "layer": "L1",
+      "pointers": [
+        "/downstream_impact"
+      ],
+      "byte_range": [
+        4659,
+        4896
+      ],
+      "sha256": "1bf2a3dcbb0518072be104405aa305823cfca1899715f46c5ef1d9f5c839106c"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        4900,
+        6715
+      ],
+      "sha256": "c76bfd423ba790d0f63b0b80bb47df282bcbfcdc1d9724c789225f7bc872e696"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        6719,
+        6995
+      ],
+      "sha256": "68b3ac695916148843495139da8a45e2c5808390d28d12d43aa4af537161fe8c"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        648,
+        2044
+      ],
+      "sha256": "72da883fc8c4991833e2f0fb126936ffa4fce71eee956fbd7ef92ee2ff481a10"
+    }
+  }
+}

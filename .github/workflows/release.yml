@@ -1,0 +1,452 @@
+name: Release bot
+
+on:
+  schedule:
+    # 02:00 Asia/Shanghai every day. GitHub schedules can be delayed.
+    - cron: "0 18 * * *"
+    # 08:00 Asia/Shanghai every Sunday (00:00 UTC).
+    - cron: "0 0 * * 0"
+  workflow_dispatch:
+    inputs:
+      weekly:
+        description: Plan the weekly stable minor release (default is a patch preview)
+        default: false
+        type: boolean
+      release_v020:
+        description: One-off formal v0.2.0 release (daily preview policy is unchanged)
+        default: false
+        type: boolean
+      dry_run:
+        description: Plan and validate only; create no remote tag or Release
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  pull-requests: none
+
+concurrency:
+  group: release-bot
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'InferMatrixLab/InferRSI' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      commit: ${{ steps.plan.outputs.commit }}
+      previous_tag: ${{ steps.plan.outputs.previous_tag }}
+      notes_start_tag: ${{ steps.plan.outputs.notes_start_tag }}
+      reviewed_notes: ${{ steps.plan.outputs.reviewed_notes }}
+      weekly: ${{ steps.plan.outputs.weekly }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Plan the release for the triggering channel
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_V020: ${{ github.event_name == 'workflow_dispatch' && inputs.release_v020 }}
+          WEEKLY: ${{ github.event.schedule == '0 0 * * 0' || (github.event_name == 'workflow_dispatch' && inputs.weekly) }}
+          WEEKLY_ENABLED: ${{ vars.INFERRSI_WEEKLY_RELEASE_ENABLED }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        shell: bash
+        run: |
+          echo "weekly=$WEEKLY" >> "$GITHUB_OUTPUT"
+          if [[ "$WEEKLY" == true && "$WEEKLY_ENABLED" != true && "$DRY_RUN" != true ]]; then
+            echo "::notice::Weekly publication is disabled pending the default-branch dry run."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          options=()
+          if [[ "$RELEASE_V020" == true ]]; then options+=(--release-v020); fi
+          if [[ "$WEEKLY" == true ]]; then options+=(--weekly); fi
+          python tools/release/check_release.py plan --default-branch "$DEFAULT_BRANCH" \
+            --releases "$RUNNER_TEMP/releases.json" "${options[@]}" >> "$GITHUB_OUTPUT"
+          if grep -Fxq 'release=false' "$GITHUB_OUTPUT"; then
+            echo "::notice::No release due for this channel."
+          fi
+
+  validate:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+      RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+      # Multiple reserved tags can share a commit after failed publication.
+      SETUPTOOLS_SCM_PRETEND_VERSION_FOR_INFERRSI: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Validate source and create the local version tag
+        shell: bash
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$RELEASE_COMMIT" ]]
+          git tag "$RELEASE_TAG" "$RELEASE_COMMIT"
+      - name: Run CPU checks before release
+        run: |
+          python -m pip install -e ".[dev]"
+          ruff check src tests tools plugins/workswarm
+          pytest
+          test -z "$(git status --porcelain)"
+
+  build:
+    needs: [plan, validate]
+    if: needs.plan.outputs.release == 'true' && needs.validate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      generation: ${{ steps.stage.outputs.generation }}
+      distribution_artifact: ${{ steps.distributions.outputs.artifact-id }}
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+      RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+      # Multiple reserved tags can share a commit after failed publication.
+      SETUPTOOLS_SCM_PRETEND_VERSION_FOR_INFERRSI: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Validate source and create the local version tag
+        shell: bash
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$RELEASE_COMMIT" ]]
+          git tag "$RELEASE_TAG" "$RELEASE_COMMIT"
+      - name: Install release build dependencies
+        run: python -m pip install -e ".[skills]" build twine
+      - name: Prepare the exact release source and Knowledge generation
+        id: stage
+        shell: bash
+        run: |
+          python tools/release/stage_release_knowledge.py --commit "$RELEASE_COMMIT" \
+            --destination "$RUNNER_TEMP/release-source" >> "$GITHUB_OUTPUT"
+          test -z "$(git status --porcelain)"
+      - name: Build and check distributables
+        env:
+          RELEASE_SOURCE: ${{ steps.stage.outputs.source }}
+        shell: bash
+        run: |
+          python -m build "$RELEASE_SOURCE" --outdir "$RUNNER_TEMP/release-dist"
+          python -m twine check "$RUNNER_TEMP"/release-dist/*.whl "$RUNNER_TEMP"/release-dist/*.tar.gz
+          python tools/release/check_release.py sdist "$RUNNER_TEMP"/release-dist/*.tar.gz
+          test -z "$(git status --porcelain)"
+      - name: Check a clean wheel installation outside the checkout
+        env:
+          EXPECTED_GENERATION: ${{ steps.stage.outputs.generation }}
+          RELEASE_SOURCE: ${{ steps.stage.outputs.source }}
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-env"
+          wheels=("$RUNNER_TEMP"/release-dist/*.whl)
+          "$RUNNER_TEMP/wheel-env/bin/python" -m pip install "${wheels[0]}[skills]"
+          cp tests/repository/check_installed.py tools/release/check_release.py "$RUNNER_TEMP/"
+          cd "$RUNNER_TEMP"
+          options=()
+          if [[ -n "$EXPECTED_GENERATION" ]]; then options+=(--atomic-generation "$EXPECTED_GENERATION"); fi
+          env -u PYTHONPATH \
+            INFERRSI_CHECKOUT_RESOURCES="$RELEASE_SOURCE/src/inferrsi" \
+            INFERRSI_SESSION_LOCK_PROBE="$GITHUB_WORKSPACE/tests/harness/session_lock_probe.py" \
+            INFERRSI_PRE_CHANGE_SESSIONS="$GITHUB_WORKSPACE/tests/fixtures/optimization-session" \
+            "$RUNNER_TEMP/wheel-env/bin/python" -I check_installed.py "${options[@]}"
+          env -u PYTHONPATH "$RUNNER_TEMP/wheel-env/bin/python" -I check_release.py \
+            installed --tag "$RELEASE_TAG"
+      - name: Build and validate the installable host plugin ZIPs
+        env:
+          RELEASE_SOURCE: ${{ steps.stage.outputs.source }}
+          EXPECTED_GENERATION: ${{ steps.stage.outputs.generation }}
+        shell: bash
+        run: |
+          for host in codex workswarm; do
+            python "$RELEASE_SOURCE/tools/plugins/build_${host}_plugin.py" \
+              --output "$RUNNER_TEMP/plugin-build/inferrsi-$host-plugin-$RELEASE_TAG" \
+              --release-version "${RELEASE_TAG#v}"
+            cp "$RUNNER_TEMP/plugin-build/inferrsi-$host-plugin-$RELEASE_TAG.zip" "$RUNNER_TEMP/release-dist/"
+            python tools/release/check_release.py plugin \
+              "$RUNNER_TEMP/release-dist/inferrsi-$host-plugin-$RELEASE_TAG.zip" \
+              --tag "$RELEASE_TAG" --host "$host"
+          done
+          options=()
+          if [[ -n "$EXPECTED_GENERATION" ]]; then options+=(--expected-generation "$EXPECTED_GENERATION"); fi
+          "$RUNNER_TEMP/wheel-env/bin/python" -I tools/release/check_release.py generation \
+            --source "$RELEASE_SOURCE/src/inferrsi/_atomic" \
+            --sdist "$RUNNER_TEMP"/release-dist/*.tar.gz \
+            --wheel "$RUNNER_TEMP"/release-dist/*.whl \
+            --codex "$RUNNER_TEMP/release-dist/inferrsi-codex-plugin-$RELEASE_TAG.zip" \
+            --workswarm "$RUNNER_TEMP/release-dist/inferrsi-workswarm-plugin-$RELEASE_TAG.zip" \
+            "${options[@]}"
+          test -z "$(git status --porcelain)"
+      - name: Generate checksums
+        working-directory: ${{ runner.temp }}/release-dist
+        run: sha256sum *.whl *.tar.gz *.zip > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        id: distributions
+        with:
+          name: release-distributions
+          path: ${{ runner.temp }}/release-dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-tasks:
+    needs: [plan, build]
+    if: >-
+      needs.plan.outputs.release == 'true' && needs.build.result == 'success' &&
+      needs.build.outputs.generation != ''
+    runs-on: windows-latest
+    timeout-minutes: 15
+    outputs:
+      wheel_sha256: ${{ steps.replay.outputs.wheel_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-distributions
+          path: ${{ runner.temp }}/release-dist
+      - name: Replay the seven installed Task entries and router cards
+        id: replay
+        env:
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+          RELEASE_GENERATION: ${{ needs.build.outputs.generation }}
+          RELEASE_ARTIFACT_ID: ${{ needs.build.outputs.distribution_artifact }}
+        shell: pwsh
+        run: |
+          python -I tools/release/check_release_windows_tasks.py `
+            --commit "$env:RELEASE_COMMIT" `
+            --generation "$env:RELEASE_GENERATION" `
+            --artifact-id "$env:RELEASE_ARTIFACT_ID" `
+            --distributions "$env:RUNNER_TEMP/release-dist" `
+            --output "$env:RUNNER_TEMP/windows-task-replay.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-task-replay
+          path: ${{ runner.temp }}/windows-task-replay.json
+          if-no-files-found: error
+          retention-days: 30
+
+  notes:
+    needs: [plan, build]
+    if: needs.plan.outputs.release == 'true' && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      pull-requests: none
+    outputs:
+      available: ${{ steps.notes.outputs.available }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Summarize the validated source with the configured AI API
+        id: notes
+        env:
+          OPENAI_API_KEY: ${{ secrets.DS_API_KEY }}
+          OPENAI_MODEL: ${{ vars.OPENAI_RELEASE_NOTES_MODEL || 'deepseek-flash' }}
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL || 'https://api.deepseek.com' }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+          PREVIOUS_TAG: ${{ needs.plan.outputs.notes_start_tag }}
+          REVIEWED_NOTES: ${{ needs.plan.outputs.reviewed_notes }}
+        shell: bash
+        run: |
+          if [[ "$REVIEWED_NOTES" == true ]]; then
+            mkdir -p "$RUNNER_TEMP/release-notes"
+            cp "docs/release-notes/$RELEASE_TAG.md" "$RUNNER_TEMP/release-notes/ai-notes.md"
+          else
+            python tools/release/generate_release_notes.py --tag "$RELEASE_TAG" \
+            --commit "$RELEASE_COMMIT" --previous-tag "$PREVIOUS_TAG" \
+            --model "$OPENAI_MODEL" --base-url "$OPENAI_BASE_URL" \
+            --output "$RUNNER_TEMP/release-notes/ai-notes.md"
+          fi
+          if [[ -s "$RUNNER_TEMP/release-notes/ai-notes.md" ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: steps.notes.outputs.available == 'true'
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes/ai-notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [plan, build, windows-tasks, notes]
+    if: >-
+      always() && !cancelled() &&
+      needs.plan.outputs.release == 'true' && needs.build.result == 'success' &&
+      ((needs.build.outputs.generation != '' && needs.windows-tasks.result == 'success') ||
+       (needs.build.outputs.generation == '' && needs.windows-tasks.result == 'skipped')) &&
+      (needs.build.outputs.generation == '' ||
+       vars.INFERRSI_ATOMIC_RELEASE_APPROVAL == 'automatic' ||
+       vars.INFERRSI_ATOMIC_RELEASE_APPROVAL == format('{0}@{1}', needs.plan.outputs.commit, needs.build.outputs.generation)) &&
+      (github.event_name == 'schedule' || !inputs.dry_run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # GitHub bundles tag/Release writes under Contents; no tag-only scope exists.
+      # This workflow must never create commits, update branches or operate on PRs.
+      contents: write
+      pull-requests: none
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+      RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+      PREVIOUS_TAG: ${{ needs.plan.outputs.previous_tag }}
+      NOTES_START_TAG: ${{ needs.plan.outputs.notes_start_tag }}
+      REVIEWED_NOTES: ${{ needs.plan.outputs.reviewed_notes }}
+      PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+      WEEKLY: ${{ needs.plan.outputs.weekly }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      # The write job never checks out or executes repository/build code.
+      - name: Validate publication inputs before using the write token
+        shell: bash
+        run: |
+          version_tag='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          [[ "$RELEASE_TAG" =~ $version_tag ]]
+          [[ "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ -z "$PREVIOUS_TAG" || "$PREVIOUS_TAG" =~ $version_tag ]]
+          [[ -z "$NOTES_START_TAG" || "$NOTES_START_TAG" =~ $version_tag ]]
+          [[ "$REVIEWED_NOTES" == true || "$REVIEWED_NOTES" == false ]]
+          [[ "$PRERELEASE" == true || "$PRERELEASE" == false ]]
+          [[ "$WEEKLY" == true || "$WEEKLY" == false ]]
+          [[ "$WEEKLY" == false || "$PRERELEASE" == false ]]
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-distributions
+          path: dist
+      - uses: actions/download-artifact@v4
+        id: download_notes
+        if: needs.notes.outputs.available == 'true'
+        continue-on-error: true
+        with:
+          name: release-notes
+          path: notes
+      - name: Verify downloaded checksums
+        working-directory: dist
+        env:
+          RELEASE_GENERATION: ${{ needs.build.outputs.generation }}
+          WINDOWS_WHEEL_SHA256: ${{ needs.windows-tasks.outputs.wheel_sha256 }}
+        shell: bash
+        run: |
+          sha256sum --check SHA256SUMS
+          if [[ -n "$RELEASE_GENERATION" ]]; then
+            [[ "$RELEASE_GENERATION" =~ ^sha256:[0-9a-f]{64}$ ]]
+            wheels=(*.whl)
+            [[ "${#wheels[@]}" == 1 && "$WINDOWS_WHEEL_SHA256" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s  %s\n' "$WINDOWS_WHEEL_SHA256" "${wheels[0]}" | sha256sum --check -
+          else
+            [[ -z "$WINDOWS_WHEEL_SHA256" ]]
+          fi
+      - name: Recheck source ancestry and release state before writing
+        shell: bash
+        run: |
+          comparison=$(gh api "repos/$GH_REPO/compare/$RELEASE_COMMIT...$DEFAULT_BRANCH")
+          [[ "$(jq -r '.base_commit.sha' <<< "$comparison")" == "$RELEASE_COMMIT" ]]
+          status=$(jq -r '.status' <<< "$comparison")
+          [[ "$status" == ahead || "$status" == identical ]]
+          releases=$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100")
+          tags=$(jq -r '.[][] | .tag_name' <<< "$releases")
+          if grep -Fxq "$RELEASE_TAG" <<< "$tags"; then
+            echo "::error::Release already exists; no tags or assets will be overwritten."
+            exit 1
+          fi
+          version_tag='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          published=$(jq -r --arg pattern "$version_tag" '.[][] | select(.draft == false and (.tag_name | test($pattern))) | [.tag_name, .prerelease] | @tsv' <<< "$releases")
+          if [[ "$WEEKLY" == true ]]; then
+            latest_stable=$(awk '$2 == "false" {print $1}' <<< "$published" | sort -V | tail -n 1)
+            [[ "$latest_stable" == "$NOTES_START_TAG" ]]
+            newest=$( { cut -f1 <<< "$published"; echo "$RELEASE_TAG"; } | sort -V | tail -n 1)
+            [[ "$newest" == "$RELEASE_TAG" ]]
+          else
+            latest=$(cut -f1 <<< "$published" | sort -V | tail -n 1)
+            [[ "$latest" == "$PREVIOUS_TAG" ]]
+          fi
+      - name: Create the remote tag, upload packages, then publish
+        shell: bash
+        env:
+          AI_NOTES_DOWNLOADED: ${{ steps.download_notes.outcome }}
+        run: |
+          if [[ "$REVIEWED_NOTES" == true ]]; then
+            [[ "${AI_NOTES_DOWNLOADED:-}" == success && -f notes/ai-notes.md && ! -L notes/ai-notes.md ]]
+            [[ "$(wc -c < notes/ai-notes.md)" -gt 0 && "$(wc -c < notes/ai-notes.md)" -le 20000 ]]
+          fi
+          gh api --method POST "repos/$GH_REPO/git/refs" \
+            -f ref="refs/tags/$RELEASE_TAG" -f sha="$RELEASE_COMMIT" > /dev/null
+          notes_file="$RUNNER_TEMP/release-body.md"
+          {
+            printf 'Source: https://github.com/%s/tree/%s\n' "$GH_REPO" "$RELEASE_COMMIT"
+            printf '\nThese notes describe software changes. Release builds and scaffold checks do not establish campaign PASS, model quality or service performance. Any such claim requires its acceptance issue and complete frozen evidence.\n'
+            if [[ "${AI_NOTES_DOWNLOADED:-}" == success && -f notes/ai-notes.md && ! -L notes/ai-notes.md ]] &&
+              [[ "$(wc -c < notes/ai-notes.md)" -gt 0 && "$(wc -c < notes/ai-notes.md)" -le 20000 ]]; then
+              if [[ "$REVIEWED_NOTES" == true ]]; then
+                printf '\n## Reviewed %s highlights\n\n' "$RELEASE_TAG"
+              else
+                printf '\n## AI-generated summary\n\n'
+              fi
+              cat notes/ai-notes.md
+              printf '\n'
+            fi
+          } > "$notes_file"
+          options=()
+          if [[ -n "$NOTES_START_TAG" ]]; then options+=(--notes-start-tag "$NOTES_START_TAG"); fi
+          gh release create "$RELEASE_TAG" dist/*.whl dist/*.tar.gz dist/*.zip dist/SHA256SUMS \
+            --verify-tag --draft --title "InferRSI $RELEASE_TAG" \
+            --generate-notes --notes-file "$notes_file" "${options[@]}"
+          assets=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
+          for file in dist/*.whl dist/*.tar.gz dist/*.zip dist/SHA256SUMS; do
+            grep -Fxq "$(basename "$file")" <<< "$assets"
+          done
+          sha=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.sha')
+          [[ "$sha" == "$RELEASE_COMMIT" ]]
+          if [[ "$PRERELEASE" == true ]]; then
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
+          else
+            [[ "$PRERELEASE" == false ]]
+            gh release edit "$RELEASE_TAG" --draft=false --prerelease=false --latest
+          fi

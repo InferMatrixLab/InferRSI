@@ -1,0 +1,187 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM-Omni stage ownership and constrained execution search",
+    "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm-omni source snapshot 52194f24fa42e14d1c5e096f4bea4dc7f95cffa1"
+      ],
+      "conditions": [
+        "Choose one concrete model pipeline and record input/output, state, schedule unit, device and termination per stage.",
+        "Separate immutable model topology from resolved deployment configuration."
+      ]
+    },
+    "limitations": [
+      "Lower resolution, fewer diffusion steps, quantization and approximate caches require their own quality budgets.",
+      "A schema field or accepted configuration is not proof of runtime support for every model/backend combination.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm_omni",
+    "backend": "common",
+    "scenario": "omni.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.omni.stage_ownership_and_search.json",
+        "sha256": "d1e3864d53c1d75e9e10bfb469bc86336d6764bbe17c0b2f530a7b8710cde63d"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/config/stage_config.py#L229-L399",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "stages",
+        "locator": "Lines 229–275 and 302–399, stage contracts and terminal-stage validation"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/engine/stage_pool.py#L465-L509",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "affinity",
+        "locator": "Lines 465–509, replica binding, release and invalidation"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/distributed/omni_connectors/connectors/base.py#L12-L103",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "connector",
+        "locator": "Lines 21–79, keyed transfer, deadlines, cleanup and consumption"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/config/stage_config.py#L229-L399",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "stages",
+        "locator": "Lines 229–275 and 302–399, stage contracts and terminal-stage validation"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/engine/stage_pool.py#L465-L509",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "affinity",
+        "locator": "Lines 465–509, replica binding, release and invalidation"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/distributed/omni_connectors/connectors/base.py#L12-L103",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "connector",
+        "locator": "Lines 21–79, keyed transfer, deadlines, cleanup and consumption"
+      }
+    ],
+    "id": "vllm_omni.common.omni.stage_ownership_and_search",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-architecture/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original",
+          "revision": "sha256:5ac79a817122110682efde68c0e9d5d8c6c5bd94c08a23f73fce083f4e6e27eb"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.vllm-omni.architecture-guide.original",
+          "revision": "sha256:d29b48e7c30a31b68418bf377640b6f09e60351afccc501a714b959ee38481d2"
+        },
+        "identity": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.identity",
+          "revision": "sha256:8692af9818d94e1d70aa8cd03338ec6f3d574b696b9e80f0051b3921216362bc"
+        },
+        "status": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.status",
+          "revision": "sha256:ea9332c66849b822d7e0e9e50a8837c1d7cb5eb60473e0e8891ea4cc6108f344"
+        },
+        "summary": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.summary",
+          "revision": "sha256:88fe5ba3ea15187b52c2145f635fa3cc5cbb3cbf3fbbb655404822dc91d20d02"
+        },
+        "translation": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.translation",
+          "revision": "sha256:e0c4de28b22d4864fed2b4ce7125aeb50c996e6c95e4476dea6df57cafd163ed"
+        },
+        "skill-documents": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.skill-documents",
+          "revision": "sha256:402e097d66991f4a00bf0225ab1de2703d8ffe83298a4f8bb4130c2fb3b1eefc"
+        },
+        "actions": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:1932c47d1dbc4166a14250ae92fb80db1a32153dfb19a6b4e5c91daa2c719e48"
+        },
+        "validation": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.validation",
+          "revision": "sha256:bf86eb6ff5928243885dd6783c4a0e88d9add0a7fdbb12f4afed95116cd44d13"
+        },
+        "when": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.when",
+          "revision": "sha256:25ad6902781052c005de3949805e0dda7171cec943f78a84b9c5af2ad9b34a6c"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-architecture/SKILL.md": "attachment-1"
+  }
+}

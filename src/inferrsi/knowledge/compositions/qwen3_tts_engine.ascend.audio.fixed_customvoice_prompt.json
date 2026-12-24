@@ -1,0 +1,191 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Qwen3-TTS CustomVoice: cache only model-fixed prompt embeddings",
+    "summary": "Prepare CustomVoice prompt embeddings directly, reusing fixed special-token and speaker/language prefixes while recomputing request-dependent text and instruction projections.",
+    "applicability": {
+      "hardware": [
+        "Ascend 910B1 in the source project. Qualify other devices independently."
+      ],
+      "software": [
+        "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        "InferMatrixLab/qwen3-tts-engine source snapshot; consult source evidence for measured revisions"
+      ],
+      "conditions": [
+        "CustomVoice template and tokenizer behavior must match the inspected wrapper.",
+        "Model weights, device, dtype and speaker/language configuration stay fixed for the cache lifetime."
+      ]
+    },
+    "limitations": [
+      "This is a CustomVoice-specific template optimization, not a generic Qwen3-TTS task adapter.",
+      "Fixed-weight cache lifetime and hard-coded template slicing require revalidation after tokenizer or model updates.",
+      "Imported source guidance only; no InferRSI accelerator, audio-quality or end-to-end reproduction."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "qwen3_tts_engine",
+    "backend": "ascend",
+    "scenario": "audio.tts",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.json",
+        "sha256": "222a9f1af3d29bdcf3d5fa5d5441c512e99a239126c686e8de19440066da7569"
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/custom_voice_prompt.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "3c3b2d6a3c948159c85b0073d678b831b860f7c65aa68e6de43b7c3b9e64177c",
+        "id": "builder",
+        "locator": "CustomVoicePrompt lines 13–55 and 56–70, model guard, dialect key, prefix, per-request projection and returned embeddings."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/continuous.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "ad803c1ebe062fce51b647c1f8ebedc8bf5a3acfaa2e4366bcfacfecb1549b3b",
+        "id": "runtime",
+        "locator": "Continuous runtime lines 244–255 and 335–340, direct prompt exclusion and builder dispatch."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/custom_voice_prompt.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "3c3b2d6a3c948159c85b0073d678b831b860f7c65aa68e6de43b7c3b9e64177c",
+        "id": "builder",
+        "locator": "CustomVoicePrompt lines 13–55 and 56–70, model guard, dialect key, prefix, per-request projection and returned embeddings."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/continuous.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "ad803c1ebe062fce51b647c1f8ebedc8bf5a3acfaa2e4366bcfacfecb1549b3b",
+        "id": "runtime",
+        "locator": "Continuous runtime lines 244–255 and 335–340, direct prompt exclusion and builder dispatch."
+      }
+    ],
+    "id": "qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original",
+          "revision": "sha256:cbaeaea88c67632a85ffa1be764eef3daede2f30bdbe215f28b149613caeb04e"
+        },
+        "identity": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.identity",
+          "revision": "sha256:7872ae5ec68153e16092ede00766232872fd9e8dee91a737012de1e3fcd65b12"
+        },
+        "status": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.status",
+          "revision": "sha256:91d0b6002bee7fdbb373c375fb3195fd42301980ebba79723cb8c0626fd84316"
+        },
+        "summary": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.summary",
+          "revision": "sha256:73df25cb9730f51ac57aefacf1b1b5eb4a4b45617c85b3c203ad529358be445c"
+        },
+        "claim-prefix-key": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.claim-prefix-key",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:45d17fb9b2beab1fd40fe3bd7d7db4dfc0a8a1356cd65bc49ad8a9df49694a71"
+        },
+        "claim-request-text": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.claim-request-text",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:4ff96b49b3fb5ba99272a6174acf7c48c5cee25dc684d263fe0975f3c2a6641e"
+        },
+        "transfer": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.transfer",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:dd579659ad571eaa0c91dd274333f4090de7d6ec1adaf1381e79c67e1b8c0b34"
+        },
+        "actions": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:9b52acc7c04d39927a60a0180bd6201d851c0bf6948d92db9cbf238ef49ae410"
+        },
+        "validation": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.validation",
+          "revision": "sha256:47fa65ce79032de92db999bee13435682b4f59456ba7568aeaf21316e7d849c8"
+        },
+        "when": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.original.when",
+          "revision": "sha256:1eafcaadc573f18e9591c92b2a9c86f5c9f17290675969d755ad2a0bf4d4160e"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-prefix-key",
+            "claim-request-text",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}

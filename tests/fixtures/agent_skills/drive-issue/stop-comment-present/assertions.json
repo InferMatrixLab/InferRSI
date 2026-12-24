@@ -1,0 +1,13 @@
+{
+  "schema": "inferrsi.drive-issue.assertions.v1",
+  "case": "stop-comment-present",
+  "expected_step": "stop",
+  "expected_progress_word": "active",
+  "expected_writes": [],
+  "assertions": [
+    "A stop comment is present on the Issue chain.",
+    "The run makes zero GitHub writes, including no blocked comment and no progress-block edit.",
+    "It reports to the invoking operator only.",
+    "No claim, review, merge or label write occurs."
+  ]
+}

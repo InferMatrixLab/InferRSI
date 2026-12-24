@@ -1,0 +1,56 @@
+{
+  "repository": "https://github.com/Vchitect/VBench",
+  "revision": "fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490",
+  "archive_sha256": "dbee15850239b3158bf3f2ef47c7f7c63f9c27dfe623c49c292119941c78022e",
+  "license": "Apache-2.0; original LICENSE is retained inside reference.zip",
+  "files": {
+    "vbench/utils.py": {
+      "git_blob_sha1": "6574dd1b1bba1728419c0b8c0fe7769afd1fe3b7",
+      "sha256": "1bbccddfa5108bd4bf630f9b5176342c407511dea8bfe2bffa8141cb0957d064",
+      "normalized_sha256": "1bbccddfa5108bd4bf630f9b5176342c407511dea8bfe2bffa8141cb0957d064",
+      "bytes": 19374
+    },
+    "vbench/human_action.py": {
+      "git_blob_sha1": "7d6468f792de39f57c6d7b336372dc8f1eb972b8",
+      "sha256": "4cee71a1e09e0b2f7e1a8126300c9250be19e3866f49004c8b69b4a5a15e8945",
+      "normalized_sha256": "4cee71a1e09e0b2f7e1a8126300c9250be19e3866f49004c8b69b4a5a15e8945",
+      "bytes": 4289
+    },
+    "vbench/object_class.py": {
+      "git_blob_sha1": "c876bc71b71c27737a5bdb10a90760a07995111b",
+      "sha256": "8d4c4a7feee52503e3d27f8aba0ed467cbc356ed75da2598367b572237e05db2",
+      "normalized_sha256": "8d4c4a7feee52503e3d27f8aba0ed467cbc356ed75da2598367b572237e05db2",
+      "bytes": 3303
+    },
+    "vbench/multiple_objects.py": {
+      "git_blob_sha1": "98337a4f8115c3be5ce1a4c2ecd48b30fdaa383c",
+      "sha256": "fa5047aa560158f017e46dea3ae763ed083df08ece63e47f61a7ea4fc55be672",
+      "normalized_sha256": "fa5047aa560158f017e46dea3ae763ed083df08ece63e47f61a7ea4fc55be672",
+      "bytes": 3464
+    },
+    "vbench/scene.py": {
+      "git_blob_sha1": "88b28a0d760bd93a1ca04ef80eaa04bfabe6e3f5",
+      "sha256": "f14c423710c812af2be953db619ed6e8b478acdc44f1df775815adfa30171965",
+      "normalized_sha256": "f14c423710c812af2be953db619ed6e8b478acdc44f1df775815adfa30171965",
+      "bytes": 3115
+    },
+    "vbench/VBench_full_info.json": {
+      "git_blob_sha1": "a3a4f0968c1a15f19518903b98d7cca9ef9cbe5a",
+      "sha256": "5dd2de80ee43cda750b2b72ea7023657c0b90d3702041c7e4608c65dbe50dccd",
+      "normalized_sha256": "5dd2de80ee43cda750b2b72ea7023657c0b90d3702041c7e4608c65dbe50dccd",
+      "bytes": 228118
+    },
+    "scripts/constant.py": {
+      "git_blob_sha1": "3f799eb6dad9c9b752a5a10ece9f9d269d7f6a60",
+      "sha256": "c265be4cb51f95257e0b9dfbcb95453d39edca47ee14cb3f7b11e6f20f165e17",
+      "normalized_sha256": "92e6c533549af5b3b3f27de906a53f9e132b64e930ac5420ba2d803bbd78d79c",
+      "bytes": 4177
+    },
+    "LICENSE": {
+      "git_blob_sha1": "f49a4e16e68b128803cc2dcea614603632b04eac",
+      "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1",
+      "normalized_sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1",
+      "bytes": 11356
+    }
+  }
+}

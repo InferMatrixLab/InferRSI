@@ -1,0 +1,102 @@
+[
+  {
+    "name": "bot:stop",
+    "group": "bot",
+    "description": "Human stop switch: agents make no changes, reviews or merges here until a human lifts it"
+  },
+  {
+    "name": "bot:auto-close",
+    "group": "bot",
+    "description": "Owner authorizes closing this Issue when its accepted completion condition is verified"
+  },
+  {
+    "name": "area:knowledge",
+    "group": "area",
+    "description": "Knowledge line: packs, skill library, knowledge admission"
+  },
+  {
+    "name": "area:process",
+    "group": "area",
+    "description": "Repo-wide process, governance, privacy and security rules"
+  },
+  {
+    "name": "area:usability",
+    "group": "area",
+    "description": "Usability and collaboration: issue navigation, templates, readable reports"
+  },
+  {
+    "name": "area:harness",
+    "group": "area",
+    "description": "Harness module: profile, A/B loop, quality gates, evidence reports"
+  },
+  {
+    "name": "area:benchmark",
+    "group": "area",
+    "description": "Benchmark line: preparation ports, metric contracts, validators, and isolated workers"
+  },
+  {
+    "name": "area:apps",
+    "group": "area",
+    "description": "Apps line: CLI, Python entrypoints, host inspection, workflows, views, and adapters"
+  },
+  {
+    "name": "area:box",
+    "group": "area",
+    "description": "Box line: resident worker control, hot-patching, rollback, and serving adapters"
+  },
+  {
+    "name": "kind:acceptance",
+    "group": "kind",
+    "description": "Campaign acceptance issue: frozen gates + evidence tree; PASS/FAIL/INCONCLUSIVE"
+  },
+  {
+    "name": "kind:bug",
+    "group": "kind",
+    "description": "Defect report: an observable symptom that differs from expected behavior"
+  },
+  {
+    "name": "kind:docs",
+    "group": "kind",
+    "description": "Documentation and template delivery"
+  },
+  {
+    "name": "kind:rfc",
+    "group": "kind",
+    "description": "Proposal / design discussion; scope review before build"
+  },
+  {
+    "name": "kind:task",
+    "group": "kind",
+    "description": "Bounded delivery task with a delegated slice"
+  },
+  {
+    "name": "kind:tracking",
+    "group": "kind",
+    "description": "Tracking umbrella that follows child work"
+  },
+  {
+    "name": "bot:reviewed",
+    "group": "bot",
+    "description": "Informational marker for automated review activity"
+  },
+  {
+    "name": "skill-eval:execute",
+    "group": "skill-eval",
+    "description": "Owner-authorized paid Skill Eval opt-in; cumulative USD 200 per PR. Not a quality or merge approval."
+  },
+  {
+    "name": "status:accepted",
+    "group": "status",
+    "description": "The decision owner accepted it in a recorded comment"
+  },
+  {
+    "name": "status:deferred",
+    "group": "status",
+    "description": "The decision owner deferred it in a recorded comment"
+  },
+  {
+    "name": "status:proposed",
+    "group": "status",
+    "description": "Waiting for the decision named in the status block"
+  }
+]

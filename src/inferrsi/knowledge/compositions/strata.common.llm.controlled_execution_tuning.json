@@ -1,0 +1,187 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Strata expert residency, CPU/PCIe balance and bounded tuning",
+    "summary": "Tune one measured bottleneck while retaining resolved settings, cache state, memory budgets, quality gates and failed trials.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "Niko1221/Strata source snapshot 296b59d2f73c8f04a805df29c2fa97655adace78"
+      ],
+      "conditions": [
+        "Start from an already working engine, model artifacts and target hardware.",
+        "Freeze source/build, model/tokenizer, topology, arrival pattern, output lengths and cache state."
+      ]
+    },
+    "limitations": [
+      "The native calibration routine performs real generation and engine restarts; its decode heuristic is not a quality or service gate.",
+      "Elastic VRAM and batch/MTP interactions are restricted by the actual model/backend path.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "strata",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.controlled_execution_tuning.json",
+        "sha256": "9cd38c9810162f30d6ec2c0a55cc1ee7b4a05dfc1a694042143674657f3e2e2b"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/calibrate.py#L202-L267",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "calibration",
+        "locator": "Lines 202–267. Warmup, PCIe share, draft floor, interleaved comparison and CPU workers."
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py#L236-L802",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "bench",
+        "locator": "Lines 236–260, 783–802. Failed requests, warmup and separate prompt and decode reports."
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/program/batch_groups.hpp#L40-L67",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "grouping",
+        "locator": "Lines 40–67. Group divisibility and serialization of default grouping."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/calibrate.py#L202-L267",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "calibration",
+        "locator": "Lines 202–267. Warmup, PCIe share, draft floor, interleaved comparison and CPU workers."
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py#L236-L802",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "bench",
+        "locator": "Lines 236–260, 783–802. Failed requests, warmup and separate prompt and decode reports."
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/program/batch_groups.hpp#L40-L67",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "grouping",
+        "locator": "Lines 40–67. Group divisibility and serialization of default grouping."
+      }
+    ],
+    "id": "strata.common.llm.controlled_execution_tuning",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/strata/sub-skills/tune-execution/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original",
+          "revision": "sha256:c79ef8441684e9873ccb727e61ea1f62bf880a35d2ebdff09dfec2a5865a201b"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.strata.tune-execution-guide.original",
+          "revision": "sha256:2f32b48d1976070e820d23a6d9afa00e45d4620b380ac03253c9c354f878a56d"
+        },
+        "identity": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.identity",
+          "revision": "sha256:d185977f61a3f0e20349c28b199f4349b239a8e795c831822bf2af539e751351"
+        },
+        "status": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.status",
+          "revision": "sha256:4c8945b68f6847b667f45a08fa1874630b24fb5632db5cdaa1c6a6ca9c658a17"
+        },
+        "summary": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.summary",
+          "revision": "sha256:0451339f5b000b1dc47121315a49d17216226f529eec53ee3d073651382ecdb8"
+        },
+        "translation": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.translation",
+          "revision": "sha256:9e55f9c5fc59895162eb5c4661eb2784f716e8b2b2f77db89f4e9e28b8494a31"
+        },
+        "skill-documents": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.skill-documents",
+          "revision": "sha256:5a36c9105c694e68a97f8e695eb05c9d8252f801ba5be038ffe604057c544d98"
+        },
+        "actions": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:a58255064c55e1b31e39f82f74d06b632f7e5785899e7426a5602124083ef245"
+        },
+        "validation": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.validation",
+          "revision": "sha256:8ee5ea68201cd1ab3267f9c91e2bf1019d4470b79486d7c1dc22b407fad0071f"
+        },
+        "when": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.when",
+          "revision": "sha256:93ffd8a730b1ce3263a6df8d2dd8337ffbaa121bb83bb23820bb1ec7d9fe34e6"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/strata/sub-skills/tune-execution/SKILL.md": "attachment-1"
+  }
+}

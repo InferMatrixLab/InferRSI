@@ -1,0 +1,202 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "TensorRT-LLM disaggregation trades phase interference for KV transfer",
+    "summary": "Separate prefill and decode resources when workload interference dominates the added transfer, queueing and layout-conversion costs.",
+    "applicability": {
+      "hardware": [
+        "Separate NVIDIA GPU resources with a qualified KV transport such as RDMA or NVLink"
+      ],
+      "software": [
+        "NVIDIA/TensorRT-LLM at c9b18eefa731dc59b0091bdfff6d890aa9d1e98e; later revisions need reinspection"
+      ],
+      "conditions": [
+        "Serving workload has measured prefill/decode interference and compatible KV layouts"
+      ]
+    },
+    "limitations": [
+      "No numeric speedup or cost reduction is transferable from architecture alone.",
+      "Short prompts, weak interconnects or imbalanced pools can make disaggregation slower.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "tensorrt_llm",
+    "backend": "cuda",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/tensorrt_llm.cuda.llm.prefill_decode_disaggregation.json",
+        "sha256": "9aafee705e1df3c86c199e2271efd1710c4ea45a6da97f29b06fc227decf9e53"
+      },
+      {
+        "url": "https://github.com/NVIDIA/TensorRT-LLM/blob/c9b18eefa731dc59b0091bdfff6d890aa9d1e98e/docs/source/features/disagg-serving.md",
+        "type": "technical_document",
+        "commit": "c9b18eefa731dc59b0091bdfff6d890aa9d1e98e",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "8b86780c4896ef07c597ec7ab0266fb491030f1d5cdc02adfe2db260973c39d8",
+        "id": "disaggregation",
+        "locator": "Disaggregated serving lines 39–48, 65–78, 379 and 402. Worker pools, transfer overlap, layout mapping and limitations."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/NVIDIA/TensorRT-LLM/blob/c9b18eefa731dc59b0091bdfff6d890aa9d1e98e/docs/source/features/disagg-serving.md",
+        "type": "technical_document",
+        "commit": "c9b18eefa731dc59b0091bdfff6d890aa9d1e98e",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "8b86780c4896ef07c597ec7ab0266fb491030f1d5cdc02adfe2db260973c39d8",
+        "id": "disaggregation",
+        "locator": "Disaggregated serving lines 39–48, 65–78, 379 and 402. Worker pools, transfer overlap, layout mapping and limitations."
+      }
+    ],
+    "id": "tensorrt_llm.cuda.llm.prefill_decode_disaggregation.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/tensorrt_llm.cuda.llm.prefill_decode_disaggregation.json",
+        "byte_range": [
+          0,
+          4964
+        ],
+        "sha256": "9aafee705e1df3c86c199e2271efd1710c4ea45a6da97f29b06fc227decf9e53"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/tier",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        376
+      ],
+      "sha256": "b3f024e64a1c8a08c007a6eb4a5bd22674359f6d7d064bb2a1dd0685a3017af4"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        529,
+        626
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        380,
+        525
+      ],
+      "sha256": "f43e9733ed1ef0f658d9e5de8208e174b305791eea02b8cbb6d2ed28cac11dc2"
+    },
+    "claim-worker-pools": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        1921,
+        2652
+      ],
+      "sha256": "0472257600ba377938ef7e047869b0d3a0b58070fcb28f740b3c0b12e6ddb03f"
+    },
+    "claim-kv-exchange": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        2658,
+        3444
+      ],
+      "sha256": "7383176735a00bae8feccab48975ee9245618e4f918e8339f8b95c9756866e7e"
+    },
+    "transfer": {
+      "layer": "L1",
+      "pointers": [
+        "/downstream_impact"
+      ],
+      "byte_range": [
+        3452,
+        3743
+      ],
+      "sha256": "536b9cc84f7c418f3491a8b8fc75df201f62ef14588ba3b13e55b2585e6a2ec2"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        3747,
+        4676
+      ],
+      "sha256": "35391dd4ba0da0435291105df541038af4c059936553fddcc05af34b8935cddd"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        4680,
+        4961
+      ],
+      "sha256": "6a097ed4221da2f97ab359a74c8c130006023e0974a5d52a3ec9c5d708f30f43"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        630,
+        1901
+      ],
+      "sha256": "11dabe91f37b90fd1a7aeb7e13ec8577bcd6630f8535a0b4e44f4e49c35f8f56"
+    }
+  }
+}

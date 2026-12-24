@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"><defs>
+    <linearGradient id="whip-meme-dark" x1="5%" y1="65%" x2="95%" y2="5%">
+      <stop offset="0%" stop-color="#131c3d"/><stop offset="48%" stop-color="#14b8a6"/><stop offset="100%" stop-color="#c4b5fd"/>
+    </linearGradient>
+    <linearGradient id="bow-meme-dark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#14b8a6"/><stop offset="100%" stop-color="#7c3aed"/>
+    </linearGradient></defs><rect width="256" height="256" rx="48" fill="#0c121c"/><g transform="translate(6.40,6.40) scale(0.95)"><g transform="translate(-6,-6)">
+    
+        <path d="M 36 148 L 28 76 C 27 68 36 67 38 76 L 45 144 Z" fill="#fff" stroke="#fff" stroke-width="15" stroke-linejoin="round"/>
+        <path d="M 38 148 C 52 150, 65 156, 74 165 C 68 175, 65 185, 71 195 L 174 195 C 178 171, 173 144, 160 125 C 163 102, 146 82, 119 78 L 113 64 C 110 58, 104 59, 100 65 L 93 75 L 85 65 C 81 60, 74 62, 74 69 L 72 86 C 58 98, 55 120, 65 137 C 56 141, 47 145, 38 148 Z" fill="#fff" stroke="#fff" stroke-width="15" stroke-linejoin="round"/>
+    <path d="M 32 74 C 58 26, 152 14, 177 40 C 194 58, 170 80, 150 69 C 138 62, 142 47, 157 48 C 170 49, 180 58, 183 69"
+          fill="none" stroke="url(#whip-meme-dark)" stroke-width="6.4" stroke-linecap="round"/>
+    <path d="M 173 64 L 184 72 L 188 59" fill="none" stroke="#c4b5fd" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 194 42 L 203 36 M 198 54 L 208 54" stroke="#69e5cd" stroke-width="3.4" stroke-linecap="round"/>
+    <path d="M 36 148 L 28 76 C 27 69 35 68 37 76 L 44 144 Z" fill="#fff" stroke="#131c3d" stroke-width="5.6" stroke-linejoin="round"/>
+    <path d="M 38 148 C 52 150, 65 156, 74 165 C 68 175, 65 185, 71 195 L 174 195 C 178 171, 173 144, 160 125 C 163 102, 146 82, 119 78 L 113 64 C 110 58, 104 59, 100 65 L 93 75 L 85 65 C 81 60, 74 62, 74 69 L 72 86 C 58 98, 55 120, 65 137 C 56 141, 47 145, 38 148 Z" fill="#fff" stroke="#131c3d" stroke-width="6.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 66 138 C 74 146, 85 150, 94 150" fill="none" stroke="#131c3d" stroke-width="5.2" stroke-linecap="round"/>
+    <ellipse cx="97" cy="112" rx="7.6" ry="13.5" transform="rotate(-12 97 112)" fill="#131c3d"/>
+    <ellipse cx="129" cy="108" rx="7.2" ry="12.6" transform="rotate(-9 129 108)" fill="#131c3d"/>
+    <circle cx="95" cy="106" r="2.3" fill="#fff"/><circle cx="127" cy="103" r="2.2" fill="#fff"/>
+    <path d="M 107 125 L 125 122 L 119 142 Z" fill="#fff" stroke="#131c3d" stroke-width="5.0" stroke-linejoin="round"/>
+    <path d="M 111 158 L 98 151 L 98 167 Z M 113 158 L 126 150 L 126 166 Z" fill="url(#bow-meme-dark)" stroke="#131c3d" stroke-width="3.6" stroke-linejoin="round"/>
+    <circle cx="112" cy="158" r="4.0" fill="#131c3d"/>
+    <path d="M 136 184 C 139 166, 145 152, 152 148 C 152 162, 150 175, 159 182" fill="none" stroke="#131c3d" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 79 194 C 75 181, 88 172, 100 177 C 107 181, 108 189, 103 194" fill="#fff" stroke="#131c3d" stroke-width="5.6" stroke-linecap="round"/>
+    <g transform="translate(170.35,129.06) scale(0.33)">
+    
+        <path d="M 36 148 L 28 76 C 27 68 36 67 38 76 L 45 144 Z" fill="#fff" stroke="#fff" stroke-width="15" stroke-linejoin="round"/>
+        <path d="M 38 148 C 52 150, 65 156, 74 165 C 68 175, 65 185, 71 195 L 174 195 C 178 171, 173 144, 160 125 C 163 102, 146 82, 119 78 L 113 64 C 110 58, 104 59, 100 65 L 93 75 L 85 65 C 81 60, 74 62, 74 69 L 72 86 C 58 98, 55 120, 65 137 C 56 141, 47 145, 38 148 Z" fill="#fff" stroke="#fff" stroke-width="15" stroke-linejoin="round"/>
+    <path d="M 32 74 C 58 26, 152 14, 177 40 C 194 58, 170 80, 150 69 C 138 62, 142 47, 157 48 C 170 49, 180 58, 183 69"
+          fill="none" stroke="url(#whip-meme-dark)" stroke-width="6.4" stroke-linecap="round"/>
+    <path d="M 173 64 L 184 72 L 188 59" fill="none" stroke="#69e5cd" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 194 42 L 203 36 M 198 54 L 208 54" stroke="#c4b5fd" stroke-width="3.4" stroke-linecap="round"/>
+    <path d="M 36 148 L 28 76 C 27 69 35 68 37 76 L 44 144 Z" fill="#fff" stroke="#131c3d" stroke-width="5.6" stroke-linejoin="round"/>
+    <path d="M 38 148 C 52 150, 65 156, 74 165 C 68 175, 65 185, 71 195 L 174 195 C 178 171, 173 144, 160 125 C 163 102, 146 82, 119 78 L 113 64 C 110 58, 104 59, 100 65 L 93 75 L 85 65 C 81 60, 74 62, 74 69 L 72 86 C 58 98, 55 120, 65 137 C 56 141, 47 145, 38 148 Z" fill="#fff" stroke="#131c3d" stroke-width="6.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 66 138 C 74 146, 85 150, 94 150" fill="none" stroke="#131c3d" stroke-width="5.2" stroke-linecap="round"/>
+    <ellipse cx="97" cy="112" rx="7.6" ry="13.5" transform="rotate(-12 97 112)" fill="#131c3d"/>
+    <ellipse cx="129" cy="108" rx="7.2" ry="12.6" transform="rotate(-9 129 108)" fill="#131c3d"/>
+    <circle cx="95" cy="106" r="2.3" fill="#fff"/><circle cx="127" cy="103" r="2.2" fill="#fff"/>
+    <path d="M 107 125 L 125 122 L 119 142 Z" fill="#fff" stroke="#131c3d" stroke-width="5.0" stroke-linejoin="round"/>
+    <path d="M 111 158 L 98 151 L 98 167 Z M 113 158 L 126 150 L 126 166 Z" fill="url(#bow-meme-dark)" stroke="#131c3d" stroke-width="3.6" stroke-linejoin="round"/>
+    <circle cx="112" cy="158" r="4.0" fill="#131c3d"/>
+    <path d="M 136 184 C 139 166, 145 152, 152 148 C 152 162, 150 175, 159 182" fill="none" stroke="#131c3d" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 79 194 C 75 181, 88 172, 100 177 C 107 181, 108 189, 103 194" fill="#fff" stroke="#131c3d" stroke-width="5.6" stroke-linecap="round"/>
+    <g transform="translate(170.35,129.06) scale(0.33)">
+    
+        <path d="M 36 148 L 28 76 C 27 68 36 67 38 76 L 45 144 Z" fill="#fff" stroke="#fff" stroke-width="15" stroke-linejoin="round"/>
+        <path d="M 38 148 C 52 150, 65 156, 74 165 C 68 175, 65 185, 71 195 L 174 195 C 178 171, 173 144, 160 125 C 163 102, 146 82, 119 78 L 113 64 C 110 58, 104 59, 100 65 L 93 75 L 85 65 C 81 60, 74 62, 74 69 L 72 86 C 58 98, 55 120, 65 137 C 56 141, 47 145, 38 148 Z" fill="#fff" stroke="#fff" stroke-width="15" stroke-linejoin="round"/>
+    <path d="M 32 74 C 58 26, 152 14, 177 40 C 194 58, 170 80, 150 69 C 138 62, 142 47, 157 48 C 170 49, 180 58, 183 69"
+          fill="none" stroke="url(#whip-meme-dark)" stroke-width="6.4" stroke-linecap="round"/>
+    <path d="M 173 64 L 184 72 L 188 59" fill="none" stroke="#c4b5fd" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 194 42 L 203 36 M 198 54 L 208 54" stroke="#69e5cd" stroke-width="3.4" stroke-linecap="round"/>
+    <path d="M 36 148 L 28 76 C 27 69 35 68 37 76 L 44 144 Z" fill="#fff" stroke="#131c3d" stroke-width="5.6" stroke-linejoin="round"/>
+    <path d="M 38 148 C 52 150, 65 156, 74 165 C 68 175, 65 185, 71 195 L 174 195 C 178 171, 173 144, 160 125 C 163 102, 146 82, 119 78 L 113 64 C 110 58, 104 59, 100 65 L 93 75 L 85 65 C 81 60, 74 62, 74 69 L 72 86 C 58 98, 55 120, 65 137 C 56 141, 47 145, 38 148 Z" fill="#fff" stroke="#131c3d" stroke-width="6.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 66 138 C 74 146, 85 150, 94 150" fill="none" stroke="#131c3d" stroke-width="5.2" stroke-linecap="round"/>
+    <ellipse cx="97" cy="112" rx="7.6" ry="13.5" transform="rotate(-12 97 112)" fill="#131c3d"/>
+    <ellipse cx="129" cy="108" rx="7.2" ry="12.6" transform="rotate(-9 129 108)" fill="#131c3d"/>
+    <circle cx="95" cy="106" r="2.3" fill="#fff"/><circle cx="127" cy="103" r="2.2" fill="#fff"/>
+    <path d="M 107 125 L 125 122 L 119 142 Z" fill="#fff" stroke="#131c3d" stroke-width="5.0" stroke-linejoin="round"/>
+    <path d="M 111 158 L 98 151 L 98 167 Z M 113 158 L 126 150 L 126 166 Z" fill="url(#bow-meme-dark)" stroke="#131c3d" stroke-width="3.6" stroke-linejoin="round"/>
+    <circle cx="112" cy="158" r="4.0" fill="#131c3d"/>
+    <path d="M 136 184 C 139 166, 145 152, 152 148 C 152 162, 150 175, 159 182" fill="none" stroke="#131c3d" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 79 194 C 75 181, 88 172, 100 177 C 107 181, 108 189, 103 194" fill="#fff" stroke="#131c3d" stroke-width="5.6" stroke-linecap="round"/>
+    <g transform="translate(170.35,129.06) scale(0.33)">
+    
+        <path d="M 36 148 L 28 76 C 27 68 36 67 38 76 L 45 144 Z" fill="#fff" stroke="#fff" stroke-width="15" stroke-linejoin="round"/>
+        <path d="M 38 148 C 52 150, 65 156, 74 165 C 68 175, 65 185, 71 195 L 174 195 C 178 171, 173 144, 160 125 C 163 102, 146 82, 119 78 L 113 64 C 110 58, 104 59, 100 65 L 93 75 L 85 65 C 81 60, 74 62, 74 69 L 72 86 C 58 98, 55 120, 65 137 C 56 141, 47 145, 38 148 Z" fill="#fff" stroke="#fff" stroke-width="15" stroke-linejoin="round"/>
+    <path d="M 32 74 C 58 26, 152 14, 177 40 C 194 58, 170 80, 150 69 C 138 62, 142 47, 157 48 C 170 49, 180 58, 183 69"
+          fill="none" stroke="url(#whip-meme-dark)" stroke-width="6.4" stroke-linecap="round"/>
+    <path d="M 173 64 L 184 72 L 188 59" fill="none" stroke="#69e5cd" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 194 42 L 203 36 M 198 54 L 208 54" stroke="#c4b5fd" stroke-width="3.4" stroke-linecap="round"/>
+    <path d="M 36 148 L 28 76 C 27 69 35 68 37 76 L 44 144 Z" fill="#fff" stroke="#131c3d" stroke-width="5.6" stroke-linejoin="round"/>
+    <path d="M 38 148 C 52 150, 65 156, 74 165 C 68 175, 65 185, 71 195 L 174 195 C 178 171, 173 144, 160 125 C 163 102, 146 82, 119 78 L 113 64 C 110 58, 104 59, 100 65 L 93 75 L 85 65 C 81 60, 74 62, 74 69 L 72 86 C 58 98, 55 120, 65 137 C 56 141, 47 145, 38 148 Z" fill="#fff" stroke="#131c3d" stroke-width="6.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 66 138 C 74 146, 85 150, 94 150" fill="none" stroke="#131c3d" stroke-width="5.2" stroke-linecap="round"/>
+    <ellipse cx="97" cy="112" rx="7.6" ry="13.5" transform="rotate(-12 97 112)" fill="#131c3d"/>
+    <ellipse cx="129" cy="108" rx="7.2" ry="12.6" transform="rotate(-9 129 108)" fill="#131c3d"/>
+    <circle cx="95" cy="106" r="2.3" fill="#fff"/><circle cx="127" cy="103" r="2.2" fill="#fff"/>
+    <path d="M 107 125 L 125 122 L 119 142 Z" fill="#fff" stroke="#131c3d" stroke-width="5.0" stroke-linejoin="round"/>
+    <path d="M 111 158 L 98 151 L 98 167 Z M 113 158 L 126 150 L 126 166 Z" fill="url(#bow-meme-dark)" stroke="#131c3d" stroke-width="3.6" stroke-linejoin="round"/>
+    <circle cx="112" cy="158" r="4.0" fill="#131c3d"/>
+    <path d="M 136 184 C 139 166, 145 152, 152 148 C 152 162, 150 175, 159 182" fill="none" stroke="#131c3d" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M 79 194 C 75 181, 88 172, 100 177 C 107 181, 108 189, 103 194" fill="#fff" stroke="#131c3d" stroke-width="5.6" stroke-linecap="round"/>
+    </g></g></g></g>
+        <text x="124" y="240" text-anchor="end" font-family="'Noto Sans CJK SC', Lato, sans-serif" font-size="21" font-weight="800" fill="#eef4fc">快优化啊！</text>
+        <text x="128" y="240" text-anchor="start" font-family="Lato, sans-serif" font-size="22" font-weight="900" fill="#69e5cd">InferRSI</text></g></svg>

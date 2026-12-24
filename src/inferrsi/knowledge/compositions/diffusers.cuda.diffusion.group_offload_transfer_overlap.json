@@ -1,0 +1,171 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Diffusers group offload exchanges VRAM for host memory and transfer scheduling",
+    "summary": "Group/leaf offload and asynchronous prefetch offer different memory-latency tradeoffs; hook compatibility and host allocation must be evaluated.",
+    "applicability": {
+      "hardware": [
+        "CUDA GPU with asynchronous transfer streams, sufficient CPU memory and measured host-device bandwidth"
+      ],
+      "software": [
+        "huggingface/diffusers at efe46a5b177af67c64b3666da8ddddac7ee12163; later revisions need reinspection"
+      ],
+      "conditions": [
+        "The model supports the relevant group-offload hooks and its forward device casts do not conflict with them"
+      ]
+    },
+    "limitations": [
+      "The source warns about weight-dependent input device casting and a tiled-VAE warmup requirement; warmup belongs in preparation, not a substituted readiness response.",
+      "Insufficient CPU RAM or transfer bandwidth can erase latency gains.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "diffusers",
+    "backend": "cuda",
+    "scenario": "diffusion.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/diffusers.cuda.diffusion.group_offload_transfer_overlap.json",
+        "sha256": "ce4f81940572aae8d6dcb6202f6976fcb0ec61707f11e98bf3cccbc5141904c3"
+      },
+      {
+        "url": "https://github.com/huggingface/diffusers/blob/efe46a5b177af67c64b3666da8ddddac7ee12163/docs/source/en/optimization/memory.md",
+        "type": "technical_document",
+        "commit": "efe46a5b177af67c64b3666da8ddddac7ee12163",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "fb390aac843bb8b53273f9584832b69299cacc7a805d07552598c017e7d1bae6",
+        "id": "offload",
+        "locator": "Group offloading, lines 287–299 and 376–389. Block and leaf hooks, streaming, tiled VAE preparation and pinning."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/huggingface/diffusers/blob/efe46a5b177af67c64b3666da8ddddac7ee12163/docs/source/en/optimization/memory.md",
+        "type": "technical_document",
+        "commit": "efe46a5b177af67c64b3666da8ddddac7ee12163",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "fb390aac843bb8b53273f9584832b69299cacc7a805d07552598c017e7d1bae6",
+        "id": "offload",
+        "locator": "Group offloading, lines 287–299 and 376–389. Block and leaf hooks, streaming, tiled VAE preparation and pinning."
+      }
+    ],
+    "id": "diffusers.cuda.diffusion.group_offload_transfer_overlap",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:diffusers.cuda.diffusion.group_offload_transfer_overlap.original",
+          "revision": "sha256:32ed992a856b2acf190aeb9f4ceafe200030f55efb313a173e979a463dfbab66"
+        },
+        "identity": {
+          "ref": "package:diffusers.cuda.diffusion.group_offload_transfer_overlap.original.identity",
+          "revision": "sha256:9e4bf48fa525e4a05fe96ac0d733395dee091283c4273037be2748bb6ae365a9"
+        },
+        "status": {
+          "ref": "package:diffusers.cuda.diffusion.group_offload_transfer_overlap.original.status",
+          "revision": "sha256:3557225dae6bf30adf1a9e8a628840342bd6faf80e99a2d7b0f99b46bdc5aef5"
+        },
+        "summary": {
+          "ref": "package:diffusers.cuda.diffusion.group_offload_transfer_overlap.original.summary",
+          "revision": "sha256:93399ad093754969b0e3f1b5daf99b422e346501cf871e7fe9622aa515159f74"
+        },
+        "claim-prefetch": {
+          "ref": "package:diffusers.cuda.diffusion.group_offload_transfer_overlap.original.claim-prefetch",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:865d2e26131796517f4ab8b64176dd30dc80de9af63eba14d94e709261974783"
+        },
+        "claim-pinning": {
+          "ref": "package:diffusers.cuda.diffusion.group_offload_transfer_overlap.original.claim-pinning",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:8d60e95f62f5bd6f94f7b294248a6cb855d35a10c06193f1671826f16b084993"
+        },
+        "transfer": {
+          "ref": "package:diffusers.cuda.diffusion.group_offload_transfer_overlap.original.transfer",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:17709a9a529faf622302477c4deec26aa2000a825f410830d5fc07babc55af96"
+        },
+        "actions": {
+          "ref": "package:diffusers.cuda.diffusion.group_offload_transfer_overlap.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:2ec31bc8c7a9da3bdc8e7085baab517dbd4bf7aac1b7f68e820afc1aea10cdef"
+        },
+        "validation": {
+          "ref": "package:diffusers.cuda.diffusion.group_offload_transfer_overlap.original.validation",
+          "revision": "sha256:91a4c014ef8bcbab35cee7ca644e8cfbd5daa925b87ff4939c0dc0ee6dcd2416"
+        },
+        "when": {
+          "ref": "package:diffusers.cuda.diffusion.group_offload_transfer_overlap.original.when",
+          "revision": "sha256:283a3bafbc7754121afd32766dd53eb8c8dbaa90ddac42dd8a071ae600343974"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-prefetch",
+            "claim-pinning",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}

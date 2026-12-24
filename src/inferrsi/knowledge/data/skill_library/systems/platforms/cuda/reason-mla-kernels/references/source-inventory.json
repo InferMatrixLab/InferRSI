@@ -1,0 +1,214 @@
+{
+  "schema_version": 1,
+  "inspected_at": "2026-12-06",
+  "empirical_validation": "not_run",
+  "classification_only_not_hardware_validation": true,
+  "cuda_readset_boundary_excludes_ascend_kernels": true,
+  "legacy_hopper_v32_656b_flashmla_commit": "ba89a3466e9470ad08ab39738d4e7bb66989e1e7",
+  "repositories": [
+    {
+      "id": "FMLA",
+      "repository": "https://github.com/deepseek-ai/FlashMLA",
+      "commit": "98cea9223f942d0dac14e19a7151da860207d169",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "notes": "CUDA readset boundary only; csrc/ascend_kernels/ exists upstream at this pin (Ascend 950 / CANN 9.2.0+) and is excluded. Legacy Hopper V3.2 656 B/token commit is ba89a3466e9470ad08ab39738d4e7bb66989e1e7.",
+      "files": [
+        {
+          "path": "LICENSE",
+          "url": "https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/LICENSE",
+          "git_blob": "5c48bdc9f6ef95f725096ff5434012da927b516f",
+          "bytes": 1065,
+          "sha256": "6c73a30c14a2938abaa6afe98ebb19e6d81dac5bd4ace0cb05c61c20afa37b85",
+          "inspection": "MIT license text verified"
+        },
+        {
+          "path": "README.md",
+          "url": "https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/README.md",
+          "git_blob": "c8d81050674da1bfbe03a7b048b1298be3a28a5f",
+          "bytes": 23559,
+          "sha256": "a427d199332121b22a3382f6e4cbed147a5edff6d661047de72b232c4614455c",
+          "inspection": "2026.09.30 breaking-change notice (legacy Hopper commit ba89a346), CUDA 13.2 native cvt.rn.bf16x2 vs 13.1 fallback, ahead-of-time CUDA q_b_proj/wv_proj permutation, --no-build-isolation, and post-build register-spill check (FLASH_MLA_SKIP_REG_SPILL_CHECK=1)"
+        },
+        {
+          "path": "flash_mla/flash_mla_interface.py",
+          "url": "https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/flash_mla/flash_mla_interface.py",
+          "git_blob": "3457a4f39c81e66c78983bef022eb2c7ecd6e138",
+          "bytes": 27248,
+          "sha256": "b76fd87b52f779d779ff87ec4ead156ee54503c5e167043030f526680e682e4d",
+          "inspection": "Lazy FlashMLASchedMeta (unchecked topk_length/extra_topk_length value reuse hazard), ignored block_table/cache_seqlens, pre-encoded indices (-1 only invalid in decode), contiguously valid KV requirement, attn_sink scaling, and flash_mla_sparse_fwd prefill signature"
+        },
+        {
+          "path": "csrc/api/dense_fwd.cpp",
+          "url": "https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/dense_fwd.cpp",
+          "git_blob": "f3762051b68698611c82e74c966406df853590f1",
+          "bytes": 341,
+          "sha256": "754d26bebd8430e1e227891d593f07ec6caffef12c94d3c01da92f51382b285e",
+          "inspection": "CUDA-only dense_prefill_fwd registration mapped to FMHACutlassSM100FwdRun"
+        },
+        {
+          "path": "csrc/api/sparse_decode.cpp",
+          "url": "https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/sparse_decode.cpp",
+          "git_blob": "09bb03bc6270063b47dfd71415609682c93eb0ce",
+          "bytes": 18956,
+          "sha256": "539904ee987867f2e2cf5c86d28aa9dd4e8152f3f15acfcfbb864420995ab743",
+          "inspection": "SM100f gate, enable_split_kv budget gate (L229), h_kv==1/d_qk==512/d_v==512/topk>0 guards, two-level FP4 extra_k_cache checks, stride(1)==bytes_per_token, C++ transpose(lse, 1, 2) (L446), and Head64 vs Head128 impl metadata & tensormap squeeze"
+        },
+        {
+          "path": "csrc/api/sparse_prefill.cpp",
+          "url": "https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/api/sparse_prefill.cpp",
+          "git_blob": "1a289fcb267e27257bcbb7aa68ae1e984b06501d",
+          "bytes": 7182,
+          "sha256": "416cbad55347c520e9c3a619b8eb9012c1d2eb35c23246eb15026bbe1f372ee6",
+          "inspection": "Batchless 3D BF16 sparse prefill, d_qk==512, d_v==512, topk % 64 == 0 guard (bound check on indices skipped), and optional attn_sink/topk_length"
+        },
+        {
+          "path": "csrc/cuda_kernels/kv_cache_format.h",
+          "url": "https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/kv_cache_format.h",
+          "git_blob": "e730426a72f1d1cec4d063c834a479c541b2c299",
+          "bytes": 3001,
+          "sha256": "c0261db900fc6e88dac66e5e63c3cbf357c7d02d9e7aaf1bffac9b027e5f03cd",
+          "inspection": "DeepSeek-V4.1 SM100 528 B FP8 (V41) and 288 B FP4 (V41_FP4) formats, asymmetric 2-CTA KVCachePart scale loading, is_valid_kv_format_pair"
+        },
+        {
+          "path": "csrc/cuda_kernels/smxx/decode/get_decoding_sched_meta/get_decoding_sched_meta.cu",
+          "url": "https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/smxx/decode/get_decoding_sched_meta/get_decoding_sched_meta.cu",
+          "git_blob": "2307c47f3dbd731510eae2ada4f9a502e67eb420",
+          "bytes": 6990,
+          "sha256": "3f1486182d65781dd351d24e402285f961055dd0674f5ada37dd23d5a0cd9287",
+          "inspection": "Single-warp <<<1,32,(4*b+1)*sizeof(int)>>> greedy split-KV planner, cur_s_k==0->1 clamp, primary block alignment before extra_topk, and KU_TRAP_ONLY_DEVICE_ASSERT completeness guard"
+        },
+        {
+          "path": "csrc/cuda_kernels/smxx/decode/combine/combine.cu",
+          "url": "https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/csrc/cuda_kernels/smxx/decode/combine/combine.cu",
+          "git_blob": "e112b4d2704455c025756e861b9520a8debe9c69",
+          "bytes": 10554,
+          "sha256": "26588ddb482bcd3636088b2615b17ed1b1d4838766f495a1f7abedcbb12866af",
+          "inspection": "cudaGridDependencySynchronize() PDL wait, non-__ldg float4 load (L97 incompatible with PDL), and partial-LSE reduction"
+        },
+        {
+          "path": "docs/20250929-hopper-fp8-sparse-deep-dive.md",
+          "url": "https://github.com/deepseek-ai/FlashMLA/blob/98cea9223f942d0dac14e19a7151da860207d169/docs/20250929-hopper-fp8-sparse-deep-dive.md",
+          "git_blob": "cf3c166ac913916ebf48707d65d9c7d384dd198f",
+          "bytes": 7259,
+          "sha256": "98352896c7b0bb5e7b1007604922d9164a11db6d7e3ffeaec692f262b63c6891",
+          "inspection": "Historical legacy V3.2 Hopper 656 B/token fp8_ds_mla analysis (~50 cyc dequant vs ~34 cyc MMA, 2-CTA DSM crossover via st.async)"
+        }
+      ]
+    },
+    {
+      "id": "FI",
+      "repository": "https://github.com/flashinfer-ai/flashinfer",
+      "commit": "e50e8b05f39ba231a03d93dbf38dd8b60a53d591",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE",
+      "files": [
+        {
+          "path": "LICENSE",
+          "url": "https://github.com/flashinfer-ai/flashinfer/blob/e50e8b05f39ba231a03d93dbf38dd8b60a53d591/LICENSE",
+          "git_blob": "31b8706f4b3d85ae00f84df8e9a8f306a570ccb9",
+          "bytes": 12456,
+          "sha256": "dc0db549d8bce24355964e74f56f4709819ffc3549618af3f2595ae2833f5a9c",
+          "inspection": "Apache-2.0 license text verified"
+        },
+        {
+          "path": "flashinfer/mla/_batch_mla/_auto_policy.py",
+          "url": "https://github.com/flashinfer-ai/flashinfer/blob/e50e8b05f39ba231a03d93dbf38dd8b60a53d591/flashinfer/mla/_batch_mla/_auto_policy.py",
+          "git_blob": "1ab7373264be30395a9d8dc623956b1140a44f0d",
+          "bytes": 30192,
+          "sha256": "ddfb001bca4cf2d0bb7efdbc3f8ba9be061611336d08b696a3d68f6b44721fb9",
+          "inspection": "9-backend auto candidate list, CSR pre-validation, experimental env gate, CUDA-graph _previous_backend_name lock, SM100 eager work crossovers keeping fa2 ahead, and SM107 Rubin MTP heuristics"
+        },
+        {
+          "path": "flashinfer/mla/_batch_mla/_planning.py",
+          "url": "https://github.com/flashinfer-ai/flashinfer/blob/e50e8b05f39ba231a03d93dbf38dd8b60a53d591/flashinfer/mla/_batch_mla/_planning.py",
+          "git_blob": "38edcc530bd3b9e908831de000b13832abb4a47b",
+          "bytes": 33053,
+          "sha256": "f26cc046a96bb559ef8832895f93e0ced589fed772fe096d361a8569d7330167",
+          "inspection": "Rank-1 contiguous int32 nondecreasing indptr and canonical CSR batch validation before backend eligibility checks"
+        },
+        {
+          "path": "flashinfer/mla/_batch_mla/_contracts.py",
+          "url": "https://github.com/flashinfer-ai/flashinfer/blob/e50e8b05f39ba231a03d93dbf38dd8b60a53d591/flashinfer/mla/_batch_mla/_contracts.py",
+          "git_blob": "712f1e77265994b34a4da81389b9e7a26d5bb5e6",
+          "bytes": 18752,
+          "sha256": "a6d4084fd2ab869309f3cd96f9153d3cf3409c4a12dac20e76bd3cbdc8088c31",
+          "inspection": "MLAPlanMetadata structural input kinds and adjacent last-dim view helpers"
+        },
+        {
+          "path": "flashinfer/mla/_batch_mla/_backends/_capabilities.py",
+          "url": "https://github.com/flashinfer-ai/flashinfer/blob/e50e8b05f39ba231a03d93dbf38dd8b60a53d591/flashinfer/mla/_batch_mla/_backends/_capabilities.py",
+          "git_blob": "30860d10d9f521dec0339607821e9c44f1c9e8f1",
+          "bytes": 4061,
+          "sha256": "314ddafafbe764b5ba5dfbc084c4bf13eafcda498b31f543379ce6bd699ec974",
+          "inspection": "Declarative MLAPlanCapabilities rejection guards (L63-L128), including supports_skip_softmax_with_lse (L107-L115), packed vs independent-split views, enable_pdl, and sinks"
+        },
+        {
+          "path": "flashinfer/mla/_batch_mla/_decode_fp8_sm90.py",
+          "url": "https://github.com/flashinfer-ai/flashinfer/blob/e50e8b05f39ba231a03d93dbf38dd8b60a53d591/flashinfer/mla/_batch_mla/_decode_fp8_sm90.py",
+          "git_blob": "5a6ab0c61acbfc0a142e47031b876d9e78b1e8f8",
+          "bytes": 40703,
+          "sha256": "d16867c28606a0b33715167b6c79b6ca4755240c1b9c3fe39e1a4c6a5fd6f17b",
+          "inspection": "SM90 all-FP8 QxKV paged decode fail-closed envelope (8 heads, 512+64 576 B, Page64, uniform q_len<=6, batch<=128, kv_len<=262144), kill switch, and CUDA-graph replan stability/invalidation/rollback"
+        },
+        {
+          "path": "flashinfer/mla/_sparse_mla_sm90.py",
+          "url": "https://github.com/flashinfer-ai/flashinfer/blob/e50e8b05f39ba231a03d93dbf38dd8b60a53d591/flashinfer/mla/_sparse_mla_sm90.py",
+          "git_blob": "1a0d353631642fd943a5478d20575ee9879e8e57",
+          "bytes": 33799,
+          "sha256": "fc77ac3c0d892f34d8d93760fab65a32f1efe3249d452b2e9846f0213b86e1ec",
+          "inspection": "Active SM90 token-level top-k DSA 656 B/token fp8_ds_mla runtime guards (8 heads, 512+64, Page64, topk=2048, _MAX_NQ=64), allowlist, and FLASHINFER_SPECIALIZED_KERNEL_DISABLE kill switch"
+        },
+        {
+          "path": "flashinfer/mla_kv_pack.py",
+          "url": "https://github.com/flashinfer-ai/flashinfer/blob/e50e8b05f39ba231a03d93dbf38dd8b60a53d591/flashinfer/mla_kv_pack.py",
+          "git_blob": "6601233e215934b02f145c576d1d934dfadb9b46",
+          "bytes": 28782,
+          "sha256": "ed21e651e3a75b65b6e946b9c8421cbe84f216fd4779ee7c072156d5dfc53b89",
+          "inspection": "Fused FP8 MLA KV packing (NOPE_DIM=128, ROPE_DIM=64, V_DIM=128), specialized (>=SM100, auto pick at 12 local heads) vs cake (sm_100a/sm_103a)"
+        }
+      ]
+    },
+    {
+      "id": "CUTLASS",
+      "repository": "https://github.com/NVIDIA/cutlass",
+      "commit": "fec108a57c92430cf2802ca970302ba12fe01e5d",
+      "license": "BSD-3-Clause",
+      "license_file": "LICENSE.txt",
+      "files": [
+        {
+          "path": "LICENSE.txt",
+          "url": "https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/LICENSE.txt",
+          "git_blob": "529e39ad3130b633771ac8e8a6816e3add0a0d1a",
+          "bytes": 2217,
+          "sha256": "4487183416eb822a8c564d45fa2b20c78cb338687eeb8b5b896224efe19df68d",
+          "inspection": "BSD-3-Clause license text verified"
+        },
+        {
+          "path": "examples/77_blackwell_fmha/77_blackwell_mla.cu",
+          "url": "https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/examples/77_blackwell_fmha/77_blackwell_mla.cu",
+          "git_blob": "e14360802cd08511b8557502908ee23c0e4b5590",
+          "bytes": 29108,
+          "sha256": "3251aae6da169ccc834a92c6fad4b8266269e721620143a173985d161a703178",
+          "inspection": "SM100 MLA example options (CPASYNC page default, split_kv, is_var_split_kv, max_split_kv=16, is_fused_reduction)"
+        },
+        {
+          "path": "examples/77_blackwell_fmha/kernel/sm100_mla_tile_scheduler.hpp",
+          "url": "https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/examples/77_blackwell_fmha/kernel/sm100_mla_tile_scheduler.hpp",
+          "git_blob": "48de63c3c2360055b82b4ca70ecf07c73539d804",
+          "bytes": 5472,
+          "sha256": "b1a3594aea5feb5da7eecc03288df3a2eac4ba642bf0d58f94b57f7c2cbaf77e",
+          "inspection": "Sm100MlaIndividualTileScheduler and Sm100MlaPersistentTileScheduler (sm_count <= 1 or sm_count % size<0>(cluster_shape) != 0 fallback)"
+        },
+        {
+          "path": "examples/77_blackwell_fmha/kernel/sm100_fmha_mla_reduction.hpp",
+          "url": "https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/examples/77_blackwell_fmha/kernel/sm100_fmha_mla_reduction.hpp",
+          "git_blob": "91eb426c2f971d97d71807417214cc65cbc59753",
+          "bytes": 7755,
+          "sha256": "b459dc551d4e2c48c32e44ce6f959604fcacca0250c97bb3a371c022be7294a1",
+          "inspection": "Sm100FmhaMlaReductionKernel (MaxThreadsPerBlock=128, kHeadDimLatent % 128 == 0, variable ptr_split_kv support)"
+        }
+      ]
+    }
+  ]
+}

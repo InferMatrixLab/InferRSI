@@ -1,0 +1,172 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "lazy-evaluation-stream-lifetimes",
+    "kind": "skill",
+    "entrypoint": "systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md",
+    "title": "Diagnose MLX lazy evaluation, cross-stream ordering and array-buffer lifetimes when timing, memory use or asynchronous results disagree with expectations.",
+    "origin": [
+      "external"
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md",
+        "sha256": "2545b8694a7b1a2ad30f1c95529b177b4117695e0b55fd748c3599975561f19a"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/ml-explore/mlx",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "paths": [
+          "mlx/ops.cpp",
+          "mlx/transforms.cpp",
+          "mlx/array.cpp",
+          "mlx/backend/cpu/eval.cpp",
+          "mlx/backend/metal/eval.cpp",
+          "mlx/backend/cuda/eval.cpp",
+          "python/src/transforms.cpp",
+          "python/tests/test_eval.py",
+          "LICENSE",
+          "mlx/scheduler.cpp",
+          "python/tests/test_memory.py",
+          "CMakeLists.txt",
+          "setup.py",
+          "python/tests/test_device.py",
+          "python/tests/mlx_tests.py",
+          ".github/workflows/build_and_test.yml"
+        ],
+        "readset": "references/source-map.md",
+        "revision_precision": "full"
+      }
+    ],
+    "applicability": {
+      "scope": "MLX evaluation/stream/buffer diagnosis at the pinned implementation; qualify the actual backend separately.",
+      "prerequisites": "Access to the pinned MLX execution/lifetime contract and a bounded reproduction with an identified evaluation/read boundary; device-dependent conclusions need the actual selected backend.",
+      "input_contract": "MLX revision/build, backend/device, Python/C++ entry, array shapes/dtypes, primitive streams, evaluation/read boundary and transformation context; timing needs warmup/work boundaries, while memory needs live references, in-flight buffers, allocator cache and synchronized observations.",
+      "produced_artifact": "A producer/evaluation/dependency-wait/backend/availability-cleanup trace, ownership table, observed symptom and one discriminating check with build-bound actual evidence status.",
+      "failure_modes": "Timing graph construction or submission as execution, assuming evaluated means completed, synchronizing only the default stream, or treating graph detachment/Python deletion as reusable storage can misdiagnose time or memory.",
+      "refusal_point": "Stop when the trace answers the question; if the required backend is absent, retain the source-supported diagnosis and exact runtime gap rather than substituting CPU import success."
+    },
+    "state": "candidate",
+    "limitations": [
+      "Source-derived candidate; no local native-backend, model, service or efficacy validation.",
+      "Static content checks do not promote this candidate or establish installed API conformance.",
+      "Checkout-only local skill; no automatic execution or promotion.",
+      "Only declared references are required; other cross-skill links are navigation.",
+      "Historical revisions require a matching checkout or a retained store."
+    ],
+    "attribution": [
+      {
+        "type": "git",
+        "url": "https://github.com/ml-explore/mlx",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "paths": [
+          "mlx/ops.cpp",
+          "mlx/transforms.cpp",
+          "mlx/array.cpp",
+          "mlx/backend/cpu/eval.cpp",
+          "mlx/backend/metal/eval.cpp",
+          "mlx/backend/cuda/eval.cpp",
+          "python/src/transforms.cpp",
+          "python/tests/test_eval.py",
+          "LICENSE",
+          "mlx/scheduler.cpp",
+          "python/tests/test_memory.py",
+          "CMakeLists.txt",
+          "setup.py",
+          "python/tests/test_device.py",
+          "python/tests/mlx_tests.py",
+          ".github/workflows/build_and_test.yml"
+        ],
+        "readset": "references/source-map.md"
+      }
+    ],
+    "empirical_validation": "not_run",
+    "required_resources": [
+      "systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md",
+      "systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/references/execution-lifetime.md",
+      "systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/references/source-map.md",
+      "systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/references/validation.md"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "navigation": {
+          "ref": "checkout:lazy-evaluation-stream-lifetimes.original.navigation",
+          "revision": "sha256:367797fee30d24716b0586cb1fe23df952bccf69aa4d2f37278af51b6e49f046"
+        },
+        "decision": {
+          "ref": "checkout:lazy-evaluation-stream-lifetimes.original.decision",
+          "revision": "sha256:a2ab9dc995369c541a058b0f69b39bb417f7a1f2a6dcdf0ebdbcaafbec184506"
+        },
+        "procedure": {
+          "ref": "checkout:lazy-evaluation-stream-lifetimes.original.procedure",
+          "revision": "sha256:9edbeee8ce2f29001cdf920b6fd837288d95391675ae88759c0ebb646e46f67d",
+          "requires": [
+            "decision"
+          ]
+        },
+        "original": {
+          "ref": "checkout:lazy-evaluation-stream-lifetimes.original",
+          "revision": "sha256:c45711dd4e834af5efdad1623574c75db7b742dbb7b8dd957321f60022afc261"
+        },
+        "execution-lifetime": {
+          "ref": "checkout:lazy-evaluation-stream-lifetimes.execution-lifetime",
+          "revision": "sha256:bf13798c35f569f3243502aab2cc7beac5a6387c88f4513fbd056458871106b3"
+        },
+        "source-map": {
+          "ref": "checkout:lazy-evaluation-stream-lifetimes.source-map",
+          "revision": "sha256:548454dc5024e3099ebd9a99c21a759da9b2284b71c3fd0490941fdc5cc40fd6"
+        },
+        "validation": {
+          "ref": "checkout:lazy-evaluation-stream-lifetimes.validation",
+          "revision": "sha256:86debf4a2e20c9e45be90b1cf8762edda055f94bdca11a3c6ced104366c72d34"
+        }
+      },
+      "routes": {
+        "navigation": {
+          "layer": "L0",
+          "required": [
+            "navigation"
+          ]
+        },
+        "decision": {
+          "layer": "L1",
+          "required": [
+            "decision"
+          ]
+        },
+        "procedure": {
+          "layer": "L2",
+          "required": [
+            "procedure"
+          ]
+        },
+        "originals": {
+          "layer": "L3",
+          "required": [
+            "original",
+            "execution-lifetime",
+            "source-map",
+            "validation"
+          ]
+        }
+      }
+    }
+  },
+  "directory_resources": {
+    "systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md": "original",
+    "systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/references/execution-lifetime.md": "execution-lifetime",
+    "systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/references/source-map.md": "source-map",
+    "systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/references/validation.md": "validation"
+  }
+}

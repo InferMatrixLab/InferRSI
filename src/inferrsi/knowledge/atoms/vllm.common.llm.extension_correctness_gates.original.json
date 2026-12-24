@@ -1,0 +1,220 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM extension boundaries and correctness gates",
+    "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm source snapshot 2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5"
+      ],
+      "conditions": [
+        "Write the trigger, current/desired behavior, affected owners and allowed numerical differences.",
+        "Verify the requested behavior is not already available through the resolved configuration."
+      ]
+    },
+    "limitations": [
+      "Greedy equality alone does not validate stochastic speculative decoding.",
+      "Native inference tests depend on repository fixtures and compatible dependencies; bypassing conftest is not engine validation.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.extension_correctness_gates.json",
+        "sha256": "cbc2679c013ac300260ea813b0b2ebdb15c241f4d4c1575516ae0efadf264a32"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/attention/selector.py#L105-L225",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "selector",
+        "locator": "Attention selector lines 105–123 and 180–194. Dtype check, per-kind override and global fallback."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/distributed/kv_transfer/kv_connector/v1/base.py#L371-L408",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "connector",
+        "locator": "KV connector base lines 371–408. Save synchronization, asynchronous ownership and transfer result sets."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/sample/rejection_sampler.py#L46-L71",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "sampler",
+        "locator": "Rejection sampler lines 46–65. Accepted, recovered and target-only bonus token semantics."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/attention/selector.py#L105-L225",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "selector",
+        "locator": "Attention selector lines 105–123 and 180–194. Dtype check, per-kind override and global fallback."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/distributed/kv_transfer/kv_connector/v1/base.py#L371-L408",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "connector",
+        "locator": "KV connector base lines 371–408. Save synchronization, asynchronous ownership and transfer result sets."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/sample/rejection_sampler.py#L46-L71",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "sampler",
+        "locator": "Rejection sampler lines 46–65. Accepted, recovered and target-only bonus token semantics."
+      }
+    ],
+    "id": "vllm.common.llm.extension_correctness_gates.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.extension_correctness_gates.json",
+        "byte_range": [
+          0,
+          5189
+        ],
+        "sha256": "cbc2679c013ac300260ea813b0b2ebdb15c241f4d4c1575516ae0efadf264a32"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        329
+      ],
+      "sha256": "bf4a4eabae047a8225c903e19781bb056f7f6767cc76b5117de3ed91a4639375"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        499,
+        596
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        333,
+        495
+      ],
+      "sha256": "3e91c706b92bb048dc1f9459fc2a71ad1985b2bbefad47b5ac6fdb14323ef071"
+    },
+    "translation": {
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        4865,
+        5078
+      ],
+      "sha256": "37677071dfcc446adf9186503ff77859af2519418c5bd59147a86f9246b03fff"
+    },
+    "skill-documents": {
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        5082,
+        5186
+      ],
+      "sha256": "44a84db82832185cabd7777c2554efc4f9a94586ab99e3d6f03a5083ebdc690b"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2824,
+        4582
+      ],
+      "sha256": "81c92f66032a8deee5dc05a1b5b38433d987d0855d881cb72656323f297f7eb8"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        4586,
+        4861
+      ],
+      "sha256": "3f06de8f9b246e7d5ef15412dd80e91bb7ba68100b018c606698dde52aa03dd8"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        600,
+        2820
+      ],
+      "sha256": "86b210cc9710d3b9dce35776c0b0139ba9ce08995aaf57143987358048fd1b88"
+    }
+  }
+}

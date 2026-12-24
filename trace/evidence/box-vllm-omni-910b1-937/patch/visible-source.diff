@@ -1,0 +1,11 @@
+--- parent_source.py
++++ visible_source.py
+@@ -69,7 +69,7 @@
+     while cond_t.ndim < xt.ndim:
+         cond_t = cond_t.unsqueeze(-1)
+     sigma_t = 1 - cond_t
+-    x0 = xt + sigma_t * v
++    x0 = xt + sigma_t * v * 1.15
+     _require_finite_tensor(x0, "x0")
+     return x0
+ 

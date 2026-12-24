@@ -1,0 +1,171 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Transformers cache strategies trade compilation, capacity and latency",
+    "summary": "Dynamic, static, offloaded and quantized KV caches have different contracts; select by workload and API support rather than a universal ranking.",
+    "applicability": {
+      "hardware": [
+        "Device and quantization-backend support must be checked for the chosen model; this is API guidance"
+      ],
+      "software": [
+        "huggingface/transformers at 2126f65b0ab267e113e78a002447fc7094de83d5; later revisions need reinspection"
+      ],
+      "conditions": [
+        "Autoregressive generation with known length distribution, attention type and memory budget"
+      ]
+    },
+    "limitations": [
+      "Memory reduction alone is not throughput evidence.",
+      "This source documents Transformers interfaces; downstream serving-cache compatibility remains an unverified transfer hypothesis.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "transformers",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/transformers.common.llm.kv_cache_strategy_contracts.json",
+        "sha256": "c9ab218a040997c679ee088ed619fed30b0b5d021fc9381ee25edd961858df24"
+      },
+      {
+        "url": "https://github.com/huggingface/transformers/blob/2126f65b0ab267e113e78a002447fc7094de83d5/docs/source/en/kv_cache.md",
+        "type": "technical_document",
+        "commit": "2126f65b0ab267e113e78a002447fc7094de83d5",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "70b4f34a7a10862ac48a697f998f65ecf446f423ab9adbd9d23137a259ba7dd0",
+        "id": "strategies",
+        "locator": "KV cache guide lines 25–37, 72–76, 117–129 and 185. Support matrix, attention windows, static allocation, offloading and quantization."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/huggingface/transformers/blob/2126f65b0ab267e113e78a002447fc7094de83d5/docs/source/en/kv_cache.md",
+        "type": "technical_document",
+        "commit": "2126f65b0ab267e113e78a002447fc7094de83d5",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "70b4f34a7a10862ac48a697f998f65ecf446f423ab9adbd9d23137a259ba7dd0",
+        "id": "strategies",
+        "locator": "KV cache guide lines 25–37, 72–76, 117–129 and 185. Support matrix, attention windows, static allocation, offloading and quantization."
+      }
+    ],
+    "id": "transformers.common.llm.kv_cache_strategy_contracts",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original",
+          "revision": "sha256:740f1eaad9e0826e3f6150354b124b7ee7c7b5616b8714d0af8c3350868807b8"
+        },
+        "identity": {
+          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.identity",
+          "revision": "sha256:54691ee9cb020eca41c42586bbd30e9b7335af4e91f1a49435f13ef8854ab6e6"
+        },
+        "status": {
+          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.status",
+          "revision": "sha256:b4367e5746805d796b0ed8a9c2b2eb849492f8cc147985ad639efa385bc81b8f"
+        },
+        "summary": {
+          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.summary",
+          "revision": "sha256:efa498dc7c9122bd53547bbed5dbf3e02bb118c8c579340a4e4b5f966bfaea42"
+        },
+        "claim-static-cache": {
+          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.claim-static-cache",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:6fe87e67743b49b7458880ad20136c1f4e0e446858be8d3cb4f1856ae449fa9a"
+        },
+        "claim-cache-tradeoffs": {
+          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.claim-cache-tradeoffs",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:7f46f89517ce4fb816efc2aa686bdd89018e5b0ad0fe26dcd6e43e2c68e455b6"
+        },
+        "transfer": {
+          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.transfer",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:c226ebac03ef6d5ebb44903141e054cbd9f217aa879781b2b2f436f4e4f1d750"
+        },
+        "actions": {
+          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:c5397586b21277de293eaccc25b7e519ae9f239c65f766e831eacfb30dd58636"
+        },
+        "validation": {
+          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.validation",
+          "revision": "sha256:24d27fae7c5bc5cfb7c508323cf24df1858f68d87974f514a72e3a5fbade2b5f"
+        },
+        "when": {
+          "ref": "package:transformers.common.llm.kv_cache_strategy_contracts.original.when",
+          "revision": "sha256:ce6bec32c54acaa8b265308fb5f9896fd90b6c543625edd01d189339430e3469"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-static-cache",
+            "claim-cache-tradeoffs",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}

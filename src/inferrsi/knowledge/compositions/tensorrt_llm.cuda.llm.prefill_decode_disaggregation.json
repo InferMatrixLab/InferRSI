@@ -1,0 +1,171 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "TensorRT-LLM disaggregation trades phase interference for KV transfer",
+    "summary": "Separate prefill and decode resources when workload interference dominates the added transfer, queueing and layout-conversion costs.",
+    "applicability": {
+      "hardware": [
+        "Separate NVIDIA GPU resources with a qualified KV transport such as RDMA or NVLink"
+      ],
+      "software": [
+        "NVIDIA/TensorRT-LLM at c9b18eefa731dc59b0091bdfff6d890aa9d1e98e; later revisions need reinspection"
+      ],
+      "conditions": [
+        "Serving workload has measured prefill/decode interference and compatible KV layouts"
+      ]
+    },
+    "limitations": [
+      "No numeric speedup or cost reduction is transferable from architecture alone.",
+      "Short prompts, weak interconnects or imbalanced pools can make disaggregation slower.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "tensorrt_llm",
+    "backend": "cuda",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/tensorrt_llm.cuda.llm.prefill_decode_disaggregation.json",
+        "sha256": "9aafee705e1df3c86c199e2271efd1710c4ea45a6da97f29b06fc227decf9e53"
+      },
+      {
+        "url": "https://github.com/NVIDIA/TensorRT-LLM/blob/c9b18eefa731dc59b0091bdfff6d890aa9d1e98e/docs/source/features/disagg-serving.md",
+        "type": "technical_document",
+        "commit": "c9b18eefa731dc59b0091bdfff6d890aa9d1e98e",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "8b86780c4896ef07c597ec7ab0266fb491030f1d5cdc02adfe2db260973c39d8",
+        "id": "disaggregation",
+        "locator": "Disaggregated serving lines 39–48, 65–78, 379 and 402. Worker pools, transfer overlap, layout mapping and limitations."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/NVIDIA/TensorRT-LLM/blob/c9b18eefa731dc59b0091bdfff6d890aa9d1e98e/docs/source/features/disagg-serving.md",
+        "type": "technical_document",
+        "commit": "c9b18eefa731dc59b0091bdfff6d890aa9d1e98e",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "8b86780c4896ef07c597ec7ab0266fb491030f1d5cdc02adfe2db260973c39d8",
+        "id": "disaggregation",
+        "locator": "Disaggregated serving lines 39–48, 65–78, 379 and 402. Worker pools, transfer overlap, layout mapping and limitations."
+      }
+    ],
+    "id": "tensorrt_llm.cuda.llm.prefill_decode_disaggregation",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:tensorrt_llm.cuda.llm.prefill_decode_disaggregation.original",
+          "revision": "sha256:fe5c715a6e954df3bcf6a9fd7d7be5b094b41160cfe03648e1ca00e669eb8d38"
+        },
+        "identity": {
+          "ref": "package:tensorrt_llm.cuda.llm.prefill_decode_disaggregation.original.identity",
+          "revision": "sha256:14c943f1ff6a0e68281661cf93e4e46750b93be265fa086dc1f9ea3040f3f550"
+        },
+        "status": {
+          "ref": "package:tensorrt_llm.cuda.llm.prefill_decode_disaggregation.original.status",
+          "revision": "sha256:c41eb14c4d25de2e09738422c5410a724401a74743bd2dee1e14a6c87aee1e89"
+        },
+        "summary": {
+          "ref": "package:tensorrt_llm.cuda.llm.prefill_decode_disaggregation.original.summary",
+          "revision": "sha256:cc78409472c58620b127f93e452627ec0725719c28c4bdd432fdc9a19034b0ad"
+        },
+        "claim-worker-pools": {
+          "ref": "package:tensorrt_llm.cuda.llm.prefill_decode_disaggregation.original.claim-worker-pools",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:1a3a3cbf93ad4d0f2677e22ac7c1e41c1097e2570eafb91a46a884d65ed84725"
+        },
+        "claim-kv-exchange": {
+          "ref": "package:tensorrt_llm.cuda.llm.prefill_decode_disaggregation.original.claim-kv-exchange",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:c0f78fb8e45b7b265fa81d2b26f9bf1b70639a1b1041acb733334ba1f909096a"
+        },
+        "transfer": {
+          "ref": "package:tensorrt_llm.cuda.llm.prefill_decode_disaggregation.original.transfer",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:90911adf6349326b22f7710ac6d4ca940961da8217df6a5319cecd685c310620"
+        },
+        "actions": {
+          "ref": "package:tensorrt_llm.cuda.llm.prefill_decode_disaggregation.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:a76d16c3f9fc4b694b3d07f37a32f7885f26cd173ffac3245c4fd47d78436d50"
+        },
+        "validation": {
+          "ref": "package:tensorrt_llm.cuda.llm.prefill_decode_disaggregation.original.validation",
+          "revision": "sha256:51004452352b17b3f99d1192ab87d544b34490c5a1dc3d61a22bf92b84921381"
+        },
+        "when": {
+          "ref": "package:tensorrt_llm.cuda.llm.prefill_decode_disaggregation.original.when",
+          "revision": "sha256:4134025d81bb3691d2fcab161ba1c06c9bef1a6f3d9a013ac2ebe30ad0158502"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-worker-pools",
+            "claim-kv-exchange",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}

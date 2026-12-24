@@ -1,0 +1,10 @@
+{
+  "profiler": {
+    "scopes": [
+      "decode",
+      "post",
+      "prefill"
+    ],
+    "workload": "load"
+  }
+}

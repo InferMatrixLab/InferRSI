@@ -1,0 +1,448 @@
+[
+  {
+    "asset_sha256": {
+      "adapter.json": "e34e038833ef6584cd1a2cb6b72216d8cdec3efc9e7481f36107e200a77f8361",
+      "layer_slice_2l.safetensors": "7442652688ebbda489e692da35c171b0328547433bbebc609ed2a3ce49c8cf85",
+      "op_shape_corpus.json": "0d4d4580b94b5b39b49f9722e8de0ff445b3aafe53ae0aec779107b9e416ef26"
+    },
+    "run": "fp16_initial",
+    "tolerances": {
+      "atol": 0.001953125,
+      "cosine_min": 0.9999,
+      "rtol": 0.0078125
+    },
+    "trials": [
+      {
+        "case": "precision_failure",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "precision_failed",
+        "verdict": "FAIL"
+      },
+      {
+        "case": "identity",
+        "coverage_gaps": [
+          "baseline_outside_calibrated_tolerance"
+        ],
+        "device_executed": false,
+        "probe": "L1_B",
+        "reason": "device_probe_coverage_gap",
+        "verdict": "INCONCLUSIVE"
+      }
+    ]
+  },
+  {
+    "asset_sha256": {
+      "adapter.json": "c0e1da2edea9cd4eaa2f5909ac0d3f0159717a414401d8c948570b2dcb2021dd",
+      "layer_slice_2l.safetensors": "7442652688ebbda489e692da35c171b0328547433bbebc609ed2a3ce49c8cf85",
+      "op_shape_corpus.json": "368fb7ae1cc3ec25407e2bfbda9e4de76218e7b9637d5e018b0acb3332679e8f"
+    },
+    "run": "fp16_separate_oracles",
+    "tolerances": {
+      "L1_A": {
+        "float16": {
+          "atol": 0.000244140625,
+          "cosine_min": 0.9999,
+          "rtol": 0.0078125
+        }
+      },
+      "L1_B": {
+        "float16": {
+          "atol": 0.000244140625,
+          "cosine_min": 0.9999,
+          "rtol": 0.0078125
+        }
+      }
+    },
+    "trials": [
+      {
+        "case": "async_event",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "single_shape_degradation",
+        "verdict": "FAIL"
+      },
+      {
+        "case": "identity",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "persistent_timing_noise",
+        "verdict": "INCONCLUSIVE"
+      },
+      {
+        "case": "missing_fork",
+        "coverage_gaps": [
+          "AcceleratorError"
+        ],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "device_probe_coverage_gap",
+        "verdict": "INCONCLUSIVE"
+      },
+      {
+        "case": "missing_join",
+        "coverage_gaps": [
+          "AcceleratorError"
+        ],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "device_probe_coverage_gap",
+        "verdict": "INCONCLUSIVE"
+      },
+      {
+        "case": "precision_failure",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "precision_failed",
+        "verdict": "FAIL"
+      },
+      {
+        "case": "async_event",
+        "coverage_gaps": [
+          "baseline_outside_calibrated_tolerance"
+        ],
+        "device_executed": false,
+        "probe": "L1_B",
+        "reason": "device_probe_coverage_gap",
+        "verdict": "INCONCLUSIVE"
+      },
+      {
+        "case": "identity",
+        "coverage_gaps": [
+          "baseline_outside_calibrated_tolerance"
+        ],
+        "device_executed": false,
+        "probe": "L1_B",
+        "reason": "device_probe_coverage_gap",
+        "verdict": "INCONCLUSIVE"
+      },
+      {
+        "case": "missing_fork",
+        "coverage_gaps": [
+          "baseline_outside_calibrated_tolerance"
+        ],
+        "device_executed": false,
+        "probe": "L1_B",
+        "reason": "device_probe_coverage_gap",
+        "verdict": "INCONCLUSIVE"
+      },
+      {
+        "case": "missing_join",
+        "coverage_gaps": [
+          "baseline_outside_calibrated_tolerance"
+        ],
+        "device_executed": false,
+        "probe": "L1_B",
+        "reason": "device_probe_coverage_gap",
+        "verdict": "INCONCLUSIVE"
+      },
+      {
+        "case": "precision_failure",
+        "coverage_gaps": [
+          "baseline_outside_calibrated_tolerance"
+        ],
+        "device_executed": false,
+        "probe": "L1_B",
+        "reason": "device_probe_coverage_gap",
+        "verdict": "INCONCLUSIVE"
+      }
+    ]
+  },
+  {
+    "asset_sha256": {
+      "adapter.json": "1b38ed31a5da85549c6434f1a28ffdc349b42cf5e0c44531e316bc4e34452c52",
+      "layer_slice_2l.safetensors": "b50a34b2bed0f3ec136d3b2cd952c6a9b161e5eb7c32227edfd71dd9a1fd8980",
+      "op_shape_corpus.json": "e6969c71ff5beeab78594b2ad406d50f4856fb491655c27b332afd31ee9deece"
+    },
+    "run": "bf16_initial",
+    "tolerances": {
+      "L1_A": {
+        "bfloat16": {
+          "atol": 0.000244140625,
+          "cosine_min": 0.9999,
+          "rtol": 0.015625
+        }
+      },
+      "L1_B": {
+        "bfloat16": {
+          "atol": 8,
+          "cosine_min": 0.8905339241027832,
+          "rtol": 0.015625
+        }
+      }
+    },
+    "trials": [
+      {
+        "case": "identity",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_B",
+        "reason": null,
+        "verdict": "PASS"
+      }
+    ]
+  },
+  {
+    "asset_sha256": {
+      "adapter.json": "1b38ed31a5da85549c6434f1a28ffdc349b42cf5e0c44531e316bc4e34452c52",
+      "layer_slice_2l.safetensors": "b50a34b2bed0f3ec136d3b2cd952c6a9b161e5eb7c32227edfd71dd9a1fd8980",
+      "op_shape_corpus.json": "e6969c71ff5beeab78594b2ad406d50f4856fb491655c27b332afd31ee9deece"
+    },
+    "run": "bf16_stream_pilot",
+    "tolerances": {
+      "L1_A": {
+        "bfloat16": {
+          "atol": 0.000244140625,
+          "cosine_min": 0.9999,
+          "rtol": 0.015625
+        }
+      },
+      "L1_B": {
+        "bfloat16": {
+          "atol": 8,
+          "cosine_min": 0.8905339241027832,
+          "rtol": 0.015625
+        }
+      }
+    },
+    "trials": [
+      {
+        "case": "async_event",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "steady_state_resource_leak",
+        "verdict": "FAIL"
+      },
+      {
+        "case": "identity",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": null,
+        "verdict": "PASS"
+      },
+      {
+        "case": "missing_fork",
+        "coverage_gaps": [
+          "AcceleratorError"
+        ],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "device_probe_coverage_gap",
+        "verdict": "INCONCLUSIVE"
+      },
+      {
+        "case": "missing_join",
+        "coverage_gaps": [
+          "AcceleratorError"
+        ],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "device_probe_coverage_gap",
+        "verdict": "INCONCLUSIVE"
+      },
+      {
+        "case": "precision_failure",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "precision_failed",
+        "verdict": "FAIL"
+      },
+      {
+        "case": "async_event",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_B",
+        "reason": "steady_state_resource_leak",
+        "verdict": "FAIL"
+      },
+      {
+        "case": "identity",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_B",
+        "reason": "persistent_timing_noise",
+        "verdict": "INCONCLUSIVE"
+      },
+      {
+        "case": "missing_fork",
+        "coverage_gaps": [
+          "AcceleratorError"
+        ],
+        "device_executed": true,
+        "probe": "L1_B",
+        "reason": "device_probe_coverage_gap",
+        "verdict": "INCONCLUSIVE"
+      },
+      {
+        "case": "missing_join",
+        "coverage_gaps": [
+          "AcceleratorError"
+        ],
+        "device_executed": true,
+        "probe": "L1_B",
+        "reason": "device_probe_coverage_gap",
+        "verdict": "INCONCLUSIVE"
+      },
+      {
+        "case": "precision_failure",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_B",
+        "reason": "precision_failed",
+        "verdict": "FAIL"
+      }
+    ]
+  },
+  {
+    "asset_sha256": {
+      "adapter.json": "1b38ed31a5da85549c6434f1a28ffdc349b42cf5e0c44531e316bc4e34452c52",
+      "layer_slice_2l.safetensors": "b50a34b2bed0f3ec136d3b2cd952c6a9b161e5eb7c32227edfd71dd9a1fd8980",
+      "op_shape_corpus.json": "e6969c71ff5beeab78594b2ad406d50f4856fb491655c27b332afd31ee9deece"
+    },
+    "run": "bf16_timing_and_stream_pilot",
+    "source_sha256": {
+      "_device_probes.py": "b4f2f08b337d0e996f0b5a392f9e700eb7bbb4c61f310b3714852eb8195603f1",
+      "_l1_gate.py": "44051c65de603d96aa1aa65649424e4673dcfe36e72d1d61cee23f2e3a80d2c1",
+      "_native_probe.py": "7ce5e9286a6c161f620b66d51ba91607fce466989244eb3558b081fcdcd64a23",
+      "_qwen2_replay.py": "8416db389c32b74df796433378b5efe4fad95ac0609f23fb2e4209e68b11ef1d",
+      "_tensor_entry.py": "22fbbab582c793050ac053600f2826b6c21b98f066d49258f85dfa8292ee2b48"
+    },
+    "tolerances": {
+      "L1_A": {
+        "bfloat16": {
+          "atol": 0.000244140625,
+          "cosine_min": 0.9999,
+          "rtol": 0.015625
+        }
+      },
+      "L1_B": {
+        "bfloat16": {
+          "atol": 8,
+          "cosine_min": 0.8905339241027832,
+          "rtol": 0.015625
+        }
+      }
+    },
+    "trials": [
+      {
+        "case": "async_event",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "single_shape_degradation",
+        "verdict": "FAIL"
+      },
+      {
+        "case": "identity",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "persistent_timing_noise",
+        "verdict": "INCONCLUSIVE"
+      },
+      {
+        "case": "matched_async",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "persistent_timing_noise",
+        "verdict": "INCONCLUSIVE"
+      },
+      {
+        "case": "missing_fork",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "multistream_contract_failed",
+        "verdict": "FAIL"
+      },
+      {
+        "case": "missing_join",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "multistream_contract_failed",
+        "verdict": "FAIL"
+      },
+      {
+        "case": "precision_failure",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_A",
+        "reason": "precision_failed",
+        "verdict": "FAIL"
+      },
+      {
+        "case": "async_event",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_B",
+        "reason": "single_shape_degradation",
+        "verdict": "FAIL"
+      },
+      {
+        "case": "identity",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_B",
+        "reason": null,
+        "verdict": "PASS"
+      },
+      {
+        "case": "matched_async",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_B",
+        "reason": null,
+        "verdict": "PASS"
+      },
+      {
+        "case": "missing_fork",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_B",
+        "reason": "multistream_contract_failed",
+        "verdict": "FAIL"
+      },
+      {
+        "case": "missing_join",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_B",
+        "reason": "multistream_contract_failed",
+        "verdict": "FAIL"
+      },
+      {
+        "case": "precision_failure",
+        "coverage_gaps": [],
+        "device_executed": true,
+        "probe": "L1_B",
+        "reason": "precision_failed",
+        "verdict": "FAIL"
+      },
+      {
+        "case": "identity",
+        "device_executed": true,
+        "downstream_accepted": true,
+        "path": "managed_python",
+        "probe": "L1_B",
+        "verdict": "PASS"
+      },
+      {
+        "case": "precision_failure",
+        "device_executed": true,
+        "downstream_accepted": false,
+        "path": "managed_python",
+        "probe": "L1_A",
+        "verdict": "FAIL"
+      }
+    ]
+  }
+]

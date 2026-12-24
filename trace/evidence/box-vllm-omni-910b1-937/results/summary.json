@@ -1,0 +1,38 @@
+{
+  "campaign": "box-vllm-omni-910b1-937",
+  "checks": {
+    "all_arms_domain_empty": true,
+    "async_videos_refused_404": true,
+    "check_receipt_binding": true,
+    "code_hash_restored": true,
+    "code_hashes_present": true,
+    "cold_baseline_parity": true,
+    "fault_isolation_and_respawn": true,
+    "graph_refusal_verified": true,
+    "hot_parent_parity": true,
+    "hot_visible_matches_cold_candidate": true,
+    "inflight_drain_503_order": true,
+    "inflight_old_matches_cold_parent": true,
+    "media_digest_binding": true,
+    "noop_control_passed": true,
+    "post_settle_matches_cold_candidate": true,
+    "recoverable_refusal_stays_live": true,
+    "rollback_verdict": "pass",
+    "visible_patch_changed_output": true,
+    "witnesses_valid": true
+  },
+  "comparisons": 8,
+  "expected_calls_source": "cli",
+  "expected_on_path_calls": 8,
+  "failures": [],
+  "limits": [
+    "One exclusive Ascend 910B1 card; multi-card, multi-stage and ACLGraph paths are not covered.",
+    "Media and runtime logs are archived outside Git; the repository keeps the audit, index and summary.",
+    "Host paths and the host name are redacted in the published archive."
+  ],
+  "parity_rule_mode": "exact",
+  "rollback_verdict": "pass",
+  "scope": "single-stage single-card eager MiniMax-H3 T2VA via /v1/videos/sync",
+  "verdict": "PASS",
+  "verified": true
+}

@@ -1,0 +1,202 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Diffusers group offload exchanges VRAM for host memory and transfer scheduling",
+    "summary": "Group/leaf offload and asynchronous prefetch offer different memory-latency tradeoffs; hook compatibility and host allocation must be evaluated.",
+    "applicability": {
+      "hardware": [
+        "CUDA GPU with asynchronous transfer streams, sufficient CPU memory and measured host-device bandwidth"
+      ],
+      "software": [
+        "huggingface/diffusers at efe46a5b177af67c64b3666da8ddddac7ee12163; later revisions need reinspection"
+      ],
+      "conditions": [
+        "The model supports the relevant group-offload hooks and its forward device casts do not conflict with them"
+      ]
+    },
+    "limitations": [
+      "The source warns about weight-dependent input device casting and a tiled-VAE warmup requirement; warmup belongs in preparation, not a substituted readiness response.",
+      "Insufficient CPU RAM or transfer bandwidth can erase latency gains.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "diffusers",
+    "backend": "cuda",
+    "scenario": "diffusion.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/diffusers.cuda.diffusion.group_offload_transfer_overlap.json",
+        "sha256": "ce4f81940572aae8d6dcb6202f6976fcb0ec61707f11e98bf3cccbc5141904c3"
+      },
+      {
+        "url": "https://github.com/huggingface/diffusers/blob/efe46a5b177af67c64b3666da8ddddac7ee12163/docs/source/en/optimization/memory.md",
+        "type": "technical_document",
+        "commit": "efe46a5b177af67c64b3666da8ddddac7ee12163",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "fb390aac843bb8b53273f9584832b69299cacc7a805d07552598c017e7d1bae6",
+        "id": "offload",
+        "locator": "Group offloading, lines 287–299 and 376–389. Block and leaf hooks, streaming, tiled VAE preparation and pinning."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/huggingface/diffusers/blob/efe46a5b177af67c64b3666da8ddddac7ee12163/docs/source/en/optimization/memory.md",
+        "type": "technical_document",
+        "commit": "efe46a5b177af67c64b3666da8ddddac7ee12163",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "fb390aac843bb8b53273f9584832b69299cacc7a805d07552598c017e7d1bae6",
+        "id": "offload",
+        "locator": "Group offloading, lines 287–299 and 376–389. Block and leaf hooks, streaming, tiled VAE preparation and pinning."
+      }
+    ],
+    "id": "diffusers.cuda.diffusion.group_offload_transfer_overlap.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/diffusers.cuda.diffusion.group_offload_transfer_overlap.json",
+        "byte_range": [
+          0,
+          5228
+        ],
+        "sha256": "ce4f81940572aae8d6dcb6202f6976fcb0ec61707f11e98bf3cccbc5141904c3"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/tier",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        402
+      ],
+      "sha256": "1e29ed3c5af6189f67491b813fcdb7ecbf5ac0a56bf6384d70b736297026d2cf"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        567,
+        664
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        406,
+        563
+      ],
+      "sha256": "9d36dce19f92ba67298ed589e308fc0c71fa493513c6606c65930531b8cb3cdc"
+    },
+    "claim-prefetch": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        2061,
+        2799
+      ],
+      "sha256": "e9d1e8ca7697c59b5c837f87a19ace3db7d19b4752d57a5128fa70640ec72efc"
+    },
+    "claim-pinning": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        2805,
+        3601
+      ],
+      "sha256": "8a43ceeace6680f7bd892c68e455b86e1bad095f5c8373849b136669e88df6e4"
+    },
+    "transfer": {
+      "layer": "L1",
+      "pointers": [
+        "/downstream_impact"
+      ],
+      "byte_range": [
+        3609,
+        4006
+      ],
+      "sha256": "3f9b321f106ac9df97b87b1631f31151768b1a2a4af10b22534e70ab3f6310a2"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        4010,
+        4932
+      ],
+      "sha256": "082560948c89caa90f7b5d01b83cb77c0c78cfb13345a445c90c6c8523f2cf45"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        4936,
+        5225
+      ],
+      "sha256": "885ca8dc7f659f4bf95c0d723e612e2948cabb313648c7eac785fbac2a8416a8"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        668,
+        2041
+      ],
+      "sha256": "e4d7cb03d5c2196e1d75fb4abab9743773612a03e10f3f226a223a10540dc37e"
+    }
+  }
+}

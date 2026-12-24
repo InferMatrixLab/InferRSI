@@ -9,10 +9,10 @@ PR path.
 
 ```python
 from pathlib import Path
-from inferrsi.knowledge_operations import Bundle, KnowledgeReader
-from inferrsi.knowledge_store import KnowledgeStore
+from inferrsi.knowledge.knowledge_operations import Bundle, KnowledgeReader
+from inferrsi.knowledge.knowledge_store import KnowledgeStore
 
-skills = Path("src/inferrsi/data/skill_library")
+skills = Path("src/inferrsi/knowledge/data/skill_library")
 store = KnowledgeStore(Path("/authorized/local/knowledge-workspace"), skill_root=skills)
 source = KnowledgeReader(skill_root=skills).read("calibrate-serving-simulation")
 draft = Bundle(
@@ -35,6 +35,26 @@ collected = store.collect(ids=["store:calibrate-serving-simulation-local"],
 or `None` to declare package-only use. `store.reader()` / `store.collect` combine
 package, checkout and store items with qualified `store:<id>` refs. An ID owned by
 the store and a read-only adapter is reported as ambiguous, never shadowed.
+
+Use the existing store directory for `DIR` and the skills directory reserved at
+creation for `ROOT`. For a package-only store (`skill_root=None`), omit
+`--skill-root ROOT` from all three commands. Find then searches package Records,
+projected Skills and store-owned candidates.
+
+Find ranks each store candidate by its current metadata and entrypoint text.
+Add `--revision store:ID=REV` to Find to search a retained revision of that
+candidate instead. Take `store:ID` and `REV` from the matching hit's
+`read_args` for both reads. The first returns a JSON collection with
+`content` and `resources` for the pinned revision. Use a key from
+`resources` as `PATH` in the second read to write its raw bytes to `FILE`.
+
+```sh
+inferrsi knowledge find QUERY --store DIR --skill-root ROOT --no-external --json
+inferrsi knowledge read --id store:ID --revision store:ID=REV \
+  --store DIR --skill-root ROOT --material --json
+inferrsi knowledge read store:ID --revision REV --resource PATH \
+  --store DIR --skill-root ROOT --output FILE
+```
 
 ## Create and Update
 

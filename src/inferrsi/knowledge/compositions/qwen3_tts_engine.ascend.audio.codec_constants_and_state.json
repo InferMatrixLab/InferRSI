@@ -1,0 +1,218 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Qwen3-TTS codec: cache fixed codebooks and retain request-owned causal state",
+    "summary": "Avoid repeated codec normalization and history reconstruction under fixed evaluation weights; preserve per-request convolution and attention state.",
+    "applicability": {
+      "hardware": [
+        "Ascend 910B1 in the source project. Qualify other devices independently."
+      ],
+      "software": [
+        "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        "InferMatrixLab/qwen3-tts-engine source snapshot; consult source evidence for measured revisions"
+      ],
+      "conditions": [
+        "Frozen evaluation weights and a stable model/device/dtype for the cache lifetime.",
+        "Streaming decoder semantics and history window must match the reference model."
+      ]
+    },
+    "limitations": [
+      "The source helper assumes immutable evaluation weights and does not implement general cache invalidation.",
+      "Codec fusion can lose to eager execution for some shapes; do not infer an operator gain from whole-engine throughput.",
+      "Imported source guidance only; no InferRSI accelerator, audio-quality or end-to-end reproduction."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "qwen3_tts_engine",
+    "backend": "ascend",
+    "scenario": "audio.tts",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/qwen3_tts_engine.ascend.audio.codec_constants_and_state.json",
+        "sha256": "4d3aef1dd726750d779ca243b6148ae2000db087188fe047cc080b37e13c1322"
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/cached_quantizer.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "75207d415dbe425f677c4974880b56a066785e10a1715e058a9e790507c0498a",
+        "id": "quantizer",
+        "locator": "CachedQuantizer lines 5–30, evaluation guard, normalization and ordered decode."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/incremental_codec.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "cb555a40604f06981db409f5fc0773b39a556eb87930aababb56299e37e7acc4",
+        "id": "incremental",
+        "locator": "IncrementalCodec lines 13–49, 51–77 and 99–109, constant guards, activation branches, causal history and frame offsets."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/codec_slots.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "ac2187d6c85e052c3c06f1a761eb6f59f7324f0b9c79635687a7cb6ea129f838",
+        "id": "slots",
+        "locator": "CodecSlots lines 10–74 and 143–166, indexed history, KV and frame state, slot validation, reset and move."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/cached_quantizer.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "75207d415dbe425f677c4974880b56a066785e10a1715e058a9e790507c0498a",
+        "id": "quantizer",
+        "locator": "CachedQuantizer lines 5–30, evaluation guard, normalization and ordered decode."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/incremental_codec.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "cb555a40604f06981db409f5fc0773b39a556eb87930aababb56299e37e7acc4",
+        "id": "incremental",
+        "locator": "IncrementalCodec lines 13–49, 51–77 and 99–109, constant guards, activation branches, causal history and frame offsets."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/codec_slots.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "ac2187d6c85e052c3c06f1a761eb6f59f7324f0b9c79635687a7cb6ea129f838",
+        "id": "slots",
+        "locator": "CodecSlots lines 10–74 and 143–166, indexed history, KV and frame state, slot validation, reset and move."
+      }
+    ],
+    "id": "qwen3_tts_engine.ascend.audio.codec_constants_and_state",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.codec_constants_and_state.original",
+          "revision": "sha256:28fd51bfc4aebed344074250716aadb2c0c5afee85aee9de7997f892121ba565"
+        },
+        "identity": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.codec_constants_and_state.original.identity",
+          "revision": "sha256:d2edf1699759894a8118d8db6f7abce03623ae1b394ef72e746f04de604f08a8"
+        },
+        "status": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.codec_constants_and_state.original.status",
+          "revision": "sha256:67fdc6804b57be67c406902231fc0bfe12291adfd6ac053d82d616f18ac056f2"
+        },
+        "summary": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.codec_constants_and_state.original.summary",
+          "revision": "sha256:c08dcc4629c776747cdec7f2ceddf83c9a3bf51c167ec3e232496712dad9698f"
+        },
+        "claim-codebooks": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.codec_constants_and_state.original.claim-codebooks",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:4ba96db77889b8c22ea9c6cb1c10566c967eceab9a680890989f866bc0d6ae31"
+        },
+        "claim-stream-history": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.codec_constants_and_state.original.claim-stream-history",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:55d82494a58988f2638e1079f443dd2971710148e13d47195d6c10c5abff1a5e"
+        },
+        "claim-snake-dispatch": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.codec_constants_and_state.original.claim-snake-dispatch",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:4c4a8783eeadd8d083a94ececaeec48358c1cbf1a8592b21ce6d4f1278535a8f"
+        },
+        "transfer": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.codec_constants_and_state.original.transfer",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:d6a1a1fda266cfeed3ebbe654cd90113a3137a06ab30a903bdc2f36ee21bb5d2"
+        },
+        "actions": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.codec_constants_and_state.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:bc78e3e673b842aede149ca133007bfe31ecc634ef992b930a3cbafe5c44cb7e"
+        },
+        "validation": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.codec_constants_and_state.original.validation",
+          "revision": "sha256:e66aa9a52a422573f5b26942429fcd5c260c7ec438f7191bcff65e425d39213c"
+        },
+        "when": {
+          "ref": "package:qwen3_tts_engine.ascend.audio.codec_constants_and_state.original.when",
+          "revision": "sha256:78ab0426156b781c7d4a5259a182c23e5b2eea754f546322741d6535c079a9ea"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-codebooks",
+            "claim-stream-history",
+            "claim-snake-dispatch",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}

@@ -1,0 +1,123 @@
+{
+  "counters": {
+    "copied_bytes": 64,
+    "kernel_launches": 1,
+    "synchronizations": 0
+  },
+  "coverage": {
+    "clock": "single_trace_us",
+    "ignored_events": 1,
+    "incomplete_events": 0,
+    "lanes": [
+      [
+        "0",
+        "7"
+      ],
+      [
+        "0",
+        "8"
+      ],
+      [
+        "10",
+        "1"
+      ]
+    ],
+    "notes": [],
+    "omitted_operator_groups": 0,
+    "operator_lanes_complete": true,
+    "rank": 0,
+    "scopes_complete": true
+  },
+  "decoder_version": "kineto-summary-v1",
+  "devices": [
+    {
+      "category_shares": {
+        "communication": 0.1111111111111111,
+        "compute": 0.2777777777777778,
+        "copy": 0.05555555555555555,
+        "idle": 0.3888888888888889,
+        "overlap": 0.16666666666666666
+      },
+      "category_us": {
+        "communication": 2,
+        "compute": 5,
+        "copy": 1,
+        "idle": 7,
+        "overlap": 3
+      },
+      "device": "0",
+      "end_us": 20,
+      "idle_gap_count": 1,
+      "idle_with_host_preparation_us": 6,
+      "longest_idle_gaps_us": [
+        [
+          11,
+          18
+        ]
+      ],
+      "pid": "0",
+      "start_us": 2
+    }
+  ],
+  "host_lanes": [
+    {
+      "busy_share": 1.0,
+      "busy_us": 16,
+      "pid": "10",
+      "tid": "1"
+    }
+  ],
+  "operators": [
+    {
+      "calls": 1,
+      "input_shapes": [
+        [
+          2,
+          4
+        ]
+      ],
+      "kind": "host",
+      "name": "op.outer",
+      "self_us": 12
+    },
+    {
+      "calls": 1,
+      "kind": "device",
+      "name": "matmul",
+      "self_us": 8
+    },
+    {
+      "calls": 1,
+      "kind": "host",
+      "name": "op.inner",
+      "self_us": 4
+    },
+    {
+      "calls": 1,
+      "kind": "device",
+      "name": "ncclAllReduce",
+      "self_us": 2
+    }
+  ],
+  "scopes": [
+    {
+      "domain": "host",
+      "path": [
+        "stage"
+      ],
+      "pid": "10",
+      "tid": "1",
+      "total_us": 30
+    },
+    {
+      "domain": "host",
+      "path": [
+        "stage",
+        "stage.prepare"
+      ],
+      "pid": "10",
+      "tid": "1",
+      "total_us": 10
+    }
+  ]
+}

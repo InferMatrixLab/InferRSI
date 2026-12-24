@@ -1,0 +1,193 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "MLX evaluation: distinguish graph construction, submission and readable completion",
+    "summary": "At the pinned implementation, creating an array graph and marking it evaluated do not alone establish host-readable completion; eval and array waits provide separate completion boundaries.",
+    "applicability": {
+      "software": [
+        "ml-explore/mlx at bff10220c742907f0c68e55ff174aaea56f74e3d; later revisions require reinspection"
+      ],
+      "conditions": [
+        "Actual backend, streams, shapes/dtypes and evaluation boundary are recorded.",
+        "CPU, Metal and CUDA source paths are distinguished; discovery or catalog placement is not runtime qualification."
+      ]
+    },
+    "limitations": [
+      "This card addresses read readiness, not cross-stream dependency wiring, allocator policy or model performance.",
+      "Source map originally inspected 2026-10-21; these bounded implementation ranges were rechecked 2026-10-23. No MLX backend test or performance measurement was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "mlx",
+    "backend": "mlx",
+    "scenario": "execution.evaluation_completion",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/mlx.mlx.execution.evaluation_completion.json",
+        "sha256": "1340be325eba9cf34fe19b51ce2865bdbe6960f4d8241d2466c4e7d0868137f8"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/array.cpp#L19-L39",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "1b00e14138d085ae990c2db3f97a8bf28315ea46218d7ee7f9bcade22977a643",
+        "id": "construction",
+        "locator": "Lines 19–39. Ownership of the primitive and input arrays."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/array.cpp#L129-L158",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "1b00e14138d085ae990c2db3f97a8bf28315ea46218d7ee7f9bcade22977a643",
+        "id": "availability",
+        "locator": "Lines 129–158. Array status, event checks and wait."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/transforms.cpp#L367-L395",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da",
+        "id": "eval",
+        "locator": "Lines 367–395. Submission and synchronous evaluation."
+      }
+    ],
+    "attribution": "Copyright © 2023 Apple Inc. Source observations are paraphrased; no implementation code is copied.",
+    "id": "mlx.mlx.execution.evaluation_completion",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original",
+          "revision": "sha256:d2cd50679998ab98de4b24bed2953a6c23ce5545b217442b646c9f475cb99acd"
+        },
+        "attachment-1": {
+          "ref": "checkout:lazy-evaluation-stream-lifetimes.original",
+          "revision": "sha256:c45711dd4e834af5efdad1623574c75db7b742dbb7b8dd957321f60022afc261"
+        },
+        "identity": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.identity",
+          "revision": "sha256:f1da249792491832db6e69c066a216c33d287bc6b4215aa6569f225f3e245134"
+        },
+        "status": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.status",
+          "revision": "sha256:c896e5675036a37cd0a87048f9cc41a17ec0dcaca49e8d7c0726393763211ceb"
+        },
+        "license": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.license",
+          "revision": "sha256:baa9c1a2cafccdb26f062be97dd5d41c2dfd2189c27d105c7a4280f0692c9ce0"
+        },
+        "attribution": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.attribution",
+          "revision": "sha256:6e63f33cac366f547103f03c1a88e22387933685a4ef9ee85190d79f0bc3d163"
+        },
+        "summary": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.summary",
+          "revision": "sha256:26f4cb8c2d8f4e098e9012b011d94ddb65e78d0e34f98022715b991482be4a26"
+        },
+        "claim-submission": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.claim-submission",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:16d6dc0277bf85632e197fd254d89e17e3b6b818ec3617adaa739a014fc4417c"
+        },
+        "claim-completion": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.claim-completion",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:4d66eae88a93fded02404775bccfc632bf68ee76aa9faaaa9738339ea09c4bec"
+        },
+        "transfer": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.transfer",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:dbbf1aa9a3c386eb2ec9bb2b39a6135913093a3a10d0782bab8ce4cf7b7e130d"
+        },
+        "actions": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:edb6c6297d91cd884a276047aa13d6e61ecb723b918df6a84bf32cf15b880003"
+        },
+        "validation": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.validation",
+          "revision": "sha256:3796d4d021854fb485abbef7f78f0cbb281fad97bc92c6929fa04b43f252702a"
+        },
+        "when": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.when",
+          "revision": "sha256:e18de3c98a67b2bfa0bb490df351ddea6e84f17d0a47f0b861040107b1832d91"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "attribution",
+            "summary",
+            "claim-submission",
+            "claim-completion",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md": "attachment-1"
+  }
+}

@@ -1,0 +1,238 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Strata engine validation from native builds to request lifecycle",
+    "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "Niko1221/Strata source snapshot 296b59d2f73c8f04a805df29c2fa97655adace78"
+      ],
+      "conditions": [
+        "Record executable/build hashes, model bytes, backend, tokenizer, resolved config and workload.",
+        "Use the matching source checkout for native tests and the supplied model for runtime gates."
+      ]
+    },
+    "limitations": [
+      "Engine validation remains INCONCLUSIVE when required hardware or fixtures are missing. Import and configure checks alone are insufficient.",
+      "Batch versus solo text differences require the applicable CPU/GPU rounding contract before attributing them to scheduling.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "strata",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.engine_validation_contract.json",
+        "sha256": "c9c42efc2db440b5dd83544edeeb93806b8663d900bf23124f71056051e8dee7"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/CMakeLists.txt#L58-L71",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "build",
+        "locator": "Lines 58–71. Explicit CUDA and HIP build options."
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/ab_engine.py#L78-L124",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "paired-run",
+        "locator": "Lines 78–124. Arm order, engine restart, readiness and request metrics."
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py#L783-L802",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "report",
+        "locator": "Lines 783–802. Fresh prompt, short chat and follow-up measurements."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/setup.py#L4-L30",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "content_sha256": "dd8c42cc1bd1f7b0c2316410b21ac39dcbbf7ff3b69cd3f0a7aae96648882e29",
+        "accessed_at": "2026-12-13",
+        "id": "installer",
+        "locator": "Lines 4–30. Installation, dependency setup, model download and server startup."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/CMakeLists.txt#L58-L71",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "build",
+        "locator": "Lines 58–71. Explicit CUDA and HIP build options."
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/ab_engine.py#L78-L124",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "paired-run",
+        "locator": "Lines 78–124. Arm order, engine restart, readiness and request metrics."
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py#L783-L802",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "report",
+        "locator": "Lines 783–802. Fresh prompt, short chat and follow-up measurements."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/setup.py#L4-L30",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "content_sha256": "dd8c42cc1bd1f7b0c2316410b21ac39dcbbf7ff3b69cd3f0a7aae96648882e29",
+        "accessed_at": "2026-12-13",
+        "id": "installer",
+        "locator": "Lines 4–30. Installation, dependency setup, model download and server startup."
+      }
+    ],
+    "id": "strata.common.llm.engine_validation_contract.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.engine_validation_contract.json",
+        "byte_range": [
+          0,
+          5412
+        ],
+        "sha256": "c9c42efc2db440b5dd83544edeeb93806b8663d900bf23124f71056051e8dee7"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        339
+      ],
+      "sha256": "de39e7e59365f5e9587ea644c2de1f8412647388598604e1d7fa1a58275b1c87"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        486,
+        583
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        343,
+        482
+      ],
+      "sha256": "98a9203354c0d226bbbf18a0c6afb56be226449ccdb846086a2cfbf206ffe92c"
+    },
+    "translation": {
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        5088,
+        5299
+      ],
+      "sha256": "90c782763fe4df2c43d3b76d26bce28652a0c82b7275bfd13c9dfe2ffb1f0364"
+    },
+    "skill-documents": {
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        5303,
+        5409
+      ],
+      "sha256": "24b95d524d1d1cbc16a3318e1c978375f266ad5ed55f1f8d8c7042330db1f9b3"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        3161,
+        4785
+      ],
+      "sha256": "a7b9ae988c1efa4cc75aa8484c10aee5f0f13df971963fc04abb06def75c0e15"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        4789,
+        5084
+      ],
+      "sha256": "1161364f3d4b459fbd6b806a9ea098be618fb168b4af09740744763d21fadc3d"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        587,
+        3157
+      ],
+      "sha256": "4691089d1fc3739a00f79338673fd17f991acd0b4e283b7cfba4b55bd88333f1"
+    }
+  }
+}

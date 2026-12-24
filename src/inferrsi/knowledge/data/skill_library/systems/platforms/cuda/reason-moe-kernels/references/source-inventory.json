@@ -1,0 +1,230 @@
+{
+  "schema_version": 1,
+  "inspected_at": "2026-12-06",
+  "empirical_validation": "not_run",
+  "classification_only_not_hardware_validation": true,
+  "zero_network_coverage_credit": true,
+  "repositories": [
+    {
+      "id": "DG",
+      "repository": "https://github.com/deepseek-ai/DeepGEMM",
+      "commit": "09e7d8e7edfb12b84042526bff814844b2c1dbbf",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "files": [
+        {
+          "path": "LICENSE",
+          "url": "https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/LICENSE",
+          "git_blob": "5c48bdc9f6ef95f725096ff5434012da927b516f",
+          "bytes": 1065,
+          "sha256": "6c73a30c14a2938abaa6afe98ebb19e6d81dac5bd4ace0cb05c61c20afa37b85",
+          "inspection": "MIT license text verified"
+        },
+        {
+          "path": "docs/scaling-factor-format.md",
+          "url": "https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/docs/scaling-factor-format.md",
+          "git_blob": "6993c7ccb97758a7a8688dda96e82f3e4e33f532",
+          "bytes": 25842,
+          "sha256": "724b093af36554a976719ee9ca1dc1236baa42c768cbff5e7616f512f34f6fb8",
+          "inspection": "MoE-grouped SF stride(-3), PSUM gap-skipping via psum_layout, K-grouped current_sf_k_cumsum, silent float32 transform, exact power-of-2 guard (0x807fffffu)"
+        },
+        {
+          "path": "csrc/apis/gemm.hpp",
+          "url": "https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/csrc/apis/gemm.hpp",
+          "git_blob": "49b97471021247d857ac31c538c1c6b3ff61c644",
+          "bytes": 53753,
+          "sha256": "06decbdd8a0dc586ccce3eab4f1db146f4797fcf7c3222534a63cd9cfdfab257",
+          "inspection": "M-grouped contiguous/PSUM/masked and K-grouped API contracts, kKAlignment (128 FP8 / 256 FP4), non-None FP32 c and in-place c is d"
+        },
+        {
+          "path": "csrc/apis/mega_moe_inference.hpp",
+          "url": "https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/csrc/apis/mega_moe_inference.hpp",
+          "git_blob": "5cfe58d6bcc368c7a24068f738fba8a400f24823",
+          "bytes": 23158,
+          "sha256": "a33301fd463e89e627d22902a1ef90a607103377e74cef5299f27d6a1f528a81",
+          "inspection": "SM100 Mega-MoE K-major x_sf vs M-major l1_acts_sf/l2_acts_sf, hidden/intermediate_hidden % 128 and num_sf_ring_tokens % 4 checks"
+        },
+        {
+          "path": "deep_gemm/include/deep_gemm/scheduler/gemm.cuh",
+          "url": "https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/deep_gemm/include/deep_gemm/scheduler/gemm.cuh",
+          "git_blob": "617b746c8e174dcd6eaaee9095f461fa93326659",
+          "bytes": 15586,
+          "sha256": "bf25eec12eaf9151e8b0c5331005a495f7cc3451a02a47164c37bcc8030e5894",
+          "inspection": "Four grouped GEMM schedulers, -1 block skip, PSUM align + UMMA_STEP_N=16 effective M, SM90 dynamic multicast tail disable vs SM100 2-CTA constraint"
+        },
+        {
+          "path": "deep_gemm/include/deep_gemm/scheduler/mega_moe/inference.cuh",
+          "url": "https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/deep_gemm/include/deep_gemm/scheduler/mega_moe/inference.cuh",
+          "git_blob": "71df4f1018a7cc6fdb6f7b6f6a67a6c1e9c19830",
+          "bytes": 25654,
+          "sha256": "c6992ab7f50b3622c296916cd11291f7f06f616b86b388d5b87613fee1f3366c",
+          "inspection": "get_num_l1_warmup_waves L1->L2 deadlock avoidance, get_num_max_live_pool_blocks ring bound, L2KBlockDependency 64-bit XOR parity mask"
+        },
+        {
+          "path": "csrc/jit_kernels/heuristics/sm90.hpp",
+          "url": "https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/csrc/jit_kernels/heuristics/sm90.hpp",
+          "git_blob": "144bfd19e344d453d23b4307ecfff6a42f4ac55c",
+          "bytes": 11876,
+          "sha256": "f2a9f9e9e6d224fccc976a33e7ccb6c6e4af65eeb5482ed811997c29e6598f75",
+          "inspection": "SM90 grouped multicast divisibility rules and KGroupedContiguous multicast disable when num_groups > 4"
+        },
+        {
+          "path": "csrc/jit_kernels/heuristics/sm100.hpp",
+          "url": "https://github.com/deepseek-ai/DeepGEMM/blob/09e7d8e7edfb12b84042526bff814844b2c1dbbf/csrc/jit_kernels/heuristics/sm100.hpp",
+          "git_blob": "3dfdeae2f288d1d2c63ebacb5a8fdaeec21e12ad",
+          "bytes": 15600,
+          "sha256": "c975b402f4c8eaf58901c97ba90f80dd12d6f00a36b3f2b9b22cb62b80feb20c",
+          "inspection": "SM100 M-grouped unconditional swap_ab=true, block_n=128, and 2-CTA cluster_n=2 gate requiring even num_sms and ceil_div(n,128)%2==0"
+        }
+      ]
+    },
+    {
+      "id": "CUTLASS",
+      "repository": "https://github.com/NVIDIA/cutlass",
+      "commit": "fec108a57c92430cf2802ca970302ba12fe01e5d",
+      "license": "BSD-3-Clause",
+      "license_file": "LICENSE.txt",
+      "files": [
+        {
+          "path": "LICENSE.txt",
+          "url": "https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/LICENSE.txt",
+          "git_blob": "529e39ad3130b633771ac8e8a6816e3add0a0d1a",
+          "bytes": 2217,
+          "sha256": "4487183416eb822a8c564d45fa2b20c78cb338687eeb8b5b896224efe19df68d",
+          "inspection": "BSD-3-Clause license text verified"
+        },
+        {
+          "path": "examples/68_hopper_fp8_warp_specialized_grouped_gemm_with_blockwise_scaling/68_hopper_fp8_warp_specialized_grouped_gemm_with_blockwise_scaling.cu",
+          "url": "https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/examples/68_hopper_fp8_warp_specialized_grouped_gemm_with_blockwise_scaling/68_hopper_fp8_warp_specialized_grouped_gemm_with_blockwise_scaling.cu",
+          "git_blob": "69eb162579b140a12b20c0455ed873b51e64e700",
+          "bytes": 31956,
+          "sha256": "0b3a16affa93503f04397d4bbaa50c99a8520ae02e4d7bc8bcdbd9947cc86b6e",
+          "inspection": "SM90 FP8 1x128x128 blockwise grouped GEMM with on-the-fly TMA descriptor modification and GroupProblemShape"
+        },
+        {
+          "path": "examples/75_blackwell_grouped_gemm/75_blackwell_grouped_gemm.cu",
+          "url": "https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/examples/75_blackwell_grouped_gemm/75_blackwell_grouped_gemm.cu",
+          "git_blob": "52c06507c01ee875d6c70b154828aa035ae555be",
+          "bytes": 31528,
+          "sha256": "4721b0564a5b96e029ad8d58188be1f770b95e0d2631e32b5dbb3dda7727410d",
+          "inspection": "SM100 pointer-array grouped GEMM 1SM vs 2SM kernels with device-side TMA descriptor modification"
+        },
+        {
+          "path": "examples/92_blackwell_moe_gemm/92_blackwell_moe_gemm_fp4_grouped.cu",
+          "url": "https://github.com/NVIDIA/cutlass/blob/fec108a57c92430cf2802ca970302ba12fe01e5d/examples/92_blackwell_moe_gemm/92_blackwell_moe_gemm_fp4_grouped.cu",
+          "git_blob": "118b089770c9e779fbf0e86b22fead18eb18380c",
+          "bytes": 28154,
+          "sha256": "95b647ce5226f055f2bd36ed37fa8021b9a8057479f7b4cb4badeacbf0d9c116",
+          "inspection": "SM100 MoE FP4 grouped decode mixed TMA (weight A) + CPASYNC (activation B) loader avoiding per-expert TMA descriptor churn"
+        }
+      ]
+    },
+    {
+      "id": "VLLM",
+      "repository": "https://github.com/vllm-project/vllm",
+      "commit": "537a79f0fc5ba564d2bef43d54915b2f80f9f77d",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE",
+      "files": [
+        {
+          "path": "LICENSE",
+          "url": "https://github.com/vllm-project/vllm/blob/537a79f0fc5ba564d2bef43d54915b2f80f9f77d/LICENSE",
+          "git_blob": "261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64",
+          "bytes": 11357,
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "inspection": "Apache-2.0 license text verified"
+        },
+        {
+          "path": "vllm/model_executor/layers/fused_moe/modular_kernel.py",
+          "url": "https://github.com/vllm-project/vllm/blob/537a79f0fc5ba564d2bef43d54915b2f80f9f77d/vllm/model_executor/layers/fused_moe/modular_kernel.py",
+          "git_blob": "accf57c59e14dd8c9fe6c657b2353faba1f41bea",
+          "bytes": 69737,
+          "sha256": "86d79f4b86bc6fdd5192bdf0fce83506d40955f8e23e88f9c4322c257b5a5de2",
+          "inspection": "FusedMoEPrepareAndFinalizeModular, FusedMoEExpertsModular, TopKWeightAndReduce, Standard vs BatchedExperts formats"
+        },
+        {
+          "path": "vllm/model_executor/layers/fused_moe/moe_align_block_size.py",
+          "url": "https://github.com/vllm-project/vllm/blob/537a79f0fc5ba564d2bef43d54915b2f80f9f77d/vllm/model_executor/layers/fused_moe/moe_align_block_size.py",
+          "git_blob": "663475306cc3f6f358cd2f5b734cb466ed5084d9",
+          "bytes": 10517,
+          "sha256": "2addb33632b611b4c0df21f2b874dc1124d2fc867785f19f05d4ce33d4b872c6",
+          "inspection": "Worst-case padding topk_ids.numel() + num_experts*(block_size-1), EP -1 expert_map masking, ignore_invalid_experts, batched_moe_align_block_size"
+        },
+        {
+          "path": "vllm/model_executor/layers/fused_moe/deep_gemm_utils.py",
+          "url": "https://github.com/vllm-project/vllm/blob/537a79f0fc5ba564d2bef43d54915b2f80f9f77d/vllm/model_executor/layers/fused_moe/deep_gemm_utils.py",
+          "git_blob": "1dee9bad54b769245a5ed15aadbd8b880648497d",
+          "bytes": 19542,
+          "sha256": "1cd2f8f53d96220617114b73aca910e75d1bb2607bccd18aa7a1f3d0486921ee",
+          "inspection": "compute_aligned_M_and_alignment active-expert cap and SM100/SM120 dynamic alignment shrinkage, _fwd_kernel_ep_scatter_1 USE_PSUM_LAYOUT vs -1 padding"
+        },
+        {
+          "path": "vllm/model_executor/layers/fused_moe/moe_permute_unpermute.py",
+          "url": "https://github.com/vllm-project/vllm/blob/537a79f0fc5ba564d2bef43d54915b2f80f9f77d/vllm/model_executor/layers/fused_moe/moe_permute_unpermute.py",
+          "git_blob": "b4bf3c89163d8dec1a738c82ffddcf7f5bf1950f",
+          "bytes": 12165,
+          "sha256": "194ecde76923aae387a0654b5c37ae8b517b38ae1d926019c1c511b6d373cb5a",
+          "inspection": "MoEPermuteScratch persistent warmup growth and locked-workspace AssertionError guard"
+        }
+      ]
+    },
+    {
+      "id": "DEEPEP",
+      "repository": "https://github.com/deepseek-ai/DeepEP",
+      "commit": "091d508330867de3e77c00c2c1afda14bb6e1219",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "files": [
+        {
+          "path": "LICENSE",
+          "url": "https://github.com/deepseek-ai/DeepEP/blob/091d508330867de3e77c00c2c1afda14bb6e1219/LICENSE",
+          "git_blob": "5c48bdc9f6ef95f725096ff5434012da927b516f",
+          "bytes": 1065,
+          "sha256": "6c73a30c14a2938abaa6afe98ebb19e6d81dac5bd4ace0cb05c61c20afa37b85",
+          "inspection": "MIT license text verified"
+        },
+        {
+          "path": "README.md",
+          "url": "https://github.com/deepseek-ai/DeepEP/blob/091d508330867de3e77c00c2c1afda14bb6e1219/README.md",
+          "git_blob": "5035457dc9d9ef182e3175fcf4046229a86d0992",
+          "bytes": 34430,
+          "sha256": "6407ce49a752acbd4f2f81d2c1455459875efb8a2293b1a26bad2e6e182e52f9",
+          "inspection": "DeepEP V2.6 unified EPBuffer on NCCL Gin + DeepJIT, V1 NVSHMEM removal, CUDA 13.1+ and NCCL 2.32.3+ prerequisites"
+        },
+        {
+          "path": "deep_ep/buffers/ep.py",
+          "url": "https://github.com/deepseek-ai/DeepEP/blob/091d508330867de3e77c00c2c1afda14bb6e1219/deep_ep/buffers/ep.py",
+          "git_blob": "dab85fb9a6b6f34d487c237da4c2a6668e0f4824",
+          "bytes": 54891,
+          "sha256": "0400cd449df05004c4373ce8871fb18ba90402a32ff853ec497776ffbb3f7fa7",
+          "inspection": "get_theoretical_num_sms SM-budget formula and balanced-gate restriction, do_cpu_sync/psum_num_recv_tokens_per_expert, defer_epilogue, inference_mode topk_idx guard gap, EPLB redundancy and weight prefetch"
+        },
+        {
+          "path": "csrc/kernels/ep/api.hpp",
+          "url": "https://github.com/deepseek-ai/DeepEP/blob/091d508330867de3e77c00c2c1afda14bb6e1219/csrc/kernels/ep/api.hpp",
+          "git_blob": "67a7f30b635a14fd4bad267cb61638f52655dd65",
+          "bytes": 202,
+          "sha256": "26bddc4a523122f66a369c70f07ba4f6af4f5c72c4fd0d4fd06c1dcdfa95c214",
+          "inspection": "Unified EP kernel API headers (dispatch, combine, prefetch_weights, reduce_grads, lb_get_redundancy_mapping)"
+        },
+        {
+          "path": "deep_ep/include/deep_ep/layout/ep/eplb.cuh",
+          "url": "https://github.com/deepseek-ai/DeepEP/blob/091d508330867de3e77c00c2c1afda14bb6e1219/deep_ep/include/deep_ep/layout/ep/eplb.cuh",
+          "git_blob": "ea51685c51fc1bf37795e38018d6111fe6deaa89",
+          "bytes": 6591,
+          "sha256": "3f17b7ef657d2803c4d2a71865399a76c521f84146df7ae07a990f0b1265840a",
+          "inspection": "EPLBSharedMemoryLayout 32 KiB limit, EPWeightList max 16 weights, LBPrepareSignals route/expert caps and double-buffered counters"
+        },
+        {
+          "path": "deep_ep/include/deep_ep/layout/ep/token.cuh",
+          "url": "https://github.com/deepseek-ai/DeepEP/blob/091d508330867de3e77c00c2c1afda14bb6e1219/deep_ep/include/deep_ep/layout/ep/token.cuh",
+          "git_blob": "ee1a9b91d6313c3e417d2ff800587fe27e2e9836",
+          "bytes": 5653,
+          "sha256": "3510d2832b3aeaa99746cb2c3423bf68c6719e0ca56cd4eb408e9b533dbd58e6",
+          "inspection": "TokenLayout TMA/RDMA byte alignment checks and optional trailing mbarrier offset"
+        }
+      ],
+      "coverage_note": "Accelerator / MoE-pipeline SM-budget and hot-expert-skew guidance only; zero Network coverage credit."
+    }
+  ]
+}

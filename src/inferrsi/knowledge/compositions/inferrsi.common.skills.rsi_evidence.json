@@ -1,0 +1,81 @@
+{
+  "authority": "package",
+  "metadata": {
+    "id": "inferrsi.common.skills.rsi_evidence",
+    "kind": "knowledge",
+    "title": "Released Engine research navigation from the RSI evidence package",
+    "origin": ["first-party"],
+    "applicability": {},
+    "attribution": [],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/research/inference-engine-research/SKILL.md",
+        "sha256": "a94102df1790f51d673f2dfe4b047fa6a70b2ead2a12b1a73393ea3765984b6a"
+      }
+    ],
+    "state": "candidate",
+    "limitations": [
+      "Serves the seven explicitly named original resources used by the v0.3.4 Engine navigation."
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "research": {
+          "ref": "package:inference-engine-research.original",
+          "revision": "sha256:b0b82584e3670d097ba9546fdb82f586a77b44a9c37c7458df7d90c20feb9951"
+        },
+        "h3": {
+          "ref": "checkout:audit-h3-runtime-residency.original",
+          "revision": "sha256:76304b695b24527ddd6de42258bd7decdb95c545d757c704bf1ae96f94e0ad29"
+        },
+        "strata": {
+          "ref": "package:engine-directory.strata.original",
+          "revision": "sha256:87b17f0ac87fc1cd049d0aaded22b4d318e2461e8532485985ce6e49ec3d8e7d"
+        },
+        "vllm": {
+          "ref": "package:engine-directory.vllm.original",
+          "revision": "sha256:031f9fa1c4b5216ccdc614db9104da44e1c2d9d62d6ff7540ecd38716e4a3598"
+        },
+        "sglang": {
+          "ref": "package:engine-directory.sglang.original",
+          "revision": "sha256:4dcbabf185c6dc4fc8bd801c6e50b111a0f4347b93aede26321fbbab88c12a88"
+        },
+        "sglang-omni": {
+          "ref": "package:engine-directory.sglang-omni.original",
+          "revision": "sha256:cc2a6fc34fcf7f759cf2d98182fefba86c007f2a5dcbfa21bf601495c6871277"
+        },
+        "vllm-omni": {
+          "ref": "package:engine-directory.vllm-omni.original",
+          "revision": "sha256:04ea5bf17a078f603d4ed783f9e892cb19b8c18204f718188cf7702fb2a38a45"
+        }
+      },
+      "routes": {
+        "originals": {
+          "layer": "L3",
+          "required": ["research", "h3", "strata", "vllm", "sglang", "sglang-omni", "vllm-omni"]
+        }
+      }
+    }
+  },
+  "legacy_package_resources": {
+    "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+    "aliases": {
+      "data/skill_library/workflows/research/inference-engine-research/SKILL.md": "research",
+      "data/skill_library/systems/engines/h3-c/audit-h3-runtime-residency/SKILL.md": "h3",
+      "data/skill_library/systems/engines/strata/SKILL.md": "strata",
+      "data/skill_library/systems/engines/vllm/SKILL.md": "vllm",
+      "data/skill_library/systems/engines/sglang/SKILL.md": "sglang",
+      "data/skill_library/systems/engines/sglang-omni/SKILL.md": "sglang-omni",
+      "data/skill_library/systems/engines/vllm-omni/SKILL.md": "vllm-omni"
+    }
+  }
+}

@@ -1,0 +1,253 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM-Omni diffusion step state and output/transport validation",
+    "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm-omni source snapshot 52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "Abort acknowledgment/cleanup supplement only: vllm-project/vllm-omni source snapshot 18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e; not a compatibility range with the earlier guide"
+      ],
+      "conditions": [
+        "Identify the actual model protocol, runner capabilities, output fields and producer/consumer contracts.",
+        "Check supported execution-mode combinations in the pinned implementation rather than inferring them from method names."
+      ]
+    },
+    "limitations": [
+      "The engine output enum does not use video as a canonical value; video serving has a separate media contract.",
+      "The 18c3bd5 sources extend only abort/cleanup evidence; the earlier step/output guidance retains its original 52194f24 source pin. Neither revision was qualified on a device or service here.",
+      "CPU probes and mock transport checks do not certify schema resolution, full-engine execution or native DMA lifetimes.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm_omni",
+    "backend": "common",
+    "scenario": "diffusion.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.diffusion.step_state_and_output_validation.json",
+        "sha256": "dc26d52fae89025a9fbc7c8d6d16f2d4a3f42160d679f24a2575c6c2b3efe608"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/omni_engine_base.py#L774-L838",
+        "type": "source",
+        "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
+        "accessed_at": "2026-10-22",
+        "id": "abort",
+        "locator": "Lines 774–838, abort and abort_async"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/orchestrator.py#L1791-L1854",
+        "type": "source",
+        "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
+        "accessed_at": "2026-10-22",
+        "id": "cleanup",
+        "locator": "Lines 1791–1854, request cleanup and release calls"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/stage_pool.py#L1402-L1459",
+        "type": "source",
+        "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
+        "accessed_at": "2026-10-22",
+        "id": "reclaim",
+        "locator": "Lines 1402–1459, per-replica release scheduling"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/models/interface.py#L87-L153",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "protocol",
+        "locator": "Lines 88–121, step protocol and partial decode"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/worker/diffusion_model_runner.py#L772-L813",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "runner",
+        "locator": "Lines 772–813, batch support and request preparation"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/outputs/output_modality.py#L15-L178",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "outputs",
+        "locator": "Lines 34–42 and 114–178, draining, overrides and tensor axes"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/distributed/omni_connectors/connectors/base.py#L12-L103",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "connector",
+        "locator": "Lines 21–79, keyed transfer, deadlines, cleanup and consumption"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/omni_engine_base.py#L774-L838",
+        "type": "source",
+        "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
+        "accessed_at": "2026-10-22",
+        "id": "abort",
+        "locator": "Lines 774–838, abort and abort_async"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/orchestrator.py#L1791-L1854",
+        "type": "source",
+        "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
+        "accessed_at": "2026-10-22",
+        "id": "cleanup",
+        "locator": "Lines 1791–1854, request cleanup and release calls"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/stage_pool.py#L1402-L1459",
+        "type": "source",
+        "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
+        "accessed_at": "2026-10-22",
+        "id": "reclaim",
+        "locator": "Lines 1402–1459, per-replica release scheduling"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/models/interface.py#L87-L153",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "protocol",
+        "locator": "Lines 88–121, step protocol and partial decode"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/worker/diffusion_model_runner.py#L772-L813",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "runner",
+        "locator": "Lines 772–813, batch support and request preparation"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/outputs/output_modality.py#L15-L178",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "outputs",
+        "locator": "Lines 34–42 and 114–178, draining, overrides and tensor axes"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/distributed/omni_connectors/connectors/base.py#L12-L103",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "connector",
+        "locator": "Lines 21–79, keyed transfer, deadlines, cleanup and consumption"
+      }
+    ],
+    "id": "vllm_omni.common.diffusion.step_state_and_output_validation",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-validation/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:vllm_omni.common.diffusion.step_state_and_output_validation.original",
+          "revision": "sha256:b079391d1a116fc5934a1010b883e516c44d7b864ffa71d072a3edfeedf81c96"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.vllm-omni.validation-guide.original",
+          "revision": "sha256:f554f15c75860292870f0650ea182f9491b58d9ef49f2f3c7d9d8aff8cbdbaa3"
+        },
+        "identity": {
+          "ref": "package:vllm_omni.common.diffusion.step_state_and_output_validation.original.identity",
+          "revision": "sha256:b753de1587feb0c2563b390b8f24cf3b0a53a073ac8da8dc89ab08350eb840eb"
+        },
+        "status": {
+          "ref": "package:vllm_omni.common.diffusion.step_state_and_output_validation.original.status",
+          "revision": "sha256:10802dd3cbb4b93de5d905b518aaf887fce7fbdfe7c24f2aeeb11efd7dba536b"
+        },
+        "summary": {
+          "ref": "package:vllm_omni.common.diffusion.step_state_and_output_validation.original.summary",
+          "revision": "sha256:88ee16debf6248ca1e3e78244513743373d8f0fc90d5e7100e69fa29798102df"
+        },
+        "translation": {
+          "ref": "package:vllm_omni.common.diffusion.step_state_and_output_validation.original.translation",
+          "revision": "sha256:0629ad93ea550f3350cbc8d740c8dfe12c46f1ce121b09da9b7534411ccb7977"
+        },
+        "skill-documents": {
+          "ref": "package:vllm_omni.common.diffusion.step_state_and_output_validation.original.skill-documents",
+          "revision": "sha256:9569269884a9fa53e543f353f76fd65cd3d707d81aac74e1e4367c413a4043a9"
+        },
+        "actions": {
+          "ref": "package:vllm_omni.common.diffusion.step_state_and_output_validation.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:626013a8139dc89102dbdcbd9b72917d11d4eaf17641da4bbab64b36d8870423"
+        },
+        "validation": {
+          "ref": "package:vllm_omni.common.diffusion.step_state_and_output_validation.original.validation",
+          "revision": "sha256:8f1e254f3f2f0d9041296b73f3f2de9bd7df86fd179e427d35003ef051aefe70"
+        },
+        "when": {
+          "ref": "package:vllm_omni.common.diffusion.step_state_and_output_validation.original.when",
+          "revision": "sha256:db118f3f09fa9028748f9a4cdb6dbc23b39c581d7c0911da7c7117d64982b530"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-validation/SKILL.md": "attachment-1"
+  }
+}

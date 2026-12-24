@@ -1,0 +1,313 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "reason-moe-kernels",
+    "kind": "skill",
+    "entrypoint": "systems/platforms/cuda/reason-moe-kernels/SKILL.md",
+    "title": "Reason about CUDA Fused MoE and grouped GEMM inference kernels on Hopper SM90 and Blackwell SM100: MoE grouped layout variants (MGroupedContiguous, PSUM layout with swap_ab, zero-host-sync MGroupedMasked, KGroupedContiguous), mixed TMA+CPASYNC decode loading, MoE-grouped scaling-factor layouts, modular prepare/experts/finalize padding and EP -1 masking, and DeepEP V2.6 SM-budget contention and EPLB skew. Source-derived candidate guidance with empirical_validation not_run and zero Network coverage credit.",
+    "origin": [
+      "external"
+    ],
+    "applicability": {
+      "scope": "MoE-specific CUDA kernel and serving-pipeline reasoning on SM90/SM90a and SM100/SM100a: MoE grouped GEMM layout variants, mixed TMA+CPASYNC decode loading, MoE-grouped scaling-factor (SF) layouts, modular prepare/experts/finalize padding and EP -1 masking, and DeepEP V2.6 SM-budget/EPLB skew boundaries (Accelerator / MoE-pipeline guidance only, zero Network coverage credit). Non-MoE GEMM scheduling stays with reason-hopper-kernels and non-MoE SM100 MMA/quantization stays with reason-blackwell-kernels.",
+      "architectures": [
+        "sm90",
+        "sm90a",
+        "sm100",
+        "sm100a"
+      ],
+      "excluded_mechanisms": [
+        "AscendC/TileIR",
+        "ROCm/HIP MoE",
+        "non-MoE Hopper kernels owned by reason-hopper-kernels",
+        "non-MoE SM100 kernels owned by reason-blackwell-kernels",
+        "multi-node RDMA/NVLink network transport qualification"
+      ],
+      "prerequisites": "Confirm the target GPU compute capability (SM90/SM90a vs SM100/SM100a), execution phase (prefill/chunked-prefill vs CUDA-graph decode vs backward wgrad), active-expert count and routing skew distribution, grouped layout mode, operand/scale dtypes, EP shard topology, and frozen numerical and timing boundaries.",
+      "input_contract": "GPU architecture and compiler/JIT target, MoE dimensions (num_tokens, topk, num_experts, local_num_experts, hidden, intermediate_hidden), grouped layout mode (contiguous, PSUM, masked, K-grouped, Mega-MoE), activation format (Standard vs BatchedExperts), per-expert token histogram, operand/scale dtypes and layout strides, EP rank/SM-budget split, correctness oracle and end-to-end measurement boundary.",
+      "produced_artifact": "A source-qualified, reviewable hypothesis naming one bounded MoE layout, scaling, alignment, modular-dispatch or SM-budget/EPLB change, its padding/SMEM/SM-contention/accuracy trade-off, an explicit counter-signal, a stop condition, and the next correctness-first verification step.",
+      "failure_modes": [
+        "Assuming MGroupedContiguous, PSUM layout, MGroupedMasked, and KGroupedContiguous share the same padding, zero-fill, or output-accumulation contract, causing silent out-of-bounds reads or wrong reductions",
+        "Using per-expert TMA descriptor updates on tiny-batch Blackwell MoE decode instead of mixed TMA (weight) + CPASYNC (activation) or masked/PSUM decode layouts, exposing descriptor-modification latency",
+        "Passing untransformed float32 or unaligned per-group SFs to grouped FP8/FP4 GEMMs, silently triggering per-call layout-transform kernels or violating stride(-3), psum_layout, or SM100 Mega-MoE K-major vs M-major ring-buffer SF contracts",
+        "Ignoring moe_align_block_size worst-case padding (topk_ids.numel() + num_experts * (block_size - 1)), SM100/SM120 alignment shrinkage in compute_aligned_M_and_alignment, EP -1 rank masking, or locked MoEPermuteScratch capacity limits",
+        "Using DeepEP get_theoretical_num_sms under skewed/group-limited gates or neglecting EP SM reservation against grouped GEMM SM counts, or mutating topk_idx under torch.inference_mode where PyTorch version checks are bypassed"
+      ],
+      "refusal_point": "Declines to propose a grouped MoE rewrite until the actual execution phase, grouped layout mode, per-expert token distribution, SF layout, and prepare/experts/finalize boundary are established; refuses to override sibling SM90/SM100 owners, claim Network transport qualification from DeepEP SM-budget guidance, or report source facts as GPU-validated speedups."
+    },
+    "state": "candidate",
+    "limitations": [
+      "Source-derived candidate with empirical_validation=not_run; no GPU compilation, numerical parity, ncu/nsys profiling, multi-node EP run, performance or service benchmark was executed.",
+      "DeepEP V2.6 material is strictly scoped to Accelerator / MoE-pipeline SM-budget contention and hot-expert skew guidance, carrying zero Network coverage credit and no RDMA/NVLink transport qualification.",
+      "General Hopper grouped scheduling concepts remain owned by reason-hopper-kernels and single-matrix SM100 quantization contracts remain owned by reason-blackwell-kernels; this skill covers only the MoE-specific delta.",
+      "The four pinned upstream snapshots (DeepGEMM, CUTLASS, vLLM, DeepEP) are independently verified source anchors and do not certify a compatible combined runtime stack.",
+      "Checkout-only local skill; no automatic execution or promotion.",
+      "Only declared references are required; other cross-skill links are navigation.",
+      "Historical revisions require a matching checkout or a retained store."
+    ],
+    "empirical_validation": "not_run",
+    "attribution": [
+      {
+        "type": "git",
+        "url": "https://github.com/deepseek-ai/DeepGEMM",
+        "commit": "09e7d8e7edfb12b84042526bff814844b2c1dbbf",
+        "paths": [
+          "LICENSE",
+          "docs/scaling-factor-format.md",
+          "csrc/apis/gemm.hpp",
+          "csrc/apis/mega_moe_inference.hpp",
+          "deep_gemm/include/deep_gemm/scheduler/gemm.cuh",
+          "deep_gemm/include/deep_gemm/scheduler/mega_moe/inference.cuh",
+          "csrc/jit_kernels/heuristics/sm90.hpp",
+          "csrc/jit_kernels/heuristics/sm100.hpp"
+        ],
+        "readset": "references/sources.md",
+        "identity": "references/source-inventory.json",
+        "license": "MIT",
+        "scope": "Selected MoE grouped GEMM schedulers, SM90/SM100 grouped heuristics, grouped/PSUM/K-grouped scaling-factor contracts, and SM100 Mega-MoE ring-buffer/SF APIs directly inspected; no compilation or GPU execution."
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/NVIDIA/cutlass",
+        "commit": "fec108a57c92430cf2802ca970302ba12fe01e5d",
+        "paths": [
+          "LICENSE.txt",
+          "examples/68_hopper_fp8_warp_specialized_grouped_gemm_with_blockwise_scaling/68_hopper_fp8_warp_specialized_grouped_gemm_with_blockwise_scaling.cu",
+          "examples/75_blackwell_grouped_gemm/75_blackwell_grouped_gemm.cu",
+          "examples/92_blackwell_moe_gemm/92_blackwell_moe_gemm_fp4_grouped.cu"
+        ],
+        "readset": "references/sources.md",
+        "identity": "references/source-inventory.json",
+        "license": "BSD-3-Clause",
+        "scope": "Selected Hopper/Blackwell grouped GEMM examples and Blackwell MoE decode mixed TMA (weight A) + CPASYNC (activation B) FP4 grouped example directly inspected; no compilation or GPU execution."
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/vllm-project/vllm",
+        "commit": "537a79f0fc5ba564d2bef43d54915b2f80f9f77d",
+        "paths": [
+          "LICENSE",
+          "vllm/model_executor/layers/fused_moe/modular_kernel.py",
+          "vllm/model_executor/layers/fused_moe/moe_align_block_size.py",
+          "vllm/model_executor/layers/fused_moe/deep_gemm_utils.py",
+          "vllm/model_executor/layers/fused_moe/moe_permute_unpermute.py"
+        ],
+        "readset": "references/sources.md",
+        "identity": "references/source-inventory.json",
+        "license": "Apache-2.0",
+        "scope": "Selected modular FusedMoE prepare/experts/finalize boundaries, block-alignment padding and EP -1 masking, DeepGEMM alignment shrinkage/scatter helpers, and locked permute scratch directly inspected; no runtime execution."
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/deepseek-ai/DeepEP",
+        "commit": "091d508330867de3e77c00c2c1afda14bb6e1219",
+        "paths": [
+          "LICENSE",
+          "README.md",
+          "deep_ep/buffers/ep.py",
+          "csrc/kernels/ep/api.hpp",
+          "deep_ep/include/deep_ep/layout/ep/eplb.cuh",
+          "deep_ep/include/deep_ep/layout/ep/token.cuh"
+        ],
+        "readset": "references/sources.md",
+        "identity": "references/source-inventory.json",
+        "license": "MIT",
+        "scope": "Bounded Accelerator/MoE-pipeline SM-budget contention, do_cpu_sync prefill/decode split, inference_mode topk_idx guard gap, and EPLB skew/prefetch contracts directly inspected; zero Network coverage credit and no RDMA/NVLink transport qualification."
+      }
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "363c551f4922444c328b2bf4c4805b27dadd5873",
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-moe-kernels/SKILL.md",
+        "sha256": "b86fd38ceaf133a169a21d3547c0ba7ed4eecadb28437dcd48668263c60902c9"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/deepseek-ai/DeepGEMM",
+        "commit": "09e7d8e7edfb12b84042526bff814844b2c1dbbf",
+        "paths": [
+          "LICENSE",
+          "docs/scaling-factor-format.md",
+          "csrc/apis/gemm.hpp",
+          "csrc/apis/mega_moe_inference.hpp",
+          "deep_gemm/include/deep_gemm/scheduler/gemm.cuh",
+          "deep_gemm/include/deep_gemm/scheduler/mega_moe/inference.cuh",
+          "csrc/jit_kernels/heuristics/sm90.hpp",
+          "csrc/jit_kernels/heuristics/sm100.hpp"
+        ],
+        "readset": "references/sources.md",
+        "identity": "references/source-inventory.json",
+        "license": "MIT",
+        "scope": "Selected MoE grouped GEMM schedulers, SM90/SM100 grouped heuristics, grouped/PSUM/K-grouped scaling-factor contracts, and SM100 Mega-MoE ring-buffer/SF APIs directly inspected; no compilation or GPU execution.",
+        "revision_precision": "full"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/NVIDIA/cutlass",
+        "commit": "fec108a57c92430cf2802ca970302ba12fe01e5d",
+        "paths": [
+          "LICENSE.txt",
+          "examples/68_hopper_fp8_warp_specialized_grouped_gemm_with_blockwise_scaling/68_hopper_fp8_warp_specialized_grouped_gemm_with_blockwise_scaling.cu",
+          "examples/75_blackwell_grouped_gemm/75_blackwell_grouped_gemm.cu",
+          "examples/92_blackwell_moe_gemm/92_blackwell_moe_gemm_fp4_grouped.cu"
+        ],
+        "readset": "references/sources.md",
+        "identity": "references/source-inventory.json",
+        "license": "BSD-3-Clause",
+        "scope": "Selected Hopper/Blackwell grouped GEMM examples and Blackwell MoE decode mixed TMA (weight A) + CPASYNC (activation B) FP4 grouped example directly inspected; no compilation or GPU execution.",
+        "revision_precision": "full"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/vllm-project/vllm",
+        "commit": "537a79f0fc5ba564d2bef43d54915b2f80f9f77d",
+        "paths": [
+          "LICENSE",
+          "vllm/model_executor/layers/fused_moe/modular_kernel.py",
+          "vllm/model_executor/layers/fused_moe/moe_align_block_size.py",
+          "vllm/model_executor/layers/fused_moe/deep_gemm_utils.py",
+          "vllm/model_executor/layers/fused_moe/moe_permute_unpermute.py"
+        ],
+        "readset": "references/sources.md",
+        "identity": "references/source-inventory.json",
+        "license": "Apache-2.0",
+        "scope": "Selected modular FusedMoE prepare/experts/finalize boundaries, block-alignment padding and EP -1 masking, DeepGEMM alignment shrinkage/scatter helpers, and locked permute scratch directly inspected; no runtime execution.",
+        "revision_precision": "full"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/deepseek-ai/DeepEP",
+        "commit": "091d508330867de3e77c00c2c1afda14bb6e1219",
+        "paths": [
+          "LICENSE",
+          "README.md",
+          "deep_ep/buffers/ep.py",
+          "csrc/kernels/ep/api.hpp",
+          "deep_ep/include/deep_ep/layout/ep/eplb.cuh",
+          "deep_ep/include/deep_ep/layout/ep/token.cuh"
+        ],
+        "readset": "references/sources.md",
+        "identity": "references/source-inventory.json",
+        "license": "MIT",
+        "scope": "Bounded Accelerator/MoE-pipeline SM-budget contention, do_cpu_sync prefill/decode split, inference_mode topk_idx guard gap, and EPLB skew/prefetch contracts directly inspected; zero Network coverage credit and no RDMA/NVLink transport qualification.",
+        "revision_precision": "full"
+      }
+    ],
+    "required_resources": [
+      "playbooks/optimization/kernel-writing-guide/SKILL.md",
+      "systems/platforms/cuda/reason-blackwell-kernels/SKILL.md",
+      "systems/platforms/cuda/reason-hopper-kernels/SKILL.md",
+      "systems/platforms/cuda/reason-moe-kernels/SKILL.md",
+      "systems/platforms/cuda/reason-moe-kernels/references/grouped-gemm-layouts-and-scaling.md",
+      "systems/platforms/cuda/reason-moe-kernels/references/moe-dispatch-and-ep-overlap.md",
+      "systems/platforms/cuda/reason-moe-kernels/references/source-inventory.json",
+      "systems/platforms/cuda/reason-moe-kernels/references/sources.md"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "navigation": {
+          "ref": "checkout:reason-moe-kernels.original.navigation",
+          "revision": "sha256:f6c18e1f391c03a6a53de4451609211d9072a0c4e10d50f7ca2c2f490aa9725d"
+        },
+        "decision": {
+          "ref": "checkout:reason-moe-kernels.original.decision",
+          "revision": "sha256:944555ce150c3450b49332c34ae97571c2de20fc38470c5aa050aeef3a8d11bd"
+        },
+        "procedure": {
+          "ref": "checkout:reason-moe-kernels.original.procedure",
+          "revision": "sha256:66824c11e55113d8e75f6e24a7d66dcffb6c8e8a5ec2db33f927c6ebbdf7cf74",
+          "requires": [
+            "decision"
+          ]
+        },
+        "reason-hopper-kernels": {
+          "ref": "checkout:reason-hopper-kernels.363c551f.original",
+          "revision": "sha256:b0da08ac12ad8b0bff19154ebf8539798e845724aa3eb1f1d9d5a30862b06276"
+        },
+        "reason-blackwell-kernels": {
+          "ref": "checkout:reason-blackwell-kernels.363c551f.original",
+          "revision": "sha256:04d4b4fa0a7dc5e9b9b4c899eea87a63387c095ddad1ae755d25455d26830a67"
+        },
+        "kernel-writing-guide": {
+          "ref": "checkout:kernel-writing-guide.363c551f.original",
+          "revision": "sha256:90dce77e6ee5398f2b1aed3a2e7fc24ea2bb87509e968eef2be15d06c1699622"
+        },
+        "original": {
+          "ref": "checkout:reason-moe-kernels.original",
+          "revision": "sha256:7879830fb452a074858e4e7dfcf9506dc515a5c9923d9a668ef81c6e844aa745"
+        },
+        "grouped-gemm-layouts-and-scaling": {
+          "ref": "checkout:reason-moe-kernels.grouped-gemm-layouts-and-scaling",
+          "revision": "sha256:be0016f8af120c7db624ec10495ff209d502ca612fe58269f8dda7455d7c1f2b"
+        },
+        "moe-dispatch-and-ep-overlap": {
+          "ref": "checkout:reason-moe-kernels.moe-dispatch-and-ep-overlap",
+          "revision": "sha256:1c30f6c22a6c0955e95004d0bea75af4be189f1be0a7c718233c4b3d1a9b8119"
+        },
+        "source-inventory": {
+          "ref": "checkout:reason-moe-kernels.source-inventory",
+          "revision": "sha256:493af297585ecf25de06262f0ee8de09728e407825e9af90389718c447474298"
+        },
+        "sources": {
+          "ref": "checkout:reason-moe-kernels.sources",
+          "revision": "sha256:3247bc3ad920fa250fb45cab61f1499a2df80edba311db9e98c7f28fe55ca704"
+        }
+      },
+      "routes": {
+        "navigation": {
+          "layer": "L0",
+          "required": [
+            "navigation"
+          ]
+        },
+        "decision": {
+          "layer": "L1",
+          "required": [
+            "decision"
+          ]
+        },
+        "procedure": {
+          "layer": "L2",
+          "required": [
+            "procedure",
+            "reason-hopper-kernels",
+            "reason-blackwell-kernels",
+            "kernel-writing-guide"
+          ]
+        },
+        "originals": {
+          "layer": "L3",
+          "required": [
+            "kernel-writing-guide",
+            "reason-blackwell-kernels",
+            "reason-hopper-kernels",
+            "original",
+            "grouped-gemm-layouts-and-scaling",
+            "moe-dispatch-and-ep-overlap",
+            "source-inventory",
+            "sources"
+          ]
+        }
+      }
+    }
+  },
+  "directory_resources": {
+    "playbooks/optimization/kernel-writing-guide/SKILL.md": "kernel-writing-guide",
+    "systems/platforms/cuda/reason-blackwell-kernels/SKILL.md": "reason-blackwell-kernels",
+    "systems/platforms/cuda/reason-hopper-kernels/SKILL.md": "reason-hopper-kernels",
+    "systems/platforms/cuda/reason-moe-kernels/SKILL.md": "original",
+    "systems/platforms/cuda/reason-moe-kernels/references/grouped-gemm-layouts-and-scaling.md": "grouped-gemm-layouts-and-scaling",
+    "systems/platforms/cuda/reason-moe-kernels/references/moe-dispatch-and-ep-overlap.md": "moe-dispatch-and-ep-overlap",
+    "systems/platforms/cuda/reason-moe-kernels/references/source-inventory.json": "source-inventory",
+    "systems/platforms/cuda/reason-moe-kernels/references/sources.md": "sources"
+  }
+}

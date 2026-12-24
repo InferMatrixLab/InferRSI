@@ -1,0 +1,191 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "reason-blackwell-kernels",
+    "kind": "skill",
+    "entrypoint": "systems/platforms/cuda/reason-blackwell-kernels/SKILL.md",
+    "title": "Reason about Blackwell SM100/SM100a CUDA inference kernels using tcgen05 (UMMA) asynchronous execution, Tensor Memory (TMEM) lifetimes and column budgets, 1-CTA vs 2-CTA cluster MMA, Cluster Launch Control (CLC) scheduling, native block-scaled FP8/NVFP4/MXFP4 MMA, and Hopper-to-Blackwell migration pitfalls. Use for a B200/GB200-family kernel diagnosis or an SM90-to-SM100 portability check; candidate guidance with no local GPU validation.",
+    "origin": [
+      "original"
+    ],
+    "applicability": {
+      "scope": "Blackwell SM100/SM100a CUDA kernel reasoning for tcgen05/UMMA, TMEM budgets and lifetimes, 1-CTA and 2-CTA cluster MMA, CLC dynamic tile scheduling, native hardware block-scaled FP8/FP4 MMA, and Hopper SM90-to-SM100 migration diagnosis. CUDA categorization does not certify other GPU architectures, installed libraries, or a combined runtime stack.",
+      "architectures": [
+        "sm100",
+        "sm100a"
+      ],
+      "excluded_mechanisms": [
+        "wgmma",
+        "sm90a-only register accumulator pipelines",
+        "AscendC/TileIR"
+      ],
+      "prerequisites": "Confirm the target GPU compute capability (SM100/SM100a), CUDA toolkit and compiler target flags (such as arch=sm_100a), selected kernel/library revision, operand/scale/output dtypes, and frozen correctness and measurement boundaries.",
+      "input_contract": "Device and compute capability, compiler target flags, kernel/library revisions, problem shapes/strides/alignment, operand and scale dtypes/layouts, cluster shape (1-CTA vs 2-CTA), epilogue semantics, correctness criterion and profiler boundary.",
+      "produced_artifact": "A reviewable, bounded hypothesis naming one SM100 mechanism change, its TMEM/SMEM/register/accuracy trade-off, a counter-signal, a stop condition, and the next correctness-first verification step.",
+      "failure_modes": [
+        "Compiling only for generic sm_100 without architecture-accelerated sm_100a drops tcgen05/block-scaled instructions or silently falls back to slower kernels",
+        "Porting Hopper SM90 register-accumulator tiling/epilogue designs onto SM100 instead of TMEM-backed tcgen05 wastes register capacity and underutilizes SM100 Tensor Cores (sm_90a WGMMA itself cannot run on SM100)",
+        "Unmatched tcgen05.alloc/tcgen05.dealloc scopes or missing tcgen05.commit/mbarrier phases cause silent TMEM corruption or deadlock",
+        "Selecting 2-CTA cluster MMA on odd or tiny problem grids lowers wave occupancy or adds inter-CTA synchronization overhead",
+        "Using NVFP4/MXFP4 block-scaled MMA without matching the hardware scale-factor swizzle layout or end-to-end quantization boundary causes silent numerical corruption or illusory kernel-only speedups"
+      ],
+      "refusal_point": "Declines to recommend a Blackwell kernel rewrite until the actual SM100a compilation/dispatch path, operand/scale layout contract and profiler bottleneck are established; refuses to project SM100 mechanisms onto Hopper SM90 or treat documentation ceilings as measured gains."
+    },
+    "state": "candidate",
+    "limitations": [
+      "Candidate guidance with empirical_validation=not_run; no local SM100/B200/GB200 compilation, numerical parity, ncu profiling, performance or service benchmark was executed.",
+      "PTX ISA and tuning-guide contracts do not certify specific CUTLASS, CuTe DSL, FlashInfer, Triton, vLLM or SGLang library versions; verify exact mnemonics against the installed CUDA toolkit documentation.",
+      "Architecture-specific guidance is restricted to SM100/SM100a; forward compatibility to other compute capabilities is not implied.",
+      "Checkout-only local skill; no automatic execution or promotion.",
+      "Only declared references are required; other cross-skill links are navigation.",
+      "Historical revisions require a matching checkout or a retained store."
+    ],
+    "empirical_validation": "not_run",
+    "attribution": [
+      {
+        "type": "document",
+        "url": "https://docs.nvidia.com/cuda/archive/12.8.0/parallel-thread-execution/index.html",
+        "version": "CUDA 12.8.0 / PTX ISA 8.7 (tcgen05, TMEM, clusterlaunchcontrol)",
+        "readset": "references/tcgen05-and-tmem.md",
+        "scope": "Architecture/ISA contracts for tcgen05.mma (A in SMEM/TMEM, B via SMEM b-desc), TMEM allocation/load/store, 1-CTA/2-CTA cluster semantics, clusterlaunchcontrol, block-scaled mxf4nvf4/mxf8f6f4 instructions, and sm_90a-only wgmma target bounds; reference guidance only, no HTML packaged."
+      },
+      {
+        "type": "document",
+        "url": "https://docs.nvidia.com/cuda/blackwell-tuning-guide/index.html",
+        "version": "CUDA Blackwell Tuning Guide",
+        "readset": "references/clc-and-scheduling.md",
+        "scope": "Blackwell SM100 execution model, TMEM/SMEM/HBM3e hierarchy and scheduling guidance; vendor documentation reference only, not a measured device envelope."
+      }
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "7ad48dfd939de5df84430aaf3b8f09414941911e",
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/SKILL.md",
+        "sha256": "3591f2b23bdb1e96fbc125b24a14702fb194ab45a44c8883bfb892e7b95072e2"
+      },
+      {
+        "type": "document",
+        "url": "https://docs.nvidia.com/cuda/archive/12.8.0/parallel-thread-execution/index.html",
+        "version": "CUDA 12.8.0 / PTX ISA 8.7 (tcgen05, TMEM, clusterlaunchcontrol)",
+        "readset": "references/tcgen05-and-tmem.md",
+        "scope": "Architecture/ISA contracts for tcgen05.mma (A in SMEM/TMEM, B via SMEM b-desc), TMEM allocation/load/store, 1-CTA/2-CTA cluster semantics, clusterlaunchcontrol, block-scaled mxf4nvf4/mxf8f6f4 instructions, and sm_90a-only wgmma target bounds; reference guidance only, no HTML packaged."
+      },
+      {
+        "type": "document",
+        "url": "https://docs.nvidia.com/cuda/blackwell-tuning-guide/index.html",
+        "version": "CUDA Blackwell Tuning Guide",
+        "readset": "references/clc-and-scheduling.md",
+        "scope": "Blackwell SM100 execution model, TMEM/SMEM/HBM3e hierarchy and scheduling guidance; vendor documentation reference only, not a measured device envelope."
+      }
+    ],
+    "required_resources": [
+      "playbooks/optimization/kernel-writing-guide/SKILL.md",
+      "systems/platforms/cuda/diagnose-attention-bottlenecks/SKILL.md",
+      "systems/platforms/cuda/reason-blackwell-kernels/SKILL.md",
+      "systems/platforms/cuda/reason-blackwell-kernels/references/block-scaled-fp4-fp8.md",
+      "systems/platforms/cuda/reason-blackwell-kernels/references/clc-and-scheduling.md",
+      "systems/platforms/cuda/reason-blackwell-kernels/references/tcgen05-and-tmem.md",
+      "systems/platforms/cuda/reason-hopper-kernels/SKILL.md"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "navigation": {
+          "ref": "checkout:reason-blackwell-kernels.original.navigation",
+          "revision": "sha256:49fd14b857feca8a1a4cfcbdc33e334108e428cfd38e221f4160370df7eb52cf"
+        },
+        "decision": {
+          "ref": "checkout:reason-blackwell-kernels.original.decision",
+          "revision": "sha256:6425e5d795fb55d58e6bba34a584e61203a6bfe4645cab60b5013b2f1a398632"
+        },
+        "procedure": {
+          "ref": "checkout:reason-blackwell-kernels.original.procedure",
+          "revision": "sha256:e6ffff388883a6e8fb27afd7e0da7cefb98ece165fba86f5778b3a83c9c7d70a",
+          "requires": [
+            "decision"
+          ]
+        },
+        "reason-hopper-kernels": {
+          "ref": "checkout:reason-hopper-kernels.7ad48dfd.original",
+          "revision": "sha256:b1d678b65ba664ed1800473ea6fa7ffcdc34896a1819b4bd605390834de05893"
+        },
+        "diagnose-attention-bottlenecks": {
+          "ref": "checkout:diagnose-attention-bottlenecks.7ad48dfd.original",
+          "revision": "sha256:c405cf111ecba0f407c3cd2582c88ac2224091cdacb167db0b4cefc9aa0ee472"
+        },
+        "kernel-writing-guide": {
+          "ref": "checkout:kernel-writing-guide.7ad48dfd.original",
+          "revision": "sha256:6e2cf79ae67ec49933d114022cb796f11f8dca9ecb83cbfa85ff2d11a54b4562"
+        },
+        "original": {
+          "ref": "checkout:reason-blackwell-kernels.original",
+          "revision": "sha256:ba21cc321abd298231288f7dc99a24ef6f3fe9f5f04da303f6ccb3033e65c91f"
+        },
+        "block-scaled-fp4-fp8": {
+          "ref": "checkout:reason-blackwell-kernels.block-scaled-fp4-fp8",
+          "revision": "sha256:06f9dcda70f24d0c823bc8e9ae8f4e11e25cffe7b4ae00bce8cf2ca14232f6af"
+        },
+        "clc-and-scheduling": {
+          "ref": "checkout:reason-blackwell-kernels.clc-and-scheduling",
+          "revision": "sha256:87947825e94ceafbdf30082226e10cfb3806b0ccf8c2848269c0c3231a7f4201"
+        },
+        "tcgen05-and-tmem": {
+          "ref": "checkout:reason-blackwell-kernels.tcgen05-and-tmem",
+          "revision": "sha256:1902f6d4225d49d787dfc96ef7700c4bfe68f9d4ad7dfce75d7387c438c2594e"
+        }
+      },
+      "routes": {
+        "navigation": {
+          "layer": "L0",
+          "required": [
+            "navigation"
+          ]
+        },
+        "decision": {
+          "layer": "L1",
+          "required": [
+            "decision"
+          ]
+        },
+        "procedure": {
+          "layer": "L2",
+          "required": [
+            "procedure",
+            "reason-hopper-kernels",
+            "diagnose-attention-bottlenecks",
+            "kernel-writing-guide"
+          ]
+        },
+        "originals": {
+          "layer": "L3",
+          "required": [
+            "kernel-writing-guide",
+            "diagnose-attention-bottlenecks",
+            "original",
+            "block-scaled-fp4-fp8",
+            "clc-and-scheduling",
+            "tcgen05-and-tmem",
+            "reason-hopper-kernels"
+          ]
+        }
+      }
+    }
+  },
+  "directory_resources": {
+    "playbooks/optimization/kernel-writing-guide/SKILL.md": "kernel-writing-guide",
+    "systems/platforms/cuda/diagnose-attention-bottlenecks/SKILL.md": "diagnose-attention-bottlenecks",
+    "systems/platforms/cuda/reason-blackwell-kernels/SKILL.md": "original",
+    "systems/platforms/cuda/reason-blackwell-kernels/references/block-scaled-fp4-fp8.md": "block-scaled-fp4-fp8",
+    "systems/platforms/cuda/reason-blackwell-kernels/references/clc-and-scheduling.md": "clc-and-scheduling",
+    "systems/platforms/cuda/reason-blackwell-kernels/references/tcgen05-and-tmem.md": "tcgen05-and-tmem",
+    "systems/platforms/cuda/reason-hopper-kernels/SKILL.md": "reason-hopper-kernels"
+  }
+}

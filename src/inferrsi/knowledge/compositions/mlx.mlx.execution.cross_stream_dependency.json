@@ -1,0 +1,193 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "MLX streams: preserve producer-consumer dependency ordering",
+    "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+    "applicability": {
+      "software": [
+        "ml-explore/mlx at bff10220c742907f0c68e55ff174aaea56f74e3d; later revisions require reinspection"
+      ],
+      "conditions": [
+        "Actual backend, streams, shapes/dtypes and evaluation boundary are recorded.",
+        "CPU, Metal and CUDA source paths are distinguished; discovery or catalog placement is not runtime qualification."
+      ]
+    },
+    "limitations": [
+      "Ordering a consumer does not itself prove a host-completion wait or permission to release its storage.",
+      "CPU/Metal/CUDA implementations require separate execution qualification; this source observation establishes neither cross-device compatibility nor throughput."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "mlx",
+    "backend": "mlx",
+    "scenario": "execution.stream_dependency",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/mlx.mlx.execution.cross_stream_dependency.json",
+        "sha256": "d0c755f90e830e013b274c1df37ef88fc3468b0c8d447d3e901512dbda79cbc6"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/transforms.cpp#L130-L159",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da",
+        "id": "collect",
+        "locator": "Lines 130–159. Stream comparison and the cross-device fence flag."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/transforms.cpp#L255-L275",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da",
+        "id": "wait",
+        "locator": "Lines 255–275. Fence and event waits before dispatch."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/scheduler.cpp#L14-L32",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "eb155cffd2b8715be847447037f3a0245ffc062d9b091e25d22647b801cebc63",
+        "id": "sync",
+        "locator": "Lines 14–32. Explicit and default stream synchronization."
+      }
+    ],
+    "attribution": "Copyright © 2023 Apple Inc. Source observations are paraphrased; no implementation code is copied.",
+    "id": "mlx.mlx.execution.cross_stream_dependency",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:mlx.mlx.execution.cross_stream_dependency.original",
+          "revision": "sha256:8bf10286aba9bf2a933651204a53fd1074e4956253020f4d89e3c66f85b448a5"
+        },
+        "attachment-1": {
+          "ref": "checkout:lazy-evaluation-stream-lifetimes.original",
+          "revision": "sha256:c45711dd4e834af5efdad1623574c75db7b742dbb7b8dd957321f60022afc261"
+        },
+        "identity": {
+          "ref": "package:mlx.mlx.execution.cross_stream_dependency.original.identity",
+          "revision": "sha256:2928d3e724693547c84a3ea051f5b93a591cb31c1aace10d5bdec79778303f33"
+        },
+        "status": {
+          "ref": "package:mlx.mlx.execution.cross_stream_dependency.original.status",
+          "revision": "sha256:e777e6adae6fee8755486516a64fef9f4366a89676e697355c130147c2325d0a"
+        },
+        "license": {
+          "ref": "package:mlx.mlx.execution.cross_stream_dependency.original.license",
+          "revision": "sha256:069e756af00cef3cdc777df99f99aa8a86e3e8dbc581fce8b861f6a1f6499cc2"
+        },
+        "attribution": {
+          "ref": "package:mlx.mlx.execution.cross_stream_dependency.original.attribution",
+          "revision": "sha256:cc612467900b044bde09fe9970bd4eef1fbcaf023a351bc9a960ded3ccd5d3a4"
+        },
+        "summary": {
+          "ref": "package:mlx.mlx.execution.cross_stream_dependency.original.summary",
+          "revision": "sha256:2e34d823ef1e4c076091a533fbe470ac7ea1b4708ce7328803fe21a6c61676a5"
+        },
+        "claim-dependencies": {
+          "ref": "package:mlx.mlx.execution.cross_stream_dependency.original.claim-dependencies",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:1bdfd5b9c7d068aeee526d8ae050c02f9404a793a3f6c5bb1d987e71149d7a81"
+        },
+        "claim-sync-target": {
+          "ref": "package:mlx.mlx.execution.cross_stream_dependency.original.claim-sync-target",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:677c818f4a00b685648d35a4e32b190fd9fbd098acb68601b91667b150556a40"
+        },
+        "transfer": {
+          "ref": "package:mlx.mlx.execution.cross_stream_dependency.original.transfer",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:ad59f26f96d338b03d3643ec23b07c02feedd6153d03d723e252401917174132"
+        },
+        "actions": {
+          "ref": "package:mlx.mlx.execution.cross_stream_dependency.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:1d918ee59214bcc0618ebcc752714908154269e13aef43095cea714a94270458"
+        },
+        "validation": {
+          "ref": "package:mlx.mlx.execution.cross_stream_dependency.original.validation",
+          "revision": "sha256:ff8df3687c37b9a953bf68122311dd75a5e810d967db32764a237b9074aea0a9"
+        },
+        "when": {
+          "ref": "package:mlx.mlx.execution.cross_stream_dependency.original.when",
+          "revision": "sha256:beffad9d814403d1d408746478725b7691681b8b26def629e5f317a3ae92fe4e"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "attribution",
+            "summary",
+            "claim-dependencies",
+            "claim-sync-target",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md": "attachment-1"
+  }
+}

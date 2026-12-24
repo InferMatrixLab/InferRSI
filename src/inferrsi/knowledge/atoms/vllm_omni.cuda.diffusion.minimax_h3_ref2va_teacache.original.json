@@ -1,0 +1,371 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "MiniMax-H3 Ref2VA TeaCache needs task-specific calibration and step defaults",
+    "summary": "The Ref2VA proposal uses its own residual calibration. Verify the effective schedule, request state and hit count before comparing outputs.",
+    "applicability": {
+      "hardware": [
+        "1× NVIDIA B300"
+      ],
+      "software": [
+        "Unmerged source revision at import f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+        "BF16, CUDNN_ATTN, task-specific TeaCache coefficients"
+      ],
+      "models": [
+        "MiniMax-H3 Ref2VA"
+      ],
+      "conditions": [
+        "448×256, 107 output frames, 50 configured steps; fixed-seed comparison",
+        "Calibration uses 15 full-compute Ref2VA cases: 6 image, 6 image+audio, 3 video+audio",
+        "35 initial full-compute denoise calls, then at most five cache hits; other step counts remain uncached"
+      ]
+    },
+    "limitations": [
+      "Historical proposal f86bd6ad7. Confirm target support before use.",
+      "The same-seed examples leave perception and temporal quality open.",
+      "Check cache backend exclusivity on the target branch before attempting composition with Cache-DiT."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "upstream_reported"
+    },
+    "repo": "vllm_omni",
+    "backend": "cuda",
+    "scenario": "diffusion.video_generation",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.json",
+        "sha256": "ba0aea7233b41d690aff0a400c1ab40e5eaf40890b996322a832955e3b31599e"
+      },
+      {
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/5952",
+        "type": "upstream_report",
+        "authors": [
+          "lishunyang12"
+        ],
+        "content_sha256": "a41efc844a96520fc2c67b12fd0472427277dd98c9987a86ffd6bb84b691cebe",
+        "locator": "UTF-8 body, Summary and B300 validation. Reviewed head f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "policy",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/models/minimax_h3/quality_policy.py",
+        "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+        "type": "source_code",
+        "locator": "Lines 40–78, calibrated limits and partition-specific hooks",
+        "content_sha256": "ccb83a3ad333457889a8f35038e1a9d91a8d3b4d200fe290719d15d49b042f88",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "refresh",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/cache/teacache/backend.py",
+        "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+        "type": "source_code",
+        "locator": "Lines 150–154 and 231–251, component registration and request refresh",
+        "content_sha256": "5a4b8802381b234ab744e058db31bfaff7fa72b5b5a36d78afa278d88d000da1",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "fallback",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/cache/teacache/config.py",
+        "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+        "type": "source_code",
+        "locator": "Lines 154–161, mismatched request lengths",
+        "content_sha256": "99e9aeefaf357d59c22d9fcd266a968a47127de886761560e14057ae90e788b2",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "pipeline",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/models/minimax_h3/pipeline_minimax_h3.py",
+        "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+        "type": "source_code",
+        "locator": "Lines 557 and 1811–1828, uniform default versus distilled schedules",
+        "content_sha256": "7a054c9e352cb6e34da6dc9b10afc5fdba1814e85bfee8cd2b4cb89dea85e100",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "mismatch",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/3756706344",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "5e62c4ea961487a83366f4ef64d81905ba133048bec9a98f9fd28ef658938228",
+        "locator": "UTF-8 body, omitted step count on d99674dd",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "corrected",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5288600990",
+        "type": "upstream_report",
+        "authors": [
+          "lishunyang12"
+        ],
+        "content_sha256": "8b38a18fae31a1d6a0bd66237f8079e53f699aca8a8f29c443f49401a10c7b08",
+        "locator": "UTF-8 body, 0d9594f21 rebased as f86bd6ad7 and regression status",
+        "rechecked_at": "2026-12-12"
+      }
+    ],
+    "attribution": [
+      {
+        "id": "report",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/5952",
+        "type": "upstream_report",
+        "authors": [
+          "lishunyang12"
+        ],
+        "content_sha256": "a41efc844a96520fc2c67b12fd0472427277dd98c9987a86ffd6bb84b691cebe",
+        "locator": "UTF-8 body, Summary and B300 validation. Reviewed head f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2.",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "policy",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/models/minimax_h3/quality_policy.py",
+        "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+        "type": "source_code",
+        "locator": "Lines 40–78, calibrated limits and partition-specific hooks",
+        "content_sha256": "ccb83a3ad333457889a8f35038e1a9d91a8d3b4d200fe290719d15d49b042f88",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "refresh",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/cache/teacache/backend.py",
+        "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+        "type": "source_code",
+        "locator": "Lines 150–154 and 231–251, component registration and request refresh",
+        "content_sha256": "5a4b8802381b234ab744e058db31bfaff7fa72b5b5a36d78afa278d88d000da1",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "fallback",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/cache/teacache/config.py",
+        "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+        "type": "source_code",
+        "locator": "Lines 154–161, mismatched request lengths",
+        "content_sha256": "99e9aeefaf357d59c22d9fcd266a968a47127de886761560e14057ae90e788b2",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "pipeline",
+        "url": "https://github.com/vllm-project/vllm-omni/blob/f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2/vllm_omni/diffusion/models/minimax_h3/pipeline_minimax_h3.py",
+        "commit": "f86bd6ad7bfc7e6eb04df0aaacd35ec68643d6a2",
+        "type": "source_code",
+        "locator": "Lines 557 and 1811–1828, uniform default versus distilled schedules",
+        "content_sha256": "7a054c9e352cb6e34da6dc9b10afc5fdba1814e85bfee8cd2b4cb89dea85e100",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "mismatch",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/pulls/comments/3756706344",
+        "type": "review_guidance",
+        "authors": [
+          "david6666666"
+        ],
+        "content_sha256": "5e62c4ea961487a83366f4ef64d81905ba133048bec9a98f9fd28ef658938228",
+        "locator": "UTF-8 body, omitted step count on d99674dd",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "corrected",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5288600990",
+        "type": "upstream_report",
+        "authors": [
+          "lishunyang12"
+        ],
+        "content_sha256": "8b38a18fae31a1d6a0bd66237f8079e53f699aca8a8f29c443f49401a10c7b08",
+        "locator": "UTF-8 body, 0d9594f21 rebased as f86bd6ad7 and regression status",
+        "rechecked_at": "2026-12-12"
+      }
+    ],
+    "id": "vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache.json",
+        "byte_range": [
+          0,
+          12566
+        ],
+        "sha256": "ba0aea7233b41d690aff0a400c1ab40e5eaf40890b996322a832955e3b31599e"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        408
+      ],
+      "sha256": "6c2f5ed6a0a1ed9440fa2c3b4a9fce324293a9021141e62c721115e53c2382cf"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        412,
+        564
+      ],
+      "sha256": "4472876762696e1918f467410c735c5219c60a1fc7ccca427cb592b46767a5e6"
+    },
+    "claim-video-audio": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        4800,
+        5587
+      ],
+      "sha256": "4e62c9c052d8c6c47776e17fe2888c3c112c58c6e78aefa580b43cc93b8d98f0"
+    },
+    "claim-image-only": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        5593,
+        6355
+      ],
+      "sha256": "f52cbc74606d5477a77c07c3965101c715c089e6172adca2b025b7005de6fce7"
+    },
+    "claim-peak": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/2"
+      ],
+      "byte_range": [
+        6361,
+        7113
+      ],
+      "sha256": "3aabf5f9a150e66b1272ceaa986b15a05a796fe0725c3673283e6c2614c2dd22"
+    },
+    "claim-missing-steps": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/3"
+      ],
+      "byte_range": [
+        7119,
+        7845
+      ],
+      "sha256": "a6e571b0afea04c1061c5ca0dd8ac02186e7e75c502bf0b3487d4c338d0816d5"
+    },
+    "claim-uniform-steps": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/4"
+      ],
+      "byte_range": [
+        7851,
+        8524
+      ],
+      "sha256": "4e51654f68733c3d90c8ebb2028910715d5f23984c9e607dbb5f2390e96f5df5"
+    },
+    "claim-hit-budget": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/5"
+      ],
+      "byte_range": [
+        8530,
+        9297
+      ],
+      "sha256": "64d75d4fbd2241999f79d6e259eef462e144a01b6df6157c6e34092fb91109ed"
+    },
+    "claim-partition-hooks": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/6"
+      ],
+      "byte_range": [
+        9303,
+        10036
+      ],
+      "sha256": "f37dd6aaf5dd6dad0ef13453ebe57d5070ff4c3491e3d2f62837ae634eea35ed"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        10044,
+        12056
+      ],
+      "sha256": "e7b49ed7e7b44876b9006fc475fb8e09d30bb82fd4a97e56c4f7f13362085189"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        12060,
+        12563
+      ],
+      "sha256": "fa028e99a3f51aeac5e69608dbd32db31fc92dcbc359610b0522713969957a00"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        568,
+        674
+      ],
+      "sha256": "a40feb8463467f56dda656d347bc401a7b622132f70e4d1bab4a9af95e69906f"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        678,
+        4780
+      ],
+      "sha256": "b6d7703025ae26ab32389dbb4a73e0ee5f41f6a700ea685d1c625b97ac640d55"
+    }
+  }
+}

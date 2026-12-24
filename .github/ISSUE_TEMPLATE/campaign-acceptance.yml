@@ -2,13 +2,24 @@ name: Campaign acceptance
 description: Acceptance-first campaign (baseline vs candidate) — pin SHAs in this issue only
 title: "acceptance: <campaign-name>"
 labels:
-  - acceptance
+  - kind:acceptance
 body:
   - type: markdown
     attributes:
       value: |
         Pattern: acceptance issue **before** feature work. Verdicts: `PASS` / `FAIL` / `INCONCLUSIVE` only.
-        Evidence tree: `evidence/<campaign-id>/` with `plan/`, `results/`, `patch/`, `validator/`.
+        Evidence tree: `trace/evidence/<campaign-id>/` with `plan/`, `results/`, `patch/`, `validator/`.
+  - type: textarea
+    id: progress
+    attributes:
+      label: Issue progress
+      description: Keep these three lines current. Use proposed, active, blocked, delivered or done as the first word.
+      value: |
+        **Current state:** proposed —
+        **Decision needed:**
+        **Next action:**
+    validations:
+      required: true
   - type: input
     id: campaign_id
     attributes:
@@ -48,12 +59,26 @@ body:
     validations:
       required: true
   - type: textarea
+    id: criteria_source
+    attributes:
+      label: Acceptance criteria source and derivation
+      description: Preserve supplied criteria. Review both supplied and derived performance goals against workload-matched baseline noise and attainable headroom using performance-ceiling-analysis.
+      value: |
+        Source: <user | ceiling-derived | mixed>
+        User request or accepted plan: <reference or none>
+        Derived fields: <fields or none; preserve supplied criteria>
+        Target feasibility: <skill revision, baseline samples, calibration, attainable range, uncertainty and whether the proposed gain is supported>
+        Evidence gaps and next measurements: <paths or none>
+        Freeze authority: <existing user or delegated authority>
+    validations:
+      required: true
+  - type: textarea
     id: gates
     attributes:
       label: Gate checklist (frozen before runs)
       description: Validators, e2e scenarios, numeric bars
       value: |
-        - [ ] Validators frozen under evidence/.../validator/
+        - [ ] Validators frozen under trace/evidence/.../validator/
         - [ ] E2E scenario defined (not microbench-only for latency claims)
         - [ ] ...
     validations:
@@ -63,10 +88,10 @@ body:
     attributes:
       label: Evidence paths
       value: |
-        plan: evidence/<campaign-id>/plan/
-        results: evidence/<campaign-id>/results/
-        patch: evidence/<campaign-id>/patch/
-        validator: evidence/<campaign-id>/validator/
+        plan: trace/evidence/<campaign-id>/plan/
+        results: trace/evidence/<campaign-id>/results/
+        patch: trace/evidence/<campaign-id>/patch/
+        validator: trace/evidence/<campaign-id>/validator/
     validations:
       required: true
   - type: dropdown
@@ -87,4 +112,4 @@ body:
       description: Text external PRs should copy (issue link + SHAs + artifact paths)
       placeholder: |
         Acceptance: this issue. Baseline <baseline-sha>, candidate <candidate-sha>.
-        Artifacts: evidence/<campaign-id>/results/
+        Artifacts: trace/evidence/<campaign-id>/results/

@@ -1,0 +1,190 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "FlashInfer paged decode: freeze backend selection and graph buffers",
+    "summary": "Paged attention separates planning from execution; auto dispatch and CUDA graph buffer ownership are part of the reproducibility boundary.",
+    "applicability": {
+      "hardware": [
+        "NVIDIA CUDA; the inspected auto-cuDNN dispatch specifically distinguishes SM100/SM103 and frontend versions"
+      ],
+      "software": [
+        "flashinfer-ai/flashinfer at 3637083a3a3d08538cce60937cd876b17779c6f0; later revisions need reinspection"
+      ],
+      "conditions": [
+        "Paged KV decode with known head dimensions, dtype, page layout and batch shape",
+        "Caller-owned graph buffers must remain valid across planning and replay"
+      ]
+    },
+    "limitations": [
+      "The library GPU table is not an operator-by-operator support matrix.",
+      "No downstream dependency bump or universal speedup is recommended from this snapshot.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "flashinfer",
+    "backend": "cuda",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/flashinfer.cuda.llm.paged_decode_dispatch.json",
+        "sha256": "87c0f574bb97900f6fe3b6ed60d43f0bf5d9cf3aa6229c7ffa6f5d1f0b46728b"
+      },
+      {
+        "url": "https://github.com/flashinfer-ai/flashinfer/blob/3637083a3a3d08538cce60937cd876b17779c6f0/README.md",
+        "type": "technical_document",
+        "commit": "3637083a3a3d08538cce60937cd876b17779c6f0",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "472bc506d8a67ca7d8048650b9fc8f17d75f5adbaa016b505b76bbb48a8b4fbc",
+        "id": "installation",
+        "locator": "README line 109. The CUDA 13 extra for Blackwell CuTe DSL kernels."
+      },
+      {
+        "url": "https://github.com/flashinfer-ai/flashinfer/blob/3637083a3a3d08538cce60937cd876b17779c6f0/flashinfer/decode.py",
+        "type": "source_code",
+        "commit": "3637083a3a3d08538cce60937cd876b17779c6f0",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "85411257e706ffdcb4334d2a8d721268fe236145ac855e4b32bef9109a7bf780",
+        "id": "decode-plan",
+        "locator": "decode.py lines 1315–1356, 1558–1567 and 2555–2648. BatchDecodeWithPagedKVCacheWrapper auto selection, resolved_backend, cuDNN validation and block-table capacity."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/flashinfer-ai/flashinfer/blob/3637083a3a3d08538cce60937cd876b17779c6f0/README.md",
+        "type": "technical_document",
+        "commit": "3637083a3a3d08538cce60937cd876b17779c6f0",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "472bc506d8a67ca7d8048650b9fc8f17d75f5adbaa016b505b76bbb48a8b4fbc",
+        "id": "installation",
+        "locator": "README line 109. The CUDA 13 extra for Blackwell CuTe DSL kernels."
+      },
+      {
+        "url": "https://github.com/flashinfer-ai/flashinfer/blob/3637083a3a3d08538cce60937cd876b17779c6f0/flashinfer/decode.py",
+        "type": "source_code",
+        "commit": "3637083a3a3d08538cce60937cd876b17779c6f0",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "85411257e706ffdcb4334d2a8d721268fe236145ac855e4b32bef9109a7bf780",
+        "id": "decode-plan",
+        "locator": "decode.py lines 1315–1356, 1558–1567 and 2555–2648. BatchDecodeWithPagedKVCacheWrapper auto selection, resolved_backend, cuDNN validation and block-table capacity."
+      }
+    ],
+    "id": "flashinfer.cuda.llm.paged_decode_dispatch",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:flashinfer.cuda.llm.paged_decode_dispatch.original",
+          "revision": "sha256:65b42956587604cfd603f296a1d3737876cdc9d8e273f3eac1e21689fdce9d7e"
+        },
+        "identity": {
+          "ref": "package:flashinfer.cuda.llm.paged_decode_dispatch.original.identity",
+          "revision": "sha256:e783e721a4136cad2785e0bf76d9f6074b94edd8e0b70ff4b5df6163e36a5967"
+        },
+        "status": {
+          "ref": "package:flashinfer.cuda.llm.paged_decode_dispatch.original.status",
+          "revision": "sha256:ad329d25be45969baabed05e77acebb2a05f3e87897a8b192d5ac55111a22890"
+        },
+        "summary": {
+          "ref": "package:flashinfer.cuda.llm.paged_decode_dispatch.original.summary",
+          "revision": "sha256:f3643aa823a02b6a162c289315d663bd5461ac80ec85383587254b87338ad4db"
+        },
+        "claim-planned-backend": {
+          "ref": "package:flashinfer.cuda.llm.paged_decode_dispatch.original.claim-planned-backend",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:00d80e0678a8a4bd349aafb63606f85fa54dbe7726d695b1189625b3d370762e"
+        },
+        "claim-cudnn-contract": {
+          "ref": "package:flashinfer.cuda.llm.paged_decode_dispatch.original.claim-cudnn-contract",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:33da39fb1f6147c06f8bea3fb5d5a5ba0548dfacfc8462746998b3911576988c"
+        },
+        "transfer": {
+          "ref": "package:flashinfer.cuda.llm.paged_decode_dispatch.original.transfer",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:53a39a89d261923567bb255a3c70160195ed16b56a83feef895b20230573d414"
+        },
+        "actions": {
+          "ref": "package:flashinfer.cuda.llm.paged_decode_dispatch.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:91bb03fe92f6eb1650bcb27a46681a71cb0de76ac7ff4d4834a24b93af219ecc"
+        },
+        "validation": {
+          "ref": "package:flashinfer.cuda.llm.paged_decode_dispatch.original.validation",
+          "revision": "sha256:5a9df0584ee031660690cf74e06a6dde1cfb3057bda75c500bc027cfe09a5224"
+        },
+        "when": {
+          "ref": "package:flashinfer.cuda.llm.paged_decode_dispatch.original.when",
+          "revision": "sha256:7deccf16e413143852c259502bfff2173d4a5fcf3294686d96ae16ae43875ff5"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-planned-backend",
+            "claim-cudnn-contract",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}

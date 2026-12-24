@@ -1,0 +1,290 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Qwen-Image-2.1 eager text-to-image on one 910B1: reuse plus interleaved RoPE, 30% not met",
+    "summary": "The author reports warm 910B1 means of 3111.5 ms at baseline, 2459.6 ms with reuse and interleaved RoPE, and 2425.5 ms with the optional VAE change. Only the last variant lost pixel identity. No variant achieved 30%.",
+    "applicability": {
+      "hardware": [
+        "1× Ascend 910B1, 64 GiB HBM"
+      ],
+      "software": [
+        "vLLM 0.31.0",
+        "vllm-omni 726b21a5e plus conditioning patch for reuse only, branch head 399cc01d1 for later NPU rounds"
+      ],
+      "models": [
+        "Qwen-Image-2.1-Turbo"
+      ],
+      "conditions": [
+        "BF16, eager, TORCH_SDPA, CFG=1, 1280×704, checkpoint native 8 sigmas",
+        "Two warmup rounds, then three repeated prompts with seeds 42/43/44",
+        "Unoptimized baseline mean 3111.5 ms; 30% line is 2178 ms",
+        "QWEN21_NPU_ROPE defaults to fused; QWEN21_NPU_ROPE=eager restores the unflatten/stack path",
+        "QWEN21_VAE_FASTPATH, QWEN21_ATTN and QWEN21_CACHE_STEP_INPUTS stay off unless set"
+      ]
+    },
+    "limitations": [
+      "Single 910B1 eager cohort. Not a four-card B300 HTTP result and not a 30% PASS.",
+      "Three measured requests after warmup. No production tail claim.",
+      "Later repeats were blocked when the allocator could not reserve a small extra block and the NPU runtime reported insufficient compute resources.",
+      "Ascend 910B1 evidence does not transfer to CUDA, ROCm, or other Ascend SKUs.",
+      "Imported from amy-why-3459's report; raw per-request timings, RGBA outputs and a frozen validator are not included. No NPU rerun was performed for this import; InferRSI acceptance remains INCONCLUSIVE."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "upstream_reported"
+    },
+    "repo": "vllm_omni",
+    "backend": "ascend",
+    "scenario": "diffusion.image_generation",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.json",
+        "sha256": "6aa68eae177e56a671cbd8f88a0fac3f483424c518a1b243baf640ffb965606e"
+      },
+      {
+        "id": "cohort",
+        "url": "https://github.com/vllm-project/vllm-omni/",
+        "type": "upstream_report",
+        "authors": [
+          "amy-why-3459"
+        ],
+        "content_sha256": "b901ecf885f9b924c9bca4d1b660a2cd139c3275b1c5fb087cb0a4bb265c7597",
+        "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABWRx05c8AAAABBAiSKg at 2026-10-12T06:21:33Z, UTF-8 diff, Test Plan and Test Result",
+        "accessed_at": "2026-10-12",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "npu",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
+        "type": "source_code",
+        "commit": "399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
+        "locator": "vllm_omni/diffusion/models/qwen_image_21, transformer QWEN21_NPU_ROPE and VAE QWEN21_VAE_FASTPATH branches",
+        "accessed_at": "2026-10-12",
+        "rechecked_at": "2026-12-12"
+      }
+    ],
+    "attribution": [
+      {
+        "id": "cohort",
+        "url": "https://github.com/vllm-project/vllm-omni/",
+        "type": "upstream_report",
+        "authors": [
+          "amy-why-3459"
+        ],
+        "content_sha256": "b901ecf885f9b924c9bca4d1b660a2cd139c3275b1c5fb087cb0a4bb265c7597",
+        "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABWRx05c8AAAABBAiSKg at 2026-10-12T06:21:33Z, UTF-8 diff, Test Plan and Test Result",
+        "accessed_at": "2026-10-12",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "npu",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
+        "type": "source_code",
+        "commit": "399cc01d1bc4542964d91aaa17fb43862a8cf3b3",
+        "locator": "vllm_omni/diffusion/models/qwen_image_21, transformer QWEN21_NPU_ROPE and VAE QWEN21_VAE_FASTPATH branches",
+        "accessed_at": "2026-10-12",
+        "rechecked_at": "2026-12-12"
+      }
+    ],
+    "id": "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.json",
+        "byte_range": [
+          0,
+          12314
+        ],
+        "sha256": "6aa68eae177e56a671cbd8f88a0fac3f483424c518a1b243baf640ffb965606e"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        420
+      ],
+      "sha256": "228f79684ed96d5d42be9c404a0eea6b680d5b18a3f931a212966fbc9d777b01"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        424,
+        653
+      ],
+      "sha256": "f81680186029a6f99b5ead2929e4afc2c46e2be11a4bc953edc4393596c32ac5"
+    },
+    "claim-reuse": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        3084,
+        3857
+      ],
+      "sha256": "b3e6f2e2e2da920f7b1113a1c64a8ba7cbec03fccd940a551b43394b9ca15c0b"
+    },
+    "claim-interleaved": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        3863,
+        4603
+      ],
+      "sha256": "7f5770e9e901d352fe0d6601de23eb4c2ee07f2f6d2cfc1f6e6d936202338c9c"
+    },
+    "claim-pairing": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/2"
+      ],
+      "byte_range": [
+        4609,
+        5305
+      ],
+      "sha256": "46066b284ea67dc99ac184034892f649f05da2832c062bb11bcec91c3b4d230c"
+    },
+    "claim-vae": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/3"
+      ],
+      "byte_range": [
+        5311,
+        6155
+      ],
+      "sha256": "9d638044c8d7ecb2a7fc604da68e2accd83ff1b46926340e47a48c504f4751c3"
+    },
+    "claim-stage-profile": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/4"
+      ],
+      "byte_range": [
+        6161,
+        6893
+      ],
+      "sha256": "1e249fc4af939112ad5c9b08068c488a906b01396ac1a52bc31da68275fb9cb3"
+    },
+    "claim-rejected-trials": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/5"
+      ],
+      "byte_range": [
+        6899,
+        7915
+      ],
+      "sha256": "cb6b04d332e24fb3dff0dbd5b1cf7ad095f0202a89a21948ca912e1873d8a7f7"
+    },
+    "claim-resource-failures": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/6"
+      ],
+      "byte_range": [
+        7921,
+        8699
+      ],
+      "sha256": "0aa137d46e07ecf896a9aa82cef3077c4e66df97169085d1bf6d4cf393415399"
+    },
+    "claim-quality-boundary": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/7"
+      ],
+      "byte_range": [
+        8705,
+        9485
+      ],
+      "sha256": "1446117ab5d93068a09d8dfb30b7cafad29e3666b29e8f4f127fc7fca28c9879"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        9493,
+        12026
+      ],
+      "sha256": "f606e3917b8eeccb05cb8652bdc6047f8e8e8004f77854b5c11b2d8c508ac49e"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        12030,
+        12311
+      ],
+      "sha256": "1107d2d6a54b09f7873cd9811a6a0a7cae3fbb7d0e390a878f64fe699b092968"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        657,
+        763
+      ],
+      "sha256": "a40feb8463467f56dda656d347bc401a7b622132f70e4d1bab4a9af95e69906f"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        767,
+        3064
+      ],
+      "sha256": "f16a293dd46a54f27980477483869bd0561eade17fe67719554fa00f38b0acb2"
+    }
+  }
+}

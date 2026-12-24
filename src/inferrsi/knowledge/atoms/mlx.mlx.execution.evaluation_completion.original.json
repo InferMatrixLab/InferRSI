@@ -1,0 +1,233 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "MLX evaluation: distinguish graph construction, submission and readable completion",
+    "summary": "At the pinned implementation, creating an array graph and marking it evaluated do not alone establish host-readable completion; eval and array waits provide separate completion boundaries.",
+    "applicability": {
+      "software": [
+        "ml-explore/mlx at bff10220c742907f0c68e55ff174aaea56f74e3d; later revisions require reinspection"
+      ],
+      "conditions": [
+        "Actual backend, streams, shapes/dtypes and evaluation boundary are recorded.",
+        "CPU, Metal and CUDA source paths are distinguished; discovery or catalog placement is not runtime qualification."
+      ]
+    },
+    "limitations": [
+      "This card addresses read readiness, not cross-stream dependency wiring, allocator policy or model performance.",
+      "Source map originally inspected 2026-10-21; these bounded implementation ranges were rechecked 2026-10-23. No MLX backend test or performance measurement was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "mlx",
+    "backend": "mlx",
+    "scenario": "execution.evaluation_completion",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/mlx.mlx.execution.evaluation_completion.json",
+        "sha256": "1340be325eba9cf34fe19b51ce2865bdbe6960f4d8241d2466c4e7d0868137f8"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/array.cpp#L19-L39",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "1b00e14138d085ae990c2db3f97a8bf28315ea46218d7ee7f9bcade22977a643",
+        "id": "construction",
+        "locator": "Lines 19–39. Ownership of the primitive and input arrays."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/array.cpp#L129-L158",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "1b00e14138d085ae990c2db3f97a8bf28315ea46218d7ee7f9bcade22977a643",
+        "id": "availability",
+        "locator": "Lines 129–158. Array status, event checks and wait."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/transforms.cpp#L367-L395",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-12-13",
+        "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da",
+        "id": "eval",
+        "locator": "Lines 367–395. Submission and synchronous evaluation."
+      }
+    ],
+    "attribution": "Copyright © 2023 Apple Inc. Source observations are paraphrased; no implementation code is copied.",
+    "id": "mlx.mlx.execution.evaluation_completion.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/mlx.mlx.execution.evaluation_completion.json",
+        "byte_range": [
+          0,
+          5725
+        ],
+        "sha256": "1340be325eba9cf34fe19b51ce2865bdbe6960f4d8241d2466c4e7d0868137f8"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/tier",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        371
+      ],
+      "sha256": "589dd9653c09c2cf7784f0803abbed9c74cca3fb29dd45c64908ab0a9ed17c9f"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        580,
+        677
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "license": {
+      "layer": "L1",
+      "pointers": [
+        "/license",
+        "/skill_documents"
+      ],
+      "byte_range": [
+        5464,
+        5602
+      ],
+      "sha256": "2d7b5e1d48d3b46fa711af55ef684927921e4f7fbbbcf4f9ec7274abfd41bc87"
+    },
+    "attribution": {
+      "layer": "L1",
+      "pointers": [
+        "/attribution"
+      ],
+      "byte_range": [
+        5606,
+        5722
+      ],
+      "sha256": "9d34e7d93014c46fbd474ef0f8f976cc9d19ee8244bb1a2a69fcb92e21bace7d"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        375,
+        576
+      ],
+      "sha256": "89aab67e6e0a01aa9752e05da917a20191c16b82bbcadb530c5886f8025cb874"
+    },
+    "claim-submission": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        2879,
+        3616
+      ],
+      "sha256": "b8579f3d629dbfdfc27844b955b703b85ad99c34a8525b15d16a74677e1b7072"
+    },
+    "claim-completion": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        3622,
+        4341
+      ],
+      "sha256": "982f84a2df1ac1ac5eaad5f979af5ca160f8f2f8b6a35a6f18b654c31eb82f57"
+    },
+    "transfer": {
+      "layer": "L1",
+      "pointers": [
+        "/downstream_impact"
+      ],
+      "byte_range": [
+        4349,
+        4501
+      ],
+      "sha256": "11e8bd34d5fa78ea9ae964fc54c7a645fac68fe28c18c0147ac6e5b5e77ab8b7"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        4505,
+        5273
+      ],
+      "sha256": "4230f1d459020751ad1ba5dc5cb9b067981307715f4986b40936604be2192c2e"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        5277,
+        5460
+      ],
+      "sha256": "b8f668dbc4174f1730adefe94adfe08d1298708629b9e9f82301cfc9a159ee45"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        681,
+        2859
+      ],
+      "sha256": "b96ed0ff757553b5eb9b059fdf34d522b0a4fb08851a6dcce05b6b4e3728eb83"
+    }
+  }
+}

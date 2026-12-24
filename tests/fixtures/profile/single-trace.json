@@ -1,0 +1,15 @@
+{
+  "distributedInfo": {"rank": 0},
+  "traceEvents": [
+    {"ph":"M","name":"process_name","pid":10,"tid":1,"args":{"name":"example"}},
+    {"ph":"X","cat":"user_annotation","name":"stage","pid":10,"tid":1,"ts":0,"dur":30},
+    {"ph":"X","cat":"user_annotation","name":"stage.prepare","pid":10,"tid":1,"ts":6,"dur":10},
+    {"ph":"X","cat":"cpu_op","name":"op.outer","pid":10,"tid":1,"ts":1,"dur":16,"args":{"Input Dims":[[2,4]],"stack":"omit"}},
+    {"ph":"X","cat":"cpu_op","name":"op.inner","pid":10,"tid":1,"ts":5,"dur":4},
+    {"ph":"X","cat":"host_preparation","name":"prepare","pid":10,"tid":1,"ts":8,"dur":9},
+    {"ph":"X","cat":"cuda_runtime","name":"cudaLaunchKernel","pid":10,"tid":1,"ts":4,"dur":1},
+    {"ph":"X","cat":"kernel","name":"matmul","pid":0,"tid":7,"ts":2,"dur":8,"args":{"device":0}},
+    {"ph":"X","cat":"gpu_memcpy","name":"copy","pid":0,"tid":8,"ts":7,"dur":4,"args":{"device":0,"bytes":64}},
+    {"ph":"X","cat":"kernel","name":"ncclAllReduce","pid":0,"tid":7,"ts":18,"dur":2,"args":{"device":0}}
+  ]
+}

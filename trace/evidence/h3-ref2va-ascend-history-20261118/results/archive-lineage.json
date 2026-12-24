@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "availability": "unavailable",
+  "authority": null,
+  "records": [
+    {
+      "label": "v1 historical issue record",
+      "file": "h3-ref2va-ascend-history-20261118-v1.tar.gz",
+      "sha256": "06b95a85ace08ada3dc3b05fbb996731fb6d189b06f147abc04c96d863a2627d",
+      "bytes": 5537276
+    },
+    {
+      "label": "v2 historical PR record",
+      "file": "h3-ref2va-ascend-history-20261118-v2.tar.gz",
+      "sha256": "778f5c7c73cea6ee0f545a59fa91f9a40c79818545f86d49f001d2b36585a0cd",
+      "bytes": 5454990
+    }
+  ],
+  "reported_expanded_identity": {
+    "files": 2684,
+    "uncompressed_bytes": 40740727,
+    "relationship": "v2 was reported as a recompression of the same collected tree, but the unavailable bytes and member inventory prevent independent verification"
+  },
+  "limit": "These names, sizes, and digests preserve historical references only. No complete archive is committed, published, downloadable, or required to verify the compact repository record."
+}

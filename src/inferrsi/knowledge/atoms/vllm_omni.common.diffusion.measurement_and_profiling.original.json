@@ -1,0 +1,228 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Diffusion measurement and profiling discipline",
+    "summary": "Freeze the serving, single-request and benchmark commands; measure performance without diagnostic profiler overhead, then use targeted traces to choose one-variable experiments.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-omni guidance snapshot ee81f33001922f8d91dd09da0a57ee1531a8df82; parser flags and model capabilities must be checked at the target revision"
+      ],
+      "models": [
+        "Wan/Qwen/Flux-style image and video pipelines; adapt to other diffusion models"
+      ],
+      "conditions": [
+        "Named device SKU/count/topology, model revision, assets, seed, shape, frames, schedule, dtype, attention backend and compile state are frozen",
+        "Backend-native profiler and low-overhead stage timings are available or their absence is recorded"
+      ]
+    },
+    "limitations": [
+      "This is imported methodological guidance, not a performance result.",
+      "Parallelism and compiler benefits depend on model implementation, shapes, topology and target software.",
+      "No remote device run or upstream tool execution was performed by InferRSI during this import."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm_omni",
+    "backend": "common",
+    "scenario": "diffusion.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.diffusion.measurement_and_profiling.json",
+        "sha256": "f0c226a926ba2b029976aa5c927389e65ff021fd55498cd4c7e28bd6b9c1e414"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/diffusion-perf-opt/SKILL.md",
+        "type": "skill",
+        "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
+        "accessed_at": "2026-10-09",
+        "id": "workflow",
+        "locator": "Lines 16–46, 51–106, 143–148 and 416–423, commands, A/B, quality and trace modes"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/diffusion-perf-opt/references/optimization-playbook.md",
+        "type": "skill",
+        "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
+        "accessed_at": "2026-10-09",
+        "id": "playbook",
+        "locator": "Lines 7–19, 27–37 and 62–82, candidate selection and caveats"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/diffusion-perf-opt/SKILL.md",
+        "type": "skill",
+        "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
+        "accessed_at": "2026-10-09",
+        "id": "workflow",
+        "locator": "Lines 16–46, 51–106, 143–148 and 416–423, commands, A/B, quality and trace modes"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/diffusion-perf-opt/references/optimization-playbook.md",
+        "type": "skill",
+        "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
+        "accessed_at": "2026-10-09",
+        "id": "playbook",
+        "locator": "Lines 7–19, 27–37 and 62–82, candidate selection and caveats"
+      }
+    ],
+    "id": "vllm_omni.common.diffusion.measurement_and_profiling.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.diffusion.measurement_and_profiling.json",
+        "byte_range": [
+          0,
+          8744
+        ],
+        "sha256": "f0c226a926ba2b029976aa5c927389e65ff021fd55498cd4c7e28bd6b9c1e414"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        329
+      ],
+      "sha256": "c6dcf831bf5673cc6c74115600077fa72dbe4a74f4c9f2377ef21da83fa91304"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        333,
+        523
+      ],
+      "sha256": "8224cc3f7eeafa8f9605524e7f931a7b2b8feb53b1a05cd0f4b0083bc20ad1d2"
+    },
+    "claim-timing-boundaries": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        2405,
+        3097
+      ],
+      "sha256": "71506af247a85fbde570b3d349fe2388ac1155ed005d2f4acafd28bd943237df"
+    },
+    "claim-stage-attribution": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        3103,
+        3762
+      ],
+      "sha256": "234355b0257882b02189111cf3d1c26087d3a8b2312d037132e48eb15e187e1b"
+    },
+    "claim-parallel-candidates": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/2"
+      ],
+      "byte_range": [
+        3768,
+        4494
+      ],
+      "sha256": "3be57779f4be4bdee103dab5b9a79e4ac59c6d8b3522db902281635cbaad0d62"
+    },
+    "claim-output-checks": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/3"
+      ],
+      "byte_range": [
+        4500,
+        5210
+      ],
+      "sha256": "e57f7b5accfb5e12101d4a15e5cf289f48411073643dc61a28888027a4d18716"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        5218,
+        8158
+      ],
+      "sha256": "5ae96cfd80dfcc0897d390a4007aa51920c9bd632ae9082c4f1b4a51f2133e75"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        8162,
+        8741
+      ],
+      "sha256": "9f494bb027272fe6bc8a5facea0999a5f059726b8319f578317d7773dec7cf73"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        527,
+        624
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        628,
+        2385
+      ],
+      "sha256": "cf49d1ad06a8828712e39074cb8c665e0e93a4167538ab441f49ee19c6b89a28"
+    }
+  }
+}

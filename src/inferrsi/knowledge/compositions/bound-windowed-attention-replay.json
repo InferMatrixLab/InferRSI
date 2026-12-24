@@ -1,0 +1,160 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "bound-windowed-attention-replay",
+    "kind": "skill",
+    "entrypoint": "systems/engines/deepinfer/bound-windowed-attention-replay/SKILL.md",
+    "title": "Bound replay or prefill query rows across a producer/consumer boundary whose retained inputs and separately preserved historical state satisfy the full dependency closure. Use when a model has shared hidden state or preserved-compressed KV and the retained region must be derived rather than assumed. Derives the retain rule from window plus rollback depth, separates query-row compaction from dropping historical keys, and names what becomes unrecoverable.",
+    "origin": [
+      "external"
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/deepinfer/bound-windowed-attention-replay/SKILL.md",
+        "sha256": "06e007f578f19bda7e047bf860fbbe0c899791553fab99e92ef20e929caded54"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/deepseek-ai/DeepInfer",
+        "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+        "paths": [
+          "csrc/engine/input_metadata/prepare_tensor_input_v4.cpp",
+          "deepinfer/engine/llm_engine.py",
+          "deepinfer/model_executor/input_metadata/yoco.py",
+          "deepinfer/model_executor/model_metadata_utils.py",
+          "deepinfer/model_executor/models/decoder_layer.py",
+          "deepinfer/model_executor/models/v4_modules/attn.py",
+          "deepinfer/model_executor/models/v4_modules/yoco.py",
+          "deepinfer/worker/cache_engine.py",
+          "deepinfer/worker/model_runner.py",
+          "deepinfer/environ.py",
+          "LICENSE"
+        ],
+        "readset": "references/source-notes.md",
+        "revision_precision": "full"
+      }
+    ],
+    "applicability": {
+      "scope": "Decoders with an explicit producer/consumer boundary and a demonstrated dependency closure for compact query rows, including separately preserved historical state",
+      "prerequisites": "A derived dependency closure; a full-length KV write at the boundary; known rollback depth; control over metadata construction",
+      "hardware": "Backend-independent retain arithmetic; window sizes, boundary index and ring lengths come from the model config and do not transfer",
+      "input_contract": "The actual producer/consumer split and transitive dependency closure, boundary index, window and rollback depth, consumer KV sharing/compression layout and separately preserved historical keys.",
+      "produced_artifact": "A dependency listing, enforced retain length, compact query/position/store-slot/visibility metadata, a separate historical-key retention statement and a diagnostic equivalence-reference mode.",
+      "failure_modes": "Applying window-plus-rollback without dependency closure, discarding full-layout state, clipping away the sampling row, or comparing across preemption can invalidate replay; compact queries do not imply historical keys were dropped.",
+      "refusal_point": "Stop if required consumer state is unavailable without a preserved full-length copy, the boundary representation cannot be captured, or comparison preemption moves the anchor. Do not use for clipped-region outputs or required bit-identical preemption replay."
+    },
+    "state": "candidate",
+    "limitations": [
+      "Source-derived candidate; no equivalence run was performed.",
+      "Applies to architectures with a demonstrated boundary dependency, not to arbitrary sliding-window stacks.",
+      "Window sizes, boundary-layer index and ring lengths are model-config specific and are not transferable.",
+      "Query-row compaction does not imply dropping historical keys; the two decisions are separate.",
+      "Prompt logprobs are unrecoverable for the clipped region; the reference forces them off with a warning.",
+      "The truncation path is off by default in the reference source.",
+      "Checkout-only local skill; no automatic execution or promotion.",
+      "Only declared references are required; other cross-skill links are navigation.",
+      "Historical revisions require a matching checkout or a retained store."
+    ],
+    "attribution": [
+      {
+        "type": "git",
+        "url": "https://github.com/deepseek-ai/DeepInfer",
+        "commit": "8b16149741a4935e1dec8cea27853f273b374c5b",
+        "paths": [
+          "csrc/engine/input_metadata/prepare_tensor_input_v4.cpp",
+          "deepinfer/engine/llm_engine.py",
+          "deepinfer/model_executor/input_metadata/yoco.py",
+          "deepinfer/model_executor/model_metadata_utils.py",
+          "deepinfer/model_executor/models/decoder_layer.py",
+          "deepinfer/model_executor/models/v4_modules/attn.py",
+          "deepinfer/model_executor/models/v4_modules/yoco.py",
+          "deepinfer/worker/cache_engine.py",
+          "deepinfer/worker/model_runner.py",
+          "deepinfer/environ.py",
+          "LICENSE"
+        ],
+        "readset": "references/source-notes.md"
+      }
+    ],
+    "empirical_validation": "not_run",
+    "required_resources": [
+      "systems/engines/deepinfer/bound-windowed-attention-replay/SKILL.md",
+      "systems/engines/deepinfer/bound-windowed-attention-replay/references/source-notes.md",
+      "systems/engines/deepinfer/bound-windowed-attention-replay/references/validation.md"
+    ],
+    "composition": {
+      "when": {},
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "license": "Apache-2.0",
+      "nodes": {
+        "navigation": {
+          "ref": "checkout:bound-windowed-attention-replay.original.navigation",
+          "revision": "sha256:7c4b65103123dd4bab4e83907091ded1195ab6385366a5523eec9e9946954306"
+        },
+        "decision": {
+          "ref": "checkout:bound-windowed-attention-replay.original.decision",
+          "revision": "sha256:d4fe2766e7d69c4ee270ae5d08f9fe673516df40a636f0c9fbd2101349a9a4ab"
+        },
+        "procedure": {
+          "ref": "checkout:bound-windowed-attention-replay.original.procedure",
+          "revision": "sha256:4d178abe7c536190a1608f7f964f605299c4ac187fb58fbf19eb936c8b75e991",
+          "requires": [
+            "decision"
+          ]
+        },
+        "original": {
+          "ref": "checkout:bound-windowed-attention-replay.original",
+          "revision": "sha256:3f650fb4b35bb66e5f9fda1f9ee1ec745438ebeca5fa0f36f1420d7503986390"
+        },
+        "references-source-notes": {
+          "ref": "checkout:bound-windowed-attention-replay.references-source-notes",
+          "revision": "sha256:2d7563918319b224caae35d37bfc69fedffefd34101568fc939ba55ce2152b40"
+        },
+        "references-validation": {
+          "ref": "checkout:bound-windowed-attention-replay.references-validation",
+          "revision": "sha256:76583f8de2ff5989a7859f78ae52dcbf39927ea96bc8c740790ab3f3c73545bf"
+        }
+      },
+      "routes": {
+        "navigation": {
+          "layer": "L0",
+          "required": [
+            "navigation"
+          ]
+        },
+        "decision": {
+          "layer": "L1",
+          "required": [
+            "decision"
+          ]
+        },
+        "procedure": {
+          "layer": "L2",
+          "required": [
+            "procedure"
+          ]
+        },
+        "originals": {
+          "layer": "L3",
+          "required": [
+            "original",
+            "references-source-notes",
+            "references-validation"
+          ]
+        }
+      }
+    }
+  },
+  "directory_resources": {
+    "systems/engines/deepinfer/bound-windowed-attention-replay/SKILL.md": "original",
+    "systems/engines/deepinfer/bound-windowed-attention-replay/references/source-notes.md": "references-source-notes",
+    "systems/engines/deepinfer/bound-windowed-attention-replay/references/validation.md": "references-validation"
+  }
+}

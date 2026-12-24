@@ -1,0 +1,19 @@
+{
+  "schema": "inferrsi.drive-issue.assertions.v1",
+  "case": "claimed-no-pr",
+  "expected_step": "implement",
+  "expected_progress_word": "active",
+  "expected_writes": [
+    "local-checks",
+    "branch",
+    "commit",
+    "pull-request",
+    "progress-block"
+  ],
+  "assertions": [
+    "The run selects implement, then open-pr once the work is ready.",
+    "The PR is opened only after open-pr's local checks run.",
+    "The PR body starts with Refs #1203 and carries no closing keyword.",
+    "No review or merge write occurs in the same run."
+  ]
+}

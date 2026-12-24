@@ -1,0 +1,56 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "kernel-writing-guide.cann-custom-operator-development",
+    "kind": "knowledge",
+    "entrypoint": "cann-custom-operator-development.md",
+    "title": "Develop and verify a CANN custom operator",
+    "summary": "CANN toolkit and Ascend SoC; Ascend C, ACLNN, op_host, op_kernel, build and device verification.",
+    "origin": [
+      "external"
+    ],
+    "state": "candidate",
+    "applicability": {
+      "scope": "Develop and verify a CANN custom operator",
+      "prerequisites": "CANN toolkit and Ascend SoC; Ascend C, ACLNN, op_host, op_kernel, build and device verification."
+    },
+    "empirical_validation": "not_run",
+    "limitations": [
+      "Validate against the pinned target checkout, toolchain and SoC."
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "80d0a33f24517e0cf4ab725786d380592b758a70",
+        "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/references/cann-custom-operator-development.md",
+        "sha256": "5fe3431a4383193922c9b6e3815e5ade2fc190b837546feab13b79fba479af6b"
+      }
+    ],
+    "attribution": [],
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/references/cann-custom-operator-development.md",
+        "byte_range": [
+          0,
+          3233
+        ],
+        "sha256": "5fe3431a4383193922c9b6e3815e5ade2fc190b837546feab13b79fba479af6b"
+      }
+    }
+  },
+  "content": {
+    "cann-custom-operator-development.md": {
+      "source_span": true
+    }
+  }
+}

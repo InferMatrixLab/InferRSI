@@ -1,0 +1,10 @@
+{
+  "profiler": {
+    "scopes": [
+      "moe",
+      "norm",
+      "router"
+    ],
+    "workload": "load"
+  }
+}

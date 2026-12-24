@@ -1,0 +1,3 @@
+from box_resource_probe import install_resource_probe
+
+install_resource_probe()

@@ -1,0 +1,524 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "performance-ceiling-analysis",
+    "kind": "skill",
+    "entrypoint": "playbooks/measurement/performance-ceiling-analysis/SKILL.md",
+    "title": "Estimate optimization headroom before modifying an inference system. Produces a three-level ceiling model (analytical, empirical component, end-to-end) and a prioritized measurement plan. Use to formulate acceptance targets when the user has not supplied them, assess a requested speedup, or identify the binding bottleneck.\n",
+    "origin": [
+      "external"
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "17939c60c85f01015715cb5a74a795aa77576827",
+        "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/SKILL.md",
+        "sha256": "baeab73fb1fbf09da6ae0930b380720c66d9dc8085f8ccd1fb61381bb894799f"
+      },
+      {
+        "url": "https://github.com/NVIDIA/TensorRT-LLM",
+        "commit": "f33e0e5fd55b",
+        "paths": [
+          ".claude/skills/perf-analysis/SKILL.md",
+          ".claude/skills/perf-nsight-compute-analysis/references/roofline-analysis.md",
+          ".claude/skills/perf-workload-profiling/SKILL.md",
+          ".claude/skills/perf-optimization/SKILL.md",
+          ".claude/skills/perf-optimization-casebook/SKILL.md",
+          ".claude/skills/exec-env-check/SKILL.md",
+          ".claude/skills/exec-remote-slurm/SKILL.md",
+          ".claude/agents/perf-profiling-specialist.md"
+        ],
+        "type": "git",
+        "revision_precision": "prefix"
+      },
+      {
+        "url": "https://github.com/hahnyuan/LLM-Viewer",
+        "commit": "1893e4b5705d",
+        "paths": [
+          "roofline_model.py",
+          "model_analyzer.py",
+          "hardwares/hardware_params.py",
+          "configs/DiT.py"
+        ],
+        "type": "git",
+        "revision_precision": "prefix"
+      },
+      {
+        "url": "https://github.com/ebugger/Empirical-Roofline-Toolkit",
+        "commit": "0771fa9621d0",
+        "paths": [
+          "Empirical_Roofline_Tool-1.1.0/README.md",
+          "Empirical_Roofline_Tool-1.1.0/Drivers/driver1.c",
+          "Empirical_Roofline_Tool-1.1.0/Kernels/kernel1.c",
+          "Empirical_Roofline_Tool-1.1.0/Scripts/roofline.py"
+        ],
+        "type": "git",
+        "revision_precision": "prefix"
+      },
+      {
+        "type": "paper",
+        "id": "usenix:fast25-qin",
+        "version": "FAST '25 proceedings, February 25-27, 2025, pp. 155-170",
+        "url": "https://www.usenix.org/system/files/fast25-qin.pdf",
+        "content_sha256": "543e56c541523c5e807d2231370f96749b2294bc901266397a7265b18ae2c130",
+        "sections": [
+          "2.2, Table 1, Equations 1-2",
+          "3.1 and 5.3 (storage-scope limits only)"
+        ],
+        "readset": "references/mooncake-prefix-reuse-feasibility.md",
+        "license": "UNKNOWN"
+      },
+      {
+        "type": "paper",
+        "id": "pmlr-v202-sheng23a",
+        "version": "ICML 2023 official ten-author edition, PMLR 202:31094-31116",
+        "url": "https://proceedings.mlr.press/v202/sheng23a/sheng23a.pdf",
+        "content_sha256": "7cd9673c37640011d38ef4b8595f5e1e09a85b1f803a3734f19c97ca66c75b9e",
+        "sections": [
+          "1 and 3; 4.1-4.3, Figures 1-3, Algorithm 1, Equation 1",
+          "4.4 (scope boundary only); 6 and 6.1, Tables 2-3 (denominators and ablations)",
+          "Appendix A.3 selected cost/peak-memory formulas, PDF pages 15-17; A.2 ending only (theorem boundary)"
+        ],
+        "readset": "references/flexgen-offload-feasibility.md",
+        "license": "CC-BY-4.0"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/shenh10/HuggingArch",
+        "commit": "facbbbc96856e558b9084a94a5070b2e2c86cf0b",
+        "paths": [
+          "docs/validation.md",
+          "backend/arch/validate/_matching.py",
+          "backend/arch/validate/_weight_ledger.py",
+          "backend/arch/validate/_ablation.py",
+          "docs/parallelism.md",
+          "docs/evaluation_model.md",
+          "docs/measured_calibration.md",
+          "docs/known_limitations.md",
+          "kernel_bench/emit.py",
+          "backend/inference/op_calibration.py",
+          "backend/measure/scope.py",
+          "LICENSE"
+        ],
+        "readset": "references/huggingarch-checkpoint-anchor.md",
+        "identity": "references/huggingarch-source-identity.json",
+        "license": "MIT",
+        "revision_precision": "full"
+      },
+      {
+        "type": "document",
+        "url": "https://shenhan.cc/blog/huggingarch",
+        "displayed_publication_date": "2026-10-08",
+        "accessed": "2026-11-10",
+        "sha256": "31d0e0a9bbf9e32723fb6ab09179fbefb2fbba1043863f1475ecc7ea7ce24ed4",
+        "readset": "references/huggingarch-checkpoint-anchor.md",
+        "scope": "Live, unversioned companion post; sections 2.5, 2.6, 3.6 and 3.7 read from one retrieval, whose HTML bytes the sha256 identifies. Published before the pinned commit, so not attributable to it; figures absent from the repository are recorded as unverified.",
+        "license": "UNKNOWN"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/xLLM-AI/xllm",
+        "commit": "90f6f13ea3d94334d4b5bd73d9fb23fc66bef1e4",
+        "paths": [
+          "LICENSE",
+          "THIRDPARTYNOTICES.md",
+          "docs/src/content/docs/en/features/disagg_pd.md",
+          "docs/src/content/docs/en/hardware/ascend_npu.md",
+          "tests/core/scheduler/pd_scheduler_test.cpp",
+          "version.txt",
+          "xllm/core/disaggregation/pd_scheduler.cpp",
+          "xllm/core/disaggregation/pd_service_impl.cpp",
+          "xllm/core/scheduler/scheduler_factory.cpp",
+          "xllm/core/scheduler/scheduler_factory.h",
+          "xllm/core/scheduler/scheduler_policy.cpp"
+        ],
+        "readset": "references/xllm-pd-handoff.md",
+        "license": "Apache-2.0 with component-specific notices",
+        "revision_precision": "full"
+      }
+    ],
+    "applicability": {
+      "scope": "inference serving systems (LLM, diffusion, audio)",
+      "hardware": "any; CUDA examples from sources, NPU adaptation required",
+      "prerequisites": "profiler access (nsys/ncu or NPU equivalent), or willingness to work at L1 analytical only"
+    },
+    "state": "candidate",
+    "limitations": [
+      "Source-derived candidate; no local efficacy validation.",
+      "Acceptance-target preparation is agent guidance: the CLI and pure L1 helper do not infer gates, and unsupported estimates cannot replace user criteria or qualify campaign outcomes.",
+      "Mooncake's prefix-reuse condition is an analytical approximation; current cache validity, placement, effective rates, overlap and SLO outcomes remain unverified.",
+      "FlexGen's cross-tier feasibility comparison assumes fitted rates and perfect overlap; relaxed placements may OOM, the printed bls wording remains unresolved, and current compatibility, latency and efficacy are unverified.",
+      "The HuggingArch checkpoint anchor covers stored weights only. KV size and growth, activation traffic, collectives and end-to-end serving performance stay unanchored by it. Per-rank weight bytes stay unanchored until the second gate passes, and that gate checks the declared layout and format, not the placement a framework uses at run time.",
+      "Checkout-only local skill; no automatic execution or promotion.",
+      "Only declared references are required; other cross-skill links are navigation.",
+      "Historical revisions require a matching checkout or a retained store."
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/NVIDIA/TensorRT-LLM",
+        "commit": "f33e0e5fd55b",
+        "paths": [
+          ".claude/skills/perf-analysis/SKILL.md",
+          ".claude/skills/perf-nsight-compute-analysis/references/roofline-analysis.md",
+          ".claude/skills/perf-workload-profiling/SKILL.md",
+          ".claude/skills/perf-optimization/SKILL.md",
+          ".claude/skills/perf-optimization-casebook/SKILL.md",
+          ".claude/skills/exec-env-check/SKILL.md",
+          ".claude/skills/exec-remote-slurm/SKILL.md",
+          ".claude/agents/perf-profiling-specialist.md"
+        ],
+        "type": "git",
+        "revision_precision": "prefix"
+      },
+      {
+        "url": "https://github.com/hahnyuan/LLM-Viewer",
+        "commit": "1893e4b5705d",
+        "paths": [
+          "roofline_model.py",
+          "model_analyzer.py",
+          "hardwares/hardware_params.py",
+          "configs/DiT.py"
+        ],
+        "type": "git",
+        "revision_precision": "prefix"
+      },
+      {
+        "url": "https://github.com/ebugger/Empirical-Roofline-Toolkit",
+        "commit": "0771fa9621d0",
+        "paths": [
+          "Empirical_Roofline_Tool-1.1.0/README.md",
+          "Empirical_Roofline_Tool-1.1.0/Drivers/driver1.c",
+          "Empirical_Roofline_Tool-1.1.0/Kernels/kernel1.c",
+          "Empirical_Roofline_Tool-1.1.0/Scripts/roofline.py"
+        ],
+        "type": "git",
+        "revision_precision": "prefix"
+      },
+      {
+        "type": "paper",
+        "id": "usenix:fast25-qin",
+        "version": "FAST '25 proceedings, February 25-27, 2025, pp. 155-170",
+        "url": "https://www.usenix.org/system/files/fast25-qin.pdf",
+        "content_sha256": "543e56c541523c5e807d2231370f96749b2294bc901266397a7265b18ae2c130",
+        "sections": [
+          "2.2, Table 1, Equations 1-2",
+          "3.1 and 5.3 (storage-scope limits only)"
+        ],
+        "readset": "references/mooncake-prefix-reuse-feasibility.md",
+        "license": "UNKNOWN"
+      },
+      {
+        "type": "paper",
+        "id": "pmlr-v202-sheng23a",
+        "version": "ICML 2023 official ten-author edition, PMLR 202:31094-31116",
+        "url": "https://proceedings.mlr.press/v202/sheng23a/sheng23a.pdf",
+        "content_sha256": "7cd9673c37640011d38ef4b8595f5e1e09a85b1f803a3734f19c97ca66c75b9e",
+        "sections": [
+          "1 and 3; 4.1-4.3, Figures 1-3, Algorithm 1, Equation 1",
+          "4.4 (scope boundary only); 6 and 6.1, Tables 2-3 (denominators and ablations)",
+          "Appendix A.3 selected cost/peak-memory formulas, PDF pages 15-17; A.2 ending only (theorem boundary)"
+        ],
+        "readset": "references/flexgen-offload-feasibility.md",
+        "license": "CC-BY-4.0"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/shenh10/HuggingArch",
+        "commit": "facbbbc96856e558b9084a94a5070b2e2c86cf0b",
+        "paths": [
+          "docs/validation.md",
+          "backend/arch/validate/_matching.py",
+          "backend/arch/validate/_weight_ledger.py",
+          "backend/arch/validate/_ablation.py",
+          "docs/parallelism.md",
+          "docs/evaluation_model.md",
+          "docs/measured_calibration.md",
+          "docs/known_limitations.md",
+          "kernel_bench/emit.py",
+          "backend/inference/op_calibration.py",
+          "backend/measure/scope.py",
+          "LICENSE"
+        ],
+        "readset": "references/huggingarch-checkpoint-anchor.md",
+        "identity": "references/huggingarch-source-identity.json",
+        "license": "MIT"
+      },
+      {
+        "type": "document",
+        "url": "https://shenhan.cc/blog/huggingarch",
+        "displayed_publication_date": "2026-10-08",
+        "accessed": "2026-11-10",
+        "sha256": "31d0e0a9bbf9e32723fb6ab09179fbefb2fbba1043863f1475ecc7ea7ce24ed4",
+        "readset": "references/huggingarch-checkpoint-anchor.md",
+        "scope": "Live, unversioned companion post; sections 2.5, 2.6, 3.6 and 3.7 read from one retrieval, whose HTML bytes the sha256 identifies. Published before the pinned commit, so not attributable to it; figures absent from the repository are recorded as unverified.",
+        "license": "UNKNOWN"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/xLLM-AI/xllm",
+        "commit": "90f6f13ea3d94334d4b5bd73d9fb23fc66bef1e4",
+        "paths": [
+          "LICENSE",
+          "THIRDPARTYNOTICES.md",
+          "docs/src/content/docs/en/features/disagg_pd.md",
+          "docs/src/content/docs/en/hardware/ascend_npu.md",
+          "tests/core/scheduler/pd_scheduler_test.cpp",
+          "version.txt",
+          "xllm/core/disaggregation/pd_scheduler.cpp",
+          "xllm/core/disaggregation/pd_service_impl.cpp",
+          "xllm/core/scheduler/scheduler_factory.cpp",
+          "xllm/core/scheduler/scheduler_factory.h",
+          "xllm/core/scheduler/scheduler_policy.cpp"
+        ],
+        "readset": "references/xllm-pd-handoff.md",
+        "license": "Apache-2.0 with component-specific notices"
+      }
+    ],
+    "empirical_validation": "not_run",
+    "required_resources": [
+      "playbooks/measurement/performance-ceiling-analysis/SKILL.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/flexgen-offload-feasibility.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/huggingarch-checkpoint-anchor.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/huggingarch-source-identity.json",
+      "playbooks/measurement/performance-ceiling-analysis/references/mooncake-prefix-reuse-feasibility.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/INTEGRATION_NOTES.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/MECHANISMS.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/README.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/READSET.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/STATIC_CHECKS.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/cases/decision-cases.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/govern-optimization-experiments/procedure.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/govern-optimization-experiments/references/source-notes.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/knowledge/bounds-predictions-and-decisions.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/redirect-cross-layer-optimization/procedure.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/redirect-cross-layer-optimization/references/source-notes.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/references/agentic-kernel.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/references/flashvector.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/references/inferencebench.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/references/prior-coverage.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/references/vidur.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/roofline-contract.md",
+      "playbooks/measurement/performance-ceiling-analysis/references/roofline-example.json",
+      "playbooks/measurement/performance-ceiling-analysis/references/sm90-sm100-operator-sol.json",
+      "playbooks/measurement/performance-ceiling-analysis/references/xllm-pd-handoff.md",
+      "playbooks/measurement/performance-ceiling-analysis/scripts/roofline.py"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "navigation": {
+          "ref": "checkout:performance-ceiling-analysis.17939c60.original.navigation",
+          "revision": "sha256:edb3a7b6829b3759543085ec78b743fa96b7b2598c64ae5adab7ec877c5e34c9"
+        },
+        "decision": {
+          "ref": "checkout:performance-ceiling-analysis.17939c60.original.decision",
+          "revision": "sha256:1c3f05f73cf6e9c03fc38e625eafdfde4e2efe20131d9b196d5282a05ba4388d"
+        },
+        "procedure": {
+          "ref": "checkout:performance-ceiling-analysis.17939c60.original.procedure",
+          "revision": "sha256:e131b0bf8364e17d890c7f0553532841e9c897150271d9c682da7f3fd1497b2a",
+          "requires": [
+            "decision"
+          ]
+        },
+        "original": {
+          "ref": "checkout:performance-ceiling-analysis.17939c60.original",
+          "revision": "sha256:84315a4ec3943cff5084f1973d134e113925ab03d5908c0f917f4eeca7697c89"
+        },
+        "acceptance-criteria": {
+          "ref": "checkout:performance-ceiling-analysis.17939c60.acceptance-criteria",
+          "revision": "sha256:2ef1e96ed78ddc3c7ae6f0738470f6d81dfaf2a35a591f3def743a3ba6b15745"
+        },
+        "flexgen-offload-feasibility": {
+          "ref": "checkout:performance-ceiling-analysis.flexgen-offload-feasibility",
+          "revision": "sha256:a13c62fbf422d04f8c797cd14b1d84c34f73af521a2d672090e06200b6a18895"
+        },
+        "huggingarch-checkpoint-anchor": {
+          "ref": "checkout:performance-ceiling-analysis.huggingarch-checkpoint-anchor",
+          "revision": "sha256:cdd6a5150b6c5642f60a7ee8c43510bfd0288929c64703c07476f8f20877121a"
+        },
+        "huggingarch-source-identity": {
+          "ref": "checkout:performance-ceiling-analysis.huggingarch-source-identity",
+          "revision": "sha256:5331b19c9c9a14933e76746a258379be6004f2b340c67b65e2b3a672aa12d76f"
+        },
+        "mooncake-prefix-reuse-feasibility": {
+          "ref": "checkout:performance-ceiling-analysis.mooncake-prefix-reuse-feasibility",
+          "revision": "sha256:94ee02bf1bc8657fda0d7d144d1b502e5264cb062d2dc86da43e2c871e9e7f8a"
+        },
+        "integration-notes": {
+          "ref": "checkout:performance-ceiling-analysis.integration-notes",
+          "revision": "sha256:3df77f18897d9ebe1fd70b978b0c943774f438c013bcc4437f3d23ab8cd36a7f"
+        },
+        "mechanisms": {
+          "ref": "checkout:performance-ceiling-analysis.mechanisms",
+          "revision": "sha256:86ba55c90f98a8fc186587db69a33d2b792f9c389a75a95e5e257b04e3f12063"
+        },
+        "readme": {
+          "ref": "checkout:performance-ceiling-analysis.readme",
+          "revision": "sha256:2f1c8bf9c8a354a694af151eccd439c8e23025c967919b803b640f5ead980dd7"
+        },
+        "readset": {
+          "ref": "checkout:performance-ceiling-analysis.readset",
+          "revision": "sha256:eb380974eb997424f7d6ba011a1362c78bf0f44e0b8093f5327d48d5cb0c9c0c"
+        },
+        "static-checks": {
+          "ref": "checkout:performance-ceiling-analysis.static-checks",
+          "revision": "sha256:5e3ad8ca80c51f37a2c52abec4d32e47b4bb5597b9dc62be3995c42b2a140685"
+        },
+        "decision-cases": {
+          "ref": "checkout:performance-ceiling-analysis.decision-cases",
+          "revision": "sha256:a299df22fb0f35addffc5affca7b751f25cf76a35e6fa238a619d9d58043b6ab"
+        },
+        "govern-optimization-experiments-procedure": {
+          "ref": "checkout:performance-ceiling-analysis.govern-optimization-experiments-procedure",
+          "revision": "sha256:04c731912cc3654ff42724476b637b0cb9f9e096b5e34c1de0e4b8c4c826380b"
+        },
+        "govern-optimization-experiments-source-notes": {
+          "ref": "checkout:performance-ceiling-analysis.govern-optimization-experiments-source-notes",
+          "revision": "sha256:eafee491545b04c63711b701daac6c9eb1f36b44f92968c683a98d75547c7c3f"
+        },
+        "bounds-predictions-and-decisions": {
+          "ref": "checkout:performance-ceiling-analysis.bounds-predictions-and-decisions",
+          "revision": "sha256:cd60879b8b2661793918b9d337b27034393d80deec7ac70316826d21b54f158a"
+        },
+        "redirect-cross-layer-optimization-procedure": {
+          "ref": "checkout:performance-ceiling-analysis.redirect-cross-layer-optimization-procedure",
+          "revision": "sha256:95f56b19efa699d13746ad65f97ceafb0006376dff7bc6676f3cbe62e9589e2f"
+        },
+        "redirect-cross-layer-optimization-source-notes": {
+          "ref": "checkout:performance-ceiling-analysis.redirect-cross-layer-optimization-source-notes",
+          "revision": "sha256:6c4e5cf9da7785c38bfefd30ef1830414f54c89aa6bbdcff095c9b9ff3f95faa"
+        },
+        "agentic-kernel": {
+          "ref": "checkout:performance-ceiling-analysis.agentic-kernel",
+          "revision": "sha256:513ae85fc069530640869782dd07c01682bad052f9fab6c314724c7340731714"
+        },
+        "flashvector": {
+          "ref": "checkout:performance-ceiling-analysis.flashvector",
+          "revision": "sha256:633950c2d389ed7b6bf8ad70d35bb4312b731ebb5725f2057b475e8ffc00084f"
+        },
+        "inferencebench": {
+          "ref": "checkout:performance-ceiling-analysis.inferencebench",
+          "revision": "sha256:acf679562a204b265c0e8f0952aae9bc02d67c09855c15cbe450c2d7d221cf28"
+        },
+        "prior-coverage": {
+          "ref": "checkout:performance-ceiling-analysis.prior-coverage",
+          "revision": "sha256:edfd020b066d000e5c25e330fe1eff1821da58815a61d954539c905045697c31"
+        },
+        "vidur": {
+          "ref": "checkout:performance-ceiling-analysis.vidur",
+          "revision": "sha256:07d4e7c12905f0d82cc78505f299857b2711a2a54f1131325827107f7b8041c0"
+        },
+        "roofline-contract": {
+          "ref": "checkout:performance-ceiling-analysis.roofline-contract",
+          "revision": "sha256:4b9d7157be4040456481decfb1e8812adc4a76d52eabbc76a888d1a0c8b4009b"
+        },
+        "roofline-example": {
+          "ref": "checkout:performance-ceiling-analysis.roofline-example",
+          "revision": "sha256:04efdc7b904178223347774d1fee1d1abe98525be668489805758582c711cabc"
+        },
+        "xllm-pd-handoff": {
+          "ref": "checkout:performance-ceiling-analysis.xllm-pd-handoff",
+          "revision": "sha256:3762448c764cb47b835334ba61c055ba017ab539e329110088fa022f6fe92baf"
+        },
+        "roofline": {
+          "ref": "checkout:performance-ceiling-analysis.roofline",
+          "revision": "sha256:4a11baa340a9cc6fdb5ef204c8ca0b48fddc324375f8389ff48ed98e49b132d4"
+        },
+        "sm90-sm100-operator-sol": {
+          "ref": "checkout:performance-ceiling-analysis.sm90-sm100-operator-sol",
+          "revision": "sha256:e8157f8077eab2dde472a222048d51d0e9ea956c8f459a2543fc154777248d90"
+        }
+      },
+      "routes": {
+        "navigation": {
+          "layer": "L0",
+          "required": [
+            "navigation"
+          ]
+        },
+        "decision": {
+          "layer": "L1",
+          "required": [
+            "decision"
+          ]
+        },
+        "procedure": {
+          "layer": "L2",
+          "required": [
+            "procedure"
+          ]
+        },
+        "originals": {
+          "layer": "L3",
+          "required": [
+            "original",
+            "acceptance-criteria",
+            "flexgen-offload-feasibility",
+            "huggingarch-checkpoint-anchor",
+            "huggingarch-source-identity",
+            "mooncake-prefix-reuse-feasibility",
+            "integration-notes",
+            "mechanisms",
+            "readme",
+            "readset",
+            "static-checks",
+            "decision-cases",
+            "govern-optimization-experiments-procedure",
+            "govern-optimization-experiments-source-notes",
+            "bounds-predictions-and-decisions",
+            "redirect-cross-layer-optimization-procedure",
+            "redirect-cross-layer-optimization-source-notes",
+            "agentic-kernel",
+            "flashvector",
+            "inferencebench",
+            "prior-coverage",
+            "vidur",
+            "roofline-contract",
+            "roofline-example",
+            "sm90-sm100-operator-sol",
+            "xllm-pd-handoff",
+            "roofline"
+          ]
+        }
+      }
+    }
+  },
+  "directory_resources": {
+    "playbooks/measurement/performance-ceiling-analysis/SKILL.md": "original",
+    "playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md": "acceptance-criteria",
+    "playbooks/measurement/performance-ceiling-analysis/references/flexgen-offload-feasibility.md": "flexgen-offload-feasibility",
+    "playbooks/measurement/performance-ceiling-analysis/references/huggingarch-checkpoint-anchor.md": "huggingarch-checkpoint-anchor",
+    "playbooks/measurement/performance-ceiling-analysis/references/huggingarch-source-identity.json": "huggingarch-source-identity",
+    "playbooks/measurement/performance-ceiling-analysis/references/mooncake-prefix-reuse-feasibility.md": "mooncake-prefix-reuse-feasibility",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/INTEGRATION_NOTES.md": "integration-notes",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/MECHANISMS.md": "mechanisms",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/README.md": "readme",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/READSET.md": "readset",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/STATIC_CHECKS.md": "static-checks",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/cases/decision-cases.md": "decision-cases",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/govern-optimization-experiments/procedure.md": "govern-optimization-experiments-procedure",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/govern-optimization-experiments/references/source-notes.md": "govern-optimization-experiments-source-notes",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/knowledge/bounds-predictions-and-decisions.md": "bounds-predictions-and-decisions",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/redirect-cross-layer-optimization/procedure.md": "redirect-cross-layer-optimization-procedure",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/redirect-cross-layer-optimization/references/source-notes.md": "redirect-cross-layer-optimization-source-notes",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/references/agentic-kernel.md": "agentic-kernel",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/references/flashvector.md": "flashvector",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/references/inferencebench.md": "inferencebench",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/references/prior-coverage.md": "prior-coverage",
+    "playbooks/measurement/performance-ceiling-analysis/references/papers-20261015/references/vidur.md": "vidur",
+    "playbooks/measurement/performance-ceiling-analysis/references/roofline-contract.md": "roofline-contract",
+    "playbooks/measurement/performance-ceiling-analysis/references/roofline-example.json": "roofline-example",
+    "playbooks/measurement/performance-ceiling-analysis/references/sm90-sm100-operator-sol.json": "sm90-sm100-operator-sol",
+    "playbooks/measurement/performance-ceiling-analysis/references/xllm-pd-handoff.md": "xllm-pd-handoff",
+    "playbooks/measurement/performance-ceiling-analysis/scripts/roofline.py": "roofline"
+  }
+}

@@ -1,0 +1,220 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang-Omni extension ownership and lifecycle validation",
+    "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang-omni source snapshot 2cfb3b67becb437b70751defe37e63d3af4eedb0"
+      ],
+      "conditions": [
+        "Fix architecture, checkpoint, endpoint and input/output behavior before selecting a similar pipeline.",
+        "Choose the reference pipeline by scheduling and state requirements rather than modality alone."
+      ]
+    },
+    "limitations": [
+      "Mocked or CPU lifecycle tests do not validate the real model, accelerator or media quality.",
+      "A factory or registry import failure should be diagnosed at its consumer rather than hidden or silently ignored.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang_omni",
+    "backend": "common",
+    "scenario": "omni.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.omni.extension_lifecycle_validation.json",
+        "sha256": "41321cfdd8fb1f00f8728f52c31a928e8e848b27310ae655c43461d81d5d26f9"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_model_integration.md#L7-L181",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "integration",
+        "locator": "Lines 7–29, 51–75, 146–181. Model registration, TTS stages and scheduler contracts."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/prepared_request_queue.py#L62-L119",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "lifetime",
+        "locator": "Lines 62–119. Clearing context, preparing, publishing and aborting requests."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/tests/unit_test/scheduling/test_prepared_request_queue.py#L13-L98",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "races",
+        "locator": "Lines 13–98. Tests for completion, cancellation, failure and context reset."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_model_integration.md#L7-L181",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "integration",
+        "locator": "Lines 7–29, 51–75, 146–181. Model registration, TTS stages and scheduler contracts."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/prepared_request_queue.py#L62-L119",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "lifetime",
+        "locator": "Lines 62–119. Clearing context, preparing, publishing and aborting requests."
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/tests/unit_test/scheduling/test_prepared_request_queue.py#L13-L98",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14",
+        "id": "races",
+        "locator": "Lines 13–98. Tests for completion, cancellation, failure and context reset."
+      }
+    ],
+    "id": "sglang_omni.common.omni.extension_lifecycle_validation.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.omni.extension_lifecycle_validation.json",
+        "byte_range": [
+          0,
+          5137
+        ],
+        "sha256": "41321cfdd8fb1f00f8728f52c31a928e8e848b27310ae655c43461d81d5d26f9"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        358
+      ],
+      "sha256": "7fdcd4488ea60a048d8f32b79be85451e196e0cda2e951b3b310cdaca58918a0"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        526,
+        623
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        362,
+        522
+      ],
+      "sha256": "d1be0d0fd10219d8afc3019ccf71468884a8d0318885975b1a65e8e13b0c9546"
+    },
+    "translation": {
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        4787,
+        5013
+      ],
+      "sha256": "15466891301af8ba76fb8eeb2f07261777cf1c3a850f25dbbb5a3802e4eda0c4"
+    },
+    "skill-documents": {
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        5017,
+        5134
+      ],
+      "sha256": "9025a8ce73b408e387a85f792ff911d624de5b0ab8be17c40acb559838da91d6"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2872,
+        4495
+      ],
+      "sha256": "3c1055a46707be34c8b1eccf46896fb43b69f0392a680af74992351bfb117105"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        4499,
+        4783
+      ],
+      "sha256": "f3f919a9bc7d32a2b0891ed5cb7c8a1889e0ace05299d11fbb4aeec92c23a33b"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        627,
+        2868
+      ],
+      "sha256": "53828bf6ef40c5eace6cdd82178ba44eed6afef4db848b20cee6cb7d88d7cb20"
+    }
+  }
+}

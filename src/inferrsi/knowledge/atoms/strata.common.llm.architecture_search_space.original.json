@@ -1,0 +1,220 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Strata family contracts and constrained inference search",
+    "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "Niko1221/Strata source snapshot 296b59d2f73c8f04a805df29c2fa97655adace78"
+      ],
+      "conditions": [
+        "Identify the selected model family, numerical contract, hardware topology and workload.",
+        "Inspect effective startup settings and family-specific implementation before treating a documented option as supported."
+      ]
+    },
+    "limitations": [
+      "Do not transfer Flash-Next dimensions or backend assumptions to Qwen3.6.",
+      "Approximate expert skipping and numerical changes require a separate quality contract.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "strata",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.architecture_search_space.json",
+        "sha256": "4fd86f1916905c85c56d3fdc9d0116b7bad256f1c781ae8873291e7b5cecd2dd"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/geometry.hpp#L20-L76",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "geometry",
+        "locator": "Lines 20–76. Model family dimensions, attention interval and expert counts."
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/expert_cache.hpp#L37-L134",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "residency",
+        "locator": "Lines 42–102. Routing profile, residency table and backed expert slots."
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/verify.hpp#L1-L21",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "verification",
+        "locator": "Lines 1–21. Native speculative window, accepted state and configuration prerequisites."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/geometry.hpp#L20-L76",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "geometry",
+        "locator": "Lines 20–76. Model family dimensions, attention interval and expert counts."
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/expert_cache.hpp#L37-L134",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "residency",
+        "locator": "Lines 42–102. Routing profile, residency table and backed expert slots."
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/verify.hpp#L1-L21",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14",
+        "id": "verification",
+        "locator": "Lines 1–21. Native speculative window, accepted state and configuration prerequisites."
+      }
+    ],
+    "id": "strata.common.llm.architecture_search_space.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.architecture_search_space.json",
+        "byte_range": [
+          0,
+          4901
+        ],
+        "sha256": "4fd86f1916905c85c56d3fdc9d0116b7bad256f1c781ae8873291e7b5cecd2dd"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        324
+      ],
+      "sha256": "546fca31bff690b5c7345dfeadf25fadbfb847bf4a826ffe919debe51126cf11"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        485,
+        582
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        328,
+        481
+      ],
+      "sha256": "53ce0c07064a2f29ca855a109cc755f1b44ae125349019c4c1ab6d89d0fa8336"
+    },
+    "translation": {
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        4585,
+        4791
+      ],
+      "sha256": "c224f22a41b9ddfe57bf2d65b596ad53064e9dc3d20aa0667a426b93ce16bc6f"
+    },
+    "skill-documents": {
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        4795,
+        4898
+      ],
+      "sha256": "0983d6de53b62a2d912287f94a4ba98ba90eedca8a8301a34c7be18b4ed0e660"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2707,
+        4328
+      ],
+      "sha256": "eac65ebde5522592a7772d50222117e3ea0b1a00c61cdc6dec05dc21961a441a"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        4332,
+        4581
+      ],
+      "sha256": "0f9cdf2405db5fda103d60ec6c7aea27283fab9ef66d33db59a2b967535e1e3e"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        586,
+        2703
+      ],
+      "sha256": "b8e87edf11e9b50b4627fc73441574690ad3cffa4e437b1656930c0db2506255"
+    }
+  }
+}

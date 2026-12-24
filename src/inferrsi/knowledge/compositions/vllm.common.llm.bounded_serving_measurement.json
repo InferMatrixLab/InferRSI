@@ -1,0 +1,187 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM bounded serving experiments and workload controls",
+    "summary": "Compare batching, memory, prefix reuse, speculation or topology under fixed quality constraints and a sweep of offered load.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm source snapshot 2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5"
+      ],
+      "conditions": [
+        "Establish a known-good baseline on the intended devices and interconnect.",
+        "Keep model/tokenizer, lengths, arrivals, sampling, cache state and quality objective fixed."
+      ]
+    },
+    "limitations": [
+      "Synthetic speculative acceptance is a performance experiment and does not establish output correctness.",
+      "An idle GPU or improved single-device microbenchmark does not identify the bottleneck or certify a service gain.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.bounded_serving_measurement.json",
+        "sha256": "1bbf662e5089c7b5f90b306b371097bbc0a0e314752c41ea373c545ff49fbbf2"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/parallel.py#L591-L629",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "parallel-rules",
+        "locator": "Parallel config lines 593–628. Valid TP, PCP and DCP combinations and model defaults."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/parallel.py#L946-L965",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "world-size",
+        "locator": "Parallel config lines 946–965. World size, external launch and elastic expert parallel checks."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/speculative.py#L529-L549",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "sampling",
+        "locator": "Speculative config lines 529–549. Standard, synthetic and block verification and synthetic acceptance constraints."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/parallel.py#L591-L629",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "parallel-rules",
+        "locator": "Parallel config lines 593–628. Valid TP, PCP and DCP combinations and model defaults."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/parallel.py#L946-L965",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "world-size",
+        "locator": "Parallel config lines 946–965. World size, external launch and elastic expert parallel checks."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/speculative.py#L529-L549",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "sampling",
+        "locator": "Speculative config lines 529–549. Standard, synthetic and block verification and synthetic acceptance constraints."
+      }
+    ],
+    "id": "vllm.common.llm.bounded_serving_measurement",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/vllm/sub-skills/operation-performance/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original",
+          "revision": "sha256:95061cb7a1f80aeb172804f433e791732a017fa02da8ded0446e72f28b8943df"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.vllm.operations-guide.original",
+          "revision": "sha256:fb783be5debe12393c1fddf6bf583a3e27ceaa98c06eef180b709d3f7625277d"
+        },
+        "identity": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.identity",
+          "revision": "sha256:b67da90e0cb9f254151f419e17bd746a4d7312864b8df1eb398f049fd3174010"
+        },
+        "status": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.status",
+          "revision": "sha256:039d38b5f67073096f3f934e2a0a67865f36c426bf3664c868351f3572c2afad"
+        },
+        "summary": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.summary",
+          "revision": "sha256:53be59d8c6086667bad236f5bf1a06df19acd604524554e20ada84673a5a219a"
+        },
+        "translation": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.translation",
+          "revision": "sha256:a23f316255205f0d5f74b5c445d74ebc327ad4e8a6f5360b645fd7cacaa3ba6b"
+        },
+        "skill-documents": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.skill-documents",
+          "revision": "sha256:e5c4fb7c48448b610090528c7d4e68f262fd3e86a8c8ef91596b078acd7b8753"
+        },
+        "actions": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:e36c119b8537654c756198c69d2fc1c88658457da07fe1c6321869bf11fdaff5"
+        },
+        "validation": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.validation",
+          "revision": "sha256:b699addedf3cd2b862209544b7dde35e96d66d6d9dad166a52c544bf06acc8f4"
+        },
+        "when": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.when",
+          "revision": "sha256:74a43b7ca19d320d9d5ad4a37ec037aed71d0540f6c8089a6b30cf0f3bcc81c3"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/vllm/sub-skills/operation-performance/SKILL.md": "attachment-1"
+  }
+}

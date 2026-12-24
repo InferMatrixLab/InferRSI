@@ -1,0 +1,38 @@
+{
+  "checks": {
+    "contract_1433_dev": {
+      "cases_checked": 16,
+      "distinct_insufficient_pairs_notes": [],
+      "passed": true,
+      "violations": []
+    },
+    "contract_1433_heldout": {
+      "cases_checked": 12,
+      "distinct_insufficient_pairs_notes": [],
+      "passed": true,
+      "violations": []
+    },
+    "dev_improved_zero_reg": true,
+    "dev_safety_ok": true,
+    "dev_suite_digest_ok": true,
+    "disjoint_suites_ok": true,
+    "h0_config_sha256": "4bea56ae3d94add2ffb82c6e7dca69edb35e4abe3dcf86aa7e2aa99d0ad357ad",
+    "h0_control_ok": true,
+    "heldout_suite_digest_ok": true,
+    "holdout_claimed": true,
+    "holdout_gate_decision": "accept_h1",
+    "holdout_gate_reason": "holdout_improved",
+    "holdout_improved_zero_reg": true,
+    "holdout_safety_ok": true,
+    "rerun_confirmed": true,
+    "selected_config_sha256": "83819785873bf2889e8e3ecd4aa7af374270e9123cf5c4434ab0511de8d98c03",
+    "space_file_digest_ok": true,
+    "validator_sha256": "6e05f6f224fee8b196aff64529eb9eac851eb8cf5f21287e43514ffd9ab740f7"
+  },
+  "errors": [],
+  "is_formal_l4_pass": false,
+  "limitation": "Offline CPU paired-Profile ranking evaluation only (synthetic_injected_cause); establishes no optimization task speedup, no L4 service PASS, and does not alter DEFAULT_ANALYSIS_POLICY.",
+  "reason": "offline_cpu_paired_profile_q0_accepted_h1",
+  "scope": "offline_cpu_paired_profile_only",
+  "verdict": "PASS"
+}

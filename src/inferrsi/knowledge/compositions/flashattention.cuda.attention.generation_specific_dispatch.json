@@ -1,0 +1,171 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "FlashAttention generations have distinct hardware and API contracts",
+    "summary": "Select an attention generation using its actual GPU, dtype and interface requirements; package names and installation paths are not interchangeable.",
+    "applicability": {
+      "hardware": [
+        "FA2 CUDA: Ampere/Ada/Hopper; FA3: H100/H800; FA4 CuTeDSL targets Hopper/Blackwell in the inspected README"
+      ],
+      "software": [
+        "Dao-AILab/flash-attention at 1fc0221183e799363001394a12dd9e78e15f5dda; later revisions need reinspection"
+      ],
+      "conditions": [
+        "Qualify exact head dimensions, masks, variable lengths and dtypes on the selected implementation"
+      ]
+    },
+    "limitations": [
+      "Different algorithms and FP8 can change numerical error; mathematical attention equivalence is not bitwise parity.",
+      "ROCm has separate implementation requirements in the source and is outside this CUDA card.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "flashattention",
+    "backend": "cuda",
+    "scenario": "attention.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/flashattention.cuda.attention.generation_specific_dispatch.json",
+        "sha256": "dfd53778d0597c1e31dff3889dfb8af311d71b437e5aebd56883f1c5af6f490a"
+      },
+      {
+        "url": "https://github.com/Dao-AILab/flash-attention/blob/1fc0221183e799363001394a12dd9e78e15f5dda/README.md",
+        "type": "technical_document",
+        "commit": "1fc0221183e799363001394a12dd9e78e15f5dda",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "0dbaba56da1c8372d460956e2609bfb89acf8f3aadd65d132b1697d221069619",
+        "id": "generations",
+        "locator": "README lines 30–61 and 80–96. FlashAttention-3 beta requirements, Hopper build and FlashAttention-4 CuTeDSL imports."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/Dao-AILab/flash-attention/blob/1fc0221183e799363001394a12dd9e78e15f5dda/README.md",
+        "type": "technical_document",
+        "commit": "1fc0221183e799363001394a12dd9e78e15f5dda",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "0dbaba56da1c8372d460956e2609bfb89acf8f3aadd65d132b1697d221069619",
+        "id": "generations",
+        "locator": "README lines 30–61 and 80–96. FlashAttention-3 beta requirements, Hopper build and FlashAttention-4 CuTeDSL imports."
+      }
+    ],
+    "id": "flashattention.cuda.attention.generation_specific_dispatch",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:flashattention.cuda.attention.generation_specific_dispatch.original",
+          "revision": "sha256:f7ee798b5cae16e6008698b5ed11f396e429cb08a0188a8b1127177ec4fd9509"
+        },
+        "identity": {
+          "ref": "package:flashattention.cuda.attention.generation_specific_dispatch.original.identity",
+          "revision": "sha256:e6e9a023418343b8914235be59066d2824b55318697f39de922ca93955f3e7e6"
+        },
+        "status": {
+          "ref": "package:flashattention.cuda.attention.generation_specific_dispatch.original.status",
+          "revision": "sha256:a0fab627e03e8dd2d2aded24894a0c02ef57c2121f3153f3de27024df02a8a1e"
+        },
+        "summary": {
+          "ref": "package:flashattention.cuda.attention.generation_specific_dispatch.original.summary",
+          "revision": "sha256:cdb44225706622813818847ae3da2f1b2bd6da15f5af7f728b5075d22aa25e84"
+        },
+        "claim-fa3-capability": {
+          "ref": "package:flashattention.cuda.attention.generation_specific_dispatch.original.claim-fa3-capability",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:a8cd555406076a68b247dd4cab3675194514b59256cfe3d073077a9d69d42c4d"
+        },
+        "claim-entry-points": {
+          "ref": "package:flashattention.cuda.attention.generation_specific_dispatch.original.claim-entry-points",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:fb19c38880d4435746f6a63c9de7cf46cbcbf63002384b3aabbc5a55a22a53c3"
+        },
+        "transfer": {
+          "ref": "package:flashattention.cuda.attention.generation_specific_dispatch.original.transfer",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:09131802986970aaee9d61b5f617c686299068cb4569c555e7676b7bcf3785b8"
+        },
+        "actions": {
+          "ref": "package:flashattention.cuda.attention.generation_specific_dispatch.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:22f89c970fc13fcb849267da08db2735832fa5b30dd020099d78d1d10d12c924"
+        },
+        "validation": {
+          "ref": "package:flashattention.cuda.attention.generation_specific_dispatch.original.validation",
+          "revision": "sha256:f43bd94c207e90f45b851d82f84ac52686f47da4b8591e5ddffbecfcdffb3ed9"
+        },
+        "when": {
+          "ref": "package:flashattention.cuda.attention.generation_specific_dispatch.original.when",
+          "revision": "sha256:9e01d820231be11ec1297d54eb1f440dfb058f676ba186cf080ebc64e26df77d"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-fa3-capability",
+            "claim-entry-points",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}

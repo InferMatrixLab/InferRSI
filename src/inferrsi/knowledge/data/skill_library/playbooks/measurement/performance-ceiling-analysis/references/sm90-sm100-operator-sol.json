@@ -1,0 +1,382 @@
+{
+  "schema_version": 1,
+  "note": "Analytical SM90 (Hopper H200-SXM) and SM100 (Blackwell B200-SXM) single-operator SOL reference examples for roofline.analyze and roofline.operator_sol_gap. Hardware rates cite published dense vendor datasheet ceilings (half of 2:4 sparse headline rates) and are not repository defaults; observation runtimes are synthetic fixtures bound to each workload and establish no measured GPU performance.",
+  "cases": {
+    "sm90_h200_fp8_gemm_prefill": {
+      "description": "SM90 H200-SXM dense FP8 prefill GEMM (M=4096, N=4096, K=4096), compute-bound.",
+      "workload": {
+        "workload_id": "sm90-h200-fp8-gemm-4096",
+        "shape": "M=4096, N=4096, K=4096 (FP8 inputs, BF16 output)",
+        "boundary": "one GEMM invocation; HBM operand/output reads and writes only",
+        "hardware_id": "H200-SXM-SM90",
+        "resource_scope": "single-gpu-hbm",
+        "operation": {
+          "dtype": "float8_e4m3fn",
+          "accumulator_dtype": "float32",
+          "op_class": "matrix",
+          "sparsity": "dense",
+          "fma_flops": 2
+        },
+        "work": {
+          "value": 137438953472,
+          "unit": "FLOP",
+          "source": {
+            "kind": "derived",
+            "locator": "formula:2*M*N*K for M=N=K=4096",
+            "revision": "v1",
+            "time_unknown_reason": "Analytical shape formula"
+          }
+        },
+        "traffic": {
+          "value": 67108864,
+          "unit": "byte",
+          "tier": "HBM",
+          "source": {
+            "kind": "derived",
+            "locator": "formula:M*K*1 + K*N*1 + M*N*2 for FP8 A/B and BF16 D",
+            "revision": "v1",
+            "time_unknown_reason": "Analytical minimum operand+output traffic"
+          }
+        },
+        "assumptions": [
+          "Counts exclude per-block FP8 scale tensors, online quantization and TMA descriptor setup."
+        ]
+      },
+      "hardware": {
+        "hardware_id": "H200-SXM-SM90",
+        "resource_scope": "single-gpu-hbm",
+        "device_count": 1,
+        "operation": {
+          "dtype": "float8_e4m3fn",
+          "accumulator_dtype": "float32",
+          "op_class": "matrix",
+          "sparsity": "dense",
+          "fma_flops": 2
+        },
+        "peak_compute": {
+          "value": 1979000000000000.0,
+          "unit": "FLOP/s",
+          "source": {
+            "kind": "rated",
+            "locator": "https://www.nvidia.com/en-us/data-center/h200/ (SXM dense FP8 Tensor Core: 1,979 TFLOP/s)",
+            "revision": "datasheet-h200-sxm",
+            "time_unknown_reason": "Published vendor SKU datasheet rate"
+          }
+        },
+        "bandwidth": {
+          "value": 4800000000000.0,
+          "unit": "byte/s",
+          "tier": "HBM",
+          "source": {
+            "kind": "rated",
+            "locator": "https://www.nvidia.com/en-us/data-center/h200/ (SXM HBM3e: 4.8 TB/s)",
+            "revision": "datasheet-h200-sxm",
+            "time_unknown_reason": "Published vendor SKU datasheet rate"
+          }
+        },
+        "assumptions": [
+          "Nominal datasheet dense peak and HBM3e bandwidth; actual sustained boost clock is unmeasured."
+        ]
+      },
+      "observation": {
+        "workload_id": "sm90-h200-fp8-gemm-4096",
+        "hardware_id": "H200-SXM-SM90",
+        "resource_scope": "single-gpu-hbm",
+        "boundary": "one GEMM invocation; HBM operand/output reads and writes only",
+        "label": "synthetic-sm90-candidate",
+        "runtime": {
+          "value": 0.0001,
+          "unit": "s",
+          "source": {
+            "kind": "synthetic",
+            "locator": "fixture:sm90-sm100-operator-sol",
+            "revision": "v1",
+            "time_unknown_reason": "Synthetic observation fixture for gap arithmetic check"
+          }
+        }
+      }
+    },
+    "sm90_h200_fused_rmsnorm_fp8_quant": {
+      "description": "SM90 H200-SXM fused RMSNorm + dynamic FP8 quantization (tokens=4096, hidden=4096), memory-bound.",
+      "workload": {
+        "workload_id": "sm90-h200-fused-rmsnorm-fp8-4096x4096",
+        "shape": "T=4096, H=4096 (BF16 in -> FP8 out + FP32 row scales)",
+        "boundary": "one fused kernel reading BF16 x and weight once and writing FP8 y plus scales",
+        "hardware_id": "H200-SXM-SM90",
+        "resource_scope": "single-gpu-hbm",
+        "operation": {
+          "dtype": "float32",
+          "accumulator_dtype": "float32",
+          "op_class": "vector",
+          "sparsity": "dense",
+          "fma_flops": 2
+        },
+        "work": {
+          "value": 134217728,
+          "unit": "FLOP",
+          "source": {
+            "kind": "derived",
+            "locator": "formula:~8*T*H FP32 vector ops for RMSNorm + amax/scale quant",
+            "revision": "v1",
+            "time_unknown_reason": "Analytical vector op count"
+          }
+        },
+        "traffic": {
+          "value": 50356224,
+          "unit": "byte",
+          "tier": "HBM",
+          "source": {
+            "kind": "derived",
+            "locator": "formula:T*H*2 (BF16 in) + H*2 (weight) + T*H*1 (FP8 out) + T*4 (scales)",
+            "revision": "v1",
+            "time_unknown_reason": "Analytical fused HBM traffic"
+          }
+        },
+        "assumptions": [
+          "Single-pass fusion avoids intermediate BF16 normalized activation round-trip to HBM."
+        ]
+      },
+      "hardware": {
+        "hardware_id": "H200-SXM-SM90",
+        "resource_scope": "single-gpu-hbm",
+        "device_count": 1,
+        "operation": {
+          "dtype": "float32",
+          "accumulator_dtype": "float32",
+          "op_class": "vector",
+          "sparsity": "dense",
+          "fma_flops": 2
+        },
+        "peak_compute": {
+          "value": 67000000000000.0,
+          "unit": "FLOP/s",
+          "source": {
+            "kind": "rated",
+            "locator": "https://www.nvidia.com/en-us/data-center/h200/ (SXM FP32 vector: 67 TFLOP/s)",
+            "revision": "datasheet-h200-sxm",
+            "time_unknown_reason": "Published vendor SKU datasheet rate"
+          }
+        },
+        "bandwidth": {
+          "value": 4800000000000.0,
+          "unit": "byte/s",
+          "tier": "HBM",
+          "source": {
+            "kind": "rated",
+            "locator": "https://www.nvidia.com/en-us/data-center/h200/ (SXM HBM3e: 4.8 TB/s)",
+            "revision": "datasheet-h200-sxm",
+            "time_unknown_reason": "Published vendor SKU datasheet rate"
+          }
+        },
+        "assumptions": [
+          "Nominal datasheet FP32 vector peak and HBM3e bandwidth; launch overhead excluded."
+        ]
+      },
+      "observation": {
+        "workload_id": "sm90-h200-fused-rmsnorm-fp8-4096x4096",
+        "hardware_id": "H200-SXM-SM90",
+        "resource_scope": "single-gpu-hbm",
+        "boundary": "one fused kernel reading BF16 x and weight once and writing FP8 y plus scales",
+        "label": "synthetic-sm90-fused-norm",
+        "runtime": {
+          "value": 0.000015,
+          "unit": "s",
+          "source": {
+            "kind": "synthetic",
+            "locator": "fixture:sm90-sm100-operator-sol",
+            "revision": "v1",
+            "time_unknown_reason": "Synthetic observation fixture for gap arithmetic check"
+          }
+        }
+      }
+    },
+    "sm100_b200_nvfp4_decode_gemv": {
+      "description": "SM100 B200-SXM NVFP4 decode projection (M=16, N=8192, K=8192), memory-bound on packed FP4 weights + 16-elem UE4M3 scales.",
+      "workload": {
+        "workload_id": "sm100-b200-nvfp4-decode-16x8192x8192",
+        "shape": "M=16, N=8192, K=8192 (NVFP4 e2m1 weights/acts + 16-elem UE4M3 scales, BF16 out)",
+        "boundary": "one block-scaled tcgen05.mma decode projection; HBM traffic includes packed FP4 payload and UE4M3 scales",
+        "hardware_id": "B200-SXM-SM100",
+        "resource_scope": "single-gpu-hbm",
+        "operation": {
+          "dtype": "float4_e2m1fn",
+          "accumulator_dtype": "float32",
+          "op_class": "matrix",
+          "sparsity": "dense",
+          "fma_flops": 2
+        },
+        "work": {
+          "value": 2147483648,
+          "unit": "FLOP",
+          "source": {
+            "kind": "derived",
+            "locator": "formula:2*M*N*K for M=16, N=8192, K=8192",
+            "revision": "v1",
+            "time_unknown_reason": "Analytical shape formula"
+          }
+        },
+        "traffic": {
+          "value": 38084608,
+          "unit": "byte",
+          "tier": "HBM",
+          "source": {
+            "kind": "derived",
+            "locator": "formula:(M*K+K*N)/2 packed FP4 + (M*K+K*N)/16 UE4M3 scales + M*N*2 BF16 out",
+            "revision": "v1",
+            "time_unknown_reason": "Analytical minimum NVFP4 + scale + output HBM bytes"
+          }
+        },
+        "assumptions": [
+          "Counts include NVFP4 16-element UE4M3 scale factors; online activation quantization and swizzle kernels are outside this single-op boundary."
+        ]
+      },
+      "hardware": {
+        "hardware_id": "B200-SXM-SM100",
+        "resource_scope": "single-gpu-hbm",
+        "device_count": 1,
+        "operation": {
+          "dtype": "float4_e2m1fn",
+          "accumulator_dtype": "float32",
+          "op_class": "matrix",
+          "sparsity": "dense",
+          "fma_flops": 2
+        },
+        "peak_compute": {
+          "value": 9000000000000000.0,
+          "unit": "FLOP/s",
+          "source": {
+            "kind": "rated",
+            "locator": "https://www.nvidia.com/en-us/data-center/dgx-b200/#specs (DGX B200 8-GPU FP4 dense peak 72 PFLOP/s / 8 GPUs = 9 PFLOP/s dense per GPU; sparse footnote 144 PFLOP/s)",
+            "revision": "dgx-b200-specs",
+            "time_unknown_reason": "Published vendor architecture datasheet rate"
+          }
+        },
+        "bandwidth": {
+          "value": 8000000000000.0,
+          "unit": "byte/s",
+          "tier": "HBM",
+          "source": {
+            "kind": "rated",
+            "locator": "https://www.nvidia.com/en-us/data-center/dgx-b200/#specs (DGX B200 8-GPU HBM3e aggregate bandwidth 64 TB/s / 8 GPUs = 8.0 TB/s per GPU)",
+            "revision": "dgx-b200-specs",
+            "time_unknown_reason": "Published vendor architecture datasheet rate"
+          }
+        },
+        "assumptions": [
+          "Nominal datasheet dense FP4 peak and HBM3e bandwidth; actual sustained clock and TMEM epilogue overlap are unmeasured."
+        ]
+      },
+      "observation": {
+        "workload_id": "sm100-b200-nvfp4-decode-16x8192x8192",
+        "hardware_id": "B200-SXM-SM100",
+        "resource_scope": "single-gpu-hbm",
+        "boundary": "one block-scaled tcgen05.mma decode projection; HBM traffic includes packed FP4 payload and UE4M3 scales",
+        "label": "synthetic-sm100-nvfp4-decode",
+        "runtime": {
+          "value": 0.000008,
+          "unit": "s",
+          "source": {
+            "kind": "synthetic",
+            "locator": "fixture:sm90-sm100-operator-sol",
+            "revision": "v1",
+            "time_unknown_reason": "Synthetic observation fixture for gap arithmetic check"
+          }
+        }
+      }
+    },
+    "sm100_b200_fp8_gemm_prefill": {
+      "description": "SM100 B200-SXM dense FP8 prefill GEMM (M=4096, N=4096, K=4096), compute-bound with higher SM100 ridge point.",
+      "workload": {
+        "workload_id": "sm100-b200-fp8-gemm-4096",
+        "shape": "M=4096, N=4096, K=4096 (FP8 inputs, BF16 output)",
+        "boundary": "one GEMM invocation; HBM operand/output reads and writes only",
+        "hardware_id": "B200-SXM-SM100",
+        "resource_scope": "single-gpu-hbm",
+        "operation": {
+          "dtype": "float8_e4m3fn",
+          "accumulator_dtype": "float32",
+          "op_class": "matrix",
+          "sparsity": "dense",
+          "fma_flops": 2
+        },
+        "work": {
+          "value": 137438953472,
+          "unit": "FLOP",
+          "source": {
+            "kind": "derived",
+            "locator": "formula:2*M*N*K for M=N=K=4096",
+            "revision": "v1",
+            "time_unknown_reason": "Analytical shape formula"
+          }
+        },
+        "traffic": {
+          "value": 67108864,
+          "unit": "byte",
+          "tier": "HBM",
+          "source": {
+            "kind": "derived",
+            "locator": "formula:M*K*1 + K*N*1 + M*N*2 for FP8 A/B and BF16 D",
+            "revision": "v1",
+            "time_unknown_reason": "Analytical minimum operand+output traffic"
+          }
+        },
+        "assumptions": [
+          "Counts exclude block-scale metadata, activation quantization and launch overhead."
+        ]
+      },
+      "hardware": {
+        "hardware_id": "B200-SXM-SM100",
+        "resource_scope": "single-gpu-hbm",
+        "device_count": 1,
+        "operation": {
+          "dtype": "float8_e4m3fn",
+          "accumulator_dtype": "float32",
+          "op_class": "matrix",
+          "sparsity": "dense",
+          "fma_flops": 2
+        },
+        "peak_compute": {
+          "value": 4500000000000000.0,
+          "unit": "FLOP/s",
+          "source": {
+            "kind": "rated",
+            "locator": "https://www.nvidia.com/en-us/data-center/dgx-b200/#specs (DGX B200 8-GPU FP8 sparse peak 72 PFLOP/s / 2 for dense / 8 GPUs = 4.5 PFLOP/s dense per GPU)",
+            "revision": "dgx-b200-specs",
+            "time_unknown_reason": "Published vendor architecture datasheet rate"
+          }
+        },
+        "bandwidth": {
+          "value": 8000000000000.0,
+          "unit": "byte/s",
+          "tier": "HBM",
+          "source": {
+            "kind": "rated",
+            "locator": "https://www.nvidia.com/en-us/data-center/dgx-b200/#specs (DGX B200 8-GPU HBM3e aggregate bandwidth 64 TB/s / 8 GPUs = 8.0 TB/s per GPU)",
+            "revision": "dgx-b200-specs",
+            "time_unknown_reason": "Published vendor architecture datasheet rate"
+          }
+        },
+        "assumptions": [
+          "Nominal datasheet dense FP8 peak and HBM3e bandwidth; actual sustained clock is unmeasured."
+        ]
+      },
+      "observation": {
+        "workload_id": "sm100-b200-fp8-gemm-4096",
+        "hardware_id": "B200-SXM-SM100",
+        "resource_scope": "single-gpu-hbm",
+        "boundary": "one GEMM invocation; HBM operand/output reads and writes only",
+        "label": "synthetic-sm100-fp8-prefill",
+        "runtime": {
+          "value": 0.000045,
+          "unit": "s",
+          "source": {
+            "kind": "synthetic",
+            "locator": "fixture:sm90-sm100-operator-sol",
+            "revision": "v1",
+            "time_unknown_reason": "Synthetic observation fixture for gap arithmetic check"
+          }
+        }
+      }
+    }
+  }
+}

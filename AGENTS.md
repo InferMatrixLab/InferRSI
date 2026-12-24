@@ -4,16 +4,16 @@ Coding agents (Cursor, Codex, Claude, etc.) should treat this file as the **entr
 
 ## What this repo is
 
-**InferRSI** is InferMatrixLab’s canonical home for a **portable RSI / evidence-driven scaffold**. Work is organized as **SIAS**: harness × model × infra seams under `src/inferrsi/` (rename on copy), with runnable examples and a first-class `evidence/` tree.
+**InferRSI** is InferMatrixLab’s canonical home for a **portable RSI / evidence-driven scaffold**. Work is organized as **SIAS**: harness × model × infra planes of the system being optimized, with runnable examples and a first-class `trace/evidence/` tree. InferRSI's own code lives under `src/inferrsi/` (rename on copy) in four cores: Knowledge, Harness, Benchmark and Apps.
 
-This entry contract is portable for derived scaffolds. The repository itself is the maintained workbench: delivering an independent engine uses the [engine delivery template](docs/template/README.md) and does not copy or depend on this runtime. Route your task: modify InferRSI via [contributing](docs/contributing.md) and [agent collaboration](docs/agent-collaboration.md); run experiments via [quickstart](docs/quickstart.md); find any CLI/Python operation via the [operation guide](docs/operations.md).
+This entry contract is portable for derived scaffolds. The repository itself is the maintained workbench: delivering an independent engine uses the [engine delivery template](docs/template/README.md) and does not copy or depend on this runtime. Route your task: modify InferRSI via [contributing](docs/contributing.md); run experiments via [quickstart](docs/quickstart.md); find any CLI/Python operation via the [operation guide](docs/guides/operations.md).
 
 | Start here | Purpose |
 | --- | --- |
 | [README.md](README.md) | Layout, dev smoke, copy checklist |
-| [docs/operations.md](docs/operations.md) | Every CLI/Python operation: entry, effect class, boundary |
+| [Operation guide](docs/guides/operations.md) | Every CLI/Python operation: entry, effect class, boundary |
 | [docs/contributing.md](docs/contributing.md) | Development, acceptance, evidence and CI |
-| [docs/agent-collaboration.md](docs/agent-collaboration.md) | Issue-led human–agent collaboration |
+| [Collaboration skills](.agents/skills/README.md) | Choose a skill for the current Issue or PR step |
 | [docs/architecture.md](docs/architecture.md) | Module boundaries and extension contracts |
 
 ## Four-lane CI
@@ -28,6 +28,12 @@ Default automation is **draft → ready → merge → nightly**. Keep **draft** 
 | Nightly | [.github/workflows/ci-nightly.yml](.github/workflows/ci-nightly.yml) |
 
 Architecture and cost profile: [docs/architecture.md](docs/architecture.md).
+
+Ready's Windows/macOS `host-compatibility` checks are **advisory and non-blocking**.
+Their failure, cancellation, queued or not-run status must not block PR approval
+or merging, or require a successful rerun or equivalent host-validation artifact.
+Keep them out of required checks; retain actual results and unverified host status.
+See [CI policy](docs/contributing.md#ci-and-repository-reuse).
 
 ## Test ladder (L0–L4)
 
@@ -61,43 +67,46 @@ Parameterized or manual acceptance runs are issue-scoped; they are not the defau
 
 ## RSI contract
 
+- **Resolve acceptance criteria** — preserve user-supplied criteria; when absent, use [performance-ceiling-analysis](src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md) to derive evidence-backed campaign targets. Retain partial requirements and derive only missing fields; unresolved evidence stays explicit.
+- **Check performance target feasibility** — review supplied and derived gains against repeated baseline measurements and calibrated attainable performance for the same workload. New project campaigns require the [target review](docs/guides/optimization-workflow-unification.md#performance-target-review) before freezing. Preserve the requested goal and report missing evidence or an unsupported target.
 - **Freeze gates before search** — checklist and `validator/` locked in `plan/` before Phase 3 candidate experiments ([validation levels](docs/contributing.md#validation-levels)).
-- **One plane per campaign step** — change only the declared SIAS plane per step: `harness` | `model` | `infra` (under `src/inferrsi/`).
-- **Emit RunSpec snapshots** — record repo × revision × backend × device × model × scenario (`runspec.py`, campaign `plan/`).
-- **Evaluator + evidence win** — never treat agent narrative as `PASS`; verdicts follow frozen gates and `evidence/<campaign-id>/` artifacts.
+- **One plane per campaign step** — change only the declared SIAS plane of the target system per step: `harness` | `model` | `infra`. These planes are not InferRSI packages.
+- **Emit RunSpec snapshots** — record repo × revision × backend × device × model × scenario (`contracts/runspec.py`, campaign `plan/`).
+- **Evaluator + evidence win** — never treat agent narrative as `PASS`; verdicts follow frozen gates and `trace/evidence/<campaign-id>/` artifacts.
 
-## Issues and claims (PM)
+## Issues, claims and evidence
 
-- Open or update an **acceptance issue before claiming `PASS`** (or publishing numbers).
-- Do **not** invent thresholds in the tree; pins and numeric gates stay **issue-scoped** only.
-- Public wording: [evidence and claim rules](docs/contributing.md#evidence-and-claims).
+In older Skills, read repository-relative `evidence/` paths as `trace/evidence/`
+for this checkout. Keep paths at pinned revisions and run-local output paths unchanged.
 
-## Research lock
+- Open or update an **acceptance issue before claiming `PASS`** (or publishing numbers). Cite **acceptance issues + pinned SHAs** in downstream text.
+- Do **not** invent thresholds, gain or quality bars in the tree; pins and numeric gates stay **issue-scoped** only.
+- **Public wording only after `PASS`** — follow [evidence and claim rules](docs/contributing.md#evidence-and-claims) (including external demo scope); until then, label unverified or `INCONCLUSIVE`.
+- Use [cite-check-downstream-pr](src/inferrsi/knowledge/data/skill_library/workflows/governance/cite-check-downstream-pr/SKILL.md) and [competitor-scan](src/inferrsi/knowledge/data/skill_library/workflows/research/competitor-scan/SKILL.md) as **operators**, not campaign scripts (no pins in skill bodies).
 
-- Cite **acceptance issues + pinned SHAs** in downstream text; do not invent gain or quality bars.
-- **Public wording only after `PASS`** — follow [evidence and claim rules](docs/contributing.md#evidence-and-claims); until then, label unverified or `INCONCLUSIVE`.
-- Use [cite-check-downstream-pr](src/inferrsi/data/skill_library/workflows/cite-check-downstream-pr/SKILL.md) and [competitor-scan](src/inferrsi/data/skill_library/workflows/competitor-scan/SKILL.md) as **operators**, not campaign scripts (no pins in skill bodies).
-
-## Evidence and clearing the bar
-
-Verdicts are **`PASS`**, **`FAIL`**, or **`INCONCLUSIVE`** only (`src/inferrsi/claim.py`).
-
-A public **`PASS`** requires:
+Verdicts are **`PASS`**, **`FAIL`**, or **`INCONCLUSIVE`** only (`src/inferrsi/contracts/claim.py`). A public **`PASS`** requires:
 
 1. Pinned baseline and candidate revisions (in the issue, cited in results)
 2. Validators **frozen** before candidate search (`validator/` + gate checklist in `plan/`)
-3. A complete evidence tree under `evidence/<campaign-id>/`: `plan/`, `results/`, `patch/`, `validator/`
+3. A complete evidence tree under `trace/evidence/<campaign-id>/` ([layout](trace/evidence/README.md)): `plan/`, `results/`, `patch/`, `validator/`
 
 Agents and human reviewers **clear** work only with artifacts—not vibes. Green draft/ready CI does not imply campaign `PASS`.
 
-| Topic | Doc |
-| --- | --- |
-| Claim wording and external demo scope | [evidence and claim rules](docs/contributing.md#evidence-and-claims) |
-| Evidence layout | [evidence/README.md](evidence/README.md) |
-
 ## Skills
 
-Portable operator guidance and candidate procedures live in [src/inferrsi/data/skill_library/](src/inferrsi/data/skill_library/README.md), with hardware-specific guidance under `hardware/<backend-or-host>/`, framework/repository guidance under its owner, and generic `methods/` and `workflows/`. The library owns complete procedures, metadata, references and cases. Keep library content in English; supporting documents stay in owner-local resource directories. The [knowledge-base contract](docs/knowledge-base.md) and two matrices define ownership and coverage. Keep **AGENTS.md** short; follow skill bodies for procedures—skills must remain free of campaign SHAs.
+For an inference task, first select one of the [seven required primary skills by deliverable](plugins/inferrsi/skills/inferrsi/SKILL.md#load-the-primary-inference-task). Run `inferrsi read --task <primary-id>` and read the returned instructions before the first evidence search. For an accuracy regression, use `inferrsi read --task task-accuracy`. If the required skill cannot load, report the blocker. Frozen evaluations follow their assigned entry and knowledge condition.
+
+Portable operator guidance and candidate procedures live in the [skill library](src/inferrsi/knowledge/data/skill_library/README.md). Keep complete English instructions, metadata, references and cases with the owner. The [knowledge-base contract](docs/knowledge-base.md) and two matrices define ownership and coverage. Keep campaign SHAs out of skill bodies.
+
+## Optimization requests
+
+Benchmark comparisons, ordinary project optimization and packaged optimization
+tasks each have one entry workflow; see
+[optimization requests](docs/guides/operations.md#optimization-requests).
+For interactive project performance work, collect the numeric performance goal,
+benchmark and quantitative quality gate through [task intake](docs/guides/task-intake.md).
+Read back the complete task brief and obtain a separate approval on a native
+question card before measurement or candidate edits.
 
 ## Dev smoke (local)
 
@@ -111,10 +120,22 @@ ruff check src tests
 
 ## Agent discipline
 
+Before adding a repository tool, check the [task index](tools/README.md) and
+extend an existing owner where possible. Keep the tools root index-only.
+Update consumers, the index and offline tests together. Preserve historical
+paths inside frozen records and verify them at their recorded revision.
+
 1. Read the contribution guide and validation levels before large code or CI changes.
 2. Prefer minimal diffs; match existing layout and naming.
 3. Do not reopen closed campaign work or add pins to shared automation without explicit human direction.
-4. Work Issue-first: confirm the governing Issue's accepted scope before changing code, keep each change a bounded delegated slice with independent review, and report PR readiness and Issue completion separately — see [agent collaboration](docs/agent-collaboration.md).
+
+## Collaboration
+
+Humans set direction through Issues and can [stop work](docs/agent-collaboration.md#human-stop)
+with `bot:stop` or a stop comment. Agents may carry accepted work end to end.
+Claim work before implementation.
+Choose one [collaboration skill](.agents/skills/README.md) for the current
+step and read the policy sections it calls for.
 
 ## Privacy and security
 

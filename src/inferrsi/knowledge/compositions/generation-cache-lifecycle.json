@@ -1,0 +1,165 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "generation-cache-lifecycle",
+    "kind": "skill",
+    "entrypoint": "systems/engines/mlx-lm/generation-cache-lifecycle/SKILL.md",
+    "title": "Trace MLX-LM prefill, generation batching, prompt-cache reuse and cooperative stopping when request state, cache rows or retained prefixes become inconsistent.",
+    "origin": [
+      "external"
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/mlx-lm/generation-cache-lifecycle/SKILL.md",
+        "sha256": "d1a1c3c88e1a84d612aa04138de136e3495e62e91245d962bf0c9b6789359858"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/ml-explore/mlx-lm",
+        "commit": "ab7f7048dc341ced2d84b1887eeb17d60b0d1b02",
+        "paths": [
+          "mlx_lm/generate.py",
+          "mlx_lm/models/cache.py",
+          "mlx_lm/server.py",
+          "tests/test_generate.py",
+          "tests/test_prompt_cache.py",
+          "LICENSE",
+          "pyproject.toml",
+          "mlx_lm/cache_prompt.py",
+          ".github/workflows/pull_request.yml"
+        ],
+        "readset": "references/source-map.md",
+        "revision_precision": "full"
+      }
+    ],
+    "applicability": {
+      "scope": "MLX-LM generation, batch-row and prefix-cache diagnosis; model/backend/runtime compatibility requires separate qualification.",
+      "prerequisites": "Access to the independently pinned MLX-LM generation/cache contracts and the selected entry path; model, backend and runtime compatibility is separately established for any native claim.",
+      "input_contract": "MLX-LM/MLX revisions and builds, backend/device, model/tokenizer/adapter/draft identities, entry point, tokenized prompts, cache classes, batching/prefill limits, per-request sampling/processors/stops, seed and KV quantization; failure traces include UIDs, stages, lengths, terminal reason and next-request result.",
+      "produced_artifact": "An entry-path decision, UID/stage/cache-row table, prefix identity and cache-class assumptions, terminal/cleanup trace and actual evidence status with a targeted verification plan.",
+      "failure_modes": "Ignoring server batching gates, filtering only some per-request row state, reusing a text-only prefix key or treating a stop flag as immediate MLX work cancellation can corrupt lifecycle reasoning.",
+      "refusal_point": "Stop at the first unsupported contract or missing required fixture/backend; retain a targeted plan without inferring paged allocation, radix sharing or instantaneous prefill interruption."
+    },
+    "state": "candidate",
+    "limitations": [
+      "Source-derived candidate; no local native-backend, model, service or efficacy validation.",
+      "Static content checks do not promote this candidate or establish installed API conformance.",
+      "Checkout-only local skill; no automatic execution or promotion.",
+      "Only declared references are required; other cross-skill links are navigation.",
+      "Historical revisions require a matching checkout or a retained store."
+    ],
+    "attribution": [
+      {
+        "type": "git",
+        "url": "https://github.com/ml-explore/mlx-lm",
+        "commit": "ab7f7048dc341ced2d84b1887eeb17d60b0d1b02",
+        "paths": [
+          "mlx_lm/generate.py",
+          "mlx_lm/models/cache.py",
+          "mlx_lm/server.py",
+          "tests/test_generate.py",
+          "tests/test_prompt_cache.py",
+          "LICENSE",
+          "pyproject.toml",
+          "mlx_lm/cache_prompt.py",
+          ".github/workflows/pull_request.yml"
+        ],
+        "readset": "references/source-map.md"
+      }
+    ],
+    "empirical_validation": "not_run",
+    "required_resources": [
+      "systems/engines/mlx-lm/generation-cache-lifecycle/SKILL.md",
+      "systems/engines/mlx-lm/generation-cache-lifecycle/references/cache-stop.md",
+      "systems/engines/mlx-lm/generation-cache-lifecycle/references/generation-batch.md",
+      "systems/engines/mlx-lm/generation-cache-lifecycle/references/source-map.md",
+      "systems/engines/mlx-lm/generation-cache-lifecycle/references/validation.md"
+    ],
+    "composition": {
+      "when": {},
+      "license": "MIT",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "navigation": {
+          "ref": "checkout:generation-cache-lifecycle.original.navigation",
+          "revision": "sha256:d394422b9263e81a03bee0c5677765087cccd96fef9f6ebde5dd52ecabbd80b3"
+        },
+        "decision": {
+          "ref": "checkout:generation-cache-lifecycle.original.decision",
+          "revision": "sha256:58d9a8e7ee6186d14777927cd050b4c66a63527693ad324ce52be1fdaf5e9eaa"
+        },
+        "procedure": {
+          "ref": "checkout:generation-cache-lifecycle.original.procedure",
+          "revision": "sha256:eda18ee18bd5ec4e09220287296d8a6ffbce33e963371d76c0a04103af996cd7",
+          "requires": [
+            "decision"
+          ]
+        },
+        "original": {
+          "ref": "checkout:generation-cache-lifecycle.original",
+          "revision": "sha256:5ad8a9e28bb1f8115782ce6d5f9f65ec422ee7bea48aeea6272737c752fcebb0"
+        },
+        "references-cache-stop": {
+          "ref": "checkout:generation-cache-lifecycle.references-cache-stop",
+          "revision": "sha256:f4da783bdef452f0b3edf60dd3ec57c63a19b93618b86ec3a81d1f71466d615a"
+        },
+        "references-generation-batch": {
+          "ref": "checkout:generation-cache-lifecycle.references-generation-batch",
+          "revision": "sha256:20ea88e207a649bd4d62baca07b46b24f33c9cb09dcc6e0fdf0ad6b2d5033540"
+        },
+        "references-source-map": {
+          "ref": "checkout:generation-cache-lifecycle.references-source-map",
+          "revision": "sha256:172a692d3bb4fd453cfa73c7a07d229ba4f29b3418aebaea76c6fb5471dbf055"
+        },
+        "references-validation": {
+          "ref": "checkout:generation-cache-lifecycle.references-validation",
+          "revision": "sha256:15e14a588e1d47ae2aa1de4890a60abb2ca05a695ac58078a468062ed0cd2ec9"
+        }
+      },
+      "routes": {
+        "navigation": {
+          "layer": "L0",
+          "required": [
+            "navigation"
+          ]
+        },
+        "decision": {
+          "layer": "L1",
+          "required": [
+            "decision"
+          ]
+        },
+        "procedure": {
+          "layer": "L2",
+          "required": [
+            "procedure"
+          ]
+        },
+        "originals": {
+          "layer": "L3",
+          "required": [
+            "original",
+            "references-cache-stop",
+            "references-generation-batch",
+            "references-source-map",
+            "references-validation"
+          ]
+        }
+      }
+    }
+  },
+  "directory_resources": {
+    "systems/engines/mlx-lm/generation-cache-lifecycle/SKILL.md": "original",
+    "systems/engines/mlx-lm/generation-cache-lifecycle/references/cache-stop.md": "references-cache-stop",
+    "systems/engines/mlx-lm/generation-cache-lifecycle/references/generation-batch.md": "references-generation-batch",
+    "systems/engines/mlx-lm/generation-cache-lifecycle/references/source-map.md": "references-source-map",
+    "systems/engines/mlx-lm/generation-cache-lifecycle/references/validation.md": "references-validation"
+  }
+}

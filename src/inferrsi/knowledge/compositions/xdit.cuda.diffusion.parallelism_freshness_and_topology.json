@@ -1,0 +1,190 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "xDiT parallelism: separate current-state attention from stale-state pipelines",
+    "summary": "USP, CFG splitting and PipeFusion have different topology, memory and quality tradeoffs; qualify each before combining them.",
+    "applicability": {
+      "hardware": [
+        "Multiple CUDA GPUs with recorded interconnect topology; model support is method-specific"
+      ],
+      "software": [
+        "xdit-project/xDiT at f7c16aa958379a9f0a0302350fe0e1bfcec5f23c; later revisions need reinspection"
+      ],
+      "conditions": [
+        "A supported diffusion pipeline and compatible sequence/head partitioning",
+        "Record CFG setting, denoising schedule and all parallel degrees"
+      ]
+    },
+    "limitations": [
+      "Backend-specific implementations and model matrices do not transfer with the high-level method.",
+      "Current-state attention still requires numerical validation; stale-state methods must not be advertised as lossless from a speed benchmark.",
+      "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "xdit",
+    "backend": "cuda",
+    "scenario": "diffusion.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/xdit.cuda.diffusion.parallelism_freshness_and_topology.json",
+        "sha256": "15d26fe1a6886515a34416a12d9d138c1c3fad9f6b4137cb887f5ecad4db1785"
+      },
+      {
+        "url": "https://github.com/xdit-project/xDiT/blob/f7c16aa958379a9f0a0302350fe0e1bfcec5f23c/README.md",
+        "type": "technical_document",
+        "commit": "f7c16aa958379a9f0a0302350fe0e1bfcec5f23c",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "07bfd6874db892623db179ca9cc7e51d3b7c2036bf624e50b7a6e314081979e9",
+        "id": "methods",
+        "locator": "README lines 60–66, 247–265 and 387–408, sequence and CFG parallelism, hybrid launch example, warmup and attention KV cost table."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/xdit-project/xDiT/blob/f7c16aa958379a9f0a0302350fe0e1bfcec5f23c/README.md",
+        "type": "technical_document",
+        "commit": "f7c16aa958379a9f0a0302350fe0e1bfcec5f23c",
+        "accessed_at": "2026-10-15",
+        "content_sha256": "07bfd6874db892623db179ca9cc7e51d3b7c2036bf624e50b7a6e314081979e9",
+        "id": "methods",
+        "locator": "README lines 60–66, 247–265 and 387–408, sequence and CFG parallelism, hybrid launch example, warmup and attention KV cost table."
+      }
+    ],
+    "id": "xdit.cuda.diffusion.parallelism_freshness_and_topology",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology.original",
+          "revision": "sha256:1c9919246fd380f7f080ac97d60813b7d3d75b1c4604999b271099e28e2a2b88"
+        },
+        "identity": {
+          "ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology.original.identity",
+          "revision": "sha256:ef68eb21235605dbf6cce94d9081ebf0df0ee1917a2c7b270a126283e69320c9"
+        },
+        "status": {
+          "ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology.original.status",
+          "revision": "sha256:8aa09bb658a06761278e5eb1b9091c452d2fbff903f16913a09233d18ddff745"
+        },
+        "summary": {
+          "ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology.original.summary",
+          "revision": "sha256:5722148b5e6e92cf7020229b023268c7d79569ef7ce87b2f926bc659a2654f4a"
+        },
+        "claim-usp": {
+          "ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology.original.claim-usp",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:6e20c2bfc9c98101ba9957e8c81678643f1832d79a84e0b865e34779ddb5ccb8"
+        },
+        "claim-cfg": {
+          "ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology.original.claim-cfg",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:4a36022037f9e2713c995b22162c28d05df3dae7ddec875123959993b75f49de"
+        },
+        "claim-freshness": {
+          "ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology.original.claim-freshness",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:8692a4e2827c0989c112fe43cb421c2c973487c2207f81a4c97a89ffdbf1939e"
+        },
+        "claim-warmup": {
+          "ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology.original.claim-warmup",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:c92dbd89a811f17fb0a60d3ab61be90f6840d415b932b602d09f94d13fff5877"
+        },
+        "transfer": {
+          "ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology.original.transfer",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:7a3b1c7b62c81e54098f55894a5481b2d3b7e73275020c0a0d5d1f5ddaf99de0"
+        },
+        "actions": {
+          "ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:53d2778a38044efe3ff07fc8b59f98988b53fd53147e9514d355f7c47de1e69b"
+        },
+        "validation": {
+          "ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology.original.validation",
+          "revision": "sha256:4a68a3869cce917085f9061763744a91aa6dc504586a0022333d5daa4820e4e0"
+        },
+        "when": {
+          "ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology.original.when",
+          "revision": "sha256:bd9ef9e696f28388abcc371fd2456c9b2283ea984426b73283120ae0a39d3917"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-usp",
+            "claim-cfg",
+            "claim-freshness",
+            "claim-warmup",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}

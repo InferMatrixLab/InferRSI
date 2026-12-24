@@ -1,0 +1,67 @@
+{
+  "authority": "package",
+  "metadata": {
+    "id": "inferrsi.research.minimax-h3-profile",
+    "kind": "knowledge",
+    "title": "MiniMax-H3 component inventory and model profile for Apple Silicon",
+    "origin": [
+      "first-party"
+    ],
+    "applicability": {
+      "scope": "Model discovery and component identification for MiniMax-H3 feasibility studies."
+    },
+    "attribution": "InferMatrixLab/InferRSI contributors",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "ed13999d4c8a5ee25d1fefcfd79f0ce14b91c647",
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/h3-c/audit-h3-runtime-residency/references/minimax-h3-profile.json",
+        "sha256": "f399fe156568dc83571cd880c045eddf1c6df2d23b1c4455c96efe6576f5627c"
+      }
+    ],
+    "state": "candidate",
+    "empirical_validation": "not_run",
+    "limitations": [
+      "The profile supplies source-grounded discovery terms and component roles, not a parameter total, compatible engine/weight pair or target memory estimate.",
+      "Quantization, offload and memory are investigation queries, not asserted supported settings.",
+      "Inventory the actual selected weights, including task-specific encoder/decoder requirements; do not count alternative DiT checkpoints twice."
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "navigation": {
+          "ref": "package:inferrsi.research.minimax-h3-profile.original.navigation",
+          "revision": "sha256:6529597104135bd566ceae5318a5c73a6dfd335536e3cbf2de896fa49d904825"
+        },
+        "profile": {
+          "ref": "package:inferrsi.research.minimax-h3-profile.original",
+          "revision": "sha256:cfc080d8c69b9ebf55a1d3b07dc1e636f77f4b66ac06c959d9fd3fc80cff0491"
+        }
+      },
+      "routes": {
+        "navigation": {
+          "layer": "L0",
+          "required": [
+            "navigation"
+          ]
+        },
+        "profile": {
+          "layer": "L3",
+          "required": [
+            "profile"
+          ]
+        }
+      }
+    }
+  },
+  "package_original_resources": {
+    "systems/engines/h3-c/audit-h3-runtime-residency/references/minimax-h3-profile.json": "profile"
+  }
+}

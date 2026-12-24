@@ -1,0 +1,220 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM-Omni streaming audio, deployment and measurement boundaries",
+    "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm-omni source snapshot 52194f24fa42e14d1c5e096f4bea4dc7f95cffa1"
+      ],
+      "conditions": [
+        "Start from the selected model supported default with compatible dependency versions.",
+        "Record the effective configuration after model/platform/YAML/CLI resolution and confirm active placement/backend in logs."
+      ]
+    },
+    "limitations": [
+      "Text token throughput alone does not describe audio latency, continuity or media quality.",
+      "Parser acceptance does not certify the selected stage/runtime/backend combination.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm_omni",
+    "backend": "common",
+    "scenario": "audio.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.audio.streaming_serving_measurement.json",
+        "sha256": "d23702cf21e55bd19fe43ad506bb24195dbcfa9b65e3cd5f3e66ab2f90331262"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/deploy/qwen3_omni_moe.yaml#L1-L102",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "deploy",
+        "locator": "Lines 15–25 and 65–78, chunk configuration and stage connector"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/getting_started/quickstart.md#L1-L114",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "quickstart",
+        "locator": "Lines 33–40, installation and CLI compatibility"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/design/architecture_overview.md#L44-L59",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "metrics",
+        "locator": "Lines 45–59, media latency, duration and streaming stages"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/deploy/qwen3_omni_moe.yaml#L1-L102",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "deploy",
+        "locator": "Lines 15–25 and 65–78, chunk configuration and stage connector"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/getting_started/quickstart.md#L1-L114",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "quickstart",
+        "locator": "Lines 33–40, installation and CLI compatibility"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/design/architecture_overview.md#L44-L59",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14",
+        "id": "metrics",
+        "locator": "Lines 45–59, media latency, duration and streaming stages"
+      }
+    ],
+    "id": "vllm_omni.common.audio.streaming_serving_measurement.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.audio.streaming_serving_measurement.json",
+        "byte_range": [
+          0,
+          4755
+        ],
+        "sha256": "d23702cf21e55bd19fe43ad506bb24195dbcfa9b65e3cd5f3e66ab2f90331262"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        345
+      ],
+      "sha256": "e37a05824174e64b231385a8502c89506bd6e69beb2914bcf09d67995ad1020b"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        513,
+        610
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        349,
+        509
+      ],
+      "sha256": "732783c6196150a024ce68261588f4278fa919bacb199f89764cc904250588c5"
+    },
+    "translation": {
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        4421,
+        4642
+      ],
+      "sha256": "19ddab80a423470fe5fb9447e66383f56e8964c5eb794110703a81e02d4e9ded"
+    },
+    "skill-documents": {
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        4646,
+        4752
+      ],
+      "sha256": "5083b782bcb388475476374d25867d5951f5938766c23c9f98d8ce6a2ba1c4bf"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2713,
+        4150
+      ],
+      "sha256": "9e3e5155e90cdb21e13d5d5999cf87a6e67cc0d213cc3abc7c02a95f6d7619c8"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        4154,
+        4417
+      ],
+      "sha256": "40f48f4e33f1d789dbd1d5f426ff972a84b89a03d563f44690f55cf366980be1"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        614,
+        2709
+      ],
+      "sha256": "f4b868234823c7252f36cec10c838037a16ddef89c816073e459a44e3f1da8c9"
+    }
+  }
+}

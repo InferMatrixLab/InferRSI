@@ -1,0 +1,252 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "MiniMax-H3 sequence-parallel head buckets and exposed All-to-All",
+    "summary": "The upstream comparison separates exposed communication from compute time. Its measurements precede the inspected refactor.",
+    "applicability": {
+      "hardware": [
+        "4× Ascend 910B"
+      ],
+      "software": [
+        "vLLM 0.29.0, CANN 9.0.0",
+        "Reported E2E source c36a9b6979a890c4ec9c3e8bf54000174134bea9; imported source revision f9e5d544d33428e17b818be3a01cb7d0956e4ead"
+      ],
+      "models": [
+        "MiniMax-H3 Ref2VA"
+      ],
+      "conditions": [
+        "SP4, 1344×768, 124 frames, 24 FPS, 8 steps, seed 3100, guidance 1, flow shift 12",
+        "Chunk size 64 MiB unchanged; head buckets 0→4",
+        "Each arm: 2 warmups + formal + profile + formal; only unprofiled formal requests underpin latency comparison"
+      ]
+    },
+    "limitations": [
+      "Reported open at the 2026-10-09 import. No assertion of main-branch support.",
+      "Two formal samples per arm precede the imported refactor. Its E2E performance and quality require separate validation.",
+      "Ascend910B/CANN evidence does not validate NVIDIA or ROCm transport."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "upstream_reported"
+    },
+    "repo": "vllm_omni",
+    "backend": "ascend",
+    "scenario": "diffusion.video_generation",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.json",
+        "sha256": "85834a5327cf6bf645ea25c974aa3779cc9909f16a62979e4851b96596d66822"
+      },
+      {
+        "id": "comparison",
+        "url": "https://github.com/vllm-project/vllm-omni/",
+        "type": "upstream_report",
+        "content_sha256": "cb65baa253b0da2f578dab0004f117734d08b77b28a738c39b9711162c96f9a3",
+        "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABRLP0Gs7tvB8a at 2026-09-14T14:30:09Z, UTF-8 diff, Design, same-round table, previous-round baseline and per-block breakdown",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "self-review",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5664200594",
+        "type": "upstream_report",
+        "content_sha256": "feb58a04817ca44533bdb083ef9a6da284105af76d0d5ac43de64dd0f6cfc36d",
+        "locator": "REST comment body (UTF-8), refactor checks, Performance evidence and cross-arm video hashes",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "tested",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/c36a9b6979a890c4ec9c3e8bf54000174134bea9",
+        "type": "source_code",
+        "commit": "c36a9b6979a890c4ec9c3e8bf54000174134bea9",
+        "locator": "vllm_omni/diffusion/offloader/submodule/common/head_buckets.py:1-62, measured revision named in the self-review",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "refactor",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+        "type": "source_code",
+        "commit": "f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+        "locator": "vllm_omni/diffusion/offloader/submodule/common/head_buckets.py:3-54 and head_bucket_adapter.py:19-147, partitions, streams and workspace lifetime",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "tests",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+        "type": "test_code",
+        "commit": "f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+        "locator": "tests/diffusion/offloader/test_minimax_h3_head_split.py:103-127, workspace eviction and stream guard",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
+      }
+    ],
+    "attribution": [
+      {
+        "id": "comparison",
+        "url": "https://github.com/vllm-project/vllm-omni/",
+        "type": "upstream_report",
+        "content_sha256": "cb65baa253b0da2f578dab0004f117734d08b77b28a738c39b9711162c96f9a3",
+        "locator": "GitHub GraphQL UserContentEdit UCE_lAHOPtqWvc8AAAABRLP0Gs7tvB8a at 2026-09-14T14:30:09Z, UTF-8 diff, Design, same-round table, previous-round baseline and per-block breakdown",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "self-review",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/comments/5664200594",
+        "type": "upstream_report",
+        "content_sha256": "feb58a04817ca44533bdb083ef9a6da284105af76d0d5ac43de64dd0f6cfc36d",
+        "locator": "REST comment body (UTF-8), refactor checks, Performance evidence and cross-arm video hashes",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "tested",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/c36a9b6979a890c4ec9c3e8bf54000174134bea9",
+        "type": "source_code",
+        "commit": "c36a9b6979a890c4ec9c3e8bf54000174134bea9",
+        "locator": "vllm_omni/diffusion/offloader/submodule/common/head_buckets.py:1-62, measured revision named in the self-review",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "refactor",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+        "type": "source_code",
+        "commit": "f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+        "locator": "vllm_omni/diffusion/offloader/submodule/common/head_buckets.py:3-54 and head_bucket_adapter.py:19-147, partitions, streams and workspace lifetime",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
+      },
+      {
+        "id": "tests",
+        "url": "https://github.com/vllm-project/vllm-omni/commit/f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+        "type": "test_code",
+        "commit": "f9e5d544d33428e17b818be3a01cb7d0956e4ead",
+        "locator": "tests/diffusion/offloader/test_minimax_h3_head_split.py:103-127, workspace eviction and stream guard",
+        "accessed_at": "2026-10-09",
+        "rechecked_at": "2026-12-12"
+      }
+    ],
+    "id": "vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.original",
+          "revision": "sha256:9b20206203e537943fb994250fe39a0c940a74b0bef4a3b42b90fe3a04cd58ac"
+        },
+        "identity": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.original.identity",
+          "revision": "sha256:ee84c9e9c069ab2d1d59ae43adaa0bd8f2032310af569a4578010a144c2c06a8"
+        },
+        "summary": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.original.summary",
+          "revision": "sha256:f36bd12b42901d228e0f14cc797dfe1a02995fad227ff2c9701e7eeecd2b6303"
+        },
+        "claim-same-round-e2e": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.original.claim-same-round-e2e",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:7c0fa6f23a11eb971aec066a9ede262dc5a6f942532c4d0ddfd4681c9e18e59e"
+        },
+        "claim-exposed-communication": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.original.claim-exposed-communication",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:7dbd5101f4ecce7a18b8c5ff8c44a98ab3ea0411c474dabe21b1bd3a33e1d873"
+        },
+        "claim-cross-arm-quality": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.original.claim-cross-arm-quality",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:2fdb7cee0e0da7c38370d9b6ef57aa4705e3c61a73f86db3cec6ce257d2191ef"
+        },
+        "claim-unmatched-control": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.original.claim-unmatched-control",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:2d137e3da59977b1d6d401dd2af94cecca5892c16cafe75025d3e7a798a6fcb7"
+        },
+        "actions": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:9d7cda55a398901f70488a47ea9346d5c4f03b9c88069905565c65b3ea546291"
+        },
+        "validation": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.original.validation",
+          "revision": "sha256:e135e8d31a22a1045af221ad9919e1ba8f0937ec0ca071e7a6faade85cd3dd72"
+        },
+        "status": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.original.status",
+          "revision": "sha256:eb704a47ea83311c0f1624913d78c46e8110133bd09a488a780fd2526f627deb"
+        },
+        "when": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.original.when",
+          "revision": "sha256:108c3549bceee9f50ffae8a7b15fc1a72784f49a432ff1b4027d8207830b35e0"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "summary",
+            "status"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-same-round-e2e",
+            "claim-exposed-communication",
+            "claim-cross-arm-quality",
+            "claim-unmatched-control",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}

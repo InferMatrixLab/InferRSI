@@ -1,0 +1,262 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Production diffusion integration and compatibility gates",
+    "summary": "Separate Day-0 loading support from production readiness; qualify exact task/backend/hardware combinations through API parity, strict loading, quality, offload/cache lifecycle, cancellation and load stability.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-omni source snapshot ee81f33001922f8d91dd09da0a57ee1531a8df82; online FP8/DLO/cache/batching support must be qualified at target commit"
+      ],
+      "models": [
+        "New or existing diffusion integrations, including MiniMax-H3"
+      ],
+      "conditions": [
+        "The initial pipeline/registry/loader vertical slice already works",
+        "Official implementation, checkpoint and target repository revisions are pinned independently"
+      ]
+    },
+    "limitations": [
+      "The source describes a target readiness process; it does not prove that every model or hardware satisfies the gates.",
+      "CUDA/ROCm/Ascend support, sparse attention, HWR/mmap, quantization and offload are independent scoped qualifications.",
+      "No local GPU/NPU, generated-media quality, real serving or soak validation was performed for this knowledge import."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm_omni",
+    "backend": "common",
+    "scenario": "diffusion.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.diffusion.production_integration_gates.json",
+        "sha256": "2dfd6b83d2ed7fa1bd9d006f01e5e2f6a72bb54a8295063f4edc966c7f3c0d46"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/production-add-diffusion-model/SKILL.md",
+        "type": "skill",
+        "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
+        "accessed_at": "2026-10-09",
+        "id": "gates",
+        "locator": "Lines 31–48, 91–100, 257–263, 311–339, 377–435, qualification gates"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/production-add-diffusion-model/references/api-and-recipes.md",
+        "type": "skill",
+        "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
+        "accessed_at": "2026-10-09",
+        "id": "api",
+        "locator": "Lines 12–58 and 273–289, input validation and hardware recipes"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/production-add-diffusion-model/references/feature-patterns.md",
+        "type": "skill",
+        "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
+        "accessed_at": "2026-10-09",
+        "id": "features",
+        "locator": "Lines 12–23, 118–191, 313–336 and 424–440, scoped compatibility, loader and offload"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/production-add-diffusion-model/references/performance-patterns.md",
+        "type": "skill",
+        "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
+        "accessed_at": "2026-10-09",
+        "id": "performance",
+        "locator": "Lines 119–130 and 164–168, dispatch and parity"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/production-add-diffusion-model/references/production-validation.md",
+        "type": "skill",
+        "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
+        "accessed_at": "2026-10-09",
+        "id": "validation",
+        "locator": "Lines 28–37, 238–278, 363–376 and 447–464, batching, cleanup, CI and evidence"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/production-add-diffusion-model/SKILL.md",
+        "type": "skill",
+        "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
+        "accessed_at": "2026-10-09",
+        "id": "gates",
+        "locator": "Lines 31–48, 91–100, 257–263, 311–339, 377–435, qualification gates"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/production-add-diffusion-model/references/api-and-recipes.md",
+        "type": "skill",
+        "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
+        "accessed_at": "2026-10-09",
+        "id": "api",
+        "locator": "Lines 12–58 and 273–289, input validation and hardware recipes"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/production-add-diffusion-model/references/feature-patterns.md",
+        "type": "skill",
+        "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
+        "accessed_at": "2026-10-09",
+        "id": "features",
+        "locator": "Lines 12–23, 118–191, 313–336 and 424–440, scoped compatibility, loader and offload"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/production-add-diffusion-model/references/performance-patterns.md",
+        "type": "skill",
+        "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
+        "accessed_at": "2026-10-09",
+        "id": "performance",
+        "locator": "Lines 119–130 and 164–168, dispatch and parity"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/production-add-diffusion-model/references/production-validation.md",
+        "type": "skill",
+        "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
+        "accessed_at": "2026-10-09",
+        "id": "validation",
+        "locator": "Lines 28–37, 238–278, 363–376 and 447–464, batching, cleanup, CI and evidence"
+      }
+    ],
+    "id": "vllm_omni.common.diffusion.production_integration_gates",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:vllm_omni.common.diffusion.production_integration_gates.original",
+          "revision": "sha256:cda3f4060eb5131946e1ccebea2f9744e3b1cb32556ee055f0c4973bef6eb467"
+        },
+        "identity": {
+          "ref": "package:vllm_omni.common.diffusion.production_integration_gates.original.identity",
+          "revision": "sha256:beff23811ec23486abd4bd8b64332b4c257d52a6f6aefce963069749ae78b1b5"
+        },
+        "summary": {
+          "ref": "package:vllm_omni.common.diffusion.production_integration_gates.original.summary",
+          "revision": "sha256:dff2443c2fd4ddc85a0b38970fe19402c69a17e1dec18ec5762a718d2fe82c84"
+        },
+        "claim-matrix": {
+          "ref": "package:vllm_omni.common.diffusion.production_integration_gates.original.claim-matrix",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:3f720eda731b07f1c8c149f05a909cf48812f3e9d0dd8e1c3f74516b23fe61f4"
+        },
+        "claim-strict-load": {
+          "ref": "package:vllm_omni.common.diffusion.production_integration_gates.original.claim-strict-load",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:13734db723ca6513ad02a22ebe09e9969328674288f58951fd541105ee2c847a"
+        },
+        "claim-dispatch": {
+          "ref": "package:vllm_omni.common.diffusion.production_integration_gates.original.claim-dispatch",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:7f5e575ab651664b66e021356a00abf2bd3b38bcaeadab42b5a1cf4d3e12a903"
+        },
+        "claim-loading-modes": {
+          "ref": "package:vllm_omni.common.diffusion.production_integration_gates.original.claim-loading-modes",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:a1e74fa3437ee2ed15008096946c5a260854ca6b1d7233362407e38dc9f9e6aa"
+        },
+        "claim-state-ownership": {
+          "ref": "package:vllm_omni.common.diffusion.production_integration_gates.original.claim-state-ownership",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:09f086aa648068bbea93943a4e7ce731ecf6e4638354d2d56c5907f4081d657b"
+        },
+        "claim-readiness": {
+          "ref": "package:vllm_omni.common.diffusion.production_integration_gates.original.claim-readiness",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:ffa30f24ed0532558cd18134e3f607004f1bee597e31c66548941a76e3c70c14"
+        },
+        "actions": {
+          "ref": "package:vllm_omni.common.diffusion.production_integration_gates.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:1973737042ca2ee8f15009fc94b8a4b790ea9416e45ee1d245c207b0d0e9ec7c"
+        },
+        "validation": {
+          "ref": "package:vllm_omni.common.diffusion.production_integration_gates.original.validation",
+          "revision": "sha256:7afa43f27a53c64950dacf107ad447fcfcffb8b7da95a0cfce4d0af5188679da"
+        },
+        "status": {
+          "ref": "package:vllm_omni.common.diffusion.production_integration_gates.original.status",
+          "revision": "sha256:a12de005191889588b84a306d2950599c67223c460845880c90352ead0e29c09"
+        },
+        "when": {
+          "ref": "package:vllm_omni.common.diffusion.production_integration_gates.original.when",
+          "revision": "sha256:cd38e250cbdcc3e96ba1ccbaba28afbc607c96e8eb864b9c3e0e86b81872f7d1"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "summary",
+            "status"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-matrix",
+            "claim-strict-load",
+            "claim-dispatch",
+            "claim-loading-modes",
+            "claim-state-ownership",
+            "claim-readiness",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}

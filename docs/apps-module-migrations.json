@@ -1,0 +1,711 @@
+[
+  {
+    "old": "inferrsi.apps.archive",
+    "canonical": "inferrsi.apps.storage.archive",
+    "exports": [
+      "ResourceReader",
+      "RunOutput",
+      "archive_mount",
+      "archive_prepared",
+      "read_archive_artifact",
+      "read_prepared",
+      "archive_assessment",
+      "read_assessment",
+      "validate_output_id",
+      "read_result",
+      "publish_result"
+    ],
+    "consumers": [
+      "docs/guides/apps-output.md",
+      "docs/architecture.md",
+      "docs/guides/module-layout.md",
+      "docs/guides/operations.md",
+      "src/inferrsi/apps/api.py",
+      "src/inferrsi/apps/cli/evaluate.py",
+      "src/inferrsi/apps/delivery/__init__.py",
+      "src/inferrsi/apps/handoff/bridge.py",
+      "src/inferrsi/apps/handoff/candidate_provider.py",
+      "src/inferrsi/apps/handoff/production_capture.py",
+      "src/inferrsi/apps/storage/artifact_reader.py",
+      "src/inferrsi/apps/views/attempt.py",
+      "src/inferrsi/apps/workflows/benchmark_compare.py",
+      "src/inferrsi/apps/workflows/evaluation.py",
+      "src/inferrsi/apps/integrations/corsi/cpu.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_assess.py",
+      "tests/apps/test_apps_evaluate_cli.py",
+      "tests/apps/test_apps_evidence_capture.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/apps/test_apps_output.py",
+      "tests/apps/test_apps_port_validation.py",
+      "tests/apps/test_apps_prepare.py",
+      "tests/apps/test_apps_production_cli.py",
+      "tests/apps/test_apps_publication.py",
+      "tests/apps/test_apps_replay.py",
+      "tests/benchmark/test_benchmark_assessment.py",
+      "tests/benchmark/test_benchmark_cpu_smoke.py",
+      "tests/benchmark/test_benchmark_preparation.py",
+      "tests/harness/test_harness_entry_verification.py",
+      "tests/harness/test_harness_generation_lineage.py",
+      "tests/apps/test_result_delivery.py",
+      "src/inferrsi/apps/legacy/records.py",
+      "tools/evidence/optimization_records.py",
+      "src/inferrsi/apps/integrations/mindie/diagnosis.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.artifact_reader",
+    "canonical": "inferrsi.apps.storage.artifact_reader",
+    "exports": [
+      "ArtifactReader",
+      "AssessmentArtifacts"
+    ],
+    "consumers": [
+      "docs/guides/apps-output.md",
+      "docs/architecture.md",
+      "docs/guides/module-layout.md",
+      "docs/guides/operations.md",
+      "src/inferrsi/apps/api.py",
+      "src/inferrsi/apps/cli/evaluate.py",
+      "src/inferrsi/apps/handoff/candidate_provider.py",
+      "src/inferrsi/apps/handoff/production_capture.py",
+      "src/inferrsi/apps/views/attempt.py",
+      "src/inferrsi/apps/workflows/evaluation.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_artifact_reader.py",
+      "tests/apps/test_apps_assess.py",
+      "tests/apps/test_apps_evidence_capture.py",
+      "tests/apps/test_apps_generation_plan.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/benchmark/test_benchmark_assessment.py",
+      "tests/benchmark/test_benchmark_cpu_smoke.py",
+      "tests/benchmark/test_omni_report_boundaries.py",
+      "tests/harness/test_harness_entry_verification.py",
+      "tests/harness/test_harness_generation_lineage.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.result",
+    "canonical": "inferrsi.apps.storage.result",
+    "exports": [
+      "is_public_error",
+      "execution_result",
+      "preparation_result",
+      "assessment_result",
+      "publication_error",
+      "validate_artifact_ref",
+      "validate_result"
+    ],
+    "consumers": [
+      "docs/guides/apps-output.md",
+      "docs/architecture.md",
+      "docs/guides/module-layout.md",
+      "docs/guides/operations.md",
+      "src/inferrsi/apps/delivery/adapters.py",
+      "src/inferrsi/apps/handoff/bridge.py",
+      "src/inferrsi/apps/handoff/candidate_provider.py",
+      "src/inferrsi/apps/handoff/evidence_capture.py",
+      "src/inferrsi/apps/storage/archive.py",
+      "src/inferrsi/apps/storage/artifact_reader.py",
+      "src/inferrsi/apps/views/attempt.py",
+      "src/inferrsi/apps/workflows/evaluation.py",
+      "src/inferrsi/apps/integrations/corsi/cpu.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/apps/test_result_delivery.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.evidence_layout",
+    "canonical": "inferrsi.apps.storage.evidence_layout",
+    "exports": [
+      "ensure_evidence_layout"
+    ],
+    "consumers": [
+      "docs/guides/apps-output.md",
+      "docs/architecture.md",
+      "docs/contracts/current-design.md",
+      "docs/guides/module-layout.md",
+      "docs/guides/operations.md",
+      "src/inferrsi/contracts/evidence.py",
+      "tests/repository/_gate_policy_support.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/contracts/test_evidence_paths.py",
+      "tests/repository/test_first_wave_isolation_policy.py",
+      "tests/knowledge/test_repository_packs_facade.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.bridge",
+    "canonical": "inferrsi.apps.handoff.bridge",
+    "exports": [
+      "execution_fields",
+      "verify_protocol",
+      "check_assessment_identity",
+      "bind_execution",
+      "to_evidence"
+    ],
+    "consumers": [
+      "docs/guides/apps-output.md",
+      "docs/architecture.md",
+      "docs/guides/module-layout.md",
+      "docs/guides/operations.md",
+      "src/inferrsi/apps/handoff/candidate_provider.py",
+      "src/inferrsi/apps/views/attempt.py",
+      "src/inferrsi/apps/workflows/evaluation.py",
+      "src/inferrsi/apps/integrations/corsi/cpu.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_evidence.py",
+      "tests/apps/test_apps_execution_binding.py",
+      "tests/apps/test_apps_generation_plan.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/apps/test_apps_production_cli.py",
+      "tests/benchmark/test_benchmark_assessment.py",
+      "tests/benchmark/test_benchmark_preparation.py",
+      "tests/harness/test_harness_entry_verification.py",
+      "tests/harness/test_harness_prepared_binding.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.context_provider",
+    "canonical": "inferrsi.apps.handoff.context_provider",
+    "exports": [
+      "DeliveredContextDraft",
+      "ContextProvider"
+    ],
+    "consumers": [
+      "docs/guides/apps-output.md",
+      "docs/architecture.md",
+      "docs/guides/module-layout.md",
+      "docs/guides/operations.md",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_context_provider.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/harness/test_harness_generation_seal.py",
+      "src/inferrsi/apps/legacy/records.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.candidate_provider",
+    "canonical": "inferrsi.apps.handoff.candidate_provider",
+    "exports": [
+      "CandidateProvider"
+    ],
+    "consumers": [
+      "docs/guides/apps-output.md",
+      "docs/architecture.md",
+      "docs/guides/module-layout.md",
+      "docs/guides/operations.md",
+      "src/inferrsi/apps/api.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_module_migrations.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.campaign",
+    "canonical": "inferrsi.apps.workflows.campaign",
+    "exports": [
+      "create_campaign",
+      "capture_context",
+      "save_retrieval",
+      "verify_capture"
+    ],
+    "consumers": [
+      "tests/fixtures/search_path_demo.py",
+      "tests/repository/test_search_path_demo.py",
+      "tools/evidence/search_path.py",
+      "docs/architecture.md",
+      "docs/guides/knowledge/knowledge-retrieval-trace.md",
+      "docs/guides/module-layout.md",
+      "docs/guides/operations.md",
+      "docs/guides/optimization-workflow-unification.md",
+      "src/inferrsi/apps/cli/__init__.py",
+      "src/inferrsi/apps/views/capture_delivery.py",
+      "src/inferrsi/apps/views/optimization_story.py",
+      "src/inferrsi/apps/workflows/session_knowledge.py",
+      "tests/apps/test_codex_knowledge_search.py",
+      "tests/apps/test_codex_search_delivery.py",
+      "tests/benchmark/test_benchmark_compare.py",
+      "tests/knowledge/test_knowledge_cli.py",
+      "tests/repository/check_installed.py",
+      "tests/fixtures/dashboard_profile_review.py",
+      "tests/fixtures/knowledge_retrieval.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/apps/test_campaign_record_injection.py",
+      "tests/apps/test_campaign_task_selection.py",
+      "tests/apps/test_indexer_deliveries.py",
+      "tests/apps/test_knowledge_navigation_browser.py",
+      "tests/apps/test_optimization_session.py",
+      "tests/apps/test_optimization_story.py",
+      "tests/apps/test_round_citations.py",
+      "tests/apps/test_search_archive.py",
+      "tests/apps/test_search_attribution.py",
+      "tests/apps/test_search_capture_delivery.py",
+      "tests/apps/test_session_scoped_records.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.benchmark_operations",
+    "canonical": "inferrsi.apps.workflows.benchmark_operations",
+    "exports": [
+      "run_task"
+    ],
+    "consumers": [
+      "docs/architecture.md",
+      "docs/guides/module-layout.md",
+      "src/inferrsi/apps/cli/__init__.py",
+      "src/inferrsi/apps/workflows/benchmark_compare.py",
+      "src/inferrsi/apps/workflows/session.py",
+      "tests/repository/_gate_policy_support.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/benchmark/test_benchmark_operations.py",
+      "tests/apps/test_optimization_session.py",
+      "tests/repository/test_package_root_inventory.py",
+      "tests/apps/test_project_optimization.py",
+      "tests/repository/test_target_module_import_gate.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.improvement",
+    "canonical": "inferrsi.apps.workflows.improvement",
+    "exports": [
+      "assessment",
+      "choose",
+      "holdout_accepts",
+      "rerun_assessment"
+    ],
+    "consumers": [
+      "docs/contracts/function-owners.md",
+      "docs/guides/harness-improvement.md",
+      "docs/guides/module-layout.md",
+      "src/inferrsi/apps/workflows/search_benchmarks.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/harness/test_harness_improvement.py",
+      "tools/skill_eval/compare/improve.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.skill_evaluation",
+    "canonical": "inferrsi.apps.workflows.skill_evaluation",
+    "exports": [
+      "export_bundle",
+      "summarize",
+      "run_trial"
+    ],
+    "consumers": [
+      "docs/contracts/function-owners.md",
+      "docs/guides/module-layout.md",
+      "docs/guides/skill-evaluation/README.md",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_anthropic_agent.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/skill_eval/test_skill_eval_compare.py",
+      "tests/skill_eval/test_skill_eval_generation.py",
+      "tests/skill_eval/test_skill_eval_pipeline.py",
+      "tests/skill_eval/test_skill_evaluation.py",
+      "tools/skill_eval/compare/core.py",
+      "tools/skill_eval/compare/pilot.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.skill_eval_engineering",
+    "canonical": "inferrsi.apps.workflows.skill_eval_engineering",
+    "exports": [
+      "verify",
+      "main"
+    ],
+    "consumers": [
+      "docs/contracts/function-owners.md",
+      "docs/guides/skill-evaluation/local-skill-evaluation.md",
+      "docs/guides/module-layout.md",
+      "src/inferrsi/apps/workflows/skill_evaluation.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/skill_eval/test_skill_eval_compare.py",
+      "tests/skill_eval/test_skill_eval_engineering.py",
+      "tests/skill_eval/test_skill_eval_generation.py",
+      "tests/skill_eval/test_skill_eval_local.py",
+      "tools/skill_eval/cloud/replay.py",
+      "tools/skill_eval/compare/core.py",
+      "tools/skill_eval/compare/local.py",
+      "tools/skill_eval/cloud/qualify.py"
+    ],
+    "script_entry": "main",
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.benchmark_compare",
+    "canonical": "inferrsi.apps.workflows.benchmark_compare",
+    "exports": [
+      "DEFAULT_CONFIG",
+      "CONFIG_NAME",
+      "OBSERVED_FIELDS",
+      "resolve_config",
+      "prepare",
+      "status",
+      "dispatch",
+      "collect",
+      "report",
+      "compare_command"
+    ],
+    "consumers": [
+      "docs/architecture.md",
+      "docs/guides/module-layout.md",
+      "src/inferrsi/apps/cli/__init__.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/apps/test_session_scoped_records.py",
+      "tests/benchmark/test_benchmark_compare.py",
+      "tests/benchmark/test_benchmark_compare_indexer.py",
+      "tests/benchmark/test_qwen_http.py",
+      "tests/harness/test_analyzer_manager_wiring.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.cannbot",
+    "canonical": "inferrsi.apps.integrations.cannbot",
+    "exports": [
+      "CannbotChannel",
+      "project"
+    ],
+    "consumers": [
+      "src/inferrsi/apps/cli/__init__.py",
+      "src/inferrsi/apps/integrations/cannbot/round_knowledge.py",
+      "src/inferrsi/apps/integrations/external_channels.py",
+      "src/inferrsi/apps/workflows/session.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/knowledge/test_knowledge_channels.py"
+    ],
+    "package": true,
+    "module_exports": {
+      "project": {
+        "old": "inferrsi.apps.cannbot.project",
+        "canonical": "inferrsi.apps.integrations.cannbot.project"
+      }
+    },
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.cannbot.project",
+    "canonical": "inferrsi.apps.integrations.cannbot.project",
+    "exports": [
+      "MAX_BYTES",
+      "PLATFORMS",
+      "ChannelFailure",
+      "project_root",
+      "load_grant",
+      "describe",
+      "search",
+      "read",
+      "enable",
+      "disable"
+    ],
+    "consumers": [
+      "src/inferrsi/apps/cli/arguments.py",
+      "src/inferrsi/apps/integrations/cannbot/__init__.py",
+      "src/inferrsi/apps/integrations/cannbot/round_knowledge.py",
+      "src/inferrsi/apps/integrations/external_channels.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/apps/test_cannbot_boundaries.py",
+      "tests/apps/test_mindie_runtime.py",
+      "tests/apps/test_optimization_session.py",
+      "tests/apps/test_retrieval_routing_replay.py",
+      "tests/apps/test_session_external_continuation.py",
+      "tests/apps/test_project_optimization.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.cannbot.read_worker",
+    "canonical": "inferrsi.apps.integrations.cannbot.read_worker",
+    "exports": [
+      "OutputLimitError",
+      "capture",
+      "discover",
+      "search",
+      "read"
+    ],
+    "consumers": [
+      "src/inferrsi/apps/integrations/cannbot/project.py",
+      "src/inferrsi/apps/integrations/cannbot/round_knowledge.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/apps/test_cannbot_boundaries.py",
+      "tests/apps/test_project_optimization.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.mindie",
+    "canonical": "inferrsi.apps.integrations.mindie",
+    "exports": [],
+    "consumers": [
+      "docs/architecture.md",
+      "docs/guides/knowledge/external-channels.md",
+      "docs/guides/module-layout.md",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_module_migrations.py"
+    ],
+    "package": true,
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.mindie.context",
+    "canonical": "inferrsi.apps.integrations.mindie.context",
+    "exports": [
+      "MAX_BYTES",
+      "export_context"
+    ],
+    "consumers": [
+      "src/inferrsi/apps/views/managed_search_path.py",
+      "docs/guides/module-layout.md",
+      "src/inferrsi/apps/cli/__init__.py",
+      "src/inferrsi/apps/integrations/external_channels.py",
+      "src/inferrsi/apps/integrations/mindie/mcp.py",
+      "src/inferrsi/apps/integrations/mindie/navigation.py",
+      "src/inferrsi/apps/integrations/mindie/project.py",
+      "src/inferrsi/apps/integrations/mindie/round_knowledge.py",
+      "src/inferrsi/apps/views/codex_knowledge.py",
+      "src/inferrsi/apps/views/retrieval_projection.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/apps/test_mindie_context.py",
+      "tests/apps/test_mindie_runtime.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.mindie.project",
+    "canonical": "inferrsi.apps.integrations.mindie.project",
+    "exports": [
+      "ReadFailure",
+      "project_root",
+      "enable",
+      "disable",
+      "describe",
+      "call",
+      "dispatch"
+    ],
+    "consumers": [
+      "docs/guides/module-layout.md",
+      "src/inferrsi/apps/cli/__init__.py",
+      "src/inferrsi/apps/integrations/external_channels.py",
+      "src/inferrsi/apps/integrations/mindie/mcp.py",
+      "src/inferrsi/apps/integrations/mindie/navigation.py",
+      "src/inferrsi/apps/integrations/mindie/round_knowledge.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/apps/test_mindie_project.py",
+      "tests/apps/test_mindie_runtime.py",
+      "tests/examples/test_mindie_diagnosis.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.mindie.mcp",
+    "canonical": "inferrsi.apps.integrations.mindie.mcp",
+    "exports": [
+      "serve"
+    ],
+    "consumers": [
+      "docs/guides/module-layout.md",
+      "src/inferrsi/apps/integrations/mindie/project.py",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_module_migrations.py",
+      "tests/apps/test_mindie_project.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.mindie.read_worker",
+    "canonical": "inferrsi.apps.integrations.mindie.read_worker",
+    "exports": [
+      "read"
+    ],
+    "consumers": [
+      "docs/guides/module-layout.md",
+      "tests/repository/check_installed.py",
+      "tests/apps/test_apps_module_migrations.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.knowledge",
+    "canonical": "inferrsi.apps.workflows.knowledge",
+    "exports": [
+      "knowledge_reader",
+      "open_knowledge_store",
+      "read"
+    ],
+    "consumers": [
+      "docs/guides/operations.md",
+      "src/inferrsi/apps/cli/__init__.py",
+      "src/inferrsi/apps/workflows/campaign.py",
+      "src/inferrsi/apps/workflows/catalog_selection.py",
+      "src/inferrsi/apps/workflows/indexer_comparison.py",
+      "src/inferrsi/apps/workflows/indexer_evolution.py",
+      "src/inferrsi/apps/workflows/session_knowledge.py",
+      "tests/apps/test_apps_context_provider.py",
+      "tests/apps/test_apps_knowledge.py",
+      "tests/apps/test_codex_knowledge_search.py",
+      "tests/apps/test_optimization_session.py",
+      "tests/apps/test_workswarm_plugin.py",
+      "tests/harness/test_harness_generation_seal.py",
+      "tests/knowledge/test_atomic_casebooks.py",
+      "tests/knowledge/test_atomic_records.py",
+      "tools/knowledge/evaluate_indexer.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.parallel_round",
+    "canonical": "inferrsi.apps.workflows.parallel_round",
+    "exports": [
+      "make_assess",
+      "serve_ticket",
+      "close_round"
+    ],
+    "consumers": [
+      "tests/apps/test_ascend_confinement.py",
+      "tests/apps/test_ascend_qualification.py",
+      "tests/apps/test_ascend_topology_groups.py",
+      "tests/harness/test_parallel_round.py",
+      "tools/experiments/parallel_round.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.artifacts",
+    "canonical": "inferrsi.apps.storage.artifacts",
+    "exports": [
+      "REPLACE_ATTEMPTS",
+      "REPLACE_DELAY_SECONDS",
+      "atomic_write_json",
+      "digest",
+      "file_lock",
+      "sha256",
+      "write_json"
+    ],
+    "consumers": [
+      "src/inferrsi/apps/views/trace_review.py",
+      "tests/apps/test_session_trace_artifacts.py",
+      "docs/guides/skill-evaluation/local-skill-evaluation.md",
+      "trace/qwen_image_b300/qwen21_turbo_b300.py",
+      "trace/qwen_image_b300/qwen21_turbo_quality.py",
+      "src/inferrsi/apps/cli/campaign_intake.py",
+      "src/inferrsi/apps/cli/task_intake.py",
+      "src/inferrsi/apps/delivery/__init__.py",
+      "src/inferrsi/apps/delivery/projection.py",
+      "src/inferrsi/apps/delivery/snapshot.py",
+      "src/inferrsi/apps/workflows/indexer_evolution.py",
+      "src/inferrsi/apps/workflows/upstream.py",
+      "src/inferrsi/apps/workflows/video_quality.py",
+      "src/inferrsi/harness/records/artifact_primitives.py",
+      "src/inferrsi/harness/records/atomic_json.py",
+      "src/inferrsi/harness/executor/_input_binding.py",
+      "tests/apps/test_anthropic_agent.py",
+      "tests/apps/test_goal_checkpoint.py",
+      "tests/apps/test_inspection.py",
+      "tests/apps/test_legacy_run_split.py",
+      "tests/apps/test_result_delivery.py",
+      "tests/apps/test_service_scoped_records.py",
+      "tests/apps/test_yibuapi_runtime.py",
+      "tests/benchmark/test_image_modules.py",
+      "tests/campaigns/test_qwen21_task.py",
+      "tests/fixtures/harness_improvement_demo.py",
+      "tests/fixtures/service_reuse.py",
+      "tests/fixtures/skill_eval_compare_support.py",
+      "tests/fixtures/skill_eval_pr_support.py",
+      "tests/harness/session_lock_probe.py",
+      "tests/harness/test_session_lock_across_processes.py",
+      "tests/repository/_gate_policy_support.py",
+      "tests/repository/check_installed.py",
+      "tests/repository/test_artifact_helper_copies.py",
+      "tests/repository/test_target_module_import_gate.py",
+      "tests/skill_eval/test_skill_eval_compare.py",
+      "tests/skill_eval/test_skill_eval_diagnostic.py",
+      "tests/skill_eval/test_skill_eval_feedback.py",
+      "tests/skill_eval/test_skill_eval_generation.py",
+      "tests/skill_eval/test_skill_eval_historical_job.py",
+      "tests/skill_eval/test_skill_eval_local.py",
+      "tests/skill_eval/test_skill_eval_pipeline.py",
+      "tests/skill_eval/test_skill_eval_planned_guidance.py",
+      "tests/skill_eval/test_skill_eval_planning_boundaries.py",
+      "tests/skill_eval/test_skill_eval_pr.py",
+      "tests/skill_eval/test_skill_eval_retention.py",
+      "tests/skill_eval/test_skill_eval_review_guidance.py",
+      "tests/skill_eval/test_skill_evaluation.py",
+      "tools/skill_eval/goal_checkpoint.py",
+      "tools/skill_eval/pr/auto.py",
+      "tools/skill_eval/cloud/export.py",
+      "tools/skill_eval/compare/core.py",
+      "tools/skill_eval/historical/job.py",
+      "tools/skill_eval/compare/improve.py",
+      "tools/skill_eval/compare/local.py",
+      "tools/skill_eval/compare/pilot.py",
+      "tools/skill_eval/pr/__main__.py",
+      "tools/skill_eval/pr/core.py",
+      "tools/skill_eval/pr/retained.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  },
+  {
+    "old": "inferrsi.apps.inspection",
+    "canonical": "inferrsi.apps.host.prepared_environment",
+    "exports": [
+      "inspect_environment"
+    ],
+    "consumers": [
+      "docs/contracts/current-design.md",
+      "docs/guides/module-layout.md",
+      "src/inferrsi/apps/cli/__init__.py",
+      "tests/apps/test_inspection.py",
+      "tests/repository/check_installed.py",
+      "tests/repository/test_architecture_closed_loop.py",
+      "tests/repository/test_first_wave_isolation_policy.py"
+    ],
+    "status": "retired",
+    "first_removal_version": "0.3.4"
+  }
+]

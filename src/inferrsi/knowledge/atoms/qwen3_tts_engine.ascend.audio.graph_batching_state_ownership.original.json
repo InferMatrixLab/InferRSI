@@ -1,0 +1,241 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Qwen3-TTS NPU graphs: batch prefill while preserving request state",
+    "summary": "Amortize host dispatch with captured prefill/decode and codec graphs, bounded admission and reusable request slots.",
+    "applicability": {
+      "hardware": [
+        "Ascend 910B1 in the source project. Qualify other devices independently."
+      ],
+      "software": [
+        "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+        "InferMatrixLab/qwen3-tts-engine source snapshot; consult source evidence for measured revisions"
+      ],
+      "conditions": [
+        "Ascend graph support and prepared buffers for supported shapes.",
+        "Decode capacity, prefill admission and codec batching must be tuned under the actual workload."
+      ]
+    },
+    "limitations": [
+      "Unseen shapes can incur capture work during service.",
+      "Larger admission batches may improve throughput while delaying first audio.",
+      "Standalone combined-stack measurements do not isolate graph or scheduler contributions.",
+      "Imported source guidance only; no InferRSI accelerator, audio-quality or end-to-end reproduction."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "qwen3_tts_engine",
+    "backend": "ascend",
+    "scenario": "audio.tts",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.json",
+        "sha256": "713a9a31737a111b3ae6cddda12996661111427019422e446072bdc592f136dc"
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/continuous.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "ad803c1ebe062fce51b647c1f8ebedc8bf5a3acfaa2e4366bcfacfecb1549b3b",
+        "id": "runtime",
+        "locator": "Continuous runtime lines 83–106, 244–255, 280–288, 385–425 and 478–501, admission, KV cropping and cancellation."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/prefill_graph.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "7d2941dcf74e73168b3f6d4ecbda913532572a2b710c65053d08f1a32304fd2e",
+        "id": "prefill",
+        "locator": "PrefillGraph lines 6–15, 29–44 and 60–66, dummy rows, masks, output clones and cache lifetime."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/codec_slots.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "ac2187d6c85e052c3c06f1a761eb6f59f7324f0b9c79635687a7cb6ea129f838",
+        "id": "slots",
+        "locator": "CodecSlots lines 77–97 and 143–166, capture, shape keys, replay, reset and move."
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/continuous.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "ad803c1ebe062fce51b647c1f8ebedc8bf5a3acfaa2e4366bcfacfecb1549b3b",
+        "id": "runtime",
+        "locator": "Continuous runtime lines 83–106, 244–255, 280–288, 385–425 and 478–501, admission, KV cropping and cancellation."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/prefill_graph.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "7d2941dcf74e73168b3f6d4ecbda913532572a2b710c65053d08f1a32304fd2e",
+        "id": "prefill",
+        "locator": "PrefillGraph lines 6–15, 29–44 and 60–66, dummy rows, masks, output clones and cache lifetime."
+      },
+      {
+        "url": "https://github.com/InferMatrixLab/qwen3-tts-engine/blob/9f190577aa2a147c6840560a56c5996a6c4879a4/qwen3_tts_engine/codec_slots.py",
+        "type": "source_code",
+        "commit": "9f190577aa2a147c6840560a56c5996a6c4879a4",
+        "accessed_at": "2026-10-19",
+        "content_sha256": "ac2187d6c85e052c3c06f1a761eb6f59f7324f0b9c79635687a7cb6ea129f838",
+        "id": "slots",
+        "locator": "CodecSlots lines 77–97 and 143–166, capture, shape keys, replay, reset and move."
+      }
+    ],
+    "id": "qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.json",
+        "byte_range": [
+          0,
+          6548
+        ],
+        "sha256": "713a9a31737a111b3ae6cddda12996661111427019422e446072bdc592f136dc"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/tier",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        377
+      ],
+      "sha256": "3c8a260d85679bf6a5a042a115de1edb92e8a8e8e64547e89f4bb55d5acfb28c"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        513,
+        610
+      ],
+      "sha256": "864f56b87580370cf83584bee21de3bcbe2ffe5e69b23d440834060c47dd5026"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        381,
+        509
+      ],
+      "sha256": "d55fe7fb7d283eb375ccc75f46c244e42ae29eadb1ab9ae066292bb70326ae40"
+    },
+    "claim-slot-ownership": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        3129,
+        3974
+      ],
+      "sha256": "45497501d099b14107b35d15d7cb1c2448f2b3a064917b44d4f735d92512385f"
+    },
+    "claim-prefill-padding": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        3980,
+        4848
+      ],
+      "sha256": "ea060fe35a0dc8ddb5248955e242f2262138151660de872e37073e814d31f187"
+    },
+    "transfer": {
+      "layer": "L1",
+      "pointers": [
+        "/downstream_impact"
+      ],
+      "byte_range": [
+        4856,
+        5166
+      ],
+      "sha256": "0762ce7ad4c4dafa3bb10b820b32b25ca84ff2dc88e16664932fec0d51b91a66"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        5170,
+        6145
+      ],
+      "sha256": "f658fe39bd6a8c06ba37baed19e9678388062d3eccf9b05b21685926ab917c16"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        6149,
+        6545
+      ],
+      "sha256": "d5b474e96b4d34d324181378fdbb7f324a50810db39c3f0b0674cc2f13dece16"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        614,
+        3109
+      ],
+      "sha256": "0910702122db1d9d97d96fb6a1ea118e33822af83a7f35eb05259f466a60bbfb"
+    }
+  }
+}
