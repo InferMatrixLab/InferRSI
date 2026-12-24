@@ -1,0 +1,151 @@
+"""Attempt-scoped observations never settle a round or replace its receipt."""
+
+import hashlib
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from inferrsi.apps.cli.orchestration import present
+from inferrsi.benchmark.qwen_image_feedback import TASK
+from inferrsi.harness.analyzer.performance import LatencySample, latency_feedback
+from inferrsi.harness.records import agent_trace
+from inferrsi.harness.records.artifact_primitives import digest
+
+ATTEMPT = "b" * 32
+PATH = "rounds/round-02/attempt-" + ATTEMPT
+
+
+def write(root, path, value):
+    file = root / path
+    file.parent.mkdir(parents=True, exist_ok=True)
+    data = json.dumps(value).encode()
+    file.write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
+
+
+@pytest.fixture
+def observation(tmp_path, monkeypatch):
+    monkeypatch.setenv("INFERRSI_AUTONOMOUS", "1")
+    spec = {"id": TASK + "-v1", "model": "demo", "revision": "one",
+            "measurement": {"metric": "latency_median_s", "min_reduction_pct": 50,
+                            "requests": 2, "warmups": 1}}
+    spec_hash = write(tmp_path, "frozen/task.json", spec)
+    base = PATH + "/measurement/baseline/"
+    protocol = {"visible_devices": "device-a", "workload": "test"}
+    refs = {"performance/summary.json": write(tmp_path, base + "performance/summary.json",
+                                               {"latency_median_s": 6}),
+            "performance/protocol.json": write(tmp_path, base + "performance/protocol.json",
+                                                protocol)}
+    plan = {"task_source": "benchmark", "task": TASK, "frozen_files": {"task.json": spec_hash},
+            "evaluation_settings": {"reference_files": refs}}
+    write(tmp_path, "plan.json", plan)
+    first = {"path": "rounds/round-01/attempt-" + "a" * 32, "kind": "round",
+             "candidate_sha256": "1" * 64,
+             "assessment": {"status": "completed", "quality_passed": True, "baseline_s": 6,
+                            "candidate_s": 4, "revision": "one", "candidate_sha256": "1" * 64}}
+    pending = {"path": PATH, "kind": "round", "candidate_sha256": "2" * 64}
+    state = {"schema_version": 1, "plan_digest": digest(plan), "state": "active",
+             "rounds": [first], "pending": pending}
+    write(tmp_path, "state.json", state)
+    out = PATH + "/measurement/ci/performance/"
+    raw = {"completed_requests": 2, "failed_requests": 0, "latency_median": 3.4,
+           "endpoint": "/v1/images/generations", "task": "t2i", "model": "demo"}
+    write(tmp_path, out + "prompts.json", raw)
+    write(tmp_path, out + "warmup.json", {**raw, "completed_requests": 1})
+    write(tmp_path, out + "protocol.json", {**protocol, "visible_devices": "device-b"})
+    write(tmp_path, out + "manifest.json", [{}, {}])
+    write(tmp_path, out + "summary.json", {**raw, "latency_median_s": 3.4})
+    for item, times in ((first, [10, 3.1, 3.3]), (pending, [12, 3.2, 3.3])):
+        log = tmp_path / item["path"] / "measurement/ci/performance/server.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("".join(f"[OmniTiming] req=r{i} total={t}s engine={t}s stages=[]\n"
+                               for i, t in enumerate(times)), encoding="utf-8")
+    agent_trace.observe_evaluation_start(tmp_path, ATTEMPT)
+    args = SimpleNamespace(session=tmp_path, session_action="status", attempt=ATTEMPT)
+    receipt = {"state": "active", "completed_rounds": 1, "round_limit": 8,
+               "remaining_search_seconds": 80, "pending": pending, "latest_observation": first,
+               "next_action": "recover_existing_attempt_without_relaunch"}
+    return args, receipt, state
+
+
+def test_early_feedback_is_read_only_and_separate_from_settlement(observation):
+    args, receipt, state = observation
+    original = (args.session / "state.json").read_bytes()
+    response = present(args, receipt)
+    assert response["receipt"] is receipt
+    hint = response["agent_guidance"]
+    assert hint["attempt_id"] == ATTEMPT and hint["authoritative"] is False
+    assert hint["verdict"] is None
+    assert hint["before_wait"]["while_evaluating"]["device_work"] == "blocked"
+    info = hint["performance_analysis"]
+    assert info["phase"] == "provisional" and info["quality"] == "pending"
+    assert info["target_ms"] == 3000 and info["remaining_gap_ms"] == 400
+    assert info["engine_above_target_ms"] == 250
+    assert info["change_since_previous_ms"] == {
+        "end_to_end": -600, "engine": 50, "residual": -650}
+    assert info["residual_attribution"] == "unknown"
+    assert (args.session / "state.json").read_bytes() == original
+    events, invalid = agent_trace.read_events(args.session)
+    assert not invalid and "await_quality_before_adoption" in events[-1]["suggestions"]
+    settled = {**state["pending"], "assessment": {
+        **state["rounds"][0]["assessment"], "candidate_s": 3.5, "candidate_sha256": "2" * 64}}
+    state["rounds"].append(settled)
+    state["pending"] = None
+    write(args.session, "state.json", state)
+    assert "performance_analysis" not in present(args, receipt)["agent_guidance"]
+    receipt.update(completed_rounds=2, pending=None, latest_observation=settled,
+                   next_action="edit_candidate_and_submit_round")
+    args.session_action, args.attempt = "round", None
+    result = present(args, receipt)["agent_guidance"]["performance_analysis"]
+    assert result["phase"] == "settled" and result["remaining_gap_ms"] == 500
+    settled["assessment"]["quality_passed"] = False
+    write(args.session, "state.json", state)
+    hint = present(args, receipt)["agent_guidance"]
+    assert "investigate_quality_before_speed" in hint["suggestions"]
+    assert "performance_analysis" not in hint
+
+
+@pytest.mark.parametrize("failure", [
+    "missing", "stale", "duplicate", "partial", "reference", "workload", "ordinary", "blocked",
+])
+def test_invalid_previews_leave_normal_responses(observation, failure, monkeypatch):
+    args, receipt, _ = observation
+    if failure == "missing":
+        args.attempt = None
+    elif failure == "stale":
+        args.attempt = "a" * 32
+    elif failure == "duplicate":
+        agent_trace.observe_evaluation_start(args.session, ATTEMPT)
+    elif failure == "partial":
+        (args.session / PATH / "measurement/ci/performance/summary.json").write_bytes(b"{")
+    elif failure == "reference":
+        write(args.session, PATH + "/measurement/baseline/performance/summary.json",
+              {"latency_median_s": 8})
+    elif failure == "workload":
+        write(args.session, PATH + "/measurement/ci/performance/protocol.json", {})
+    elif failure == "blocked":
+        receipt["cleanup_unconfirmed"] = True
+    else:
+        monkeypatch.delenv("INFERRSI_AUTONOMOUS")
+        for flag in ("INFERRSI_AGENT_GUIDANCE", "INFERRSI_AGENT_TRACE"):
+            monkeypatch.delenv(flag, raising=False)
+        assert present(args, receipt) is receipt
+    assert "performance_analysis" not in present(args, receipt).get("agent_guidance", {})
+
+
+def test_missing_timing_has_no_inferred_engine_cost(observation):
+    args, receipt, _ = observation
+    (args.session / PATH / "measurement/ci/performance/server.log").write_bytes(b"[OmniTiming]")
+    info = present(args, receipt)["agent_guidance"]["performance_analysis"]
+    assert info["history"][-1] == {"round": 2, "end_to_end_ms": 3400}
+    assert "residual_share_pct" not in info
+    assert "engine_above_target_ms" not in info
+
+
+def test_valid_goals_and_nonfinite_results():
+    result = latency_feedback(5, 40, [LatencySample(1, 2)], provisional=False)
+    assert result["remaining_gap_ms"] == 0
+    for latency in [True, 0, -1, float("inf"), float("nan")]:
+        with pytest.raises(ValueError):
+            latency_feedback(5, 40, [LatencySample(1, latency)], provisional=True)
