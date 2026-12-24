@@ -171,11 +171,14 @@ determines its row position.
 
 - Different receipts for one pair yield `conflicting_receipts` before any trial
   files are opened for that pair. JSON key order and whitespace do not matter.
+  Preserve the value types when copying receipts. Changing an integer `1` to
+  `1.0` or `true` in one copy creates a receipt conflict.
 - With matching receipts, the reader checks each copy against its own request
   and evidence. Identical results retain the original row, including a verified
-  zero or an ungraded result. A different result, including a checked copy
-  alongside an unreadable one, yields `conflicting_evidence`. Each distinct
-  directory costs at most one recheck. The first disagreement ends that group.
+  zero or an ungraded result. If both copies lack the call log, they yield
+  one `unreadable_run` row without a score. If one copy passes and the other
+  lacks the log, their results differ and the group yields `conflicting_evidence`.
+  Each directory costs at most one recheck. The first disagreement ends the group.
 
 Both conflicts return one `invalid_result` with only the IDs, reason, status
 and unverified flags. No score survives. Check the original records against

@@ -185,7 +185,7 @@ def test_rechecks_each_distinct_output_once_from_an_iterator(original, tmp_path,
     paths = [original, other, original / "private/..", other, original]
     row, = evidence.summarize(iter(paths))
     assert row["trial_checks_passed"]
-    assert rechecked == [original, other]
+    assert rechecked == [original.resolve(), other.resolve()]
 
 
 def test_interleaved_trials_preserve_first_positions_and_independent_failures(original, tmp_path):
@@ -234,12 +234,17 @@ def test_layer_checks_end_at_the_first_disagreement(
     (outputs[disagreement] / "private/inferrsi/calls.jsonl").unlink()
     rows = evidence.summarize(outputs + list(reversed(outputs)))
     assert rows == [_conflict("conflicting_evidence")]
-    assert rechecked == outputs[:disagreement + 1]
+    assert rechecked == [path.resolve() for path in outputs[:disagreement + 1]]
 
 
-def test_receipt_values_distinguish_json_flags_from_numbers(original, tmp_path):
+@pytest.mark.parametrize("replacement", [True, 1.0])
+def test_receipt_comparison_preserves_value_types(original, tmp_path, replacement):
     copy = shutil.copytree(original, tmp_path / "copy")
-    update(copy / "private/receipt.json", returncode=False)
+    path = copy / "private/receipt.json"
+    receipt = json.loads(path.read_bytes())
+    assert type(receipt["harbor_scores"]["reward"]) is int
+    receipt["harbor_scores"]["reward"] = replacement
+    write(path, receipt)
     for order in permutations([original, copy]):
         assert evidence.summarize(order) == [_conflict("conflicting_receipts")]
 
