@@ -271,6 +271,92 @@ def test_candidate_only_repeated_controls_require_an_effective_value(path, enabl
         assert {item["severity"] for item in findings} == {"UNRESOLVED"}
 
 
+@pytest.mark.parametrize("path, before, after", [
+    ("serve.sh", "", "export NVIDIA_TF32_OVERRIDE=1"),
+    ("model.py", "", "quantization = 'awq'"),
+    ("model.py", "compute_dtype = torch.float32", "compute_dtype = torch.float16"),
+    ("model.py", "num_experts = 8", "num_experts = 4"),
+    ("model.py", "skip_layers = [1]", "skip_layers = [1, 3]"),
+    ("kernel.cu", "using accum_dtype = float;", "using accum_dtype = half;"),
+    ("serve.sh", "serve --max-model-len 8192", "serve --max-model-len 4096"),
+])
+def test_repeating_a_literal_preserves_the_single_control_decision(path, before, after):
+    expected, = inspect(path, before, after)
+    assert expected["severity"] == "BLOCK"
+    for old_count, new_count in [(1, 2), (2, 1), (2, 3)]:
+        baseline = "\n".join([before] * old_count) if before else ""
+        candidate = "\n".join([after] * new_count)
+        assert inspect(path, baseline, candidate) == [expected]
+    assert not inspect(path, after, f"{after}\n{after}")
+    assert not inspect(path, f"{after}\n{after}", after)
+
+
+@pytest.mark.parametrize("consumer", ["LLM(dtype=target)", "model.to(target)"])
+def test_repeated_literal_bindings_are_checked_at_the_consumer(consumer):
+    original = "target = torch.float32\n" * 2 + consumer
+    reduced = "target = torch.float16\n" * 2 + consumer
+    finding, = inspect("model.py", original, reduced)
+    assert finding["line"] == 3 and finding["severity"] == "BLOCK"
+    conflict = "target = torch.float32\ntarget = torch.float16\n" + consumer
+    assert {f["severity"] for f in inspect("model.py", original, conflict)} == {"UNRESOLVED"}
+    indices = "target = torch.int8\n" * 2 + "torch.arange(8, dtype=target)"
+    assert not inspect("model.py", "", indices)
+    after_use = "\ntarget = torch.float32"
+    later, = inspect("model.py", original, reduced + after_use)
+    assert later == finding
+
+
+def test_repeated_command_arguments_use_the_bound_value_without_evaluating_it():
+    launch = "cmd = ['vllm', 'serve', 'm', '--quantization', method]"
+    known = "method = 'awq'\n" * 2 + launch
+    finding, = inspect("launch.py", "", known)
+    assert finding["severity"] == "BLOCK"
+    unknown = "method = choose()\n" * 2 + launch
+    finding, = inspect("launch.py", unknown, unknown.replace("choose()", "other()"))
+    assert finding["severity"] == "UNRESOLVED"
+
+
+@pytest.mark.parametrize("before, after", [
+    ("quantization = None\nquantization = 'awq'", "quantization = None"),
+    ("quantization = choose()\nquantization = choose()", "quantization = 'awq'"),
+    ("", "quantization = 'awq'\nquantization = choose()"),
+    ("", "accum_dtype = torch.float16\naccum_dtype = torch.float16"),
+    ("model.layers = model.layers[:-1]", "model.layers = model.layers[:-1]\n" * 2),
+])
+def test_repetition_cannot_establish_missing_or_conflicting_evidence(before, after):
+    assert {item["severity"] for item in inspect("model.py", before, after)} == {"UNRESOLVED"}
+
+
+def test_repeated_values_respect_policy_and_independent_owners():
+    entry = {"path": "model.py", "setting": "quantization", "value": "awq"}
+    allowed = "quantization = 'awq'\n" * 2
+    assert not inspect("model.py", "", allowed, [entry])
+    mixed = allowed + "quantization = 'gptq'\n"
+    assert {item["severity"] for item in inspect("model.py", "", mixed, [entry])} == {
+        "UNRESOLVED"
+    }
+    assert not inspect("model.py", mixed, "\n" + mixed)
+    finding, = inspect("model.py", "", allowed + "def load(): quantization = 'gptq'", [entry])
+    assert finding["line"] == 3 and finding["severity"] == "BLOCK"
+
+
+def test_service_environment_controls_belong_to_the_container_and_variable():
+    mode = {"name": "NVIDIA_TF32_OVERRIDE", "value": "1"}
+    off = {**mode, "value": "0"}
+    other = {"name": "PORT", "value": "8080"}
+
+    def config(*groups):
+        return json.dumps({"containers": [{"env": group} for group in groups]})
+
+    assert not inspect("serve.json", config([mode, other]), config([other, mode, mode]))
+    finding, = inspect("serve.json", "", config([mode, mode]))
+    assert finding["severity"] == "BLOCK"
+    mixed = inspect("serve.json", "", config([mode, off]))
+    assert {item["severity"] for item in mixed} == {"UNRESOLVED"}
+    separate, = inspect("serve.json", "", config([mode], [off]))
+    assert separate["severity"] == "BLOCK"
+
+
 @pytest.mark.parametrize("old, expected", [("", "INCONCLUSIVE"), ("highest", "FAIL")])
 def test_matmul_precision_requires_evidence_before_rejection(tmp_path, old, expected):
     c = _make_harness(tmp_path, sequential=True)
@@ -313,10 +399,11 @@ def test_inherited_controls_use_the_original_baseline(tmp_path):
     assert replay(c.root, attempt["path"])["verdict"] == "FAIL"
 
 
+@pytest.mark.parametrize("copies", [1, 2])
 @pytest.mark.parametrize("value, verdict", [
     ("'int4'", "FAIL"), ("get_quantization()", "INCONCLUSIVE"), ("'awq'", "PASS"),
 ])
-def test_authorization_is_frozen_before_round_and_replayed(tmp_path, value, verdict):
+def test_authorization_is_frozen_before_round_and_replayed(tmp_path, value, verdict, copies):
     c = _make_harness(tmp_path, sequential=True)
     path = "scheduler/policy.py"
     source = c.base / "protocol/s0-precision.json"
@@ -330,7 +417,7 @@ def test_authorization_is_frozen_before_round_and_replayed(tmp_path, value, verd
     c.diagnose()
     policy["allow"][0]["value"] = "int4"
     source.write_text(json.dumps(policy))
-    c.write(path, f"quantization = {value}\n")
+    c.write(path, f"quantization = {value}\n" * copies)
     c.submit("Adjust the weights used for evaluation")
     attempt = c.latest_attempt()
     assert attempt["pre_check"]["verdict"] == verdict

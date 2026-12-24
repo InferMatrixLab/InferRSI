@@ -86,9 +86,16 @@ and `num_experts_per_tok`. The Python scanner follows simple literal bindings
 at model and service settings. It matches controls within their enclosing
 function or class path, using the assignment target or call site where
 available. Reordering independent functions leaves their controls unchanged.
-If a control moves to another owner or repeated settings at the same site
-make a changed value ambiguous, the comparison remains unresolved. This also
-applies when only the candidate sets the same switch multiple times.
+The scanner groups observations by owner and setting on each side of the
+comparison. Repeated identical normalized literals count as one setting.
+For example, writing `quantization = 'awq'` twice has the same effect as
+writing it once. Reordering environment entries within a container preserves
+their identity. Different containers keep independent settings.
+
+A changed group with conflicting values or dynamic expressions remains
+unresolved, as does a move to an unverified owner. The scanner does not
+assume that the last assignment wins. Repeated operations such as removing
+the last layer twice can have cumulative effects and remain separate.
 
 A bare local variable named `dtype` may describe a temporary index tensor.
 The scanner follows literal dtype aliases at model conversion calls, including

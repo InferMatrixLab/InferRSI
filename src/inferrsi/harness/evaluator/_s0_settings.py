@@ -4,7 +4,9 @@ import ast
 import json
 import re
 import shlex
+from collections import defaultdict
 from dataclasses import dataclass, replace
+from dataclasses import field as data_field
 from pathlib import Path
 from string import Formatter
 
@@ -57,7 +59,7 @@ _COMMANDS = {"command", "cmd", "args", "entrypoint", "environment", "cflags", "c
 class Setting:
     key: str
     value: str | None
-    line: int
+    line: int = data_field(compare=False)
     scope: str = ""
     expression: str = ""
     pruned: frozenset[int | tuple[int, int]] | None = None
@@ -101,7 +103,7 @@ def _literal(key, value, line, scope=""):
             return Setting(key, json.dumps(sorted(pruned)), line, scope, pruned=pruned)
         return Setting(key, None, line, scope, repr(value))
     if isinstance(value, (list, dict)):
-        return Setting(key, None, line, scope, "structured")
+        return Setting(key, None, line, scope, repr(value))
     if isinstance(value, str) and any(mark in value for mark in ("$", "{{", "\x60")):
         return Setting(key, None, line, scope, str(value))
     return Setting(key, normalize(value), line, scope)
@@ -217,10 +219,10 @@ def _assignments(node):
 
 
 def _python_context(tree):
-    """Index lexical paths and single preceding literal bindings independently of line order."""
+    """Index lexical paths and preceding bindings without crossing a shadowed name."""
     owners = {tree: tree}
     paths = {tree: ""}
-    bindings = {}
+    bindings = defaultdict(int)
     for node in ast.walk(tree):
         owner = owners[node]
         path = paths[node]
@@ -237,11 +239,10 @@ def _python_context(tree):
             owners[child] = owner
             paths[child] = path
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            key = (owner, node.id)
-            bindings[key] = bindings.get(key, 0) + 1
+            bindings[owner, node.id] += 1
         elif isinstance(node, ast.arg):
-            bindings[owner, node.arg] = 2
-    literals = {}
+            bindings[owner, node.arg] += 1
+    definitions = defaultdict(list)
     for owner in set(owners.values()):
         if not isinstance(owner, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -249,26 +250,38 @@ def _python_context(tree):
             if not isinstance(stmt, (ast.Assign, ast.AnnAssign)) or stmt.value is None:
                 continue
             for target, value in _assignments(stmt):
-                if (isinstance(target, ast.Name) and bindings.get((owner, target.id)) == 1
-                        and isinstance(value, (ast.Constant, ast.Attribute))):
-                    literals[owner, target.id] = value
-    references = {}
-    for node, owner in owners.items():
-        if not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load):
-            continue
+                if isinstance(target, ast.Name):
+                    definitions[owner, target.id].append(value)
+
+    def sources_for(node):
+        if not isinstance(node, ast.Name):
+            return [node]
+        owner = owners[node]
         while owner is not tree and (owner, node.id) not in bindings:
             owner = owners[owner]
-        value = literals.get((owner, node.id))
-        if value is not None and (value.lineno, value.col_offset) < (node.lineno, node.col_offset):
-            references[node] = value
-    return references, paths
+        key = owner, node.id
+        values = definitions.get(key)
+        if not values or len(values) != bindings[key]:
+            return [node]
+        position = node.lineno, node.col_offset
+        if (values[0].lineno, values[0].col_offset) >= position:
+            return [node]
+        if owner is owners[node] and len(values) > 1:
+            values = [v for v in values if (v.lineno, v.col_offset) < position]
+        if len(values) > 1 and isinstance(values[0], (ast.Constant, ast.Attribute)):
+            first = ast.dump(values[0])
+            if all(ast.dump(v) == first for v in values[1:]):
+                return values[:1]
+        return values
+
+    return sources_for, paths
 
 
 def _python(source: bytes):
     """Keep dynamic expressions distinct so an unchanged binding remains neutral."""
     tree = ast.parse(source)
     result = []
-    references, paths = _python_context(tree)
+    sources_for, paths = _python_context(tree)
 
     def record(name, value, scope=""):
         key = _key(name)
@@ -276,8 +289,11 @@ def _python(source: bytes):
             result.extend(_command_settings(value, scope))
         if key not in SETTINGS:
             return
-        literal = references.get(value, value)
-        if isinstance(literal, ast.Constant):
+        sources = sources_for(value)
+        literal = sources[0]
+        if len(sources) > 1:
+            fact = Setting(key, None, value.lineno, scope, repr([ast.dump(v) for v in sources]))
+        elif isinstance(literal, ast.Constant):
             fact = _literal(key, literal.value, value.lineno, scope)
         elif (isinstance(literal, ast.Attribute) and key in DTYPES
               and _name(literal.value) in {"torch", "np", "numpy", "tl"}):
@@ -291,7 +307,7 @@ def _python(source: bytes):
               and all(isinstance(item, ast.Constant) for item in value.elts)):
             fact = _literal(key, [item.value for item in value.elts], value.lineno, scope)
         else:
-            fact = Setting(key, None, value.lineno, scope, ast.dump(value))
+            fact = Setting(key, None, value.lineno, scope, ast.dump(literal))
         result.append(fact)
 
     replaced_collections = set()
@@ -340,7 +356,7 @@ def _python(source: bytes):
             if name in PRUNING and node.args:
                 record(name, node.args[0], ast.dump(node.func))
             if name in {"quantize_dynamic", "quantize_per_tensor", "quantize_per_channel"}:
-                result.append(Setting("quantization", "true", node.lineno, name))
+                result.append(Setting("quantization", "true", node.lineno, name, name))
             if isinstance(node.func, ast.Attribute):
                 receiver = _name(node.func.value)
                 role = {"weight": "weight_dtype", "weights": "weight_dtype",
@@ -353,18 +369,23 @@ def _python(source: bytes):
                         if kw.arg == "dtype":
                             record(role, kw.value, receiver)
                     if node.args:
-                        arg = references.get(node.args[0], node.args[0])
-                        if ((isinstance(arg, ast.Attribute) and _name(arg.value) == "torch")
-                                or isinstance(arg, ast.Name) and arg.id == "dtype"):
+                        arg = node.args[0]
+                        sources = sources_for(arg)
+                        if (any(isinstance(v, ast.Attribute) and _name(v.value) == "torch"
+                                for v in sources)
+                                or isinstance(arg, ast.Name) and arg.id == "dtype"
+                                and not all(isinstance(v, ast.Constant) for v in sources)):
                             record(role, node.args[0], receiver)
         elif isinstance(node, (ast.List, ast.Tuple)):
             if any(isinstance(elt, ast.Constant) and isinstance(elt.value, str)
                    and elt.value.startswith("-") for elt in node.elts):
                 words = []
                 for elt in node.elts:
-                    literal = references.get(elt, elt)
-                    words.append(str(literal.value) if isinstance(literal, ast.Constant)
-                                 else "$" + ast.dump(elt))
+                    sources = sources_for(elt)
+                    if len(sources) == 1 and isinstance(sources[0], ast.Constant):
+                        words.append(str(sources[0].value))
+                    else:
+                        words.append("$" + repr([ast.dump(v) for v in sources]))
                 result.extend(_arguments(words, node.lineno))
         elif isinstance(node, ast.Subscript) and _name(node.value) in {
             "input_ids", "valid_tokens", "layers", "experts",
@@ -382,7 +403,7 @@ def _python(source: bytes):
                             and isinstance(part.upper.operand, ast.Constant)
                             and type(part.upper.operand.value) is int
                             and part.upper.operand.value > 0):
-                        result.append(Setting(key, "true", node.lineno, role))
+                        result.append(Setting(key, "true", node.lineno, role, ast.dump(part)))
                     else:
                         result.append(Setting(key, None, node.lineno, role, ast.dump(part)))
         if paths[node]:
@@ -405,10 +426,12 @@ def _config(value, scope="", seen=None):
             yield from _arguments(value, 0, scope)
         items = enumerate(value)
     else:
-        if "/env/" in scope and isinstance(value.get("name"), str):
+        parent, _, index = scope.rpartition("/")
+        if (parent.endswith(("/env", "/environment")) and index.isdecimal()
+                and isinstance(value.get("name"), str)):
             name = _key(value["name"])
             if name in SETTINGS:
-                yield _literal(name, value.get("value", "$dynamic"), 0, scope)
+                yield _literal(name, value.get("value", "$dynamic"), 0, parent)
         items = value.items()
     for name, item in items:
         key = _key(str(name))

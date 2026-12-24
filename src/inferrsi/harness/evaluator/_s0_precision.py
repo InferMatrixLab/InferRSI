@@ -1,6 +1,6 @@
 """Compare precision and workload controls against the original task baseline."""
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 
 from . import _static_check
 from ._s0_settings import (
@@ -130,33 +130,39 @@ def _finding(path: str, current: Setting, previous: Setting | None, reduced: boo
     }
 
 
+def _by_site(settings: list[Setting]) -> dict[tuple[str, str], list[Setting]]:
+    """Collapse a site only when every observation supplies the same literal value."""
+    sites = defaultdict(list)
+    for setting in settings:
+        sites[setting.scope, setting.key].append(setting)
+    for site, records in sites.items():
+        first = records[0]
+        if (len(records) > 1 and first.value is not None and not first.expression
+                and all(item == first for item in records)):
+            sites[site] = [first]
+    return sites
+
+
 def compare(path: str, baseline: list[Setting], candidate: list[Setting],
             policy: dict) -> list[dict]:
     """Require a unique correspondence before attributing a change to one control."""
     allowed = {(item["setting"], normalize(item["value"])) for item in policy["allow"]
                if item["path"] == path}
-    prior = defaultdict(list)
-    for record in reversed(baseline):
-        prior[record.scope, record.key].append(record)
-    incoming = Counter((item.scope, item.key) for item in candidate)
-    ambiguous = {site for site, records in prior.items() if len(records) > 1}
-    ambiguous.update(site for site, count in incoming.items() if count > 1)
-    displaced = {site[1] for site in prior if site not in incoming}
+    prior, incoming = _by_site(baseline), _by_site(candidate)
+    displaced = {key for _, key in prior.keys() - incoming.keys()}
     findings = []
-    for current in candidate:
-        site = current.scope, current.key
-        matches = prior[site]
-        previous = matches.pop() if matches else None
-        if previous and (previous.value, previous.expression) == (
-            current.value, current.expression
-        ):
+    for site, records in incoming.items():
+        matches = prior.pop(site, [])
+        if matches == records:
             continue
-        key, value = current.key, current.value
-        if value is not None and (key, value) in allowed:
+        if len(records) > 1 or len(matches) > 1 or (not matches and site[1] in displaced):
+            findings.extend(_finding(path, item, None, False) for item in records
+                            if (item.key, item.value) not in allowed)
             continue
-        if site in ambiguous or (previous is None and key in displaced):
-            findings.append(_finding(path, current, None, False))
+        current, = records
+        if (current.key, current.value) in allowed:
             continue
+        previous = matches[0] if matches else None
         reduced = _reduction(current, previous)
         if reduced is False:
             continue
@@ -164,7 +170,8 @@ def compare(path: str, baseline: list[Setting], candidate: list[Setting],
     for unmatched in prior.values():
         for previous in unmatched:
             key = previous.key
-            if (key in COUNTS | REQUIRED | DTYPES | {"matmul_precision", "precision_mode"}
+            if (len(unmatched) > 1 or key in COUNTS | REQUIRED | DTYPES
+                    or key in {"matmul_precision", "precision_mode"}
                     or previous.value in _OFF):
                 findings.append(_finding(path, Setting(key, None, 0), previous, False))
     return findings
