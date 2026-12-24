@@ -1950,6 +1950,38 @@ def _plain_record(pair, trial, *, optimizer="plain", usage=True):
     return operation(pair, "collect", trial)["trial"]
 
 
+def test_native_report_keeps_both_speedup_directions_neutral_at_the_limit(experiment):
+    config = experiment[0].parent / "config.json"
+    settings = json.loads(config.read_bytes())
+    settings["policy"] = {"metrics": ["speedup"], "tolerances": {"speedup": 0.05}}
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    pair = _optimizer_pair(experiment)
+    for trial in pair[1]["trials"]:
+        identity = trial["id"]
+        if trial["condition"] == "inferrsi":
+            finish(pair, identity, knowledge=True, final_score=2.1)
+        else:
+            agent = _plain_job(pair, identity)
+            (agent / "candidate.py").write_text("FACTOR = 2\n", encoding="utf-8")
+            operation(pair, "grade", identity, "--step", "1", "--description", "Double")
+            _plain_record(pair, identity)
+
+    report = operation(pair, "report")
+    saved = _document(report)
+    for field in ("assessment", "benchmark_metrics", "final_performance"):
+        assert saved[field] == report[field]
+    joint = saved["assessment"]
+    assert joint["conclusion"]["kind"] == "no_gain"
+    assert joint["counts"]["eligible_pairs"] == 1
+    speedup = joint["tasks"][0]["metrics"]["speedup"]
+    final, = saved["final_performance"]["tasks"]
+    assert speedup["paired_factor"] == final["value"] == 1.05
+    assert speedup["direction"] == final["direction"] == 0
+    for name in ("markdown", "html"):
+        body = Path(report["reports"][name]).read_text(encoding="utf-8")
+        assert "Within tolerance" in body and "1.05" in body
+
+
 @pytest.mark.parametrize(("missing", "joint_pairs", "joint_factor"), [
     (None, 2, 0.5**0.5), (1, 1, 0.25), (2, 1, 2.0),
 ])

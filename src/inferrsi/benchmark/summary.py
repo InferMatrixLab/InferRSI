@@ -2,6 +2,8 @@
 
 import math
 import statistics
+import sys
+from fractions import Fraction
 
 POLICY = {
     "metrics_schema_version": 1,
@@ -106,13 +108,33 @@ def single(policy, rounds, final, selected, *, final_verified=False, usage=None,
     return result
 
 
-def _median_ratio(values):
-    ordered = sorted(values)
+def paired_ratio(numerator, denominator) -> Fraction | None:
+    """Keep a validated observation exact until the paired median is known."""
+    ratio = Fraction(numerator) / Fraction(denominator)
+    try:
+        return ratio if not ratio or float(ratio) > 0 else None
+    except OverflowError:
+        return None
+
+
+def median_ratio(ratios) -> float:
+    """Median in log space, using the original operands of the middle pair."""
+    ordered = sorted(ratios)
     middle = len(ordered) // 2
     if len(ordered) % 2:
-        return ordered[middle]
-    a, b = ordered[middle - 1:middle + 1]
-    return math.exp((math.log(a) + math.log(b)) / 2) if a and b else 0.0
+        return float(ordered[middle])
+    # The product can lie outside float range even when both factors fit.
+    product = ordered[middle - 1] * ordered[middle]
+    n, d = product.as_integer_ratio()
+    # Round the root to odd with at least two guard bits, as in Python's
+    # statistics module (https://bugs.python.org/msg407078). Preserve exact
+    # halfway cases and leave the only float rounding to the final division.
+    shift = sys.float_info.mant_dig + 2 + d.bit_length() // 2
+    scaled = n << (2 * shift)
+    root = math.isqrt(scaled // d)
+    if root * root * d != scaled:
+        root |= 1
+    return root / (1 << shift)
 
 
 def comparison(trials, tasks, repeats, policy, *, arms=("on", "off")):
@@ -154,18 +176,19 @@ def comparison(trials, tasks, repeats, policy, *, arms=("on", "off")):
                 if len(pair) == 2:
                     if field == "acceptance_rate_delta_pp":
                         value = 100 * (pair[treatment] - pair[reference])
+                        if not math.isfinite(value):
+                            value = None
                     elif pair[reference] == 0:
                         reasons.append(f"repeat {repeat}: zero_reference_denominator")
                         continue
                     else:
-                        value = pair[treatment] / pair[reference]
-                    if (_number(value, zero=field != "performance_benefit_ratio")
-                            or (field == "acceptance_rate_delta_pp" and math.isfinite(value))):
+                        value = paired_ratio(pair[treatment], pair[reference])
+                    if value is not None:
                         values.append(value)
                     else:
                         reasons.append(f"repeat {repeat}: nonfinite_ratio")
             observed = (statistics.median(values) if field == "acceptance_rate_delta_pp"
-                        else _median_ratio(values)) if values else None
+                        else median_ratio(values)) if values else None
             metrics[field] = {"value": observed if len(values) == repeats and not reasons else None,
                               "observed_only": observed, "planned_pairs": repeats,
                               "eligible_pairs": len(values), "missing_reasons": reasons,
