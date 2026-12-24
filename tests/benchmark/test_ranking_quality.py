@@ -239,10 +239,13 @@ def test_a_missing_bound_is_inconclusive(tmp_path):
     assert split["verdict"] == "INCONCLUSIVE" and split["detail"] == "KeyError: 'max_loss_pct'"
 
 
-@pytest.mark.parametrize("plan", [{"splits": {}}, {"dataset": ""}], ids=str)
-def test_a_plan_without_splits_or_dataset_is_refused(tmp_path, plan):
-    with pytest.raises(ValueError):
-        run(tmp_path, {"a": rows(100)}, {"a": rows(100)}, plan=plan)
+@pytest.mark.parametrize("plan, detail", [
+    ({"splits": {"a": {}}}, "dataset must"), ({"dataset": "", "splits": {"a": {}}}, "dataset must"),
+    ({"dataset": DATASET}, "splits must"), ({"dataset": DATASET, "splits": {}}, "splits must"),
+    ({"dataset": DATASET, "splits": ["a"]}, "splits must")], ids=str)
+def test_a_plan_without_splits_or_dataset_is_refused(plan, detail):
+    with pytest.raises(ValueError, match=detail):
+        assess(plan, {}, {}, {})
 
 
 @pytest.mark.parametrize("bound", [None, {

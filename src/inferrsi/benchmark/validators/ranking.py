@@ -128,18 +128,21 @@ def assess(plan, catalogs, reference, candidate):
 
     A catalog file holds one item per line, with its semantic ID in the first tab-separated
     column. A reference or candidate file holds
-    ``{"conditions": {...}, "rows": [{"id": ..., "targets": [...], "items": [...]}]}``.
+    ``{"conditions": {...}, "rows": [{"id": ..., "targets": [...], "items": [...]}]}``. Both
+    list a row's ``targets`` in the same order.
 
     The plan is the caller's frozen document; nothing here has a default. It holds ``dataset``,
-    ``evaluator_identity`` and ``splits``. Each split holds ``gate``, ``reported``,
-    ``max_loss_pct``, ``rows``, ``items_per_row``, ``conditions``, ``catalog_sha256`` and
-    ``reference_sha256``. A missing or unusable value there makes the split INCONCLUSIVE.
+    ``evaluator_identity`` and ``splits``. Without a dataset name or a split it raises a
+    ValueError. Each split holds ``gate``, ``reported``, ``max_loss_pct``, ``rows``,
+    ``items_per_row``, ``conditions``, ``catalog_sha256`` and ``reference_sha256``. A missing or
+    unusable value there makes the split INCONCLUSIVE.
     ``conditions`` must match in JSON type and value: ``true``, ``1`` and ``1.0`` all differ.
+    ``max_loss_pct`` is the bound for the loss as reported, rounded to 9 decimals.
     """
-    if not isinstance(plan["dataset"], str) or not plan["dataset"]:
+    if not isinstance(plan.get("dataset"), str) or not plan["dataset"]:
         raise ValueError("dataset must name the frozen sample set")
-    if not plan["splits"]:
-        raise ValueError("The plan must name at least one split")
+    if type(plan.get("splits")) is not dict or not plan["splits"]:
+        raise ValueError("splits must be an object with at least one split")
     splits = {}
     for name, split in plan["splits"].items():
         try:
