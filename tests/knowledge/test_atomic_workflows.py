@@ -20,7 +20,7 @@ from tests.knowledge.test_atomic_reader import allow
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/atomic-reader/workflow-domain-v0.3.4.json"
 RELEASE = json.loads(FIXTURE.read_bytes())
 KNOWLEDGE = FIXTURE.parents[3] / "src/inferrsi/knowledge"
-GUIDES = ("cite-check-downstream-pr", "claim-contract", "competitor-scan", "npu-skill-factory")
+GUIDES = ("cite-check-downstream-pr", "claim-contract", "npu-skill-factory")
 LINKED_GUIDES = ("draft-acceptance-issue", "repository-evolution-analysis", "rsi-evidence",
                  "skill-evolution-playbook")
 LIBRARY = "src/inferrsi/knowledge/data/skill_library/"

@@ -1,4 +1,4 @@
-"""Compare six installed planning Skills with their frozen v0.3.4 public reads."""
+"""Compare the installed planning Skills with their frozen v0.3.4 public reads."""
 
 import json
 import shutil
@@ -25,7 +25,12 @@ from tests.knowledge.test_atomic_casebooks import (
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, file_bytes, make_author_root
 from tests.knowledge.test_atomic_reader import allow
 
-RELEASED = json.loads((FIXTURES / "planning-playbooks-v0.3.4.json").read_bytes())
+RETIRED = frozenset({"assess-split-backward-schedule", "plan-activation-residency"})
+RELEASED = {
+    name: row for name, row in json.loads(
+        (FIXTURES / "planning-playbooks-v0.3.4.json").read_bytes()
+    ).items() if name not in RETIRED
+}
 LIBRARY = "src/inferrsi/knowledge/data/skill_library"
 
 

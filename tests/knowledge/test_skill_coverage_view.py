@@ -268,7 +268,7 @@ def test_declared_workflow_conditions_reach_the_rows():
     rows, _, _, _, _ = coverage.collect(PROJECT)
     by_id = {row["id"]: row for row in rows}
     for name in (
-        "cite-check-downstream-pr", "claim-contract", "competitor-scan",
+        "cite-check-downstream-pr", "claim-contract",
         "draft-acceptance-issue", "rsi-evidence", "npu-skill-factory",
     ):
         assert name in by_id, f"{name} is not registered at this revision"
