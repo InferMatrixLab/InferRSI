@@ -1,20 +1,25 @@
 """The optional predictors may consume private data only within their frozen scope."""
 
 import json
+import os
+import sys
 import time
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from mindie_screening import account, prepare
 
 from inferrsi.harness.executor import artifact_sandbox
 from inferrsi.harness.executor.serving import _mindie as screening
+from inferrsi.harness.executor.serving import _mindie_sim
 
 
 @pytest.fixture
 def task(tmp_path, monkeypatch):
-    conditions = {"runtime": "CANN", "model": "example", "effective_config": {
+    conditions = {"runtime": "CANN", "model": "example", "precision": "bf16", "effective_config": {
         "soc": "Ascend910_9362", "lease": "0", "trace": "capture://test",
-        "operator": "rmsnorm", "driver": "fixture",
+        "operator": "rmsnorm", "driver": "fixture", "cann": "9.2.1",
     }}
     settings = {"protocol_id": "ascend-hotspot-cold-v2", "conditions": conditions,
                 "verify_cold_operator": True, "cold_device_lease": "0"}
@@ -80,6 +85,7 @@ def test_profiler_requires_a_unique_compatible_capture(task):
            "occurrence_key": [0, 1, 0, "rmsnorm"], "obs_duration_us": 9, "pred_duration_us": 7}
     report = {"outcome": "succeeded", "payload": {
         "sku_id": case["sku"], "capture_uri": "capture://test", "layer1_ops": [row],
+        "driver_version": "fixture",
         "schema_version": "mindie-profiler.reconciliation-report/3",
         "disjoint_from_fit_lineage": True}}
     policy = prepare.prepare(settings, case, report=report)
@@ -87,6 +93,10 @@ def test_profiler_requires_a_unique_compatible_capture(task):
     assert not policy.get("short_measurement")
     settings["mindie_screening"] = dict(policy, short_measurement=True)
     screening.validate(settings)
+    del report["payload"]["driver_version"]
+    with pytest.raises(ValueError, match="Profiler"):
+        prepare.prepare(settings, case, report=report)
+    report["payload"]["driver_version"] = "fixture"
     report["payload"]["layer1_ops"].append(row)
     with pytest.raises(ValueError, match="single selected"):
         prepare.prepare(settings, case, report=report)
@@ -124,12 +134,20 @@ def test_no_advice_on_unverified_work(task, tmp_path, monkeypatch, batches, reas
 @pytest.mark.parametrize("condition,reason", [
     ("hot", "hot_switch"), ("gpu", "deployment_changed"),
     ("parallel", "deployment_changed"), ("model", "deployment_changed"),
+    ("unknown-input", "deployment_changed"), ("missing_soc", "deployment_changed"),
+    ("quantization", "deployment_changed"), ("kv_cache_dtype", "deployment_changed"),
     ("no_history", "insufficient_budget"), ("over_budget", "insufficient_budget"),
 ])
 def test_skip_before_dispatch(task, tmp_path, monkeypatch, condition, reason):
     plan, pending, policy, _ = task
     if condition == "gpu":
         pending["conditions"]["runtime"] = "CUDA"
+    if condition == "unknown-input":
+        pending["conditions"]["runtime"] = condition
+    if condition == "missing_soc":
+        del pending["conditions"]["effective_config"]["soc"]
+    if condition in ("quantization", "kv_cache_dtype"):
+        pending["conditions"]["effective_config"][condition] = "int8"
     if condition == "parallel":
         pending["conditions"]["effective_config"]["hardware_profile"] = {"parallelism": {"tp": 2}}
     if condition == "model":
@@ -165,6 +183,112 @@ def test_early_exit_reports_actual_preparation_cost(task, tmp_path):
     assert row["over_budget"] and row["actual_share_seconds"] == 15
     screening.begin(tmp_path, plan, dict(pending, attempt_id="second"), ["R1_kernel"])
     assert all(row["actual_share_seconds"] == 7.5 for row in account.costs(tmp_path))
+
+
+def test_full_history_includes_unselected_and_separates_deployments(task, tmp_path):
+    _, pending, policy, _ = task
+    policy.update(history={}, preparation_seconds=0)
+    screening.record_full_run(tmp_path, pending["parent"], "cold", 100, 40)
+    for i in range(3):
+        run = dict(pending, attempt_id=str(i))
+        screening.record_full_run(tmp_path, run, "cold", 20, 10)
+    screening.record_full_run(tmp_path, dict(pending, attempt_id="warm"), "warm", 5, 2)
+    assert screening._budget(tmp_path, pending, policy, "cold") == 2
+    assert screening._budget(tmp_path, pending, policy, "warm") == 0.5
+    changed = dict(pending, conditions=dict(pending["conditions"], model="other"))
+    assert screening._budget(tmp_path, changed, policy, "cold") == 0
+
+
+def test_no_history_defers_missing_costs_and_keeps_zero_use_bill(task, tmp_path, monkeypatch):
+    plan, pending, policy, case = task
+    monkeypatch.setattr(prepare, "predict", lambda *_: pytest.fail("unbounded setup"))
+    case.pop("history")
+    deferred = prepare.prepare(plan["evaluation_settings"], case)
+    assert deferred["table"] == [] and deferred["deferred"]["steps"] == case["steps"]
+    assert prepare.prepare(plan["evaluation_settings"], case, cached=policy)["table"]
+    policy.update(history={"cold": [0.3]}, preparation_seconds=2)
+    screening.begin(tmp_path, plan, pending, ["R1_kernel"])
+    row, = account.costs(tmp_path)
+    assert row["consumers"] == 0 and row["unamortized_seconds"] == 2
+    assert row["over_budget"]
+
+
+def test_only_baseline_prepares_deferred_table(task, tmp_path, monkeypatch):
+    plan, pending, policy, case = task
+    settings = plan["evaluation_settings"]
+    case.pop("history")
+    settings["mindie_screening"] = deferred = prepare.prepare(settings, case)
+    screening.validate(settings)
+    worker = Mock(return_value={"table": policy["table"]})
+    monkeypatch.setattr(screening, "_prepare_missing", worker)
+    for attempt in (pending["parent"], pending["parent"], dict(pending, kind="round")):
+        screening.record_full_run(tmp_path, attempt, "cold", 20, 10,
+                                  policy=deferred, deadline=time.time() + 30)
+    worker.assert_called_once()
+    screening.begin(tmp_path, plan, pending, ["R1_kernel"])
+    assert read(tmp_path, "s1")["s1"]["step"] == policy["table"][0]
+
+
+def test_resolved_precision_must_match_the_requested_deployment(task):
+    plan, _, policy, _ = task
+    plan["evaluation_settings"]["conditions"]["precision"] = "fp32"
+    sim = Mock()
+    sim.resolve_scenario.return_value = SimpleNamespace(
+        hardware=SimpleNamespace(sku="Ascend910_9362", num_devices=1),
+        model_spec=SimpleNamespace(name="example"),
+        parallel=SimpleNamespace(tp=1, world_size=1, dp=1, pp=1),
+        quant=SimpleNamespace(quant_method="bf16", weight_dtype="bf16",
+                              activation_dtype="bf16", kv_cache_dtype="bf16"),
+    )
+    with pytest.raises(ValueError, match="different deployment"):
+        _mindie_sim.resolve(sim, policy["identity"])
+    sim.OptimizationSpec.assert_called_once_with(quant="fp32", kv_cache_dtype="fp32")
+    sim.RuntimeEnv.assert_called_once_with(cann_version="9.2.1")
+
+
+@pytest.mark.parametrize("active", [True, False])
+def test_s3_supervisor_interrupts_slow_child_and_requires_release(task, tmp_path, active):
+    plan, pending, _, _ = task
+    plan["python"] = sys.executable
+    protocol = tmp_path / "frozen/protocol"
+    protocol.mkdir(parents=True)
+    (protocol / "kernel.py").write_text(
+        "import os, pathlib, time\n"
+        "root = pathlib.Path(os.environ['INFERRSI_RESULT_PATH']).parent\n"
+        f"if {active}: (root / 'device-active').touch()\n"
+        "(root / 'started').touch()\ntime.sleep(10)\n(root / 'finished').touch()\n"
+    )
+    job = {"parent_s": 0.001}
+
+    def run():
+        return screening._dispatch(tmp_path, plan, pending, job, time.monotonic() + 0.6,
+                                   os.environ.copy(), None)
+
+    if active:
+        with pytest.raises(screening.UnverifiedDevice):
+            run()
+        with pytest.raises(screening.UnverifiedDevice):
+            screening.short_measurement(tmp_path, plan, pending, leased=True,
+                                        deadline=time.monotonic() + 5)
+    else:
+        assert run()["reason"] == "timeout"
+    worker = tmp_path / ".private/mindie/first/worker"
+    assert (worker / "started").exists() and not (worker / "finished").exists()
+
+
+def test_s3_advisory_storage_fault_preserves_s2(task, tmp_path, monkeypatch):
+    plan, pending, policy, _ = task
+    policy.update(short_measurement=True, hotspot={"operator": "rmsnorm"})
+    pending["kind"] = "round"
+    screening.begin(tmp_path, plan, pending, ["R1_kernel"])
+    call = Mock(return_value={"status": "completed"})
+    monkeypatch.setattr(screening, "_dispatch", call)
+    monkeypatch.setattr(screening, "durable_write_json", Mock(side_effect=OSError("storage")))
+    record = {"steps": [{"id": "precheck", "status": "completed"}]}
+    attempt = screening.Attempt(tmp_path, plan, pending, None)
+    attempt.prechecked(True, True, time.monotonic() + 10, {}, None, record)
+    call.assert_called_once()
+    assert record == {"steps": [{"id": "precheck", "status": "completed"}]}
 
 
 @pytest.mark.parametrize("missing", ["lease", "parent", "time", "scope"])

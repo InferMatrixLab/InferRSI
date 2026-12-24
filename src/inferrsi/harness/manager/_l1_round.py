@@ -71,19 +71,28 @@ def load(root, plan, pending):
     return admitted, record, handoff
 
 
+def predict(root, plan, pending, handoff):
+    """Hold only the per-attempt scanner lock while the CPU sandbox is active."""
+    if (plan.get("candidate_pre_check") != "multistage"
+            or "mindie_screening" not in plan.get("evaluation_settings", {})
+            or not handoff or handoff.get("cancel")):
+        return
+    from ..executor.serving import _mindie
+
+    now = time.time()
+    directory = service_io.safe_path(root, pending["path"])
+    if (_mindie.defer_to_box(root, plan)
+            or sr.cancellation_at(directory, pending["attempt_id"]) is not None):
+        return
+    admitted = sr.admit_handoff(pending, handoff, now=now)
+    if admitted.get("l1_plan") and admitted["action"] in ("run_probes", "settle"):
+        _mindie.begin(root, plan, pending, admitted["l1_plan"]["matched_buckets"],
+                      box=bool(plan.get("box_round")), before=pending[sr.PRE_CHECK]["deadline"])
+
+
 def freeze(root, plan, pending, handoff, now):
     admitted, record, original = _derive(root, plan, pending, now)
     timing.match(handoff, original, "handoff")
-    if (plan.get("candidate_pre_check") == "multistage"
-            and "mindie_screening" in plan.get("evaluation_settings", {})):
-        from ..executor.serving import _mindie
-
-        if not _mindie.defer_to_box(root, plan):
-            _mindie.begin(root, plan, pending, admitted["l1_plan"]["matched_buckets"],
-                          box=bool(plan.get("box_round")))
-            s2_at = time.time()
-            if admitted["action"] == "run_probes" and now <= s2_at < record["outer_deadline"]:
-                admitted, record, original = _derive(root, plan, pending, now, s2_at=s2_at)
     _publish(root, pending["attempt_id"], "admission", record)
     return admitted, record, original
 

@@ -68,6 +68,13 @@ def execute_service_attempt(
         raise ValueError("Cold device precheck requires an independent service")
     if device and device_lease is None:
         raise ValueError("Cold device precheck requires a manager-provided lease")
+    advisory = None
+    if (plan.get("candidate_pre_check") == "multistage"
+            and "mindie_screening" in plan["evaluation_settings"]
+            and pending["kind"] in ("round", "baseline")):
+        from . import _mindie
+
+        advisory = _mindie.Attempt(root, plan, pending, managed_search)
     with ExitStack() as stack:
         proof = None
 
@@ -82,16 +89,18 @@ def execute_service_attempt(
             root, directory, plan, pending, deadline, final_baseline=final_baseline,
             managed_search=managed_search, cancellation=cancellation, before_runtime=before_runtime,
             resident_cold=resident_cold, progress=progress, device=device,
-            acquire=acquire if defer else None,
+            acquire=acquire if defer else None, advisory=advisory,
         )
         if proof is not None and result["cleanup_verified"] is True:
             proof.confirm_cleanup()
-        return result
+    if advisory:
+        advisory.finish(result, deadline)
+    return result
 
 
 def _execute_stages(
     root, directory, plan, pending, deadline, *, final_baseline, managed_search, cancellation,
-    before_runtime, resident_cold, progress, device, acquire=None,
+    before_runtime, resident_cold, progress, device, acquire=None, advisory=None,
 ):
     searching = pending.get("kind") == "search"
     formal = bool(plan.get("box_round")) and pending["kind"] == "round"
@@ -115,14 +124,6 @@ def _execute_stages(
     coverage = service_evidence.coverage_enabled(settings)
     conditions = pending["conditions"]
     config = conditions["effective_config"]
-    advisory = (plan.get("candidate_pre_check") == "multistage"
-                and "mindie_screening" in settings and pending["kind"] in ("round", "baseline"))
-    if advisory:
-        from . import _mindie
-
-        hot = managed_search is not None and managed_search.reused
-        startup = _mindie.startup(root, managed_search is not None) if not hot else "hot"
-        service_start = steady_start = cleaned_at = None
     source = directory / "candidate"
     workspace = (
         managed_search.directory / "launch/workspace" if resident_cold else directory / "workspace"
@@ -143,7 +144,6 @@ def _execute_stages(
     values = service_evidence.command_values(root, directory, plan, workspace, receipt)
     environment = runtime_environment()
     environment.pop("INFERRSI_COLD_DEVICE", None)
-    environment.pop("INFERRSI_MINDIE_SHORT_MEASUREMENT", None)
     if device:
         environment["INFERRSI_COLD_DEVICE"] = device
     environment.pop("INFERRSI_BOX_SERVICE", None)
@@ -294,8 +294,6 @@ def _execute_stages(
         else:
             scope = None
         stage_environment = environment
-        if name == "precheck" and short_job:
-            stage_environment = {**environment, "INFERRSI_MINDIE_SHORT_MEASUREMENT": short_job}
         if scope is not None:
             stage_environment = {**environment, "INFERRSI_BOX_STAGE": scope[0]}
         if s4_context is not None:
@@ -986,18 +984,11 @@ def _execute_stages(
             if time.monotonic() >= end or (cancellation and cancellation.is_set()):
                 raise TimeoutError("No budget for device precheck")
             acquire()
-        short_job = None
-        if advisory and pending["kind"] == "round" and not hot:
-            short_job = _mindie.short_measurement(
-                root, plan, pending, leased=bool(device and acquire),
-                deadline=min(end, time.monotonic() + sampling["stage_timeout_seconds"]),
-            )
-        try:
-            precheck = stage("precheck", bound=False)
-        finally:
-            if short_job:
-                _mindie.finish_precheck(root, pending)
+        precheck = stage("precheck", bound=False)
         continuation = service_evidence.coverage_dispatch(settings, precheck, expected)
+        if advisory:
+            advisory.prechecked(not continuation and precheck.get("passed") is True,
+                                bool(device and acquire), end, environment, cancellation, record)
         if continuation:
             check_coverage_budget()
             durable_write_json(dispatch, continuation, exclusive=True)
@@ -1027,7 +1018,7 @@ def _execute_stages(
                 progress.enter("installing")
             service_step = {"id": "service", "status": "running", "started_at": time.time()}
             if advisory:
-                service_start = time.monotonic()
+                advisory.service = time.monotonic()
             record["steps"].append(service_step)
             save()
             service_argv = [*plan["evaluation_prefix"], *command(settings["commands"]["service"])]
@@ -1069,7 +1060,7 @@ def _execute_stages(
                 try:
                     ready = stage("ready")
                     if advisory:
-                        steady_start = time.monotonic()
+                        advisory.ready = time.monotonic()
                     loaded_revision = (
                         managed_search.loaded_revision if managed_search else expected["revision"]
                     )
@@ -1158,8 +1149,8 @@ def _execute_stages(
                 )
                 if not record["cleanup_verified"]:
                     raise ValueError(record.get("cleanup_error") or "Service cleanup is unverified")
-            if advisory:
-                cleaned_at = time.monotonic()
+            if advisory and quality_ok:
+                advisory.cleaned = time.monotonic()
             if prepared_profile is not None:
                 try:
                     if wrapped:
@@ -1252,15 +1243,5 @@ def _execute_stages(
         profile=profile,
         elapsed_seconds=time.monotonic() - started,
     )
-    if advisory and record["cleanup_verified"] is True:
-        if hot:
-            box = record["box"]
-            if not (box.get("restart_required") or box.get("startup_unsupported")):
-                _mindie.begin(root, plan, pending, [], hot=True)
-        elif measured and steady_start and quality_ok and cleaned_at:
-            # The optional diagnostic runs after quality and before service cleanup.
-            finished = cleaned_at - record.get("capture", {}).get("elapsed_seconds", 0)
-            _mindie.record_full_run(root, pending, startup, finished - service_start,
-                                    finished - steady_start)
     save()
     return record

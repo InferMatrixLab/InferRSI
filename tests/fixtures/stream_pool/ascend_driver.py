@@ -10,6 +10,10 @@ class CleanupError(RuntimeError):
     pass
 
 
+def software_versions():
+    return "test", "test"
+
+
 @contextmanager
 def load(image, config):
     service = sys.argv[1] == "service"

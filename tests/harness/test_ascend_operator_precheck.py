@@ -498,12 +498,14 @@ def cold(campaign, tmp_path, monkeypatch, request):
     directory = tmp_path / "prepared"
     data = profile()
     operator = getattr(request, "param", "rmsnorm")
-    advisory = operator in ("mindie", "cpu_only")
+    advisory = operator in ("mindie", "cpu_only", "stale_stack")
     if operator == "multistage" or advisory:
         campaign["start"].extend(["--candidate-pre-check", "multistage"])
         operator = "rmsnorm"
     if advisory:
         data["soc"] = "Ascend910_9362"
+        if request.param == "stale_stack":
+            data["driver"] = "other"
     data["hotspots"][1]["operator"] = operator
     data["visible_device"] = "0"
     policy = prepare_ascend.prepare(directory, data, campaign["repo"] / "hotspot.cpp", compiler)
@@ -513,9 +515,10 @@ def cold(campaign, tmp_path, monkeypatch, request):
                          "protocol_id": policy["protocol_id"],
                          "model": "synthetic", "sku": "Ascend910_9362", "tp": 1},
             "reuse": 10, "preparation_seconds": 1.0, "noise": 0.01,
-            "history": {"cold": [100, 101]}, "short_measurement": request.param == "mindie",
+            "history": {"cold": [100, 101]}, "short_measurement": request.param != "cpu_only",
             "table": [{"phase": "decode", "ms": 1, "lengths": [1], "prefix": 0}],
             "hotspot": {"trace": data["trace"], "operator": operator,
+                        "driver": data["driver"], "cann": data["cann"],
                         "sku": data["soc"], "occurrence": [0, 1, 0, operator],
                         "predicted_us": 5, "observed_us": 6},
         }
@@ -532,7 +535,7 @@ def cold(campaign, tmp_path, monkeypatch, request):
     return campaign
 
 
-@pytest.mark.parametrize("cold", ["mindie", "cpu_only"], indirect=True)
+@pytest.mark.parametrize("cold", ["mindie", "cpu_only", "stale_stack"], indirect=True)
 def test_private_mindie_short_measurement(cold, request):
     from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
 
@@ -552,13 +555,16 @@ def test_private_mindie_short_measurement(cold, request):
     assert (baseline / "reference.json").is_file()
     assert not (baseline / "s1.json").exists() and not (baseline / "s3.json").exists()
     third = json.loads((private / "s3.json").read_bytes())
-    if request.node.callspec.params["cold"] == "mindie":
+    mode = request.node.callspec.params["cold"]
+    if mode == "mindie":
         assert third["samples_s"] == [1, 1, 1]
         assert third["parent_s"] == 2 and third["relative_change"] == -0.5
         assert third["advice"] == "improvement"
     else:
         assert third["status"] == "skipped"
-        assert third["reason"] == "short_measurement_not_authorized"
+        assert third["reason"] == (
+            "short_measurement_not_authorized" if mode == "cpu_only" else "unverified_software"
+        )
     assert (private / "reference.json").exists()
     before = (private / "s3.json").stat().st_mtime_ns
     replay = replay_screening_attempt_evidence(cold["root"], row["path"])

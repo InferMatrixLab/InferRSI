@@ -1962,6 +1962,7 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
                 inputs, l0_deadline, root / observed["path"] / "static-cancellation.json",
                 options=options,
             )
+            l1_round.predict(root, plan, scan_pending, handoff)
             static_round.persist_l0_handoff(root, scan_pending, handoff)
             with _reacquire_session(root, lock_deadline):
                 plan, state = _control(root)

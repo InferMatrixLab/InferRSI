@@ -2,7 +2,10 @@
 
 import argparse
 import json
-import math
+import os
+import subprocess
+import sys
+import tempfile
 import time
 from importlib.metadata import version
 from pathlib import Path
@@ -10,29 +13,19 @@ from statistics import median
 
 
 def predict(case):
-    from mindie_agent import sim
-
-    spec = sim.SimulationSpec(
-        model=case["model"], admission_tier="structural_probe",
-        hardware=sim.HardwareTarget(sku=case["sku"], num_devices=case["tp"]),
-        parallel=sim.ParallelSpec(tp=case["tp"]),
-    )
-    scenario = sim.resolve_scenario(spec)
-    for shape in case["steps"]:
-        lengths = tuple(shape["lengths"])
-        prefix = shape.get("prefix", 0)
-        if shape["phase"] == "prefill":
-            request = sim.PrefillRequest(bs=len(lengths), prompt_len=max(lengths),
-                                         prompt_lens=lengths, prefix_len=prefix)
-        elif shape["phase"] == "decode":
-            request = sim.DecodeRequest(bs=len(lengths), ctx=max(lengths),
-                                        context_lens=lengths, kv_hit_tokens=prefix)
-        else:
-            raise ValueError("Expected prefill or decode")
-        step = sim.predict(sim.resolve_step(scenario, request))
-        yield {"phase": shape["phase"], "lengths": list(lengths), "prefix": prefix,
-               "ms": step.span_ms, "bottleneck": step.dominant_bottleneck,
-               "calibration": step.calibration.status}
+    """Bound SDK startup and the complete batch with a single wall-clock timeout."""
+    serving = Path(__file__).resolve().parents[2] / "src/inferrsi/harness/executor/serving"
+    worker = serving / "_mindie_sim.py"
+    with tempfile.TemporaryDirectory() as work:
+        job = Path(work) / "job.json"
+        output = Path(work) / "table.json"
+        job.write_text(json.dumps(case), encoding="utf-8")
+        subprocess.run([sys.executable, "-I", "-B", worker, job, output], check=True,
+                       env=dict(os.environ, CUDA_VISIBLE_DEVICES="", ASCEND_RT_VISIBLE_DEVICES=""),
+                       timeout=case["budget_seconds"], stderr=subprocess.PIPE)
+        result = json.loads(output.read_bytes())
+        case["cpu_seconds"] = result["cpu_seconds"]
+        return result["table"]
 
 
 def hotspot(report, config, sku):
@@ -41,7 +34,7 @@ def hotspot(report, config, sku):
     if (report["outcome"] != "succeeded" or report.get("is_error")
             or payload["sku_id"] != sku or payload.get("alignment_inconsistent")
             or payload.get("disjoint_from_fit_lineage") is not True
-            or payload.get("driver_version") not in (None, config["driver"])
+            or payload.get("driver_version") != config["driver"]
             or not payload["schema_version"].startswith("mindie-profiler.reconciliation-report/")
             or payload["capture_uri"] != config["trace"]):
         raise ValueError("Profiler report does not match the frozen capture and SKU")
@@ -52,7 +45,8 @@ def hotspot(report, config, sku):
     row = rows[0]
     return {"operator": config["operator"], "observed_us": row["obs_duration_us"],
             "predicted_us": row["pred_duration_us"], "trace": config["trace"],
-            "occurrence": row["occurrence_key"], "sku": sku}
+            "occurrence": row["occurrence_key"], "sku": sku,
+            "driver": config["driver"], "cann": config["cann"]}
 
 
 def _key(row):
@@ -69,7 +63,7 @@ def prepare(settings, case, *, report=None, cached=None):
     if (not target["sku"].startswith("Ascend") or not case["steps"]
             or type(case["reuse"]) is not int or case["reuse"] < 1):
         raise ValueError("Expected an Ascend target, at least one step and positive reuse")
-    identity = dict(target, conditions=conditions, protocol_id=settings["protocol_id"],
+    identity = dict(target, schema=2, conditions=conditions, protocol_id=settings["protocol_id"],
                     version=version("mindie-agent"))
     shapes = {_key(shape): shape for shape in case["steps"]}
     rows = {}
@@ -77,20 +71,29 @@ def prepare(settings, case, *, report=None, cached=None):
         rows = {_key(row): row for row in cached["table"] if _key(row) in shapes}
     history = case.get("history", {})
     times = [median(values) for values in history.values() if values]
-    limit = min(times) * case["reuse"] / 10 if times else math.inf
     missing = [s for key, s in shapes.items() if key not in rows]
     estimate = case.get("estimate_seconds", 0)
-    if missing and estimate < limit:
-        for count, row in enumerate(predict(dict(case, steps=missing)), 1):
-            rows[_key(row)] = row
-            elapsed = time.monotonic() - started
-            if elapsed + max(estimate, elapsed / count) >= limit:
-                break
-    table = [rows[k] for k in shapes if k in rows]
-    if not table:
+    prepared = dict(identity=identity, reuse=case["reuse"], history=history, noise=case["noise"])
+    job = dict(identity=identity, steps=missing)
+    if missing and not times:
+        prepared["deferred"] = dict(python=sys.executable, steps=missing,
+                                    estimate_seconds=estimate)
+    elif missing:
+        limit = min(times) * case["reuse"] / 10 - (time.monotonic() - started)
+        if estimate < limit:
+            job["budget_seconds"] = limit
+            if estimate:
+                job["steps"] = missing[:int(limit / estimate)]
+            try:
+                for row in predict(job):
+                    rows[_key(row)] = row
+            except subprocess.TimeoutExpired:
+                prepared["unavailable"] = "preparation_timeout"
+            except subprocess.CalledProcessError:
+                prepared["unavailable"] = "simulation_unavailable"
+    prepared["table"] = [rows[k] for k in shapes if k in rows]
+    if not prepared["table"] and "deferred" not in prepared and "unavailable" not in prepared:
         raise ValueError("No prepared step fits the budget. Reuse a compatible table.")
-    prepared = dict(identity=identity, table=table, reuse=case["reuse"],
-                    history=history, noise=case["noise"])
     if "window" in case:
         prepared["window"] = case["window"]
     if report is not None:
@@ -98,7 +101,7 @@ def prepare(settings, case, *, report=None, cached=None):
             raise ValueError("S3 requires the single-device Ascend hotspot protocol")
         prepared["hotspot"] = hotspot(report, config, target["sku"])
     prepared["preparation_seconds"] = time.monotonic() - started
-    prepared["cpu_seconds"] = time.process_time() - cpu
+    prepared["cpu_seconds"] = time.process_time() - cpu + job.get("cpu_seconds", 0)
     return prepared
 
 
