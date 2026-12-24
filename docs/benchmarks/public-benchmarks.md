@@ -164,12 +164,16 @@ Check `trial_checks_passed` separately from the upstream grade. Before the job
 starts, the controller takes `accuracy_rule` from the compiled scoring
 configuration after applying the Modal overlay. It retains only `center`,
 `tolerance` and `comparison` in the private job record and subsequent receipt.
-An omitted comparison becomes `two_sided` at collection. An unusable gate
-leaves a null rule without changing dispatch.
+Only an omitted comparison [defaults to `two_sided`](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/infer_verifier.py#L323-L328).
+An explicit JSON `null` is invalid. An unusable gate leaves a null rule
+without changing dispatch. [Video calibration](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/harbor_envs/modal/video_calibration.py#L5-L18)
+can change the gate's reference data and source while preserving the rule.
 
 For a graded trial, Benchmark checks that the accuracy in `gate-result.json`,
 `benchmark-summary.json` and `reward.json` agrees and is a number in [0, 1].
-It replays the [pinned verifier](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/infer_verifier.py#L239-L245)
+Keep the original JSON precision. The upstream driver [reads the saved summary](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/infer_verifier.py#L1129-L1142)
+for scoring. Rounding a displayed value can change a decision at a limit.
+Benchmark replays the [pinned verifier](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/infer_verifier.py#L239-L245)
 using `accuracy >= center - tolerance` for `lower_bound` and
 `abs(accuracy - center) <= tolerance` for `two_sided`. A genuine veto can
 still yield a verified zero.

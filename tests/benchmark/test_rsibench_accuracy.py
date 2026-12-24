@@ -256,3 +256,25 @@ def test_controller_records_effective_gate_without_changing_dispatch(
     receipt = json.loads((tmp_path / "receipt.json").read_bytes())
     assert receipt["accuracy_rule"] == expected
     assert "SYNTHETIC_PRIVATE_GATE" not in json.dumps(receipt)
+
+
+@pytest.mark.parametrize("step", [False, True])
+def test_video_gate_replays_saved_accuracy_after_calibration(worker, tmp_path, step):
+    trial, folder, receipt, calls = make_trial(tmp_path, "infer-wan2p2ti2v-5b", step)
+    gate = dict(kind="video-reference", center=1.0, tolerance=0.0, data="original")
+    calibrated = dict(gate, data="replacement", source="SYNTHETIC_PRIVATE_GATE")
+    rule = worker._accuracy_rule({"gate": calibrated})
+    assert rule == worker._accuracy_rule({"gate": gate}) == dict(
+        center=1.0, tolerance=0.0, comparison="two_sided",
+    )
+    receipt["accuracy_rule"] = rule
+    path = folder / "verifier"
+    # The two values display identically but only one passes the exact video gate.
+    for accuracy in (1.0, math.nextafter(1.0, 0.0)):
+        record_accuracy(path, accuracy)
+        receipt["files"] = evidence.fingerprints(trial)
+        row = evidence.inspect_trial(trial, receipt, calls)
+        if accuracy == 1.0:
+            assert row["trial_checks_passed"]
+        else:
+            _assert_unverified(row, "accuracy_gate_mismatch")
