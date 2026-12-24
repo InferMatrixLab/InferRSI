@@ -191,8 +191,8 @@ with conditional denominators. Preserve worse metrics and per-task regressions;
 a shared task budget alone does not prove equal total cost. An unresolved source
 protocol/denominator mismatch stays unresolved.
 
-[Paper-method comparison](../../../workflows/maintenance/npu-skill-factory/references/papers-20261015/COMPARISON.md)
-and [protocol details](../../../workflows/maintenance/npu-skill-factory/references/papers-20261015/references/protocol-details.md)
+[Paper-method comparison](../../../workflows/maintenance/skill-evolution-playbook/references/papers-20261015/COMPARISON.md)
+and [protocol details](../../../workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/protocol-details.md)
 provide the reviewed evidence; neither upstream scores nor local packaging checks
 promote an InferRSI candidate. For performance predictions, distinguish physical
 bounds, observed envelopes, simulator predictions and measured application results

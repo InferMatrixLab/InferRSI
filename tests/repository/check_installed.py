@@ -354,11 +354,6 @@ def check_legacy_knowledge(checkout):
     assert not resource(
         "data/skill_library/systems/engines/vllm-ascend/references/history-inventory.json"
     ).is_file()
-    indexed = KnowledgeReader().read("inferrsi.ascend.skills.ascend_operator_profiling")
-    assert (
-        "data/skill_library/systems/platforms/ascend/ascend-operator-profiling/SKILL.md"
-        in indexed.content
-    )
     video_diffusion = KnowledgeReader().read(
         "inferrsi.ascend.skills.ascend_video_diffusion_optimization"
     )
@@ -370,9 +365,12 @@ def check_legacy_knowledge(checkout):
         "data/skill_library/casebooks/inference/inference-optimization-casebook/"
         "cases/admission-drain-occupancy.md"
     )
-    assert case_path in indexed.content
-    assert indexed.dependencies
-    assert json.loads(indexed.content["record.json"])["skill_metadata"]["license"] == "UNKNOWN"
+    assert case_path in video_diffusion.content
+    assert video_diffusion.dependencies
+    assert (
+        json.loads(video_diffusion.content["record.json"])["skill_metadata"]["name"]
+        == "ascend-video-diffusion-optimization"
+    )
     h3_identity = "inferrsi.common.skills.audit_h3_runtime_residency"
     h3_bundle = KnowledgeReader().read(h3_identity)
     h3_prefix = "data/skill_library/systems/engines/h3-c/audit-h3-runtime-residency/"
@@ -723,8 +721,8 @@ def check_legacy_knowledge(checkout):
     ).is_file()
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
-        assert main(["skills", "show", "ascend-operator-profiling"]) == 0
-    assert json.loads(output.getvalue())["name"] == "ascend-operator-profiling"
+        assert main(["skills", "show", "ascend-performance-analysis"]) == 0
+    assert json.loads(output.getvalue())["name"] == "ascend-performance-analysis"
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         assert main(["skills", "resource", "audit-h3-runtime-residency",

@@ -354,7 +354,7 @@ This is directory-based access, not verbatim insertion of the skill body.
 
 ### Paper claims and version boundary
 
-The [existing Learning to Commit paper ledger](../../maintenance/npu-skill-factory/references/papers-20261015/references/learning-to-commit.md)
+The [existing Learning to Commit paper ledger](../../maintenance/skill-evolution-playbook/references/papers-20261015/references/learning-to-commit.md)
 records the v1 method, author-reported pilot outcomes and limitations. Those
 paper claims are separate from the public-code observations above; this source
 reconciliation does not reproduce them or establish paper-to-code equivalence.
@@ -393,8 +393,8 @@ rule. Revise or retire lessons when later accepted evidence contradicts them.
 Freeze adaptation inputs before future-task evaluation; audit issue synthesis and
 source access independently. Report correctness, localization, patch size, style
 and resource use separately. The
-[Learning to Commit paper ledger](../../maintenance/npu-skill-factory/references/papers-20261015/references/learning-to-commit.md)
-and [convention-expiry counterexample](../../maintenance/npu-skill-factory/references/papers-20261015/cases/methodology-counterexamples.md#e-c2--better-repository-familiarity-can-produce-unnecessary-caution)
+[Learning to Commit paper ledger](../../maintenance/skill-evolution-playbook/references/papers-20261015/references/learning-to-commit.md)
+and [convention-expiry counterexample](../../maintenance/skill-evolution-playbook/references/papers-20261015/cases/methodology-counterexamples.md#e-c2--better-repository-familiarity-can-produce-unnecessary-caution)
 extend the existing temporal-split method. These methodology papers do not verify
 Magpie's actual development coordination or authorize another history scan.
 

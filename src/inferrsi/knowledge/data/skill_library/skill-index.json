@@ -21,10 +21,6 @@
       "path": "systems/platforms/ascend/ascend-model-adaptation",
       "backend": "ascend"
     },
-    "ascend-operator-profiling": {
-      "path": "systems/platforms/ascend/ascend-operator-profiling",
-      "backend": "ascend"
-    },
     "ascend-operator-tuning": {
       "path": "systems/platforms/ascend/ascend-operator-tuning",
       "backend": "ascend"
@@ -207,10 +203,6 @@
     },
     "model-sol-analysis": {
       "path": "playbooks/measurement/model-sol-analysis",
-      "backend": "common"
-    },
-    "npu-skill-factory": {
-      "path": "workflows/maintenance/npu-skill-factory",
       "backend": "common"
     },
     "optimization-search-policy": {
