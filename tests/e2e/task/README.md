@@ -379,7 +379,8 @@ The prefixed `accuracy.json` records the scores, device profile, thresholds
 and verdict.
 
 The step inherits the shared Omni agent sandbox and credentials. It follows
-the group condition for all build sources. Upstream publication remains disabled.
+the group condition for all build sources. The separate Publish PR step runs
+only when `INFERRSI_E2E_PR_FORK` is set to a nonempty value.
 
 ## Ascend A2 test container
 

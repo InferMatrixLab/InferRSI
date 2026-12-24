@@ -83,7 +83,6 @@ steps:
       - <<: *omni_publish
         label: "HunyuanImage 3.0 Distil · DiT SP4 C1 · Publish PR"
         key: hunyuan-image-3-agent-a2-publish
-        skip: "Upstream publication deferred under #1753"
         depends_on: *hunyuan_step
         env:
           INFERRSI_TEST_AGENT_TASK: *hunyuan_task
