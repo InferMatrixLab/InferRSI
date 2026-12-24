@@ -732,6 +732,9 @@ def test_hunyuan_warms_up_before_profile(tmp_path, monkeypatch, completed):
 
     def control(request, *, timeout):
         events.append(request.full_url.rsplit("/", 1)[-1])
+        start = events[-1] == "start_profile"
+        expected = {"profiler_kwargs": {"on_trace_ready": None}} if start else {}
+        assert json.loads(request.data) == expected
         return nullcontext(SimpleNamespace(status=200))
 
     def measure(*, args, num_prompt, num_warmups):
@@ -739,7 +742,7 @@ def test_hunyuan_warms_up_before_profile(tmp_path, monkeypatch, completed):
         events.append((num_prompt, Path(os.environ["BENCHMARK_DIR"])))
         return {"completed": completed if num_prompt == 1 else num_prompt}
 
-    options = {"--inferrsi-profile-stage": [],
+    options = {"--inferrsi-profile-stage": [], "--inferrsi-offline-profile": True,
                "--inferrsi-warmup-before-profile": task["profiling"]["warmup_before_profile"]}
     monkeypatch.setattr(omni_profile, "urlopen", control)
     module = SimpleNamespace(run_benchmark=measure)
@@ -757,3 +760,30 @@ def test_hunyuan_warms_up_before_profile(tmp_path, monkeypatch, completed):
     assert events == expected
     assert os.environ["BENCHMARK_DIR"] == str(reports)
     assert args[-1] == "2"
+
+
+@pytest.mark.parametrize("count", [3, 4, 5])
+def test_hunyuan_offline_worker_timings(tmp_path, monkeypatch, count):
+    task = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
+    profile = task["profiling"]
+    assert profile["offline_workers"] == task["device"]["count"] == 4
+    (tmp_path / "pytest.log").write_text(
+        "The profiling data cannot be parsed during the daemon process"
+    )
+    raw = tmp_path / "traces/profiling_data"
+    for index in range(count):
+        (raw / f"host_{index}_100_ascend_pt").mkdir(parents=True)
+
+    def analyse(command, *, cwd, **kwargs):
+        assert "analyse(" in command[-2] and command[-1] == str(cwd)
+        output = cwd / "ASCEND_PROFILER_OUTPUT"
+        output.mkdir()
+        (output / "kernel_details.csv").write_text("Name,Duration(us)\nMatMul,3\n")
+
+    monkeypatch.setattr(omni_profile.subprocess, "run", analyse)
+    if count != 4:
+        with pytest.raises(omni_profile.KernelTimingError, match="expected 4 workers"):
+            omni_profile.read_kernels(tmp_path, profile, None)
+        return
+    durations, calls = omni_profile.read_kernels(tmp_path, profile, None)
+    assert durations == {"MatMul": 12} and calls == {"MatMul": 4}

@@ -225,7 +225,13 @@ def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
             "INFERRSI_OMNI_SOURCE": str(snapshot.resolve()),
             "INFERRSI_OMNI_RECEIPTS": str(directory),
         }
-        if stages:
+        offline = profile is not None and "offline_workers" in profile
+        if offline:
+            workers = profile["offline_workers"]
+            if stages or type(workers) is not int or workers < 1:
+                raise ValueError("offline_workers requires a positive count and a single engine")
+            profile_args.append("--inferrsi-offline-profile")
+        if stages or offline:
             # Without a trace callback torch_npu retains raw captures only when
             # ASCEND_WORK_PATH is set. Never share it across attempts.
             traces.mkdir()

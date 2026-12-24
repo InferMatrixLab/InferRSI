@@ -15,6 +15,7 @@ import pytest
 
 
 def pytest_addoption(parser):
+    parser.addoption("--inferrsi-offline-profile", action="store_true")
     parser.addoption("--inferrsi-warmup-before-profile", action="store_true")
     parser.addoption("--inferrsi-profile-stage", action="append", type=int, default=[])
 
@@ -26,6 +27,7 @@ def pytest_runtest_call(item):
         return
     original = module.run_benchmark
     stages = item.config.getoption("--inferrsi-profile-stage")
+    offline = bool(stages) or item.config.getoption("--inferrsi-offline-profile")
 
     def replay(stage, args, kwargs):
         try:
@@ -38,7 +40,7 @@ def pytest_runtest_call(item):
 
         def control(action, timeout):
             options = {"stages": [stage]} if stage is not None else {}
-            if stage is not None and action == "start":
+            if action == "start" and offline:
                 # Inline analysis blocks the first worker's stop RPC while
                 # the other replicas are still recording on the same stage.
                 options["profiler_kwargs"] = {"on_trace_ready": None}
@@ -164,21 +166,24 @@ def _stage_workers(traces, stages, replicas):
     for stage in stages:
         label = f"stage-{stage}"
         raw = traces / label / "raw"
-        workers = sorted(raw.glob("*_ascend_pt"))
-        expected = replicas.get(str(stage), 1)
-        if len(workers) != expected:
-            raise KernelTimingError(f"{label} expected {expected} workers, found {len(workers)}")
-        processes = set()
-        for index, worker in enumerate(workers):
-            if (not worker.is_dir() or worker.is_symlink()
-                    or not worker.resolve().is_relative_to(traces.resolve())):
-                raise KernelTimingError(f"Invalid raw trace for {label}")
-            # torch_npu names captures <host>_<pid>_<timestamp>_ascend_pt.
-            process = worker.name.rsplit("_", 3)[0]
-            if process in processes:
-                raise KernelTimingError(f"Duplicate worker capture for {label}")
-            processes.add(process)
-            yield f"{label} worker-{index}", worker
+        yield from _raw_workers(traces, raw.glob("*_ascend_pt"), label, replicas.get(str(stage), 1))
+
+
+def _raw_workers(traces, paths, label, expected):
+    workers = sorted(paths)
+    if len(workers) != expected:
+        raise KernelTimingError(f"{label} expected {expected} workers, found {len(workers)}")
+    processes = set()
+    for index, worker in enumerate(workers):
+        if (not worker.is_dir() or worker.is_symlink()
+                or not worker.resolve().is_relative_to(traces.resolve())):
+            raise KernelTimingError(f"Invalid raw trace for {label}")
+        # torch_npu names captures <host>_<pid>_<timestamp>_ascend_pt.
+        process = worker.name.rsplit("_", 3)[0]
+        if process in processes:
+            raise KernelTimingError(f"Duplicate worker capture for {label}")
+        processes.add(process)
+        yield f"{label} worker-{index}", worker
 
 
 def read_kernels(directory, profile, deadline):
@@ -191,7 +196,12 @@ def read_kernels(directory, profile, deadline):
                 raise KernelTimingError("KernelViewParser failed")
     traces = directory / "traces"
     stages = profile.get("stages")
-    if not stages:
+    if stages:
+        workers = _stage_workers(traces, stages, profile.get("replicas", {}))
+    elif "offline_workers" in profile:
+        workers = _raw_workers(traces, traces.rglob("*_ascend_pt"), "engine",
+                               profile["offline_workers"])
+    else:
         return _read_trace(traces, traces.name)
     # The upstream pytest process and model workers have exited. Parse one
     # process at a time, then require kernel evidence from every replica.
@@ -201,7 +211,7 @@ def read_kernels(directory, profile, deadline):
     if log_path.is_symlink() or not log_path.is_file() or log_path.stat().st_nlink != 1:
         raise KernelTimingError("Invalid profile log")
     with log_path.open("a", encoding="utf-8") as log:
-        for label, worker in _stage_workers(traces, stages, profile.get("replicas", {})):
+        for label, worker in workers:
             output = _analyse_worker(worker, label, log, deadline)
             times, calls = _read_trace(output, label)
             print(f"[omni-profile] Parsed {label}, kernels={sum(calls.values())}", file=log)

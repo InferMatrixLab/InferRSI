@@ -3,6 +3,7 @@
   "final_accuracy": "hunyuan-dit-it2i",
   "profiling": {
     "warmup_before_profile": true,
+    "offline_workers": 4,
     "requests": 2
   },
   "prompt": "Aim for a 2x speedup by halving mean HTTP end-to-end latency against the local baseline. Before each edit use the current profile to identify the bottleneck in DiT, collective communication or VAE execution. Preserve the weights, INT8 quantization, four-device parallel layout, request inputs, seed, resolution, eight denoising steps and image quality. Preserve the BF16 DiT path used by the independent upstream image regression. Do not publish a PR.",
