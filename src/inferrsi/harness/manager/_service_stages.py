@@ -16,9 +16,15 @@ def operator_verifier(plan):
 
 
 def execute_attempt(root, directory, plan, pending, deadline, **options):
-    """Bind opt-in device ownership at the campaign boundary, outside CPU execution."""
+    """Bind device ownership and optional screening outside the generic CPU executor."""
     if "cold_device_lease" in plan["evaluation_settings"]:
         options["device_lease"] = DeviceLease(resolve_box_lease_dir())
+    if (plan.get("candidate_pre_check") == "multistage"
+            and "mindie_screening" in plan["evaluation_settings"]
+            and pending["kind"] in ("round", "baseline")):
+        from ..executor.serving import _mindie
+
+        options["advisory"] = _mindie.Attempt(root, plan, pending, options.get("managed_search"))
     return executor.execute_service_attempt(root, directory, plan, pending, deadline, **options)
 
 

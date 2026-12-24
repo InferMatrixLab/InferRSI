@@ -60,7 +60,7 @@ SHORT_CHECK_DOMAIN_CLEAR = frozenset({"not_spawned", "recorded_empty", "observed
 def execute_service_attempt(
     root, directory, plan, pending, deadline, *, final_baseline=None,
     managed_search=None, cancellation=None, before_runtime=None, resident_cold=False,
-    progress=None, device_lease=None,
+    progress=None, device_lease=None, advisory=None,
 ):
     """Run the frozen stages against an independently started or owned search service."""
     device = cold_device(plan["evaluation_settings"])
@@ -68,13 +68,6 @@ def execute_service_attempt(
         raise ValueError("Cold device precheck requires an independent service")
     if device and device_lease is None:
         raise ValueError("Cold device precheck requires a manager-provided lease")
-    advisory = None
-    if (plan.get("candidate_pre_check") == "multistage"
-            and "mindie_screening" in plan["evaluation_settings"]
-            and pending["kind"] in ("round", "baseline")):
-        from . import _mindie
-
-        advisory = _mindie.Attempt(root, plan, pending, managed_search)
     with ExitStack() as stack:
         proof = None
 

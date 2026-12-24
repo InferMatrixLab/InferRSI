@@ -4,63 +4,12 @@ import json
 import time
 from bisect import insort
 from contextlib import suppress
-from pathlib import Path
 from statistics import median
 
 from ...records import service_io as io
 from ...records.atomic_json import atomic_write_json, durable_write_json
 from . import _mindie_sim
 from ._mindie_sim import compatible as _compatible
-
-
-def validate(settings):
-    """Check prepared evidence against the service deployment before any device use."""
-    policy = settings["mindie_screening"]
-    conditions = settings["conditions"]
-    config = conditions["effective_config"]
-    try:
-        identity = policy["identity"]
-        if (identity["conditions"] != conditions or not identity["version"]
-                or identity["protocol_id"] != settings["protocol_id"]
-                or not isinstance(identity["model"], str)
-                or not identity["sku"].startswith("Ascend")
-                or type(identity["tp"]) is not int or identity["tp"] < 1
-                or type(policy["reuse"]) is not int or policy["reuse"] < 1
-                or not io.finite_number(policy["noise"]) or policy["noise"] < 0
-                or not io.finite_number(policy["preparation_seconds"])
-                or policy["preparation_seconds"] < 0
-                or not isinstance(policy["history"], dict)
-                or any(mode not in ("cold", "warm") or not isinstance(samples, list)
-                       or not all(map(io.positive_number, samples))
-                       for mode, samples in policy["history"].items())
-                or type(policy.get("short_measurement", False)) is not bool
-                or not isinstance(policy["table"], list)
-                or not (policy["table"] or policy.get("deferred") or policy.get("unavailable"))
-                or not all(io.positive_number(row["ms"])
-                           and row["phase"] in ("decode", "prefill") and row["lengths"]
-                           and all(type(n) is int and n > 0 for n in row["lengths"])
-                           and type(row["prefix"]) is int and row["prefix"] >= 0
-                           for row in policy["table"])):
-            raise ValueError("Invalid MindIE deployment or cost table")
-        if deferred := policy.get("deferred"):
-            if (not Path(deferred["python"]).is_absolute() or not deferred["steps"]
-                    or not io.finite_number(deferred["estimate_seconds"])
-                    or deferred["estimate_seconds"] < 0):
-                raise ValueError("Invalid deferred MindIE preparation")
-        if policy.get("short_measurement"):
-            hotspot = policy["hotspot"]
-            if (settings["protocol_id"] != "ascend-hotspot-cold-v2"
-                    or not settings.get("verify_cold_operator") or identity["tp"] != 1
-                    or settings["cold_device_lease"] != config["lease"]
-                    or hotspot["sku"] != identity["sku"] or not hotspot["occurrence"]
-                    or hotspot["driver"] != config["driver"] or hotspot["cann"] != config["cann"]
-                    or hotspot["trace"] != config["trace"]
-                    or hotspot["operator"] != config["operator"]
-                    or not io.positive_number(hotspot["observed_us"])
-                    or not io.positive_number(hotspot["predicted_us"])):
-                raise ValueError("Incompatible MindIE short measurement")
-    except (KeyError, TypeError, AttributeError) as exc:
-        raise ValueError("Incomplete MindIE screening settings") from exc
 
 
 def _path(root, attempt, name):

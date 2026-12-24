@@ -12,7 +12,7 @@ from mindie_screening import account, prepare
 
 from inferrsi.harness.executor import artifact_sandbox
 from inferrsi.harness.executor.serving import _mindie as screening
-from inferrsi.harness.executor.serving import _mindie_sim
+from inferrsi.harness.executor.serving import _mindie_sim, _plan
 
 
 @pytest.fixture
@@ -35,7 +35,7 @@ def task(tmp_path, monkeypatch):
         dict(s, ms=4 + len(s["lengths"]), prefix=0) for s in case["steps"]
     ))
     policy = settings["mindie_screening"] = prepare.prepare(settings, case)
-    screening.validate(settings)
+    _plan.validate_mindie(settings)
     parent = {"kind": "baseline", "attempt_id": "base", "conditions": conditions,
               "measurements": {"values": {"compute": 0.5}}}
     pending = {"attempt_id": "first", "path": "attempt", "parent": parent,
@@ -92,7 +92,7 @@ def test_profiler_requires_a_unique_compatible_capture(task):
     assert policy["hotspot"]["observed_us"] == 9
     assert not policy.get("short_measurement")
     settings["mindie_screening"] = dict(policy, short_measurement=True)
-    screening.validate(settings)
+    _plan.validate_mindie(settings)
     del report["payload"]["driver_version"]
     with pytest.raises(ValueError, match="Profiler"):
         prepare.prepare(settings, case, report=report)
@@ -218,7 +218,7 @@ def test_only_baseline_prepares_deferred_table(task, tmp_path, monkeypatch):
     settings = plan["evaluation_settings"]
     case.pop("history")
     settings["mindie_screening"] = deferred = prepare.prepare(settings, case)
-    screening.validate(settings)
+    _plan.validate_mindie(settings)
     worker = Mock(return_value={"table": policy["table"]})
     monkeypatch.setattr(screening, "_prepare_missing", worker)
     for attempt in (pending["parent"], pending["parent"], dict(pending, kind="round")):

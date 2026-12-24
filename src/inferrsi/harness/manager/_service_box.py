@@ -8,7 +8,6 @@ from inferrsi.box.protocol import BoxError
 
 from .. import evaluator
 from ..evaluator.service_evidence import service_round_choice
-from ..executor import execute_service_attempt
 from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
 from ..executor.serving._plan import (
     is_private_service_snapshot,
@@ -71,7 +70,7 @@ def execute(
     def run(proxy, owner, *, resident_cold=False):
         keep_alive = require_recovery = False
         try:
-            result = execute_service_attempt(
+            result = _service_stages.execute_attempt(
                 root, directory, plan, pending, deadline, managed_search=proxy,
                 resident_cold=resident_cold, progress=progress,
             )
@@ -161,7 +160,7 @@ def execute(
                 "cleanup_verified": False,
                 "box_fallback": fallback,
             }
-        result = execute_service_attempt(
+        result = _service_stages.execute_attempt(
             root, directory, plan, pending, deadline, progress=progress,
         )
         return {**result, "box_fallback": fallback}
