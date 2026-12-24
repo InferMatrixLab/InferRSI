@@ -19,7 +19,7 @@ def _publish(root, attempt_id, kind, record):
     timing.match(timing.read_evidence(root, attempt_id, kind), record, kind)
 
 
-def _derive(root, plan, pending, at):
+def _derive(root, plan, pending, at, *, s2_at=None):
     attempt_id = pending["attempt_id"]
     pc = pending[sr.PRE_CHECK]
     config = plan[sr.CONFIG]
@@ -41,7 +41,7 @@ def _derive(root, plan, pending, at):
     handoff = sr.read_l0_handoff(root, pending, exact=True)
     admitted, record = timing.admission(
         handoff, attempt_id=attempt_id, snapshot_id=snapshot, baseline_id=baseline,
-        workload_id=workload, config=config, started_at=started, outer=outer, at=at,
+        workload_id=workload, config=config, started_at=started, outer=outer, at=at, s2_at=s2_at,
     )
     return admitted, record, handoff
 
@@ -58,7 +58,10 @@ def load(root, plan, pending):
                 or "l1_settlement" in pc):
             raise timing.Refusal("missing_l1_admission")
         return None
-    admitted, expected, handoff = _derive(root, plan, pending, timing.clock(record, "admitted_at"))
+    admitted, expected, handoff = _derive(
+        root, plan, pending, timing.clock(record, "admitted_at"),
+        s2_at=timing.s2_start(plan, record),
+    )
     timing.check_admission(record, expected, audit, before_audit=waiting and not
                            sr.private_audit_path(root, attempt_id).exists())
     if (not waiting or pc.get("l1_deadline") is not None) and (
@@ -71,6 +74,16 @@ def load(root, plan, pending):
 def freeze(root, plan, pending, handoff, now):
     admitted, record, original = _derive(root, plan, pending, now)
     timing.match(handoff, original, "handoff")
+    if (plan.get("candidate_pre_check") == "multistage"
+            and "mindie_screening" in plan.get("evaluation_settings", {})):
+        from ..executor.serving import _mindie
+
+        if not _mindie.defer_to_box(root, plan):
+            _mindie.begin(root, plan, pending, admitted["l1_plan"]["matched_buckets"],
+                          box=bool(plan.get("box_round")))
+            s2_at = time.time()
+            if admitted["action"] == "run_probes" and now <= s2_at < record["outer_deadline"]:
+                admitted, record, original = _derive(root, plan, pending, now, s2_at=s2_at)
     _publish(root, pending["attempt_id"], "admission", record)
     return admitted, record, original
 

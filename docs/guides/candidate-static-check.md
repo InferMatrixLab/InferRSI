@@ -24,6 +24,11 @@ formal evaluation for admitted candidates. The legacy L0 → L1 pipeline stays
 off. Existing plans retain their original screening rules, report repair
 and replay. To change modes, start another session in a new directory.
 
+Ascend service tasks can optionally [prepare MindIE S1 and S3](../../trace/mindie_screening/README.md)
+before the baseline. They share a budget of 10% of a comparable full S4 run,
+including startup. Hot switches skip both. Their private observations leave
+mandatory S2 evidence, S4 precision checks, selection and round counts unchanged.
+
 The retained candidate goes through the host scanner once. S0 validates the
 attempt, snapshot, baseline, workload, rules and cutoff. A timely confirmed
 violation consumes one round. The private handoff keeps file classifications,

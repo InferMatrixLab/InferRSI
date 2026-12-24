@@ -7,6 +7,7 @@ import sys
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from statistics import median
 
 from inferrsi.harness.evaluator._cold_operator import device_code
 from inferrsi.harness.evaluator._device_runtime import allocation
@@ -32,9 +33,9 @@ def _capture(path, data):
         output.write(data)
 
 
-def probe(operator, count=257):
+def probe(operator, count=257, *, short=False):
     config, invoke, attempt, phase = operator
-    timed = phase == "service" and count != SEEDS[-1]
+    timed = short or (phase == "service" and count != SEEDS[-1])
     elapsed = observed = None
 
     def reference(initial, suffix):
@@ -55,10 +56,48 @@ def probe(operator, count=257):
     try:
         check_probe(config, count, capture, expected, timed=timed, inputs=inputs)
     except IncorrectResult:
-        if timed:
+        if timed and not short:
             _capture(attempt / f"{phase}-{count}.bin", b"".join(observed))
         raise
     return elapsed
+
+
+def _short_measurement(operator, job, request, probe_seconds):
+    """Use fresh inputs and independent launches after the final mandatory readback."""
+    if job["attempt_id"] != request["attempt_id"]:
+        raise ValueError("Short measurement belongs to another attempt")
+    start = time.monotonic()
+    estimate = max(probe_seconds, job["parent_s"])
+    cutoff = min(job["deadline"], start + job["budget_s"]) - estimate
+    samples = []
+    result = {"attempt_id": job["attempt_id"], "parent_id": job["parent_id"],
+              "snapshot_id": job["snapshot_id"], "status": "inconclusive",
+              "advice": "unknown", "samples_s": samples, "reason": "timeout"}
+    try:
+        for count in range(3):
+            before = time.monotonic()
+            if before + (3 - count) * estimate >= cutoff:
+                if not samples:
+                    result.update(status="skipped", reason="insufficient_budget")
+                break
+            elapsed = probe(operator, SEEDS[0], short=True)
+            if not elapsed or elapsed <= 0:
+                raise ValueError("Invalid device timing")
+            samples.append(elapsed)
+            estimate = max(estimate, time.monotonic() - before)
+        if len(samples) == 3 and time.monotonic() < cutoff:
+            observed = median(samples)
+            delta = observed / job["parent_s"] - 1
+            noise = max(job["noise"], (max(samples) - min(samples)) / job["parent_s"])
+            result.pop("reason")
+            result.update(status="completed", parent_s=job["parent_s"], median_s=observed,
+                          relative_change=delta, hotspot=job["hotspot"])
+            if abs(delta) > noise:
+                result["advice"] = "regression" if delta > 0 else "improvement"
+    except (IncorrectResult, ValueError, OSError):
+        result["reason"] = "unverified_sample"
+    result["elapsed_seconds"] = job["dispatch_s"] + time.monotonic() - start
+    durable_write_json(Path(job["output"]), result, exclusive=True)
 
 
 def source(workspace):
@@ -132,6 +171,7 @@ def _reference(attempt, request):
 
 def prepare(phase, workspace, attempt, request, resources=None):
     precheck = phase == "precheck"
+    short = os.environ.pop("INFERRSI_MINDIE_SHORT_MEASUREMENT", None)
     config = request["effective_config"]
     raw = attempt / f"{phase}-operator.json"
     witness = {"verdict": "INCONCLUSIVE", "reason": "interrupted", "dispatch": "stop",
@@ -164,10 +204,14 @@ def prepare(phase, workspace, attempt, request, resources=None):
                 end = time.monotonic() + config["probe_seconds"]
                 for seed in SEEDS[:-1]:
                     witness["last_seed"] = seed
+                    before = time.monotonic()
                     probe(operator, seed)
                     late = time.monotonic() >= end
                     if late:
                         break
+                if short and not late:
+                    _short_measurement(operator, json.loads(short), request,
+                                       time.monotonic() - before)
             else:
                 resources.enter_context(stack.pop_all())
         if precheck and late:

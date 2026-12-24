@@ -42,8 +42,16 @@ def match(actual, expected, name):
         raise Refusal(f"conflicting_l1_{name}")
 
 
+def s2_start(plan, record):
+    if "s2_at" in record:
+        if "mindie_screening" not in plan.get("evaluation_settings", {}):
+            raise Refusal("unexpected_s2_start")
+        return clock(record, "s2_at")
+    return None
+
+
 def admission(handoff, *, attempt_id, snapshot_id, baseline_id, workload_id, config,
-              started_at, outer, at):
+              started_at, outer, at, s2_at=None):
     """Reconstruct exclusively from the L0 original, frozen inputs and Manager sample."""
     if not handoff:
         raise Refusal("missing_l1_handoff")
@@ -61,13 +69,19 @@ def admission(handoff, *, attempt_id, snapshot_id, baseline_id, workload_id, con
     )
     if admitted.get("l1_plan") is None or admitted["action"] not in ("run_probes", "settle"):
         raise Refusal("invalid_l1_admission")
-    end = min(at + budget, outer)
+    if s2_at is not None and (
+            config.get("level") != _screening.LEVEL or admitted["action"] != "run_probes"
+            or not service_io.finite_number(s2_at)
+            or not at <= s2_at < outer):
+        raise Refusal("invalid_s2_start")
+    end = min((at if s2_at is None else s2_at) + budget, outer)
     if not at < end:
         raise Refusal("out_of_bounds_l1_deadline")
     return admitted, {
         "attempt_id": attempt_id, "snapshot_id": snapshot_id, "handoff_id": digest(handoff),
         "l1_plan": admitted["l1_plan"], "admitted_at": at, "budget": budget,
         "outer_deadline": outer, "l1_deadline": end,
+        **({"s2_at": s2_at} if s2_at is not None else {}),
     }
 
 
@@ -149,12 +163,12 @@ class Receipts:
 
     def inspect(self, record, *, manifest, entry, manifest_error=False):
         """Check the unmodified worker copies before projecting a device result."""
-        start = record["admitted_at"]
+        start = record.get("s2_at", record["admitted_at"])
         deadline = record["l1_deadline"]
         outer = record["outer_deadline"]
         if self.accepted is not None:
             start = clock(self.accepted, "accepted_at")
-            if not record["admitted_at"] <= start < deadline or start >= outer:
+            if not record.get("s2_at", record["admitted_at"]) <= start < deadline or start >= outer:
                 raise Refusal("out_of_bounds_l1_accepted_at")
         if self.measurement is not None:
             if self.accepted is None:

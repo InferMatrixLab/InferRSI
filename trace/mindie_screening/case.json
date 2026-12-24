@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "case_id": "mindie_screening",
+  "name": "MindIE step costs and Ascend hotspot screening",
+  "kind": "diagnostic",
+  "entrypoint": "prepare.py",
+  "artifacts": ["account.py", "README.md"]
+}

@@ -229,6 +229,10 @@ def validate_service_settings(
         if name != "service" and not any("{result}" in arg for arg in command):
             raise ValueError(f"commands.{name} must write the supplied result")
     sampling = settings.get("sampling", {})
+    if "mindie_screening" in settings:
+        from . import _mindie
+
+        _mindie.validate(settings)
     if not service_io.positive_number(sampling.get("stage_timeout_seconds")):
         raise ValueError("Positive stage timeout required")
     if "profile_timeout_seconds" in sampling and not service_io.positive_number(

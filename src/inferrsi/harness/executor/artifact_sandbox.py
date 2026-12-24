@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from .local_process import _stop_tree
@@ -135,7 +136,7 @@ def sandbox_command(work: Path, *, probe=False):
     return command
 
 
-def _invoke(work, arguments=None, *, probe=False):
+def _invoke(work, arguments=None, *, probe=False, deadline=None):
     # Files, not PIPE capture: child output cannot grow parent memory. Hard
     # RLIMIT_FSIZE in the trusted runner bounds each retained stream to 64 KiB.
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
@@ -149,7 +150,8 @@ def _invoke(work, arguments=None, *, probe=False):
             raise SandboxUnavailable("Cannot start artifact sandbox") from error
         timed_out = False
         try:
-            process.communicate(json.dumps(arguments).encode(), timeout=5)
+            timeout = 5 if deadline is None else min(5, max(0, deadline - time.monotonic()))
+            process.communicate(json.dumps(arguments).encode(), timeout=timeout)
         except subprocess.TimeoutExpired:
             # The sandbox session is one process group; the Harness process domain ends it.
             _stop_tree(process)
@@ -171,7 +173,7 @@ def _invoke(work, arguments=None, *, probe=False):
             return None
 
 
-def replay(source: bytes, calls: list) -> list:
+def replay(source: bytes, calls: list, *, deadline=None) -> list:
     """Run every call against the artifact, each in its own sandbox process.
 
     A response is the decoded JSON value; None records a crash, timeout or oversized
@@ -181,6 +183,7 @@ def replay(source: bytes, calls: list) -> list:
         work = Path(temporary)
         (work / "runner.py").write_text(RUNNER, encoding="utf-8")
         (work / "parser.py").write_bytes(source)
-        if _invoke(work, probe=True) != {"ready": True}:
+        limits = {} if deadline is None else {"deadline": deadline}
+        if _invoke(work, probe=True, **limits) != {"ready": True}:
             raise SandboxUnavailable("Artifact sandbox preflight failed; no host fallback")
-        return [_invoke(work, call) for call in calls]
+        return [_invoke(work, call, **limits) for call in calls]
