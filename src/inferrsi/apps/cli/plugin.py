@@ -14,7 +14,9 @@ TRACE_REFERENCE = "references/agent-trace.md"
 
 def components_enabled() -> bool:
     """Only the invoking host selects the optional CLI view."""
-    return os.getenv("INFERRSI_AGENT_GUIDANCE") == "1"
+    from ...harness.records import agent_trace
+
+    return agent_trace.autonomous() or os.getenv("INFERRSI_AGENT_GUIDANCE") == "1"
 
 
 def validate_capabilities(document: dict) -> None:

@@ -159,6 +159,23 @@ def _guidance(root: Path, action: str, receipt: dict, plan: dict,
 def guidance(root: Path, action: str, receipt: dict, plan: dict,
              expected: str | None = None) -> dict | None:
     hint = _guidance(root, action, receipt, plan, expected)
+    if hint and agent_trace.autonomous() and action in {"round", "status"}:
+        try:
+            from .performance_feedback import feedback
+
+            analysis = feedback(root, plan, receipt, expected)
+        except Exception:
+            # Optional diagnostics cannot change a receipt or suppress other guidance.
+            analysis = None
+        if analysis:
+            hint["performance_analysis"] = analysis
+            if analysis["phase"] == "provisional":
+                hint.update(attempt_id=expected, progress="provisional", authoritative=False,
+                            verdict=None, before_wait=_before_wait(plan))
+                hint["suggestions"].append("await_quality_before_adoption")
+            else:
+                hint["suggestions"].append("compare_latency_changes")
+            hint["sources"].append("measurement")
     if hint and "before_wait" in hint:
         try:
             evaluation_window.add_estimate(root, plan, receipt, hint)

@@ -330,16 +330,10 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
         _optimization_start(sources.add_parser("project"), project=True)
         benchmark = sources.add_parser("benchmark")
         _optimization_start(benchmark, project=False)
-        benchmark.add_argument(
-            "--research-subagents", action="store_true",
-            help="Freeze permission for isolated read-only research in an autonomous benchmark. "
-                 "Requires separate host authorization and isolation. No automatic dispatch.",
-        )
-        benchmark.add_argument(
-            "--candidate-subagents", action="store_true",
-            help="Allow isolated candidate drafts. Requires host-enforced write isolation "
-                 "and owner review. Does not grant research or submit permission.",
-        )
+        # Compatibility for already deployed launchers. New autonomous sessions
+        # discover host-authorized scopes without asking the user to select them.
+        benchmark.add_argument("--research-subagents", action="store_true", help=argparse.SUPPRESS)
+        benchmark.add_argument("--candidate-subagents", action="store_true", help=argparse.SUPPRESS)
     else:
         _optimization_start(start, project=project)
     actions = ("status", "diagnose", "round", "final", "recover")
@@ -748,8 +742,7 @@ def _trace_arguments(commands) -> None:
     trace = commands.add_parser(
         "trace", help="Inspect a RecordRef or trace managed session work",
         description="Record decisions, work and outcomes in an existing managed session. "
-                    "Automatic observation requires INFERRSI_AGENT_GUIDANCE=1 and "
-                    "INFERRSI_AGENT_TRACE=1. Set "
+                    "Automatic observation is included in INFERRSI_AUTONOMOUS=1. Set "
                     "INFERRSI_TRACE_WORK_ID to link calls to a work item. "
                     "Use --record-ref with --storage-config to inspect a fixed attempt.",
     )
