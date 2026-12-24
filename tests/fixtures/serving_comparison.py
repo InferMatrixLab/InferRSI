@@ -274,12 +274,12 @@ def observe_cleanup(root):
         for item in (*services.values(), *adapters.values())
     )
     return {
-        "attempt_id": state["pending"]["attempt_id"],
+        "attempt_id": (state["pending"] or state["attempts"][-1])["attempt_id"],
         "plan_sha256": state["plan_sha256"],
         "device_id": progress["device_id"],
         "host": socket.gethostname(),
         "observed_at": utc_now(),
-        "reason": "CPU comparison interrupted after durable B2",
+        "reason": "Independent CPU comparison cleanup observation",
         "cleanup_complete": empty,
         "device_empty": empty,
         "device_evidence": {"method": "CPU fixture process inspection"},

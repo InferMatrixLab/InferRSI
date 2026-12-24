@@ -1,19 +1,28 @@
 import hashlib
+import multiprocessing
+import os
+import shutil
+import tempfile
 from pathlib import Path
+from threading import Event
 
 import pytest
 
+from inferrsi.harness.executor import device_lease
+from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
 from inferrsi.harness.executor.serving import comparison
 from inferrsi.harness.executor.serving.comparison import (
     COMPARISON_SLOTS,
     ComparisonError,
     observation_time,
 )
+from inferrsi.harness.manager import _service_comparison as manager
 from inferrsi.harness.manager._service_comparison import (
     comparison_status,
     recover_service_comparison,
     run_service_comparison,
 )
+from inferrsi.harness.records.artifact_primitives import file_lock
 from tests.fixtures.serving_comparison import (
     InterruptAfterB2,
     create_plan,
@@ -21,6 +30,18 @@ from tests.fixtures.serving_comparison import (
     read,
     write,
 )
+
+
+@pytest.fixture(autouse=True)
+def leases(tmp_path, monkeypatch):
+    # Even an unconfirmed cleanup must leave its marker inside this test's namespace.
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    return DeviceLease(tmp_path / "inferrsi-service-comparison-leases")
+
+
+def _assert_quarantined(leases, device):
+    with pytest.raises(LeaseError, match="quarantined"):
+        leases.acquire(device).release()
 
 
 def _progress(root):
@@ -35,7 +56,7 @@ def _snapshot(root):
 
 
 @pytest.mark.parametrize(("mode", "starts"), [("hot", 3), ("cold", 4)])
-def test_single_device_lifecycle(tmp_path, mode, starts):
+def test_single_device_lifecycle(tmp_path, mode, starts, leases):
     root = tmp_path / "run"
     plan = create_plan(tmp_path / "fixture", mode=mode)
     state = run_service_comparison(root, plan)
@@ -43,6 +64,8 @@ def test_single_device_lifecycle(tmp_path, mode, starts):
     attempt = state["attempts"][0]
     assert attempt["verdict"] == "PASS"
     assert state["budget"]["attempts_debited"] == 1
+    with leases.acquire(plan["device_id"]):
+        assert comparison_status(root) == state
 
     progress = _progress(root)
     services = progress["services"]
@@ -115,16 +138,18 @@ def test_single_device_lifecycle(tmp_path, mode, starts):
 
 
 @pytest.mark.parametrize("fault", ["fail_reset", "wrong_binding", "unclean"])
-def test_backend_evidence_failure_never_advances_to_another_service(tmp_path, fault):
+def test_backend_evidence_failure_never_advances_to_another_service(tmp_path, fault, leases):
     root = tmp_path / "run"
     plan = create_plan(tmp_path / "fixture", fault=fault)
     if fault == "unclean":
         with pytest.raises(ComparisonError, match="cleanup is unconfirmed"):
             run_service_comparison(root, plan)
         assert comparison_status(root)["pending"]
+        _assert_quarantined(leases, plan["device_id"])
     else:
         state = run_service_comparison(root, plan)
-        assert state["attempts"][0]["verdict"] == "INCONCLUSIVE"
+        with leases.acquire(plan["device_id"]):
+            assert state["attempts"][0]["verdict"] == "INCONCLUSIVE"
     progress = _progress(root)
     assert len(progress["services"]) == 2
     assert all(item["slot"] != "A2" for item in progress["samples"])
@@ -135,7 +160,7 @@ def test_backend_evidence_failure_never_advances_to_another_service(tmp_path, fa
 @pytest.mark.parametrize("interrupt_at", ["raw", "progress"])
 @pytest.mark.parametrize("unconfirmed_adapter", [False, True])
 def test_interrupt_then_recover_original_attempt_once(
-    tmp_path, monkeypatch, unconfirmed_adapter, interrupt_at,
+    tmp_path, monkeypatch, unconfirmed_adapter, interrupt_at, leases,
 ):
     root = tmp_path / "run"
     plan = create_plan(tmp_path / "fixture")
@@ -196,10 +221,17 @@ def test_interrupt_then_recover_original_attempt_once(
     assert "interrupted_at" in progress
     assert pending["pending"]["attempt_id"] == progress["attempt_id"]
     assert pending["attempts"] == []
+    device = plan["device_id"]
+    _assert_quarantined(leases, device)
+    with leases.acquire("other"):
+        with pytest.raises(LeaseError, match="quarantined"):
+            run_service_comparison(tmp_path / "other", plan)
+    assert not (tmp_path / "other").exists()
     before = _snapshot(root)
     assert comparison_status(root) == pending
     with pytest.raises(ComparisonError, match="proof is required"):
         recover_service_comparison(root)
+    _assert_quarantined(leases, device)
     assert _snapshot(root) == before
 
     proof = observe_cleanup(root)
@@ -214,6 +246,7 @@ def test_interrupt_then_recover_original_attempt_once(
         write(proof_path, wrong_proof)
         with pytest.raises(ComparisonError):
             recover_service_comparison(root, proof_path)
+        _assert_quarantined(leases, device)
         assert _snapshot(root) == before
     service_id = service_b["service_id"]
     observation = proof["services"][service_id]
@@ -252,6 +285,7 @@ def test_interrupt_then_recover_original_attempt_once(
     assert _snapshot(root) == before
 
     write(proof_path, proof)
+    _assert_quarantined(leases, device)
     recovered = recover_service_comparison(root, proof_path)
     assert recovered["pending"] is None
     assert len(recovered["attempts"]) == 1
@@ -266,8 +300,186 @@ def test_interrupt_then_recover_original_attempt_once(
     assert {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)} == {
         Path("state.json")
     }
-    assert recover_service_comparison(root, proof_path) == recovered
+    with leases.guard(device) as next_owner:
+        assert recover_service_comparison(root, proof_path) == recovered
+        next_owner.confirm_cleanup()
     assert _snapshot(root) == after
     with pytest.raises(FileExistsError):
         run_service_comparison(root, plan)
     assert _snapshot(root) == after
+
+
+def test_failed_marker_publication_prevents_dispatch(tmp_path, monkeypatch, leases):
+    def fail(*args, **kwargs):
+        raise OSError("marker unavailable")
+
+    monkeypatch.setattr(device_lease, "durable_write_json", fail)
+    root = tmp_path / "run"
+    plan = create_plan(tmp_path / "fixture")
+    with pytest.raises(OSError, match="marker unavailable"):
+        run_service_comparison(root, plan)
+    assert not (root / "execution").exists()
+    with leases.acquire(plan["device_id"]):
+        assert not comparison_status(root)["attempts"]
+
+
+def _exit_before_preflight(root, plan):
+    class Crash:
+        def is_set(self):
+            os._exit(73)
+
+    tempfile.tempdir = str(root.parent)
+    run_service_comparison(root, plan, cancellation=Crash())
+
+
+def test_manager_exit_leaves_device_quarantined_before_first_launch(tmp_path, leases):
+    root = tmp_path / "run"
+    plan = create_plan(tmp_path / "fixture")
+    child = multiprocessing.get_context("spawn").Process(
+        target=_exit_before_preflight, args=(root, plan),
+    )
+    child.start()
+    try:
+        child.join(30)
+        assert child.exitcode == 73
+    finally:
+        if child.is_alive():
+            child.kill()
+            child.join()
+
+    assert _progress(root)["services"] == []
+    _assert_quarantined(leases, plan["device_id"])
+    proof = tmp_path / "proof.json"
+    write(proof, observe_cleanup(root))
+    assert recover_service_comparison(root, proof)["pending"] is None
+    with leases.acquire(plan["device_id"]):
+        assert comparison_status(root)["budget"]["attempts_debited"] == 1
+
+
+def test_only_original_run_can_finish_recovery_across_commit_failures(
+    tmp_path, leases, monkeypatch,
+):
+    root = tmp_path / "run"
+    plan = create_plan(tmp_path / "fixture")
+    device = plan["device_id"]
+    cancel = Event()
+    cancel.set()
+    with pytest.raises(InterruptedError):
+        run_service_comparison(root, plan, cancellation=cancel)
+    pending = comparison_status(root)
+    proof = tmp_path / "proof.json"
+    write(proof, observe_cleanup(root))
+
+    copy = shutil.copytree(root, tmp_path / "copy")
+    with pytest.raises(LeaseError, match="does not match"):
+        recover_service_comparison(copy, proof)
+    assert comparison_status(copy) == pending
+    _assert_quarantined(leases, device)
+
+    with file_lock(leases.directory / device):
+        with pytest.raises(LeaseError, match="device busy"):
+            recover_service_comparison(root, proof)
+    assert comparison_status(root) == pending
+    _assert_quarantined(leases, device)
+
+    marker = leases._marker(device)
+    original = marker.read_bytes()
+    for foreign in (b"another quarantine", b'{"attempt_id":"other"}'):
+        marker.write_bytes(foreign)
+        with pytest.raises(LeaseError, match="does not match"):
+            recover_service_comparison(root, proof)
+        assert marker.read_bytes() == foreign
+        assert comparison_status(root) == pending
+    marker.write_bytes(original)
+
+    commit = manager.durable_write_json
+
+    def fail_before_commit(path, state):
+        raise OSError("commit failed")
+
+    def fail_after_commit(path, state):
+        commit(path, state)
+        raise InterruptedError("committed but still locked")
+
+    monkeypatch.setattr(manager, "durable_write_json", fail_before_commit)
+    with pytest.raises(OSError, match="commit failed"):
+        recover_service_comparison(root, proof)
+    assert comparison_status(root) == pending
+    _assert_quarantined(leases, device)
+    monkeypatch.setattr(manager, "durable_write_json", fail_after_commit)
+    with pytest.raises(InterruptedError, match="committed"):
+        recover_service_comparison(root, proof)
+    settled = comparison_status(root)
+    assert settled["pending"] is None
+    _assert_quarantined(leases, device)
+
+    # The same proof finishes just the unlink. No new state commit or debit.
+    assert recover_service_comparison(root, proof) == settled
+    with leases.acquire(device):
+        leases.quarantine(device, "later owner")
+    before = _snapshot(leases.directory)
+    assert recover_service_comparison(root, proof) == settled
+    assert _snapshot(leases.directory) == before
+    _assert_quarantined(leases, device)
+
+
+def test_pending_comparisons_from_before_persistent_leases(tmp_path, leases, monkeypatch):
+    root = tmp_path / "run"
+    plan = create_plan(tmp_path / "fixture")
+    cancel = Event()
+    cancel.set()
+    with pytest.raises(InterruptedError):
+        run_service_comparison(root, plan, cancellation=cancel)
+    proof = tmp_path / "proof.json"
+    write(proof, observe_cleanup(root))
+    pending = comparison_status(root)
+
+    # A new run must not silently settle in an empty lease namespace.
+    other = tmp_path / "other"
+    monkeypatch.setattr(tempfile, "tempdir", str(other))
+    with pytest.raises(LeaseError, match="does not match"):
+        recover_service_comparison(root, proof)
+    assert comparison_status(root) == pending
+    _assert_quarantined(leases, plan["device_id"])
+
+    # A pre-upgrade run has neither a binding in Manager state nor a marker.
+    pending.pop("lease_binding_sha256", None)
+    write(root / "state.json", pending)
+    other_leases = DeviceLease(other / leases.directory.name)
+    with other_leases.acquire(plan["device_id"]):
+        with pytest.raises(LeaseError, match="device busy"):
+            recover_service_comparison(root, proof)
+    settled = recover_service_comparison(root, proof)
+    assert settled["pending"] is None
+    assert settled["budget"] == pending["budget"]
+    assert recover_service_comparison(root, proof) == settled
+    _assert_quarantined(leases, plan["device_id"])
+
+
+def test_exit_after_clean_settlement_can_finish_release_with_proof(tmp_path, leases, monkeypatch):
+    root = tmp_path / "run"
+    plan = create_plan(tmp_path / "fixture")
+    commit = manager.durable_write_json
+
+    def fail_after_settlement(path, state):
+        commit(path, state)
+        if state["pending"] is None:
+            raise InterruptedError("committed before release")
+
+    monkeypatch.setattr(manager, "durable_write_json", fail_after_settlement)
+    with pytest.raises(InterruptedError, match="committed before release"):
+        run_service_comparison(root, plan)
+    settled = comparison_status(root)
+    assert settled["attempts"][0]["verdict"] == "PASS"
+    _assert_quarantined(leases, plan["device_id"])
+    proof = tmp_path / "proof.json"
+    observation = observe_cleanup(root)
+    write(proof, {**observation, "services": {}})
+    with pytest.raises(ComparisonError):
+        recover_service_comparison(root, proof)
+    _assert_quarantined(leases, plan["device_id"])
+    write(proof, observation)
+    assert recover_service_comparison(root, proof) == settled
+    with leases.acquire(plan["device_id"]):
+        assert recover_service_comparison(root, proof) == settled
+        assert comparison_status(root) == settled

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..executor import process_group_empty
-from ..executor.device_lease import DeviceLease
+from ..executor.device_lease import DeviceLease, LeaseError
 from ..executor.serving.comparison import (
     ComparisonError,
     execute_service_comparison,
@@ -59,13 +59,28 @@ def _settle(root, state, *, verdict, reason, proof=None):
     return state
 
 
+def _leases() -> DeviceLease:
+    return DeviceLease(Path(tempfile.gettempdir()) / "inferrsi-service-comparison-leases")
+
+
+def _lease_owner(leases, root, state, attempt_id):
+    return {
+        "schema": _SCHEMA,
+        "attempt_id": attempt_id,
+        "binding_sha256": digest([
+            str(leases.directory.resolve()), str(root), socket.gethostname(),
+            state["plan"]["device_id"], state["plan_sha256"],
+        ]),
+    }
+
+
 def run_service_comparison(root: Path, plan: dict, *, cancellation=None) -> dict:
     """Run one admitted comparison. The caller supplies the frozen plan and adapter."""
     plan = deepcopy(plan)
     validate_comparison_plan(plan)
     root = Path(root).resolve()
-    lease_dir = Path(tempfile.gettempdir()) / "inferrsi-service-comparison-leases"
-    with DeviceLease(lease_dir).acquire(plan["device_id"]):
+    leases = _leases()
+    with leases.acquire(plan["device_id"]) as lease:
         root.mkdir()
         sync_directory(root.parent)
         with file_lock(root / "state.lock"):
@@ -81,28 +96,39 @@ def run_service_comparison(root: Path, plan: dict, *, cancellation=None) -> dict
                 "attempts": [],
                 "ledger": [{"event": "admitted", "attempt_id": attempt_id, "attempt_debit": 1}],
             }
+            owner = _lease_owner(leases, root, state, attempt_id)
+            state["lease_binding_sha256"] = owner["binding_sha256"]
             durable_write_json(root / _STATE, state)
-            try:
-                progress = execute_service_comparison(
-                    root, plan, attempt_id, deadline=deadline, cancellation=cancellation,
-                )
-            except (ValueError, OSError) as error:
-                if isinstance(error, InterruptedError):
-                    raise
-                if (root / _PROGRESS).is_file():
-                    progress = read_document(root / _PROGRESS)
-                    if (
-                        "interrupted_at" not in progress
-                        and not progress["unconfirmed_adapters"]
-                        and all(service["cleaned"] for service in progress["services"])
-                    ):
-                        return _settle(root, state, verdict="INCONCLUSIVE", reason=str(error))
-                raise
-            quality_passed = all(sample["quality_passed"] for sample in progress["samples"])
-            return _settle(
-                root, state, verdict="PASS" if quality_passed else "FAIL",
-                reason="lifecycle_verified" if quality_passed else "quality_gate_not_met",
-            )
+            lease.protect(owner)
+            settled = _execute_and_settle(root, state, deadline, cancellation)
+            lease.confirm_cleanup(owner)
+            return settled
+
+
+def _execute_and_settle(root, state, deadline, cancellation):
+    plan = state["plan"]
+    attempt_id = state["pending"]["attempt_id"]
+    try:
+        progress = execute_service_comparison(
+            root, plan, attempt_id, deadline=deadline, cancellation=cancellation,
+        )
+    except (ValueError, OSError) as error:
+        if isinstance(error, InterruptedError):
+            raise
+        if (root / _PROGRESS).is_file():
+            progress = read_document(root / _PROGRESS)
+            if (
+                "interrupted_at" not in progress
+                and not progress["unconfirmed_adapters"]
+                and all(service["cleaned"] for service in progress["services"])
+            ):
+                return _settle(root, state, verdict="INCONCLUSIVE", reason=str(error))
+        raise
+    quality_passed = all(sample["quality_passed"] for sample in progress["samples"])
+    return _settle(
+        root, state, verdict="PASS" if quality_passed else "FAIL",
+        reason="lifecycle_verified" if quality_passed else "quality_gate_not_met",
+    )
 
 
 def _validate_process_observation(original, seen, observed_at, *, kind):
@@ -145,12 +171,11 @@ def _validate_adapter_cleanup(root, progress, proof, observed_at):
         _validate_process_observation(original, observations[path], observed_at, kind="adapter")
 
 
-def _validate_cleanup_proof(root, state, proof):
-    pending = state["pending"]
+def _validate_cleanup_proof(root, state, attempt, proof):
     reason = proof.get("reason")
     observed_at = observation_time(proof.get("observed_at"))
     binding = {
-        "attempt_id": pending["attempt_id"],
+        "attempt_id": attempt["attempt_id"],
         "plan_sha256": state["plan_sha256"],
         "device_id": state["plan"]["device_id"],
     }
@@ -160,7 +185,7 @@ def _validate_cleanup_proof(root, state, proof):
         or proof.get("cleanup_complete") is not True or proof.get("device_empty") is not True
         or not isinstance(reason, str) or not reason.strip()
         or not isinstance(proof.get("device_evidence"), dict) or not proof["device_evidence"]
-        or not observation_time(pending["admitted_at"]) <= observed_at <= datetime.now(timezone.utc)
+        or not observation_time(attempt["admitted_at"]) <= observed_at <= datetime.now(timezone.utc)
     ):
         raise ComparisonError("Cleanup proof does not match the pending comparison")
 
@@ -194,6 +219,8 @@ def recover_service_comparison(root: Path, cleanup_proof: Path | None = None) ->
     Supply any missing adapter cleanup observations in ``adapters``, keyed by
     the original relative execution record path. They use the service process
     observation fields and leave the original execution records intact.
+    If the Manager exited between durable settlement and release, finish only
+    the release. Use the same host and shared temporary lease directory.
     """
     root = Path(root).resolve()
     proof = read_document(Path(cleanup_proof)) if cleanup_proof is not None else None
@@ -205,10 +232,30 @@ def recover_service_comparison(root: Path, cleanup_proof: Path | None = None) ->
         raise ComparisonError("Missing comparison lock")
     with file_lock(lock_path):
         state = comparison_status(root)
-        if state["pending"] is None:
-            attempts = state["attempts"]
-            if attempts and attempts[-1].get("cleanup_proof_sha256") == digest(proof):
-                return state
+        settled = state["pending"] is None
+        if settled and not state["attempts"]:
             raise ComparisonError("No matching pending comparison")
-        _validate_cleanup_proof(root, state, proof)
-        return _settle(root, state, verdict="INCONCLUSIVE", reason=proof["reason"], proof=proof)
+        attempt = state["attempts"][-1] if settled else state["pending"]
+        device = state["plan"]["device_id"]
+        managed = "lease_binding_sha256" in state
+        if settled and (not managed or "cleanup_proof_sha256" in attempt):
+            if attempt.get("cleanup_proof_sha256") != digest(proof):
+                raise ComparisonError("No matching pending comparison")
+            if not managed:
+                return state
+        else:
+            _validate_cleanup_proof(root, state, attempt, proof)
+
+        leases = _leases()
+        owner = _lease_owner(leases, root, state, attempt["attempt_id"])
+        if managed and state["lease_binding_sha256"] != owner["binding_sha256"]:
+            raise LeaseError("Lease directory, host or run does not match the attempt")
+        if settled and not leases.protected_by(device, owner):
+            return state
+        # Pre-upgrade attempts can settle under an ordinary lock. They can
+        # neither bypass a quarantine nor remove another attempt's marker.
+        guard = leases.recover(device, owner) if managed else leases.acquire(device)
+        with guard:
+            if settled:
+                return state
+            return _settle(root, state, verdict="INCONCLUSIVE", reason=proof["reason"], proof=proof)
