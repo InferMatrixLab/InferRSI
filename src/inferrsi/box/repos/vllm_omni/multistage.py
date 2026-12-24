@@ -1012,6 +1012,39 @@ class MultiStageCoordinator:
                         f"{context}: rank {participant.key} still lists module(s) {retained}",
                     )
 
+    @staticmethod
+    def _is_endpoint_isolated(participant: StageParticipant) -> bool:
+        return bool(getattr(getattr(participant.service, "endpoint", None), "_isolated", False))
+
+    @classmethod
+    def _is_uncertain_commit_failure(
+        cls, participant: StageParticipant, exc: Exception
+    ) -> bool:
+        return (isinstance(exc, BoxError) and exc.code == "in_doubt") or (
+            cls._is_endpoint_isolated(participant)
+        )
+
+    def _verify_commit_reply(
+        self, participant: StageParticipant, raw: bytes, default_reason: str
+    ) -> dict[str, Any]:
+        reply = decode(raw)
+        if reply.get("code") != "ok" or reply.get("phase") == "in_doubt":
+            code = (
+                "in_doubt"
+                if reply.get("phase") == "in_doubt"
+                else reply.get("code", "in_doubt")
+            )
+            details = reply.get("details")
+            reason = (
+                details.get("reason", default_reason)
+                if isinstance(details, Mapping)
+                else default_reason
+            )
+            raise BoxError(code, reason)
+        if self._is_endpoint_isolated(participant):
+            raise BoxError("in_doubt", "stage endpoint is isolated")
+        return reply
+
     def _cancel_prepared(
         self,
         prepared: list[tuple[StageParticipant, Command]],
@@ -1026,11 +1059,10 @@ class MultiStageCoordinator:
         for participant, stage_cmd in targets:
             try:
                 participant.service.cancel_prepare(stage_cmd)
+                if getattr(participant.service, "prepared", None) is not None:
+                    errors.append(f"{participant.key}: worker still holds prepared transaction")
             except Exception as cancel_exc:
                 errors.append(f"{participant.key}: {cancel_exc}")
-                continue
-            if getattr(participant.service, "prepared", None) is not None:
-                errors.append(f"{participant.key}: worker still holds prepared transaction")
         return errors
 
     def _prepare_mutation(self, command, stages, prepared, started):
@@ -1038,7 +1070,11 @@ class MultiStageCoordinator:
 
         def refusal(code, reason, stage, *, uncertain=None, participant_reason=None):
             cleanup_errors = self._cancel_prepared(prepared, uncertain=uncertain)
-            if cleanup_errors:
+            if (
+                cleanup_errors
+                or self._is_endpoint_isolated(stage)
+                or any(self._is_endpoint_isolated(participant) for participant, _ in prepared)
+            ):
                 code = "in_doubt"
             if code == "in_doubt":
                 self.isolated = True
@@ -1066,10 +1102,15 @@ class MultiStageCoordinator:
                         rejection, _ = validate_receipt_header(stage_cmd, response["rejection"])
                         if rejection["phase"] not in ("rejected", "in_doubt"):
                             raise BoxError("conflict", "stage prepare rejection was not settled")
-                        rejected = participant, rejection["code"], rejection["details"].get(
+                        rej_code = (
+                            "in_doubt"
+                            if self._is_endpoint_isolated(participant)
+                            else rejection["code"]
+                        )
+                        rejected = participant, rej_code, rejection["details"].get(
                             "reason", "stage rejected",
                         )
-                        if rejection["code"] != "restart_required":
+                        if rej_code != "restart_required":
                             break
                         continue
                     if response.get("authorized") != stage_cmd.transaction_id:
@@ -1199,15 +1240,24 @@ class MultiStageCoordinator:
         if (
             failed_participant is not None
             and failed_cmd is not None
-            and getattr(failed_participant.service, "pending_reversal", None) is not None
             and all(p.key != failed_participant.key for p, _ in to_rollback)
         ):
-            to_rollback.append((failed_participant, failed_cmd))
+            try:
+                has_pending_reversal = (
+                    getattr(failed_participant.service, "pending_reversal", None) is not None
+                )
+            except Exception as rev_exc:
+                has_pending_reversal = False
+                rollback_errors.append(f"{failed_participant.key}: {rev_exc}")
+            if has_pending_reversal:
+                to_rollback.append((failed_participant, failed_cmd))
         for prev_participant, prev_cmd in reversed(to_rollback):
             try:
                 rb = decode(prev_participant.service.group_rollback(prev_cmd))
-                if rb["code"] != "rolled_back":
-                    rollback_errors.append(f"{prev_participant.key}: {rb['code']}")
+                if rb.get("code") != "rolled_back" or rb.get("phase") != "rolled_back":
+                    rollback_errors.append(
+                        f"{prev_participant.key}: {rb.get('code')} (phase={rb.get('phase')})"
+                    )
             except Exception as rb_exc:
                 rollback_errors.append(f"{prev_participant.key}: {rb_exc}")
         rolled_set = {p.key for p, _ in to_rollback}
@@ -1215,8 +1265,25 @@ class MultiStageCoordinator:
             if rem_participant.key not in rolled_set:
                 try:
                     rem_participant.service.cancel_prepare(rem_cmd)
+                    if getattr(rem_participant.service, "prepared", None) is not None:
+                        rollback_errors.append(
+                            f"{rem_participant.key}: worker still holds prepared transaction"
+                        )
                 except Exception as cancel_exc:
                     rollback_errors.append(f"{rem_participant.key}: {cancel_exc}")
+        if not force_isolate:
+            candidates = [p for p, _ in prepared] + [p for p, _ in to_rollback]
+            if failed_participant is not None:
+                candidates.append(failed_participant)
+            isolated_keys = list(
+                dict.fromkeys(
+                    participant.key
+                    for participant in candidates
+                    if self._is_endpoint_isolated(participant)
+                )
+            )
+            for key in isolated_keys:
+                rollback_errors.append(f"{key}: endpoint is isolated")
         if rollback_errors or force_isolate:
             self.isolated = True
             reason = (
@@ -1362,12 +1429,9 @@ class MultiStageCoordinator:
             for participant, stage_cmd in prepared:
                 try:
                     raw = participant.service.group_commit(stage_cmd)
-                    reply = decode(raw)
-                    if reply["code"] != "ok":
-                        raise BoxError(
-                            reply["code"],
-                            reply.get("details", {}).get("reason", "stage commit failed"),
-                        )
+                    reply = self._verify_commit_reply(
+                        participant, raw, "stage commit failed"
+                    )
                 except Exception as commit_exc:
                     return self._rollback_committed(
                         command,
@@ -1379,6 +1443,7 @@ class MultiStageCoordinator:
                         started=started,
                         extra_modules=extra_modules,
                         created_modules=created_modules,
+                        force_isolate=self._is_uncertain_commit_failure(participant, commit_exc),
                     )
                 committed.append((participant, stage_cmd))
                 replies.append((participant, reply["details"]))
@@ -1585,12 +1650,9 @@ class MultiStageCoordinator:
             for participant, stage_cmd in prepared:
                 try:
                     raw = participant.service.group_commit(stage_cmd)
-                    reply = decode(raw)
-                    if reply["code"] != "ok":
-                        raise BoxError(
-                            reply["code"],
-                            reply.get("details", {}).get("reason", "stage uninstall failed"),
-                        )
+                    reply = self._verify_commit_reply(
+                        participant, raw, "stage uninstall failed"
+                    )
                 except Exception as commit_exc:
                     return self._rollback_committed(
                         command,
@@ -1600,6 +1662,7 @@ class MultiStageCoordinator:
                         failed_cmd=stage_cmd,
                         cause=str(commit_exc),
                         started=started,
+                        force_isolate=self._is_uncertain_commit_failure(participant, commit_exc),
                     )
                 committed.append((participant, stage_cmd))
                 replies.append((participant, reply["details"]))

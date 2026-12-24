@@ -16,7 +16,18 @@ from inferrsi.box.patch import (
     install_specs,
     module_key,
 )
-from inferrsi.box.protocol import BoxError, Command, Identity, decode, encode, receipt, source_hash
+from inferrsi.box.protocol import (
+    BoxError,
+    Command,
+    Identity,
+    PatchHistory,
+    decode,
+    encode,
+    receipt,
+    source_hash,
+    validate_receipt,
+    validate_receipt_header,
+)
 from inferrsi.box.repos.vllm_omni import (
     FROZEN_MULTISTAGE_PIPELINE,
     MultiStageCoordinator,
@@ -2759,3 +2770,390 @@ def test_prepare_refusal_on_another_stage_does_not_inherit_class_witness():
     assert refusal["code"] == "restart_required"
     assert refusal["details"]["rejected_stage"] == [1, "dit", 0]
     assert first.prepared is None and not coordinator.isolated
+
+
+@pytest.mark.parametrize("operation", ["install", "uninstall"])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "prepare_isolated_endpoint",
+        "prepare_isolated_non_in_doubt_rejection",
+        "prepare_incomplete_cancel",
+        "prepare_ordinary_conflict",
+        "commit_isolated_endpoint",
+        "commit_isolated_endpoint_non_in_doubt_error",
+        "commit_explicit_in_doubt_exception",
+        "commit_in_doubt_reply",
+        "commit_stuck_cancel_prepare",
+        "commit_ordinary_rollback",
+    ],
+)
+def test_multistage_fail_closed_in_doubt_and_verified_rollback_matrix(
+    tmp_path, monkeypatch, operation, scenario
+):
+    """Enforce fail-closed isolation on uncertain prepare/commit/cancel paths for both ops."""
+    pkg = f"omni_ms_fc_{operation}_{scenario}"
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    base_ar = "def encode_step(x):\n    return x + 1\n"
+    base_dit = "def denoise_step(x):\n    return x * 2\n"
+    cand_ar = base_ar.replace("+ 1", "+ 10")
+    cand_dit = base_dit.replace("* 2", "* 5")
+    (pkg_dir / "ar.py").write_text(base_ar, encoding="utf-8")
+    (pkg_dir / "dit.py").write_text(base_dit, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+    ar_mod = importlib.import_module(f"{pkg}.ar")
+    dit_mod = importlib.import_module(f"{pkg}.dit")
+
+    try:
+        profile = minimax_h3_disaggregated_profile(encoder_ranks=1, dit_ranks=1)
+        svc0 = _make_service(0, pkg, rank=0)
+        svc1 = _make_service(1, pkg, rank=0)
+        participants = [
+            StageParticipant(
+                0,
+                "ar_encoder",
+                0,
+                svc0,
+                lambda: ResidencyWitness(0, "ar_encoder", 0, 9500, "ar-0", "wt-ar-0"),
+                StageResetState(0, "ar_encoder", has_kv_cache=True),
+            ),
+            StageParticipant(
+                1,
+                "dit_diffusion",
+                0,
+                svc1,
+                lambda: ResidencyWitness(1, "dit_diffusion", 0, 9501, "dit-0", "wt-dit-0"),
+                StageResetState(1, "dit_diffusion", has_kv_cache=False),
+            ),
+        ]
+        conn = VersionedStageConnector(
+            "shm_stage0_to_stage1", src_stage_id=0, dst_stage_id=1, generation=0
+        )
+        ar_key = module_key("worker", f"{pkg}.ar", stage_id=0, model_role="ar_encoder")
+        dit_key = module_key("worker", f"{pkg}.dit", stage_id=1, model_role="dit_diffusion")
+        baseline_manifest = {ar_key: source_hash(base_ar), dit_key: source_hash(base_dit)}
+        coord = MultiStageCoordinator(
+            profile,
+            participants,
+            [conn],
+            Identity("pipe-fc", "lease-fc", "pipeline", 0, "act-0"),
+            allow_compound=True,
+            baseline_modules=baseline_manifest,
+        )
+        coord.boot()
+
+        def _install_payload(patch_id: str, generation: int) -> dict:
+            return CompoundPatchSpec(
+                patch_id=patch_id,
+                edits=(
+                    PatchSpec(
+                        patch_id=patch_id,
+                        module=f"{pkg}.ar",
+                        instance_id="pipe-fc",
+                        generation=generation,
+                        base_hash=source_hash(base_ar),
+                        targets=("encode_step",),
+                        source=cand_ar,
+                        baseline_revision="rev-base",
+                        candidate_revision="rev-cand",
+                        stage_id=0,
+                        model_role="ar_encoder",
+                    ),
+                    PatchSpec(
+                        patch_id=patch_id,
+                        module=f"{pkg}.dit",
+                        instance_id="pipe-fc",
+                        generation=generation,
+                        base_hash=source_hash(base_dit),
+                        targets=("denoise_step",),
+                        source=cand_dit,
+                        baseline_revision="rev-base",
+                        candidate_revision="rev-cand",
+                        stage_id=1,
+                        model_role="dit_diffusion",
+                    ),
+                ),
+            ).payload()
+
+        patches_state: dict[str, PatchHistory] = {}
+        known_modules: dict[str, tuple[str, dict]] = {}
+        if operation == "uninstall":
+            setup_cmd = Command(
+                "install",
+                "tx-setup",
+                "tx-setup",
+                monotonic() + 30.0,
+                coord.identity,
+                _install_payload("p-fc", coord.identity.generation),
+            )
+            setup_res = coord.execute_install(setup_cmd)
+            assert setup_res["code"] == "ok" and setup_res["phase"] == "committed"
+            validated_setup, _ = validate_receipt(
+                setup_cmd, encode(setup_res), {}, {}, coord.reset_items
+            )
+            known_modules = {
+                k: (
+                    validated_setup["details"]["source_hashes"][k],
+                    validated_setup["details"]["bindings"][k],
+                )
+                for k in validated_setup["details"]["bindings"]
+            }
+            patches_state = {
+                "p-fc": PatchHistory(
+                    previous={
+                        ar_key: (source_hash(base_ar), None),
+                        dit_key: (source_hash(base_dit), None),
+                    },
+                    targets={
+                        ar_key: ("encode_step",),
+                        dit_key: ("denoise_step",),
+                    },
+                )
+            }
+            expected_ar_val, expected_dit_val = 13, 15
+        else:
+            expected_ar_val, expected_dit_val = 4, 6
+
+        id_before = coord.identity
+        gen_before = coord.pipeline_generation
+
+        orig_svc0_cancel = svc0.cancel_prepare
+        orig_svc1_prepare = svc1.prepare
+        orig_svc1_commit = svc1.group_commit
+        orig_svc1_cancel = svc1.cancel_prepare
+
+        if scenario == "prepare_isolated_endpoint":
+            svc1.endpoint._isolated = True
+        elif scenario == "prepare_isolated_non_in_doubt_rejection":
+            svc1.endpoint._isolated = True
+            svc1.prepare = lambda cmd: {
+                "rejection": encode(
+                    receipt(
+                        cmd,
+                        cmd.expected,
+                        "conflict",
+                        phase="rejected",
+                        details={"reason": "stage1 fake conflict while isolated"},
+                    )
+                )
+            }
+        elif scenario == "prepare_incomplete_cancel":
+            svc0.cancel_prepare = lambda _cmd: False
+            svc1.prepare = lambda cmd: {
+                "rejection": encode(
+                    receipt(
+                        cmd,
+                        cmd.expected,
+                        "conflict",
+                        phase="rejected",
+                        details={"reason": "stage1 prepare conflict"},
+                    )
+                )
+            }
+        elif scenario == "prepare_ordinary_conflict":
+            svc1.prepare = lambda cmd: {
+                "rejection": encode(
+                    receipt(
+                        cmd,
+                        cmd.expected,
+                        "conflict",
+                        phase="rejected",
+                        details={"reason": "stage1 ordinary conflict"},
+                    )
+                )
+            }
+        elif scenario == "commit_isolated_endpoint":
+
+            def _isolate_before_commit(cmd):
+                svc1.endpoint._isolated = True
+                return orig_svc1_commit(cmd)
+
+            svc1.group_commit = _isolate_before_commit
+        elif scenario == "commit_isolated_endpoint_non_in_doubt_error":
+
+            def _isolated_runtime_boom(_cmd):
+                svc1.endpoint._isolated = True
+                raise RuntimeError("stage1 boom while isolated")
+
+            svc1.group_commit = _isolated_runtime_boom
+        elif scenario == "commit_explicit_in_doubt_exception":
+
+            def _explicit_in_doubt(_cmd):
+                raise BoxError("in_doubt", "stage1 verify_runtime uncertain")
+
+            svc1.group_commit = _explicit_in_doubt
+        elif scenario == "commit_in_doubt_reply":
+
+            def _in_doubt_reply(cmd):
+                return encode(
+                    receipt(
+                        cmd,
+                        cmd.expected,
+                        "in_doubt",
+                        phase="in_doubt",
+                        details={"reason": "stage1 commit returned in_doubt receipt"},
+                    )
+                )
+
+            svc1.group_commit = _in_doubt_reply
+        elif scenario == "commit_stuck_cancel_prepare":
+
+            def _ordinary_boom(_cmd):
+                raise RuntimeError("stage1 commit boom")
+
+            svc1.group_commit = _ordinary_boom
+            svc1.cancel_prepare = lambda _cmd: False
+        elif scenario == "commit_ordinary_rollback":
+
+            def _ordinary_boom(_cmd):
+                raise RuntimeError("stage1 commit boom")
+
+            svc1.group_commit = _ordinary_boom
+
+        if operation == "install":
+            cmd = Command(
+                "install",
+                "tx-target",
+                "tx-target",
+                monotonic() + 30.0,
+                coord.identity,
+                _install_payload("p-fc", coord.identity.generation),
+            )
+            res = coord.execute_install(cmd)
+        else:
+            cmd = Command(
+                "uninstall",
+                "tx-target",
+                "tx-target",
+                monotonic() + 30.0,
+                coord.identity,
+                {"patch_id": "p-fc"},
+            )
+            res = coord.execute_uninstall(cmd)
+
+        validate_receipt_header(cmd, encode(res))
+        assert ar_mod.encode_step(3) == expected_ar_val
+        assert dit_mod.denoise_step(3) == expected_dit_val
+
+        if scenario == "prepare_ordinary_conflict":
+            assert (res["code"], res["phase"]) == ("conflict", "rejected")
+            assert coord.isolated is False
+            assert coord.pipeline_generation == gen_before
+            assert coord.identity == id_before
+            assert svc0.prepared is None and svc1.prepared is None
+            assert coord.admit_public_request("http", "POST", "/v1/videos/sync") == (True, 200)
+
+            svc1.prepare = orig_svc1_prepare
+            retry_cmd = Command(
+                operation,
+                "tx-retry",
+                "tx-retry",
+                monotonic() + 30.0,
+                coord.identity,
+                _install_payload("p-fc", coord.identity.generation)
+                if operation == "install"
+                else {"patch_id": "p-fc"},
+            )
+            retry_res = (
+                coord.execute_install(retry_cmd)
+                if operation == "install"
+                else coord.execute_uninstall(retry_cmd)
+            )
+            assert (retry_res["code"], retry_res["phase"]) == ("ok", "committed")
+            assert coord.pipeline_generation == gen_before + 1
+            validate_receipt_header(retry_cmd, encode(retry_res))
+        elif scenario == "commit_ordinary_rollback":
+            assert (res["code"], res["phase"]) == ("rolled_back", "rolled_back")
+            assert coord.isolated is False
+            assert coord.pipeline_generation == gen_before + 1
+            assert coord.identity.generation == gen_before + 1
+            assert svc0.prepared is None and svc1.prepared is None
+            assert coord.admit_public_request("http", "POST", "/v1/videos/sync") == (True, 200)
+            validate_receipt(
+                cmd, encode(res), patches_state, known_modules, coord.reset_items
+            )
+
+            svc1.group_commit = orig_svc1_commit
+            retry_cmd = Command(
+                operation,
+                "tx-retry",
+                "tx-retry",
+                monotonic() + 30.0,
+                coord.identity,
+                _install_payload("p-fc", coord.identity.generation)
+                if operation == "install"
+                else {"patch_id": "p-fc"},
+            )
+            retry_res = (
+                coord.execute_install(retry_cmd)
+                if operation == "install"
+                else coord.execute_uninstall(retry_cmd)
+            )
+            assert (retry_res["code"], retry_res["phase"]) == ("ok", "committed")
+            assert coord.pipeline_generation == gen_before + 2
+            validate_receipt_header(retry_cmd, encode(retry_res))
+        else:
+            assert (res["code"], res["phase"]) == ("in_doubt", "in_doubt")
+            assert coord.isolated is True
+            assert coord.pipeline_generation == gen_before
+            assert coord.identity == id_before
+            assert coord.admit_public_request("http", "POST", "/v1/videos/sync") == (False, 503)
+            assert coord.admit_public_request("http", "GET", "/health") == (True, 200)
+            if scenario == "prepare_incomplete_cancel":
+                assert res["details"]["cleanup_errors"]
+            elif scenario == "commit_stuck_cancel_prepare":
+                assert any(
+                    "still holds prepared transaction" in item
+                    for item in res["details"]["rollback_errors"]
+                )
+            else:
+                assert svc0.prepared is None and svc1.prepared is None
+
+            svc0.cancel_prepare = orig_svc0_cancel
+            svc1.prepare = orig_svc1_prepare
+            svc1.group_commit = orig_svc1_commit
+            svc1.cancel_prepare = orig_svc1_cancel
+
+            followup_install = Command(
+                "install",
+                "tx-after-install",
+                "tx-after-install",
+                monotonic() + 30.0,
+                coord.identity,
+                _install_payload("p-after", coord.identity.generation),
+            )
+            followup_uninstall = Command(
+                "uninstall",
+                "tx-after-uninstall",
+                "tx-after-uninstall",
+                monotonic() + 30.0,
+                coord.identity,
+                {"patch_id": "p-fc"},
+            )
+            followup_reset = Command(
+                "reset_state",
+                "tx-after-reset",
+                "tx-after-reset",
+                monotonic() + 30.0,
+                coord.identity,
+                {},
+            )
+            for followup_cmd, executor in (
+                (followup_install, coord.execute_install),
+                (followup_uninstall, coord.execute_uninstall),
+                (followup_reset, coord.execute_reset),
+            ):
+                blocked = executor(followup_cmd)
+                assert (blocked["code"], blocked["phase"]) == ("in_doubt", "in_doubt")
+                validate_receipt_header(followup_cmd, encode(blocked))
+                assert coord.pipeline_generation == gen_before
+                assert coord.identity == id_before
+    finally:
+        for name in (pkg, f"{pkg}.ar", f"{pkg}.dit"):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
