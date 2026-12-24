@@ -27,6 +27,38 @@ def commit_id(repo: Path, ref: str) -> str:
     return git(repo, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
 
 
+def resolve_commit_and_tree(repo: Path, base_ref: str, candidate_ref: str) -> tuple[str, str, str, str]:
+    """Resolve base and candidate commit and tree OIDs in one Git call."""
+    if any(ch in ref for ref in (base_ref, candidate_ref) for ch in ("\n", "\r", "\0")):
+        raise ValueError("Git 提交引用非法")
+    specs = (
+        f"{base_ref}^{{commit}}",
+        f"{base_ref}^{{tree}}",
+        f"{candidate_ref}^{{commit}}",
+        f"{candidate_ref}^{{tree}}",
+    )
+    out = git(
+        repo,
+        "cat-file",
+        "--batch-check=%(objectname) %(objecttype)",
+        stdin=("\n".join(specs) + "\n").encode("utf-8"),
+    ).decode("ascii", errors="replace").splitlines()
+    expected = ("commit", "tree", "commit", "tree")
+    if len(out) != 4:
+        raise ValueError("Git 提交解析失败")
+    oids: list[str] = []
+    for line, want in zip(out, expected):
+        parts = line.split()
+        if len(parts) != 2 or parts[1] != want:
+            raise ValueError("Git 提交解析失败")
+        oids.append(parts[0])
+    return oids[0], oids[1], oids[2], oids[3]
+
+
+def tree_id(repo: Path, ref: str) -> str:
+    return git(repo, "rev-parse", "--verify", "--end-of-options", ref + "^{tree}").decode().strip()
+
+
 @dataclass(frozen=True)
 class Change:
     status: str
@@ -128,15 +160,25 @@ def blobs(repo: Path, object_ids):
                 child.stdin.close()
 
 
-def python_sources(repo: Path, commit: str, skip_dirs: set[str]):
-    paths = {}
+def python_source_oids(repo: Path, commit: str, skip_dirs: set[str]) -> list[tuple[str, str]]:
+    """List regular .py (path, blob_oid) pairs from a Git tree without fetching blobs."""
+    entries: list[tuple[str, str]] = []
     listing = git(repo, "ls-tree", "-rz", "--full-tree", commit)
     for entry in listing.split(b"\0")[:-1]:
         header, raw_path = entry.split(b"\t", 1)
         mode, _, oid = header.decode("ascii").split()
         path = os.fsdecode(raw_path)
-        if mode.startswith("100") and path.endswith(".py") and not skip_dirs.intersection(path.split("/")[:-1]):
-            paths.setdefault(oid, []).append(path)
+        if mode.startswith("100") and path.endswith(".py") and (
+            not skip_dirs or not skip_dirs.intersection(path.split("/")[:-1])
+        ):
+            entries.append((path, oid))
+    return entries
+
+
+def python_sources(repo: Path, commit: str, skip_dirs: set[str]):
+    paths: dict[str, list[str]] = {}
+    for path, oid in python_source_oids(repo, commit, skip_dirs):
+        paths.setdefault(oid, []).append(path)
     for oid, content in blobs(repo, paths):
         for path in paths[oid]:
             yield path, content

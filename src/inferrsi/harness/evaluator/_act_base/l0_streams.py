@@ -380,6 +380,7 @@ GUARD = re.compile(r"\b(?:Optional)?(?:CUDA|NPU|HIP)StreamGuard\s+(?:\w+\s*)?[({
 ARGS_TO_CLOSE = re.compile(r"((?:[^();]|\([^();]*\))*)\)")
 NATIVE_SYNC = re.compile(r"\b(cuda|cu|hip|aclrt)(EventRecord|RecordEvent|StreamWaitEvent|StreamSynchronize|SynchronizeStream|DeviceSynchronize|SynchronizeDevice|CtxSynchronize|EventSynchronize|SynchronizeEvent)\s*\(" + ARGS_TO_CLOSE.pattern)
 METHOD = re.compile(r"([\w.>:-]+?)(?:\.|->)(wait_stream|wait_event|wait|block|record|synchronize)\s*\(" + ARGS_TO_CLOSE.pattern)
+_METHOD_TOKEN = re.compile(r"(?<=[\w.>:-])(?:\.|->)(?:wait_stream|wait_event|wait|block|record|synchronize)\s*\(" + ARGS_TO_CLOSE.pattern)
 SUBMIT = re.compile(r"\b(?:(?:cuda|cu|hip|aclrt)\w*Async|(?:cuda|cu|hip|aclrt)LaunchKernel\w*|(?:cuda|cu|hip)GraphLaunch|aclmdlExecuteAsync|aclnn(?!\w*GetWorkspaceSize\b)\w+|nccl(?:All\w+|Reduce\w*|Broadcast|Send|Recv)|Hccl(?:All\w+|Reduce\w*|Broadcast|Send|Recv))\s*\(|<<<")
 SET_STREAM = re.compile(r"\b(?:setCurrent(?:CUDA|NPU|HIP)Stream|cublasSetStream(?:_v2)?)\s*\(")
 CREATE_STREAM = re.compile(r"\b(?:(?:cuda|cu|hip)StreamCreate\w*|aclrtCreateStream\w*)\s*\(")
@@ -390,6 +391,9 @@ CURRENT_CPP = re.compile(r"(?:\w+::)*getCurrent(?:CUDA|NPU|HIP)Stream\s*\(\s*\)"
 ASSIGN_CPP = re.compile(r"\b(\w+)\s*=(?!=)\s*")
 CPP_TOKENS = re.compile(r"""R"[^\s()]*\(.*?\)[^\s()]*"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|::|->|\+\+|--|&&|\|\||<<=?|>>=?|[!<>=+*/&^|%-]=|\w+|[^\w\s]""", re.DOTALL)
 EXIT_CPP = re.compile(r"\b(?:return|throw|break|continue|goto)\b")
+_STMT_RE = re.compile(r"[^;{}]+;")
+_COND_OP_RE = re.compile(r"\?|&&|\|\|")
+_DEVICE_TAG_RE = re.compile(r"CUDA|NPU|HIP")
 
 
 def _arguments(code, start, terminator=")"):
@@ -414,7 +418,7 @@ def _arguments(code, start, terminator=")"):
 
 
 def _control_ranges(body, blocks):
-    ends = dict(blocks)
+    ends = None
     ranges = []
     for match in CONTROL_CPP.finditer(body):
         pos = match.end()
@@ -424,6 +428,8 @@ def _control_ranges(body, blocks):
                 continue
             while pos < len(body) and body[pos].isspace():
                 pos += 1
+        if ends is None:
+            ends = dict(blocks)
         end = ends.get(pos)
         if end is None:
             end = body.find(";", pos)
@@ -441,9 +447,34 @@ def _sync_statement(code):
 
 def cpp_audits(clean, blocks, enclosing, line_at, signature_source):
     """Understand simple RAII regions. Conditional or opaque native submissions require a device check."""
-    work_apis = (GUARD, SUBMIT, SET_STREAM, NATIVE_SYNC, METHOD)
-    tokens = sorted({m.start() for rx in (*work_apis, CREATE_STREAM)
-                     for m in rx.finditer(clean)})
+    has_guard = "StreamGuard" in clean
+    has_submit = (
+        "Async" in clean or "Launch" in clean or "aclnn" in clean
+        or "nccl" in clean or "Hccl" in clean or "<<<" in clean
+    )
+    has_set = "setCurrent" in clean or "cublasSetStream" in clean
+    has_sync = "Event" in clean or "Synchronize" in clean
+    has_method = ("." in clean or "->" in clean) and (
+        "wait" in clean or "block" in clean or "record" in clean or "synchronize" in clean
+    )
+    has_create = "StreamCreate" in clean or "CreateStream" in clean
+    if not (has_guard or has_submit or has_set or has_sync or has_method or has_create):
+        return {}
+    work_apis = tuple(
+        rx for flag, rx in (
+            (has_guard, GUARD), (has_submit, SUBMIT), (has_set, SET_STREAM),
+            (has_sync, NATIVE_SYNC), (has_method, METHOD),
+        ) if flag
+    )
+    token_apis = tuple(
+        rx for flag, rx in (
+            (has_guard, GUARD), (has_submit, SUBMIT), (has_set, SET_STREAM),
+            (has_sync, NATIVE_SYNC), (has_method, _METHOD_TOKEN), (has_create, CREATE_STREAM),
+        ) if flag
+    )
+    tokens = sorted({m.start() for rx in token_apis for m in rx.finditer(clean)})
+    if not tokens:
+        return {}
     funcs = {}
     unknown = False
     for pos in tokens:
@@ -456,32 +487,38 @@ def cpp_audits(clean, blocks, enclosing, line_at, signature_source):
     if unknown:
         result["<unknown>", 0] = FunctionAudit(hashlib.sha256(signature_source.encode()).hexdigest(), [])
     counts = Counter()
+    subblocks_of = getattr(blocks, "subblocks_of", None)
     for (begin, end), (name, ctor) in sorted(funcs.items()):
         body = clean[begin + 1:end]
         # Strip layout without joining identifiers or removing operator boundaries.
         header_start = max(clean.rfind(c, 0, begin) for c in ";{}") + 1
         signature = " ".join(CPP_TOKENS.findall(signature_source[header_start:end]))
         flow = Flow(active=any(rx.search(body) for rx in work_apis),
-                    lifecycle=not ctor and bool(CREATE_STREAM.search(body)))
+                    lifecycle=has_create and not ctor and bool(CREATE_STREAM.search(body)))
         if not (flow.active or flow.lifecycle):
             continue
-        subblocks = [(a-begin-1, b-begin-1) for a, b in blocks if begin < a < b < end]
+        subblocks = (
+            subblocks_of(begin, end)
+            if subblocks_of is not None
+            else [(a - begin - 1, b - begin - 1) for a, b in blocks if begin < a < b < end]
+        )
         def preceding(pos):
             return body[max(body.rfind(c, 0, pos) for c in ";{}") + 1:pos]
         controls = _control_ranges(body, subblocks)
         def conditional(pos):
             path = tuple(a for a, b in controls if a <= pos <= b)
-            if re.search(r"\?|&&|\|\|", preceding(pos)):
+            if _COND_OP_RE.search(preceding(pos)):
                 path += (pos,)
             return path
-        guards = list(GUARD.finditer(body))
+        guards = list(GUARD.finditer(body)) if has_guard else []
         guarded = [(guard.start(), min((b for a, b in subblocks if a < guard.start() < b),
                                        default=len(body)), guard.group(1)) for guard in guards]
         current = defaultdict(list)
-        for assignment in ASSIGN_CPP.finditer(body):
-            rhs = CURRENT_CPP.match(body, assignment.end())
-            current[assignment[1]].append((assignment.start(), bool(rhs),
-                                           conditional(assignment.start()) if rhs else ()))
+        if "getCurrent" in body or has_submit:
+            for assignment in ASSIGN_CPP.finditer(body):
+                rhs = CURRENT_CPP.match(body, assignment.end())
+                current[assignment[1]].append((assignment.start(), bool(rhs),
+                                               conditional(assignment.start()) if rhs else ()))
 
         def stream_ref(expr, pos):
             stream = expr.strip().removesuffix(".stream()")
@@ -494,85 +531,87 @@ def cpp_audits(clean, blocks, enclosing, line_at, signature_source):
                 return stream
             return next((side for a, b, side in reversed(guarded) if a < bound < b), CALLER)
 
-        for m in NATIVE_SYNC.finditer(body):
-            backend, api, args = m.groups()
-            args = [a.strip() for a in args.split(",")]
-            pos = m.start()
-            if api in {"RecordEvent", "EventRecord"} and len(args) >= 2:
-                flow.op(pos, "record", stream_ref(args[1], pos), args[0], conditional(pos))
-            elif api == "StreamWaitEvent" and len(args) >= 2:
-                flow.op(pos, "event", stream_ref(args[0], pos), args[1], conditional(pos))
-            elif api in {"StreamSynchronize", "SynchronizeStream"}:
-                flow.op(pos, "sync", stream_ref(args[0], pos), "", conditional(pos))
-            elif api in {"DeviceSynchronize", "CtxSynchronize", "SynchronizeDevice"}:
-                device = {"cu": "cuda", "aclrt": "npu"}.get(backend, backend)
-                flow.op(pos, "device_sync", f"device:{device}:", "", conditional(pos))
-            elif api in {"EventSynchronize", "SynchronizeEvent"}:
-                flow.op(pos, "event_sync", args[0], "", conditional(pos))
-        for m in METHOD.finditer(body):
-            recv, op, arg = m.groups()
-            arg = arg.strip()
-            kind, stream, other = {
-                "record": ("record", arg, recv), "block": ("event", arg, recv),
-                "wait": ("event", arg, recv), "wait_event": ("event", recv, arg),
-                "wait_stream": ("wait", recv, arg), "synchronize": ("sync", recv, ""),
-            }[op]
-            flow.op(m.start(), kind, stream_ref(stream, m.start()),
-                    stream_ref(other, m.start()) if kind == "wait" else other, conditional(m.start()))
+        if has_sync:
+            for m in NATIVE_SYNC.finditer(body):
+                backend, api, args = m.groups()
+                args = [a.strip() for a in args.split(",")]
+                pos = m.start()
+                if api in {"RecordEvent", "EventRecord"} and len(args) >= 2:
+                    flow.op(pos, "record", stream_ref(args[1], pos), args[0], conditional(pos))
+                elif api == "StreamWaitEvent" and len(args) >= 2:
+                    flow.op(pos, "event", stream_ref(args[0], pos), args[1], conditional(pos))
+                elif api in {"StreamSynchronize", "SynchronizeStream"}:
+                    flow.op(pos, "sync", stream_ref(args[0], pos), "", conditional(pos))
+                elif api in {"DeviceSynchronize", "CtxSynchronize", "SynchronizeDevice"}:
+                    device = {"cu": "cuda", "aclrt": "npu"}.get(backend, backend)
+                    flow.op(pos, "device_sync", f"device:{device}:", "", conditional(pos))
+                elif api in {"EventSynchronize", "SynchronizeEvent"}:
+                    flow.op(pos, "event_sync", args[0], "", conditional(pos))
+        if has_method:
+            for m in METHOD.finditer(body):
+                recv, op, arg = m.groups()
+                arg = arg.strip()
+                kind, stream, other = {
+                    "record": ("record", arg, recv), "block": ("event", arg, recv),
+                    "wait": ("event", arg, recv), "wait_event": ("event", recv, arg),
+                    "wait_stream": ("wait", recv, arg), "synchronize": ("sync", recv, ""),
+                }[op]
+                flow.op(m.start(), kind, stream_ref(stream, m.start()),
+                        stream_ref(other, m.start()) if kind == "wait" else other, conditional(m.start()))
         flow.exits = [m.start() for m in EXIT_CPP.finditer(body)]
         for guard, (_, scope_end, side) in zip(guards, guarded):
             guard_end = body.find(";", guard.end(), scope_end)
             if guard_end < 0:
                 continue
             work = []
-            for stmt in re.finditer(r"[^;{}]+;", body[guard_end + 1:scope_end]):
+            for stmt in _STMT_RE.finditer(body, guard_end + 1, scope_end):
                 code = stmt.group().strip()
                 if _sync_statement(code) or RESOURCE.search(code) or GUARD.search(code):
                     continue
                 if code != ";":
-                    start = guard_end + 1 + stmt.start()
-                    work.append((start, guard_end + 1 + stmt.end() - 1))
+                    work.append((stmt.start(), stmt.end() - 1))
             if work:
                 deadline = INF
-                for stmt in re.finditer(r"[^;{}]+;", body[scope_end + 1:]):
+                for stmt in _STMT_RE.finditer(body, scope_end + 1):
                     code = stmt.group().strip()
                     if "(" in code and not _sync_statement(code):
-                        deadline = scope_end + 1 + stmt.start()
+                        deadline = stmt.start()
                         break
-                device = re.search(r"CUDA|NPU|HIP", guard.group())[0].lower()
+                device = _DEVICE_TAG_RE.search(guard.group())[0].lower()
                 flow.regions.append(Region(side, work[0][0], work[-1][1],
                                            line_at(begin + 1 + guard.start()), deadline,
                                            path=conditional(guard.start()), device=device))
-        header_text = clean[header_start:begin]
-        caller_stream_params = set(CALLER_STREAM_PARAM.findall(header_text))
-        single_caller_stream = (
-            next(iter(caller_stream_params))
-            if (len(caller_stream_params) == 1 and not guards and not current
-                and not flow.lifecycle and not SET_STREAM.search(body) and not RESOURCE.search(body))
-            else None
-        )
-        for submit in SUBMIT.finditer(body):
-            if submit.group() == "<<<":
-                args, _ = _arguments(body, submit.end(), ">>>")
-                side = args[3].strip() if len(args) == 4 else ""
-                device = "cuda"
-            else:
-                args, _ = _arguments(body, submit.end())
-                api = submit.group().rstrip("( ").strip()
-                # Driver launch APIs take the stream before kernel parameters.
-                idx = 8 if api == "cuLaunchKernel" else -1
-                side = args[idx] if args and idx < len(args) else ""
-                device = ("npu" if api.startswith(("acl", "Hccl")) else "hip"
-                          if api.startswith("hip") else "cuda")
-            side = stream_ref(side, submit.start())
-            if single_caller_stream and side == single_caller_stream:
-                continue
-            if not re.fullmatch(r"[a-zA-Z_]\w*(?:(?:\.|->)\w+)*", side):
-                continue
-            if not any(a < submit.start() < b and stream == side for a, b, stream in guarded):
-                flow.regions.append(Region(side, submit.start(), submit.end(),
-                                           line_at(begin + 1 + submit.start()),
-                                           path=conditional(submit.start()), device=device))
+        if has_submit:
+            header_text = clean[header_start:begin]
+            caller_stream_params = set(CALLER_STREAM_PARAM.findall(header_text))
+            single_caller_stream = (
+                next(iter(caller_stream_params))
+                if (len(caller_stream_params) == 1 and not guards and not current
+                    and not flow.lifecycle and not (has_set and SET_STREAM.search(body)) and not RESOURCE.search(body))
+                else None
+            )
+            for submit in SUBMIT.finditer(body):
+                if submit.group() == "<<<":
+                    args, _ = _arguments(body, submit.end(), ">>>")
+                    side = args[3].strip() if len(args) == 4 else ""
+                    device = "cuda"
+                else:
+                    args, _ = _arguments(body, submit.end())
+                    api = submit.group().rstrip("( ").strip()
+                    # Driver launch APIs take the stream before kernel parameters.
+                    idx = 8 if api == "cuLaunchKernel" else -1
+                    side = args[idx] if args and idx < len(args) else ""
+                    device = ("npu" if api.startswith(("acl", "Hccl")) else "hip"
+                              if api.startswith("hip") else "cuda")
+                side = stream_ref(side, submit.start())
+                if single_caller_stream and side == single_caller_stream:
+                    continue
+                if not re.fullmatch(r"[a-zA-Z_]\w*(?:(?:\.|->)\w+)*", side):
+                    continue
+                if not any(a < submit.start() < b and stream == side for a, b, stream in guarded):
+                    flow.regions.append(Region(side, submit.start(), submit.end(),
+                                               line_at(begin + 1 + submit.start()),
+                                               path=conditional(submit.start()), device=device))
         counts[name] += 1
         result[name, counts[name]] = flow.finish(signature)
     return result
