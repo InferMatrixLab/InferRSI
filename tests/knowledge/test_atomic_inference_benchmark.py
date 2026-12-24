@@ -10,7 +10,12 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    historical_descriptor,
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -37,14 +42,14 @@ def installed(tmp_path_factory):
     release = _io_path(root / "release")
     shutil.copytree(RELEASE_ROOT, release)
     spec_file = ATOMS.parent / "compositions" / (NAME + ".json")
-    shutil.copyfile(spec_file, author / "compositions" / spec_file.name)
-    spec = json.loads(spec_file.read_bytes())
+    spec = stage_historical_composition(spec_file, author)
     nodes = spec["metadata"]["composition"]["nodes"]
     assert spec["directory_resources"].keys() == RELEASE["required_resources"].keys()
     for logical, label in spec["directory_resources"].items():
         atom = ATOMS / (nodes[label]["ref"].removeprefix("checkout:") + ".json")
-        raw = stage_library_atom(atom, author, release)
+        raw = stage_historical_atom(atom, author, release)
         assert digest(raw) == RELEASE["required_resources"][logical]
+    revise_composition_nodes(author, release, spec, spec_file)
     target = root / "installed"
     generation = build_generation(
         author, target, permits=allow, source_roots={RELEASE_COMMIT: release}
@@ -139,7 +144,7 @@ def test_upstream_credits_precision_and_inspection_limits(installed):
     assert "Copyright 2026 SEU-PAISys" in embodied_rights["attribution"]
     assert records["xeforge-source.json"]["verification_boundaries"]["source_tests"] == "not_run"
 
-    spec = json.loads((ATOMS.parent / "compositions" / (NAME + ".json")).read_bytes())
+    spec = historical_descriptor(ATOMS.parent / "compositions" / (NAME + ".json"))
     for path, label in spec["directory_resources"].items():
         if path in bundle.dependencies:
             continue

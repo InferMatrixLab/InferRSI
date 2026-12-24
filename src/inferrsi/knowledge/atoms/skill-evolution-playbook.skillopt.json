@@ -1,7 +1,7 @@
 {
   "authority": "checkout",
   "metadata": {
-    "title": "Comparison: choose the artifact before choosing the learning method",
+    "title": "SkillOpt evidence ledger",
     "origin": [
       "external"
     ],
@@ -9,14 +9,14 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/papers-20261015/COMPARISON.md",
-        "sha256": "38587678a96581f5c2dc697d982127343565504bffa191352811dffcc165aa23"
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/skillopt.md",
+        "sha256": "148075daa67e19f4b4351710498438d17c279a9bce56b2d01cab26ff3be33e99"
       }
     ],
     "applicability": {
       "scope": "InferRSI skill lifecycle management",
-      "workflow": "checkout:npu-skill-factory"
+      "workflow": "checkout:skill-evolution-playbook"
     },
     "state": "candidate",
     "limitations": [
@@ -65,9 +65,9 @@
       }
     ],
     "empirical_validation": "not_run",
-    "id": "npu-skill-factory.comparison",
+    "id": "skill-evolution-playbook.skillopt",
     "kind": "knowledge",
-    "entrypoint": "COMPARISON.md",
+    "entrypoint": "skillopt.md",
     "atom": {
       "when": {},
       "license": "Apache-2.0",
@@ -79,17 +79,17 @@
       "layer": "L3",
       "source_span": {
         "source_index": 0,
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/papers-20261015/COMPARISON.md",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/skillopt.md",
         "byte_range": [
           0,
-          4267
+          3040
         ],
-        "sha256": "38587678a96581f5c2dc697d982127343565504bffa191352811dffcc165aa23"
+        "sha256": "148075daa67e19f4b4351710498438d17c279a9bce56b2d01cab26ff3be33e99"
       }
     }
   },
   "content": {
-    "COMPARISON.md": {
+    "skillopt.md": {
       "source_span": true
     }
   }

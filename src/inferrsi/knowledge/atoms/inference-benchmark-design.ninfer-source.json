@@ -60,7 +60,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/inference-benchmark-design/references/ninfer-source.json",
         "sha256": "ccda0fc6781e3c4dceb41521ab952445840b4afcc9f5a7d968857f76e8db6272"
       },

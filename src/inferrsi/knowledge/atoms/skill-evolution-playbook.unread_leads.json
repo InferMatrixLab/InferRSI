@@ -1,7 +1,7 @@
 {
   "authority": "checkout",
   "metadata": {
-    "title": "SkillOpt evidence ledger",
+    "title": "Unread literature lead — separate from the approved extraction",
     "origin": [
       "external"
     ],
@@ -9,14 +9,14 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/papers-20261015/references/skillopt.md",
-        "sha256": "148075daa67e19f4b4351710498438d17c279a9bce56b2d01cab26ff3be33e99"
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/UNREAD_LEADS.md",
+        "sha256": "6c1d87ebe491d27666703149eb05ad582c7e5aff77f0ac5c11a7b89c946f96ee"
       }
     ],
     "applicability": {
       "scope": "InferRSI skill lifecycle management",
-      "workflow": "checkout:npu-skill-factory"
+      "workflow": "checkout:skill-evolution-playbook"
     },
     "state": "candidate",
     "limitations": [
@@ -65,9 +65,9 @@
       }
     ],
     "empirical_validation": "not_run",
-    "id": "npu-skill-factory.skillopt",
+    "id": "skill-evolution-playbook.unread_leads",
     "kind": "knowledge",
-    "entrypoint": "skillopt.md",
+    "entrypoint": "UNREAD_LEADS.md",
     "atom": {
       "when": {},
       "license": "Apache-2.0",
@@ -79,17 +79,17 @@
       "layer": "L3",
       "source_span": {
         "source_index": 0,
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/papers-20261015/references/skillopt.md",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/UNREAD_LEADS.md",
         "byte_range": [
           0,
-          3040
+          1038
         ],
-        "sha256": "148075daa67e19f4b4351710498438d17c279a9bce56b2d01cab26ff3be33e99"
+        "sha256": "6c1d87ebe491d27666703149eb05ad582c7e5aff77f0ac5c11a7b89c946f96ee"
       }
     }
   },
   "content": {
-    "skillopt.md": {
+    "UNREAD_LEADS.md": {
       "source_span": true
     }
   }

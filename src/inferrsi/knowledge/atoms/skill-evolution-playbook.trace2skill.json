@@ -1,7 +1,7 @@
 {
   "authority": "checkout",
   "metadata": {
-    "title": "Pack E integration notes",
+    "title": "Trace2Skill evidence ledger",
     "origin": [
       "external"
     ],
@@ -9,14 +9,14 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/papers-20261015/INTEGRATION_NOTES.md",
-        "sha256": "fbc4a96b6f6c477706eed83eaa4fcc29a14f881637629d6c004601ed049f2523"
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/trace2skill.md",
+        "sha256": "230d13b77ba819b5e3edee147523e8cad6bfce95afccc140fb4946d6c8747a2e"
       }
     ],
     "applicability": {
       "scope": "InferRSI skill lifecycle management",
-      "workflow": "checkout:npu-skill-factory"
+      "workflow": "checkout:skill-evolution-playbook"
     },
     "state": "candidate",
     "limitations": [
@@ -65,9 +65,9 @@
       }
     ],
     "empirical_validation": "not_run",
-    "id": "npu-skill-factory.integration_notes",
+    "id": "skill-evolution-playbook.trace2skill",
     "kind": "knowledge",
-    "entrypoint": "INTEGRATION_NOTES.md",
+    "entrypoint": "trace2skill.md",
     "atom": {
       "when": {},
       "license": "Apache-2.0",
@@ -79,17 +79,17 @@
       "layer": "L3",
       "source_span": {
         "source_index": 0,
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/papers-20261015/INTEGRATION_NOTES.md",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/trace2skill.md",
         "byte_range": [
           0,
-          5557
+          2917
         ],
-        "sha256": "fbc4a96b6f6c477706eed83eaa4fcc29a14f881637629d6c004601ed049f2523"
+        "sha256": "230d13b77ba819b5e3edee147523e8cad6bfce95afccc140fb4946d6c8747a2e"
       }
     }
   },
   "content": {
-    "INTEGRATION_NOTES.md": {
+    "trace2skill.md": {
       "source_span": true
     }
   }

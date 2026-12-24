@@ -9,7 +9,11 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -32,18 +36,16 @@ def installed_engines(tmp_path_factory):
     pinned = root / "release"
     shutil.copytree(RELEASE_ROOT, pinned)
     for ref, legacy in RELEASE["refs"].items():
-        name = ref.removeprefix("checkout:") + ".json"
-        spec = ATOMS.parent / "compositions" / name
-        shutil.copyfile(spec, author / "compositions" / name)
-        declaration = json.loads(spec.read_bytes())
+        spec = ATOMS.parent / "compositions" / (ref.removeprefix("checkout:") + ".json")
+        declaration = stage_historical_composition(spec, author)
         nodes = declaration["metadata"]["composition"]["nodes"]
         bindings = declaration["directory_resources"]
         assert bindings.keys() == legacy["resources"].keys()
         for path, node in bindings.items():
-            name = nodes[node]["ref"].removeprefix("checkout:") + ".json"
-            descriptor = ATOMS / name
-            raw = stage_library_atom(descriptor, author, pinned)
+            descriptor = ATOMS / (nodes[node]["ref"].removeprefix("checkout:") + ".json")
+            raw = stage_historical_atom(descriptor, author, pinned)
             assert digest(raw) == legacy["resources"][path]
+        revise_composition_nodes(author, pinned, declaration, spec)
     target = root / "installed"
     generation = build_generation(
         author, target, permits=allow, source_roots={RELEASE["source_commit"]: pinned}

@@ -1,7 +1,7 @@
 {
   "authority": "checkout",
   "metadata": {
-    "title": "Candidate cases: where seemingly useful rules fail",
+    "title": "Paper and handoff source manifest",
     "origin": [
       "external"
     ],
@@ -9,14 +9,14 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/papers-20261015/cases/methodology-counterexamples.md",
-        "sha256": "f9fc21753ea41eef77ca020d78d031e945e5dd835b5d09c5ff0e53749ceb2ca4"
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/source-manifest.json",
+        "sha256": "716cd49ed01824ee9f6b6fc55ebf2b24fdd5d5a3e677f6e28e34a472616bbe25"
       }
     ],
     "applicability": {
       "scope": "InferRSI skill lifecycle management",
-      "workflow": "checkout:npu-skill-factory"
+      "workflow": "checkout:skill-evolution-playbook"
     },
     "state": "candidate",
     "limitations": [
@@ -65,9 +65,9 @@
       }
     ],
     "empirical_validation": "not_run",
-    "id": "npu-skill-factory.methodology-counterexamples",
+    "id": "skill-evolution-playbook.source-manifest",
     "kind": "knowledge",
-    "entrypoint": "methodology-counterexamples.md",
+    "entrypoint": "source-manifest.json",
     "atom": {
       "when": {},
       "license": "Apache-2.0",
@@ -79,17 +79,17 @@
       "layer": "L3",
       "source_span": {
         "source_index": 0,
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/papers-20261015/cases/methodology-counterexamples.md",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/source-manifest.json",
         "byte_range": [
           0,
-          5213
+          2431
         ],
-        "sha256": "f9fc21753ea41eef77ca020d78d031e945e5dd835b5d09c5ff0e53749ceb2ca4"
+        "sha256": "716cd49ed01824ee9f6b6fc55ebf2b24fdd5d5a3e677f6e28e34a472616bbe25"
       }
     }
   },
   "content": {
-    "methodology-counterexamples.md": {
+    "source-manifest.json": {
       "source_span": true
     }
   }

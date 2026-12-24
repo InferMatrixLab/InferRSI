@@ -1,7 +1,7 @@
 {
   "authority": "checkout",
   "metadata": {
-    "title": "Candidate knowledge: evidence-to-artifact admission",
+    "title": "Learning to Commit evidence ledger",
     "origin": [
       "external"
     ],
@@ -9,14 +9,14 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/papers-20261015/knowledge/evidence-routing.md",
-        "sha256": "406d5d74c3fef4c1a23d495492e21a084c3c46495a1a84b385703ed104358874"
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/learning-to-commit.md",
+        "sha256": "9c2d1d738e896d05c00f53e6adf14c9df2501ecc3f0020e71b5a1c2192547086"
       }
     ],
     "applicability": {
       "scope": "InferRSI skill lifecycle management",
-      "workflow": "checkout:npu-skill-factory"
+      "workflow": "checkout:skill-evolution-playbook"
     },
     "state": "candidate",
     "limitations": [
@@ -65,9 +65,9 @@
       }
     ],
     "empirical_validation": "not_run",
-    "id": "npu-skill-factory.evidence-routing",
+    "id": "skill-evolution-playbook.learning-to-commit",
     "kind": "knowledge",
-    "entrypoint": "evidence-routing.md",
+    "entrypoint": "learning-to-commit.md",
     "atom": {
       "when": {},
       "license": "Apache-2.0",
@@ -79,17 +79,17 @@
       "layer": "L3",
       "source_span": {
         "source_index": 0,
-        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/npu-skill-factory/references/papers-20261015/knowledge/evidence-routing.md",
+        "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/learning-to-commit.md",
         "byte_range": [
           0,
-          5282
+          2847
         ],
-        "sha256": "406d5d74c3fef4c1a23d495492e21a084c3c46495a1a84b385703ed104358874"
+        "sha256": "9c2d1d738e896d05c00f53e6adf14c9df2501ecc3f0020e71b5a1c2192547086"
       }
     }
   },
   "content": {
-    "evidence-routing.md": {
+    "learning-to-commit.md": {
       "source_span": true
     }
   }
