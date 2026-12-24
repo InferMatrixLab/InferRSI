@@ -521,8 +521,8 @@ class DisaggregatedPDLab:
     def begin_inference_stage(self, stage):
         return self.proxy.begin(stage)
 
-    def finish_inference_stage(self, stage, deadline):
-        return self.proxy.finish(stage, deadline)
+    def finish_inference_stage(self, stage, deadline, *, audit=None):
+        return self.proxy.finish(stage, deadline, audit=audit)
 
     def request_success_total(self, deadline):
         # Scheduler receipts are checked against *all* proxy admissions at the next barrier.

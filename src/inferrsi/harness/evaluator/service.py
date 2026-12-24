@@ -8,6 +8,18 @@ from ..records import service_io
 from .project import meets_target, quality_score_in_unit
 
 
+def service_client_completed(step, process):
+    """A zero exit code alone cannot establish that the client process group drained."""
+    return (
+        step["execution_status"] == process["status"] == "completed"
+        and process["cleanup_verified"] is True and step["cleanup_verified"] is True
+        and type(process["pid"]) is int and process["pid"] > 0
+        and process["process_exited"] is True and process["termination_requested"] is False
+        and type(process["returncode"]) is int and process["returncode"] == 0
+        and all(step.get(k) == v for k, v in process.items())
+    )
+
+
 def _metric_value(document, key):
     for part in key.split("."):
         if not isinstance(document, dict) or part not in document:
@@ -16,7 +28,20 @@ def _metric_value(document, key):
     return document
 
 
-def aggregate_service_measurements(settings, documents, role):
+def service_measurement_metric(obj, result, *, optimistic=False):
+    """For partial matrices reject only domain violations no completion can repair."""
+    metric = _metric_value(result, obj["key"])
+    if (
+        result.get("units", {}).get(obj["id"]) != obj["unit"]
+        or not service_io.finite_number(metric)
+        or (metric < obj["domain"]["min"] and (not optimistic or obj["direction"] == "maximize"))
+        or (metric > obj["domain"]["max"] and (not optimistic or obj["direction"] == "minimize"))
+    ):
+        raise ValueError(f"Invalid metric domain or unit: {obj['id']}")
+    return metric
+
+
+def aggregate_service_measurements(settings, documents, role, *, screening=False):
     if len(documents) != settings["sampling"][role]["repetitions"]:
         raise ValueError("Incomplete performance repetitions")
     samples = {obj["id"]: [] for obj in settings["objectives"]}
@@ -33,21 +58,23 @@ def aggregate_service_measurements(settings, documents, role):
                 raise ValueError("Incomplete or incompatible scenario requests")
         for obj in settings["objectives"]:
             result = document["scenarios"][obj["scenario"]]
-            metric = _metric_value(result, obj["key"])
-            if (
-                result.get("units", {}).get(obj["id"]) != obj["unit"]
-                or not service_io.finite_number(metric)
-                or not (obj["domain"]["min"] <= metric <= obj["domain"]["max"])
-            ):
-                raise ValueError(f"Invalid metric domain or unit: {obj['id']}")
-            samples[obj["id"]].append(metric)
+            samples[obj["id"]].append(service_measurement_metric(obj, result))
     aggregates = {
         obj["id"]: (median if obj["aggregate"] == "median" else mean)(samples[obj["id"]])
         for obj in settings["objectives"]
     }
     if not all(service_io.finite_number(v) for v in aggregates.values()):
         raise ValueError("Nonfinite aggregate")
-    return {"values": aggregates, "samples": samples}
+    result = {"values": aggregates, "samples": samples}
+    if not screening and "s4" in settings["sampling"]:
+        primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
+        reduce_group = median if primary["aggregate"] == "median" else mean
+        keys = ("e2e", "goodput") if settings["sampling"]["s4"]["slo_ms"] else ("e2e",)
+        result["s4_groups"] = [
+            {key: reduce_group(group[key] for group in cohort) for key in keys}
+            for cohort in zip(*(doc["s4"]["groups"] for doc in documents), strict=True)
+        ]
+    return result
 
 
 def service_metric_change(obj, candidate, reference):

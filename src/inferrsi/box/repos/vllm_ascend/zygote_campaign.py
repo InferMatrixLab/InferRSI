@@ -741,6 +741,7 @@ class ZygoteCampaignConfig:
     idle_timeout_seconds: float | None = None
     lease_dir: str | None = None
     container_devices: tuple[int, ...] | None = None
+    _isolation_prefix: tuple[str, ...] = ()
 
     def validate(self) -> None:
         _validate_single_segment(self.device_id, "device_id")
@@ -1519,6 +1520,7 @@ class ZygoteCampaign:
         with log_file.open("wb") as log_fh:
             proc = subprocess.Popen(
                 [
+                    *self.config._isolation_prefix,
                     python_exe,
                     "-m",
                     "inferrsi.box.repos.vllm_ascend.zygote",
@@ -1648,6 +1650,8 @@ class ZygoteCampaign:
                 "device_id": self.config.device_id,
                 "physical_devices": list(self.config.physical_devices),
                 "policy": self.config.policy.to_dict(),
+                **({"_isolation_prefix": list(self.config._isolation_prefix)}
+                   if self.config._isolation_prefix else {}),
                 "parent_root": str(self._parent_root) if self._parent_root is not None else None,
                 "lease_dir": self.config.lease_dir,
                 "idle_timeout_seconds": self.config.idle_timeout_seconds,
@@ -2015,6 +2019,7 @@ class ZygoteCampaign:
                         and rec.get("data_parallel_size", 1) == config.data_parallel_size
                         and tuple(rec.get("physical_devices") or ()) == config.physical_devices
                         and rec.get("policy") == config.policy.to_dict()
+                        and rec.get("_isolation_prefix", []) == list(config._isolation_prefix)
                         and isinstance(sock_raw, str) and bool(sock_raw)
                         and isinstance(zpid, int) and zpid > 0
                         and isinstance(gen, str) and bool(gen)

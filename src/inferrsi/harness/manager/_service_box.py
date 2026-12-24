@@ -7,6 +7,7 @@ from subprocess import CalledProcessError
 from inferrsi.box.protocol import BoxError
 
 from .. import evaluator
+from ..evaluator.service_evidence import service_round_choice
 from ..executor import execute_service_attempt
 from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
 from ..executor.serving._plan import (
@@ -34,8 +35,6 @@ def execute(
     root, directory, plan, state, pending, deadline, *,
     caller_lock_path=None, session_lock_factory=None, progress=None,
 ):
-    from ._state import _service_round_choice
-
     def _session_lock():
         return session_lock_factory() if session_lock_factory is not None else nullcontext()
 
@@ -95,8 +94,9 @@ def execute(
                     record["assessment"]["verdict"] == "PASS"
                     and not evaluator.service_settlement_reason(
                         root, plan, state, record, operator=_service_stages.operator_verifier(plan),
+                        task_checks=(pending.get("pre_check") or {}).get("task_checks", ()),
                     )
-                    and _service_round_choice(plan, state, record)[1]
+                    and service_round_choice(plan, record, state["best"])[1]
                 )
                 if selected or not resident_cold:
                     try:

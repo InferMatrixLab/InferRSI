@@ -44,6 +44,7 @@ from ... import evaluator
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ...records.box_transactions import AttemptTransactions
+from .._private import command_prefix
 from ..candidates import members, private_git_environment
 from ..device_lease import DeviceLease, LeaseError
 from ..local_process import _normalize_drain_seconds, supervised_service
@@ -1522,6 +1523,24 @@ class ManagedBoxSearch:
             raise BoxSearchError("invalid Box stage admission receipt")
         return stage_id, required
 
+    def _s4_measurement(self, name):
+        return name.startswith("measure-") and "s4" in self.settings.get("sampling", {})
+
+    def _s4_requests(self, name, document, limit):
+        """Keep the admission ceiling fixed and audit the entire drained S4 prefix."""
+        if not self._s4_measurement(name):
+            return None
+        summary = document.get("s4")
+        count = summary.get("requests") if isinstance(summary, dict) else None
+        if type(count) is not int or not 0 < count <= limit or (
+            count < limit and (
+                not self.formal or self.settings["sampling"]["s4"]["stop"] != "enforce"
+                or summary.get("interrupted") is not True
+            )
+        ):
+            raise BoxSearchError("Invalid S4 Box stage request count")
+        return count
+
     def finish_stage(self, scope, document, deadline, definition):
         self.require_owner()
         if scope is None:
@@ -1555,6 +1574,8 @@ class ManagedBoxSearch:
                     "verified": False,
                 })
             return
+        if doc_status == "completed":
+            required = self._s4_requests(definition["id"], document, required) or required
         claimed = document.get("box_requests")
         if (
             not isinstance(claimed, list) or len(claimed) != required
@@ -1962,6 +1983,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 data_parallel_size=plan["dp"], purpose=purpose, policy=policy,
                 parent_root=desired_parent_root, python_executable=zcfg["python_executable"],
                 env=plan["zygote_env"], use_watchdog_pipe=not session_scoped,
+                _isolation_prefix=command_prefix(plan["zygote_env"]),
                 idle_timeout_seconds=zcfg["idle_timeout_seconds"] if session_scoped else None,
                 lease_dir=getattr(self, "_lease_dir", None),
                 hbm_tolerance_mb=zcfg["hbm_tolerance_mb"],
@@ -2629,39 +2651,56 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             expected_activation = self._stage_identity.activation_id
             stage_finish = getattr(self._lab, "finish_inference_stage", None)
             doc_status = document.get("status") if isinstance(document, dict) else None
-            if doc_status != "completed":
-                if stage_owned:
-                    if not callable(stage_finish):
-                        raise BoxSearchError("missing native HTTP Box stage cleanup handler")
-                    try:
-                        settled = stage_finish(stage_id, check_deadline)
-                    except (BoxError, OSError, TimeoutError) as error:
-                        raise BoxSearchError(
-                            f"native HTTP Box stage cleanup failed: {error}"
-                        ) from error
-                    if settled is None:
-                        raise BoxSearchError(
-                            "native HTTP Box stage cleanup did not close the active stage"
-                        )
-                audit = {
-                    "stage": stage_name,
-                    "stage_id": stage_id,
-                    "activation_id": expected_activation,
-                    "mode": "native_vllm_pause",
-                    "control_plane": "native_http",
-                    "stage_status": doc_status,
-                    "verified": False,
-                }
-                definition["box_request_audit"] = audit
-                if self._current_evidence is not None:
-                    self._current_evidence["drain_window_verification"]["stages"].append(audit)
-                return
-            if not stage_owned or not callable(stage_finish):
+            audit = {
+                "stage": stage_name,
+                "stage_id": stage_id,
+                "activation_id": expected_activation,
+                "mode": "native_vllm_pause",
+                "control_plane": "native_http",
+                "verified": False,
+            }
+            measured = self._s4_measurement(stage_name)
+            if not stage_owned and doc_status == "completed":
                 raise BoxSearchError(
                     "missing native HTTP Box stage-owned request-count evidence"
                 )
-            completed_requests_delta = stage_finish(stage_id, check_deadline)
-            if completed_requests_delta is None or completed_requests_delta < required:
+            if stage_owned:
+                if not callable(stage_finish):
+                    raise BoxSearchError("missing native HTTP Box stage cleanup handler")
+                try:
+                    completed_requests_delta = stage_finish(
+                        stage_id, check_deadline, **({"audit": audit} if measured else {})
+                    )
+                except (BoxError, OSError, TimeoutError) as error:
+                    raise BoxSearchError(
+                        f"native HTTP Box stage cleanup failed: {error}"
+                    ) from error
+                if completed_requests_delta is None:
+                    raise BoxSearchError(
+                        "native HTTP Box stage cleanup did not close the active stage"
+                    )
+                if measured or doc_status == "completed":
+                    audit["completed_requests_delta"] = completed_requests_delta
+            definition["box_request_audit"] = audit
+            if self._current_evidence is not None:
+                dwv = self._current_evidence["drain_window_verification"]
+                dwv["stages"].append(audit)
+                if measured:
+                    dwv["verified"] = False
+            if doc_status != "completed":
+                audit["stage_status"] = doc_status
+                return
+            s4_count = self._s4_requests(stage_name, document, required)
+            if s4_count is not None:
+                required = s4_count
+                audit["requests_required"] = required
+                for key, expected in (
+                    ("admitted_requests_delta", required), ("completed_requests_delta", required),
+                    ("failed_requests_delta", 0), ("in_flight", 0),
+                ):
+                    if type(audit.get(key)) is not int or audit[key] != expected:
+                        raise BoxSearchError(f"S4 Box stage differs from proxy counter: {key}")
+            if completed_requests_delta < required:
                 raise BoxSearchError(
                     "incomplete native HTTP Box stage request count on stage-owned proxy counter"
                 )
@@ -2678,25 +2717,18 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                         "incomplete native HTTP Box stage request count on /metrics"
                     )
                 metrics_delta = metrics_after - metrics_before
+                if s4_count is not None and metrics_delta != s4_count:
+                    raise BoxSearchError("S4 Box stage request count differs from /metrics")
             counter_source = (
                 "proxy_stage+metrics" if metrics_delta is not None else "proxy_stage"
             )
-            audit = {
-                "stage": stage_name,
-                "stage_id": stage_id,
-                "activation_id": expected_activation,
-                "mode": "native_vllm_pause",
-                "control_plane": "native_http",
-                "counter_source": counter_source,
-                "requests_required": required,
-                "completed_requests_delta": completed_requests_delta,
-                "metrics_delta": metrics_delta,
-                "verified": True,
-            }
-            definition["box_request_audit"] = audit
+            audit.update(
+                counter_source=counter_source,
+                requests_required=required,
+                metrics_delta=metrics_delta,
+                verified=True,
+            )
             if self._current_evidence is not None:
-                dwv = self._current_evidence["drain_window_verification"]
-                dwv["stages"].append(audit)
                 dwv["verified"] = True
         finally:
             if getattr(self, "_active_profile_stage_id", None) == stage_id:

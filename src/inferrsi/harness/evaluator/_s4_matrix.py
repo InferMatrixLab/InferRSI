@@ -1,0 +1,269 @@
+"""Frozen service request cohorts and private, stratified selection for S4."""
+
+from collections import Counter
+from dataclasses import dataclass
+from random import SystemRandom
+
+from ..records.service_io import finite_number
+
+_LENGTHS = {
+    "short": (128, 512, 256, 1025, 2048, 2048),
+    "mixed": (256, 2048, 1024, 4097, 8192, 16384),
+    "long": (256, 2048, 1024, 4097, 8192, 32768),
+}
+_OUTPUTS = {"S": 16, "M": 24, "P": 24, "D": 64, "X": 24, "H1": 48, "H2": 48}
+_MEDIA = {
+    "I": {"images": 1, "resolution": 448},
+    "I+": {"images": 1, "resolution": 896},
+    "U": {"samples": 32000, "rate": 16000, "channels": 1},
+    "U+": {"samples": 96000, "rate": 16000, "channels": 1},
+    "V": {"frames": 4, "resolution": 336, "seconds": 2},
+    "V+": {"frames": 8, "resolution": 336, "seconds": 2},
+}
+QUALITY_COMMAND = [
+    "{python}",
+    "-m",
+    "inferrsi.harness.executor.serving.s4",
+    "{protocol}",
+    "{result}",
+]
+
+
+@dataclass(frozen=True)
+class Request:
+    """The ordinal maps to retained protocol inputs, never to a wire-level probe flag."""
+
+    ordinal: int
+    group: int
+    kind: str
+    input_tokens: int
+    output_tokens: int
+    prefix_tokens: int
+
+    @property
+    def media(self):
+        return _MEDIA[self.kind].copy() if self.kind in _MEDIA else None
+
+
+def matrix(profile):
+    if profile == "media":
+        rows = ["I U V"] * 2 + ["I+ U+ V+ I U V"] * 2
+        sizes = {}
+    else:
+        rows = ["M S P S"] * 4 + ["H1 X H2 D D X S S"] * 2
+        sizes = dict(zip(("S", "M", "D", "X", "H1", "H2"), _LENGTHS[profile], strict=True))
+        sizes["P"] = sizes["M"]
+    requests = []
+    for group, row in enumerate(rows, 1):
+        for kind in row.split():
+            requests.append(
+                Request(
+                    len(requests) + 1,
+                    group,
+                    kind,
+                    sizes.get(kind, 64),
+                    _OUTPUTS.get(kind, 24),
+                    sizes[kind] // 2 if kind in ("M", "P") else 0,
+                )
+            )
+    return requests
+
+
+def select(requests, rng=None):
+    """Balance the two late cohorts without exposing private selection to the service."""
+    rng = rng or SystemRandom()
+    chosen = []
+    heavy = rng.choice(("BBC", "BCB", "CBB", "BCC", "CBC", "CCB"))
+    if len(requests) == 18:
+        for i, phase in enumerate(heavy, 1):
+            chosen.extend(
+                [
+                    rng.choice((i, i + 3)),
+                    i + (6 if phase == "B" else 9),
+                    i + (15 if phase == "B" else 12),
+                ]
+            )
+    else:
+        omit_m, omit_p = rng.sample(range(4), 2)
+        for i in range(4):
+            base = i * 4
+            chosen.append(base + rng.choice((2, 4)))
+            if i != omit_m:
+                chosen.append(base + 1)
+            if i != omit_p:
+                chosen.append(base + 3)
+        for group, phase in ((5, "B"), (6, "C")):
+            for kind, double in zip("SDXH", "-" + heavy, strict=True):
+                pool = [r.ordinal for r in requests if r.group == group and r.kind[0] == kind]
+                chosen.extend(rng.sample(pool, 2 if double == phase else 1))
+    return sorted(chosen)
+
+
+def check_selection(requests, selected):
+    if (
+        not isinstance(selected, list)
+        or any(type(i) is not int for i in selected)
+        or selected != sorted(set(selected))
+    ):
+        raise ValueError("Invalid S4 selection")
+    items = [r for r in requests if r.ordinal in selected]
+    if len(items) != len(selected):
+        raise ValueError("Unknown S4 request")
+    if len(requests) == 18:
+        valid = (
+            Counter((max(2, r.group), r.kind[0]) for r in items)
+            == Counter((g, k) for g in (2, 3, 4) for k in "IUV")
+            and sorted(r.kind for r in items if r.kind.endswith("+")) == ["I+", "U+", "V+"]
+            and {r.group for r in items if r.kind.endswith("+")} == {3, 4}
+        )
+    else:
+        counts = Counter(r.kind[0] for r in items)
+        valid = (
+            counts == Counter("SSSSSSMMMPPPDDDXXXHHH")
+            and sorted(r.group for r in items if r.kind == "S") == list(range(1, 7))
+            and {r.group for r in items if r.kind in ("M", "P")} == {1, 2, 3, 4}
+            and all({r.group for r in items if r.kind[0] == k} == {5, 6} for k in "DXH")
+            and sum(r.group == 5 for r in items) in (5, 6)
+        )
+    if not valid:
+        raise ValueError("Incomplete S4 strata")
+
+
+def quality(profile):
+    return {
+        "mode": "absolute",
+        "dataset": profile,
+        "scorer": "s4-v1",
+        "key": "violations",
+        "unit": "count",
+        "samples": 9 if profile == "media" else 21,
+        "direction": "minimize",
+        "threshold": 0,
+    }
+
+
+def builtin(settings):
+    return settings.get("commands", {}).get("quality") == QUALITY_COMMAND
+
+
+def validate(settings):
+    config = settings["sampling"].get("s4")
+    if "s4" not in settings["sampling"]:
+        if builtin(settings) or settings["quality"].get("scorer") == "s4-v1":
+            raise ValueError("Missing S4 configuration")
+        return
+    if not isinstance(config, dict) or config.get("profile") not in (*_LENGTHS, "media"):
+        raise ValueError("Unknown S4 profile")
+    profile = config["profile"]
+    expected = quality(profile)
+    if builtin(settings) != (settings["quality"].get("scorer") == "s4-v1") or (
+        builtin(settings) and settings["quality"] != expected
+    ):
+        raise ValueError("Invalid S4 quality contract")
+    count = len(matrix(profile))
+    scenarios = settings["scenarios"]
+    if len(scenarios) != 1 or any(
+        scenarios[0][k] != count for k in ("requests", "required_successes")
+    ):
+        raise ValueError("S4 requires one complete matrix per repetition")
+    top_k = config.get("top_k")
+    if type(top_k) is not int or top_k not in (0, 5, 20):
+        raise ValueError("S4 requires explicit top_k")
+    fields = {
+        "profile",
+        "top_k",
+        "stop",
+        "phase",
+        "noise_pct",
+        "regression_pct",
+        "interval_ms",
+        "burst_gap_ms",
+        "concurrency",
+        "max_divergences",
+        "slo_ms",
+        "max_lag_ms",
+    }
+    if top_k:
+        fields.update(("max_tv", "mean_tv", "max_mass_delta", "require_full_tv"))
+        if type(config.get("require_full_tv", False)) is not bool:
+            raise ValueError("Invalid S4 TV mode")
+    else:
+        fields.add("token_only_reason")
+        reason = config.get("token_only_reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("Declare the S4 token-only alternative")
+    if config.keys() - fields:
+        raise ValueError("Unknown S4 configuration option")
+    concurrency = config.get("concurrency", count)
+    if type(concurrency) is not int or not 1 <= concurrency <= count:
+        raise ValueError("Invalid S4 concurrency")
+    if profile != "media" and concurrency < 2:
+        raise ValueError("S4 concurrent decode requires at least two requests in flight")
+    if config.get("stop") not in ("observe", "enforce") or config.get("phase") not in (
+        "A",
+        "B",
+        "C",
+    ):
+        raise ValueError("Invalid S4 stopping policy")
+    noise = config.get("noise_pct")
+    if not isinstance(noise, list) or len(noise) != (0 if profile == "media" else 4):
+        raise ValueError("Declare S4 cohort noise")
+    for value in (
+        *noise,
+        config.get("regression_pct"),
+        config.get("interval_ms"),
+        config.get("burst_gap_ms"),
+    ):
+        if not finite_number(value) or value < 0:
+            raise ValueError("Invalid S4 calibration")
+    if config["burst_gap_ms"] > config["interval_ms"]:
+        raise ValueError("Invalid S4 burst spacing")
+    if config["interval_ms"] > 0:
+        if (
+            concurrency < count
+            or not finite_number(config.get("max_lag_ms"))
+            or config["max_lag_ms"] <= 0
+        ):
+            raise ValueError("Open-loop S4 requires uncapped dispatch and a lag tolerance")
+    elif "max_lag_ms" in config:
+        raise ValueError("Dispatch lag is only defined for open-loop S4")
+    if type(config.get("max_divergences")) is not int or config["max_divergences"] < 0:
+        raise ValueError("Invalid S4 divergence budget")
+    if top_k:
+        for key in ("max_tv", "mean_tv", "max_mass_delta"):
+            if not finite_number(config.get(key)) or not 0 <= config[key] <= 1:
+                raise ValueError("Invalid S4 probability tolerance")
+    slo = config.get("slo_ms")
+    if not isinstance(slo, dict) or any(
+        k not in ("ttft", "e2e", "tpot") or not finite_number(v) or v <= 0 for k, v in slo.items()
+    ):
+        raise ValueError("Invalid S4 latency objectives")
+    for obj in settings["objectives"]:
+        bucket, _, key = obj["key"].rpartition(".")
+        if bucket or "." in obj["key"]:
+            if bucket not in {r.kind for r in matrix(profile)} or key not in (
+                "ttft",
+                "tpot",
+                "e2e",
+            ):
+                raise ValueError("Unsupported S4 bucket metric")
+        if key not in (
+            "e2e",
+            "tpot",
+            "ttft",
+            "throughput",
+            "goodput",
+            "tokens_per_second",
+            "misses",
+        ):
+            raise ValueError("Unsupported S4 metric")
+        if key in ("goodput", "misses") and not slo:
+            raise ValueError("S4 goodput requires SLOs")
+        lower = key in ("e2e", "tpot", "ttft", "misses")
+        if obj["direction"] != ("minimize" if lower else "maximize"):
+            raise ValueError("Inverted S4 objective")
+        unit = {"misses": "count", "tokens_per_second": "tokens/s"}.get(
+            key, "ms" if lower else "req/s"
+        )
+        if obj["unit"] != unit:
+            raise ValueError("Invalid S4 metric unit")

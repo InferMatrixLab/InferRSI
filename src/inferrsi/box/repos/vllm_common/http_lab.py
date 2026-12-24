@@ -442,7 +442,7 @@ class _InferenceProxy:
         self._active_upstreams: set[socket.socket] = set()
         self._in_flight: set[_ProxyRequestState] = set()
         self._active_stage_id: str | None = None
-        self._stage_completed: dict[str, int] = {}
+        self._stage_admitted = self._stage_completed = self._stage_failed = 0
         self._completed_requests = 0
         self._closed = False
         proxy = self
@@ -707,6 +707,8 @@ class _InferenceProxy:
         with self._lock:
             state = _ProxyRequestState(stage_id=self._active_stage_id)
             self._in_flight.add(state)
+            if state.stage_id is not None:
+                self._stage_admitted += 1
             return state
 
     def _mark_delivering_terminal(self, state: _ProxyRequestState) -> None:
@@ -724,18 +726,19 @@ class _InferenceProxy:
             if not state.counted:
                 state.counted = True
                 self._completed_requests += 1
-                if (
-                    state.stage_id is not None
-                    and state.stage_id == self._active_stage_id
-                    and state.stage_id in self._stage_completed
-                ):
-                    self._stage_completed[state.stage_id] += 1
+                if state.stage_id is not None and state.stage_id == self._active_stage_id:
+                    self._stage_completed += 1
             self._cond.notify_all()
 
     def _exit_counted_request(self, state: _ProxyRequestState) -> None:
         with self._lock:
             state.delivering_terminal = False
             self._in_flight.discard(state)
+            if (
+                not state.counted and state.stage_id is not None
+                and state.stage_id == self._active_stage_id
+            ):
+                self._stage_failed += 1
             self._cond.notify_all()
 
     def begin_stage(self, stage_id: str) -> bool:
@@ -743,23 +746,34 @@ class _InferenceProxy:
             if self._closed:
                 return False
             self._active_stage_id = stage_id
-            self._stage_completed = {stage_id: 0}
+            self._stage_admitted = self._stage_completed = self._stage_failed = 0
             return True
 
-    def finish_stage(self, stage_id: str, deadline: float | None = None) -> int | None:
+    def finish_stage(
+        self, stage_id: str, deadline: float | None = None, *, audit: dict[str, int] | None = None
+    ) -> int | None:
+        # A terminal frame can precede EOF. Audited windows require every admission to exit,
+        # including failed requests that never reached terminal delivery.
         end = monotonic() + 2.0 if deadline is None else deadline
         with self._lock:
             while not self._closed and any(
-                req.stage_id == stage_id and req.delivering_terminal for req in self._in_flight
+                req.stage_id == stage_id and (audit is not None or req.delivering_terminal)
+                for req in self._in_flight
             ):
                 remaining = end - monotonic()
                 if remaining <= 0:
                     break
                 self._cond.wait(timeout=remaining)
-            count = self._stage_completed.pop(stage_id, None)
-            if self._active_stage_id == stage_id:
-                self._active_stage_id = None
-            return count
+            if self._active_stage_id != stage_id:
+                return None
+            self._active_stage_id = None
+            if audit is not None:
+                audit.update(
+                    admitted_requests_delta=self._stage_admitted,
+                    failed_requests_delta=self._stage_failed,
+                    in_flight=sum(req.stage_id == stage_id for req in self._in_flight),
+                )
+            return self._stage_completed
 
     def settled_completed_requests(self, deadline: float | None = None) -> int:
         end = monotonic() + 2.0 if deadline is None else deadline
@@ -781,7 +795,6 @@ class _InferenceProxy:
                 return
             self._closed = True
             self._active_stage_id = None
-            self._stage_completed.clear()
             sockets = list(self._active_upstreams)
             self._cond.notify_all()
         for sock in sockets:
@@ -1493,12 +1506,12 @@ class NativeHttpVllmLab(OwnedLab):
         return self._proxy.begin_stage(stage_id)
 
     def finish_inference_stage(
-        self, stage_id: str, deadline: float | None = None
+        self, stage_id: str, deadline: float | None = None, *, audit: dict[str, int] | None = None
     ) -> int | None:
-        """Settle and return completed HTTP 200 inference requests attributed to ``stage_id``."""
+        """Return stage completions and optionally audit all admissions through handler exit."""
         if self._isolated or self._proxy is None:
             return None
-        return self._proxy.finish_stage(stage_id, deadline=deadline)
+        return self._proxy.finish_stage(stage_id, deadline=deadline, audit=audit)
 
     def completed_inference_requests(self, deadline: float | None = None) -> int | None:
         """Return settled monotonic count of completed HTTP 200 inference responses on base_url."""

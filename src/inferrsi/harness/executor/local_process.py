@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..records.atomic_json import atomic_write_json
+from ._private import command_prefix
 
 # H local process control domain (moved from infra in H02): one command inside its
 # Windows Job or POSIX process group, deadline and cancellation, and tree cleanup.
@@ -353,7 +354,8 @@ def supervised_service(
         ).open("wb") as stderr:
             try:
                 process = subprocess.Popen(
-                    argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
+                    [*command_prefix(environment), *argv], cwd=cwd, env=environment,
+                    stdin=subprocess.DEVNULL,
                     stdout=stdout, stderr=stderr, shell=False, **options,
                 )
             except (FileNotFoundError, NotADirectoryError, PermissionError):
@@ -450,7 +452,7 @@ def _supervise(
                     before_spawn()
                 spawned = None
                 process = subprocess.Popen(
-                    argv,
+                    [*command_prefix(environment), *argv],
                     cwd=cwd,
                     env=environment,
                     stdin=subprocess.DEVNULL,

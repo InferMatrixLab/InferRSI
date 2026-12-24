@@ -12,11 +12,12 @@ from pathlib import Path
 from subprocess import SubprocessError
 
 from ... import evaluator
-from ...evaluator import service_evidence
+from ...evaluator import _s4_matrix, s4, service_evidence
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json, durable_write_json
 from ..candidates import members, private_git_environment, retain
 from ..launch_records import LaunchRecord, observe
+from . import s4 as s4_driver
 from ._plan import cold_device, is_private_service_snapshot, retain_service_revision
 from .profile_receipt import (
     freeze_profile_capture,
@@ -110,6 +111,7 @@ def _execute_stages(
     from ..trials.external import execute_trial
 
     settings = plan["evaluation_settings"]
+    s4_mode = s4.mode(settings, plan.get("candidate_pre_check"))
     coverage = service_evidence.coverage_enabled(settings)
     conditions = pending["conditions"]
     config = conditions["effective_config"]
@@ -137,6 +139,12 @@ def _execute_stages(
         environment["INFERRSI_COLD_DEVICE"] = device
     environment.pop("INFERRSI_BOX_SERVICE", None)
     environment.pop("INFERRSI_BOX_STAGE", None)
+    environment.pop("INFERRSI_S4_CONTEXT", None)
+    environment.pop("INFERRSI_S4_PRIVATE", None)
+    if s4_mode == "matrix":
+        private = service_io.safe_path(root, ".private/s4")
+        private.mkdir(mode=0o700, parents=True, exist_ok=True)
+        environment["INFERRSI_S4_PRIVATE"] = str(private)
     environment.update(
         INFERRSI_ATTEMPT_REQUEST=str(directory / "request.json"), PYTHONDONTWRITEBYTECODE="1"
     )
@@ -240,7 +248,7 @@ def _execute_stages(
     class OperatorRejected(Exception):
         pass
 
-    def stage(name, *, bound=True, argv=None):
+    def stage(name, *, bound=True, argv=None, s4_context=None):
         nonlocal screening_unsettled
         screening = name.startswith("screening-")
         definition = {
@@ -266,7 +274,8 @@ def _execute_stages(
             else:
                 capture_end = capture_started + profile_timeout
                 stage_end = capture_end if name == "profile" else min(stage_end, capture_end)
-        if managed_search and bound:
+        read_only = name == "quality" and s4_context is not None
+        if managed_search and bound and not read_only:
             try:
                 scope = managed_search.begin_stage(name, stage_end)
             except BaseException:
@@ -278,6 +287,14 @@ def _execute_stages(
         stage_environment = environment
         if scope is not None:
             stage_environment = {**environment, "INFERRSI_BOX_STAGE": scope[0]}
+        if s4_context is not None:
+            context_path = s4.private_directory(root, directory) / f"{name}-context.json"
+            atomic_write_json(context_path, s4_context)
+            stage_environment = {
+                **stage_environment, "INFERRSI_S4_CONTEXT": str(context_path),
+                "PYTHONPATH": pythonpath,
+            }
+            stage_environment.pop("INFERRSI_S4_PRIVATE")
         trial_started = False
         stage_finished = scope is None
 
@@ -305,7 +322,8 @@ def _execute_stages(
                 before_runtime()
             trial_started = True
 
-        verify_client = searching or managed_search or device or (coverage and name == "precheck")
+        verify_client = (s4_context is not None or searching or managed_search or device
+                         or (coverage and name == "precheck"))
         options = {
             "include_cleanup": True,
             "cancellation": cancellation if name != "stop" else None,
@@ -314,7 +332,7 @@ def _execute_stages(
         try:
             executed = execute_trial(
                 tuple(command(argv or settings["commands"][name.split("-")[0]])),
-                workspace,
+                Path(values["protocol"]) if s4_context is not None else workspace,
                 output / name,
                 stage_end,
                 None,
@@ -329,11 +347,16 @@ def _execute_stages(
             elif isinstance(error, Exception):
                 close_screening_stage("failed")
             raise
+        finally:
+            if s4_context is not None:
+                context_path.unlink(missing_ok=True)
         if verify_client and executed["cleanup_verified"] is not True:
             unverified_client_cleanup()
             if screening:
                 screening_unsettled = True
             raise ValueError(f"Client process cleanup is unverified for {name}")
+        if s4_context is not None:
+            record.setdefault("client_cleanup_verified", True)
         definition.update(executed, execution_status=executed["status"], ended_at=time.time())
         if isinstance(definition.get("error"), str):
             definition["error"] = service_io.error_excerpt(definition["error"])
@@ -362,7 +385,7 @@ def _execute_stages(
                 if screening and managed_search:
                     screening_unsettled = True
                 raise ValueError(f"Service exited during {name}")
-            if managed_search:
+            if managed_search and not read_only:
                 finish_end = (
                     min(end, time.monotonic() + sampling["stage_timeout_seconds"])
                     if screening and document.get("status") != "completed"
@@ -447,40 +470,10 @@ def _execute_stages(
     prepared_profile = None
     profile_ready_deadline = None
 
-    def evaluate(role):
-        nonlocal measured, gate, score, quality_ok, screening_unsettled
-        parent, initial = pending.get("parent"), pending.get("initial")
-        screen = settings.get("screening")
-        if role == "candidate" and screen:
-            screening_unsettled = False
-            try:
-                docs = [
-                    stage(f"screening-{i + 1:03d}", argv=screen["command"])
-                    for i in range(sampling[role]["repetitions"])
-                ]
-                preview = evaluator.aggregate_service_measurements(settings, docs, role)
-                record["screening"] = evaluator.assess_service_performance(
-                    settings,
-                    preview,
-                    parent["measurements"],
-                    initial["measurements"] if initial else None,
-                    screening=True,
-                )
-                record["screening"].update(
-                    measurements=preview, estimated_gain=screen["estimated_gain"]
-                )
-            except Exception as error:
-                if (searching and managed_search) or screening_unsettled:
-                    raise
-                record["screening"] = {"error": str(error)}
-                record["steps"][-1].update(status="failed", reason=str(error))
-                save()
+    def task_measurements():
         docs = []
         first_failure = None
-        measure_started = time.time()
-        if progress is not None:
-            progress.enter("measuring", window_started_at=measure_started)
-        for i in range(sampling[role]["repetitions"]):
+        for i in range(sampling[pending["role"]]["repetitions"]):
             name = f"measure-{i + 1:03d}"
             try:
                 docs.append(stage(name))
@@ -499,12 +492,64 @@ def _execute_stages(
         if first_failure is not None:
             record["failed_stage"], error = first_failure
             raise error
+        return docs
+
+    def evaluate(role):
+        nonlocal measured, gate, score, quality_ok, screening_unsettled
+        parent, initial = pending.get("parent"), pending.get("initial")
+        screen = settings.get("screening")
+        if role == "candidate" and screen:
+            screening_unsettled = False
+            try:
+                docs = [
+                    stage(f"screening-{i + 1:03d}", argv=screen["command"])
+                    for i in range(sampling[role]["repetitions"])
+                ]
+                preview = evaluator.aggregate_service_measurements(
+                    settings, docs, role, screening=True,
+                )
+                record["screening"] = evaluator.assess_service_performance(
+                    settings,
+                    preview,
+                    parent["measurements"],
+                    initial["measurements"] if initial else None,
+                    screening=True,
+                )
+                record["screening"].update(
+                    measurements=preview, estimated_gain=screen["estimated_gain"]
+                )
+            except Exception as error:
+                if (searching and managed_search) or screening_unsettled:
+                    raise
+                record["screening"] = {"error": str(error)}
+                record["steps"][-1].update(status="failed", reason=str(error))
+                save()
+        measure_started = time.time()
+        if progress is not None:
+            progress.enter("measuring", window_started_at=measure_started)
+        if s4_mode is None:
+            docs = task_measurements()
+        else:
+            record["s4_mode"] = s4_mode
+            docs, stop = s4_driver.evaluate(
+                root, directory, settings, pending, record, stage, task_measurements,
+            )
+            if stop is not None:
+                if progress is not None:
+                    progress.fail_early(quality_state="skipped")
+                record["s4_stop"] = stop
+                record["assessment"] = s4.stop_assessment(stop)
+                skipped(("quality", "profile"), "s4_early_stop")
+                return
         measured = evaluator.aggregate_service_measurements(settings, docs, role)
         measure_ended = time.time()
         gate = evaluator.service_trial_gate(plan, pending, measured, final_baseline=final_baseline)
         decision = evaluator.service_measurement_decision(
             role, pending.get("reference_kind"), gate, settings["quality"],
-            require_quality="stage_id" in pending or (searching and managed_search is not None),
+            require_quality=(
+                "stage_id" in pending or (searching and managed_search is not None)
+                or (s4_mode == "matrix" and _s4_matrix.builtin(settings))
+            ),
         )
         if progress is not None:
             progress.record_measured(
@@ -546,6 +591,17 @@ def _execute_stages(
                     status="completed", ended_at=time.time(), result=quality
                 )
                 save()
+            elif s4_mode == "matrix" and _s4_matrix.builtin(settings):
+                quality = stage("quality", s4_context={
+                    "binding": expected, "quality": settings["quality"], "repetitions": len(docs)
+                })
+                if quality != s4.quality_result(settings, expected, docs):
+                    raise ValueError("Incompatible S4 quality evidence")
+                if (not quality["violations"]
+                        and (pending.get("pre_check") or {}).get("task_checks")
+                        and "screening_checks" in settings["commands"]):
+                    # Offline task checks must bind to this attempt without adding Box traffic.
+                    binding(stage("screening_checks", bound=False))
             else:
                 quality = stage("quality")
             if quality.get("status") == "candidate_failure":
@@ -1025,7 +1081,7 @@ def _execute_stages(
                         evaluate(role)
                         if searching:
                             record["assessment"]["eligible"] = False
-                        if role == "candidate":
+                        if role == "candidate" and "s4_stop" not in record:
                             checkpoint_candidate()
                             search_profile = (
                                 searching

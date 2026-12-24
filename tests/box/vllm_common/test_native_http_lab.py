@@ -1558,7 +1558,7 @@ def test_metrics_request_success_counts_only_successful_finish_reasons(tmp_path:
         assert box_u.close() is True
 
 
-def test_proxy_delayed_eof_settles_in_own_stage_and_prevents_inheritance(tmp_path: Path):
+def test_proxy_delayed_eof_settles_in_own_stage_and_prevents_inheritance(tmp_path, monkeypatch):
     """Completed SSE streams settle immediately at [DONE] and cannot leak into a later stage."""
     from types import SimpleNamespace
 
@@ -1661,6 +1661,27 @@ def test_proxy_delayed_eof_settles_in_own_stage_and_prevents_inheritance(tmp_pat
                 BoxSearchError, match="incomplete native HTTP Box stage request count"
             ):
                 search.finish_stage(scope_4, {"status": "completed"}, monotonic() + 15.0, {})
+
+        # In S4 the same terminal frame is insufficient until the handler releases the request.
+        search.settings["sampling"] = {"s4": {"stop": "enforce"}}
+        scope = search.begin_stage("measure-s4", monotonic() + 15.0)
+        assert stream_until_done(lab, "delay-eof-s4") == [1, 2]
+        _wait(lambda: (case_dir / "delay-eof-s4.eof_waiting").is_file())
+        wait = lab._proxy._cond.wait
+
+        def release_eof_on_drain(timeout):
+            (case_dir / "delay-eof-s4.release").touch()
+            return wait(timeout)
+
+        monkeypatch.setattr(lab._proxy._cond, "wait", release_eof_on_drain)
+        step = {}
+        search.finish_stage(
+            scope, {"status": "completed", "s4": {"requests": 1}}, monotonic() + 15.0, step,
+        )
+        audit = step["box_request_audit"]
+        assert audit["verified"] and audit["admitted_requests_delta"] == 1
+        assert audit["in_flight"] == audit["failed_requests_delta"] == 0
+        assert (case_dir / "delay-eof-s4.release").exists()
     finally:
         assert box.close() is True
 
@@ -2002,7 +2023,9 @@ def test_proxy_captures_stage_before_reading_request_body(tmp_path: Path):
         with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
             search.finish_stage(scope_b, {"status": "completed"}, monotonic() + 15.0, {})
 
-        # Malformed body exits cleanly and releases its in-flight proxy registration.
+        # S4 must detect a failed admission even when the proxy and engine success totals agree.
+        search.settings["sampling"] = {"s4": {"stop": "enforce"}}
+        scope_retry = search.begin_stage("measure-retry", monotonic() + 15.0)
         with _socket.create_connection((parsed.hostname, parsed.port), timeout=10.0) as bad_sock:
             bad_sock.sendall(
                 b"POST /v1/completions HTTP/1.1\r\n"
@@ -2013,6 +2036,18 @@ def test_proxy_captures_stage_before_reading_request_body(tmp_path: Path):
             bad_resp = bad_sock.recv(4096)
         assert bad_resp.startswith(b"HTTP/1.1 400")
         _wait(lambda: len(lab._proxy._in_flight) == 0)
+        assert _tokens(lab, prompt="retry") == [1, 2]
+        retry: dict = {}
+        with pytest.raises(BoxSearchError, match="proxy counter"):
+            search.finish_stage(
+                scope_retry, {"status": "completed", "s4": {"requests": 1}},
+                monotonic() + 15.0, retry,
+            )
+        audit = retry["box_request_audit"]
+        assert not audit["verified"] and audit["admitted_requests_delta"] == 2
+        assert audit["failed_requests_delta"] == audit["completed_requests_delta"] == 1
+        assert audit["in_flight"] == 0
+        del search.settings["sampling"]
 
         # Fresh request admitted during Stage C earns credit and verifies cleanly.
         scope_c = search.begin_stage("measure-body-c", monotonic() + 15.0)

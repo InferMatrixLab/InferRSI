@@ -1,6 +1,7 @@
 """A CPU engine whose ordinary HTTP and private Box routes share loaded code."""
 
 import json
+import math
 import os
 import runpy
 import socketserver
@@ -14,6 +15,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
+from uuid import uuid4
 
 from inferrsi.box.protocol import MAX_MESSAGE_BYTES, BoxError, Command, Identity, decode, encode
 from inferrsi.box.serving import ServingAdmission
@@ -46,7 +48,10 @@ def load(path):
 
 
 def service(workspace, receipt_path, binding, mode):
-    import engine
+    if (workspace / "scheduler.py").is_file():
+        import scheduler as engine
+    else:
+        import engine
 
     from inferrsi.box.endpoint import Endpoint
     from inferrsi.box.kernel.swap import ManagedModule
@@ -69,7 +74,7 @@ def service(workspace, receipt_path, binding, mode):
         if mode == "wrong_activation":
             identity = replace(identity, activation_id="another-activation")
         module = ManagedModule(loaded_root, engine, {"predict": ()})
-        modules = {"engine": module}
+        modules = {engine.__name__: module}
         admission_options = {"parent_hash": module.describe()["source_hash"]}
         endpoint_options = {}
         if bootstrap.get("allow_compound"):
@@ -168,7 +173,6 @@ def service(workspace, receipt_path, binding, mode):
             daemon_threads = True
 
         private_server = ControlServer(bootstrap["socket"], Control)
-        threading.Thread(target=private_server.serve_forever, daemon=True).start()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -230,6 +234,9 @@ def service(workspace, receipt_path, binding, mode):
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         atomic_write_json(receipt_path, {"endpoint": f"http://127.0.0.1:{server.server_port}"})
+        # Finish frontend initialization before the first install snapshots the import state.
+        if private_server:
+            threading.Thread(target=private_server.serve_forever, daemon=True).start()
         server.serve_forever()
     if private_server:
         private_server.shutdown()
@@ -262,6 +269,36 @@ def client(phase, receipt_path, result_path, binding, mode):
         stage = os.environ.get("INFERRSI_BOX_STAGE")
         headers = {"X-Box-Stage": stage} if stage and sampled else {}
         return urlopen(Request(url + path, headers=headers), timeout=5)
+
+    if phase == "s4":
+        from inferrsi.harness.executor.serving.s4 import measure
+
+        pair = threading.Barrier(2, timeout=3)
+
+        def infer(request, top_k, emit):
+            with send("/infer", sampled=True) as response:
+                item = json.load(response)
+            token = item["value"]
+            if item["latency"] == 100:
+                time.sleep(0.02)
+            elif item["latency"] == 500:
+                time.sleep(0.12)
+            top = [[token + i, math.log(p)] for i, p in enumerate((0.6, 0.2, 0.1, 0.06, 0.04))]
+            for step in range(request.output_tokens):
+                if request.kind == "D" and step < 4:
+                    pair.wait()
+                emit(token, top)
+            lineage = item["box_request"]
+            return {
+                "binding": binding, "top_k": top_k,
+                "request_id": lineage["request_id"] if lineage else uuid4().hex,
+                **({"box_request": lineage} if lineage else {}),
+                "input_tokens": request.input_tokens, "kv_tokens": request.input_tokens,
+                "cached_tokens": request.prefix_tokens if request.kind == "P" else 0,
+                "chunks": 2, "overlap_steps": 4,
+            }
+
+        return measure(result_path, infer)
 
     body = {"status": "completed", "binding": binding}
     if phase in ("ready", "stop"):

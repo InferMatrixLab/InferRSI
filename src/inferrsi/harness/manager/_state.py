@@ -20,6 +20,7 @@ from ..analyzer.diagnosis_trace import read_step_results
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import _l1_timing as timing
 from ..evaluator import _screening, reference_guard
+from ..evaluator.service_evidence import service_round_choice
 from ..executor import TaskProtocolError, _service_snapshot_git, candidates
 from ..executor._ordinary import validate_frozen_files
 from ..indexer import find as indexer_find
@@ -2561,7 +2562,9 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
         _require_writable_service(plan)
     executor.validate_service_settings(plan["evaluation_settings"])
     active_plan = _retained_service_plan(root, plan, state)
-    executor.validate_service_conditions(state["conditions"])
+    executor.validate_service_conditions(
+        state["conditions"], adapter=active_plan["evaluation_settings"].get("box_adapter")
+    )
     candidates.members(service_io.safe_path(root, plan["baseline_path"]))
     diagnoses = _diagnosis_index(state)
     for attempt in state["attempts"]:
@@ -3094,18 +3097,6 @@ def _service_establish_guard(plan, state):
         state["reference_block_reason"] = None
 
 
-def _service_round_choice(plan, state, record):
-    if record["assessment"]["verdict"] != "PASS":
-        return None, False
-    execution = record["execution"]
-    choice = evaluator.service_choice(record, execution)
-    reference = state["best"]
-    return choice, reference is None or evaluator.prefer_service_measurements(
-        plan["evaluation_settings"], choice["measurements"]["values"],
-        reference["measurements"]["values"],
-    )
-
-
 def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None):
     from .. import executor
     from ..executor.serving._attempt import SHORT_CHECK_DOMAIN_CLEAR, discard_short_check_workspace
@@ -3211,11 +3202,8 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
         record["box_recovery"] = attempt_recovery.capture_box(root, pending, transactions)
     reason = evaluator.service_settlement_reason(
         root, plan, state, record, operator=stages.operator_verifier(plan),
+        task_checks=(pending.get("pre_check") or {}).get("task_checks", ()),
     )
-    if not reason and _screening.service_incomplete(
-        root, record, (pending.get("pre_check") or {}).get("task_checks"),
-    ):
-        reason = "incomplete_screening"
     if reason:
         record["assessment_before_settlement"] = record["assessment"]
         record["assessment"] = evaluator.service_assessment(
@@ -3230,7 +3218,7 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
     if guard_reason in reference_guard.REFERENCE_BLOCK_REASONS:
         state["reference_block_reason"] = guard_reason
     if kind == "round":
-        choice, record["selected"] = _service_round_choice(plan, state, record)
+        choice, record["selected"] = service_round_choice(plan, record, state["best"])
         handoff = record["execution"].get("box", {}).get("handoff")
         if handoff is not None and handoff["retained"] != record["selected"]:
             from ._service_search import retire_idle_resident
@@ -3299,7 +3287,7 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
         state["state"] = "blocked" if verdict == "INCONCLUSIVE" else "active"
         if verdict == "PASS":
             state["stagnation"].update(consecutive=0, notified=False)
-        elif verdict != "INCONCLUSIVE":
+        elif verdict != "INCONCLUSIVE" and guard_reason != "s4_early_stop":
             stagnation = state["stagnation"]
             stagnation["consecutive"] += 1
             policy = plan["evaluation_settings"]["stagnation"]
@@ -3449,7 +3437,8 @@ def _service_execute(
             "role": "baseline",
             "reference_kind": reference_kind,
             "parent": None,
-            "initial": None,
+            "initial": (references[0] if reference_kind == "parent"
+                        and "s4" in plan["evaluation_settings"]["sampling"] else None),
         }
         result = stages.execute_attempt(root, subdir, plan, job, deadline)
         runs.append(result)
@@ -4080,7 +4069,8 @@ def service_command(root, request, *, ranking_policy_for=None):
                 if old and old.get("switch_target"):
                     raise ValueError("Use --next-stage to retry a stage switch")
                 conditions = state["conditions"] if drift else service_io.read(request.conditions)
-            executor.validate_service_conditions(conditions)
+            settings = transition["settings"] if transition else plan["evaluation_settings"]
+            executor.validate_service_conditions(conditions, adapter=settings.get("box_adapter"))
             if not transition and not old:
                 if not drift and conditions == state["conditions"]:
                     raise ValueError("No changed conditions; reuse compatible retained references")
@@ -4099,8 +4089,7 @@ def service_command(root, request, *, ranking_policy_for=None):
                 from ..evaluator.project_objectives import review_service_targets
 
                 refresh_review = review_service_targets(
-                    request.target_review, conditions, plan["baseline_revision"],
-                    transition["settings"] if transition else plan["evaluation_settings"],
+                    request.target_review, conditions, plan["baseline_revision"], settings,
                     root / ("frozen/protocol" if transition else state["protocol_path"]),
                     python=plan["python"], evaluation_prefix=plan["evaluation_prefix"],
                 )

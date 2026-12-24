@@ -1,0 +1,118 @@
+"""Resolve a task's hardware profile before freezing a service protocol."""
+
+from copy import deepcopy
+
+_SIZES = {
+    "tp": "tensor_parallel_size", "dp": "data_parallel_size", "pp": "pipeline_parallel_size",
+}
+_FLAGS = {
+    flag: k for k, name in _SIZES.items() for flag in ("-" + k, "--" + name.replace("_", "-"))
+}
+_ROLES = ("prefill", "decode")
+
+
+def _service_topology(service):
+    if not isinstance(service, dict):
+        raise ValueError("Missing hardware profile service")
+    devices, parallel = service.get("devices"), service.get("parallelism")
+    if (type(devices) is not int or not isinstance(parallel, dict)
+            or any(type(parallel.get(k)) is not int or parallel[k] < 1 for k in _SIZES)
+            or type(parallel.get("expert_parallel")) is not bool
+            or devices != parallel["tp"] * parallel["dp"] * parallel["pp"]):
+        raise ValueError("Inconsistent hardware profile devices or parallelism")
+    env, args = service.get("env", {}), service.get("serve_args")
+    if (not isinstance(env, dict)
+            or any(not isinstance(k, str) or not isinstance(v, str) for k, v in env.items())
+            or not isinstance(args, list) or any(not isinstance(v, str) for v in args)):
+        raise ValueError("Invalid hardware profile env or serve_args")
+
+    # Existing NPU profiles omit unit dimensions. Check the launcher's effective defaults
+    # without rewriting its arguments or treating EP as another device multiplier.
+    sizes = dict.fromkeys(_SIZES, 1)
+    expert = False
+    argv = iter(args)
+    for arg in argv:
+        flag, sep, value = arg.replace("_", "-").partition("=")
+        key = _FLAGS.get(flag)
+        if key:
+            sizes[key] = int(value if sep else next(argv, ""))
+        elif flag in ("--enable-expert-parallel", "-ep", "--no-enable-expert-parallel"):
+            expert = flag != "--no-enable-expert-parallel"
+    if any(parallel[k] != v for k, v in sizes.items()) or parallel["expert_parallel"] != expert:
+        raise ValueError("Hardware profile parallelism differs from serve_args")
+    return {"devices": devices, "parallelism": dict(parallel)}
+
+
+def _topology(name, spec):
+    if not isinstance(name, str) or not name.strip() or not isinstance(spec, dict):
+        raise ValueError("Expected a named hardware profile")
+    if not any(role in spec for role in _ROLES):
+        return {"hardware_profile": name, **_service_topology(spec)}
+    roles = {role: _service_topology(spec.get(role)) for role in _ROLES}
+    devices = sum(row["devices"] for row in roles.values())
+    if (type(spec.get("devices")) is not int or spec["devices"] != devices
+            or any(spec.get(f"{r}_devices") != row["devices"] for r, row in roles.items())):
+        raise ValueError("Inconsistent prefill and decode device counts")
+    return {"hardware_profile": name, "devices": devices, **roles}
+
+
+def configure_hardware(settings, task, *, profile=None, allow_unverified_profile=False):
+    """Copy exactly one task deployment into the existing service conditions."""
+    name = task.get("default_profile") if profile is None else profile
+    profiles = task.get("hardware_profiles")
+    if not isinstance(profiles, dict) or not isinstance(name, str) or name not in profiles:
+        raise ValueError(f"Unknown hardware profile: {name!r}")
+    spec = deepcopy(profiles[name])
+    topology = _topology(name, spec)
+    if spec.get("status") == "reserved_unverified" and allow_unverified_profile is not True:
+        raise ValueError(f"Hardware profile {name!r} is reserved_unverified")
+    conditions = settings["conditions"]
+    conditions["topology"] = topology
+    conditions["model"] = spec.get("model", task.get("model", conditions.get("model")))
+    conditions["precision"] = spec.get(
+        "precision", task.get("precision", conditions.get("precision"))
+    )
+    conditions.setdefault("effective_config", {})["hardware_profile"] = spec
+    return settings
+
+
+def validate_hardware(conditions, adapter=None):
+    """Check the selected deployment without reopening the mutable task catalogue."""
+    topology = conditions["topology"]
+    if not isinstance(topology, dict) or "hardware_profile" not in topology:
+        return
+    config = conditions["effective_config"]
+    spec = config.get("hardware_profile")
+    if (_topology(topology["hardware_profile"], spec) != topology
+            or spec.get("model", conditions["model"]) != conditions["model"]):
+        raise ValueError("Hardware profile differs from service topology or model")
+    if "parallelism" in topology:
+        parallel = topology["parallelism"]
+        for key, field in {**_SIZES, "expert_parallel": "enable_expert_parallel"}.items():
+            if field in config and config[field] != parallel[key]:
+                raise ValueError(f"Conflicting effective_config.{field} and hardware profile")
+    native = adapter.get("native_serve") if isinstance(adapter, dict) else None
+    if not isinstance(native, dict):
+        return
+    if ("pd" in native) != ("prefill" in topology):
+        raise ValueError("Box deployment differs from the task hardware profile")
+    args = native.get("engine_args", {})
+    if not isinstance(args, dict):
+        raise ValueError("Invalid Box engine arguments")
+    if "pd" in native:
+        from .pd_search import normalize_pd_plan
+
+        instances = normalize_pd_plan(native["pd"])
+        if len(instances) != len(_ROLES) or any(
+            not isinstance(row.get("devices"), list) for _, _, row in instances
+        ):
+            raise ValueError("Task hardware profile requires one Box device list per PD role")
+        groups = [(topology[role], len(row["devices"])) for _, role, row in instances]
+    else:
+        groups = [(topology, args.get("tensor_parallel_size", 1))]
+    for group, tp in groups:
+        parallel = group["parallelism"]
+        engine = {**args, "tensor_parallel_size": tp}
+        if (any(engine.get(key, 1) != parallel[k] for k, key in _SIZES.items())
+                or engine.get("enable_expert_parallel", False) != parallel["expert_parallel"]):
+            raise ValueError("Box parallelism differs from the task hardware profile")
