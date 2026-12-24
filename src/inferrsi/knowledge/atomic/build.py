@@ -9,10 +9,20 @@ from io import BytesIO
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
+from .atom_parts import (
+    RECORD_LIBRARY,
+    atom_material,
+    atom_part,
+    atom_source_span,
+    complete_original,
+    record_path,
+    validate_pinned_records,
+)
 from .composition import AtomPin, applies, select_routes
 from .decision_cards import DecisionSource
 from .generation import (
     FORMAT,
+    LEGACY_FORMAT,
     LEGACY_PACKAGE_PATH,
     PUBLIC_TASKS,
     SEAL,
@@ -21,21 +31,14 @@ from .generation import (
     filesystem_root,
     owned_path,
 )
-from .json import matches_span, member_spans
+from .json import member_spans
 from .knowledge_operations import IDENTITY, Bundle, _json, case_required_resources, safe_path
-from .reader import atom_material, atom_source_span, permits_operations
-from .record_contract import index_records
+from .reader import permits_operations
 from .skill_catalog import _frontmatter_parts, _skill_name, _unique_fields
 from .skill_directory import directory_dependencies, export_directory_skill, skill_spans
-from .source_catalog import BACKENDS, decode_record, packaged_skill_id
+from .source_catalog import BACKENDS, packaged_skill_id
 
 _PUBLISH = {"read", "retain", "redistribute"}
-_RECORD_LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
-
-
-def _complete_original(body: bytes, origin: dict) -> bool:
-    return (origin["layer"] == "L3" and origin["source_byte_range"] == [0, len(body)]
-            and origin["sha256"] == origin["source"].get("sha256"))
 
 
 def _register_skills(raw: bytes, entries: dict, compositions: dict, hosts: dict,
@@ -80,7 +83,7 @@ def _record_content(metadata: dict, node: str, material: dict) -> bytes:
     if target not in material:
         raise ValueError(f"Missing pinned Record source: {target.ref}")
     body, origin = material[target]
-    if not _complete_original(body, origin):
+    if not complete_original(body, origin):
         raise ValueError("Record entrypoint requires the complete L3 original")
     record = json.loads(body)
     if (not isinstance(record, dict) or record.get("id") != metadata["id"]
@@ -158,7 +161,7 @@ def _pinned_resources(metadata: dict, bindings: dict, material: dict) -> tuple[d
         if pin not in material:
             raise ValueError(f"Missing pinned resource for {name}")
         body, origin = material[pin]
-        if not _complete_original(body, origin):
+        if not complete_original(body, origin):
             raise ValueError(f"Resource requires a complete L3 original: {name}")
         content[name], origins[name] = body, origin["source"]
     return content, origins
@@ -205,7 +208,7 @@ def _attached_record_content(metadata: dict, bindings: dict, material: dict) -> 
     record = json.loads(content["record.json"])
     if (not isinstance(record, dict) or record.get("id") != metadata["id"]
             or source != metadata["sources"][0]
-            or source.get("path") != f"{_RECORD_LIBRARY}records/{metadata['id']}.json"):
+            or source.get("path") != f"{RECORD_LIBRARY}records/{metadata['id']}.json"):
         raise ValueError("Attached Record identity or pinned source differs from the original")
     documents = record.get("skill_documents")
     if (not isinstance(documents, dict) or not documents or not all(
@@ -357,7 +360,7 @@ def _authored(directory, path, field, descriptor, material, roots) -> tuple[Atom
             raise ValueError("Published originals require a dedicated package composition")
         resource_aliases.update(_package_resource_aliases(
             metadata, descriptor["package_original_resources"], material,
-            source_prefix=_RECORD_LIBRARY,
+            source_prefix=RECORD_LIBRARY,
         ))
     if field == "composition" and "entrypoint" not in metadata and metadata["kind"] != "case":
         metadata["entrypoint"] = "navigation.json"
@@ -484,97 +487,40 @@ def _authored_inputs(directory: Path, field: str, material: dict, roots: Mapping
         if type(register_skills) is not bool or (register_skills and field != "atom"):
             raise ValueError(f"Invalid Skill registry marker: {path.name}")
         pin, bundle = _authored(directory, path, field, descriptor, material, roots)
-        yield path.stem, pin, bundle, register_skills
+        yield path.stem, pin, bundle, register_skills, None
         if "parts" not in descriptor:
             continue
         if field != "atom" or len(bundle.content) != 1 or bundle.dependencies:
             raise ValueError("Atom parts require a single, self-contained original")
         body, origin = material[pin]
-        if not _complete_original(body, origin):
+        if not complete_original(body, origin):
             raise ValueError("Atom parts require a complete L3 source")
         parts = descriptor["parts"]
         if not isinstance(parts, dict) or not parts:
             raise ValueError("Atom parts must declare named source spans")
         is_skill = PurePosixPath(origin["source_path"]).name == "SKILL.md"
         members = skill_spans(body) if is_skill else member_spans(body)
+        reviewed = (record_path(origin["source_path"])
+                    and json.loads(body).get("schema_version") == 2)
         for name, part in parts.items():
-            if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
-                raise ValueError(f"Invalid atom part name: {name}")
-            start, end = part["byte_range"]
-            if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(body):
-                raise ValueError(f"Invalid source range for atom part {name}")
-            if is_skill:
-                section = part.get("skill_section")
-                if (not isinstance(section, str)
-                        or members.get(section) != (part["layer"], start, end)):
-                    raise ValueError(f"Mismatched Skill section source range or layer: {name}")
-                locator = {"source_section": section}
-                fields = section
-            else:
-                pointers = part.get("pointers")
-                if (not isinstance(pointers, list) or not pointers or not all(
-                        isinstance(ptr, str) and ptr.startswith("/") for ptr in pointers)):
-                    raise ValueError(f"Expected source JSON pointers for atom part {name}")
-                if not matches_span(members, pointers, start, end):
-                    raise ValueError(f"JSON pointers do not match the source range for part {name}")
-                locator = {"source_pointers": pointers}
-                fields = ", ".join(ptr.removeprefix("/") for ptr in pointers)
-            atom = bundle.metadata["atom"]
-            span = {**atom["source_span"], "byte_range": [start, end], "sha256": part["sha256"]}
-            title = bundle.metadata.get("title", bundle.metadata["id"])
-            child = Bundle({
-                **bundle.metadata, "id": bundle.metadata["id"] + "." + name,
-                "title": part.get("title", f"{title} — {fields}"),
-                "summary": part.get("summary", bundle.metadata.get("summary", "")),
-                "entrypoint": "excerpt",
-                "atom": {**atom, "resource": "excerpt", "layer": part["layer"],
-                         "source_span": span, **locator},
-            }, {"excerpt": body[start:end]}, {})
+            child = atom_part(bundle, body, name, part, members, is_skill=is_skill)
             child_pin = AtomPin(pin.ref + "." + name, child.revision)
-            yield path.stem + "." + name, child_pin, child, False
-
-
-def _validate_pinned_records(material: dict, compositions: dict) -> None:
-    """Use the pinned originals, never the author's checkout or an unbound L3 as a target."""
-    originals = {}
-    for pin, (body, origin) in material.items():
-        path = origin["source_path"]
-        if (path.startswith(_RECORD_LIBRARY + "records/") and path.endswith(".json")
-                and _complete_original(body, origin)):
-            originals[pin] = decode_record(PurePosixPath(path).name, body)
-
-    records = []
-    for pin, bundle in compositions.items():
-        metadata = bundle.metadata
-        if metadata["kind"] != "knowledge" or metadata.get("entrypoint") != "record.json":
-            continue
-        declaration = metadata["composition"]
-        alias = declaration.get("resource_aliases", {}).get("record.json")
-        node = declaration["nodes"].get(alias)
-        target = AtomPin(node["ref"], node["revision"]) if node else None
-        record = originals.get(target)
-        if (record is None or pin.ref != "package:" + record["id"] or bundle.dependencies
-                or metadata.get("index_type") == "packaged-skill"
-                or bundle.content.get("record.json") != _json(record)):
-            raise ValueError(f"Record requires its own pinned original: {pin.ref}")
-        records.append(record)
-    index_records(records)
-    # Never publish item-level restrictions to a reader that can ignore them.
-    if any(record["schema_version"] == 2 for record in originals.values()):
-        raise ValueError("Record v2 cannot be published in the legacy generation format")
+            recipe = {"ref": pin.ref, "revision": pin.revision, "part": part} if reviewed else None
+            yield path.stem + "." + name, child_pin, child, False, recipe
 
 
 def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mapping[str, Path],
              legacy_package: Path | None = None):
     files, entries, material, compositions = {}, {}, {}, {}
     skills = {}
+    record_files = []
     registry = None
     for family, field in (("atoms", "atom"), ("compositions", "composition")):
         directory = owned_path(source, family)
         if not directory.is_dir():
             raise ValueError(f"Missing authored {family} directory")
         inputs = _authored_inputs(directory, field, material, roots)
-        for position, (stem, pin, bundle, register_skills) in enumerate(inputs):
+        for position, (stem, pin, bundle, register_skills, recipe) in enumerate(inputs):
             if pin.ref in entries:
                 raise ValueError(f"Duplicate qualified reference: {pin.ref}")
             view = bundle.view()
@@ -585,12 +531,19 @@ def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mappi
             applies(declaration["when"], {})
             # Composition resources retain their full logical names inside a short storage path.
             prefix = f"knowledge/atoms/{stem}" if field == "atom" else f"knowledge/c/{position}"
-            if prefix + ".json" in files:
-                raise ValueError(f"Duplicate generated manifest: {prefix}")
-            files[prefix + ".json"] = _json(bundle.manifest())
-            if declaration.get("skill") != {"directory_entry": True}:
-                files.update({prefix + "/" + name: data for name, data in bundle.content.items()})
-            entry = {"revision": pin.revision, "manifest": prefix + ".json", "kind": view["kind"]}
+            entry = {"revision": pin.revision, "kind": view["kind"]}
+            if recipe is not None:
+                entry["record_part"] = recipe
+            else:
+                if prefix + ".json" in files:
+                    raise ValueError(f"Duplicate generated manifest: {prefix}")
+                entry["manifest"] = prefix + ".json"
+                files[prefix + ".json"] = _json(bundle.manifest())
+                if declaration.get("skill") != {"directory_entry": True}:
+                    files.update({prefix + "/" + k: v for k, v in bundle.content.items()})
+                if (field == "composition" and view["kind"] == "knowledge"
+                        and view.get("entrypoint") == "record.json"):
+                    record_files.append(prefix + "/record.json")
             for key in ("title", "summary"):
                 if isinstance(view.get(key), str):
                     entry[key] = view[key]
@@ -602,8 +555,8 @@ def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mappi
                 if register_skills:
                     if registry is not None:
                         raise ValueError("Multiple pinned Skill registry originals")
-                    if (origin["source_path"] != _RECORD_LIBRARY + "skill-index.json"
-                            or not _complete_original(body, origin)
+                    if (origin["source_path"] != RECORD_LIBRARY + "skill-index.json"
+                            or not complete_original(body, origin)
                             or not entry["source_range_verified"] or declaration["when"]):
                         raise ValueError("Skill registry requires a public verified original")
                     registry = body
@@ -634,7 +587,12 @@ def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mappi
                 raise ValueError(f"Multiple compositions export host skill {name}")
             skills[name] = pin.ref
             files.update(output)
-    _validate_pinned_records(material, compositions)
+    reviewed = validate_pinned_records(material, compositions)
+    if reviewed:
+        # The Record composition still pins its canonical bytes in its manifest.
+        # Format 3 stores them only once, in the verified, byte-exact original.
+        for name in record_files:
+            del files[name]
     missing = PUBLIC_TASKS - skills.keys()
     if missing:
         raise ValueError(f"Missing public task compositions: {', '.join(sorted(missing))}")
@@ -654,7 +612,7 @@ def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mappi
     parents = (p.as_posix().casefold() for name in files for p in PurePosixPath(name).parents)
     if len(portable) != len(files) or any(p in portable for p in parents):
         raise ValueError("Generation contains colliding resource paths")
-    seal = {"format": FORMAT, "entries": entries, "skills": skills,
+    seal = {"format": FORMAT if reviewed else LEGACY_FORMAT, "entries": entries, "skills": skills,
             "files": {name: digest(data) for name, data in files.items()}}
     generation = "sha256:" + digest(_json(seal))
     files[SEAL] = _json({**seal, "generation": generation})

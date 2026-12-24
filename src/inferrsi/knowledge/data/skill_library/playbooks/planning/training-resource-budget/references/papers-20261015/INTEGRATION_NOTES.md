@@ -10,7 +10,7 @@ Status: candidate; empirical_validation: not_run. Independent five-paper, fullte
 - [Exact readset and metric audit](references/source-readset.md): all five version pins, actual sections/equations/figures/tables read, rendered-page checks, author-reported workload/baseline/hardware/denominator and missing evidence.
 - [Offload extension](knowledge/offload-delta.md): incremental ZO1–ZO3 knowledge for the existing skill.
 - [Review cases](cases/paper-grounded-cases.md): hypothetical failure/decision cases, not executed evaluations.
-- [plan-activation-residency](../../../plan-activation-residency/SKILL.md), [choose-parallel-training-plan](../../../choose-parallel-training-plan/SKILL.md), [assess-split-backward-schedule](../../../assess-split-backward-schedule/SKILL.md): three candidate skills, selected by distinct decision boundaries rather than one skill per paper.
+- [choose-parallel-training-plan](../../../choose-parallel-training-plan/SKILL.md): candidate skill for stage, mesh and sharding decisions; the `plan-activation-residency` and `assess-split-backward-schedule` candidates were retired in #1519 R4, with their paper evidence retained below and in the readset.
 
 P, grouping rationale: Checkmate and OLLA jointly inform retain/recompute/order/address choices and need one shared feasibility check. Alpa changes partition/mapping/resharding choices, so it remains separate from fixed-pipeline scheduling. Zero Bubble introduces an independent backward-order and optimizer-validation gate. ZeRO-Offload belongs in the earlier training-offload skill instead of duplicating its tensor-tier accounting. None is promoted or empirically validated.
 

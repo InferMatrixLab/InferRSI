@@ -1,6 +1,7 @@
 """Admit and retain service search without creating a round or final receipt."""
 
 import time
+from contextlib import nullcontext
 from uuid import uuid4
 
 from .. import evaluator, executor
@@ -52,19 +53,27 @@ def reconcile_resident_owner(root, cleanup_receipt):
     return reconcile_resident_cleanup(root, cleanup_receipt)
 
 
-def cleanup_status(root, status):
+def cleanup_status(root, status, *, read_only=False):
     from ..executor.serving.box_resident import (
         is_resident_record,
         read_owner_record,
         session_zygote_cleanup_pending,
     )
+    from ._async_round import live_async_pending
     from ._state import _locked
 
+    if live_async_pending(root) is not None:
+        return {
+            **status,
+            "box_resident_state": "busy",
+            "box_search_cleanup_pending": False,
+            "box_search_cleanup_state": "running",
+        }
     if not cleanup_pending(root):
         return None
     running = False
     try:
-        with _locked(root):
+        with nullcontext() if read_only else _locked(root):
             if not cleanup_pending(root):
                 return None
             record = read_owner_record(root)
@@ -135,7 +144,13 @@ def screen_candidates(root, sources, *, ranking_policy_for, profiles, lease, can
             read_owner_record,
             session_zygote_cleanup_pending,
         )
+        from ._async_round import live_async_pending
 
+        if pending := live_async_pending(root):
+            raise ValueError(
+                f"Pending async round {pending['attempt_id']} is still running; "
+                "wait for settle first"
+            )
         if session_zygote_cleanup_pending(root, allow_active=True):
             raise cleanup_error()
         existing_owner = read_owner_record(root)

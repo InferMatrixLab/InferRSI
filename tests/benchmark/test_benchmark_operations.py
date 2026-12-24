@@ -15,8 +15,13 @@ from inferrsi.harness.executor import _benchmark_child
 
 PACKAGED_WORKLOADS = {
     "moe-forward-npu": "moe-shared-ep2-npu-v1",
+    "omni-http-e2e": "omni-http-e2e-v1",
     "qwen21-denoise-npu": "qwen21-denoise-npu-v1",
     "qwen3-tts-npu": "qwen3-tts-npu-v2",
+    "qwen4-35b-pd-decode-npu": "qwen4-35b-pd-decode-npu-v1",
+    "qwen4-35b-ttft-npu": "qwen4-35b-ttft-npu-v1",
+    "vllm-omni-minicpmo-duplex-npu": "vllm-omni-minicpmo-duplex-npu-v3",
+    "vllm-omni-qwen-image-npu": "vllm-omni-qwen-image-npu-v1",
 }
 
 
@@ -158,7 +163,7 @@ def test_direct_task_child_uses_the_selected_runtime_before_host_imports(tmp_pat
     assert result.stdout.strip() == "selected runtime and task helper"
 
 
-def test_cli_lists_the_three_packaged_workloads(capsys):
+def test_cli_lists_packaged_workloads(capsys):
     assert main(["benchmarks", "list"]) == 0
     assert json.loads(capsys.readouterr().out) == sorted(PACKAGED_WORKLOADS)
     assert registry.builtin_tasks() == sorted(PACKAGED_WORKLOADS)
@@ -166,7 +171,14 @@ def test_cli_lists_the_three_packaged_workloads(capsys):
 
 def test_cli_lists_packaged_iterative_workloads(capsys):
     assert main(["benchmarks", "list", "--iterative"]) == 0
-    assert json.loads(capsys.readouterr().out) == ["moe-forward-npu", "qwen21-denoise-npu"]
+    assert json.loads(capsys.readouterr().out) == [
+        "moe-forward-npu",
+        "qwen21-denoise-npu",
+        "qwen4-35b-pd-decode-npu",
+        "qwen4-35b-ttft-npu",
+        "vllm-omni-minicpmo-duplex-npu",
+        "vllm-omni-qwen-image-npu",
+    ]
 
 
 def test_benchmark_list_help_documents_iterative(capsys):
@@ -185,7 +197,9 @@ def test_cli_show_reads_the_relocated_manifest(name, task_id, capsys):
     assert result["manifest"]["backend"] == "ascend"
     for resource in result["files"]:
         assert registry.task_resources(name).joinpath(resource).is_file()
-    assert {"task.json", "TASK.md", "baseline.py", "LICENSE"} <= set(result["files"])
+    assert {"task.json", "TASK.md", "LICENSE"} <= set(result["files"])
+    if name != "omni-http-e2e":
+        assert "baseline.py" in result["files"]
     assert "benchmark.py" in result["files"]
 
 
@@ -213,7 +227,8 @@ from inferrsi.benchmark.registry import builtin_tasks, describe_task
 for name in builtin_tasks():
     describe_task(name)
 assert main(["benchmarks", "list", "--iterative"]) == 0
-assert not {'torch', 'torch_npu', 'qwen_tts', 'vllm', 'vllm_omni'} & sys.modules.keys()
+blocked = {'torch', 'torch_npu', 'qwen_tts', 'vllm', 'vllm_omni', 'vllm_ascend'}
+assert not blocked & sys.modules.keys()
 """
     subprocess.run([sys.executable, "-c", script], check=True, timeout=15)
 
@@ -228,8 +243,17 @@ def test_packaged_task_entry_help_needs_no_npu(name):
     assert "usage:" in result.stdout
     markers = {
         "moe-forward-npu": ("--pairs", "--candidate"),
+        "omni-http-e2e": ("measure-snapshot", "validate-snapshot", "profile-snapshot"),
         "qwen21-denoise-npu": ("--candidate", "--check-only"),
         "qwen3-tts-npu": ("prepare", "serve", "collect", "assess"),
+        "qwen4-35b-pd-decode-npu": (
+            "prepare", "serve", "collect", "assess", "verify-baseline", "evaluate",
+        ),
+        "qwen4-35b-ttft-npu": (
+            "prepare", "serve", "collect", "assess", "verify-baseline", "evaluate",
+        ),
+        "vllm-omni-minicpmo-duplex-npu": ("--candidate", "--reference"),
+        "vllm-omni-qwen-image-npu": ("--candidate", "--reference"),
     }
     assert all(marker in result.stdout for marker in markers[name])
 

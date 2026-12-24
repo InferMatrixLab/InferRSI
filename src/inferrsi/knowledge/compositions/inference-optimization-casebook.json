@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/SKILL.md",
-        "sha256": "cec75f3a721dd13e6913b597d5373833a14c39d9048951a30c4864dd2c49aac8"
+        "sha256": "2f6061305991384727d6d0d4519ad9b230e19c49bb784e0bdc2ae5306d66e27d"
       },
       {
         "type": "unknown",
@@ -52,6 +52,10 @@
       "casebooks/inference/inference-optimization-casebook/cases/admission-drain-occupancy.md",
       "casebooks/inference/inference-optimization-casebook/cases/drama3-rejected-directions.json",
       "casebooks/inference/inference-optimization-casebook/cases/drama3-rejected-directions.md",
+      "casebooks/inference/inference-optimization-casebook/cases/epd-cold-provisioning.json",
+      "casebooks/inference/inference-optimization-casebook/cases/epd-cold-provisioning.md",
+      "casebooks/inference/inference-optimization-casebook/cases/h3-rejected-directions.json",
+      "casebooks/inference/inference-optimization-casebook/cases/h3-rejected-directions.md",
       "casebooks/inference/inference-optimization-casebook/cases/qwen-ascend-rejected-directions.json",
       "casebooks/inference/inference-optimization-casebook/cases/qwen-ascend-rejected-directions.md",
       "casebooks/inference/inference-optimization-casebook/cases/qwen-b300-rejected-directions.json",
@@ -68,54 +72,70 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:inference-optimization-casebook.original.navigation",
-          "revision": "sha256:4a810d5c9c647238c6874375c9ce4d851e6b8b92b95a5afd0d8bc4fd2f6bd355"
+          "revision": "sha256:7fd3721476968a0d1d67a92dc9162940915a44553223ceb7f6bcf5a4c044895c"
         },
         "decision": {
           "ref": "checkout:inference-optimization-casebook.original.decision",
-          "revision": "sha256:240498b8f7acd30901366329dd6b5b76a13b85c1b3a0cdc9cbfce27eb478d184"
+          "revision": "sha256:4ad8497392ed94ec7a04aef4df849ed822b36f2cbc96fb74493b2f78eb4c4805"
         },
         "procedure": {
           "ref": "checkout:inference-optimization-casebook.original.procedure",
-          "revision": "sha256:e7a4a79adaaabe3554901872255f482f21d631100444c77e6131b941365143ae",
+          "revision": "sha256:419f59f48ecd914c2a40df3cfe4d8a6541f6f3347ef649a11dcd44d0248537bc",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:inference-optimization-casebook.original",
-          "revision": "sha256:f2251674f515ae4c62eb23493f600f699df00893ada134579da18e21ec34c7f7"
+          "revision": "sha256:e8ef9392b41028b29e7ca868882939e687f8d502c559d3a90fca5677e9316a32"
         },
         "admission-drain-occupancy-original": {
           "ref": "checkout:case.admission-drain-occupancy.original",
-          "revision": "sha256:2b53c58c066e63a9b86c71be3c0306b6fd3097a3ef0d2baad634d080363893d5"
+          "revision": "sha256:20ffc5add3c29e74d71c2fc2aaa9985eb97343eff3c085195c2a114160c463fd"
         },
         "admission-drain-occupancy-guide": {
           "ref": "checkout:case.admission-drain-occupancy.guide",
-          "revision": "sha256:e44d3cf8be60a00fd4878283026d001f3b4008639494d2d916ee61d36f89deaa"
+          "revision": "sha256:c63a7139663f5f5f9907174a81835e487839cbaaab555061138b6f5f687445f4"
         },
         "drama3-rejected-directions-original": {
           "ref": "checkout:case.drama3-rejected-directions.original",
-          "revision": "sha256:a1ce299b00d6a0ceef621d1273d525d8ed6a2f3bb7d39b2abb2be4c8ca95bdc3"
+          "revision": "sha256:5aff9eeeae20c050d42b9c26865d780faee22852351d989460c60660c80c85b2"
         },
         "drama3-rejected-directions-guide": {
           "ref": "checkout:case.drama3-rejected-directions.guide",
-          "revision": "sha256:891e949998aebd588e74336d108d520cc43bc8741b7142dc6d161a254779ee72"
+          "revision": "sha256:dce7cb3f2d0e883d42361757a2c9e056ed229a2a1cc2c13aca38bdd956511ae2"
         },
         "qwen-ascend-rejected-directions-original": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.original",
-          "revision": "sha256:5d73751d8affa1e9e90c064a17dc1d278acde79e607bf627f9e1d12a6306750c"
+          "revision": "sha256:1753f931c75a38a756df1fe9a113c4a548aa3e2bbdf2e179eec5f984f85e0eac"
         },
         "qwen-ascend-rejected-directions-guide": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.guide",
-          "revision": "sha256:c6c9d593fa1a2494a8a9c473dda926af563f868afd22e3e99c254f31a170f282"
+          "revision": "sha256:3ed5efcfab19968b8de81836d192cbce01bd29c2a0d1cef2b04aa66caa847b29"
         },
         "qwen-b300-rejected-directions-original": {
           "ref": "checkout:case.qwen-b300-rejected-directions.original",
-          "revision": "sha256:f9118c7f4ba8d539ff87cc4f9cf1890aa250ad20625ed5a79fecd81d155d388a"
+          "revision": "sha256:534111db7b1e5afc30df2cd6c1bd77e5d4835b8b7847b7a52cf5a5e17c422119"
         },
         "qwen-b300-rejected-directions-guide": {
           "ref": "checkout:case.qwen-b300-rejected-directions.guide",
-          "revision": "sha256:744854a77597c27600f368da02e7098d1a55b402a1abcfe04afc2c9be2a6a528"
+          "revision": "sha256:98742dced4c0649c58ea19505112f8cc378d54036cd7c9eace48c248eaeed0ca"
+        },
+        "epd-cold-provisioning-original": {
+          "ref": "checkout:case.epd-cold-provisioning.original",
+          "revision": "sha256:03093b46e8b32c8dc4aeee3aa4877b598de7f466512f363388f8add434b412c2"
+        },
+        "epd-cold-provisioning-guide": {
+          "ref": "checkout:case.epd-cold-provisioning.guide",
+          "revision": "sha256:a332511697be972a795f98a5ab96c4147ebc37a1d180b2aff29399b8d99c8295"
+        },
+        "h3-rejected-directions-original": {
+          "ref": "checkout:case.h3-rejected-directions.original",
+          "revision": "sha256:9105f9e877fc7c0436b4aa666f0dfd8774165c805f9a04c5f946b73b34d37965"
+        },
+        "h3-rejected-directions-guide": {
+          "ref": "checkout:case.h3-rejected-directions.guide",
+          "revision": "sha256:34c3756ebda2b143ff7f2ce52220774a2431b3783ace6a36dc59d76b2f5d5b23"
         }
       },
       "routes": {
@@ -134,7 +154,8 @@
         "procedure": {
           "layer": "L2",
           "required": [
-            "procedure"
+            "procedure",
+            "epd-cold-provisioning-guide"
           ]
         },
         "originals": {
@@ -148,7 +169,11 @@
             "qwen-ascend-rejected-directions-original",
             "qwen-ascend-rejected-directions-guide",
             "qwen-b300-rejected-directions-original",
-            "qwen-b300-rejected-directions-guide"
+            "qwen-b300-rejected-directions-guide",
+            "epd-cold-provisioning-original",
+            "epd-cold-provisioning-guide",
+            "h3-rejected-directions-original",
+            "h3-rejected-directions-guide"
           ]
         }
       },
@@ -166,6 +191,10 @@
     "casebooks/inference/inference-optimization-casebook/cases/qwen-ascend-rejected-directions.json": "qwen-ascend-rejected-directions-original",
     "casebooks/inference/inference-optimization-casebook/cases/qwen-ascend-rejected-directions.md": "qwen-ascend-rejected-directions-guide",
     "casebooks/inference/inference-optimization-casebook/cases/qwen-b300-rejected-directions.json": "qwen-b300-rejected-directions-original",
-    "casebooks/inference/inference-optimization-casebook/cases/qwen-b300-rejected-directions.md": "qwen-b300-rejected-directions-guide"
+    "casebooks/inference/inference-optimization-casebook/cases/qwen-b300-rejected-directions.md": "qwen-b300-rejected-directions-guide",
+    "casebooks/inference/inference-optimization-casebook/cases/epd-cold-provisioning.json": "epd-cold-provisioning-original",
+    "casebooks/inference/inference-optimization-casebook/cases/epd-cold-provisioning.md": "epd-cold-provisioning-guide",
+    "casebooks/inference/inference-optimization-casebook/cases/h3-rejected-directions.json": "h3-rejected-directions-original",
+    "casebooks/inference/inference-optimization-casebook/cases/h3-rejected-directions.md": "h3-rejected-directions-guide"
   }
 }

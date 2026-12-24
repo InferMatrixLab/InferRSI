@@ -1,13 +1,17 @@
-"""The reverse coverage view stays reconciled with the registry it indexes."""
+"""The coverage view accounts for checkout owners and their reviewed assignments."""
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 
+import pytest
+
+from inferrsi.knowledge.skill_catalog import skill_metadata
+from tests.knowledge.skill_inventory import skill_owners
 from tools.knowledge import build_skill_coverage as coverage
 
 PROJECT = Path(__file__).resolve().parents[2]
-OUTPUT = PROJECT / coverage.OUTPUT
 LIBRARY = PROJECT / coverage.LIBRARY
 
 
@@ -15,15 +19,69 @@ def _registry():
     return json.loads((PROJECT / coverage.INDEX).read_text(encoding="utf-8"))["skills"]
 
 
+def test_skill_selection_reads_frozen_protocols_in_the_trace_archive():
+    campaigns = coverage.eval_campaigns(PROJECT)
+    assert "skill-eval-v1-20261021" in campaigns["inference-benchmark-design"]
+
+
 def test_view_lists_every_registered_skill_exactly_once():
     registry = _registry()
     rows, unregistered, documents, dead, _ = coverage.collect(PROJECT)
-    assert [row["id"] for row in rows] == sorted(registry)
-    assert len({row["id"] for row in rows}) == len(rows)
-    # Unregistered documents are listed separately and never enter the count.
-    assert not set(unregistered) & set(registry)
+    owners = skill_owners(LIBRARY)
+    assert [row["id"] for row in rows] == sorted(owners)
+    assert {row["id"]: row["path"] for row in rows} == owners
+    assert {row["id"]: {"path": row["path"], "backend": row["backend"]}
+            for row in rows if row["id"] in registry} == registry
+    assert not set(unregistered) & set(owners.values())
     assert len(rows) + len(unregistered) == documents
     assert dead == []
+
+
+def test_coverage_discovers_a_candidate_without_claiming_a_matrix_mapping(tmp_path):
+    library = tmp_path / coverage.LIBRARY
+    path = "systems/platforms/cuda/prefetch"
+    owner = library / path
+    nested = owner / "sub-skills/prefetch"
+    nested.mkdir(parents=True)
+    (nested / "SKILL.md").write_bytes(b"Not a second owner")
+    (owner / "SKILL.md").write_bytes(
+        b"---\nname: prefetch\ndescription: Candidate\nmetadata:\n"
+        b'  inferrsi: |\n    {"profile":"local-skill-v1","kind":"skill","schema_version":1,'
+        b'"status":"candidate","provenance_readsets":[]}\n---\n'
+    )
+    index = tmp_path / coverage.INDEX
+    index.write_bytes(b'{"schema_version":1,"skills":{}}')
+    (tmp_path / "docs").mkdir()
+    target = f"../{coverage.LIBRARY.as_posix()}/{path}"
+    missing = f"{target}/sub-skills/missing/SKILL.md"
+    matrices = (coverage.REFERENCE, coverage.SEARCHSPACE)
+    for matrix in matrices:
+        (tmp_path / matrix).write_text(
+            "## 1 · Graphics Card / Accelerator\n"
+            f"| Diagnose | [prefetch]({target}/sub-skills/prefetch/SKILL.md) |\n"
+            f"| Verify | [`prefetch`]({missing}) |\n",
+            encoding="utf-8",
+        )
+
+    rows, unregistered, documents, dead, _ = coverage.collect(tmp_path)
+    assert [row["id"] for row in rows] == ["prefetch"]
+    assert rows[0]["path"] == path and rows[0]["backend"] == "cuda"
+    assert rows[0]["status"] == "candidate" and coverage.layer_state(rows[0]) == "unknown"
+    assert unregistered == [f"{path}/sub-skills/prefetch"] and documents == 2
+    assert {"no-SearchSpace-layer", "no-Reference-Matrix-row"} <= set(coverage.gaps(rows[0]))
+    assert dead == sorted((str(matrix), missing) for matrix in matrices)
+    assert json.loads(index.read_bytes())["skills"] == {}
+
+    for matrix in matrices:
+        (tmp_path / matrix).write_text(
+            "## 1 · Graphics Card / Accelerator\n"
+            f"| Configure | [prefetch]({target}/SKILL.md) |\n"
+            f"| Verify | [`prefetch` reference]({target}/references/note.md) |\n",
+            encoding="utf-8",
+        )
+    rows, _, _, dead, _ = coverage.collect(tmp_path)
+    assert not dead and len(rows[0]["rm"]) == 2
+    assert rows[0]["layers"]["1"][0] == ["Configure", "Verify"]
 
 
 def test_view_rows_copy_owner_state_without_promotion():
@@ -31,25 +89,46 @@ def test_view_rows_copy_owner_state_without_promotion():
     for row in rows:
         assert row["task"]
         assert coverage.layer_state(row) != "conflict", row["id"]
-        owner = coverage.skill_metadata(LIBRARY, row["id"])
+        owner = skill_metadata((LIBRARY / row["path"]).parent, row["id"])
         # The projection equals its owner, including a state other than not_run.
         assert row["status"] == owner.get("status", "unknown")
         assert row["validation"] == owner.get("empirical_validation", "unknown")
 
 
-def test_non_default_owner_state_is_projected_not_downgraded():
+def test_non_default_owner_state_is_projected_not_downgraded(tmp_path):
     """A skill may record a validation state other than not_run."""
-    registry = _registry()
-    rows, _, _, _, _ = coverage.collect(PROJECT)
+    lib = tmp_path / "src/inferrsi/knowledge/data/skill_library"
+    skill_dir = lib / "systems/platforms/host/synthetic-verified-skill"
+    skill_dir.mkdir(parents=True)
+    (tmp_path / "docs").mkdir(parents=True)
+    (tmp_path / "docs/searchspace-matrix.md").write_text("# SearchSpace\n", encoding="utf-8")
+    (tmp_path / "docs/reference-matrix.md").write_text("# Reference\n", encoding="utf-8")
+    (lib / "skill-index.json").write_text(
+        json.dumps({
+            "schema_version": 1,
+            "skills": {
+                "synthetic-verified-skill": {
+                    "path": "systems/platforms/host/synthetic-verified-skill",
+                    "backend": "common",
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: synthetic-verified-skill\n"
+        "description: Synthetic skill with non-default validation state.\n"
+        "metadata:\n"
+        "  inferrsi: |\n"
+        "    {\"status\": \"active\", \"empirical_validation\": \"verified\"}\n"
+        "---\n# Synthetic\n",
+        encoding="utf-8",
+    )
+    rows, _, _, _, _ = coverage.collect(tmp_path)
     by_id = {row["id"]: row for row in rows}
-    non_default = {}
-    for name in registry:
-        validation = coverage.skill_metadata(LIBRARY, name).get("empirical_validation")
-        if validation not in (None, "not_run"):
-            non_default[name] = validation
-    assert non_default, "expected at least one non-not_run owner at this revision"
-    for name, validation in non_default.items():
-        assert by_id[name]["validation"] == validation
+    assert by_id["synthetic-verified-skill"]["status"] == "active"
+    assert by_id["synthetic-verified-skill"]["validation"] == "verified"
 
 
 def test_layer_stages_are_unioned_not_repeated():
@@ -117,11 +196,40 @@ def test_regeneration_is_byte_identical():
     assert coverage.render(*first) == coverage.render(*second)
 
 
-def test_committed_view_matches_its_sources():
-    rendered = coverage.render(*coverage.collect(PROJECT))
-    assert OUTPUT.read_text(encoding="utf-8") == rendered, (
-        "docs/skill-coverage.md is stale; rerun tools/knowledge/build_skill_coverage.py"
+@pytest.mark.parametrize("options, output", [
+    ([], coverage.OUTPUT),
+    (["--searchspace-index"], coverage.COORDINATE_INDEX),
+])
+def test_local_exports_check_without_writing(tmp_path, monkeypatch, options, output):
+    root = tmp_path / coverage.LIBRARY
+    skill = root / "playbooks/check/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b"---\nname: check\ndescription: Test coverage\n---\n")
+    registry = {"check": {"path": "playbooks/check", "backend": "common"}}
+    (tmp_path / coverage.INDEX).write_text(
+        json.dumps({"schema_version": 1, "skills": registry}), encoding="utf-8",
     )
+    (tmp_path / "docs").mkdir()
+    (tmp_path / coverage.REFERENCE).write_bytes(b"# Matrix\n")
+    matrix = (PROJECT / coverage.SEARCHSPACE).read_bytes() if options else b"# Matrix\n"
+    (tmp_path / coverage.SEARCHSPACE).write_bytes(matrix)
+    guide = tmp_path / "docs/skill-coverage.md"
+    guide.write_bytes(b"# Snapshot\n")
+    target = tmp_path / output
+    args = ["build_skill_coverage.py", "--root", str(tmp_path), *options]
+    monkeypatch.setattr(sys, "argv", [*args, "--check"])
+    assert coverage.main() == 1
+    assert not target.exists()
+    monkeypatch.setattr(sys, "argv", args)
+    assert coverage.main() == 0
+    exported = target.read_bytes()
+    assert b"check" in exported
+    assert guide.read_bytes() == b"# Snapshot\n"
+    monkeypatch.setattr(sys, "argv", [*args, "--check"])
+    assert coverage.main() == 0
+    skill.write_bytes(skill.read_bytes().replace(b"Test coverage", b"Updated task"))
+    assert coverage.main() == 1
+    assert target.read_bytes() == exported
 
 
 def test_absent_and_empty_applicability_are_both_unknown_but_distinct_from_na():
@@ -160,8 +268,8 @@ def test_declared_workflow_conditions_reach_the_rows():
     rows, _, _, _, _ = coverage.collect(PROJECT)
     by_id = {row["id"]: row for row in rows}
     for name in (
-        "cite-check-downstream-pr", "claim-contract", "competitor-scan",
-        "draft-acceptance-issue", "rsi-evidence", "npu-skill-factory",
+        "cite-check-downstream-pr", "claim-contract",
+        "draft-acceptance-issue", "rsi-evidence",
     ):
         assert name in by_id, f"{name} is not registered at this revision"
         row = by_id[name]
@@ -241,13 +349,12 @@ def test_list_valued_scope_is_rendered_not_treated_as_missing(tmp_path):
 
 def test_applicability_is_descriptive_and_never_promotes_validation():
     """Filling conditions must not raise locally_verified or change declared state."""
-    from inferrsi.knowledge.skill_catalog import skill_metadata
 
     rows, _, _, _, _ = coverage.collect(PROJECT)
     described = [row for row in rows if row["typed_conditions"]]
     assert described, "expected at least one workflow owner at this revision"
     for row in described:
-        metadata = skill_metadata(LIBRARY, row["id"])
+        metadata = skill_metadata((LIBRARY / row["path"]).parent, row["id"])
         assert metadata.get("verification", {}).get("locally_verified", False) is False
         assert row["validation"] == metadata.get("empirical_validation", "unknown")
 
@@ -263,7 +370,6 @@ def test_recommendations_default_only_when_the_owner_is_silent():
 
 
 def test_resource_layer_decisions_preserve_unknown_na_and_conflicts(tmp_path):
-    from inferrsi.knowledge.skill_catalog import skill_metadata
     from tools.knowledge import build_skill_index as index_builder
 
     library = tmp_path / coverage.LIBRARY

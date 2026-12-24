@@ -1,5 +1,6 @@
 """Use Box to prepare the service for an otherwise ordinary formal round."""
 
+from contextlib import nullcontext
 from pathlib import Path
 from subprocess import CalledProcessError
 
@@ -26,10 +27,17 @@ from ..executor.serving.box_search import (
     qualified_runtime_box_adapter,
 )
 from ..records.atomic_json import atomic_write_json
+from . import _service_stages
 
 
-def execute(root, directory, plan, state, pending, deadline):
+def execute(
+    root, directory, plan, state, pending, deadline, *,
+    caller_lock_path=None, session_lock_factory=None, progress=None,
+):
     from ._state import _service_round_choice
+
+    def _session_lock():
+        return session_lock_factory() if session_lock_factory is not None else nullcontext()
 
     parent = pending["parent"]
     config = plan["box_round"]
@@ -54,32 +62,40 @@ def execute(root, directory, plan, state, pending, deadline):
     idle_seconds = resolve_resident_idle_timeout_seconds(plan["evaluation_settings"])
 
     def acquire(loaded, *, replace_drifted=True):
-        return verify_and_acquire_resident(
-            root, plan, loaded, profile, lease, idle_timeout_seconds=idle_seconds,
-            formal=True, replace_drifted=replace_drifted,
-        )
+        with _session_lock():
+            return verify_and_acquire_resident(
+                root, plan, loaded, profile, lease, idle_timeout_seconds=idle_seconds,
+                formal=True, replace_drifted=replace_drifted,
+                caller_lock_path=caller_lock_path,
+            )
 
     def run(proxy, owner, *, resident_cold=False):
         keep_alive = require_recovery = False
         try:
             result = execute_service_attempt(
                 root, directory, plan, pending, deadline, managed_search=proxy,
-                resident_cold=resident_cold,
+                resident_cold=resident_cold, progress=progress,
             )
             box = result["box"]
             require_recovery = result.get("client_cleanup_verified") is False
-            keep_alive = proxy.reused and not any(
-                step["id"] == "service" for step in result["steps"]
+            profile_clean = result.get("profile_cleanup_verified") is not False
+            keep_alive = (
+                proxy.reused
+                and profile_clean
+                and not any(step["id"] == "service" for step in result["steps"])
             )
             if (
-                (box.get("activation") or box.get("cold_loaded")) and not require_recovery
+                (box.get("activation") or box.get("cold_loaded"))
+                and not require_recovery
                 and result["assessment"]["verdict"] in ("PASS", "FAIL")
-                and result.get("profile_cleanup_verified") is not False
+                and profile_clean
             ):
                 record = {**pending, "execution": result, "assessment": result["assessment"]}
                 selected = (
                     record["assessment"]["verdict"] == "PASS"
-                    and not evaluator.service_settlement_reason(root, plan, state, record)
+                    and not evaluator.service_settlement_reason(
+                        root, plan, state, record, operator=_service_stages.operator_verifier(plan),
+                    )
                     and _service_round_choice(plan, state, record)[1]
                 )
                 if selected or not resident_cold:
@@ -90,9 +106,10 @@ def execute(root, directory, plan, state, pending, deadline):
                         require_recovery = not resident_cold
                         result["box_handoff_error"] = str(error)
         finally:
-            summary = finish_resident_batch(
-                root, proxy, owner, keep_alive=keep_alive, require_recovery=require_recovery,
-            )
+            with _session_lock():
+                summary = finish_resident_batch(
+                    root, proxy, owner, keep_alive=keep_alive, require_recovery=require_recovery,
+                )
         result["cleanup_verified"] = summary["cleanup_verified"] is True
         result["resident"] = {
             "state": summary["state"], "reused": proxy.reused, "service_id": proxy.service_id,
@@ -126,9 +143,17 @@ def execute(root, directory, plan, state, pending, deadline):
                     not result["cleanup_verified"] or result["box"].get("cold_loaded")
                     or not any(step["id"] == "service" for step in result["steps"])
                 ):
+                    if (
+                        progress is not None
+                        and not result.get("measurements")
+                        and (result.get("assessment") or {}).get("verdict") != "PASS"
+                    ):
+                        progress.fail_early()
                     return {**result, "box_fallback": fallback}
                 fallback["enrollment_receipt"] = archive(result, "box-cold-enrollment")
         if not retire_session_zygote(root, lease=lease):
+            if progress is not None:
+                progress.fail_early()
             return {
                 "assessment": evaluator.service_assessment(
                     "INCONCLUSIVE", "session_zygote_retirement_unverified",
@@ -136,7 +161,9 @@ def execute(root, directory, plan, state, pending, deadline):
                 "cleanup_verified": False,
                 "box_fallback": fallback,
             }
-        result = execute_service_attempt(root, directory, plan, pending, deadline)
+        result = execute_service_attempt(
+            root, directory, plan, pending, deadline, progress=progress,
+        )
         return {**result, "box_fallback": fallback}
 
     def retired(owner):
@@ -147,9 +174,12 @@ def execute(root, directory, plan, state, pending, deadline):
     source_rejection = None
     if supported:
         try:
+            cand_sealed = is_private_service_snapshot(root, Path(pending["source_repo"]))
+            parent_sealed = is_private_service_snapshot(root, Path(parent["source_repo"]))
             delta, reason = _classify_candidate_delta(
                 parent, pending, profile, deadline, includes=plan["candidate_includes"],
-                sealed=is_private_service_snapshot(root, Path(pending["source_repo"])),
+                sealed=cand_sealed or parent_sealed,
+                private_candidate=cand_sealed,
                 before_launch=read_owner_record(root) is None,
             )
         except BoxError as error:
@@ -160,8 +190,12 @@ def execute(root, directory, plan, state, pending, deadline):
     else:
         reason = "box_profile_incompatible_with_current_conditions"
     if reason:
-        owner = read_owner_record(root)
-        if not retire_resident_box(root):
+        with _session_lock():
+            owner = read_owner_record(root)
+            retired_ok = retire_resident_box(root)
+        if not retired_ok:
+            if progress is not None:
+                progress.fail_early()
             return {
                 "assessment": evaluator.service_assessment(
                     "INCONCLUSIVE", "resident_box_retirement_unverified",
@@ -179,11 +213,12 @@ def execute(root, directory, plan, state, pending, deadline):
         return cold("resident_binding_changed", retired(owner))
     result, summary = run(proxy, owner)
     startup_unsupported = result["box"].get("startup_unsupported")
-    if result["cleanup_verified"] and (
-        startup_unsupported or result["box"].get("restart_required")
-    ):
+    needs_cold_fallback = bool(startup_unsupported or result["box"].get("restart_required"))
+    if result["cleanup_verified"] and needs_cold_fallback:
         admission = archive(result, "box-admission")
         reason = result["box"].get("fallback_reason", "restart_required")
         result = cold(reason, retired(summary), enroll=not startup_unsupported and not dynamic)
         result["box_fallback"]["admission_receipt"] = admission
+    elif needs_cold_fallback and progress is not None:
+        progress.fail_early()
     return result

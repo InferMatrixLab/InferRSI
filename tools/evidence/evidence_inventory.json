@@ -106,29 +106,43 @@
     "h3-ref2va-ascend-293": {
       "kind": "campaign",
       "manifests": [
-        {"path": "results/final-5s/integrity.json", "schema": "bundle-sha256"},
-        {"path": "plan/client-manifest.json", "schema": "historical-sha256",
-         "files": {
-           "run_client.py": {"local": "evidence/h3-ref2va-ascend-293/plan/run_client.py"},
-           "probe_cache_counter.py": {"local": "evidence/h3-ref2va-ascend-293/plan/probe_cache_counter.py"},
-           "heldout-family-prompt.txt": {"local": "evidence/h3-ref2va-ascend-293/plan/heldout-family-prompt.txt"},
-           "run_heldout.py": {"local": "evidence/h3-ref2va-ascend-293/plan/run_heldout.py"}
-         }},
+        {
+          "path": "results/final-5s/integrity.json",
+          "schema": "bundle-sha256"
+        },
+        {
+          "path": "plan/client-manifest.json",
+          "schema": "historical-sha256",
+          "files": {
+            "run_client.py": {
+              "local": "trace/evidence/h3-ref2va-ascend-293/plan/run_client.py"
+            },
+            "probe_cache_counter.py": {
+              "local": "trace/evidence/h3-ref2va-ascend-293/plan/probe_cache_counter.py"
+            },
+            "heldout-family-prompt.txt": {
+              "local": "trace/evidence/h3-ref2va-ascend-293/plan/heldout-family-prompt.txt"
+            },
+            "run_heldout.py": {
+              "local": "trace/evidence/h3-ref2va-ascend-293/plan/run_heldout.py"
+            }
+          }
+        },
         {
           "path": "validator/manifest.json",
           "schema": "historical-sha256",
           "files": {
             "upstream_metrics.py": {
-              "local": "evidence/h3-ref2va-ascend-293/validator/upstream_metrics.py"
+              "local": "trace/evidence/h3-ref2va-ascend-293/validator/upstream_metrics.py"
             },
             "sources.json": {
-              "local": "evidence/h3-ref2va-ascend-293/validator/sources.json"
+              "local": "trace/evidence/h3-ref2va-ascend-293/validator/sources.json"
             },
             "gates.json": {
-              "local": "evidence/h3-ref2va-ascend-293/validator/gates.json"
+              "local": "trace/evidence/h3-ref2va-ascend-293/validator/gates.json"
             },
             "compare.py": {
-              "local": "evidence/h3-ref2va-ascend-293/validator/compare.py"
+              "local": "trace/evidence/h3-ref2va-ascend-293/validator/compare.py"
             },
             "alexnet-owt-7be5be79.pth": {
               "external": "Downloaded evaluator weights; content SHA256 recorded, not vendored in this repository"
@@ -137,7 +151,7 @@
               "external": "Downloaded evaluator weights; content SHA256 recorded, not vendored in this repository"
             },
             "smoke.py": {
-              "local": "evidence/h3-ref2va-ascend-293/validator/smoke.py"
+              "local": "trace/evidence/h3-ref2va-ascend-293/validator/smoke.py"
             }
           }
         }
@@ -148,56 +162,132 @@
     },
     "kv-live-pilot-20261031": {
       "kind": "campaign",
-      "manifests": [{"path": "plan/integrity.json", "schema": "bundle-sha256"},
-                    {"path": "plan/second-attempt-integrity.json", "schema": "bundle-sha256"},
-                    {"path": "plan/second-attempt/integrity.json", "schema": "bundle-sha256"},
-                    {"path": "plan/second-attempt-1200/integrity.json", "schema": "bundle-sha256"}],
-      "external": ["Historical first-pair plan/source data and prospective single-additional-attempt budget data. First-run outputs are retained separately; no efficacy result is claimed."]
+      "manifests": [
+        {
+          "path": "plan/integrity.json",
+          "schema": "bundle-sha256"
+        },
+        {
+          "path": "plan/second-attempt-integrity.json",
+          "schema": "bundle-sha256"
+        },
+        {
+          "path": "plan/second-attempt/integrity.json",
+          "schema": "bundle-sha256"
+        },
+        {
+          "path": "plan/second-attempt-1200/integrity.json",
+          "schema": "bundle-sha256"
+        }
+      ],
+      "external": [
+        "Historical first-pair plan/source data and prospective single-additional-attempt budget data. First-run outputs are retained separately; no efficacy result is claimed."
+      ]
     },
     "kv-actor-qualification-20261031": {
       "kind": "campaign",
-      "manifests": [{"path": "plan/integrity.json", "schema": "bundle-sha256"}],
-      "external": ["Fresh exact-revision hosted actor receipts for the updated K payload are retained as separate CI artifacts; this plan makes no provider calls and grants no live authorization."]
+      "manifests": [
+        {
+          "path": "plan/integrity.json",
+          "schema": "bundle-sha256"
+        }
+      ],
+      "external": [
+        "Fresh exact-revision hosted actor receipts for the updated K payload are retained as separate CI artifacts; this plan makes no provider calls and grants no live authorization."
+      ]
     },
     "kv-actor-qualification-20261030": {
       "kind": "campaign",
-      "manifests": [{"path": "plan/integrity.json", "schema": "bundle-sha256"},
-                    {"path": "results/hosted-41182807900/integrity.json", "schema": "bundle-sha256"}],
-      "external": ["Exact-revision hosted actor receipts are retained as separate CI artifacts; no paid result is committed."]
+      "manifests": [
+        {
+          "path": "plan/integrity.json",
+          "schema": "bundle-sha256"
+        },
+        {
+          "path": "results/hosted-41182807900/integrity.json",
+          "schema": "bundle-sha256"
+        }
+      ],
+      "external": [
+        "Exact-revision hosted actor receipts are retained as separate CI artifacts; no paid result is committed."
+      ]
     },
     "kv-reclamation-20261030": {
       "kind": "campaign",
-      "manifests": [{"path": "plan/publication-integrity.json", "schema": "bundle-sha256"}]
+      "manifests": [
+        {
+          "path": "plan/publication-integrity.json",
+          "schema": "bundle-sha256"
+        }
+      ]
     },
     "indexer-255-limit-sizing-20261030": {
       "kind": "campaign",
-      "manifests": [{"path": "plan/publication-integrity.json", "schema": "bundle-sha256"}]
+      "manifests": [
+        {
+          "path": "plan/publication-integrity.json",
+          "schema": "bundle-sha256"
+        }
+      ]
     },
     "indexer-255-raw-string-20261030": {
       "kind": "campaign",
-      "manifests": [{"path": "plan/integrity.json", "schema": "bundle-sha256"}]
+      "manifests": [
+        {
+          "path": "plan/integrity.json",
+          "schema": "bundle-sha256"
+        }
+      ]
     },
     "indexer-255-token-v3-20261030": {
       "kind": "campaign",
-      "manifests": [{"path": "plan/publication-integrity.json", "schema": "bundle-sha256"}]
+      "manifests": [
+        {
+          "path": "plan/publication-integrity.json",
+          "schema": "bundle-sha256"
+        }
+      ]
     },
     "indexer-255-blind-cue-20261030": {
       "kind": "campaign",
-      "manifests": [{"path": "plan/publication-integrity.json", "schema": "bundle-sha256"}]
+      "manifests": [
+        {
+          "path": "plan/publication-integrity.json",
+          "schema": "bundle-sha256"
+        }
+      ]
     },
     "indexer-255-covered-cue-20261030": {
       "kind": "campaign",
-      "manifests": [{"path": "plan/publication-integrity.json", "schema": "bundle-sha256"}]
+      "manifests": [
+        {
+          "path": "plan/publication-integrity.json",
+          "schema": "bundle-sha256"
+        }
+      ]
     },
     "indexer-255-token-v2-20261030": {
       "kind": "campaign",
-      "manifests": [{"path": "plan/integrity.json", "schema": "bundle-sha256"}]
+      "manifests": [
+        {
+          "path": "plan/integrity.json",
+          "schema": "bundle-sha256"
+        }
+      ]
     },
     "indexer-255-20261029": {
       "kind": "campaign",
-      "manifests": [{"path": "plan/integrity-manifest.json", "schema": "bundle-sha256"}]
+      "manifests": [
+        {
+          "path": "plan/integrity-manifest.json",
+          "schema": "bundle-sha256"
+        }
+      ]
     },
-    "_template": {"kind": "template", "manifests": []},
+    "_template": {
+      "kind": "template",
+      "manifests": []
+    },
     "qwen38-h20-fp8-single-request-vllm032": {
       "kind": "campaign",
       "manifests": [
@@ -225,59 +315,110 @@
     },
     "drama3-b300-scale150": {
       "kind": "campaign",
-      "manifests": [{"path": "plan/freeze.json", "schema": "bundle-sha256"}],
-      "external": ["Runtime evidence referenced by results/status.json is stored separately."]
+      "manifests": [
+        {
+          "path": "plan/freeze.json",
+          "schema": "bundle-sha256"
+        }
+      ],
+      "external": [
+        "Runtime evidence referenced by results/status.json is stored separately."
+      ]
     },
     "modular-refactor-20261013": {
       "kind": "campaign",
-      "manifests": [{
-        "path": "results/frozen-compatibility.json",
-        "schema": "historical-sha256",
-        "files": {
-          "examples/ltx25_b300.py": {"local": "tests/fixtures/legacy/ltx25_b300.py"},
-          "examples/ltx25_quality.py": {"local": "tests/fixtures/legacy/ltx25_quality.py"},
-          "examples/qwen21_turbo_quality.py": {"local": "tests/fixtures/legacy/qwen21_turbo_quality.py"},
-          "examples/qwen21_turbo_validation_adapter.py": {"external": "Replay requires the original source-pinned adapter, not the current example."}
+      "manifests": [
+        {
+          "path": "results/frozen-compatibility.json",
+          "schema": "historical-sha256",
+          "files": {
+            "examples/ltx25_b300.py": {
+              "local": "tests/fixtures/legacy/ltx25_b300.py"
+            },
+            "examples/ltx25_quality.py": {
+              "local": "tests/fixtures/legacy/ltx25_quality.py"
+            },
+            "examples/qwen21_turbo_quality.py": {
+              "local": "tests/fixtures/legacy/qwen21_turbo_quality.py"
+            },
+            "examples/qwen21_turbo_validation_adapter.py": {
+              "external": "Replay requires the original source-pinned adapter, not the current example."
+            }
+          }
         }
-      }],
-      "external": ["Raw images and execution records described by the bundle README are not committed."]
+      ],
+      "external": [
+        "Raw images and execution records described by the bundle README are not committed."
+      ]
     },
     "qwen21-turbo-b300-20261010": {
       "kind": "archive",
-      "manifests": [{
-        "path": "results/archive-manifest.json", "schema": "archive-sha256",
-        "artifact": "results/qwen21-b300-historical-evidence.tar.gz"
-      }],
-      "external": ["The separate source Git bundle is not committed and has no recorded digest here."]
+      "manifests": [
+        {
+          "path": "results/archive-manifest.json",
+          "schema": "archive-sha256",
+          "artifact": "results/qwen21-b300-historical-evidence.tar.gz"
+        }
+      ],
+      "external": [
+        "The separate source Git bundle is not committed and has no recorded digest here."
+      ]
     },
     "qwen21-turbo-b300-human-review-20261012": {
       "kind": "review",
-      "manifests": [{
-        "path": "results/summary.json", "schema": "archive-sha256", "field": "archive",
-        "artifact": "results/qwen21-pr8739-human-review-20261012.tar.gz"
-      }]
+      "manifests": [
+        {
+          "path": "results/summary.json",
+          "schema": "archive-sha256",
+          "field": "archive",
+          "artifact": "results/qwen21-pr8739-human-review-20261012.tar.gz"
+        }
+      ]
     },
     "qwen21-turbo-b300-review-20261012": {
-      "kind": "review", "manifests": [],
-      "external": ["Review summary only; no local freeze manifest or raw output bundle is recorded."]
+      "kind": "review",
+      "manifests": [],
+      "external": [
+        "Review summary only; no local freeze manifest or raw output bundle is recorded."
+      ]
     },
     "search-attribution-qwen-s2-b1-20261110": {
-      "kind": "review", "manifests": [],
-      "external": ["The raw Codex rollout and temporary local campaign ledger are not committed; bounded reviewed excerpts and relative source references are preserved in search/round-1.json."]
+      "kind": "review",
+      "manifests": [],
+      "external": [
+        "The raw Codex rollout and temporary local campaign ledger are not committed; bounded reviewed excerpts and relative source references are preserved in search/round-1.json."
+      ]
     },
     "skill-eval-v1-20261021": {
       "kind": "campaign",
-      "manifests": [{"path": "plan/integrity.json", "schema": "bundle-sha256"}],
-      "external": ["Original private client captures and unredacted host-specific plans remain outside the repository; the public bundle retains labelled redactions, original digests and replayable answer checks."]
+      "manifests": [
+        {
+          "path": "plan/integrity.json",
+          "schema": "bundle-sha256"
+        }
+      ],
+      "external": [
+        "Original private client captures and unredacted host-specific plans remain outside the repository; the public bundle retains labelled redactions, original digests and replayable answer checks."
+      ]
     },
     "qwen-vats-gvo-910b1-20261124": {
       "kind": "campaign",
-      "manifests": [{"path": "plan/retained-sha256.json", "schema": "bundle-sha256"}],
-      "external": ["The indexed task outputs, execution receipts and shared RunStore are retained in the local experiment archive. The PR contains the frozen inputs, trial index and measured summary. No public raw archive or cross-task qualification is claimed."]
+      "manifests": [
+        {
+          "path": "plan/retained-sha256.json",
+          "schema": "bundle-sha256"
+        }
+      ],
+      "external": [
+        "The indexed task outputs, execution receipts and shared RunStore are retained in the local experiment archive. The PR contains the frozen inputs, trial index and measured summary. No public raw archive or cross-task qualification is claimed."
+      ]
     },
     "qwen3-tts-ascend-import": {
-      "kind": "import", "manifests": [],
-      "external": ["Original campaign validators and artifacts remain at the upstream source described in plan/README.md."]
+      "kind": "import",
+      "manifests": [],
+      "external": [
+        "Original campaign validators and artifacts remain at the upstream source described in plan/README.md."
+      ]
     },
     "realtime-venus-day0": {
       "kind": "campaign",
@@ -317,6 +458,19 @@
         "The six-arm receipts, decoded media and runtime logs are published as a versioned Release asset on the Dong1017 fork; results/artifacts.json is authoritative and the local asset is absent by design.",
         "The exclusive Ascend host, the MiniMax-H3 weights and the original container remain controlled; host paths and the host name are redacted in the published archive.",
         "Multi-card, multi-stage and ACLGraph qualification remain outside this single-stage eager pilot."
+      ]
+    },
+    "q0-analyzer-offline-cpu-20261216": {
+      "kind": "campaign",
+      "manifests": [
+        {
+          "path": "results/core-integrity.json",
+          "schema": "bundle-sha256"
+        }
+      ],
+      "external": [
+        "Per-case synthetic kineto-summary-v1 raw traces and receipts under plan/suite/cases/ (742 small files) are omitted from Git per docs/guides/evidence-archiving.md and materialize byte-identically offline on CPU via plan/build_q0_suite.py, checked against the frozen development.json and heldout.json SHA-256 digests.",
+        "Offline CPU paired-Profile ranking evaluation only (synthetic_injected_cause authored by fake0fan); no GPU/NPU execution, no L3/L4 service claim, and no change to DEFAULT_ANALYSIS_POLICY."
       ]
     }
   }

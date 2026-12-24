@@ -12,7 +12,11 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import assert_empty, canonical, digest, select
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root, write_json
 from tests.knowledge.test_atomic_reader import allow
@@ -20,7 +24,7 @@ from tests.knowledge.test_atomic_reader import allow
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/atomic-reader/workflow-domain-v0.3.4.json"
 RELEASE = json.loads(FIXTURE.read_bytes())
 KNOWLEDGE = FIXTURE.parents[3] / "src/inferrsi/knowledge"
-GUIDES = ("cite-check-downstream-pr", "claim-contract", "competitor-scan", "npu-skill-factory")
+GUIDES = ("cite-check-downstream-pr", "claim-contract", "npu-skill-factory")
 LINKED_GUIDES = ("draft-acceptance-issue", "repository-evolution-analysis", "rsi-evidence",
                  "skill-evolution-playbook")
 LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
@@ -33,17 +37,17 @@ def workflow_sources(root, names):
     for name in names:
         row = RELEASE["refs"]["checkout:" + name]
         composition = Path("compositions", name + ".json")
-        shutil.copyfile(KNOWLEDGE / composition, author / composition)
-        declaration = json.loads((author / composition).read_bytes())
+        declaration = stage_historical_composition(KNOWLEDGE / composition, author)
         bindings = declaration["directory_resources"]
         assert bindings.keys() == row["required_resources"].keys()
         nodes = declaration["metadata"]["composition"]["nodes"]
         for path, key in bindings.items():
             identity = nodes[key]["ref"].removeprefix("checkout:")
             atom = Path("atoms", identity + ".json")
-            data = stage_library_atom(KNOWLEDGE / atom, author, pinned)
+            data = stage_historical_atom(KNOWLEDGE / atom, author, pinned)
             assert RELEASE["files"][path] == {"sha256": digest(data), "bytes": len(data)}
             assert row["required_resources"][path] == digest(data)
+        revise_composition_nodes(author, pinned, declaration, KNOWLEDGE / composition)
     return author, pinned
 
 

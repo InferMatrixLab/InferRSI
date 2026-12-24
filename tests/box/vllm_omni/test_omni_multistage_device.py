@@ -130,13 +130,15 @@ def _stage_service(stage_id: int, pkg: str, *, preload: tuple[str, ...] = (), ra
 
 
 def test_residency_fields_read_the_live_model_instance_and_weight_storage():
-    first = residency_fields(_stage_worker(0, pointer=0x1000))
+    worker = _stage_worker(0, pointer=0x1000)
+    first = residency_fields(worker)
     assert first["pid"] == os.getpid()
     assert len(first["weight_storage_id"]) == 64
 
     # A stage that reloaded its weights into fresh storage must report different values
     # even though its PID is unchanged.
-    reloaded = residency_fields(_stage_worker(0, pointer=0x2000))
+    reloaded_worker = _stage_worker(0, pointer=0x2000)
+    reloaded = residency_fields(reloaded_worker)
     assert reloaded["pid"] == first["pid"]
     assert reloaded["model_instance_id"] != first["model_instance_id"]
     assert reloaded["weight_storage_id"] != first["weight_storage_id"]

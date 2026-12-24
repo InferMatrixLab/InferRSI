@@ -195,36 +195,31 @@ CHECKER = "tools/governance/check_knowledge_model_policy.py"
 ERRORS = "tools/governance/github_errors.py"
 POLICY_INPUTS = {POLICY, POLICY_SCRIPT, CHECKER, ERRORS, "docs/knowledge-model-policy.md",
                  WORKFLOWS + "knowledge-model-policy.yml"}
-SKILL_PATHS = {
-    "src/inferrsi/knowledge/data/skill_library/**",
-    "tests/fixtures/skill-comparison/**", WORKFLOWS + "skill-eval-pr.yml", ERRORS,
-    *(f"tools/skill_eval/{area}/**" for area in ("pr", "compare", "historical", "cloud")),
-}
 
 
 def workflow(name):
     return yaml.safe_load(read(WORKFLOWS + name + ".yml"))
 
 
-def check_routing(fixed, declared, paths):
+def check_routing(fixed, declared, triggers):
     assert POLICY_INPUTS <= set(fixed)
     assert POLICY_INPUTS <= set(declared)
-    assert set(paths) == SKILL_PATHS
+    assert set(triggers) == {"workflow_dispatch"}
 
 
-def test_both_trusted_input_lists_and_every_trigger_are_required():
+def test_trusted_input_lists_and_manual_skill_evaluation_routing():
     fixed = ROUTING_POLICY_INPUTS
     declared = set(json.loads(read(POLICY))["policy_paths"])
-    paths = set(workflow("skill-eval-pr")[True]["pull_request_target"]["paths"])
-    check_routing(fixed, declared, paths)
+    triggers = workflow("skill-eval-pr")[True]
+    check_routing(fixed, declared, triggers)
     for path in POLICY_INPUTS:
         with pytest.raises(AssertionError):
-            check_routing(fixed - {path}, declared, paths)
+            check_routing(fixed - {path}, declared, triggers)
         with pytest.raises(AssertionError):
-            check_routing(fixed, declared - {path}, paths)
-    for path in SKILL_PATHS:
+            check_routing(fixed, declared - {path}, triggers)
+    for event in ("pull_request_target", "pull_request", "push"):
         with pytest.raises(AssertionError):
-            check_routing(fixed, declared, paths - {path})
+            check_routing(fixed, declared, {**triggers, event: {}})
     assert not {"paths", "paths-ignore"} & workflow("ci-ready")[True]["pull_request"].keys()
 
 

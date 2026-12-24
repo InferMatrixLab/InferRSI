@@ -1,0 +1,50 @@
+cpu:
+  secrets: &swr_secrets
+    - SWR_USERNAME
+    - SWR_PASSWORD
+  agents:
+    queue: cpu
+  plugins:
+    - &swr_login
+      ./.buildkite/plugins/swr-login: {}
+
+910B4_1: &a2
+  secrets: *swr_secrets
+  sandbox_security: [seccomp=unconfined, apparmor=unconfined]
+  agents:
+    queue: "910B4_1"
+  plugins:
+    - *swr_login
+    - ./.buildkite/plugins/local-image-cleanup: {}
+    - docker#v5.15.0:
+        image: "${INFERRSI_E2E_IMAGE_REPOSITORY?}:${BUILDKITE_BUILD_ID?}"
+        entrypoint: ""
+        shell: ["/bin/bash", "-e", "-c"]
+        always-pull: true
+        workdir: /workspace/inferrsi
+        shm-size: "64gb"
+        volumes:
+          - /usr/local/dcmi:/usr/local/dcmi:ro
+          - /usr/local/bin/npu-smi:/usr/local/bin/npu-smi:ro
+          - /usr/local/Ascend/driver/lib64:/usr/local/Ascend/driver/lib64:ro
+          - /usr/local/Ascend/driver/version.info:/usr/local/Ascend/driver/version.info:ro
+          - /etc/ascend_install.info:/etc/ascend_install.info:ro
+          - /data/nvme1/models:/opt/hf-cache
+        environment:
+          - HF_HOME=/opt/hf-cache
+          - HF_HUB_CACHE=/opt/hf-cache/hub
+          - HF_ENDPOINT
+          - ASCEND_VISIBLE_DEVICES
+          - BUILDKITE_STEP_KEY
+          - INFERRSI_CODEX_BASE_URL
+          - INFERRSI_CODEX_MODEL
+
+910B4_2:
+  <<: *a2
+  agents:
+    queue: "910B4_2"
+
+910B2_2:
+  <<: *a2
+  agents:
+    queue: "910B2_2"

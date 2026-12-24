@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -96,7 +97,7 @@ def test_collect_inventory_defaults_to_package_with_limit():
     assert not envelope["retrieval"]["selection"]["ranking_applied"]
 
 
-def test_catalog_list_explains_an_unranked_inventory():
+def test_catalog_list_explains_an_unranked_inventory(legacy_records):
     code, stdout, _ = run_cli("knowledge", "list", "--repo-type", "mlx",
                               "--limit", "1", "--explain")
     assert code == 0
@@ -134,7 +135,8 @@ def test_collect_attachment_cue_keeps_the_explicit_owner():
     assert not result["selection"]["ranking_applied"]
 
 
-def test_exact_capture_keeps_the_pinned_owner_and_its_selected_attachments(tmp_path):
+@pytest.mark.parametrize("command", [("collect",), ("knowledge", "read")])
+def test_exact_capture_keeps_the_pinned_owner_and_its_selected_attachments(tmp_path, command):
     from inferrsi.apps.workflows.campaign import verify_capture
 
     ref = "package:inferrsi.common.skills.video_diffusion_optimization"
@@ -144,7 +146,7 @@ def test_exact_capture_keeps_the_pinned_owner_and_its_selected_attachments(tmp_p
     cue = ["--relevance", "numerical parity"]
 
     def resources(argv):
-        _, output, _ = run_cli("collect", "--id", ref, *options, *argv, "--json")
+        _, output, _ = run_cli(*command, "--id", ref, *options, *argv, "--json")
         context, = json.loads(output)["contexts"]
         assert (context["ref"], context["revision"]) == (ref, revision)
         return context["resources"]
@@ -155,7 +157,7 @@ def test_exact_capture_keeps_the_pinned_owner_and_its_selected_attachments(tmp_p
     assert selected == complete[:1]
 
     run_cli("evidence", "init", "--directory", str(tmp_path), "--id", "manual")
-    _, output, _ = run_cli("collect", "--archive", str(tmp_path),
+    _, output, _ = run_cli(*command, "--archive", str(tmp_path),
                            "--capture-id", "one", "--id", ref, *options, *cue)
     receipt = json.loads(output)
     raw = (tmp_path / receipt["reference"]["path"]).read_bytes()
@@ -193,6 +195,19 @@ def test_collect_selects_explicit_checkout_identity():
     assert line[1].startswith("sha256:")
 
 
+def checkout_inventory(root):
+    index = json.loads((SKILLS / "skill-index.json").read_bytes())
+    skills = index["skills"]
+    first = min(skills)
+    assert first != SOURCE
+    index["skills"] = {name: skills[name] for name in (first, SOURCE)}
+    for entry in index["skills"].values():
+        path = entry["path"]
+        shutil.copytree(SKILLS / path, root / path)
+    (root / "skill-index.json").write_text(json.dumps(index), encoding="utf-8")
+    return first
+
+
 @pytest.mark.parametrize("authority", ["checkout", "store"])
 @pytest.mark.parametrize("exact", [True, False], ids=["exact", "inventory"])
 @pytest.mark.parametrize("selection", ["host", "standalone", "stale-pin", "release-wheel"])
@@ -210,6 +225,10 @@ def test_collect_and_read_explicit_source_use_their_own_authority(
         reader = KnowledgeReader(store=store)
         identity = f"store:{LOCAL}"
         source_args = ["--store", str(tmp_path)]
+    elif not exact:
+        root = tmp_path / "skills"
+        first = checkout_inventory(root)
+        source_args = ["--skill-root", str(root)]
 
     target = tmp_path / "_atomic"
     generation = build_release(make_author_root(tmp_path), target, permits=allow)
@@ -249,6 +268,8 @@ def test_collect_and_read_explicit_source_use_their_own_authority(
     assert result["retrieval"]["request"]["sources"] == [authority]
     [item] = result["items"]
     assert item["authority"] == authority
+    if authority == "checkout" and not exact:
+        assert item["ref"] == f"checkout:{first}"
     if exact:
         assert item["ref"] == identity and item["revision"] == source.revision
     elif item["ref"] != identity:
@@ -341,7 +362,7 @@ def test_material_delivers_procedure_and_exact_resource_preserves_raw_source(aut
     "package:vllm_omni.common.diffusion.step_state_and_output_validation",
     "package:inferrsi.common.skills.calibrate_serving_simulation",
 ])
-def test_read_lists_inventory_separately_from_material(identity):
+def test_read_lists_inventory_separately_from_material(identity, legacy_records):
     pages = read_pages("read", identity, "--material")
     assert all("resources" not in page and "required_resources" not in page for page in pages)
     pinned = ("read", identity, "--revision", pages[0]["revision"])
@@ -363,15 +384,16 @@ def test_read_lists_inventory_separately_from_material(identity):
     }
 
 
-def test_resource_writes_exact_bytes_of_requested_revision():
+@pytest.mark.parametrize("modern", [False, True])
+def test_resource_writes_exact_bytes_of_requested_revision(modern):
     bundle = KnowledgeReader(skill_root=SKILLS).read(SOURCE)
     entrypoint = bundle.metadata["entrypoint"]
     with tempfile.TemporaryDirectory() as directory:
         destination = Path(directory) / "entry.md"
+        command = (["knowledge", "read", SOURCE, "--resource", entrypoint] if modern
+                   else ["resource", SOURCE, entrypoint])
         code, stdout, _ = run_cli(
-            "resource",
-            SOURCE,
-            entrypoint,
+            *command,
             "--revision",
             bundle.revision,
             "--skill-root",

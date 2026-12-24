@@ -7,12 +7,23 @@ description: Use InferRSI to look up inference mechanisms, facts and sources, or
 
 ## Look up knowledge
 
-For questions about how something works, fact checks and source requests, call
-`inferrsi_find` with the engine and feature or symptom. Call `inferrsi_read`
-with the exact `read.target` from a relevant result before answering. Continue
-a partial read with `next_read.target` when needed. Use the opened material
-and cite its source. These tools use the installed bundle and its pinned
-knowledge. They can be called directly from a chat with the plugin enabled.
+Call `inferrsi_find` directly with the engine and feature or symptom. Use
+`query` alone for Skills and Cases. Scoped Records require `purpose`; pass
+`conditions` as an object, not just words in the query.
+
+- For how something works, use `purpose: "mechanism"`. Include the backend
+  of the implementation you are explaining. For a general question you can
+  choose a concrete example, such as `conditions: {"backend":"cuda"}` for a
+  CUDA implementation. Identify it as an example, not the user's environment.
+- For a specific deployment, use only established facts. Ask for a missing
+  fact if it determines applicability. Never switch backends to obtain a hit.
+  Use `purpose: "action"` before recommending a change.
+
+If the results are unrelated or empty, check the scope before rephrasing.
+Do not loop over synonyms. Call `inferrsi_read` with the exact `read.target`
+from a relevant hit. Continue a partial read with `next_read.target` as needed.
+Cite the opened material and its source. If it does not answer the question,
+say what is missing; a navigation entry alone is not evidence of a mechanism.
 
 ## Launch the CLI for a Task or setup
 
@@ -100,8 +111,17 @@ Edit the working candidate, submit each hypothesis with `session round`, read
 feedback and keep failed rounds. When the frozen condition permits knowledge,
 run `find "<question>" --session <dir>` and use the selected hit's scoped Read.
 For AB/BA and benchmark rounds pass a used read's `reference.path` to
-`--knowledge-ref`. Service reuse retains prepared context. When a passage
-influences a choice, describe it in the hypothesis and append
+`--knowledge-ref`.
+
+With a per-attempt service instance, InferRSI retains prepared contexts
+automatically. Citations are optional. To cite a local Read, pass its
+`reference.path` with `--knowledge-ref`. The Read must match this session
+and the current reference epoch. In staged campaigns, it must also match
+the current evaluation stage. Find, external and stale receipts do not
+qualify. Each attempt records its own citations. To reuse a valid receipt
+on a retry, pass its path again with `--knowledge-ref`.
+
+When a passage influences a choice, describe it in the hypothesis and append
 `[use REF | EXACT SOURCE EXCERPT]` with its material ref and a verbatim excerpt
 on one line.
 
@@ -144,10 +164,10 @@ round data and observed usage.
 For Task evidence outside a managed round, run `find "<question>" --json`
 through the CLI and open the selected hit with its returned `read_args`.
 Add `--kinds case` for past observations. Browse sealed libraries
-with `knowledge navigation` and source builds with `knowledge list`.
+with `knowledge find` and source builds with `knowledge find --records`.
 Use `read <ref> --revision <revision>` to list bundle resources and `read --resource
-<key>` to read one. Use `resource` at the same source and revision for exact
-bytes. `collect --id` batches known materials. Use command help for flags.
+<key>` to read one. For exact bytes, use `knowledge read ID --resource KEY --revision REV
+--output FILE` at the same source. `knowledge read --id` batches known materials. Use command help for flags.
 Assess applicability to the actual workload. Add external sources when selected
 by the user. Custom library or checkout metadata may require PyYAML.
 
@@ -155,7 +175,7 @@ by the user. Custom library or checkout metadata may require PyYAML.
 
 Use `plan --help` and `run --help`. Reuse approved scripts, revisions, workload,
 criteria and budget. For missing gates in a sealed library, find
-`checkout:performance-ceiling-analysis` in `knowledge navigation`. Run
+`checkout:performance-ceiling-analysis` in `knowledge find`. Run
 `read <ref> --revision <revision> --layer L2`, then reuse the pin with `--layer L3 --resource
 playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md`.
 In a source build, run `read inferrsi.common.skills.performance_ceiling_analysis
@@ -170,6 +190,16 @@ output paths explicitly on the prepared runner. Use reviewed target scripts
 for setup and pipelines, and forward slashes inside Windows command strings.
 Keep the host's process ID, inspect progress, and cancel through that host.
 After timeout or reconnect, inspect process state and evidence before retrying.
+
+## Preserve the search path
+
+For project and benchmark sessions, surface the local `trace/dashboard.html`
+link when the CLI reports it at start and final. If a refresh failed, say the
+snapshot may be stale. Respect the frozen knowledge condition. When submitting
+a round, use the supported `--strategy`, `--alternative` and `--selection-reason`
+fields for actual choices, and cite only relevant Read receipts with
+`--knowledge-ref`. Never infer use from a search hit. Keep the local trace
+private. Sharing even the counts in `trace/feedback.json` requires user approval.
 
 ## Inspect and explain
 

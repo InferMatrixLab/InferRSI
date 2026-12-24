@@ -23,7 +23,7 @@ floor, down from **294/300** at baseline. Timing, GSM8K, and verified cleanup
 refer to the same final service. The case makes no end-to-end latency or
 throughput claim.
 
-The [cumulative patch](../../evidence/deepseek-v41-flash-service-reuse-20261124/patch/selected-baseline.patch)
+The [cumulative patch](../../trace/evidence/deepseek-v41-flash-service-reuse-20261124/patch/selected-baseline.patch)
 compares baseline `9be3c22ab5dade39c0d33d49540ae021ff74bbd1` with R16
 `fff7b712ad3747ac924e92c6502a71034890f65d`.
 
@@ -64,7 +64,7 @@ For a new run, follow the [Codex plugin guide](../guides/plugins/codex-plugin.md
 
 ## Optimization rounds
 
-The [trial summary](../../evidence/deepseek-v41-flash-service-reuse-20261124/results/summary.json)
+The [trial summary](../../trace/evidence/deepseek-v41-flash-service-reuse-20261124/results/summary.json)
 indexes all 20 candidates, including 13 failures. The seven promotions below
 show screening TPOT in C1 / C4 / C16 order.
 
@@ -96,12 +96,12 @@ From the InferRSI checkout, verify the public Release asset with the shared veri
 A successful download reports `content: verified`.
 
 ```bash
-python3 tools/evidence/verify_evidence_archive.py evidence/deepseek-v41-flash-service-reuse-20261124/results/artifacts.json --download
+python3 tools/evidence/verify_evidence_archive.py trace/evidence/deepseek-v41-flash-service-reuse-20261124/results/artifacts.json --download
 ```
 
 For offline replay, save the linked archive locally. The replay command
 authenticates the archive using the
-[pinned hashes](../../evidence/deepseek-v41-flash-service-reuse-20261124/results/artifacts.json)
+[pinned hashes](../../trace/evidence/deepseek-v41-flash-service-reuse-20261124/results/artifacts.json)
 before running its validator and writing the recomputed trial index and summary.
 The original validator imports a helper from the former checkout layout. Extract
 both from the same trusted pre-move revision into a fresh directory. Use the
@@ -110,14 +110,14 @@ commit locally before replay.
 
 ```bash
 DSV41_ARCHIVE=/path/to/issue-602-offline-evidence-public-v2.tar.gz
-case_dir=evidence/deepseek-v41-flash-service-reuse-20261124
+historical_dir=evidence/deepseek-v41-flash-service-reuse-20261124
 replay_dir=$(mktemp -d)
 git archive --output="$replay_dir/source.tar" 3ea4e5172781ec6c9081daf3540eb4d230e306fd \
-  tools "$case_dir" &&
+  tools "$historical_dir" &&
   tar -xf "$replay_dir/source.tar" -C "$replay_dir" &&
-  python3 "$replay_dir/$case_dir/validator/replay.py" \
+  python3 "$replay_dir/$historical_dir/validator/replay.py" \
     --archive "$DSV41_ARCHIVE" --output "$replay_dir/outputs" &&
-  python3 tools/evidence/verify_evidence_archive.py "$case_dir/results/artifacts.json" \
+  python3 tools/evidence/verify_evidence_archive.py "trace/$historical_dir/results/artifacts.json" \
     --archive "$DSV41_ARCHIVE" --recomputed "$replay_dir/outputs"
 ```
 

@@ -1,0 +1,242 @@
+[
+  {
+    "id": "C1",
+    "url": "https://github.com/vllm-project/vllm/issues/39734",
+    "title": "[Bug]: Scheduler deadlocks when request exceeds KV cache capacity but is within max_model_len",
+    "created": "2026-04-13T20:23:05Z",
+    "updated": "2026-04-30T00:50:39Z",
+    "backend": "cuda",
+    "modality": "text",
+    "query": "vLLM on CUDA H100. Scheduler stalls when a request is larger than available KV cache capacity yet fits max_model_len."
+  },
+  {
+    "id": "C2",
+    "url": "https://github.com/vllm-project/vllm/issues/55434",
+    "title": "[Performance]: GLM-5.3 P/D on GB200 — NIXL issues up to ~112k KV descriptors per rank-transfer, making MNNVL/cuda_ipc slower than RDMA on this workload",
+    "created": "2026-09-05T06:38:42Z",
+    "updated": "2026-11-06T14:11:40Z",
+    "backend": "cuda",
+    "modality": "text",
+    "query": "vLLM GLM-5.3 on CUDA GB200. With disaggregated prefill and decode, NIXL KV transfer using MNNVL/cuda_ipc is slower than RDMA and has many descriptors per rank."
+  },
+  {
+    "id": "C3",
+    "url": "https://github.com/vllm-project/vllm/issues/36331",
+    "title": "[Bug]: 0% acceptance rate (MTP) with Qwen 3.5 122B (NVFP4)",
+    "created": "2026-03-07T14:34:33Z",
+    "updated": "2026-04-12T20:00:32Z",
+    "backend": "cuda",
+    "modality": "text",
+    "query": "vLLM on CUDA RTX PRO 6000 Blackwell, Qwen3.5-122B-A10B NVFP4. MTP speculative decoding shows zero acceptance."
+  },
+  {
+    "id": "C4",
+    "url": "https://github.com/vllm-project/vllm/issues/56900",
+    "title": "[Bug]: Qwen/Qwen1.5-MoE-A2.7B-Chat produces degenerate output with torch.compile (VLLM_COMPILE) but correct output without it on vLLM 0.28.0 (H100, torch 2.13.0+cu130); CUDA graphs, compile cache and custom_ops make no difference",
+    "created": "2026-09-14T21:43:25Z",
+    "updated": "2026-11-06T23:45:51Z",
+    "backend": "cuda",
+    "modality": "text",
+    "query": "vLLM on CUDA H100. Qwen1.5 MoE gives degenerate text with torch.compile and normal output with compilation off."
+  },
+  {
+    "id": "C5",
+    "url": "https://github.com/vllm-project/vllm/issues/7714",
+    "title": "[Bug]: Unable to use fp8 kv cache with chunked prefill on ampere",
+    "created": "2024-08-21T01:33:25Z",
+    "updated": "2025-04-18T02:07:15Z",
+    "backend": "cuda",
+    "modality": "text",
+    "query": "vLLM on CUDA A100 Ampere. FP8 KV cache fails with chunked prefill enabled."
+  },
+  {
+    "id": "C6",
+    "url": "https://github.com/vllm-project/vllm/issues/2418",
+    "title": "ValueError: The model's max seq len (4096) is larger than the maximum number of tokens that can be stored in KV cache (3664). Try increasing `gpu_memory_utilization` or decreasing `max_model_len` when initializing the engine.`",
+    "created": "2024-01-11T08:04:22Z",
+    "updated": "2025-12-14T16:01:45Z",
+    "backend": "cuda",
+    "modality": "text",
+    "query": "vLLM on CUDA RTX 3090. Chinese Llama fails at startup because the model context length is 4096 tokens and the KV cache holds only 3664."
+  },
+  {
+    "id": "A1",
+    "url": "https://github.com/vllm-project/vllm-ascend/issues/6446",
+    "title": "[Bug]: 0.14.0rc1+GLM-4.7，KV Cache满载时TPS大幅下降",
+    "created": "2026-01-31T01:11:46Z",
+    "updated": "2026-08-11T02:32:37Z",
+    "backend": "ascend",
+    "modality": "text",
+    "query": "vLLM-Ascend on Ascend 910B2. GLM-4.7 W8A8 throughput drops sharply when KV cache fills, with TP8 and EP8."
+  },
+  {
+    "id": "A2",
+    "url": "https://github.com/vllm-project/vllm-ascend/issues/10569",
+    "title": "[Bug]: Deepseek v4 Pro PD分离部署时Decode节点mooncake_hybrid_connector报错，kv cache传输失败",
+    "created": "2026-06-16T13:37:42Z",
+    "updated": "2026-08-09T06:33:53Z",
+    "backend": "ascend",
+    "modality": "text",
+    "query": "vLLM-Ascend on Ascend NPU. DeepSeek V4 Pro disaggregated prefill and decode fail to transfer KV cache at the decode side using mooncake_hybrid_connector."
+  },
+  {
+    "id": "A3",
+    "url": "https://github.com/vllm-project/vllm-ascend/issues/9290",
+    "title": "[Bug]: For Qwen3.5-122B MTP speculative decoding, the acceptance rate remains 0 when the speculative length is set to a higher value.",
+    "created": "2026-05-19T02:53:55Z",
+    "updated": "2026-08-11T02:28:54Z",
+    "backend": "ascend",
+    "modality": "text",
+    "query": "vLLM-Ascend on Ascend NPU. Qwen3.5-122B MTP speculative decoding acceptance stays at zero at larger speculative lengths and latency rises."
+  },
+  {
+    "id": "A4",
+    "url": "https://github.com/vllm-project/vllm-ascend/issues/15831",
+    "title": "[Bug]: Qwen 3.5-35B + graph mode accuracy issue on A5",
+    "created": "2026-09-05T06:58:53Z",
+    "updated": "2026-09-21T02:54:51Z",
+    "backend": "ascend",
+    "modality": "text",
+    "query": "vLLM-Ascend on Ascend A5. Qwen3.5-35B has an accuracy problem in graph mode."
+  },
+  {
+    "id": "A5",
+    "url": "https://github.com/vllm-project/vllm-ascend/issues/8102",
+    "title": "[Bug]: kv-cache-dtype set fp8 and fp8_e5m2, it crash",
+    "created": "2026-04-09T13:26:54Z",
+    "updated": "2026-07-28T06:44:53Z",
+    "backend": "ascend",
+    "modality": "text",
+    "query": "vLLM-Ascend on Ascend NPU. Qwen inference crashes when kv-cache-dtype is set to fp8 or fp8_e5m2."
+  },
+  {
+    "id": "A6",
+    "url": "https://github.com/vllm-project/vllm-ascend/issues/4013",
+    "title": "[Bug]: DeepSeek w8a8 OOM while loading weight with MoonCake",
+    "created": "2025-11-05T13:52:25Z",
+    "updated": "2025-11-06T07:18:03Z",
+    "backend": "ascend",
+    "modality": "text",
+    "query": "vLLM-Ascend on Ascend NPU. DeepSeek W8A8 runs out of device memory while loading weights with MoonCake."
+  },
+  {
+    "id": "I1",
+    "url": "https://github.com/vllm-project/vllm-omni/issues/8750",
+    "title": "[Bug]: [Qwen-Image-2.1]--max-num-seqs 1 时，生图请求完成后显存偶发不释放且占用维持高位，导致后续请求 CUDA OOM",
+    "created": "2026-10-11T01:45:07Z",
+    "updated": "2026-11-16T11:59:11Z",
+    "backend": "cuda",
+    "modality": "image",
+    "query": "vLLM-Omni on CUDA, Qwen-Image 2.1. With max-num-seqs 1, GPU memory sometimes stays high after image generation and later requests run out of memory."
+  },
+  {
+    "id": "I2",
+    "url": "https://github.com/huggingface/diffusers/issues/15083",
+    "title": "Qwen-Image 2.1 Turbo: VAE tiling introduces vertical streaks at 2048x2048 on NVIDIA/CUDA",
+    "created": "2026-10-19T13:57:24Z",
+    "updated": "2026-11-04T09:00:18Z",
+    "backend": "cuda",
+    "modality": "image",
+    "query": "Diffusers on CUDA H20. Qwen-Image 2.1 Turbo image generation produces vertical streaks at 2048x2048 with VAE tiling."
+  },
+  {
+    "id": "I3",
+    "url": "https://github.com/huggingface/diffusers/issues/13079",
+    "title": "FLUX.2-klein: CUDA OOM when running in for loop with different image",
+    "created": "2026-02-04T10:27:05Z",
+    "updated": "2026-02-06T12:51:40Z",
+    "backend": "cuda",
+    "modality": "image",
+    "query": "Diffusers on CUDA RTX 5080. FLUX.2 Klein succeeds once but runs out of memory when generating images in a loop with different input images."
+  },
+  {
+    "id": "I4",
+    "url": "https://github.com/huggingface/diffusers/issues/15524",
+    "title": "`_native_cudnn` + context parallelism gives wrong output for QwenImage",
+    "created": "2026-12-07T07:48:05Z",
+    "updated": "2026-12-07T07:48:05Z",
+    "backend": "cuda",
+    "modality": "image",
+    "query": "Diffusers on CUDA. QwenImage transformer with context parallelism and _native_cudnn attention produces wrong image model outputs compared to one GPU."
+  },
+  {
+    "id": "I5",
+    "url": "https://github.com/vllm-project/vllm-omni/issues/9187",
+    "title": "[Bug]: A100, Diffusion X2I(&A&T) · Perf Test · Qwen-Image-2.1 · Single-GPU, AssertionError: attention_mask must be 2D, (batch_size, seq_len)",
+    "created": "2026-10-21T02:28:27Z",
+    "updated": "2026-10-26T08:34:30Z",
+    "backend": "cuda",
+    "modality": "image",
+    "query": "vLLM-Omni on CUDA A100. Qwen-Image 2.1 single GPU image generation fails with an assertion that attention_mask must be 2D, batch size by sequence length."
+  },
+  {
+    "id": "I6",
+    "url": "https://github.com/vllm-project/vllm-omni/issues/8087",
+    "title": "[Bug][B200][A100]: Release CI, tests/e2e/accuracy/test_qwen_image.py::test_qwen_image_matches_diffusers, ValueError: FLASH_ATTN_3_HUB was explicitly selected but its current kernels require a Hopper GPU with compute capability 9.x. Select a compatible backend.",
+    "created": "2026-09-24T02:39:14Z",
+    "updated": "2026-10-22T09:50:46Z",
+    "backend": "cuda",
+    "modality": "image",
+    "query": "vLLM-Omni on CUDA. Qwen-Image accuracy test on B200 or A100 fails when selecting FLASH_ATTN_3_HUB with a Hopper GPU requirement error."
+  },
+  {
+    "id": "V1",
+    "url": "https://github.com/vllm-project/vllm-omni/issues/3236",
+    "title": "[Bug]: Magi Human (and Wan VAE pipelines): CUDA OOM during VAE decode at high resolution (SR latent)",
+    "created": "2026-04-29T04:25:44Z",
+    "updated": "2026-07-05T17:26:11Z",
+    "backend": "cuda",
+    "modality": "video",
+    "query": "vLLM-Omni on CUDA. High resolution video generation with Magi Human runs out of GPU memory during VAE decode of the super-resolution latent."
+  },
+  {
+    "id": "V2",
+    "url": "https://github.com/vllm-project/vllm-omni/issues/2992",
+    "title": "[Rebase][Bug] Wan 2.1 / Wan 2.2 with --enable-layerwise-offload crashes with CUDA illegal memory access during dummy warmup (surfaced on dev/vllm-align rebase)",
+    "created": "2026-04-21T13:53:41Z",
+    "updated": "2026-04-22T16:35:45Z",
+    "backend": "cuda",
+    "modality": "video",
+    "query": "vLLM-Omni on CUDA H100. Wan 2.1 and 2.2 video pipelines with layerwise offload crash with illegal memory access during dummy warmup."
+  },
+  {
+    "id": "V3",
+    "url": "https://github.com/sgl-project/sglang/issues/48196",
+    "title": "[CI] diffusion: Wan VAE decode time spikes on the 1-gpu-5090 sm* runners",
+    "created": "2026-11-03T16:34:28Z",
+    "updated": "2026-11-04T03:52:04Z",
+    "backend": "cuda",
+    "modality": "video",
+    "query": "SGLang on CUDA RTX 5090. Wan 2.1 video diffusion VAE decode time spikes on CI runners with CPU offload and pinned memory."
+  },
+  {
+    "id": "V4",
+    "url": "https://github.com/huggingface/diffusers/issues/11006",
+    "title": "Broken video output with Wan 2.1 I2V pipeline + quantized transformer",
+    "created": "2025-03-07T17:25:50Z",
+    "updated": "2025-04-17T15:03:52Z",
+    "backend": "cuda",
+    "modality": "video",
+    "query": "Diffusers on CUDA A100. Wan 2.1 image to video pipeline gives broken video output with a quantized transformer."
+  },
+  {
+    "id": "V5",
+    "url": "https://github.com/huggingface/diffusers/issues/12728",
+    "title": "torch.compile + channels_last support for Wan 2.2 (T2V / I2V) fails with RuntimeError + Dynamo Unsupported behavior",
+    "created": "2025-11-27T02:30:40Z",
+    "updated": "2026-02-08T15:06:00Z",
+    "backend": "cuda",
+    "modality": "video",
+    "query": "Diffusers on CUDA RTX 4090. Wan 2.2 video inference with torch.compile and channels_last fails with rank 4 tensor requirements and a Dynamo error."
+  },
+  {
+    "id": "V6",
+    "url": "https://github.com/huggingface/diffusers/issues/12499",
+    "title": "Wan 2.2 I2V condition shape mismatch",
+    "created": "2025-10-17T01:02:39Z",
+    "updated": "2025-10-22T17:53:14Z",
+    "backend": "cuda",
+    "modality": "video",
+    "query": "Diffusers on CUDA. Wan 2.2 image to video inference fails on conditioning tensor shape mismatch, expected size 21 but got 81."
+  }
+]

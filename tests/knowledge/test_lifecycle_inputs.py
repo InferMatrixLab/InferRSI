@@ -11,6 +11,7 @@ from tools.knowledge.lifecycle_inputs import (
     DATA,
     INVENTORIES,
     Incomplete,
+    ParentMismatch,
     Tree,
     accounting,
     compare,
@@ -80,6 +81,47 @@ def test_unrelated_base_growth_is_not_a_submission_or_a_deletion(repo):
         revisions("0" * 40, None)
 
 
+def test_newer_main_is_compared_and_other_parent_shapes_stay_rejected(repo):
+    put(DATA + "old.json", b"old")
+    event = commit()
+    put(DATA + "pr.json", b"pr-only")
+    head = commit(event)
+    Path(DATA + "pr.json").unlink()
+    put(DATA + "main.json", b"main-only")
+    advanced = commit(event)
+    put(DATA + "pr.json", b"pr-only")
+    merge = commit(advanced, head)
+    git("update-ref", "HEAD", merge)
+    pins = revisions(head, event)
+    assert pins == {
+        "base": advanced, "head": head, "fork": event, "candidate": merge, "event_base": event,
+    }
+    assert "event_base" not in revisions(head, advanced)
+    assert compare(Tree.load(event), Tree.load(head)) == {
+        DATA + "pr.json": {"before": None, "after": 7},
+    }
+    assert compare(Tree.load(advanced), Tree.load(merge)) == {
+        DATA + "pr.json": {"before": None, "after": 7},
+    }
+    put(".git/shallow", (event + "\n").encode())
+    with pytest.raises(Incomplete, match="shallow"):
+        revisions(head, event)
+    Path(".git/shallow").unlink()
+    unrelated = commit(message="unrelated")
+    for parents, requested in (
+        ([unrelated, head], event),
+        ([head, advanced], event),
+        ([advanced, event], event),
+        ([event, head], advanced),
+        ([advanced], event),
+        ([], event),
+        ([advanced, head, unrelated], advanced),
+    ):
+        git("update-ref", "HEAD", commit(*parents, message="rejected"))
+        with pytest.raises(ParentMismatch, match="parents"):
+            revisions(head, requested)
+
+
 def test_ambiguous_or_shallow_history_never_falls_back_to_two_dots(repo):
     put("a", b"")
     left = commit()
@@ -101,6 +143,26 @@ def _manifest(name, **extras):
 
 def inventory(path, entries):
     put(path, {"version": 1, "bundles": {"legacy": {"manifests": entries}}})
+
+
+def test_archive_accounting_follows_each_revision_and_rejects_split_roots(repo):
+    inventory(INVENTORIES[0], [_manifest("assets.json")])
+    asset = {"bytes": 40, "sha256": "a" * 64}
+    put("evidence/legacy/assets.json", asset)
+    original = commit()
+    put("trace/example/case.json", {})
+    Path("evidence").rename("trace/evidence")
+    moved = commit(original)
+    before, after = (accounting(Tree.load(rev)) for rev in (original, moved))
+    assert before["evidence"] == after["evidence"] and after["evidence"]["files"] == 1
+    for totals, root in ((before, "evidence"), (after, "trace/evidence")):
+        assert totals["external"]["bytes"] == 40
+        assert totals["external"]["assets"][asset["sha256"]]["paths"] == [
+            f"{root}/legacy/assets.json"
+        ]
+    put("evidence/legacy/assets.json", asset)
+    with pytest.raises(ValueError, match="ambiguous evidence roots"):
+        accounting(Tree.load(commit(moved)))
 
 
 def test_buckets_count_paths_but_managed_declarations_count_distinct_digests(repo, monkeypatch):

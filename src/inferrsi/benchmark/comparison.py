@@ -1,7 +1,8 @@
-"""Knowledge-comparison rules over normalized retained facts; no execution or I/O."""
+"""Paired comparison rules over normalized retained facts; no execution or I/O."""
 
 import math
-import statistics
+
+from .summary import median_ratio, paired_ratio
 
 DEFAULT_TASKS = ("qwen21-denoise-npu", "moe-forward-npu")
 DEFAULT_POLICY = {
@@ -45,22 +46,17 @@ def _factor(on, off, metric):
     if metric == "tokens" and (type(on) is not int or type(off) is not int):
         return None
     if metric == "tokens" and on == off == 0:
-        return 1.0
+        return paired_ratio(1, 1)
     if on <= 0 or off <= 0:
         return None
-    try:
-        value = math.exp(math.log(on) - math.log(off) if metric == "speedup"
-                         else math.log(off) - math.log(on))
-    except (ValueError, OverflowError):
-        return None
-    return value if math.isfinite(value) and value > 0 else None
+    return paired_ratio(on, off) if metric == "speedup" else paired_ratio(off, on)
 
 
 def _direction(factor, tolerance):
     # Reciprocal bounds make swapping on/off symmetric. Tolerance is a relative
     # neutral band, not a significance test or an acceptance threshold.
-    log_factor, band = math.log(factor), math.log1p(tolerance)
-    return 1 if log_factor > band else -1 if log_factor < -band else 0
+    upper = 1.0 + tolerance
+    return 1 if factor > upper else -1 if factor < 1 / upper else 0
 
 
 def _median(values):
@@ -83,7 +79,9 @@ def _kind(signs, complete=True):
 
 
 def _conclusion(kind, tasks, repeats, metrics, *, arms=("on", "off"), focus=None):
-    if focus == "analyzer":
+    if focus == "inferrsi":
+        subject, area = "The agent with InferRSI", "optimization"
+    elif focus == "analyzer":
         subject, area = "Candidate analysis policy", "analysis"
     elif arms == ("candidate", "baseline"):
         subject, area = "Candidate ranking policy", "ranking"
@@ -202,7 +200,7 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
               *, arms: tuple[str, str] = ("on", "off"), focus: str | None = None) -> dict:
     """Assess every planned pair, retaining failures and missing matrix cells.
 
-    Benefit factors above one favor the treatment arm (``on`` or ``candidate``).
+    Benefit factors above one favor the first (treatment) arm.
     Speedup is treatment/reference; wall time and tokens are reference/treatment.
     Only complete, comparable pairs contribute to paired aggregates. A missing
     declared pair cannot disappear from the conclusion.
@@ -227,8 +225,7 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
         for metric in METRICS:
             observed = [pair["metrics"][metric] for pair in eligible
                         if pair["metrics"][metric]["factor"] is not None]
-            factor = (math.exp(statistics.median(math.log(row["factor"]) for row in observed))
-                      if observed else None)
+            factor = median_ratio(row["factor"] for row in observed) if observed else None
             direction = (_direction(factor, policy["tolerances"][metric])
                          if factor is not None else None)
             metrics[metric] = {
@@ -254,6 +251,10 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
                           ),
                           "gaps": gaps})
         all_signs.extend(signs)
+    for pair in pairs:
+        for metric in pair["metrics"].values():
+            if metric["factor"] is not None:
+                metric["factor"] = float(metric["factor"])
     complete = all(row["conclusion"]["kind"] != "insufficient_evidence" for row in task_rows)
     kind = _kind(all_signs, complete)
     return {
@@ -271,7 +272,102 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
     }
 
 
+def final_performance(benchmark_metrics: dict, policy: dict) -> dict:
+    """Describe each task's complete final ratio independently of efficiency."""
+    policy = validate_policy(policy)
+    tolerance = policy["tolerances"]["speedup"]
+    minimum = policy["minimum_pairs"]
+    rows = []
+    for task in benchmark_metrics["tasks"]:
+        ratio = task["metrics"]["performance_benefit_ratio"]
+        value = ratio["value"]
+        count = ratio["eligible_pairs"]
+        reasons = list(ratio["missing_reasons"])
+        if count < minimum:
+            reasons.append("minimum_pairs_not_met")
+        direction = None
+        if value is not None and count == ratio["planned_pairs"] and not reasons:
+            direction = _direction(value, tolerance)
+        rows.append({
+            "task": task["task"], "value": value, "direction": direction,
+            "eligible_pairs": count, "planned_pairs": ratio["planned_pairs"],
+            "missing_reasons": reasons,
+        })
+    return {
+        "inference": "descriptive_only", "metric": "performance_benefit_ratio",
+        "treatment": benchmark_metrics["treatment"], "reference": benchmark_metrics["reference"],
+        "speedup_tolerance": tolerance, "minimum_pairs": minimum, "tasks": rows,
+    }
+
+
 ATTEMPT_FAILURES = ("failed", "blocked")
+
+
+def allocation_seconds(export: dict, window: dict) -> tuple[float | None, str | None]:
+    """Union half-open intervals per device in one bound native session."""
+    if not isinstance(export, dict) or not isinstance(export.get("intervals"), list):
+        return None, "device_allocations_invalid"
+    if export.get("unit") != "seconds":
+        return None, "device_allocation_unit_invalid"
+    if len(export["intervals"]) > 4096:
+        return None, "device_allocations_too_large"
+    if export.get("complete") is not True:
+        return None, "device_allocations_incomplete"
+    by_device = {}
+    for row in export["intervals"]:
+        if not isinstance(row, dict):
+            return None, "device_interval_invalid"
+        device = row.get("device")
+        start, end = row.get("started_at"), row.get("ended_at")
+        if (not isinstance(device, str) or not device or device != device.strip()
+                or not _number(start) or not _number(end) or start >= end):
+            return None, "device_interval_invalid"
+        if not window["started_at"] <= start < end <= window["ended_at"]:
+            return None, "device_interval_outside_session"
+        by_device.setdefault(device, []).append((start, end))
+
+    spans = []
+    for intervals in by_device.values():
+        covered_until = window["started_at"]
+        for start, end in sorted(intervals):
+            if end > covered_until:
+                spans.append(end - max(start, covered_until))
+                covered_until = end
+    try:
+        total = math.fsum(spans)
+    except OverflowError:
+        return None, "device_seconds_overflow"
+    if not _number(total):
+        return None, "device_seconds_overflow"
+    return total, None
+
+
+def _device_accounting(attempts, reasons):
+    """Keep older projections without allocation fields unchanged."""
+    if not any("device_seconds" in row for row in attempts):
+        return {}
+    known, missing = [], []
+    for row in attempts:
+        seconds = row.get("device_seconds")
+        if _number(seconds) and seconds >= 0:
+            known.append(seconds)
+        else:
+            reason = (row.get("device_seconds_missing") or row.get("attempt_window_missing")
+                      or "device_allocations_not_exported")
+            missing.append(f"attempt {row['attempt']}: {reason}")
+    try:
+        subtotal = math.fsum(known) if known else None
+    except OverflowError:
+        subtotal = None
+        missing.append("arm total: device_seconds_overflow")
+    if missing:
+        reasons["device_seconds"] = missing
+    return {
+        "device_seconds": None if missing else subtotal,
+        "observed_device_seconds": subtotal,
+        "device_coverage": "complete" if not missing else "partial" if subtotal is not None
+                           else "unknown",
+    }
 
 
 def attempt_accounting(attempts: list[dict]) -> dict:
@@ -288,7 +384,8 @@ def attempt_accounting(attempts: list[dict]) -> dict:
     the successful campaign wall: the selected attempt has one only when its
     campaign completed and, if collected, its ``reverification`` still verifies.
     A token subtotal never becomes a complete arm total: tokens are known only
-    when every attempt has a complete session export.
+    when every attempt has a complete session export. Allocation totals follow
+    the same coverage rule, independently of tokens and campaign eligibility.
     """
     if not isinstance(attempts, list) or not attempts:
         raise ValueError("Attempt accounting requires at least one retained attempt")
@@ -345,7 +442,9 @@ def attempt_accounting(attempts: list[dict]) -> dict:
             f"attempt {number}: "
             f"{attempt.get('tokens_missing') or 'complete_session_usage_unavailable'}"
             for number, value, attempt in zip(numbers, tokens, attempts) if value is None]
+    devices = _device_accounting(attempts, reasons)
     return {
+        **devices,
         "attempts": len(attempts),
         "failed_attempts": sum(attempt["status"] in ATTEMPT_FAILURES
                                or attempt["status"] == "completed" and not attempt["eligible"]

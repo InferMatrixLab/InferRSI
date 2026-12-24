@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=80", "setuptools-scm>=8"]
+requires = ["setuptools>=80", "setuptools-scm>=8", "PyYAML>=6.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -20,6 +20,10 @@ wrap = "inferrsi.apps.host.profilers:WrapBackend"
 [project.urls]
 Repository = "https://github.com/InferMatrixLab/InferRSI"
 Issues = "https://github.com/InferMatrixLab/InferRSI/issues"
+
+[tool.setuptools.cmdclass]
+sdist = "_catalog_build.CatalogSdist"
+build_py = "_catalog_build.CatalogBuild"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -62,12 +66,13 @@ knowledge_grant = ".github/release-knowledge/grant.json"
 [project.optional-dependencies]
 # PyYAML is a core dependency; the skills extra stays as a compatibility alias.
 skills = ["PyYAML>=6.0"]
-dev = ["pytest>=7.4", "pytest-xdist==3.8.0", "ruff>=0.6", "PyYAML>=6.0", "jsonschema>=4.18"]
+dev = ["setuptools>=80", "pytest>=7.4", "pytest-xdist==3.8.0", "ruff>=0.6", "PyYAML>=6.0", "jsonschema>=4.18"]
 image = ["numpy>=1.24", "Pillow>=10", "scikit-image>=0.21"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "."]
+# Import case directories directly in tests. The stdlib owns the name "trace".
+pythonpath = ["src", ".", "trace"]
 addopts = "-q"
 markers = [
     "serial: inspects every process of the current user, so CI runs it outside pytest-xdist workers",

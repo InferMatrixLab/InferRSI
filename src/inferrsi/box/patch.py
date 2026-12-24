@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Literal
 
+from .kernel.syntax import check_unstarted_edit as check_unstarted_edit
 from .protocol import MAX_SOURCE_BYTES, BoxError, fields, identifier
 
 
@@ -40,6 +41,7 @@ class PatchSpec:
     repairs: dict[str, dict] = field(default_factory=dict, hash=False)
     stage_id: int | None = None
     model_role: str | None = None
+    attach_buffers: dict[str, dict] = field(default_factory=dict, hash=False)
 
     def payload(self) -> dict:
         value = asdict(self)
@@ -53,6 +55,8 @@ class PatchSpec:
             del value["stage_id"]
         if self.model_role is None:
             del value["model_role"]
+        if not self.attach_buffers:
+            del value["attach_buffers"]
         return value
 
     @classmethod
@@ -65,6 +69,7 @@ class PatchSpec:
                 "repairs": {},
                 "stage_id": None,
                 "model_role": None,
+                "attach_buffers": {},
                 **value,
             }
         value = fields(value, set(cls.__dataclass_fields__))
@@ -137,6 +142,28 @@ class PatchSpec:
                 ):
                     raise BoxError(
                         "invalid_request", "repair requires a scalar value or an owned field path"
+                    )
+        attachments = value["attach_buffers"]
+        if not isinstance(attachments, dict) or (
+            attachments
+            and (repairs or targets or value["action"] != "edit" or value["role"] != "worker")
+        ):
+            raise BoxError("invalid_request", "buffer attachments require a structural worker edit")
+        for owner, bindings in attachments.items():
+            if not _field_name(owner) or not isinstance(bindings, dict) or not bindings:
+                raise BoxError("invalid_request", "invalid buffer attachment owner or slots")
+            for name, rule in bindings.items():
+                if (
+                    not _field_name(name)
+                    or not isinstance(rule, dict)
+                    or rule.keys() != {"derive", "source", "persistent"}
+                    or rule["derive"] != "clone_buffer"
+                    or not _field_name(rule["source"])
+                    or rule["source"] == name
+                    or rule["persistent"] is not False
+                ):
+                    raise BoxError(
+                        "invalid_request", "attach_buffer needs a CPU clone and persistent=False"
                     )
         validate_source(value["source"])
         return cls(**{**value, "targets": targets})
@@ -215,7 +242,7 @@ def uninstall_rebuild(payload: dict) -> tuple[bool, tuple[int, ...] | None]:
 
 
 def install_specs(payload: dict) -> tuple[str, tuple[PatchSpec, ...]]:
-    install_rebuild(payload)
+    rebuild, _, _ = install_rebuild(payload)
     payload = {
         key: value
         for key, value in payload.items()
@@ -223,12 +250,16 @@ def install_specs(payload: dict) -> tuple[str, tuple[PatchSpec, ...]]:
     }
     if "edits" not in payload:
         patch = PatchSpec.parse(payload)
+        if patch.attach_buffers and (rebuild or patch.stage_id is not None):
+            raise BoxError("invalid_request", "buffer attachments require one eager worker edit")
         return patch.patch_id, (patch,)
     value = fields(payload, {"patch_id", "edits"})
     patch_id = identifier(value["patch_id"])
     if not isinstance(value["edits"], list) or not value["edits"]:
         raise BoxError("invalid_request", "compound patch requires module edits")
     edits = tuple(PatchSpec.parse(item) for item in value["edits"])
+    if any(edit.attach_buffers for edit in edits):
+        raise BoxError("invalid_request", "buffer attachments require a single module edit")
     modules = [
         module_key(role, edit.module, stage_id=edit.stage_id, model_role=edit.model_role)
         for edit in edits
@@ -249,6 +280,7 @@ def edit_summaries(edits: tuple[PatchSpec, ...]) -> list[dict]:
             "baseline_revision": edit.baseline_revision,
             "candidate_revision": edit.candidate_revision,
             **({"repairs": edit.repairs} if edit.repairs else {}),
+            **({"attach_buffers": edit.attach_buffers} if edit.attach_buffers else {}),
             **({"action": "create"} if edit.action == "create" else {}),
             **(
                 {"stage_id": edit.stage_id, "model_role": edit.model_role}

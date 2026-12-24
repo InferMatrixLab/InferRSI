@@ -5,9 +5,13 @@ import hashlib
 import http.client
 import io
 import json
+import math
+import os
+import stat
 import tarfile
 import time
 from contextlib import nullcontext
+from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -17,6 +21,13 @@ from ..records.optimization_log import read_regular
 from ..records.profile_evidence import DecoderVersion
 from .decoders.archive import MAX_TRACES
 from .plan import validate_trace_pattern
+
+_DIRECTORY_DECODERS = (
+    DecoderVersion.KINETO_DIRECTORY,
+    DecoderVersion.TORCH_NPU_DIRECTORY,
+    DecoderVersion.TORCH_NPU_DIRECTORY_V2,
+)
+DEFAULT_STOP_BUDGET_SECONDS = 15.0
 
 
 class CaptureDriver(Protocol):
@@ -31,6 +42,93 @@ def remaining(deadline):
     if seconds <= 0:
         raise TimeoutError("profile capture deadline expired")
     return seconds
+
+
+def _safe_trace_subdirectory(base_dir: Path, relative: object) -> Path:
+    target = service_io.safe_path(base_dir, relative)
+    resolved_base = base_dir.resolve()
+    resolved_target = target.resolve()
+    if resolved_target == resolved_base or not resolved_target.is_relative_to(resolved_base):
+        raise ValueError("profiler trace directory must be a dedicated subdirectory")
+    return target
+
+
+def validate_trace_directory(base_dir: Path, relative: object, *, create: bool = False) -> Path:
+    """Validate an owner-only, symlink-free trace subdirectory strictly under ``base_dir``."""
+    target = _safe_trace_subdirectory(base_dir, relative)
+    if target.is_symlink():
+        raise ValueError("missing or symbolic profiler output directory")
+    if create and not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _safe_trace_subdirectory(base_dir, relative)
+        target.mkdir(mode=0o700, exist_ok=False)
+        os.chmod(target, 0o700)
+    if target.is_symlink() or not target.is_dir():
+        raise ValueError("missing or symbolic profiler output directory")
+    st = target.lstat()
+    if not stat.S_ISDIR(st.st_mode):
+        raise ValueError("missing or symbolic profiler output directory")
+    if os.name == "posix":
+        if st.st_uid != os.geteuid():
+            raise ValueError("profiler trace directory must be owned by the controller user")
+        if stat.S_IMODE(st.st_mode) != 0o700:
+            raise ValueError("profiler trace directory must have 0700 permissions")
+    return target
+
+
+def require_empty_trace_directory(trace_dir: Path) -> None:
+    """Fail closed if any leftover file, subdirectory, or symlink exists in ``trace_dir``."""
+    if trace_dir.is_symlink() or not trace_dir.is_dir():
+        raise ValueError("missing or symbolic profiler output directory")
+    for entry in trace_dir.iterdir():
+        raise ValueError(f"profiler trace directory is not empty: {entry.name}")
+
+
+def drain_trace_directory(
+    base_dir: Path, relative: object, *, deadline: float | None = None
+) -> int:
+    """Remove all regular files and subdirectories inside ``trace_dir`` and verify emptiness."""
+    if deadline is not None:
+        remaining(deadline)
+    trace_dir = validate_trace_directory(base_dir, relative, create=False)
+    files: list[Path] = []
+    dirs: list[Path] = []
+    stack: list[Path] = [trace_dir]
+    while stack:
+        if deadline is not None:
+            remaining(deadline)
+        current = stack.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                entry_path = Path(entry.path)
+                if entry.is_symlink():
+                    raise ValueError(f"symbolic profile output during drain: {entry.name}")
+                if entry.is_dir(follow_symlinks=False):
+                    dirs.append(entry_path)
+                    stack.append(entry_path)
+                elif entry.is_file(follow_symlinks=False):
+                    files.append(entry_path)
+                else:
+                    raise ValueError(f"unsupported special file in trace directory: {entry.name}")
+    for path in files:
+        if deadline is not None:
+            remaining(deadline)
+        st = path.lstat()
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"symbolic or non-regular profile output during drain: {path.name}")
+        path.unlink()
+    for directory in reversed(dirs):
+        if deadline is not None:
+            remaining(deadline)
+        st = directory.lstat()
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise ValueError(f"symbolic or non-directory entry during drain: {directory.name}")
+        directory.rmdir()
+    validate_trace_directory(base_dir, relative, create=False)
+    remaining_entries = sum(1 for _ in trace_dir.iterdir())
+    if remaining_entries != 0:
+        raise ValueError("profiler trace directory was not completely drained")
+    return remaining_entries
 
 
 def collect_traces(directory, limit, *, archive, pattern=None):
@@ -119,15 +217,131 @@ class HttpCapture:
             raw = collect_traces(
                 self.directory,
                 self.plan.limit,
-                archive=self.plan.decoder
-                in (
-                    DecoderVersion.KINETO_DIRECTORY,
-                    DecoderVersion.TORCH_NPU_DIRECTORY,
-                    DecoderVersion.TORCH_NPU_DIRECTORY_V2,
-                ),
+                archive=self.plan.decoder in _DIRECTORY_DECODERS,
                 pattern=self.plan.trace_pattern,
             )
             return finish(raw)
+
+
+class UdsProfileController(Protocol):
+    directory: Path
+
+    def profile_start(
+        self, stage_id: str, deadline: float, *, trace_directory: str | None = None
+    ) -> dict: ...
+
+    def profile_stop(self, stage_id: str, deadline: float) -> dict: ...
+
+    def profile_drain(self, stage_id: str, deadline: float) -> dict: ...
+
+
+class UdsProfileCapture:
+    """Capture driver routing profiler control over the Box controller UDS."""
+
+    def __init__(
+        self,
+        plan,
+        ready,
+        controller: UdsProfileController,
+        deadline: float,
+        *,
+        stop_budget: float = DEFAULT_STOP_BUDGET_SECONDS,
+    ):
+        connection = ready.get("profiler", {}) if isinstance(ready, dict) else {}
+        if connection is None:
+            connection = {}
+        if not isinstance(connection, dict):
+            raise ValueError("ready profiler metadata must be a JSON object")
+        if connection.get("options", {}) != plan.options:
+            raise ValueError("ready profiler settings differ from frozen options")
+        trace_directory = connection.get("trace_directory")
+        if trace_directory is not None:
+            _safe_trace_subdirectory(controller.directory, trace_directory)
+        if (
+            isinstance(stop_budget, bool)
+            or not isinstance(stop_budget, (int, float))
+            or not math.isfinite(float(stop_budget))
+            or float(stop_budget) <= 0
+        ):
+            raise ValueError("profiler stop_budget must be a positive finite number")
+        self.plan = plan
+        self.controller = controller
+        self.deadline = deadline
+        self.stop_budget = float(stop_budget)
+        self.requested_trace_directory = trace_directory
+        self._bound_trace_rel: str | None = None
+        self.directory: Path | None = None
+        self.stage_id: str | None = None
+        self._started = False
+        self.cleanup_verified = False
+
+    def bind_stage(self, stage_id: str) -> None:
+        if not isinstance(stage_id, str) or not stage_id:
+            raise ValueError("profiler capture requires a non-empty stage_id")
+        self.stage_id = stage_id
+
+    def start(self) -> None:
+        if not self.stage_id:
+            raise ValueError("profiler capture requires an active profile-active stage")
+        remaining(self.deadline)
+        reply = self.controller.profile_start(
+            self.stage_id,
+            self.deadline,
+            trace_directory=self.requested_trace_directory,
+        )
+        if not isinstance(reply, dict):
+            raise ValueError("invalid profiler start receipt")
+        trace_rel = reply.get("trace_directory")
+        self.directory = validate_trace_directory(
+            self.controller.directory, trace_rel, create=False
+        )
+        self._bound_trace_rel = trace_rel
+        self._started = True
+
+    def stop(self, workload, finish):
+        if not self._started or not self.stage_id:
+            return None
+        stop_deadline = time.monotonic() + self.stop_budget
+        self.controller.profile_stop(self.stage_id, stop_deadline)
+        raw = None
+        harvest_error: BaseException | None = None
+        try:
+            if workload is not None:
+                if time.monotonic() >= self.deadline:
+                    raise TimeoutError("profile capture deadline expired")
+                if self.directory is None or self._bound_trace_rel is None:
+                    raise ValueError("missing profiler trace directory")
+                validate_trace_directory(
+                    self.controller.directory, self._bound_trace_rel, create=False
+                )
+                raw = collect_traces(
+                    self.directory,
+                    self.plan.limit,
+                    archive=self.plan.decoder in _DIRECTORY_DECODERS,
+                    pattern=self.plan.trace_pattern,
+                )
+        except BaseException as error:
+            harvest_error = error
+        finally:
+            drain_reply = self.controller.profile_drain(self.stage_id, stop_deadline)
+            if (
+                not isinstance(drain_reply, dict)
+                or drain_reply.get("drained") is not True
+                or drain_reply.get("remaining_entries") != 0
+            ):
+                raise ValueError("profiler trace directory drain was not verified")
+            if self.directory is None or self._bound_trace_rel is None:
+                raise ValueError("missing profiler trace directory")
+            validate_trace_directory(
+                self.controller.directory, self._bound_trace_rel, create=False
+            )
+            require_empty_trace_directory(self.directory)
+            self.cleanup_verified = True
+        if harvest_error is not None:
+            raise harvest_error
+        if raw is not None:
+            return finish(raw)
+        return None
 
 
 class ScriptCapture:

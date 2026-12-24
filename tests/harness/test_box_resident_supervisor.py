@@ -18,6 +18,8 @@ from tempfile import TemporaryDirectory
 import pytest
 
 from inferrsi.apps.workflows.session import run
+from inferrsi.box.protocol import SCHEMA_VERSION, Command, decode, encode
+from inferrsi.box.serving import ServingAdmission
 from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
 from inferrsi.harness.executor.serving.box_resident import (
     ROUND_PROFILE_PATH,
@@ -52,6 +54,64 @@ pytestmark = pytest.mark.skipif(
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+_DIAGNOSED_INSTALL = """
+from dataclasses import asdict
+
+from inferrsi.box.protocol import receipt as box_receipt
+
+_original_handle = ServingAdmission.handle
+
+
+def _diagnosed_install(admission, wire):
+    reply = _original_handle(admission, wire)
+    response = decode(reply)
+    if "error" in response:
+        return reply
+    message = decode(wire)
+    if message.get("action") != "transaction" or response["result"]["code"] != "ok":
+        return reply
+    command = Command.parse(encode(message["command"]))
+    if command.operation != "install" or ", 75" not in command.payload.get("source", ""):
+        return reply
+    diagnostic = {
+        "phase": "commit", "role": "worker", "rank": 1, "code": "conflict",
+        "reason": "field_mismatch", "mismatched_fields": ["identity"],
+        "operation_id": command.operation_id, "transaction_id": command.transaction_id,
+        "identity": asdict(command.expected),
+    }
+    response["result"] = box_receipt(
+        command, command.expected, "in_doubt", phase="in_doubt",
+        details={"failure_diagnostics": {"omitted_count": 0, "entries": [diagnostic]}},
+    )
+    return encode(response)
+
+
+ServingAdmission.handle = _diagnosed_install
+"""
+
+
+@pytest.mark.parametrize(
+    ("wire", "error"), [
+        (b"{", "malformed"),
+        (encode({"schema_version": SCHEMA_VERSION}), "invalid_request"),
+        (encode({"schema_version": SCHEMA_VERSION, "action": "transaction", "command": {}}),
+         "unsupported_version"),
+    ],
+)
+def test_diagnosed_install_preserves_invalid_requests(wire, error):
+    class Admission(ServingAdmission):
+        pass
+
+    admission = Admission.__new__(Admission)
+    expected = admission.handle(wire)
+    assert decode(expected)["error"] == error
+
+    exec(_DIAGNOSED_INSTALL, {
+        "ServingAdmission": Admission, "Command": Command, "decode": decode, "encode": encode,
+    })
+    assert admission.handle(wire) == expected
 
 
 def _git(repo, *argv):
@@ -141,7 +201,16 @@ def _resident_campaign(
         )
     if box_zygote is not None:
         configuration["box_zygote"] = box_zygote
-    shutil.copyfile(REPO_ROOT / "tests/fixtures/box_serving_protocol.py", protocol / "protocol.py")
+    source = REPO_ROOT / "tests/fixtures/box_serving_protocol.py"
+    target = protocol / "protocol.py"
+    if formal == "diagnosed":
+        content = source.read_text(encoding="utf-8")
+        entry = 'if __name__ == "__main__":'
+        assert content.count(entry) == 1
+        program = content.replace(entry, _DIAGNOSED_INSTALL + "\n" + entry)
+        target.write_text(program, encoding="utf-8")
+    else:
+        shutil.copyfile(source, target)
     profile = BoxSearchProfile(
         id="cpu-resident-fixture", qualification="synthetic-cpu-conformance",
         device="cpu-resident-device",
@@ -239,7 +308,7 @@ def _run_cli_round(root, candidate):
 
 @pytest.mark.parametrize(
     "second", [
-        "reject", "preflight", "runtime", "static", "ambiguous", "cleanup",
+        "reject", "preflight", "runtime", "static", "ambiguous", "diagnosed", "cleanup",
         "missing_profile", "invalid_profile",
     ],
 )
@@ -272,13 +341,36 @@ def test_formal_box_rounds_select_reject_or_fall_back(tmp_path, monkeypatch, sec
         second_path = next((root / "rounds/round-02").glob("attempt-*"))
         rejection = service_io.read(second_path / "observation.json")
         execution = rejection["execution"]
-        if second in ("ambiguous", "cleanup"):
+        if second in ("ambiguous", "diagnosed", "cleanup"):
             assert completed.returncode == 2, (rejection["assessment"], completed.stderr)
             assert view["state"] == "blocked"
             assert read_owner_record(root)["state"] == "unverified_terminal"
             assert execution["cleanup_verified"] is False
             assert "box_fallback" not in execution
             assert not (second_path / "service/owner.json").exists()
+            if second == "diagnosed":
+                assert rejection["assessment"]["verdict"] == "INCONCLUSIVE"
+                assert view["completed_rounds"] == 1
+                assert "box_recovery" not in view["latest_observation"]
+                install = execution["box"]["install"]
+                assert install["details"]["failure_diagnostics"] == {
+                    "state": "in_doubt", "omitted_count": 0, "entries": [{
+                        "phase": "commit", "role": "worker", "rank": 1, "code": "conflict",
+                        "mismatched_fields": ["identity"],
+                    }],
+                }
+                from inferrsi.harness.manager._attempt_recovery import retained_box
+
+                retained = retained_box(
+                    root, rejection["box_recovery"], rejection["path"], rejection["attempt_id"],
+                )
+                dispatch, settled = retained["box_transactions"]
+                assert dispatch["event"] == "dispatch" and settled["event"] == "settled"
+                assert settled["transaction_id"] == install["transaction_id"]
+                assert settled["operation_id"] == install["operation_id"]
+                private = json.loads((root / settled["path"]).read_text(encoding="utf-8"))
+                [entry] = private["failure_diagnostics"]["entries"]
+                assert entry["identity"] == install["identity"]
             return
         assert completed.returncode == 0, (rejection["assessment"], completed.stderr)
         if second != "static":
@@ -1794,3 +1886,656 @@ def test_resident_supervisor_inherits_explicit_zygote_idle_timeout_in_screen_and
         assert bootstrap["idle_timeout_seconds"] == 1800.0
     finally:
         assert retire_resident_box(round_root, timeout=10.0) is True
+
+
+_NATIVE_UDS_PROFILE_PROTOCOL = '''import json
+import os
+import sys
+import time
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+from inferrsi.harness.records.atomic_json import atomic_write_json
+
+
+def _post(endpoint, payload):
+    req = Request(
+        endpoint + "/v1/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    with urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def main():
+    phase, receipt_path, result_path = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+    binding = json.loads(Path(os.environ["INFERRSI_ATTEMPT_REQUEST"]).read_text(encoding="utf-8"))
+    if phase == "precheck":
+        atomic_write_json(result_path, {"status": "completed", "passed": True})
+        return
+    until = time.monotonic() + 10.0
+    while not receipt_path.is_file() and time.monotonic() < until:
+        time.sleep(0.01)
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    endpoint = receipt["endpoint"]
+    if phase == "ready":
+        with urlopen(endpoint + "/health", timeout=5) as resp:
+            assert resp.status == 200
+        atomic_write_json(
+            result_path,
+            {
+                "status": "completed",
+                "binding": binding,
+                "ready": True,
+                "ownership": "local_process_domain",
+                "owner_pid": receipt["owner_pid"],
+                "loaded_root": receipt["loaded_root"],
+                "loaded_revision": receipt["loaded_revision"],
+                "profiler": {
+                    "trace_directory": receipt.get("profile_trace_directory", "profile-traces"),
+                },
+            },
+        )
+        return
+    if phase == "stop":
+        atomic_write_json(
+            result_path,
+            {"status": "completed", "binding": binding, "cleanup_complete": True},
+        )
+        return
+    if phase == "profile_workload":
+        window = json.loads(os.environ["INFERRSI_PROFILE_WINDOW"])
+        workload = os.environ["INFERRSI_PROFILE_WORKLOAD"]
+        sleep_s = float(os.environ.get("TEST_PROFILE_ACTIVE_SLEEP", "0"))
+        if sleep_s > 0 and window["phase"] == "active":
+            time.sleep(sleep_s)
+        for _ in range(window["count"]):
+            _post(
+                endpoint,
+                {
+                    "prompt": "graph-narrow",
+                    "max_tokens": 2,
+                    "return_token_ids": True,
+                    "n": 1,
+                },
+            )
+        atomic_write_json(
+            result_path,
+            {
+                "status": "completed",
+                "binding": binding,
+                "workload": workload,
+                "window": window,
+            },
+        )
+        return
+    resp = _post(
+        endpoint,
+        {
+            "prompt": "graph-narrow",
+            "max_tokens": 2,
+            "return_token_ids": True,
+            "n": 1,
+        },
+    )
+    tokens = resp["choices"][0]["token_ids"]
+    latency = {6: 80.0, 8: 60.0}.get(tokens[0], 100.0)
+    body = {"status": "completed", "binding": binding}
+    if phase == "measure":
+        body["scenarios"] = {
+            "a": {
+                "workload": "synthetic",
+                "requests": 1,
+                "successes": 1,
+                "latency": latency,
+                "units": {"latency": "ms"},
+            }
+        }
+    elif phase == "quality":
+        body.update(
+            dataset="synthetic",
+            scorer="exact-v1",
+            unit="points",
+            samples=1,
+            quality=1,
+        )
+    atomic_write_json(result_path, body)
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def _native_uds_profile_campaign(
+    tmp_path,
+    *,
+    formal=True,
+    allow_box_search=None,
+    profile_timeout_seconds=15.0,
+    fixture_flags=None,
+):
+    from inferrsi.apps.cli import main as cli_main
+
+    native_fixture_dir = REPO_ROOT / "tests/box/vllm_common"
+    src_dir = REPO_ROOT / "src"
+    repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
+    repo.mkdir(parents=True)
+    protocol.mkdir(parents=True)
+    _git(repo, "init", "-q")
+
+    fixture_src = (native_fixture_dir / "native_fixture.py").read_text(encoding="utf-8")
+    (repo / "fake_jit.py").write_text(
+        (native_fixture_dir / "fake_jit.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (repo / "native_fixture.py").write_text(fixture_src, encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "Native baseline")
+    baseline = _git(repo, "rev-parse", "HEAD")
+
+    candidates = []
+    for name, replacement in (("cand-1", "return value + 6"), ("cand-2", "return value + 8")):
+        cand = tmp_path / name
+        _git(repo, "worktree", "add", "--quiet", "--detach", str(cand), baseline)
+        edited = fixture_src.replace("return value + 1", replacement, 1)
+        (cand / "native_fixture.py").write_text(edited, encoding="utf-8")
+        _git(cand, "add", ".")
+        _git(cand, "commit", "-qm", f"Native {name}")
+        candidates.append((cand, _git(cand, "rev-parse", "HEAD")))
+
+    http_cli = tmp_path / "vllm-http-cli"
+    http_cli.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        f"sys.path.append({str(native_fixture_dir)!r})\n"
+        "from test_native_http_lab import _serve_public_http\n"
+        "if __name__ == '__main__':\n"
+        "    _serve_public_http(sys.argv[1:])\n",
+        encoding="utf-8",
+    )
+    http_cli.chmod(0o700)
+
+    (protocol / "protocol.py").write_text(_NATIVE_UDS_PROFILE_PROTOCOL, encoding="utf-8")
+    (protocol / "independent_srv.py").write_text(
+        "import json, os, sys\n"
+        "from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n"
+        "from pathlib import Path\n"
+        "import native_fixture\n"
+        "from inferrsi.harness.records.atomic_json import atomic_write_json\n"
+        "receipt_path = Path(sys.argv[1])\n"
+        "binding = json.loads(Path(os.environ['INFERRSI_ATTEMPT_REQUEST']).read_text())\n"
+        "loaded_root = str(Path(native_fixture.__file__).resolve().parent)\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *a): pass\n"
+        "    def do_GET(self):\n"
+        "        self.send_response(200); self.end_headers()\n"
+        "    def do_POST(self):\n"
+        "        n = int(self.headers.get('Content-Length', '0'))\n"
+        "        self.rfile.read(n)\n"
+        "        toks = [native_fixture.render_token(0), native_fixture.render_token(1)]\n"
+        "        body = json.dumps({'choices': [{'token_ids': toks}]}).encode()\n"
+        "        self.send_response(200); self.send_header('Content-Length', str(len(body)))\n"
+        "        self.end_headers(); self.wfile.write(body)\n"
+        "with ThreadingHTTPServer(('127.0.0.1', 0), H) as s:\n"
+        "    atomic_write_json(receipt_path, {'endpoint': f'http://127.0.0.1:{s.server_port}',\n"
+        "        'owner_pid': os.getpid(), 'loaded_root': loaded_root,\n"
+        "        'loaded_revision': binding['revision']})\n"
+        "    s.serve_forever()\n",
+        encoding="utf-8",
+    )
+
+    flags = {
+        "state_dir": str(tmp_path),
+        "write_profile_trace": True,
+        "nested_profile_trace": True,
+        **(fixture_flags or {}),
+    }
+    configuration = settings()
+    configuration["commands"] = {
+        "precheck": [
+            "{python}", "{protocol}/protocol.py", "precheck", "{service_receipt}", "{result}"
+        ],
+        "service": ["{python}", "{protocol}/independent_srv.py", "{service_receipt}"],
+        "ready": ["{python}", "{protocol}/protocol.py", "ready", "{service_receipt}", "{result}"],
+        "warmup": [
+            "{python}", "{protocol}/protocol.py", "warmup", "{service_receipt}", "{result}"
+        ],
+        "measure": [
+            "{python}", "{protocol}/protocol.py", "measure", "{service_receipt}", "{result}"
+        ],
+        "quality": [
+            "{python}", "{protocol}/protocol.py", "quality", "{service_receipt}", "{result}"
+        ],
+        "stop": ["{python}", "{protocol}/protocol.py", "stop", "{service_receipt}", "{result}"],
+        "profile_workload": [
+            "{python}",
+            "{protocol}/protocol.py",
+            "profile_workload",
+            "{service_receipt}",
+            "{result}",
+        ],
+    }
+    profiler_cfg = {
+        "version": 1,
+        "driver": "http",
+        "backend": "torch-cuda",
+        "decoder_version": "kineto-dir-tar-v1",
+        "workload": "diag-uds",
+        "window": {"kind": "requests", "warmup": 0, "active": 1},
+        "scopes": ["stage"],
+        "timeout_seconds": profile_timeout_seconds,
+        "max_raw_bytes": 1 << 20,
+    }
+    if allow_box_search is not None:
+        profiler_cfg["allow_box_search"] = allow_box_search
+    configuration["profiler"] = profiler_cfg
+    configuration["conditions"]["effective_config"] = {"native_uds_profile": True}
+    configuration["sampling"]["baseline"]["repetitions"] = 1
+    configuration["sampling"]["candidate"]["repetitions"] = 1
+    configuration["sampling"]["stage_timeout_seconds"] = 10.0
+    configuration["scenarios"] = [
+        {"id": "a", "workload": "synthetic", "requests": 1, "required_successes": 1}
+    ]
+    configuration["quality"]["samples"] = 1
+    configuration["objectives"] = [{**configuration["objectives"][0], "id": "latency"}]
+    configuration["ranking"] = ["latency"]
+    configuration["reference_guard"] = {"disabled": True, "reason": "CPU fixture"}
+    configuration["box_resident"] = {"enabled": True, "idle_timeout_seconds": 60.0}
+
+    native_serve = {
+        "backend": "vllm",
+        "model": "fixture",
+        "executable": str(http_cli),
+        "drain": "quiesce",
+        "control_plane": "native_http",
+        "engine_args": {
+            "worker_extension_cls": "native_fixture.CudaExtension",
+            "enable_prefix_caching": False,
+            "enforce_eager": True,
+            "tensor_parallel_size": 1,
+            "enable_expert_parallel": False,
+        },
+        "env": {
+            "PYTHONPATH": str(src_dir),
+            "BOX_HTTP_FIXTURE_FLAGS": json.dumps(flags),
+            "VLLM_TORCH_PROFILER_DIR": "{trace_dir}",
+        },
+    }
+    profile = BoxSearchProfile(
+        id="cpu-native-uds-profiler",
+        qualification="CPU UDS profiler fixture",
+        round_qualification="CPU UDS profiler formal fixture" if formal else None,
+        device="cpu-native-uds-device",
+        conditions_digest=conditions_digest(configuration["conditions"]),
+        protocol_digest=protocol_digest(
+            protocol, configuration, python=sys.executable, prefix=[],
+        ),
+        module="native_fixture",
+        module_path="native_fixture.py",
+        targets=("render_token",),
+        workload="generate",
+        workload_input={"prompt": "graph-narrow", "sampling_params": {"max_tokens": 2}},
+        reset_items=("kv_cache",),
+        warmup_requests=1,
+        participant="worker-0",
+        native_serve=native_serve,
+    )
+    configuration["box_search_profile"] = profile.registration
+    config_path = tmp_path / "evaluation.json"
+    atomic_write_json(config_path, configuration)
+    instructions = tmp_path / "TASK.md"
+    instructions.write_text("Native UDS profiler fixture.\n", encoding="utf-8")
+    review = service_review(
+        root,
+        configuration["conditions"],
+        baseline,
+        configuration,
+        protocol,
+        python=sys.executable,
+        evaluation_prefix=[],
+    )
+    lease_dir = tmp_path / "leases"
+    lease_dir.mkdir()
+    profile_path = tmp_path / "box-profile.json"
+    atomic_write_json(profile_path, asdict(profile))
+    if formal:
+        args = [
+            "session", "start", "project", "--session", str(root), "--repo", str(repo),
+            "--include", "native_fixture.py", "--include", "fake_jit.py",
+            "--protocol", str(protocol), "--instructions", str(instructions),
+            "--evaluation-config", str(config_path), "--target-review", str(review),
+            "--rounds", "3", "--max-minutes", "4",
+            "--evaluation-timeout-seconds", "40", "--final-reserve-seconds", "30",
+            "--python", sys.executable, "--box-profile", str(profile_path),
+        ]
+        assert cli_main(approved_start(args, overrides={"protocol.hot_reload_box": "on"})) == 0
+    else:
+        _op(
+            StartProjectSession(
+                target_review=Path(review),
+                session=root,
+                repo=repo,
+                include=["native_fixture.py", "fake_jit.py"],
+                protocol=protocol,
+                instructions=instructions,
+                evaluation_config=config_path,
+                evaluation_mode=None,
+                condition="CPU native UDS search profiler fixture",
+                rounds=3,
+                max_minutes=4,
+                evaluation_timeout_seconds=25,
+                final_reserve_seconds=30,
+                python=sys.executable,
+                evaluation_prefix="",
+            )
+        )
+    _op(BaselineSession(session=root))
+    _op(
+        DiagnoseSession(
+            session=root, bottleneck="Synthetic op", evidence=diagnosis_evidence(root),
+        )
+    )
+    return root, baseline, candidates, profile, DeviceLease(lease_dir)
+
+
+def _read_fixture_state(tmp_path: Path) -> dict:
+    return json.loads((tmp_path / "fixture_state.json").read_text(encoding="utf-8"))
+
+
+def test_resident_uds_profiler_multi_round_formal_and_auth_guards(tmp_path, monkeypatch, capsys):
+    from urllib.error import HTTPError
+    from urllib.request import Request, urlopen
+
+    from inferrsi.apps.cli import main as cli_main
+    from inferrsi.harness.executor.serving.box_resident import _rpc
+
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "leases"))
+    root, _, candidates, profile, lease = _native_uds_profile_campaign(tmp_path, formal=True)
+
+    def run_round(number, candidate):
+        capsys.readouterr()
+        status = cli_main(
+            [
+                "session", "round", "--session", str(root),
+                "--candidate", str(candidate), "--hypothesis", f"UDS profile round {number}",
+            ]
+        )
+        out = capsys.readouterr()
+        assert status == 0, (out.out, out.err)
+        attempt_dir = next((root / f"rounds/round-{number:02d}").glob("attempt-*"))
+        return attempt_dir, service_io.read(attempt_dir / "observation.json")
+
+    try:
+        _, obs1 = run_round(1, candidates[0][0])
+        exec1 = obs1["execution"]
+        assert exec1["evaluation_path"] == "box"
+        assert exec1["profile_cleanup_verified"] is True
+        assert obs1["profiling"]["available"] is True
+        owner1 = read_owner_record(root)
+        assert owner1 is not None and owner1["state"] == "idle_ready"
+        resident_dir = root / owner1["path"]
+        trace_dir = resident_dir / "profile-traces"
+        assert trace_dir.is_dir() and list(trace_dir.iterdir()) == []
+        state1 = _read_fixture_state(tmp_path)
+        assert state1["profile_start_calls"] == 1
+        assert state1["profile_stop_calls"] == 1
+
+        receipt = service_io.read(resident_dir / "service-endpoint.json")
+        for route in ("/start_profile", "/stop_profile"):
+            with pytest.raises(HTTPError) as rejected:
+                urlopen(
+                    Request(
+                        receipt["endpoint"] + route,
+                        data=b"{}",
+                        headers={
+                            "Content-Type": "application/json",
+                            "X-Inferrsi-Box-Profiler": "forged-stage",
+                        },
+                    ),
+                    timeout=3,
+                )
+            assert rejected.value.code == 403
+
+        bad_nonce_reply = _rpc(
+            owner1["supervisor_socket"],
+            {
+                "action": "profile_start",
+                "nonce": "wrong-nonce",
+                "stage_id": "any",
+                "remaining_seconds": 5.0,
+            },
+        )
+        assert bad_nonce_reply["ok"] is False
+        assert "unauthorized" in bad_nonce_reply["error"]
+
+        out_of_window_reply = _rpc(
+            owner1["supervisor_socket"],
+            {
+                "action": "profile_start",
+                "nonce": owner1["supervisor_nonce"],
+                "stage_id": "any",
+                "remaining_seconds": 5.0,
+            },
+        )
+        assert out_of_window_reply["ok"] is False
+        assert "idle_ready" in out_of_window_reply["error"]
+        assert _read_fixture_state(tmp_path)["profile_start_calls"] == 1
+
+        _, obs2 = run_round(2, candidates[1][0])
+        exec2 = obs2["execution"]
+        assert exec2["evaluation_path"] == "box"
+        assert exec2["resident"]["reused"] is True
+        assert exec2["resident"]["service_pid"] == owner1["service_pid"]
+        assert exec2["resident"]["instance_id"] == owner1["instance_id"]
+        assert exec2["profile_cleanup_verified"] is True
+        assert obs2["profiling"]["available"] is True
+        assert obs2["profiling"]["capture_id"] != obs1["profiling"]["capture_id"]
+        assert list(trace_dir.iterdir()) == []
+        state2 = _read_fixture_state(tmp_path)
+        assert state2["profile_start_calls"] == 2
+        assert state2["profile_stop_calls"] == 2
+
+        owner2 = read_owner_record(root)
+        assert owner2 is not None and owner2["state"] == "idle_ready"
+        begin_busy = _rpc(
+            owner2["supervisor_socket"],
+            {"action": "begin_batch", "nonce": owner2["supervisor_nonce"]},
+        )
+        assert begin_busy["ok"] is True and begin_busy["state"] == "busy"
+        busy_out_of_window = _rpc(
+            owner2["supervisor_socket"],
+            {
+                "action": "profile_start",
+                "nonce": owner2["supervisor_nonce"],
+                "stage_id": "not-profile-active",
+                "remaining_seconds": 5.0,
+            },
+        )
+        assert busy_out_of_window["ok"] is False
+        assert "outside authenticated profile-active stage" in busy_out_of_window["error"]
+        assert _read_fixture_state(tmp_path)["profile_start_calls"] == 2
+        end_busy = _rpc(
+            owner2["supervisor_socket"],
+            {
+                "action": "end_batch",
+                "nonce": owner2["supervisor_nonce"],
+                "keep_alive": True,
+                "client_cleanup_verified": True,
+            },
+        )
+        assert end_busy["ok"] is True and end_busy["state"] == "idle_ready"
+    finally:
+        assert retire_resident_box(root, timeout=10.0) is True
+    with lease.acquire(profile.device):
+        pass
+
+
+def test_resident_uds_profiler_active_timeout_stops_and_drains_without_publishing(
+    tmp_path, monkeypatch, capsys,
+):
+    from inferrsi.apps.cli import main as cli_main
+
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "leases"))
+    monkeypatch.setenv("TEST_PROFILE_ACTIVE_SLEEP", "3.0")
+    root, _, candidates, profile, lease = _native_uds_profile_campaign(
+        tmp_path, formal=True, profile_timeout_seconds=1.0,
+    )
+    try:
+        capsys.readouterr()
+        status = cli_main(
+            [
+                "session", "round", "--session", str(root),
+                "--candidate", str(candidates[0][0]), "--hypothesis", "Active timeout drain",
+            ]
+        )
+        out = capsys.readouterr()
+        assert status == 0, (out.out, out.err)
+        attempt_dir = next((root / "rounds/round-01").glob("attempt-*"))
+        obs = service_io.read(attempt_dir / "observation.json")
+        execution = obs["execution"]
+        assert execution["profiling_error"]["status"] == "timed_out"
+        assert execution["profile"] is None
+        assert not (attempt_dir / "execution/profile/capture.raw").exists()
+        assert not (attempt_dir / "execution/profile/artifact-ready.json").exists()
+        assert not (attempt_dir / "execution/profile/result.json").exists()
+        state = _read_fixture_state(tmp_path)
+        assert state["profile_start_calls"] == 1
+        assert state["profile_stop_calls"] == 1
+        owner = read_owner_record(root)
+        assert owner is not None and owner["state"] == "idle_ready"
+        trace_dir = root / owner["path"] / "profile-traces"
+        assert trace_dir.is_dir() and list(trace_dir.iterdir()) == []
+    finally:
+        assert retire_resident_box(root, timeout=10.0) is True
+    with lease.acquire(profile.device):
+        pass
+
+
+@pytest.mark.parametrize("fault_kind", ["stop_http_500", "drain_symlink"])
+def test_resident_uds_profiler_failed_stop_or_drain_forces_service_box_retirement(
+    tmp_path, monkeypatch, capsys, fault_kind,
+):
+    from inferrsi.apps.cli import main as cli_main
+
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "leases"))
+    flags = (
+        {"stop_profile_fail_on_call": 2}
+        if fault_kind == "stop_http_500"
+        else {"inject_profile_symlink_on_call": 2}
+    )
+    root, _, candidates, profile, lease = _native_uds_profile_campaign(
+        tmp_path, formal=True, fixture_flags=flags,
+    )
+    try:
+        capsys.readouterr()
+        assert (
+            cli_main(
+                [
+                    "session", "round", "--session", str(root),
+                    "--candidate", str(candidates[0][0]), "--hypothesis", "Round 1 healthy",
+                ]
+            )
+            == 0
+        )
+        owner1 = read_owner_record(root)
+        assert owner1 is not None and owner1["state"] == "idle_ready"
+
+        capsys.readouterr()
+        status2 = cli_main(
+            [
+                "session", "round", "--session", str(root),
+                "--candidate", str(candidates[1][0]), "--hypothesis", f"Round 2 {fault_kind}",
+            ]
+        )
+        out2 = capsys.readouterr()
+        assert status2 == 0, (out2.out, out2.err)
+        attempt2 = next((root / "rounds/round-02").glob("attempt-*"))
+        obs2 = service_io.read(attempt2 / "observation.json")
+        exec2 = obs2["execution"]
+        assert exec2["resident"]["reused"] is True
+        assert exec2["profile_cleanup_verified"] is False
+        assert exec2["profile"] is None
+        assert exec2["resident"]["state"] == "absent"
+        assert exec2["cleanup_verified"] is True
+        assert read_owner_record(root) is None
+        assert not (attempt2 / "execution/profile/capture.raw").exists()
+        assert not (attempt2 / "execution/profile/artifact-ready.json").exists()
+        with lease.acquire(profile.device):
+            pass
+    finally:
+        retire_resident_box(root, timeout=10.0)
+
+
+def test_resident_search_profiler_opt_in_off_unchanged_and_opt_in_on_captures_non_formal(
+    tmp_path,
+):
+    from inferrsi.harness.analyzer import replay_profile
+    from inferrsi.harness.records import load_profile_receipt
+
+    off_dir = tmp_path / "opt-in-off"
+    off_dir.mkdir()
+    root_off, _, cands_off, profile_off, lease_off = _native_uds_profile_campaign(
+        off_dir, formal=False, allow_box_search=None,
+    )
+    try:
+        res_off = _op(
+            ScreenServiceCandidates(session=root_off, candidates=(cands_off[0][0],)),
+            box_search_profiles={profile_off.registration: profile_off},
+            box_search_lease=lease_off,
+        )
+        assert res_off["status"] == "completed", res_off
+        assert res_off["resident_state"] == "idle_ready"
+        cand_exec = res_off["attempts"][1]["execution"]
+        profile_step = next(s for s in cand_exec["steps"] if s["id"] == "profile")
+        assert profile_step == {
+            "id": "profile", "status": "skipped", "reason": "diagnostic_search",
+        }
+        assert cand_exec["profile"] is None
+        state_off = _read_fixture_state(off_dir)
+        assert state_off["profile_start_calls"] == 0
+        assert state_off["profile_stop_calls"] == 0
+    finally:
+        assert retire_resident_box(root_off, timeout=10.0) is True
+
+    on_dir = tmp_path / "opt-in-on"
+    on_dir.mkdir()
+    root_on, _, cands_on, profile_on, lease_on = _native_uds_profile_campaign(
+        on_dir, formal=False, allow_box_search=True,
+    )
+    try:
+        res_on = _op(
+            ScreenServiceCandidates(
+                session=root_on, candidates=(cands_on[0][0], cands_on[1][0]),
+            ),
+            box_search_profiles={profile_on.registration: profile_on},
+            box_search_lease=lease_on,
+        )
+        assert res_on["status"] == "completed", res_on
+        assert res_on["resident_state"] == "idle_ready"
+        assert res_on["cleanup_verified"] is True
+        owner_on = read_owner_record(root_on)
+        assert owner_on is not None and owner_on["state"] == "idle_ready"
+        trace_dir = root_on / owner_on["path"] / "profile-traces"
+        assert trace_dir.is_dir() and list(trace_dir.iterdir()) == []
+        state_on = _read_fixture_state(on_dir)
+        assert state_on["profile_start_calls"] == 2
+        assert state_on["profile_stop_calls"] == 2
+
+        capture_ids = set()
+        for row in res_on["attempts"][1:]:
+            execution = row["execution"]
+            assert execution["qualification"] == "search_only"
+            assert execution["assessment"]["eligible"] is False
+            assert execution["profile_cleanup_verified"] is True
+            capture_id = execution["profile"]["profile_evidence"]["capture_id"]
+            capture_ids.add(capture_id)
+            receipt = load_profile_receipt(root_on, capture_id)
+            replayed = replay_profile(root_on, receipt)
+            assert replayed["decoder_version"] == "kineto-dir-tar-v1"
+        assert len(capture_ids) == 2
+    finally:
+        assert retire_resident_box(root_on, timeout=10.0) is True
+    with lease_on.acquire(profile_on.device):
+        pass

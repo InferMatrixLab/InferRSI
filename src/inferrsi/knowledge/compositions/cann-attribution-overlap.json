@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/cann-attribution-overlap/SKILL.md",
-        "sha256": "3c0f31b2c7d6b4c121139d8aaa95f40aa2ae3f9eb23ce07dfea8b865e89731e1"
+        "sha256": "34e39f0feb9ff24d90fb96632bdae6b13c1e4a3efff6dea9226830db84eeef3d"
       },
       {
         "type": "unknown",
@@ -52,22 +52,22 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:cann-attribution-overlap.original.navigation",
-          "revision": "sha256:e9597164d78745d51af666f559273b92ee8dc91ad272b6e804205015c2999d43"
+          "revision": "sha256:464fc63dab7fb5eeeda95d2642119f33589bfcc3333c44b97d999246a8a37f6a"
         },
         "decision": {
           "ref": "checkout:cann-attribution-overlap.original.decision",
-          "revision": "sha256:079135d7a9eb0de23d4b9eacaec09515f52ab1a0eadd16ef8372b046c8f00620"
+          "revision": "sha256:db8928505da9a42f2db9f5e978ca3df82a001973d9dbd886046d529466b3c4b6"
         },
         "procedure": {
           "ref": "checkout:cann-attribution-overlap.original.procedure",
-          "revision": "sha256:b49a7afe21ee0c07168e02379ee72563f79c6e684db07f22a2313a8b85033c39",
+          "revision": "sha256:d243ec313ae76a014989cea533d584a805bb53256c12e747626792328bac8866",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:cann-attribution-overlap.original",
-          "revision": "sha256:61eed3f09b64c953dc6773ab54479ab67256215d908b6b3f23ad990949065ad7"
+          "revision": "sha256:d8f03d653b01ef893cbc5d064749191c2c2810f3c13f29a47dd97d52940828c3"
         }
       },
       "routes": {

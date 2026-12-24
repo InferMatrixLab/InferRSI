@@ -20,7 +20,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/vllm/references/repo-provenance.md",
         "sha256": "6e841c38c35ff2cd6ff8139cb1a6c8f75701647897f1089a94a5c62928609941"
       }
@@ -29,14 +29,14 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/vllm/sub-skills/operation-performance/SKILL.md",
         "sha256": "0ef4d2e3a96cbb277557e169a3fc8edf0f0504aad03259771b432a33ee008f78"
       },
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/vllm/references/repo-provenance.md",
         "sha256": "6e841c38c35ff2cd6ff8139cb1a6c8f75701647897f1089a94a5c62928609941"
       }

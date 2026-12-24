@@ -13,6 +13,7 @@ from inferrsi.harness.manager import _l1_manifest
 from inferrsi.harness.manager import _l1_worker as worker
 from inferrsi.harness.records.atomic_json import durable_write_json
 from tests.apps.test_managed_pre_check import _make_benchmark_task, _start_benchmark_cli
+from tests.fixtures.l1_probe import finish_measurement
 from tests.fixtures.service_reuse import call
 from tests.fixtures.service_reuse import campaign as campaign
 from tests.harness.test_sequential_project import one_shot as one_shot
@@ -77,7 +78,11 @@ def test_frozen_threshold_controls_the_managed_gate(tmp_path, capsys, monkeypatc
     candidate.write_text("FACTOR = 2\n")
 
     def finish(root, pending, *deadlines):
-        durable_write_json(root / pending["path"] / worker.FINISHED, {
+        durable_write_json(root / pending["path"] / worker.ACCEPTED, {
+            "attempt_id": pending["attempt_id"], "snapshot_id": pending["pre_check"]["snapshot_id"],
+            "accepted_at": time.time(),
+        })
+        finish_measurement(root, root / pending["path"], {
             "attempt_id": pending["attempt_id"], "snapshot_id": pending["pre_check"]["snapshot_id"],
             "status": worker.SUCCEEDED, "cleanup_verified": True, "finished_at": time.time(),
             "evidence": {"status": "completed", "device_executed": True,
@@ -227,3 +232,35 @@ def test_benchmark_cli_uses_frozen_python_in_device_allocation(
     assert receipt["cleanup_verified"] is True
     assert receipt["evidence"]["reason"] == "device_scheduler_failed"
     assert result["pre_check"]["verdict"] == "INCONCLUSIVE"
+
+
+def test_multistage_benchmark_gap_consumes_one_round_without_adoption(
+    tmp_path, capsys, monkeypatch,
+):
+    from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
+    from inferrsi.harness.manager import _static_round
+
+    task = _make_benchmark_task(tmp_path, monkeypatch)
+    root = tmp_path / "session"
+    _start_benchmark_cli(task, root, capsys, [
+        "--candidate-pre-check", "multistage", "--candidate-target-path", "kernels/op.py",
+    ])
+    candidate = root / "work/candidate.py"
+    candidate.write_text("FACTOR = 2\n")
+    scans = []
+    scan = _static_round.scan_handoff
+
+    def observe(*args, **kwargs):
+        scans.append(1)
+        return scan(*args, **kwargs)
+
+    monkeypatch.setattr(_static_round, "scan_handoff", observe)
+    assert main(["benchmarks", "session", "round", "--session", str(root),
+                 "--candidate", str(candidate), "--hypothesis", "change the operator"]) == 0
+    state = json.loads((root / "state.json").read_bytes())
+    record, = state["rounds"]
+    assert scans == [1] and record["execution"]["status"] == "completed"
+    assert record["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert record["assessment"]["score"] is None and state["best"]["kind"] == "baseline"
+    assert not (root / record["path"] / "pre_check_report.json").exists()
+    assert replay_screening_attempt_evidence(root, record["path"])["status"] == "verified"

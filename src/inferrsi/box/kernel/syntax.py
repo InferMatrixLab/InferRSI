@@ -276,14 +276,32 @@ def dataclass_decorator(node):
     return None
 
 
-def class_changes(before, after, *, old_body=None):
-    """Separate appended dataclass fields from the existing class body policy."""
+def class_changes(before, after, *, old_body=None, new_body=None):
+    """Project supported field edits out of the existing class body comparison."""
     old_body = before.body if old_body is None else old_body
+    new_body = after.body if new_body is None else new_body
     old = [node for node in before.body if isinstance(node, ast.AnnAssign)]
     new = [node for node in after.body if isinstance(node, ast.AnnAssign)]
     added = new[len(old) :] if dataclass_decorator(after) is not None else []
     if not added:
-        return (), differences(old_body, after.body, methods=True)
+        fields = {}
+        if len(old) == len(new):
+            names = Counter(n.target.id for n in old if n.simple)
+            for before_field, after_field in zip(old, new, strict=True):
+                if not (before_field.simple and after_field.simple
+                        and before_field.target.id == after_field.target.id
+                        and names[before_field.target.id] == 1
+                        and shape(before_field.annotation) != shape(after_field.annotation)):
+                    continue
+                parent = copy(after_field)
+                parent.annotation = before_field.annotation
+                if shape(parent) != shape(before_field):
+                    reject("a field annotation edit cannot change its declaration or default")
+                fields[after_field] = parent
+        projected = [fields.get(node, node) for node in new_body]
+        annotations = {node.target.id: (parent.annotation, node.annotation)
+                       for node, parent in fields.items()}
+        return (), annotations, differences(old_body, projected, methods=True)
     if (
         before.bases or before.keywords
         or list(map(shape, old)) != list(map(shape, new[: len(old)]))
@@ -302,10 +320,10 @@ def class_changes(before, after, *, old_body=None):
             and value.keywords[0].value.id == "dict"
         ):
             reject("dataclass repair requires None or a dict default factory")
-    new_body = [node for node in after.body if node not in added]
+    new_body = [node for node in new_body if node not in added]
     if not new_body and len(old_body) == 1 and isinstance(old_body[0], ast.Pass):
         old_body = []
-    return tuple(added), differences(old_body, new_body, methods=True)
+    return tuple(added), {}, differences(old_body, new_body, methods=True)
 
 
 def check_unstarted_edit(before, after):
@@ -325,7 +343,12 @@ def check_unstarted_edit(before, after):
     for key, previous, current in differences(old.body, new.body):
         if key[0] == "class" and previous is not None:
             check_existing_class(previous, current)
-            _, changes = class_changes(previous, current)
+            if [shape(n) for n in previous.body if isinstance(n, ast.If)] != [
+                shape(n) for n in current.body if isinstance(n, ast.If)
+            ]:
+                # Only the worker can attest which class method was loaded.
+                continue
+            _, _, changes = class_changes(previous, current)
             for member, _, _ in changes:
                 if member[0] == "function":
                     check_existing_method(member[1])

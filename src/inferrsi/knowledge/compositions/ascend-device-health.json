@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-device-health/SKILL.md",
-        "sha256": "526bc4c3a277e3d1773a2bed81db60ad99f077aa1569302351ff66a4a4c27f7d"
+        "sha256": "90451064bc377c143f4e1100a6424e09801c22d46befa8da056ae71e963617f6"
       },
       {
         "type": "unknown",
@@ -52,22 +52,22 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:ascend-device-health.original.navigation",
-          "revision": "sha256:a74d6af066b24df9899a52a231bfedc9ecec262336d09ecf6785102d27d9b56d"
+          "revision": "sha256:4cf54669871e0d90ed62c6a223a0dc37f0ef106e689621f9b3cea800700534e0"
         },
         "decision": {
           "ref": "checkout:ascend-device-health.original.decision",
-          "revision": "sha256:720cf7d451ad0a7b4abdbff2fa2dbef7b68829426b54b76623ad63e9fd2b46c7"
+          "revision": "sha256:7aeb83f15f25d0d92d6c74a07017044c90ed77039a6a70e6130bf8e1648f0f8b"
         },
         "procedure": {
           "ref": "checkout:ascend-device-health.original.procedure",
-          "revision": "sha256:70376ebcb3b86d319116d7b2920e780046e975350f106cda6d718b7f8ce5c553",
+          "revision": "sha256:30eb8c7bdf4a29abfb71f660ea830593fcf099314beae7cb1c1164301d271cf2",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:ascend-device-health.original",
-          "revision": "sha256:a95b670077b77f89a20f99fc52485bca64899f03573109597f9cdab3d2059f39"
+          "revision": "sha256:bc17d2ad677b756610d518eb9e037e7347a817fe6e6851d60272d2aca9ca5679"
         }
       },
       "routes": {

@@ -1,0 +1,24 @@
+{
+  "policy": "priority",
+  "seed": 0,
+  "max_num_active_seqs": 1,
+  "max_num_seqs": 1,
+  "block_size": 16,
+  "capacity": 31,
+  "max_steps": 12,
+  "requests": {
+    "A": {"length": 33, "priority": 0, "arrival_time": 1.0, "tokens": [81, 82]},
+    "B": {"length": 17, "priority": 0, "arrival_time": 1.0, "tokens": [91, 92]}
+  },
+  "cases": [
+    {"id": "order", "trigger": "order", "first": ["A", "B"]},
+    {"id": "priority", "trigger": "order", "first": ["A", "A"], "A": {"priority": -1}},
+    {"id": "arrival", "trigger": "order", "first": ["A", "A"], "A": {"arrival_time": 0.5}},
+    {"id": "tie", "trigger": "order", "first": ["A", "A"], "A": {"length": 17}},
+    {"id": "chunk", "trigger": "chunk", "only": "A", "budget": 16},
+    {"id": "shared", "trigger": "shared_prefix", "slots": 2, "budget": 16,
+     "prefix": 16, "A": {"priority": -1}},
+    {"id": "cancel", "trigger": "cancel", "only": "B", "cancel": "B"},
+    {"id": "untriggered", "trigger": "chunk", "only": "B"}
+  ]
+}

@@ -870,7 +870,33 @@ def test_read_reward_rejects_bool_overflow_garbage_txt_and_malformed_reasons(tmp
     assert result["speedup"] is None
     assert result["ref_speedup"] is None
     assert result["source"] is None
-    assert result["hard_fail_reasons"] == ["invalid_hard_fail_reasons"]
+    assert result["hard_fail_reasons"] == ["invalid_ref_speedup", "invalid_hard_fail_reasons"]
+
+
+@pytest.mark.parametrize(("fields", "verdict"), [
+    ({}, "PASS"),
+    ({"ref_speedup": None}, "PASS"),
+    ({"ref_speedup": 2.0}, "FAIL"),
+    ({"ref_speedup": True}, "INCONCLUSIVE"),
+    ({"ref_speedup": "bad"}, "INCONCLUSIVE"),
+    ({"ref_speedup": "Infinity"}, "INCONCLUSIVE"),
+    ({"ref_speedup": 10 ** 400}, "INCONCLUSIVE"),
+])
+def test_oracle_fallback_after_read_reward(suite, tmp_path, fields, verdict):
+    task = phibench.get_task(suite, TASK)
+    (tmp_path / "reward.json").write_text(json.dumps({
+        "reward": 0.0, "speedup": task.ref_speedup, **fields,
+    }))
+    score = phibench.read_reward(tmp_path)
+    check = phibench.judge_control(task, "oracle", score, oracle_tolerance=0.0)
+    assert check["verdict"] == verdict
+
+
+@pytest.mark.parametrize(("ref", "metrics_ref"), [(False, 4.0), (4.0, False), (False, False)])
+def test_invalid_ref_speedup_survives_merging_grader_files(tmp_path, ref, metrics_ref):
+    (tmp_path / "reward.json").write_text(json.dumps({"ref_speedup": ref}))
+    (tmp_path / "metrics.json").write_text(json.dumps({"ref_speedup": metrics_ref}))
+    assert phibench.read_reward(tmp_path)["hard_fail_reasons"] == ["invalid_ref_speedup"]
 
 
 @pytest.mark.parametrize(("control", "payload"), [

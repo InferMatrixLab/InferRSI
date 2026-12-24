@@ -4,6 +4,7 @@ import sys
 from difflib import unified_diff
 from pathlib import Path
 
+from inferrsi.knowledge.atomic._skill_owners import discover
 from inferrsi.knowledge.atomic.searchspace_index import (
     BOLD,
     HEADING,
@@ -21,11 +22,10 @@ from inferrsi.knowledge.atomic.searchspace_index import CATALOG as INDEX
 from inferrsi.knowledge.atomic.searchspace_index import INDEX as COORDINATE_INDEX
 from inferrsi.knowledge.atomic.searchspace_index import MATRIX as SEARCHSPACE
 from inferrsi.knowledge.atomic.searchspace_index import RESOURCES as SHORT
-from inferrsi.knowledge.atomic.skill_catalog import skill_directories, skill_metadata
 
-OUTPUT = Path("docs/skill-coverage.md")
+OUTPUT = Path("docs/skill-coverage.generated.md")
 REFERENCE = Path("docs/reference-matrix.md")
-EVIDENCE = Path("evidence")
+EVIDENCE = Path("trace/evidence")
 
 def tables(root, path):
     """(heading, cells) for every pipe row, preserving document order."""
@@ -87,32 +87,25 @@ def render_coordinate_index(root):
 
 
 def collect(root):
-    registry = json.loads((root / INDEX).read_text(encoding="utf-8"))["skills"]
-    directories = skill_directories(root / LIBRARY)
-    if set(directories) != set(registry):
-        raise ValueError("Registry and resolvable skill directories disagree")
+    owners = discover(root / LIBRARY)
+    registry = owners.entries
+    documents = {path.parent.as_posix() for path in owners.dependencies if path.name == "SKILL.md"}
+    unregistered = sorted(documents - {row["path"] for row in registry.values()})
 
-    documents = sorted((root / LIBRARY).rglob("SKILL.md"))
-    unregistered = sorted(
-        path.parent.relative_to(root / LIBRARY).as_posix()
-        for path in documents
-        if path.parent.name not in registry
-    )
-
-    registered = set(registry)
-    ss, ss_dead = references(root, SEARCHSPACE, registered)
-    rm, rm_dead = references(root, REFERENCE, registered)
+    paths = {name: f"{row['path']}/SKILL.md" for name, row in registry.items()}
+    ss, ss_dead = references(root, SEARCHSPACE, paths, check_links=True)
+    rm, rm_dead = references(root, REFERENCE, paths, check_links=True)
     plans = eval_campaigns(root)
 
     inputs = [root / INDEX, root / SEARCHSPACE, root / REFERENCE]
+    inputs += [root / LIBRARY / path for path in owners.dependencies]
     inputs += sorted((root / EVIDENCE).glob("*/plan/protocol-*.json"))
 
     rows = []
     for name in sorted(registry):
-        metadata = skill_metadata(root / LIBRARY, name)
+        metadata = owners.metadata[name]
         relative = registry[name]["path"]
         directory = root / LIBRARY / relative
-        inputs.append(directory / "SKILL.md")
         if (directory / "metadata.json").is_file():  # Legacy custom checkout.
             inputs.append(directory / "metadata.json")
         declared = metadata.get("applicability")
@@ -214,9 +207,9 @@ def render(rows, unregistered, documents, dead, digest):
     out = [
         "# Skill coverage view",
         "",
-        "Generated from the registry, SKILL.md frontmatter and the two maintained",
-        "matrices. **Do not edit by hand**; regenerate after any registry, skill,",
-        "matrix or frozen-plan change.",
+        "Generated from checkout owners, reviewed assignments and both matrices.",
+        "Regenerate after changing a skill, its resources, the registry, a matrix",
+        "or a frozen plan.",
         "",
         f"- Input digest: `sha256:{digest}`",
         "- Regenerate: `python tools/knowledge/build_skill_coverage.py`",
@@ -234,8 +227,9 @@ def render(rows, unregistered, documents, dead, digest):
         "",
         "| Field | Owner of the fact |",
         "|---|---|",
-        "| Skill id, canonical path, backend | "
-        "[`skill-index.json`](../src/inferrsi/knowledge/data/skill_library/skill-index.json) |",
+        "| Skill id, canonical path, backend | Reviewed entries in "
+        "[`skill-index.json`](../src/inferrsi/knowledge/data/skill_library/skill-index.json) "
+        "plus [candidate discovery](guides/knowledge/knowledge-contribution-workflow.md) |",
         "| Declared task, status, validation state, provenance readsets | "
         "the skill's `SKILL.md` frontmatter |",
         "| Declared applicability conditions, workflow input/output/failure/refusal | "
@@ -243,7 +237,7 @@ def render(rows, unregistered, documents, dead, digest):
         "| Resource layer, lifecycle stage | [SearchSpace Matrix](searchspace-matrix.md) |",
         "| Reasoned resource-layer exclusion | `searchspace_not_applicable` in the frontmatter |",
         "| Source identity and inspected scope | [Reference Matrix](reference-matrix.md) |",
-        "| Evaluation selection | frozen `evidence/<campaign>/plan/protocol-*.json` |",
+        "| Evaluation selection | frozen `trace/evidence/<campaign>/plan/protocol-*.json` |",
         "| Delivery PR and issue | not derived here; see [issue #91]"
         "(https://github.com/InferMatrixLab/InferRSI/issues/91) "
         "and `docs/reviews/issue91-*.md` |",
@@ -418,12 +412,9 @@ def render(rows, unregistered, documents, dead, digest):
         "",
         "## Drift and maintenance",
         "",
-        "The generator is the only writer of this file. After changing the registry,",
-        "a skill document, either matrix or a frozen plan, regenerate and",
-        "commit both files together. `--check` rebuilds in memory and diffs against",
-        "the committed file, exiting non-zero on any difference, so CI can detect a",
-        "view that drifted from its sources. Only the affected rows need review;",
-        "the diff names them.",
+        "This local export is disposable. Regenerate after changing a registry,",
+        "skill, matrix or frozen plan. Run the same command with `--check` to",
+        "compare the export with a fresh projection without writing any files.",
         "",
     ]
     return "\n".join(out)
@@ -436,7 +427,7 @@ def main():
     )
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--check", action="store_true",
-                        help="Compare the committed file with a fresh build without writing.")
+                        help="Compare a local export with a fresh build without writing.")
     parser.add_argument("--searchspace-index", action="store_true",
                         help="Select the strict matrix coordinate index instead of the view.")
     arguments = parser.parse_args()
@@ -455,13 +446,16 @@ def main():
         )
     target = arguments.root / output
     if arguments.check:
-        current = target.read_text(encoding="utf-8") if target.is_file() else ""
+        if not target.is_file():
+            print(f"Missing local export: {output}. Run again without --check.")
+            return 1
+        current = target.read_text(encoding="utf-8")
         if current == rendered:
             print(f"{output} matches its sources")
             return 1 if dead else 0
         sys.stdout.writelines(unified_diff(
             current.splitlines(keepends=True), rendered.splitlines(keepends=True),
-            fromfile=f"committed {output}", tofile="regenerated",
+            fromfile=f"exported {output}", tofile="regenerated",
         ))
         return 1
 

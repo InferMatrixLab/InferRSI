@@ -1,14 +1,18 @@
 """Managed Find registers facts, while Read reopens and verifies the scoped decision."""
 
 import json
+import re
 from dataclasses import replace
+from datetime import timedelta
 from hashlib import sha256
 
 import pytest
 
 from inferrsi.apps.cli import main
+from inferrsi.apps.delivery.snapshot import Snapshot
 from inferrsi.apps.views.capture_delivery import capture_event, portable_find_return
 from inferrsi.apps.views.retrieval_projection import managed_knowledge
+from inferrsi.apps.workflows import benchmark_compare
 from inferrsi.apps.workflows.campaign import verify_capture
 from inferrsi.harness.records import knowledge_capture
 from inferrsi.knowledge.atomic import knowledge_operations, records
@@ -23,7 +27,7 @@ from tests.knowledge.test_installed_decisions import prepare
 @pytest.fixture
 def scoped(session, tmp_path, monkeypatch):
     library, request, basis = prepare(monkeypatch, retain=True)
-    monkeypatch.setattr(InstalledKnowledge, "installed", classmethod(lambda cls: library))
+    monkeypatch.setattr(InstalledKnowledge, "installed", classmethod(lambda cls, **_: library))
     clock = [NOW]
     for module in records, knowledge_operations:
         monkeypatch.setattr(module, "_now", lambda: clock[0])
@@ -47,6 +51,21 @@ def reject(args, capsys, session):
     streams = capsys.readouterr()
     assert not streams.out and "unrecognized arguments" not in streams.err
     assert (session / "state.json").read_bytes() == before
+
+
+def test_manual_capture_checks_the_same_sealed_decision(scoped, tmp_path, capsys):
+    library, request, _, _, find = scoped
+    root = tmp_path / "manual"
+    root.mkdir()
+    (root / "campaign.json").write_bytes(stable_json({"campaign_id": "manual"}))
+    found = run([*find[:-1], str(root)], capsys)
+    hit, = found["items"]
+    assert hit["ref"] == request.ref
+    opened = run(hit["read_args"], capsys)
+    assert opened["knowledge_generation"] == library.generation
+    saved = knowledge_capture.read_retained(root, opened["reference"])
+    assert saved["assembled_text"].encode() == stable_json(opened["decision_view"])
+    assert saved["contexts"][0]["decision_receipt"] == opened["decision_receipt"]
 
 
 def test_legacy_capture_cannot_claim_unchecked_decision_content():
@@ -132,6 +151,63 @@ def test_read_rechecks_registered_target_and_captures_the_actual_bytes(
     raw = (session / short["reference"]["path"]).read_bytes()
     assert verify_capture(raw) == (saved, "verified")
     assert verify_capture(stable_json(dict(saved, contexts=[None]))) == (None, "invalid_format")
+
+
+def test_comparison_requires_the_frozen_decision_in_a_linked_read(scoped, session, capsys):
+    _, request, _, clock, _ = scoped
+    target = {"purpose": "action", "target": TARGET}
+    requirement = {"query": "cache", "scenario": "diffusion.image_generation",
+                   "ref": request.ref, "decision": target}
+    manifest = {"backend": "ascend", "knowledge_delivery": requirement}
+    unscoped = {k: v for k, v in requirement.items() if k != "decision"}
+    with pytest.raises(ValueError, match="requires installed Knowledge and a decision target"):
+        benchmark_compare._freeze_knowledge_delivery(
+            {**manifest, "knowledge_delivery": unscoped}, "test-work",
+        )
+    with pytest.raises(ValueError, match="conflicts with decision target"):
+        benchmark_compare._freeze_knowledge_delivery({**manifest, "backend": "cuda"}, "test-work")
+    frozen = benchmark_compare._freeze_knowledge_delivery(manifest, "test-work")
+    config = {**benchmark_compare.DEFAULT_CONFIG, "task_arguments": {"test-work": ""}}
+    settings = {"knowledge_delivery": frozen, "evaluation_prefix": ""}
+    plan = {"config": config, "knowledge_command": "find", "task_settings": {"test-work": settings}}
+    trial = {"task": "test-work", "id": "test-work-on", "condition": "on",
+             "knowledge_conditions_file": "conditions.json"}
+    prompt = benchmark_compare._prompt(session.parent, plan, trial, session.parent)
+    find = json.loads(re.search(r"Knowledge argv .*?: (\[.*\])\n", prompt).group(1))[4:]
+    assert "whose ref equals " + request.ref in prompt
+    find[find.index("--session") + 1] = str(session)
+    clock[0] += timedelta(seconds=1)
+    found = run(find, capsys)
+    search = found["reference"]
+    campaign = knowledge_capture.read_retained(session, search)["campaign_id"]
+    args = next(hit["read_args"] for hit in found["items"] if hit["ref"] == request.ref)
+    clock[0] += timedelta(seconds=1)
+    read = run(args, capsys)
+    receipt = read["reference"]
+    size = len(stable_json(read["decision_view"]))
+
+    def check(*refs, **changes):
+        return benchmark_compare._card_delivery(
+            Snapshot(session, "test"), campaign, refs, {**frozen, **changes},
+        )
+
+    report, gap = check(search, receipt)
+    assert not gap and report["capture"] == receipt
+    assert report["requests"][0]["delivered_bytes"] == size
+    report, gap = check(search, receipt, receipt, context_bytes=size)
+    assert "budget exceeded" in gap and report["requests"][0]["delivered_bytes"] == 2 * size
+    assert check(search)[1] and check(receipt)[1]
+    assert check(search, receipt, view_sha256="0" * 64)[1]
+    assert check(search, receipt, decision={**target, "target": {}})[1]
+    pin = frozen["decision_receipt"]
+    other = {**pin, "binding": {**pin["binding"], "generation": "sha256:" + "0" * 64}}
+    assert check(search, receipt, decision_receipt=other)[1]
+    short = run([*args, "--max-bytes", "1"], capsys)
+    assert "context budget omission" in check(search, short["reference"])[1]
+    clock[0] = END
+    expired = run(args, capsys)
+    assert expired["decision_receipt"]["delivered"] != pin["delivered"]
+    assert check(search, expired["reference"])[1]
 
 
 def test_reject_self_consistent_forged_delivery(scoped, session, capsys, monkeypatch):

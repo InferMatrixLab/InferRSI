@@ -8,7 +8,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Iterable
 
-from tools.evidence.evidence_archives import parse_json, safe_name
+from tools.evidence.evidence_archives import EVIDENCE_ROOT, parse_json, safe_name
 from tools.knowledge.git_read import GIT_READ, check_git_version
 
 KNOWLEDGE = "src/inferrsi/knowledge/"
@@ -18,11 +18,28 @@ GRANT = ".github/release-knowledge/grant.json"
 # The fixed #1393 baseline and historical PR heads predate the #1402 layout.
 TOOLS_CUTOVER = "1a5cf62c0f05cf580e6e4bc4c789b14755248f74"
 INVENTORIES = ("tools/evidence/evidence_inventory.json", "tools/evidence_inventory.json")
+EVIDENCE_PREFIXES = (EVIDENCE_ROOT + "/", "evidence/")
 FIXTURES = tuple("tests/fixtures/" + name + "/" for name in ("atomic-reader", "find", "indexer"))
+_FULL_OID = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
 
 
 class Incomplete(ValueError):
     """Unavailable inputs leave the corresponding comparison unknown."""
+
+
+class ParentMismatch(Incomplete):
+    """Keep the report error stable and bound the separate console diagnostic."""
+
+    def __init__(self, base: str, head: str, candidate: str, parents: list[str]):
+        super().__init__("candidate must have the ordered event parents")
+        self.diagnostic = None
+        if all(_FULL_OID.fullmatch(oid) for oid in (base, head, candidate, *parents)):
+            shown = ",".join(parents[:2]) + (",..." if len(parents) > 2 else "")
+            self.diagnostic = (
+                f"Knowledge lifecycle comparison not run. candidate={candidate} "
+                f"expected_parents=[{base},{head}] actual_count={len(parents)} "
+                f"actual_parents=[{shown}]"
+            )
 
 
 def _git(*args: str, data: bytes | None = None) -> bytes:
@@ -33,14 +50,33 @@ def _git(*args: str, data: bytes | None = None) -> bytes:
 
 
 def _commit(oid: str) -> str:
-    if (not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", oid)
+    if (not _FULL_OID.fullmatch(oid)
             or _git("rev-parse", "--verify", oid + "^{commit}").decode().strip() != oid):
         raise Incomplete(f"expected a full commit ID, got {oid!r}")
     return oid
 
 
+def _ancestor(older: str, newer: str) -> bool:
+    result = subprocess.run(
+        [*GIT_READ, "merge-base", "--is-ancestor", older, newer], capture_output=True,
+    )
+    if result.returncode in (0, 1):
+        return result.returncode == 0
+    raise Incomplete(f"git merge-base failed (exit {result.returncode})")
+
+
+def _checked_out_base(base: str, head: str, candidate: str, parents: list[str]) -> str:
+    """Use --base, or HEAD^1 when that parent is a descendant and HEAD^2 is --head."""
+    if parents == [base, head]:
+        return base
+    if (len(parents) == 2 and parents[1] == head and parents[0] != parents[1]
+            and _FULL_OID.fullmatch(parents[0]) and _ancestor(base, _commit(parents[0]))):
+        return parents[0]
+    raise ParentMismatch(base, head, candidate, parents)
+
+
 def revisions(head: str, base: str | None) -> dict[str, str]:
-    """A proposal is fork..head. Deployment impact is base..verified merge."""
+    """A proposal is fork..head. Deployment impact is the checked-out base..merge."""
     check_git_version("Knowledge lifecycle")
     _commit(head)
     if base is None:
@@ -50,12 +86,14 @@ def revisions(head: str, base: str | None) -> dict[str, str]:
         raise Incomplete("shallow history cannot certify a unique merge base")
     candidate = _git("rev-parse", "--verify", "HEAD").decode().strip()
     parents = _git("show", "-s", "--format=%P", candidate).decode().split()
-    if parents != [base, head]:
-        raise Incomplete("candidate must have the ordered event parents")
-    common = _git("merge-base", "--all", base, head).decode().split()
+    compared = _checked_out_base(base, head, candidate, parents)
+    common = _git("merge-base", "--all", compared, head).decode().split()
     if len(common) != 1:
         raise Incomplete("expected one merge base")
-    return {"base": base, "head": head, "fork": common[0], "candidate": candidate}
+    pins = {"base": compared, "head": head, "fork": common[0], "candidate": candidate}
+    if compared != base:
+        pins["event_base"] = base
+    return pins
 
 
 @dataclass(frozen=True)
@@ -117,6 +155,19 @@ def compare(before: Tree, after: Tree) -> dict:
     }
 
 
+def evidence_prefix(tree: Tree) -> str:
+    """Resolve each Git tree independently so the fixed baseline stays readable."""
+    roots = []
+    for prefix in EVIDENCE_PREFIXES:
+        if prefix[:-1] in tree.files:
+            raise ValueError("expected a directory for evidence")
+        if any(path.startswith(prefix) for path in tree.files):
+            roots.append(prefix)
+    if len(roots) > 1:
+        raise ValueError("ambiguous evidence roots")
+    return roots[0] if roots else EVIDENCE_PREFIXES[0]
+
+
 def _archive_refs(tree: Tree) -> dict[str, str | None]:
     matches = [name for name in INVENTORIES if name in tree.files]
     if not matches:
@@ -136,7 +187,9 @@ def _archive_refs(tree: Tree) -> dict[str, str | None]:
     if (not isinstance(inventory, dict) or type(inventory.get("version")) is not int
             or inventory["version"] != 1 or not isinstance(inventory.get("bundles"), dict)):
         raise ValueError("unknown evidence inventory")
-    actual = {p.split("/")[1] for p in tree.files if p.startswith("evidence/") and p.count("/") > 1}
+    prefix = evidence_prefix(tree)
+    children = (p.removeprefix(prefix) for p in tree.files if p.startswith(prefix))
+    actual = {name.partition("/")[0] for name in children if "/" in name}
     if actual != set(inventory["bundles"]):
         raise Incomplete("evidence inventory and tracked directories differ")
     refs, seen = {}, set()
@@ -146,7 +199,7 @@ def _archive_refs(tree: Tree) -> dict[str, str | None]:
         for entry in record["manifests"]:
             if not isinstance(entry, dict) or not {"schema", "path"} <= entry.keys():
                 raise ValueError(f"invalid evidence manifest entry: {bundle}")
-            path = f"evidence/{bundle}/" + safe_name(entry["path"])
+            path = f"{prefix}{bundle}/" + safe_name(entry["path"])
             if path in seen:
                 raise ValueError(f"duplicate evidence manifest: {path}")
             seen.add(path)
@@ -196,7 +249,7 @@ def _bucket(path: str) -> str | None:
         return "derived"
     if path.startswith(DATA):
         return "source"
-    if path.startswith("evidence/"):
+    if path.startswith(EVIDENCE_PREFIXES):
         return "evidence"
     if path.startswith(FIXTURES):
         return "fixtures"

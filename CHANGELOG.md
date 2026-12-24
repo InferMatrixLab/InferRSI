@@ -4,6 +4,29 @@
 
 ### Changed
 
+- **Breaking for archive paths and Python callers** (Refs #1816).
+  Published campaign bundles move from `evidence/<id>/` to
+  [`trace/evidence/<id>/`](trace/evidence/README.md). Pair the updated
+  checkout with the matching package and update scripts and links.
+  `inferrsi.contracts.evidence.campaign_evidence_root(repo, id)`
+  now returns `repo / "trace" / "evidence" / id`. Use the repository root as
+  the first argument. Replay pinned runs with their original revision.
+  `inferrsi evidence init --directory` and session-local output paths are unchanged.
+
+- Knowledge commands (Refs #1815). Use `knowledge find` for installed navigation,
+  `knowledge find --records` for `knowledge list` and `knowledge read ID --metadata`
+  for `knowledge show ID`. Replace `catalog-select Q` with `knowledge find Q --catalog`
+  and its selection step with `knowledge read --catalog Q --selection FILE`.
+  Use `knowledge read --id ID` for `collect --id ID`, `knowledge read ID --format markdown`
+  for `context --id ID` and `knowledge read ID --resource PATH --revision REV --output FILE`
+  for `resource ID PATH --revision REV --output FILE`. The seven old forms, including
+  `knowledge navigation`, stay compatible for at least one full release cycle.
+  Remove each only in an approved breaking release once active in-tree calls
+  have migrated, known hosts pass, historical replay works, downstream owners
+  confirm migration and maintainers explicitly approve removal. Maintainers
+  will set the earliest eligible release before shipping. Short `find` and `read`
+  stay supported. Session directory browsing and file citations keep their existing gate.
+
 - **Breaking change targeted for v0.5.0** (Refs #1244). Replace
   `inferrsi skills [--root DIR] enter NAME` with `inferrsi read --task NAME
   [--root DIR]`. Keep any `--native` and `--target-*` flags on the new command.
@@ -17,6 +40,8 @@
   Frozen reports use their original trusted revision. Installed `inferrsi`
   commands and published evidence keep their existing contracts.
 
+- The Qwen Nightly relay rejects unchanged optimization submissions. General
+  project sessions continue to accept intentional A/A controls.
 - External knowledge reads use `inferrsi read` (Refs #1223). Replace
   `cannbot read <locator>` with `read --locator <locator>` and
   `mindie explain --input FILE` with `read --input FILE`. Search results
@@ -25,6 +50,18 @@
 
 ### Added
 
+- Packaged tasks can opt into [UCB direction selection](docs/guides/optimization-direction-policy.md)
+  after a search plateau (Refs #947). Use `session start benchmark --direction-policy policy.json
+  --round-mode up_to`. Both `session round` and `session exclude-mechanism` cite the current
+  `--direction-receipt` and `--mechanism-id`. An exclusion requires evidence and costs no
+  attempt. The summary reports effective UCB exposures and an independent round-robin replay.
+  `tools/experiments/direction_alpha_replay.py` compares exploration coefficients on synthetic rewards.
+- A service-reuse round can cite a local Read receipt with
+  `session round --knowledge-ref` (Refs #893). Use a receipt from the same
+  session and the current reference epoch. An invalid citation is refused
+  before the round reserves a slot or starts a candidate. Each attempt,
+  including a retry, stores its own citations. `session status` shows the
+  latest attempt's citations for each round.
 - `tools/phibench_ab.py` runs a Φ-Bench A/B batch with one command: it draws
   tasks in the suite's type mix, runs plain Codex and Codex + InferRSI per task
   in an isolated run directory, retries unfinished arms on `--resume`, and

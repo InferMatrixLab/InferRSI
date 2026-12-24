@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "case_id": "qwen_image",
+  "name": "Qwen-Image 2.1 Turbo on Ascend A2",
+  "kind": "protocol",
+  "entrypoint": "test_user_journey.py",
+  "artifacts": []
+}

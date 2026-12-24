@@ -31,27 +31,57 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.runtime_and_kv_ownership.json",
-        "sha256": "fc0a7ebad55f60b6e0459e0fb34cacbf7ac739f1a801c480c80294ef7d2935a3"
+        "sha256": "d6d06cb9b98d3f14f543ee9e2221dfe5d9311c8617f89777d6e9790e7ca7c37b"
       },
       {
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L1403-L1415",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "step",
+        "locator": "Scheduler lines 1403–1415. Scheduled tokens, input budget and running requests."
       },
       {
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/block_pool.py#L666-L795",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "pool",
+        "locator": "Block pool lines 666–727. Allocation, reference counting and return to the free queue."
       },
       {
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/scheduler.py#L238-L253",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "scheduler-api",
+        "locator": "Scheduler config lines 238–253. Custom class compatibility warning and resolution."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L613-L857",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "draft-slots",
+        "locator": "Scheduler lines 613–614, 711 and 857. Per-request draft slots and batch input accounting."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L2718-L2744",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "delay-release",
+        "locator": "Scheduler lines 2718–2744. Combining deferred release with the connector decision."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L3216-L3235",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "send-complete",
+        "locator": "Scheduler lines 3216–3235. Completing asynchronous saves and releasing blocks."
       }
     ],
     "attribution": [
@@ -59,19 +89,49 @@
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L1403-L1415",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "step",
+        "locator": "Scheduler lines 1403–1415. Scheduled tokens, input budget and running requests."
       },
       {
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/block_pool.py#L666-L795",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "pool",
+        "locator": "Block pool lines 666–727. Allocation, reference counting and return to the free queue."
       },
       {
         "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/scheduler.py#L238-L253",
         "type": "source",
         "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "scheduler-api",
+        "locator": "Scheduler config lines 238–253. Custom class compatibility warning and resolution."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L613-L857",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "draft-slots",
+        "locator": "Scheduler lines 613–614, 711 and 857. Per-request draft slots and batch input accounting."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L2718-L2744",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "delay-release",
+        "locator": "Scheduler lines 2718–2744. Combining deferred release with the connector decision."
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/core/sched/scheduler.py#L3216-L3235",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14",
+        "id": "send-complete",
+        "locator": "Scheduler lines 3216–3235. Completing asynchronous saves and releasing blocks."
       }
     ],
     "id": "vllm.common.llm.runtime_and_kv_ownership",
@@ -91,66 +151,47 @@
       "nodes": {
         "original": {
           "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original",
-          "revision": "sha256:c077be32b23ca3bb8f23fbf24ee6ee113f39b40bfceaf1b2f750a7919cfa04b4"
-        },
-        "identity": {
-          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.identity",
-          "revision": "sha256:933c5244c93f2881dbbc24fd8eed8e49ddb76eb4511da32dba44ac662d464068"
-        },
-        "status": {
-          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.status",
-          "revision": "sha256:d092dbe9bd8fa0f05835afb084ed42a4dd941bd94bfada68b989bf3971dddc6c"
-        },
-        "summary": {
-          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.summary",
-          "revision": "sha256:e0c899747a0b6cff56493ff4b4680f4cf04d931827ac495753642b13de8d0c27"
-        },
-        "translation": {
-          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.translation",
-          "revision": "sha256:ff31bc59e449627be3b02b93f6f4a856008c04beb95ce9bc4437488a2813a46c"
-        },
-        "identity-2": {
-          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.identity-2",
-          "revision": "sha256:9eabbc826e20045d42b70597cab76a8ed6409ccac042927facc13ce22a3ca2ac"
-        },
-        "sources": {
-          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.sources",
-          "revision": "sha256:a25a210353d2014e32eaa6d81e49f523e7b48d07da328936d8f1e21eadddc371"
-        },
-        "skill-documents": {
-          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.skill-documents",
-          "revision": "sha256:0302cdbe0aa0fbc0e3e8dca87d29091287ced4b305dd866cbd3b81054bc5d0d1"
-        },
-        "scope": {
-          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.scope",
-          "revision": "sha256:9e3ada45a968b4f2b095bc2ebe0febd26aef606ca7967040e227cf3a4b0b2bcf"
-        },
-        "actions": {
-          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.actions",
-          "revision": "sha256:0068ce417b9cd6263603e154296fefd68a3fd44760b9f5bdfe93eb007fdc2a0b",
-          "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
-            "status"
-          ]
-        },
-        "validation": {
-          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.validation",
-          "revision": "sha256:567e3330060606e1a594fab8f0acc7b01facdbffff029ab622fd350726520774"
-        },
-        "limits": {
-          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.limits",
-          "revision": "sha256:8af6066cced291f396052aa15106e466bd3b13455fc83e4954f924d8cf3babc2"
-        },
-        "verification": {
-          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.verification",
-          "revision": "sha256:de99f90b0137ec4c6401f29e16004c95dcb45019b498f43e773ffe02ffe95108"
+          "revision": "sha256:062f19a427ff25c222d6df324fd2d5ddfb8444d3847e1d5cd9cecda8ad495a88"
         },
         "attachment-1": {
           "ref": "package:engine-directory.vllm.architecture-guide.original",
-          "revision": "sha256:d70ad400a55f58db2fb4b9f52fdbdfb97ba1a593926b39693d0b3a0eae20f93e"
+          "revision": "sha256:7ca9d2e72a00d640eaa4baa525f471a65fdf15160df0e833802648d76011868d"
+        },
+        "identity": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.identity",
+          "revision": "sha256:8cdd714d0a24de792f60635318cdac028135afc700b000ee563b56e2e9dcb6ef"
+        },
+        "status": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.status",
+          "revision": "sha256:54c0ed19cdbf9c1f64d7cd6582cd3a584189753e68f47c3f056650831ceab0d8"
+        },
+        "summary": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.summary",
+          "revision": "sha256:593c94ddb208257e39452142f880943e1401e725b216f30e35b5e8d1ed359a99"
+        },
+        "translation": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.translation",
+          "revision": "sha256:74db97c4d2b076b8ef81dae894f6881369c402a0d9f5b6c3eaf39a25db68cb41"
+        },
+        "skill-documents": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.skill-documents",
+          "revision": "sha256:28e9b3f1fa2f40e0e3bb75124df0bdaf3699028b41c4083a275a5c2e439b6587"
+        },
+        "actions": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:2f6380c91a9ae6aec22dccd937461fdc7d409afdfa97dcc7ca1b2e9ff7c6a857"
+        },
+        "validation": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.validation",
+          "revision": "sha256:b12feeb04b566ac306631d6aed40ec3580e126d1ea03a545efc5fcb7dd9110e4"
+        },
+        "when": {
+          "ref": "package:vllm.common.llm.runtime_and_kv_ownership.original.when",
+          "revision": "sha256:241ea29c23c0049a5b53ad9d8f5de146b9c8e83470b9c7d5e1226c19335a5e0e"
         }
       },
       "routes": {
@@ -159,9 +200,7 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {

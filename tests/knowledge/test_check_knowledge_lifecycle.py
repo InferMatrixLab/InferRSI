@@ -11,7 +11,13 @@ from tests.knowledge.test_record_contract import DEADLINE, action, edge, key, re
 from tools.knowledge import check_knowledge_lifecycle as command
 from tools.knowledge.check_knowledge_lifecycle import main
 from tools.knowledge.lifecycle_capacity import LIMITS
-from tools.knowledge.lifecycle_inputs import INVENTORIES, RECORDS, Incomplete
+from tools.knowledge.lifecycle_inputs import (
+    DATA,
+    INVENTORIES,
+    RECORDS,
+    Incomplete,
+    ParentMismatch,
+)
 from tools.knowledge.lifecycle_records import Records
 from tools.knowledge.lifecycle_release import Release
 
@@ -42,7 +48,49 @@ def check(capsys, head, *args, expected=0):
     report = json.loads(out)
     assert code == expected, report.get("error")
     assert report["status"] in err
+    if "revisions" in report:
+        assert len(err.splitlines()) == 1
     return report
+
+
+@pytest.mark.parametrize("event,actual", [
+    ("XH", "BH"), ("BX", "BH"), ("HB", "BH"), ("XB", "BH"),
+    ("BH", "B"), ("BH", ""), ("BH", "BHX"),
+])
+def test_parent_mismatch_explains_only_the_missing_comparison(repo, capsys, event, actual):
+    base = commit()
+    ids = {"B": base, "H": commit(base, message="head"), "X": commit(base, message="other")}
+    parents = [ids[key] for key in actual]
+    candidate = commit(*parents, message="candidate")
+    git("update-ref", "HEAD", candidate)
+    base, head = (ids[key] for key in event)
+
+    assert main(["--head", head, "--base", base, "--as-of", DEADLINE]) == 3
+    out, err = capsys.readouterr()
+    expected = {"schema_version": 1, "as_of": DEADLINE, "status": "incomplete",
+                "error": "candidate must have the ordered event parents"}
+    assert out == json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n"
+    shown = ",".join(parents[:2]) + (",..." if len(parents) > 2 else "")
+    assert err.splitlines() == [
+        f"Knowledge lifecycle comparison not run. candidate={candidate} "
+        f"expected_parents=[{base},{head}] actual_count={len(parents)} actual_parents=[{shown}]",
+        "Knowledge lifecycle incomplete {}",
+    ]
+
+
+def test_invalid_event_gets_no_parent_diagnostic(repo, capsys):
+    head = commit()
+    assert main(["--head", head, "--base", "not-an-object", "--as-of", DEADLINE]) == 3
+    assert capsys.readouterr().err == "Knowledge lifecycle incomplete {}\n"
+
+
+def test_parent_diagnostic_requires_full_oids_and_caps_the_parent_list():
+    base, head, candidate = ("a" * 64, "b" * 64, "c" * 64)
+    parents = ["d" * 64, "e" * 64, "f" * 64]
+    detail = ParentMismatch(base, head, candidate, parents).diagnostic
+    assert detail.endswith(f"actual_count=3 actual_parents=[{parents[0]},{parents[1]},...]")
+    assert ParentMismatch(base, head, candidate[:12], parents).diagnostic is None
+    assert ParentMismatch(base, head, candidate, [*parents, "not-an-oid"]).diagnostic is None
 
 
 def test_scheduled_reports_are_repeatable_bound_to_one_snapshot_and_read_only(source, capsys):
@@ -78,7 +126,7 @@ def test_pr_separates_proposal_from_deployment_and_preserves_unrelated_findings(
     put("tests/feedback.log", b"raw")
     head = commit(fork)
     Path("tests/feedback.log").unlink()
-    put("evidence/base/index.md", b"base only")
+    put("trace/evidence/base/index.md", b"base only")
     put(INVENTORIES[0], {"version": 1, "bundles": {"base": {"manifests": []}}})
     base = commit(fork)
     put("tests/feedback.log", b"raw")
@@ -108,6 +156,38 @@ def test_pr_separates_proposal_from_deployment_and_preserves_unrelated_findings(
     git("update-ref", "HEAD", commit(base, head))
     failed = check(capsys, head, "--base", base, expected=2)
     assert "unreviewed dependency" in failed["error"]
+
+
+def test_moved_main_compares_the_checked_out_parent(source, capsys):
+    event = commit()
+    put("tests/feedback.log", b"raw")
+    head = commit(event)
+    Path("tests/feedback.log").unlink()
+    put(DATA + "main-only.json", b"12345")
+    advanced = commit(event)
+    put("tests/feedback.log", b"raw")
+    put("src/inferrsi/knowledge/data/policy.md", b"merge only")
+    merge = commit(advanced, head)
+    git("update-ref", "HEAD", merge)
+    report = check(capsys, head, "--base", event, expected=3)
+    assert report["revisions"] == {
+        "base": advanced, "event_base": event, "head": head, "fork": event, "candidate": merge,
+    }
+    assert report["previous_generation"] == advanced and report["generation"] == merge
+    assert report["proposal"]["review"] == {"tests/feedback.log": ["raw_material"]}
+    assert report["capacity"]["buckets"]["source"]["delta"] == 10
+    assert report["capacity"]["buckets"]["evidence"]["delta"] == 0
+    stale = commit(event, head)
+    git("update-ref", "HEAD", stale)
+    assert main(["--head", head, "--base", advanced, "--as-of", DEADLINE]) == 3
+    out, err = capsys.readouterr()
+    body = json.loads(out)
+    assert body["status"] == "incomplete" and "revisions" not in body
+    assert err.splitlines()[0] == (
+        f"Knowledge lifecycle comparison not run. candidate={stale} "
+        f"expected_parents=[{advanced},{head}] actual_count=2 "
+        f"actual_parents=[{event},{head}]"
+    )
 
 
 def test_missing_release_does_not_give_a_clean_bill_of_health(source, capsys, monkeypatch):

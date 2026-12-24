@@ -1,6 +1,8 @@
 """A fingerprint-free search retains the actual bytes its reads can deliver."""
 
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -9,6 +11,7 @@ from inferrsi.apps.cli import main
 from inferrsi.harness.manager import read_session_records
 from inferrsi.harness.records import service_io
 from inferrsi.knowledge import knowledge_find, knowledge_operations
+from inferrsi.knowledge.atomic.generation import filesystem_root
 from inferrsi.knowledge.catalog import lookup_record
 from tests.apps.test_campaign_task_selection import BASELINE_CUE
 from tests.fixtures.service_reuse import call, diagnose, rejected
@@ -43,6 +46,8 @@ def find(campaign):
                  str(campaign["root"]), "--limit", "1"]) == 0
     found = json.loads(campaign["capsys"].readouterr().out)
     assert found["items"][0]["material_ref"] == "package:" + IDENTITY
+    receipt = service_io.read(campaign["root"] / found["reference"]["path"])
+    assert receipt["source_snapshot"] == f"knowledge/sources/{receipt['context_id']}"
     service_io.no_fingerprints(found)
     return found
 
@@ -69,6 +74,35 @@ def finish(campaign, first):
         assert opened["content_range"]["start"] == previous
         parts.append(opened["content"])
     return "".join(parts).encode()
+
+
+def test_retained_service_pages_do_not_depend_on_snapshot_depth(tmp_path):
+    reader = knowledge_operations.KnowledgeReader()
+    shallow = tmp_path / "snapshot"
+    deep = tmp_path / ("a" * 130) / ("b" * 130) / "snapshot"
+    expected = reader.find(BASELINE_CUE, backend="cuda", limit=1, retained_source=shallow)
+    assert reader.find(BASELINE_CUE, backend="cuda", limit=1, retained_source=deep) == expected
+    with pytest.raises(OSError):
+        reader.find("cgroupv2", limit=1, retained_source=deep)
+    assert list(filesystem_root(deep.parent).iterdir()) == [filesystem_root(deep)]
+
+    hit, = expected["items"]
+    assert hit["id"] == IDENTITY
+    for resource in (None, "references/ninfer-state-and-completion-contracts.md"):
+        page = [0, 2048]
+        while page:
+            options = {"resource": resource, "byte_range": page}
+            view, context = reader.read_hit(hit, retained_source=shallow / IDENTITY, **options)
+            actual = reader.read_hit(hit, retained_source=deep / IDENTITY, **options)
+            assert actual == (view, context)
+            assert view["revision"] == context["revision"] == hit["revision"]
+            page = view.get("next_byte_range")
+
+    with pytest.raises(ValueError, match="does not match"):
+        reader.read_hit({**hit, "revision": "other"}, retained_source=deep / IDENTITY)
+    for invalid in ("/record.json", "../" * 10 + "record.json"):
+        with pytest.raises(ValueError, match="Unsafe bundle path"):
+            reader.read_hit(hit, resource=invalid, retained_source=deep / IDENTITY)
 
 
 def test_service_reads_and_continuations_keep_the_find_source(campaign, installed_source):
@@ -121,7 +155,28 @@ def test_service_search_does_not_publish_a_changed_ranked_body(campaign, install
     assert not (campaign["root"] / "knowledge/sources").exists()
 
 
-def test_service_retains_a_records_declared_edition(tmp_path):
+def test_failed_service_publication_cleans_retained_read_only_files(campaign, monkeypatch):
+    root = campaign["root"]
+    call(campaign, "start")
+    diagnose(campaign)
+    rename = Path.rename
+
+    def deny_publish(source, destination):
+        if destination.parent.name == "sources":
+            assert not (source / IDENTITY / "record.json").stat().st_mode & stat.S_IWUSR
+            raise PermissionError("denied snapshot publication")
+        return rename(source, destination)
+
+    monkeypatch.setattr(Path, "rename", deny_publish)
+    assert rejected(["find", BASELINE_CUE, "--backend", "cuda", "--session",
+                     str(root), "--limit", "1"]) == 2
+    assert "denied snapshot publication" in campaign["capsys"].readouterr().err
+    assert not list(root.glob(".find-*"))
+    assert not list((root / "knowledge/sources").iterdir())
+    assert not json.loads((root / "state.json").read_bytes())["contexts"]
+
+
+def test_service_retains_a_records_declared_edition(tmp_path, legacy_records):
     record = lookup_record("vllm.common.llm.bounded_serving_measurement", file_fingerprints=False)
     edition = record["skill_documents"]["en"]
     expected = knowledge_operations.service_body(record, edition)
@@ -162,9 +217,14 @@ def test_missing_retained_attachment_never_falls_back_to_current_package(campaig
     hit, = found["items"]
     root = campaign["root"]
     search = json.loads((root / found["reference"]["path"]).read_bytes())
-    retained = root / search["source_snapshot"] / IDENTITY
+    retained = filesystem_root(root / search["source_snapshot"] / IDENTITY)
     primary = Path(hit["body_resource"])
-    (retained / primary.parent / LINK).unlink()
+    attachment = retained / primary.parent / LINK
+    mode = attachment.stat().st_mode
+    assert not mode & stat.S_IWUSR
+    if os.name == "nt":  # Windows refuses to unlink even an owned read-only copy.
+        attachment.chmod(mode | stat.S_IWUSR)
+    attachment.unlink()
     assert rejected([*hit["read_args"], "--resource", LINK]) == 2
     assert "Unknown resource" in campaign["capsys"].readouterr().err
     assert read(campaign, hit["read_args"])["content"]

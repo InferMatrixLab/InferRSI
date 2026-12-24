@@ -17,8 +17,9 @@ change. Bring an engine checkout, a workload, and your quality checks.
 
 ## 🚀 Quickstart
 
-**🖥️ Use the CLI.** Install from source and list the packaged benchmarks on a
-development machine with Python 3.10+.
+**🖥️ Use the CLI.** Build from a clean checkout with Python 3.10+ and Git 2.45+.
+For older Git versions or offline hosts, use a release wheel and its dependencies.
+Installing a wheel requires no Git.
 
 ```bash
 git clone https://github.com/InferMatrixLab/InferRSI.git
@@ -28,6 +29,9 @@ source .venv/bin/activate
 python -m pip install .
 inferrsi benchmarks list
 ```
+
+To rebuild without Git, use a [sealed setuptools sdist](docs/quickstart.md#install-and-smoke).
+GitHub's automatic source archives lack the skill catalog seal.
 
 From a target vLLM-Omni checkout, run the CPU readiness probe.
 
@@ -39,8 +43,8 @@ Setup and task discovery run without starting a benchmark. For a target host,
 select its backend (`cpu`, `cuda`, `rocm`, `ascend`, or `mlx`).
 [Install guide](docs/quickstart.md#install-and-smoke) · [Release wheels and checksums](https://github.com/InferMatrixLab/InferRSI/releases)
 
-**🤖 Use a coding agent.** Install the plugin and ask it to check the target
-checkout, workload, and quality criteria before starting an experiment.
+**🤖 Use a coding agent.** Share this README with your agent and send this prompt.
+“Follow the [setup guide](https://github.com/InferMatrixLab/InferRSI/blob/main/docs/quickstart.md#agent-setup) to install the InferRSI plugin and list benchmarks. I’ll connect a machine later.”
 [Codex](docs/guides/plugins/codex-plugin.md#install-from-the-release-zip) · [DeepSeek Harness](docs/guides/plugins/dsh-plugin.md) · [WorkSwarm](docs/guides/plugins/workswarm-plugin.md#download-and-install) · [Antigravity](docs/guides/plugins/antigravity-plugin.md#build-and-install)
 
 **🧪 Run your first experiment.** [Try a packaged benchmark](docs/benchmarks/optimization-benchmarks.md#start-the-complete-workflow) · [Bring your own workload](docs/quickstart.md#real-remote-experiment)
@@ -73,19 +77,25 @@ campaigns.
 result views.
 [Module responsibilities](docs/architecture.md#module-responsibilities-and-dependencies) · [Workflow diagram](docs/guides/optimization-workflow-unification.md#时序图) · [Architecture decision #362](https://github.com/InferMatrixLab/InferRSI/issues/362#issuecomment-6722325612) · [Apps migration #371](https://github.com/InferMatrixLab/InferRSI/issues/371)
 
-**Review a run in the dashboard.** Compare baseline and candidate profiles and
-trace each experiment back to its evidence. From the recorded run directory,
-run `inferrsi dashboard --input .` to generate `dashboard.html` in that
-directory. Then open the file in your browser.
+**[Case Trace Dashboard](docs/dashboard.md#generate-and-open).** Select a
+**Case** to follow the search from Skill hits through delivery and citation to
+candidate decisions. Inspect retries and independent retests, or open Task
+Profile to see where time was spent when timing data is available.
 
-[Dashboard guide](docs/dashboard.md#generate-and-open) · [Download the interactive example](docs/examples/dashboard-profile-review.html)
+Managed CLI sessions write `<session>/trace/dashboard.html` locally by default.
+Reload it after a round. Set `INFERRSI_AUTO_TRACE=0` to disable automatic export.
+From a recorded run or campaign directory, use `inferrsi dashboard --input .`
+for a static `dashboard.html` or add `--live --port 0` for live updates. Both
+views keep the original experiment details below the Case Trace Dashboard.
+
+[Browse cases](trace/README.md) · [Review several cases together](docs/dashboard.md#review-several-cases) · [Download the interactive example](docs/examples/dashboard-profile-review.html)
 
 <p align="center">
-  <a href="docs/examples/dashboard-profile-review.webp">
-    <img src="docs/examples/dashboard-profile-review.webp" width="900" alt="InferRSI dashboard showing baseline and candidate profiling captures and links to experiment and knowledge traces">
+  <a href="docs/assets/search-path-simulated.png">
+    <img src="docs/assets/search-path-simulated.png" width="900" alt="InferRSI Case Trace Dashboard linking Skill hits and search directions to candidate decisions">
   </a>
   <br>
-  <sub>Dashboard demo with synthetic data.</sub>
+  <sub>Search Path for a synthetic campaign. Select a candidate to review the attempt.</sub>
 </p>
 
 <a id="results"></a>
@@ -125,7 +135,7 @@ listed baseline. The evidence column gives the scope and validation status.
 
 | Model | Measured change and baseline | Metric and hardware | Validation and evidence |
 | --- | --- | --- | --- |
-| **MiniMax-H3 Ref2VA** | **−73.45%**<br>Baseline: Dense inference · 407.27 s | 5 s video, HTTP latency · 8× Ascend 910B1 | **3.77×** with lossy Cache-DiT. ✅ 14 / 14 quality comparisons passed. [Campaign](https://github.com/InferMatrixLab/InferRSI/issues/293) · [Benchmark](evidence/h3-ref2va-ascend-293/results/final-5s/README.md) |
+| **MiniMax-H3 Ref2VA** | **−73.45%**<br>Baseline: Dense inference · 407.27 s | 5 s video, HTTP latency · 8× Ascend 910B1 | **3.77×** with lossy Cache-DiT. ✅ 14 / 14 quality comparisons passed. [Campaign](https://github.com/InferMatrixLab/InferRSI/issues/293) · [Benchmark](trace/evidence/h3-ref2va-ascend-293/results/final-5s/README.md) |
 | **MiniMax-H3 Ref2VA** | **−76.3%**<br>Baseline: In-run dense control · 701.95 s | 5 s video, 50-step denoising time · 4× Ascend 950PR | **🔥 4.22×** in five retained A/B slots. ⚠️ Historical; performance and quality inconclusive. [Archive record](https://github.com/InferMatrixLab/InferRSI/issues/520) · [Recipe benchmark](https://github.com/vllm-project/vllm-omni/pull/9955#:~:text=in%2Drun%20dense%20median) |
 | **MiniMax-H3-Image** | **−60.16%**<br>Baseline: Original layer offload · 36.62 s | Warm HTTP latency · 2× RTX 3090 | One paired comparison; ✅ 9 pixel-identical outputs. [Upstream results](https://github.com/vllm-project/vllm-omni/pull/10243#:~:text=One%20paired%20deployment%20comparison) |
 | **MiniMax-H3-Image** | **−35.9% / −36.1%**<br>Baseline: Same-layout SP4 control · 16.89 / 4.18 s | HTTP generation latency at 4736×3552 / 1024×1024 · 4× Ascend 910B1 | ✅ 30 / 30 numerical checks passed. Latency targets unmet. [Benchmark](https://github.com/InferMatrixLab/InferRSI/pull/394) |

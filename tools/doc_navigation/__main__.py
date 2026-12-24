@@ -69,14 +69,20 @@ def render(report: dict) -> str:
         return f"Unchecked: {report['reason']}"
     refs = report["revisions"]
     lines = [f"Revisions: {refs}", f"Trees: {report['trees']}"]
+    if refs["mode"] == "ready-merge":
+        lines.insert(0, (
+            f"Checked the simulated merge against its first parent {refs['base']}. "
+            f"Event base {refs['event_base']} was not checked. Current main is unverified."
+        ))
     if refs["mode"] == "local":
         lines.append("Local refs only. Remote freshness is unverified.")
     for side, pages in report["coverage"].items():
         lines.append(f"Checked ({side}): {', '.join(pages)}")
         if facts := report["inventory"].get(side):
             lines.append(
-                f"{facts['root']} ({side}): {len(facts['registered'])} registered, "
-                f"{len(facts['documents'])} documents, {len(facts['unregistered'])} unregistered, "
+                f"{facts['root']} ({side}): {len(facts['registered'])} in Git skill-index.json, "
+                f"{len(facts['documents'])} documents, "
+                f"{len(facts['unregistered'])} outside that index, "
                 f"{len(facts['missing'])} missing"
             )
     for path in report["out_of_scope"]:

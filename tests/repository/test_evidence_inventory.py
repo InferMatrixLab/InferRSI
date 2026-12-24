@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.evidence.validate_evidence import SEGMENTS, validate_inventory
+from tools.evidence.validate_evidence import SEGMENTS, budget_assets, validate_inventory
 
 
 def write_json(path, value):
@@ -16,7 +16,7 @@ def write_json(path, value):
 
 @pytest.fixture
 def bundle(tmp_path):
-    root = tmp_path / "evidence/synthetic"
+    root = tmp_path / "trace/evidence/synthetic"
     for part in SEGMENTS:
         (root / part).mkdir(parents=True)
     payload = root / "validator/check.py"
@@ -40,6 +40,28 @@ def test_hash_validation_is_read_only(bundle):
     assert result["checked_hashes"] == 1
     assert "verdict" not in result
     assert before == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def test_old_and_new_roots_must_not_coexist(bundle):
+    repo, _, _ = bundle
+    (repo / "evidence").mkdir()
+    assert "Retired top-level evidence" in str(validate_inventory(repo)["errors"])
+    with pytest.raises(ValueError, match="Retired top-level evidence"):
+        budget_assets(repo)
+
+
+@pytest.mark.parametrize("name", ["trace", "trace/evidence"])
+def test_linked_archive_root_is_not_a_checkout(bundle, name):
+    repo, _, _ = bundle
+    root = repo / name
+    replacement = root.rename(repo / "elsewhere")
+    try:
+        root.symlink_to(replacement, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert "without links" in str(validate_inventory(repo)["errors"])
+    with pytest.raises(ValueError, match="without links"):
+        budget_assets(repo)
 
 
 def test_missing_segment_fails(bundle):
@@ -89,7 +111,7 @@ def test_escaping_symlink_fails(bundle):
 
 def test_unknown_bundle_or_manifest_requires_classification(bundle):
     repo, root, _ = bundle
-    (repo / "evidence/new-bundle").mkdir()
+    (repo / "trace/evidence/new-bundle").mkdir()
     write_json(root / "results/new-manifest.json", {})
     errors = str(validate_inventory(repo)["errors"])
     assert "inventory directories differ" in errors
@@ -145,6 +167,6 @@ def test_checked_in_inventory():
     repo = Path(__file__).resolve().parents[2]
     result = validate_inventory(repo)
     assert result["errors"] == []
-    assert len(result["bundles"]) == 34
+    assert len(result["bundles"]) == 35
     assert result["checked_hashes"] >= 485  # Submitted records add hashes independently.
     assert result["unavailable"]  # Historical raw artifacts are not in this checkout.

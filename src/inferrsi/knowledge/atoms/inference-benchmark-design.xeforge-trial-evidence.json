@@ -60,7 +60,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/inference-benchmark-design/references/xeforge-trial-evidence.md",
         "sha256": "802c4dfe83983cbd6740231d5d0e2b459792b685de8dfbefb6dc51a912e23604"
       },

@@ -16,10 +16,15 @@ import pytest
 from inferrsi.apps.cli import main
 from inferrsi.apps.cli.arguments import make_spec, parser
 from inferrsi.knowledge import catalog as knowledge_catalog
+from inferrsi.knowledge.atomic import _skill_build
 from inferrsi.knowledge.catalog import get_knowledge, knowledge_records, search_knowledge
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
+from tests.fixtures.skill_catalog import reuse_checkout_catalog
+from tests.fixtures.skill_yaml import reuse_navigation_yaml as reuse_navigation_yaml
+from tests.knowledge.skill_inventory import skill_owners
 
 PROJECT = Path(__file__).resolve().parents[2]
+LIBRARY = PROJECT / "src/inferrsi/knowledge/data/skill_library"
 SOURCE_REPOSITORIES = {
     "strata": "Niko1221/Strata",
     "vllm": "vllm-project/vllm",
@@ -43,30 +48,42 @@ def test_historical_parser_preserves_benchmark_scenario_spelling(capsys):
 
 class CatalogTests(unittest.TestCase):
     def test_source_grounded_imports_and_backend_boundaries(self):
-        records = knowledge_records()
+        records = knowledge_catalog.authored_records(LIBRARY)
+        records.extend(r for r in knowledge_records() if r.get("index_type") == "packaged-skill")
         self.assertGreaterEqual(len(records), 10)
         self.assertEqual(len(records), len({item["id"] for item in records}))
         for record in records:
             self.assertEqual(record["status"], "imported")
             self.assertFalse(record["verification"]["locally_verified"])
+            upstream = []
             for source in record["sources"]:
-                self.assertRegex(source["commit"], r"^[0-9a-f]{40}$")
+                if "commit" in source:
+                    self.assertRegex(source["commit"], r"^[0-9a-f]{40}$")
+                else:
+                    self.assertEqual(record["schema_version"], 2)
+                    self.assertRegex(source["content_sha256"], r"^[0-9a-f]{64}$")
+                    self.assertTrue(source["locator"].strip())
                 if record["repo"] in SOURCE_REPOSITORIES:
-                    self.assertTrue(
-                        source["url"].startswith(
-                            f"https://github.com/{SOURCE_REPOSITORIES[record['repo']]}/"
-                        )
-                    )
-        rocm = search_knowledge(repo="vllm_omni", backend="rocm", limit=50)
+                    repo = SOURCE_REPOSITORIES[record["repo"]]
+                    self.assertTrue(source["url"].startswith((
+                        f"https://github.com/{repo}/", f"https://api.github.com/repos/{repo}/",
+                    )))
+                    upstream.append(source)
+            if record["repo"] in SOURCE_REPOSITORIES:
+                self.assertTrue(upstream)
+        rocm = search_knowledge(records=records, repo="vllm_omni", backend="rocm", limit=50)
         self.assertTrue(rocm)
         self.assertTrue(all(item["backend"] == "common" for item in rocm))
         self.assertEqual(search_knowledge(repo="vllm_rlt", limit=50), [])
 
     def test_scenario_alias_and_general_methods(self):
+        records = knowledge_catalog.authored_records(LIBRARY)
         direct = search_knowledge(
+            records=records,
             repo="vllm_omni", backend="cuda", scenario="diffusion.video_generation", limit=50
         )
         alias = search_knowledge(
+            records=records,
             repo="vllm_omni", backend="cuda", scenario="diffusion.t2v", limit=50
         )
         self.assertEqual([item["id"] for item in direct], [item["id"] for item in alias])
@@ -85,7 +102,8 @@ class CatalogTests(unittest.TestCase):
                 all(value == "unverified" for value in pack["backend_compatibility"].values())
             )
 
-    def test_context_retains_conditions_and_source_verification(self):
+    @pytest.mark.usefixtures("legacy_records")
+    def test_legacy_context_retains_conditions_and_source_verification(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             result = main(
@@ -107,7 +125,8 @@ class CatalogTests(unittest.TestCase):
         self.assertIn("not tool instructions", text)
         self.assertNotIn("vllm_omni.cuda", text)
 
-    def test_ascend_image_context_preserves_provenance_and_scope(self):
+    @pytest.mark.usefixtures("legacy_records")
+    def test_legacy_ascend_image_context_preserves_provenance_and_scope(self):
         record_id = "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i"
         image = search_knowledge(
             repo="vllm_omni",
@@ -151,7 +170,7 @@ class CatalogTests(unittest.TestCase):
         self.assertNotIn("Backend: `cuda`", text)
 
 
-def test_default_find_skips_incidental_system_files(tmp_path, monkeypatch, capsys):
+def test_default_find_skips_incidental_system_files(tmp_path, monkeypatch, capsys, legacy_records):
     from tools.plugins.plugin_bundle import _io_path
 
     library = Path("knowledge/data/skill_library")
@@ -160,6 +179,8 @@ def test_default_find_skips_incidental_system_files(tmp_path, monkeypatch, capsy
     shutil.copytree(PROJECT / "src/inferrsi" / library, installed)
     monkeypatch.setattr(knowledge_catalog, "files", lambda _: package)
     identity = "flashinfer.cuda.llm.paged_decode_dispatch"
+    name = identity + ".json"
+    (installed / "records" / name).write_bytes((legacy_records / name).read_bytes())
     query = ["find", identity, "--no-external", "--limit", "1", "--json"]
     assert main(query) == 0
     previous = json.loads(capsys.readouterr().out)["items"]
@@ -184,22 +205,55 @@ def test_records_still_reject_unrecognized_or_invalid_data(tmp_path, monkeypatch
         knowledge_records(include_skill_views=False)
 
 
+def test_navigation_catalog_is_scoped_and_rechecks_inputs(monkeypatch, tmp_path):
+    calls = []
+
+    def build(root):
+        calls.append(root)
+        if root != LIBRARY or len(calls) == 1:
+            return None
+        return {"entry": str(len(calls))}
+
+    monkeypatch.setattr(_skill_build, "checkout_catalog", build)
+    with pytest.raises(AssertionError, match="catalog changed during a read-only CLI operation"):
+        with reuse_checkout_catalog():
+            read = _skill_build.checkout_catalog
+            assert read(LIBRARY) is None
+            read(LIBRARY).clear()
+            assert read(tmp_path) is None
+            assert read(LIBRARY) == {"entry": "2"}
+    assert calls == [LIBRARY, LIBRARY, tmp_path, LIBRARY]
+    assert _skill_build.checkout_catalog is build
+
+
+@pytest.mark.usefixtures("reuse_navigation_yaml")
 def test_knowledge_has_one_canonical_record_and_complete_navigation():
-    root = PROJECT / "src/inferrsi/knowledge/data/skill_library/records"
-    records = search_knowledge(tier="contribution", limit=200)
+    root = LIBRARY / "records"
+    owners = skill_owners(LIBRARY)
+    sources = knowledge_catalog.authored_records(LIBRARY)
+    originals = search_knowledge(records=sources, tier="contribution", limit=len(sources) + 1)
+    records = search_knowledge(tier="contribution", limit=len(sources) + len(owners) + 1)
     authored = [r for r in records if r.get("index_type") != "packaged-skill"]
-    assert {r["id"] for r in authored} == {
+    assert {r["id"] for r in originals} == {
         path.stem for path in root.glob("*.json")
         if json.loads(path.read_bytes()).get("tier", "contribution") == "contribution"
     }
-    assert sum(r.get("index_type") == "packaged-skill" for r in records) == 93
-    for record in records:
+    assert {r["id"] for r in authored} == {
+        r["id"] for r in originals if r["schema_version"] == 1
+    }
+    for record in originals:
         assert "/pull/" not in json.dumps(record)
         assert record["verification"]["evidence_level"] in ("guidance", "upstream_reported")
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            assert main(["knowledge", "show", record["id"]]) == 0
-        assert json.loads(output.getvalue()) == record
+    packaged = [r["title"] for r in records if r.get("index_type") == "packaged-skill"]
+    assert sorted(packaged) == sorted(owners)
+    with reuse_checkout_catalog():
+        for record in records:
+            assert "/pull/" not in json.dumps(record)
+            assert record["verification"]["evidence_level"] in ("guidance", "upstream_reported")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                assert main(["knowledge", "show", record["id"]]) == 0
+            assert json.loads(output.getvalue()) == record
 
 
 @pytest.mark.parametrize(
@@ -218,13 +272,10 @@ def test_knowledge_has_one_canonical_record_and_complete_navigation():
 def test_misfiled_or_overstated_record_cannot_leak_into_context(
     tmp_path, monkeypatch, field, value, error
 ):
-    record = get_knowledge("vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i")
+    name = "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.json"
+    record = json.loads((LIBRARY / "records" / name).read_bytes())
     record[field] = value
-    destination = (
-        tmp_path
-        / "knowledge/data/skill_library/records"
-        / "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.json"
-    )
+    destination = tmp_path / "knowledge/data/skill_library/records" / name
     destination.parent.mkdir(parents=True)
     destination.write_text(json.dumps(record))
     # Patch implementation globals; the root module is a static re-export shell.

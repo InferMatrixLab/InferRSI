@@ -11,7 +11,7 @@ from tools.knowledge.lifecycle_inputs import DATA, INVENTORIES, Tree
 
 FIXTURE = "tests/fixtures/find/a.txt"
 SOURCE = DATA + "skill_library/records/a.json"
-ASSET = "evidence/legacy/raw.json"
+ASSET = "trace/evidence/legacy/raw.json"
 
 
 def initial():
@@ -72,10 +72,38 @@ def test_declared_decrease_is_never_remote_release_and_equal_digests_must_agree(
     assert Path(ASSET).exists()
 
 
+@pytest.mark.parametrize(("bucket", "original", "ceiling"), [
+    ("source", 5_934_508, 6_136_225),
+    ("fixtures", 936_540, 1_786_268),
+    ("evidence", 23_833_029, 24_506_434),
+])
+def test_cutover_ceiling_preserves_baseline_and_flags_one_extra_byte(
+    repo, bucket, original, ceiling,
+):
+    tree, anchor = initial()
+    before = measure(tree, {"bytes": 50}, anchor=anchor)
+    before.totals[bucket]["bytes"] = ceiling
+    first = capacity(before)
+    row = first["buckets"][bucket]
+    assert row["baseline_bytes"] == original
+    assert row["vs_baseline"] == ceiling - original
+    assert row["limit"] == ceiling and row["vs_limit"] == 0
+    assert first["over_limit"] == []
+    for name, entry in first["buckets"].items():
+        if name not in ("source", "fixtures", "evidence"):
+            assert entry["limit"] == entry["baseline_bytes"]
+    after = measure(tree, {"bytes": 1}, anchor=anchor)
+    after.totals[bucket]["bytes"] = ceiling + 1
+    report = capacity(after, before)
+    assert report["over_limit"] == report["regressions"] == [bucket]
+    assert report["buckets"][bucket]["vs_limit"] == 1
+
+
 def test_single_revision_can_report_expansion_without_claiming_a_delta(repo):
     tree, anchor = initial()
     report = capacity(measure(tree, {"bytes": 12}, anchor=anchor))
-    assert report["buckets"]["source"]["vs_limit"] == 7 - 5934508
+    assert report["buckets"]["source"]["vs_baseline"] == 7 - 5_934_508
+    assert report["buckets"]["source"]["vs_limit"] == 7 - 6_136_225
     assert report["buckets"]["source"]["delta"] is None
     assert report["regressions"] is None
     assert report["source_edits"] is None and report["changed_files"] is None
@@ -84,6 +112,7 @@ def test_single_revision_can_report_expansion_without_claiming_a_delta(repo):
     assert partial["unknown"] == ["fixtures"]
     assert partial["buckets"]["fixtures"]["after"] is None
     assert partial["buckets"]["fixtures"]["vs_limit"] is None
+    assert partial["buckets"]["fixtures"]["vs_baseline"] is None
     with pytest.raises(ValueError, match="baseline"):
         measure(tree, {"bytes": 12}, anchor=tree)
     with pytest.raises(ValueError, match="missing"):

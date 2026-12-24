@@ -2,8 +2,8 @@
 
 This is the discovery half of the knowledge interface. It answers "what is
 already known about this problem" and returns corpus-relative paths, so the
-caller can read, grep around, or stop. The audit half lives in ``read`` /
-``resource``: exact identities, pinned revisions and content hashes.
+caller can read, grep around, or stop. Follow the returned ``read_args`` for the pinned
+revision. For a file, use ``knowledge read`` with ``--resource``.
 
 Catalog search, model research and Collect reuse these documents and ranking
 over the corpus eligible for their operation.
@@ -55,7 +55,7 @@ from ._skill_selection import (
 )
 from .ranking_policy import DEFAULT_RANKING_POLICY, RankingPolicy
 from .read_contract import MissingSkillsExtra
-from .source_catalog import BACKENDS, packaged_skill_id
+from .source_catalog import BACKENDS, _is_installed_library, _package_files, packaged_skill_id
 
 # Ties break towards stronger evidence rather than alphabetical identity.
 STATE_RANK = {
@@ -438,7 +438,9 @@ def _findings(record: dict, identity: str) -> tuple[Finding, ...]:
     return tuple(result)
 
 
-def _case_documents(root: Path, *, source_location: str, capture_sources: bool) -> list[Document]:
+def _case_documents(
+    root: Path, directories: dict[str, Path], *, source_location: str, capture_sources: bool,
+) -> list[Document]:
     """Cases owned by the registered skills of this root.
 
     Discovery is delegated to the reader that `read` uses, rather than globbing
@@ -452,7 +454,8 @@ def _case_documents(root: Path, *, source_location: str, capture_sources: bool) 
     from .knowledge_operations import KnowledgeReader, case_resource_path
 
     documents = []
-    for identity, path in sorted(KnowledgeReader(skill_root=root).cases().items()):
+    cases = KnowledgeReader(skill_root=root)._cases(directories)
+    for identity, path in sorted(cases.items()):
         declaration = path.read_bytes()
         record = json.loads(declaration.decode("utf-8"))
         try:
@@ -523,8 +526,8 @@ def _skill_header(body: str) -> tuple[str, str | None]:
 
 
 def _skill_documents(
-    root: Path, *, source_location: str, searchspace_index: SearchspaceIndex | None = None,
-    capture_sources: bool,
+    root: Path, registrations: dict[str, tuple[Path, str | None]], *, source_location: str,
+    searchspace_index: SearchspaceIndex | None = None, capture_sources: bool,
 ) -> list[Document]:
     """Skills registered by this root, resolved the way `skills` and `read` do.
 
@@ -533,13 +536,13 @@ def _skill_documents(
     and carries no index, so the default search raised on a library whose cases
     `find` could already rank and `read` could already open.
     """
-    from .skill_catalog import _sidecar_source, _skill_search_source, skill_registrations
+    from .skill_catalog import _sidecar_source, _skill_search_source
 
     documents = []
     if searchspace_index is None:
         inputs = (
             (name, directory, backend, None)
-            for name, (directory, backend) in sorted(skill_registrations(root).items())
+            for name, (directory, backend) in sorted(registrations.items())
         )
     else:
         inputs = (
@@ -763,7 +766,8 @@ def installed_skill_projection(
     """Find the generated record for this registered installed Skill identity."""
     if (
         document.kind != "skill" or document.source_location != "installed"
-        or document.backend is None or document.root != installed_skill_root()
+        or document.backend is None
+        or not _is_installed_library(document.root, installed_skill_root())
     ):
         return None
     lookup = records.get if isinstance(records, Mapping) else records
@@ -783,19 +787,45 @@ def load_documents(
 ) -> list[Document]:
     documents: list[Document] = []
     if "case" in kinds or "skill" in kinds:
+        from .skill_catalog import skill_registrations
+
         installed = installed_skill_root()
         root = installed if skill_root is None else Path(skill_root).resolve()
-        if not root.is_dir():
+        is_installed = _is_installed_library(root, installed)
+        library = _package_files(installed) if is_installed else root
+        if not library.is_dir():
             raise ValueError(f"Skill root is not a directory: {root}")
-        source_location = "installed" if root == installed else "checkout"
+        source_location = "installed" if is_installed else "checkout"
+        # Cases and skills share the same validated registrations. A skill-only
+        # SearchSpace query already has its sources pinned by the index.
+        registrations = {}
+        if "case" in kinds or _searchspace_index is None:
+            try:
+                registrations = skill_registrations(library)
+            except (OSError, ValueError) as exc:
+                if source_location != "installed":
+                    raise
+                raise ValueError(
+                    f"{exc}. A Git source archive can omit required skill files. "
+                    "Use a full checkout or install an official release wheel "
+                    "with a knowledge snapshot."
+                ) from exc
         if "case" in kinds:
-            documents.extend(_case_documents(root, source_location=source_location,
-                                             capture_sources=capture_sources))
-        if "skill" in kinds:
-            documents.extend(_skill_documents(
-                root, source_location=source_location, searchspace_index=_searchspace_index,
+            directories = {name: directory for name, (directory, _) in registrations.items()}
+            documents.extend(_case_documents(
+                library, directories, source_location=source_location,
                 capture_sources=capture_sources,
             ))
+        if "skill" in kinds:
+            documents.extend(_skill_documents(
+                root if _searchspace_index is not None else library, registrations,
+                source_location=source_location,
+                searchspace_index=_searchspace_index, capture_sources=capture_sources,
+            ))
+        # The physical path must not change the source identity used by projection and Read.
+        if library != root:
+            for document in documents:
+                document.root = root
     if "record" in kinds:
         from .source_catalog import knowledge_records
 
@@ -833,7 +863,9 @@ def load_corpus(
     catalog_scope = any(value is not None for value in (repo, tier, scenario))
     if catalog_scope and not include_package:
         raise ValueError("Package catalog filters require the installed legacy catalog")
-    custom = skill_root is not None and Path(skill_root).resolve() != installed_skill_root()
+    custom = skill_root is not None and not _is_installed_library(
+        Path(skill_root).resolve(), installed_skill_root()
+    )
     supplement = (
         include_package and custom and not catalog_scope and searchspace_index is None
         and "skill" in kinds and "record" in kinds
@@ -926,7 +958,9 @@ def _aliases() -> tuple[tuple[str, tuple[str, ...]], ...]:
     differently -- a caller asking about "startup" should reach a finding that
     says "initialization". Both expand one way, at query time only.
     """
-    path = files("inferrsi.knowledge").joinpath("data", "ranking", "query_aliases.json")
+    path = _package_files(files("inferrsi.knowledge")).joinpath(
+        "data", "ranking", "query_aliases.json"
+    )
     record = json.loads(path.read_text(encoding="utf-8"))
     if record.get("schema_version") != 1:
         raise ValueError("Query alias map requires schema_version 1")
@@ -1051,7 +1085,10 @@ def _read_preview(
         ref = f"package:{record['id']}"
         bundle = package_reader.read(ref)
         view = bundle.view()
-        core, _, _ = indexed_skill(record, {**view, "authority": "package"}, bundle.content)
+        core, _, _ = indexed_skill(
+            record, {**view, "authority": "package"}, bundle.content,
+            snapshot=bundle._skill_snapshot,
+        )
         data = bundle.content[core]
         if package_skills:
             data, _ = skill_procedure(core, data)
@@ -1093,7 +1130,7 @@ def _ranked_source_mismatch(document: Document, preview: _ReadPreview) -> str | 
 
 def _decision_links(
     hit: dict, document: Document, preview: _ReadPreview | None, tokens: list[str],
-    query_backend: str | None,
+    query_backend: str | None, reader,
 ) -> str | None:
     """Attach verified links, or return a public reason for withholding them."""
     from .decision_cards import DecisionSource
@@ -1106,8 +1143,12 @@ def _decision_links(
         return "Source changed after ranking; repeat Find"
 
     if query_backend and source.kind == "skill" and source.ref.startswith("checkout:"):
-        registration = skill_registrations(document.root).get(document.identity)
-        if registration is None or registration[0] / "SKILL.md" != document.root / document.path:
+        root = document.root
+        if _is_installed_library(root, installed_skill_root()):
+            root = _package_files(root)
+        registrations = reader._checkout_registrations if reader else skill_registrations
+        registration = registrations(root).get(document.identity)
+        if registration is None or registration[0] / "SKILL.md" != root / document.path:
             return "Skill registration changed after ranking; repeat Find"
         backend = registration[1]
         if backend is None:
@@ -1149,6 +1190,7 @@ class FindSource(NamedTuple):
 
     rank: Callable[[], RankedMatches]
     project: Callable[[list[str], dict[str, tuple[str, ...]], int, list[RankedMatch]], dict]
+    ripgrep: Callable[[Callable[[], float]], dict] | None = None
 
 
 def rank(
@@ -1258,6 +1300,7 @@ def _complete_find(result, warnings):
 def _project_hits(
     corpus, scored, query_tokens, *, explain, pin_material, render,
     decision_cards=False, query_backend=None, unreadable_hits=None, coordinates=None,
+    match_offsets=None,
 ):
     readers: dict = {}
     for value, _, position, detail in scored:
@@ -1292,10 +1335,24 @@ def _project_hits(
                     view.update(id=document.package_record["id"], authority="package")
                 if pin_material:
                     view.update(preview.session_pin())
+                    if match_offsets is not None:
+                        from ._ripgrep import match_read_start
+
+                        # An unmappable offset only drops the read hint; the hit stays.
+                        try:
+                            path = preview.body_resource
+                            material, _ = skill_procedure(path, preview.bundle.content[path])
+                            start = match_read_start(document.fields["body"], material,
+                                                     match_offsets[position])
+                        except (ValueError, KeyError, OSError, TypeError):
+                            start = None
+                        if start is not None:
+                            view["match_read_start"] = start
             if decision_cards:
                 try:
                     reason = mismatch or _decision_links(
                         view, document, preview, query_tokens, query_backend,
+                        readers.get(document.root),
                     )
                 except (ValueError, KeyError, OSError, TypeError):
                     reason = _DECISION_SOURCE_UNAVAILABLE
@@ -1332,7 +1389,7 @@ def _find_result(query, corpus, query_tokens, applied, matched, items, *,
             "and bodies; not a learned ranking or a claim that material applies.",
             "A match is textual. Read the cited state, applicability and "
             "limitations before relying on an entry.",
-            "Paths are corpus-relative. Use read/resource for a pinned revision.",
+            "Paths are corpus-relative. Use read_args as given for pinned reads.",
         ],
     }
     if applied:
@@ -1364,14 +1421,30 @@ def _ranked_find_source(query, corpus, limit, ranking_policy, project) -> FindSo
 
 
 def pinned_find_source(query, corpus, *, limit, explain, ranking_policy, render=None) -> FindSource:
-    def project(query_tokens, applied, matched, selected, warnings):
+    def project(query_tokens, applied, matched, selected, warnings, *, match_offsets=None):
         items = list(_project_hits(corpus, selected, query_tokens, explain=explain,
-                                   pin_material=True, render=render))
+                                   pin_material=True, render=render, match_offsets=match_offsets))
         result = _find_result(query, corpus, query_tokens, applied, matched, items,
                               pin_material=True, ranking_policy=ranking_policy)
         return _complete_find(result, warnings)
 
-    return _ranked_find_source(query, corpus, limit, ranking_policy, project)
+    def ripgrep(remaining_time):
+        from ._ripgrep import matching_positions
+
+        positions = matching_positions(query, corpus.documents, remaining_time)
+        offsets = dict(positions[:limit])
+        rows = [(0, 0, index, {}) for index in offsets]
+        result = project([], {}, len(positions), rows, [], match_offsets=offsets)
+        for item in result["items"]:
+            item.pop("score", None)
+        result["truncated"] = len(positions) > limit
+        result["limitations"][0] = (
+            "Case-insensitive literal matches in searchable body fields, in corpus order."
+        )
+        return result
+
+    source = _ranked_find_source(query, corpus, limit, ranking_policy, project)
+    return source._replace(ripgrep=ripgrep)
 
 
 def find(

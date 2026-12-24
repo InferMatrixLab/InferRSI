@@ -12,11 +12,21 @@ delivers Knowledge context where the workflow calls for it.
 - [`preparation.py`](preparation.py) exposes `PreparationService` to validate a
   frozen protocol and pin its resources. [`assessment.py`](assessment.py)
   exposes `AssessmentService` to assess fixed retained evidence offline.
-- [`external/`](external/) reads public-suite task packages (Φ-Bench first) and
-  judges their graders' output; Apps runs them with `inferrsi benchmarks external`.
+- [`external/`](external/) reads [Φ-Bench](external/phibench.py) and
+  [OpenRSI](external/openrsi.py) task packages and judges their graders' output;
+  Apps runs them with `inferrsi benchmarks external`. For
+  [RSIBench-Infra Lite](external/rsibench_infra.py), Apps only lists tasks and
+  previews configurations. The Python reader checks existing trial files offline.
   See [public benchmarks](../../../docs/benchmarks/public-benchmarks.md).
+- [`paired_agent/`](paired_agent/) checks [offline paired comparisons](../../../docs/benchmarks/paired-agent-protocol.md)
+  of native tools and optional knowledge lookup. It accepts recorded observations only.
 - [`metrics.py`](metrics.py) reads and validates trial metrics. Task packages
   supply their own workload semantics and correctness rules.
+- [`validators/ranking.py`](validators/ranking.py) compares top-K recommendation lists
+  on fully run test splits with a frozen reference. The campaign plan gives each split
+  one gating metric and a relative loss bound, and no split may lose more than its bound.
+  The verdict uses the measured scores only. The report's `quality_passed` is `true`,
+  `false`, or `null` when evidence is missing or invalid.
 - [`video_quality.py`](video_quality.py) and
   [`video_quality_sequential.py`](video_quality_sequential.py) execute fixed-target
   VBench recipes through an injected Harness launcher. The
@@ -33,6 +43,11 @@ delivers Knowledge context where the workflow calls for it.
   and descriptive scoring rules for two paired Analyzer `AnalysisPolicy` arms
   over normalized `compare_manifest` replay facts
   (`inferrsi benchmarks analyzer-compare`).
+- [`analyzer_evolution.py`](analyzer_evolution.py) holds pure CPU evolution
+  rules (disjoint dev/held-out suite validation, proposal envelope verification,
+  development selection, mandatory rerun agreement, deterministic coordinate
+  control, and single-use held-out gate) for P2 Analyzer rule iteration
+  (`inferrsi benchmarks analyzer-evolve`).
 
 ## Add an engineering task
 

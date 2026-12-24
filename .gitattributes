@@ -2,7 +2,7 @@
 .git_archival.txt export-subst
 
 # Preserve recorded evidence and historical validator bytes across checkouts.
-/evidence/** -text
+/trace/evidence/** -text
 /tests/fixtures/legacy/** -text
 /tests/fixtures/atomic-reader/** -text whitespace=-blank-at-eof
 # Migrated task paragraphs and YAML headers retain their original LF separators.
@@ -14,8 +14,8 @@
 /tests/fixtures/optimization-session/pre-recovery-closure-session/** -text whitespace=cr-at-eol
 /tests/fixtures/optimization-session/pre-target-review-session/** -text
 # Reusable guidance is editable text, not a frozen evidence bundle.
-/evidence/README.md text eol=lf
-/evidence/_template/** text eol=lf
+/trace/evidence/README.md text eol=lf
+/trace/evidence/_template/** text eol=lf
 
 /src/inferrsi/knowledge/atoms/casebooks/* -text
 /src/inferrsi/knowledge/atoms/workflows/** -text
@@ -35,6 +35,5 @@
 /plugins/inferrsi-dsh/vendor/yaml.cjs linguist-generated=true linguist-vendored=true
 
 # Keep held historical originals out of newly exported source archives.
-/src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-operator-profiling/SKILL.md export-ignore
 /src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-operator-tuning/SKILL.md export-ignore
 /src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascendc-tiling-design/SKILL.md export-ignore

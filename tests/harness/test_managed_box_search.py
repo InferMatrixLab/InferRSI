@@ -353,7 +353,7 @@ def test_runtime_box_source_scope_cannot_be_declared_as_companion_tests():
 
 
 def test_compound_profile_cli_enrollment(tmp_path):
-    from inferrsi.apps.cli import _box_search_profile
+    from inferrsi.apps.cli import box_search_profile
 
     payload = dict(
         id="fixture", qualification="cpu", device="cpu", conditions_digest="conditions",
@@ -364,7 +364,7 @@ def test_compound_profile_cli_enrollment(tmp_path):
     )
     path = tmp_path / "profile.json"
     atomic_write_json(path, payload)
-    profile = _box_search_profile(path)
+    profile = box_search_profile._box_search_profile(path)
     assert profile.runtime_modules == (
         box_search.EnrolledModule("engine", "engine.py", ("predict",)),
     )
@@ -372,11 +372,15 @@ def test_compound_profile_cli_enrollment(tmp_path):
     assert legacy_fields.pop("worker_check_evidence") is False
     assert legacy_fields.pop("round_qualification") is None
     assert legacy_fields.pop("native_serve") is None
+    assert legacy_fields.pop("rebuild") == ()
+    assert legacy_fields.pop("sizes") is None
+    assert legacy_fields.pop("release_old") is False
+    assert legacy_fields.pop("drain_seconds") is None
     assert profile.registration == "sha256:" + source_hash(encode(legacy_fields).decode("ascii"))
     atomic_write_json(path, asdict(profile))
-    assert _box_search_profile(path).registration == profile.registration
+    assert box_search_profile._box_search_profile(path).registration == profile.registration
     atomic_write_json(path, {**payload, "worker_check_evidence": True})
-    worker_profile = _box_search_profile(path)
+    worker_profile = box_search_profile._box_search_profile(path)
     assert worker_profile.worker_check_evidence is True
     assert worker_profile.registration != profile.registration
     for overrides in (
@@ -388,7 +392,57 @@ def test_compound_profile_cli_enrollment(tmp_path):
     ):
         atomic_write_json(path, {**payload, **overrides})
         with pytest.raises(ValueError):
-            _box_search_profile(path)
+            box_search_profile._box_search_profile(path)
+
+
+def test_compound_native_serve_rejects_non_worker_roles():
+    """Enforce worker-only module roles for native_serve across compound profile and local spec."""
+    common = dict(
+        device="cpu", conditions_digest="conditions", protocol_digest="protocol",
+        workload="generate", workload_input={"prompt": "sample"},
+        reset_items=("requests",), warmup_requests=0, participant="worker",
+    )
+    native_serve = {"model": "fixture"}
+    worker_mod = EnrolledModule("engine", "engine.py", ("predict",), role="worker")
+    expected_error = "native_http control_plane only supports worker role modules"
+
+    def make_profile(modules, *, native=None, worker_check_evidence=False):
+        return CompoundBoxSearchProfile(
+            id="fixture", qualification="cpu", modules=modules,
+            worker_check_evidence=worker_check_evidence, native_serve=native, **common,
+        )
+
+    def make_local(modules, *, native=None, worker_check_evidence=False):
+        return box_search.LocalBoxSearchSpec(
+            module=None, module_path=None, targets=(), modules=modules,
+            adapter="native_vllm_serve" if native is not None else "attached_serving",
+            worker_check_evidence=worker_check_evidence, native_serve=native, **common,
+        )
+
+    for role in ("core", "all"):
+        disallowed = EnrolledModule("scoring.ops", "scoring/ops.py", ("adjust",), role=role)
+        for modules in ((disallowed,), (worker_mod, disallowed)):
+            with pytest.raises(ValueError, match=expected_error):
+                make_profile(modules, native=native_serve)
+            with pytest.raises(ValueError, match=expected_error):
+                make_local(modules, native=native_serve)
+            with pytest.raises(ValueError, match="invalid or overlapping enrolled module"):
+                make_profile(modules, native=None)
+            with pytest.raises(ValueError, match="invalid or overlapping enrolled module"):
+                make_local(modules, native=None)
+
+    native_profile = make_profile((worker_mod,), native=native_serve)
+    native_local = make_local((worker_mod,), native=native_serve)
+    assert native_profile.native_serve["control_plane"] == "native_http"
+    assert native_profile.runtime_modules == (worker_mod,)
+    assert native_local.runtime_modules == (worker_mod,)
+
+    attached_profile = make_profile((worker_mod,), native=None, worker_check_evidence=True)
+    attached_local = make_local((worker_mod,), native=None, worker_check_evidence=True)
+    assert attached_profile.native_serve is None
+    assert attached_profile.worker_check_evidence is True
+    assert attached_local.native_serve is None
+    assert attached_local.worker_check_evidence is True
 
 
 @pytest.mark.parametrize("change", [

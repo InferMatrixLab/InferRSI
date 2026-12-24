@@ -2,10 +2,12 @@
 
 When contributing a finding from another project, keep the raw run there.
 For example, correct the affected Record's scope and cite the fixed upstream
-comparison. An ordinary contribution needs no campaign or `evidence/` PR.
+comparison. An ordinary contribution needs no campaign or `trace/evidence/` PR.
 Keep dashboard capture local. Sharing a selected round or redacted run
 requires specific consent and review. A formal archive needs its own
 authorization and complete trial index, including unsuccessful attempts.
+For this checkout, use `trace/evidence/` where a retained Skill names the
+repository's former `evidence/` tree. Use historical paths at their pinned revision.
 
 When the requested deliverable includes an optimization dashboard or a
 replayable campaign trace, record the research as the work happens. Preserve
@@ -59,6 +61,14 @@ unsupported or unavailable translations in their original language.
 
 #### For managed rounds
 
+For project and benchmark sessions, share the local `trace/dashboard.html`
+link with the user when the CLI reports it at start or final. If a refresh
+failed, say that the snapshot may be stale. Record actual choices with
+`--strategy`, `--alternative` and `--selection-reason` when the round command
+supports those flags. A search hit alone does not establish use. Keep the
+trace private and obtain approval before sharing even the counts in
+`trace/feedback.json`.
+
 Use `find "<question>" --session <dir>` when the frozen knowledge condition
 allows retrieval. Find records the returned hits. Follow the selected hit's
 scoped `read` command to receive the material and its delivery receipt. Use a
@@ -68,9 +78,18 @@ and search. Each receipt covers the bytes returned on that page. Read all
 needed pages before treating a file as fully received.
 
 For an AB/BA project or a packaged benchmark, pass the used read's
-`reference.path` with `session round --knowledge-ref`. A service-reuse
-attempt retains prepared contexts automatically. If a passage influences
-the candidate or check, explain the choice in `--hypothesis` and append
+`reference.path` with `session round --knowledge-ref`.
+
+With a per-attempt service instance, InferRSI retains prepared contexts
+automatically. Citations are optional. To cite a local Read, pass its
+`reference.path` with `--knowledge-ref`. The Read must match this session
+and the current reference epoch. In staged campaigns, it must also match
+the current evaluation stage. Find, external and stale receipts do not
+qualify. Each attempt records its own citations. To reuse a valid receipt
+on a retry, pass its path again with `--knowledge-ref`.
+
+If a passage influences the candidate or check, explain the choice in
+`--hypothesis` and append
 `[use REF | EXACT SOURCE EXCERPT]` on one line, with the read result's
 material `ref` and a verbatim excerpt. When the read had no effect on the
 choice, record the reason alone.

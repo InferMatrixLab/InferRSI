@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 
@@ -25,6 +26,48 @@ def commit(ref: str) -> str:
     return git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
 
 
+def _merge_ref(tip: str) -> str:
+    """Bind HEAD to the run's simulated merge, independently of its parents."""
+    ref = os.getenv("GITHUB_REF", "")
+    match = re.fullmatch(r"refs/pull/([1-9][0-9]*)/merge", ref)
+    if not (
+        match
+        and os.getenv("GITHUB_ACTIONS") == "true"
+        and os.getenv("GITHUB_EVENT_NAME") == "pull_request"
+        and os.getenv("GITHUB_BASE_REF") == "main"
+    ):
+        raise Unchecked(f"{tip}: cannot verify the pull_request merge for main")
+    # actions/checkout fetches +<GITHUB_SHA>:refs/remotes/pull/<number>/merge.
+    tracking = f"refs/remotes/pull/{match[1]}/merge"
+    if git("show-ref", "--verify", "--hash", tracking).decode().strip() != tip:
+        raise Unchecked(f"{tracking} does not point to {tip}")
+    return ref
+
+
+def _ready_revisions(tip: str) -> dict[str, str]:
+    parents = git("show", "-s", "--format=%P", tip).decode().split()
+    base_sha = os.getenv("PR_BASE_SHA", "")
+    head_sha = os.getenv("PR_HEAD_SHA", "")
+    if (
+        len(parents) != 2 or parents[1] != head_sha or parents[0] == parents[1]
+        or not re.fullmatch(r"[0-9a-f]{40}", base_sha)
+        or base_sha in {"0" * 40, head_sha, tip}
+    ):
+        raise Unchecked(
+            f"{tip}: expected ordered event parents {[base_sha, head_sha]}, got {parents}"
+        )
+    if os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("GITHUB_SHA") != tip:
+        raise Unchecked(f"{tip}: checkout does not match GITHUB_SHA")
+    commit(parents[1])
+    refs = {"base": parents[0], "pr_head": parents[1], "head": tip}
+    if parents[0] == base_sha:
+        return {"mode": "ready", **refs}
+    return {
+        "mode": "ready-merge", "merge_ref": _merge_ref(tip), **refs,
+        "event_base": base_sha, "event_base_status": "unchecked",
+    }
+
+
 def revisions(
     base: str | None, head: str, *, ready: bool, expected_base: str | None
 ) -> dict[str, str]:
@@ -33,12 +76,7 @@ def revisions(
     if ready:
         if (base, head, expected_base) != ("HEAD^1", "HEAD", None):
             raise Unchecked("Ready requires --base HEAD^1 --head HEAD and event SHAs")
-        parents = git("show", "-s", "--format=%P", tip).decode().split()
-        event = [os.getenv("PR_BASE_SHA"), os.getenv("PR_HEAD_SHA")]
-        if len(parents) != 2 or parents != event:
-            raise Unchecked(f"{tip}: expected ordered event parents {event}, got {parents}")
-        commit(parents[1])
-        return {"mode": "ready", "base": parents[0], "pr_head": parents[1], "head": tip}
+        return _ready_revisions(tip)
     if base is None:
         if expected_base is not None:
             raise Unchecked("--expected-base requires --base")

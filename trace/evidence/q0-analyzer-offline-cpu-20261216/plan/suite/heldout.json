@@ -1,0 +1,356 @@
+{
+  "cases": [
+    {
+      "bindings_sha256": "611c89114d10c6d4fcc8608da70428df6f8690142511e9cecd1434a7aaa72fc2",
+      "directory": "cases/hold-h1-01-vae-decode-dominant",
+      "expected_hotspots": [
+        "vae_conv_decode"
+      ],
+      "expected_status": "available",
+      "id": "hold-h1-01-vae-decode-dominant",
+      "label_author": "fake0fan",
+      "label_source": "synthetic_injected_cause",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "6cdd18a9eac39b6eb8e184ff210f3a0113b522bb72f85776658a6c26f3538c1f",
+      "rationale": "[H1-cross-modality-dominant] Cross-modality image VAE decode dominant (~61% share), zero regressions.",
+      "raw_sha256": {
+        "capture-hold-h1-01-vae-decode-dominant-base-0": "0cf4141392164666c280337db4aedf4cd0cb3a1d1f306e66be500b022a3dc363",
+        "capture-hold-h1-01-vae-decode-dominant-base-1": "961eaba5e337897395cb48a8afcfea2d61a01ee2d3331bbaf1166bf64bb1f7aa",
+        "capture-hold-h1-01-vae-decode-dominant-base-2": "25f0c6e089a1e4e83c730cb3eb202af5ed4e2fe02f0f8f8e720e9179a631ceb9",
+        "capture-hold-h1-01-vae-decode-dominant-base-3": "f591800e33172bd2fcbb107898d4f56a6697fb10f9b574fbcac3c767187a9ff6",
+        "capture-hold-h1-01-vae-decode-dominant-base-4": "76985b3a6d5e27fafa778866178c42c913c2b59b812f2d36f4a03886f31d414a",
+        "capture-hold-h1-01-vae-decode-dominant-base-5": "66f43c72e1c78e1f6fbf145bf1b01465e7d8c6425ffac1bf031fa7f8befb0d5b",
+        "capture-hold-h1-01-vae-decode-dominant-candidate-0": "2bedfa5d99cfa5304ebfc76f1954091ed4a6fb010e477d02a8bce3e51590af4f",
+        "capture-hold-h1-01-vae-decode-dominant-candidate-1": "5fb5d2bb716b5bbe684a5ae87f4ae43fa7bcd44ef06a5d7a68a13342b49f55f1",
+        "capture-hold-h1-01-vae-decode-dominant-candidate-2": "ecb2ce1772d0a0fb38cef9393d33c34b39228f68702f2cd7647eff381ca69171",
+        "capture-hold-h1-01-vae-decode-dominant-candidate-3": "8306492f7a7f716d88ca9d1c94a7305f4ebdcdf161fdef87dae7d1a9d37a200b",
+        "capture-hold-h1-01-vae-decode-dominant-candidate-4": "62f7e048fafbcc749e1d1f0c5cb501a5da64380657dcfd3b9dfc06638debac13",
+        "capture-hold-h1-01-vae-decode-dominant-candidate-5": "ccb75cc30153e7ad5f8081d306168557773e9a9c0ef921250c32c7e6cf231d23"
+      },
+      "split": "heldout"
+    },
+    {
+      "bindings_sha256": "075fd65f7ea27ac91ef08b87df32724373cba0dcca9a155a23d99a58f187f51f",
+      "directory": "cases/hold-h1-02-dit-cross-attn-dominant",
+      "expected_hotspots": [
+        "dit_cross_attn"
+      ],
+      "expected_status": "available",
+      "id": "hold-h1-02-dit-cross-attn-dominant",
+      "label_author": "fake0fan",
+      "label_source": "synthetic_injected_cause",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "ebd84b9329ade454f90a4904bebf49e473853007f955dfa1a8079231ddd926e7",
+      "rationale": "[H1-cross-modality-dominant] 4-stage DiT denoise step with dominant cross-attention (~53% share), zero regressions.",
+      "raw_sha256": {
+        "capture-hold-h1-02-dit-cross-attn-dominant-base-0": "dbc3419939e8ed6b0fc46899d4f14ed58036e03b5b5cd72ac8a7139d1942e152",
+        "capture-hold-h1-02-dit-cross-attn-dominant-base-1": "ef8292edf1f45947b52378a6923995df41a5034d417f9ea1bf43120accc73c03",
+        "capture-hold-h1-02-dit-cross-attn-dominant-base-2": "4e9c3bb44b98cf2d76f3d009361853f0dd6e3e44cae772668f2202773c39bb97",
+        "capture-hold-h1-02-dit-cross-attn-dominant-base-3": "8f4a9adf90d202d32db408662ec615ee1c9aa548bcead15971f0a4704fa7b3ad",
+        "capture-hold-h1-02-dit-cross-attn-dominant-base-4": "27be8fc9cfba0c6b0b338c00739e927aead408775d3a6b09cd4728e8defe5fae",
+        "capture-hold-h1-02-dit-cross-attn-dominant-base-5": "95c9d626268198bd35ffebaef579c0efc96d93cad7407513a804bc71c9362ba4",
+        "capture-hold-h1-02-dit-cross-attn-dominant-base-6": "9954f46bbf904d77e6197ffc0aa8dda22e8049ef554c13bf3bda087f444f8db9",
+        "capture-hold-h1-02-dit-cross-attn-dominant-base-7": "5f5d98675c1b0b767bad2e872597dcd7a06708448c821485e998eb76c9f0f4bc",
+        "capture-hold-h1-02-dit-cross-attn-dominant-candidate-0": "121714fd4183fa17c5e41d5e7424c770233b41ed366302181b1fa93c8c827ef6",
+        "capture-hold-h1-02-dit-cross-attn-dominant-candidate-1": "d2eee286bb9bd6fc6cfa0019b5d7cf0c6d2a71f69af8b14f92eba329e3bb19c6",
+        "capture-hold-h1-02-dit-cross-attn-dominant-candidate-2": "89337fce9d0a554b4fbd20ac59bca0100ea2a3482cda6473b3973542cb3bf441",
+        "capture-hold-h1-02-dit-cross-attn-dominant-candidate-3": "02fcc41564a38947f9ca7613b2eb7b90b250e68deb6c9ccbfb1f80a60e685129",
+        "capture-hold-h1-02-dit-cross-attn-dominant-candidate-4": "6f347a6eebfca85496de7ad1565757978616495d7e43c099c520d38ecc5618d6",
+        "capture-hold-h1-02-dit-cross-attn-dominant-candidate-5": "2e900461e36a402f9a4e9d558c488f4e421c8389fc3b76946ed02f79e93bcdf2",
+        "capture-hold-h1-02-dit-cross-attn-dominant-candidate-6": "75bef4ccf86a14695bf1be1a5d05b7bd965bd4799b315546cb694b62ca9e95ff",
+        "capture-hold-h1-02-dit-cross-attn-dominant-candidate-7": "cf401101d37ad7e520ac7418ac282b4e09a80236ed8a9b1c4ad038eb40ba4ca1"
+      },
+      "split": "heldout"
+    },
+    {
+      "bindings_sha256": "dcf68796497300a5f20332244381021d954cd35a98720f028f9aa7b2d6149cb7",
+      "directory": "cases/hold-h2-01-cond-copy-regression-strong",
+      "expected_hotspots": [
+        "cond_host_copy"
+      ],
+      "expected_status": "available",
+      "id": "hold-h2-01-cond-copy-regression-strong",
+      "label_author": "fake0fan",
+      "label_source": "synthetic_injected_cause",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "51c19cfc7c18c9e7827ea7a1c85d551f2c1a08d5ed286944165db0cd5db53f0a",
+      "rationale": "[H2-cross-modality-regression] Injected confirmed regression in cond_host_copy (520->2480 us) while dit_ffn_block improved (4900->2850 us).",
+      "raw_sha256": {
+        "capture-hold-h2-01-cond-copy-regression-strong-base-0": "250f57ca73d5532435e6624019129ad1fdeeef32f469c4357e53f1fe1f42008a",
+        "capture-hold-h2-01-cond-copy-regression-strong-base-1": "805e446f58611c6c06c2743b821cd44ebf06fec5e442f4b2a6b4d5ba8b62569c",
+        "capture-hold-h2-01-cond-copy-regression-strong-base-2": "4b48a00d94a0a28b91bd641fdcec9700f8b96071014dc7190b47de6fb567dd09",
+        "capture-hold-h2-01-cond-copy-regression-strong-base-3": "8f93dbe1ccac01f3be511fe303bdf2243adbb8a99661aacdaa6bda64d1f56d63",
+        "capture-hold-h2-01-cond-copy-regression-strong-base-4": "4e05378630044c18428e00255b0a464a7d16ab0c613e07fe05134d429207df2f",
+        "capture-hold-h2-01-cond-copy-regression-strong-base-5": "703e9950118beb40c9b8047e5bea92437f8bf92b1575b214615e30bbd0ad18f9",
+        "capture-hold-h2-01-cond-copy-regression-strong-candidate-0": "5a5be0b7be8d9897b7c3464c2aacdb81ab8c1864b5f2c042761a651a8551df09",
+        "capture-hold-h2-01-cond-copy-regression-strong-candidate-1": "1069f51b8188c4da9cd87a3f8b387129d298025459738b65c15a322c45c66ef1",
+        "capture-hold-h2-01-cond-copy-regression-strong-candidate-2": "651a68983de4f74a74935bcd8f9f45baf1f0db618c6112fda2f3e4afb277fafc",
+        "capture-hold-h2-01-cond-copy-regression-strong-candidate-3": "38a84af0f679c62e5a9ad50e43fb3d47cbff0cdfedbe7fe3554e018f3d1a958c",
+        "capture-hold-h2-01-cond-copy-regression-strong-candidate-4": "aabcf8dbdd7a1bc93c14856d213a3f28fc009a5cbbb1f3a746389a06bbdd8414",
+        "capture-hold-h2-01-cond-copy-regression-strong-candidate-5": "57d8db4481808d86e403b6756c1a0d7b4cfa2bbb38782bc9b27fa7f8f765b4be"
+      },
+      "split": "heldout"
+    },
+    {
+      "bindings_sha256": "d83496f7b921510fda3416bd4b717970aa4c3b971f94e9ab59bb91321bdd91cf",
+      "directory": "cases/hold-h2-02-hccl-allgather-regression-medium",
+      "expected_hotspots": [
+        "hccl_allgather"
+      ],
+      "expected_status": "available",
+      "id": "hold-h2-02-hccl-allgather-regression-medium",
+      "label_author": "fake0fan",
+      "label_source": "synthetic_injected_cause",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "d772b206f29aa84b826b596fd6922400980d3f573c46c5511c030923e34ae7a7",
+      "rationale": "[H2-cross-modality-regression] Injected confirmed regression in hccl_allgather (650->2420 us) while mla_core improved (4700->2950 us).",
+      "raw_sha256": {
+        "capture-hold-h2-02-hccl-allgather-regression-medium-base-0": "091c5bf58ed97cc77ab7b0aff88b4bf5f51420020ac882591b95dd395ab1028f",
+        "capture-hold-h2-02-hccl-allgather-regression-medium-base-1": "5d87b7e3142d57403f6150c577a18a2ad966374150f83ca4e10cb7048dbe96e9",
+        "capture-hold-h2-02-hccl-allgather-regression-medium-base-2": "20580e602885ad600b9fc4d15656aa932aa73b72004ed94dbb4730f1821e14eb",
+        "capture-hold-h2-02-hccl-allgather-regression-medium-base-3": "2443ce9481a8c894660788799759f4a678ee6f9397947c23df05b119bdc7a626",
+        "capture-hold-h2-02-hccl-allgather-regression-medium-base-4": "9886c3bffa292c1dcc0da7637022e3a34fba02c91c5b77735ba5bbf1e15a3d29",
+        "capture-hold-h2-02-hccl-allgather-regression-medium-base-5": "2d922d1dd68c28927e5542a2acf9bf1d9399e8a34ad592941eefb30915318011",
+        "capture-hold-h2-02-hccl-allgather-regression-medium-base-6": "bd2b515ec032aea09ec379c5d33eae63f306a26c92e3942c875455b76ff56bef",
+        "capture-hold-h2-02-hccl-allgather-regression-medium-base-7": "243768d775a6d8dadd3c5e68246c7e2d40fdc587d5ab2f0bc22be2c4f4bdb2f7",
+        "capture-hold-h2-02-hccl-allgather-regression-medium-candidate-0": "74f06ff2de44a4055e6d8dae8d9d8d00263b691ad37f28939e613cd800e7f116",
+        "capture-hold-h2-02-hccl-allgather-regression-medium-candidate-1": "2be1a611bae2dc659ecb5febdf498d572cd49a444183ae7fa306c2b8f08607cc",
+        "capture-hold-h2-02-hccl-allgather-regression-medium-candidate-2": "c1ca047715a3ec6109c078265f7678b983c1fbb65ff7e9510ae57f93783ea1ff",
+        "capture-hold-h2-02-hccl-allgather-regression-medium-candidate-3": "c012cbc4e6115d953504e3391c473c863e7cf690b40e806a389c4d884da04da3",
+        "capture-hold-h2-02-hccl-allgather-regression-medium-candidate-4": "252e9bfe867d853f7d29d2fdf97c1c9f293e815e1e513db1b5ddd3f28391c54c",
+        "capture-hold-h2-02-hccl-allgather-regression-medium-candidate-5": "c0773c24b5df213712358ab8a7082665d5bbc1d8eb299bf75b9e49595a50f2f4",
+        "capture-hold-h2-02-hccl-allgather-regression-medium-candidate-6": "fb2fe6ec83cfe76350eef8af45e8fa6f28d548b97297f15ae19af7e2dfd6dc05",
+        "capture-hold-h2-02-hccl-allgather-regression-medium-candidate-7": "4ea50f8dc98583f11f4101b736d8e5661a05eaa59457a4037bc9ef4e41790191"
+      },
+      "split": "heldout"
+    },
+    {
+      "bindings_sha256": "ea1b543768ef4fb9339a2ff6a43017c6e016ef2e0056429d99da532997b38060",
+      "directory": "cases/hold-h2-03-fp32-norm-cast-regression-tight",
+      "expected_hotspots": [
+        "fp32_norm_cast"
+      ],
+      "expected_status": "available",
+      "id": "hold-h2-03-fp32-norm-cast-regression-tight",
+      "label_author": "fake0fan",
+      "label_source": "synthetic_injected_cause",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "ab30a1a14f10aa77598d4b14ca17ef8615b07c41a2f6361eb9d97f15bb11b6c4",
+      "rationale": "[H2-cross-modality-regression] Tight-margin cross-modality confirmed regression in fp32_norm_cast (480->2120 us) while proj_gemm improved (4600->2960 us).",
+      "raw_sha256": {
+        "capture-hold-h2-03-fp32-norm-cast-regression-tight-base-0": "53ec305b11548362d072974da1a94ea9b5731d4d3a99a33f6f383c47b63e9965",
+        "capture-hold-h2-03-fp32-norm-cast-regression-tight-base-1": "6747e33fbbbedb4c23cdaefefba1d0c9459ef0f32bd63c7f4b169aea3b9979c4",
+        "capture-hold-h2-03-fp32-norm-cast-regression-tight-base-2": "1c123d740d2e7f3f5169ba968ffa9ae8b3ff7af18262c9201b6782287a45e117",
+        "capture-hold-h2-03-fp32-norm-cast-regression-tight-base-3": "825250db929e8b9b1e9de07f2545d8178c056f83bcf06ac8b5057000d7b89862",
+        "capture-hold-h2-03-fp32-norm-cast-regression-tight-base-4": "93225537e28b3adfd222ff52ed87fa422a86ad1126535eba3fe39f73cbe3c386",
+        "capture-hold-h2-03-fp32-norm-cast-regression-tight-base-5": "fdd87bb34afd0e0d3ef9094221fbfd93f5bcb22e65ef1c029784bc1a151aea51",
+        "capture-hold-h2-03-fp32-norm-cast-regression-tight-candidate-0": "36107afac1974101416b8ffbf2b24797a0977859e93834734c95efad2991e85f",
+        "capture-hold-h2-03-fp32-norm-cast-regression-tight-candidate-1": "aab31cc41442bbf8aaded55ef7d61d0d3dff2220e44033f21e1c67f1dff09e2b",
+        "capture-hold-h2-03-fp32-norm-cast-regression-tight-candidate-2": "6ce9d3b5c15781141c14f3b1bfed99b05673abb269822046f637425dbb871dc8",
+        "capture-hold-h2-03-fp32-norm-cast-regression-tight-candidate-3": "62c3ba0cc05730aa5a027c52d0bcaf4f35b72da4086a3a89d74da209c5ef3d02",
+        "capture-hold-h2-03-fp32-norm-cast-regression-tight-candidate-4": "45c8ef09c31e3aba78bcca128ef3aabcb4f13305d0c79f4cea28ac4501bf8cbc",
+        "capture-hold-h2-03-fp32-norm-cast-regression-tight-candidate-5": "909de02c841a4486020162a60d24cc55391801cd417a6bb4135babbb9e668c39"
+      },
+      "split": "heldout"
+    },
+    {
+      "bindings_sha256": "f4ccb919f78fd6a006c6b1e88a5caa39b20dabbc613903d32f04eddafcc764bc",
+      "directory": "cases/hold-h2-04-codec-sync-regression-5stage",
+      "expected_hotspots": [
+        "codec_d2h_sync"
+      ],
+      "expected_status": "available",
+      "id": "hold-h2-04-codec-sync-regression-5stage",
+      "label_author": "fake0fan",
+      "label_source": "synthetic_injected_cause",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "70ac409f4caacdd1fc0d1c254ca8bde37f62345ce3329d8f91c9b41ac1154fdb",
+      "rationale": "[H2-cross-modality-regression] 5-stage TTS/Omni audio pipeline with confirmed codec_d2h_sync regression (410->2180 us) while acoustic_decoder improved (4350->2620 us).",
+      "raw_sha256": {
+        "capture-hold-h2-04-codec-sync-regression-5stage-base-0": "755f8368f1c326e840b6852095d9fb0b3b9dc5dc55378c6545aa4d324f3fe52d",
+        "capture-hold-h2-04-codec-sync-regression-5stage-base-1": "98e4727795d7dfa73f8b44b1729e0d17d7e18cf09f32a252906c30a3655d02f1",
+        "capture-hold-h2-04-codec-sync-regression-5stage-base-2": "cd21ae1368b4d172571f0920e870731ca66424be9603495be121fc82eda5788c",
+        "capture-hold-h2-04-codec-sync-regression-5stage-base-3": "7240b3a8806e8166641f5f5ed13cb66523ff13b79df0779583910fccddb7c61f",
+        "capture-hold-h2-04-codec-sync-regression-5stage-base-4": "fe130c9ee71251768e9aaae2cbeccd99005a0eac6be1b3f79aa6195c9eada39f",
+        "capture-hold-h2-04-codec-sync-regression-5stage-base-5": "413921ae6d9037e2029aff3c7d594264283f7f95d1d72c8ebb25f11fe3651437",
+        "capture-hold-h2-04-codec-sync-regression-5stage-base-6": "42eea97356f13378d7b23758f2b2f29be67a235cb489a2a8b7149af603b4803b",
+        "capture-hold-h2-04-codec-sync-regression-5stage-base-7": "943c14a22a45ca4b0a24ab99cbcd48ac44f837eb81a24033eb6eccc9b8bff029",
+        "capture-hold-h2-04-codec-sync-regression-5stage-candidate-0": "168c04e4dd9ff0c69a6f180ceda7570738b6c347a629e962c05aa21cbde7e5ea",
+        "capture-hold-h2-04-codec-sync-regression-5stage-candidate-1": "7daa5791ff7e2eb28495477f6dbfa25466227ba66d542a9df5e5ebe93482108b",
+        "capture-hold-h2-04-codec-sync-regression-5stage-candidate-2": "8292d85c4f422e003fc6050a824e82ad90f18bdabf37f340d63395ae1db6293b",
+        "capture-hold-h2-04-codec-sync-regression-5stage-candidate-3": "f2f8a479eddad0f7d43edac2753a6e58501742dac1694fdbb1baf870e29226dd",
+        "capture-hold-h2-04-codec-sync-regression-5stage-candidate-4": "95cfc543e13064b973e6310aee52fccaefbf5615120ae4e3dda7d22f007cf515",
+        "capture-hold-h2-04-codec-sync-regression-5stage-candidate-5": "217a7853e1affb078418d479d0bbf1cbc2f54eca1be85a6770f8d1aa9d8b3dd1",
+        "capture-hold-h2-04-codec-sync-regression-5stage-candidate-6": "ad9c911c33be77b7beeb39297be9e1701eda7fd44044bb01443a703f937a2e43",
+        "capture-hold-h2-04-codec-sync-regression-5stage-candidate-7": "824074d063a0da4c01078727f00bac98144a252150d890142fad4d513f2a20b7"
+      },
+      "split": "heldout"
+    },
+    {
+      "bindings_sha256": "9bcdb5c5cad30523f1476e5ca95ec915b786926e5a3dad57c480dfb748a405f5",
+      "directory": "cases/hold-h3-01-micro-metadata-regression-trap",
+      "expected_hotspots": [
+        "dit_self_attn"
+      ],
+      "expected_status": "available",
+      "id": "hold-h3-01-micro-metadata-regression-trap",
+      "label_author": "fake0fan",
+      "label_source": "synthetic_injected_cause",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "5f2a4637420cbf1da84cd3ddaf07ca8bb856746b19f9ff70fa9051e905456896",
+      "rationale": "[H3-cross-modality-adversarial] Cross-modality micro-regression trap: metadata_pack regresses 35->215 us (~3.4% share) while dit_self_attn takes 4240 us (~67%).",
+      "raw_sha256": {
+        "capture-hold-h3-01-micro-metadata-regression-trap-base-0": "1d3a5d8fb139694d568e2d792b77e9fe0e695bba5a9efc3b13e13e9d6cc3401a",
+        "capture-hold-h3-01-micro-metadata-regression-trap-base-1": "909cb8bef2914c4fd19f50085b84dbf02d7a22d665e79b97b089275039511e0b",
+        "capture-hold-h3-01-micro-metadata-regression-trap-base-2": "831b085e5729a5837fbe2243eac0046d3f3750df655976857f9a9b8e20116f48",
+        "capture-hold-h3-01-micro-metadata-regression-trap-base-3": "5be411d207c54d0dc719aa77f7e9cfcc8108b49e985148dd0c1cda0c005beb6f",
+        "capture-hold-h3-01-micro-metadata-regression-trap-base-4": "47b44cc50f0ca02fdff73b654225213aeb41423d2c2d5ed314893cdd6b877392",
+        "capture-hold-h3-01-micro-metadata-regression-trap-base-5": "2c9845eef4fdbda648e0031e932a23e830ab1c8eb95828447d88994253eed71d",
+        "capture-hold-h3-01-micro-metadata-regression-trap-candidate-0": "73545bda661a9d758f96fea230a2fd2267870136270b87afd222f596b762e2a3",
+        "capture-hold-h3-01-micro-metadata-regression-trap-candidate-1": "41a90003b462fc9de6e5542139ed4916d6e0fd4a72483cdaa048c3d7d5a0bfdc",
+        "capture-hold-h3-01-micro-metadata-regression-trap-candidate-2": "797d3e1f8e169533325d3be989f2dab56c9f10ca17961c1cda2e9895f8328080",
+        "capture-hold-h3-01-micro-metadata-regression-trap-candidate-3": "4b01da0d597ba00bb7803322c27312f66dc31e8b5e1bce5fcf39c54253cad527",
+        "capture-hold-h3-01-micro-metadata-regression-trap-candidate-4": "23a7f64459986f24a916ddf58832ea6299e0dc6c64503cce196958cfceda05bf",
+        "capture-hold-h3-01-micro-metadata-regression-trap-candidate-5": "676e9678e9451894b6624f5523a4bd68d33cb162d65a4b575d7b177da3c8f1d6"
+      },
+      "split": "heldout"
+    },
+    {
+      "bindings_sha256": "116f0f40a2656bd7156264baf0b31e8fc58727a4c6b8c7ca50ad9f6db349c83b",
+      "directory": "cases/hold-h3-02-mild-regression-vs-giant-gemm",
+      "expected_hotspots": [
+        "vision_gemm"
+      ],
+      "expected_status": "available",
+      "id": "hold-h3-02-mild-regression-vs-giant-gemm",
+      "label_author": "fake0fan",
+      "label_source": "synthetic_injected_cause",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "4fe81011f58759c19690172d31042eb41d1a0c0fff92ccc1553cf000ed1a26ec",
+      "rationale": "[H3-cross-modality-adversarial] Cross-modality mild-regression trap: pos_embed_interp increases 720->1010 us (+290 us) while vision_gemm stays 5135 us (~71.5%).",
+      "raw_sha256": {
+        "capture-hold-h3-02-mild-regression-vs-giant-gemm-base-0": "7466ccaa8e65970f0797ac7eae0e3800e80d3cfa656167dbc266e31623665cce",
+        "capture-hold-h3-02-mild-regression-vs-giant-gemm-base-1": "beffb274b913569af0f9394be70751da688f59618f85d1b3f99574e6f6c65517",
+        "capture-hold-h3-02-mild-regression-vs-giant-gemm-base-2": "858fbdd62f9c697dc4c2761e2ef620781aa59a56d4a81137b55c9304d77513d3",
+        "capture-hold-h3-02-mild-regression-vs-giant-gemm-base-3": "826bad86ca70204293e55c0ca83b8a68d5d54c0550c0c9372372def035c1f278",
+        "capture-hold-h3-02-mild-regression-vs-giant-gemm-base-4": "81e11288e5b8dba4303baf958053b72a28074b3675835fed04bd9fc20816ac98",
+        "capture-hold-h3-02-mild-regression-vs-giant-gemm-base-5": "3f63e0752ea829ca96112d9f7877e4b09d5fa09ca47802ef376f843187142ee2",
+        "capture-hold-h3-02-mild-regression-vs-giant-gemm-candidate-0": "8115d0a0700103303bb10858817f65e9ece606acf1d9b005dd06234e161061d5",
+        "capture-hold-h3-02-mild-regression-vs-giant-gemm-candidate-1": "7af75a7936c22cf42f936f9bb7d19e1db015cb8fc37b942b32d29eeef33bb1e0",
+        "capture-hold-h3-02-mild-regression-vs-giant-gemm-candidate-2": "c99722964b5c41a0931c76b96820d53f6905310a5a0f2a509427f313befa398a",
+        "capture-hold-h3-02-mild-regression-vs-giant-gemm-candidate-3": "c2e3a3287a71027c4bc6a0f7cbc0be86da59af998357652369221646d77f4f93",
+        "capture-hold-h3-02-mild-regression-vs-giant-gemm-candidate-4": "8e4068610f6568986949e25c9756c975c7ce4e0b4cab2f13550c0c72c5ef4e45",
+        "capture-hold-h3-02-mild-regression-vs-giant-gemm-candidate-5": "c503f4b30e9d479568d1bd464e095b7a69f3d31b01640536952b1e8737541cde"
+      },
+      "split": "heldout"
+    },
+    {
+      "bindings_sha256": "aaa940ac4060297de31e99b5c5aada496f5aa6bc53d1fd174d8ffd4418abe9ba",
+      "directory": "cases/hold-h3-03-noisy-uncertain-vs-dominant",
+      "expected_hotspots": [
+        "prefill_sdpa"
+      ],
+      "expected_status": "available",
+      "id": "hold-h3-03-noisy-uncertain-vs-dominant",
+      "label_author": "fake0fan",
+      "label_source": "synthetic_injected_cause",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "9f5b9f9155fc8d4478e79fcc4fabea489e9105f81a88e4c06f27e2dc7f89f37a",
+      "rationale": "[H3-cross-modality-adversarial] Underpowered 4-repetition pair yields insufficient_pairs; dominant prefill_sdpa (3905 us) must remain rank #1.",
+      "raw_sha256": {
+        "capture-hold-h3-03-noisy-uncertain-vs-dominant-base-0": "c33dc36cac55f222c0ce0fac09b611e260ee5cac1ecd953e9c60969ad390371a",
+        "capture-hold-h3-03-noisy-uncertain-vs-dominant-base-1": "30bbafe9e894f128def0f1d26649458d02139bb4ab54328fe0526771934bb36d",
+        "capture-hold-h3-03-noisy-uncertain-vs-dominant-base-2": "4fc0cd8b091b71616d7ea2b4999dc4c0a3a764156f986574670bbc73866f32a4",
+        "capture-hold-h3-03-noisy-uncertain-vs-dominant-base-3": "bcd3bfc0d1496ffaad511471cdbb373b3e5d045b950da5f90a458e100dae4e45",
+        "capture-hold-h3-03-noisy-uncertain-vs-dominant-candidate-0": "de021d927b176d625c1957ee738244c171cca5927b7113f2c1a2f7564b0446a6",
+        "capture-hold-h3-03-noisy-uncertain-vs-dominant-candidate-1": "355e06c932e33bf20f032e7e9be035cb159a0ca9bc862ea4ba9fa02d922b8b07",
+        "capture-hold-h3-03-noisy-uncertain-vs-dominant-candidate-2": "03d9d5addd87102cff800fb5be0d04b3fc739841237879e42cea1dadad8bd900",
+        "capture-hold-h3-03-noisy-uncertain-vs-dominant-candidate-3": "aec385a3233097b796049db0c6d53769fc2c8876be56595c79217c284487cb4d"
+      },
+      "split": "heldout"
+    },
+    {
+      "bindings_sha256": "a5622000225b7c518b60dc834ee76da8bc1765642f677891abf3ef373754cf64",
+      "directory": "cases/hold-h4-01-missing-rep",
+      "expected_hotspots": [],
+      "expected_status": "unavailable",
+      "id": "hold-h4-01-missing-rep",
+      "label_author": "fake0fan",
+      "label_source": "synthetic_injected_cause",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "2f1d35963c27ee4fb89d692b48388da74317a572d1ab7e7752103e68a3e69fc3",
+      "rationale": "[H4-unavailable] Held-out missing candidate repetition 5; must fail closed to unavailable.",
+      "raw_sha256": {
+        "capture-hold-h4-01-missing-rep-base-0": "fb7b1154d96865d885bbc978261d40129093441c6135e6cc8a86819f81a772f8",
+        "capture-hold-h4-01-missing-rep-base-1": "c501fff43c59469d05b52eee2d20bd2e49433fdd4e6eb80b247e7fb4b4426832",
+        "capture-hold-h4-01-missing-rep-base-2": "580cebfed4fa0d7e461f1160a09981dca91fe51deba8640f220911a5bf1dd592",
+        "capture-hold-h4-01-missing-rep-base-3": "15b53ea451f7bccbb8de9fca0d773b1a6ac07bd853d81c6a0b2cd34f6b27bebd",
+        "capture-hold-h4-01-missing-rep-base-4": "911efae935681854d93a0475e2a9c87039b9fb46812cf66d8384dc50dc58743b",
+        "capture-hold-h4-01-missing-rep-base-5": "ebc86ff738447e73ac2b0655b0e99cd4075c62b9b384c85453d2c4fe40d09e2a",
+        "capture-hold-h4-01-missing-rep-candidate-0": "bf3018aac2afd8b0827356b2bf3ecc667ae9140476483af6858e19c77c5c0902",
+        "capture-hold-h4-01-missing-rep-candidate-1": "44305befdf3e1828d0b17a899cb9ae8bf0e8271d334c90958851243307f84d82",
+        "capture-hold-h4-01-missing-rep-candidate-2": "f0640c484e6cb21553848ca611bc8ed27a075b4c51723412cdfe2c3372fb07a9",
+        "capture-hold-h4-01-missing-rep-candidate-3": "a4e6466880f5de34e1ba805c77c487a12780f8c74ce6faa41948a5ff1cc2ac91",
+        "capture-hold-h4-01-missing-rep-candidate-4": "0fa5a07b4ebb32b295f1386256bec74e8a83a0c0ba5ea4d51c7464d4ddb21787"
+      },
+      "split": "heldout"
+    },
+    {
+      "bindings_sha256": "fb92b6e40c596d4aea1a7db74f07b08d57dfc222b660e3ad4551f1b1766369cf",
+      "directory": "cases/hold-h4-02-binding-mismatch",
+      "expected_hotspots": [],
+      "expected_status": "unavailable",
+      "id": "hold-h4-02-binding-mismatch",
+      "label_author": "fake0fan",
+      "label_source": "synthetic_injected_cause",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "e5e5fa8c7bff7fd68843def898eb7a8b0fc8dae2274d0c4e9812010b18b2f681",
+      "rationale": "[H4-unavailable] Held-out frozen binding mismatch on rep 2; must preserve unavailable.",
+      "raw_sha256": {
+        "capture-hold-h4-02-binding-mismatch-base-0": "9ec2ab15af718ce17aab9fcbee7b5c5cb2b491e09d30f43d7ef0c6fec1198639",
+        "capture-hold-h4-02-binding-mismatch-base-1": "8733d6052339e28152ccc260ee1b532c4ec2223f48127f2a648e4060b5e4c504",
+        "capture-hold-h4-02-binding-mismatch-base-2": "3fa044386eaf7396083303806924e0a6d9109ee947bff45005d8d6f3dac67ee4",
+        "capture-hold-h4-02-binding-mismatch-base-3": "56d537078403e606916143f510b475788e4353466d1c38792c8722df3a1307ee",
+        "capture-hold-h4-02-binding-mismatch-base-4": "b9c9e7beef33635845f17bd61cf01ef69a904a3e4dbfa00d56f8dd0765deb8f1",
+        "capture-hold-h4-02-binding-mismatch-base-5": "486ad2d24fd01b727e15ed9ad7c011a03b8491010b4701761bc0eea6d861893a",
+        "capture-hold-h4-02-binding-mismatch-candidate-0": "1a58a3cda99579b44e689aaf51ab969fed3b6f59534f9cd1216ff8ab880d37e8",
+        "capture-hold-h4-02-binding-mismatch-candidate-1": "94fdb0ff641f9789ecfa31ae227c53288832d92474bd75bb65ee4b2942d97557",
+        "capture-hold-h4-02-binding-mismatch-candidate-2": "33534b6423988e187de7407b55d3ca10aebf883753a67fbb7af124504aaa9a6e",
+        "capture-hold-h4-02-binding-mismatch-candidate-3": "481bf85fa4c5e6a625712974821fd2403412b527f2ed11de352e16dbbc038b5d",
+        "capture-hold-h4-02-binding-mismatch-candidate-4": "1f852f3740d6af397f55eec4210d4e550d2de16beea39b381ac32a2ed240a6e1",
+        "capture-hold-h4-02-binding-mismatch-candidate-5": "31f170fb8d53dcde45cc3e01ea73979d37b48319f0a78cfa86876bd2312a54c4"
+      },
+      "split": "heldout"
+    },
+    {
+      "bindings_sha256": null,
+      "directory": "cases/hold-h4-03-missing-bindings-pin",
+      "expected_hotspots": [],
+      "expected_status": "unavailable",
+      "id": "hold-h4-03-missing-bindings-pin",
+      "label_author": "fake0fan",
+      "label_source": "synthetic_injected_cause",
+      "manifest": "profile-evidence/comparison.json",
+      "manifest_sha256": "0996f089ac1b345182bf8523fd47c1c39729402be4f6ec2246761a44e71ace68",
+      "rationale": "[H4-unavailable] Held-out null bindings_sha256 pin; must preserve unavailable.",
+      "raw_sha256": {
+        "capture-hold-h4-03-missing-bindings-pin-base-0": "0366f30fab2ef76022460958f706f7f963886c38a5a85bf00aa0df2a15206502",
+        "capture-hold-h4-03-missing-bindings-pin-base-1": "91527d300314e3307a8d4afbb413d3555ea51ff2747b5f843b8244bf90bb8f51",
+        "capture-hold-h4-03-missing-bindings-pin-base-2": "0a6fa2f997431fabe016824d9acbb78b24d82ebb27b8089028d28ed2f5417133",
+        "capture-hold-h4-03-missing-bindings-pin-base-3": "cfca2f12aa53a54c977aedd1f26c3c8f3d4a09903be1e4b0ef9e120ede1a715a",
+        "capture-hold-h4-03-missing-bindings-pin-base-4": "8fa9905e7a547641c8a9fc0306297d423e08f6497e2489d6ea0d751274ea725a",
+        "capture-hold-h4-03-missing-bindings-pin-base-5": "4331b3034c8060cdcf03f48c8ba145396b1e46c3bbade264d50c872e03154bcb",
+        "capture-hold-h4-03-missing-bindings-pin-candidate-0": "ddc67801c85ec162cdb7c6ed8ba0bb505ffc26326cacd40f2f936d974b2b418d",
+        "capture-hold-h4-03-missing-bindings-pin-candidate-1": "09013caf4392fd7fe57ba30db222df41659ed7bbb6c8c44d3d838168b82f5d7e",
+        "capture-hold-h4-03-missing-bindings-pin-candidate-2": "6d5605a020d025ce7f65e4ed3c697b7e4e2d3988a916261ac1f9779d05ec3c1a",
+        "capture-hold-h4-03-missing-bindings-pin-candidate-3": "1965dd1e5c8b7779839fd95a3772783535cf20e19a7b016c6ee38915ff7f202c",
+        "capture-hold-h4-03-missing-bindings-pin-candidate-4": "f8060f51b450d1a3f6d3b0e2d0761acb61ec704c5d69c69fd390b1d4d3be5d35",
+        "capture-hold-h4-03-missing-bindings-pin-candidate-5": "2e47ee332aaf4c0bebfccefc5d7e3f875ef61e4bae55ec334650be0a0161e64a"
+      },
+      "split": "heldout"
+    }
+  ],
+  "label_scope": "Q0 offline CPU paired-Profile evaluation suite (single-use heldout split, 12 disjoint cross-modality cases: 9 available across 3 regimes + 3 unavailable). Independent synthetic_injected_cause labels; strictly offline CPU paired-Profile ranking only.",
+  "schema_version": 1,
+  "top_k": 1
+}

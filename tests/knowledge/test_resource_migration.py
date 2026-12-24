@@ -127,7 +127,7 @@ def test_pack_descriptions_read_from_resources(checkout_inventory):
 
 
 def test_bundle_keys_and_pinned_provenance_survive_the_physical_move():
-    bundle = KnowledgeReader().read("inferrsi.ascend.skills.ascend_operator_profiling")
+    bundle = KnowledgeReader().read("inferrsi.ascend.skills.ascend_performance_analysis")
     library = [key for key in bundle.content if key != "record.json"]
     assert library and all(key.startswith("data/skill_library/") for key in library)
     assert "data/skill_library" in bundle.dependencies
@@ -138,7 +138,7 @@ def test_bundle_keys_and_pinned_provenance_survive_the_physical_move():
 
 
 def test_build_refresh_preserves_linked_record_pin_but_source_edits_invalidate_it(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, legacy_records,
 ):
     reader = KnowledgeReader()
     ref = "package:sglang.common.llm.runtime_radix_hicache"

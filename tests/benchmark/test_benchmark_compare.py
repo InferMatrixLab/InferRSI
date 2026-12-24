@@ -8,26 +8,40 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
+from functools import cache
+from io import BytesIO
 from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
+from inferrsi.apps import cli
 from inferrsi.apps.cli import main
 from inferrsi.apps.workflows import benchmark_compare as compare
 from inferrsi.benchmark import registry
 from inferrsi.harness import manager
-from inferrsi.harness.manager import session_runtime_identity
+from inferrsi.harness.manager import benchmark_grading, session_runtime_identity
+from inferrsi.knowledge.atomic import skill_catalog
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+from tests.fixtures.legacy_catalog import legacy_package as legacy_package
+from tests.fixtures.legacy_catalog import legacy_records as legacy_records
+from tests.fixtures.skill_yaml import _use_c_safe_loader
+from tests.fixtures.skill_yaml import retrieval_skill_yaml as retrieval_skill_yaml
 
 
 @pytest.fixture
-def experiment(tmp_path, monkeypatch, capsys, request):
+def experiment(tmp_path, monkeypatch, capsys, request, legacy_records):
+    # Each comparison issues many commands. Reuse the grammar only within this
+    # experiment and let each call to main parse a fresh namespace.
+    monkeypatch.setattr(cli, "parser", cache(cli.parser))
     source = tmp_path / "source/inferrsi"
     source.mkdir(parents=True)
     from importlib.resources import files
 
     actual = Path(str(files("inferrsi")))
-    for name in session_runtime_identity():
+    for name in benchmark_grading.runtime_identity():
         target = source / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(actual / name, target)
@@ -41,11 +55,12 @@ def experiment(tmp_path, monkeypatch, capsys, request):
     if card_budget is not None:
         qwen = actual / "benchmark/tasks/qwen21-denoise-npu/task.json"
         requirement = json.loads(qwen.read_text(encoding="utf-8"))["knowledge_delivery"]
+        requirement.pop("decision")  # Replay the v1 request along with the v1 bytes.
         requirement["scenario"] = "diffusion.t2i"
         manifest["knowledge_delivery"] = requirement
         card = "skill_library/records/" + requirement["ref"].split(":", 1)[1] + ".json"
         (corpus / card).parent.mkdir(parents=True)
-        shutil.copyfile(actual / "knowledge/data" / card, corpus / card)
+        (corpus / card).write_bytes((legacy_records / Path(card).name).read_bytes())
         if card_budget == "one-card":
             card_budget = len(KnowledgeReader().read(requirement["ref"]).content["record.json"])
         requirement["context_bytes"] = card_budget
@@ -67,8 +82,12 @@ def experiment(tmp_path, monkeypatch, capsys, request):
         "out=Path(sys.argv[2]);out.mkdir()\n"
         "if 'final' in out.parts and Path('final-score.json').exists():\n"
         "    value=json.loads(Path('final-score.json').read_text())\n"
-        "(out/'result.json').write_text(json.dumps({'status':'completed','verdict':'PASS',"
-        "'score':value,'speedup':value}))\n", encoding="utf-8",
+        "result={'status':'completed','verdict':'PASS','score':value,'speedup':value}\n"
+        "if Path('miss-target').exists():\n"
+        "    result.update(verdict='FAIL',quality_passed=True,target_met=False)\n"
+        "if 'final' in out.parts and Path('fail-final-quality').exists():\n"
+        "    result.update(verdict='FAIL',quality_passed=False,target_met=False)\n"
+        "(out/'result.json').write_text(json.dumps(result))\n", encoding="utf-8",
     )
     monkeypatch.setattr(compare, "files", lambda _: source)
     monkeypatch.setattr(compare, "task_resources", lambda _: task)
@@ -198,6 +217,10 @@ def finish(experiment, trial, *, factor=2, final=True, model="synthetic-model", 
         "benchmark_observation": {"model": model, "effort": "high",
             "environment_id": "test-environment", "environment_fingerprint": environment_digest,
             "knowledge_policy_violation": False}}
+    if trial.endswith("-inferrsi"):
+        assert command[command.index("--knowledge") + 1] == "on"
+        assert "read_args" in prompt
+        observation["benchmark_observation"]["optimizer"] = "inferrsi"
     if usage:
         observation.update(usage_scope="session_total", usage=usage_counts or {
             "input_tokens": 100, "output_tokens": 20})
@@ -287,6 +310,27 @@ def test_metrics_summary_is_first_and_complete_token_ratio_has_explicit_directio
     assert (root / "experiment.json").exists()
 
 
+@pytest.mark.parametrize("without_extension", [False, True])
+def test_retrieval_skill_yaml_scope(monkeypatch, without_extension):
+    yaml = skill_catalog._yaml()
+    safe_load = yaml.safe_load
+    source = b'---\nname: sample\nmetadata:\n  inferrsi: |\n    {"tags": ["x"]}\n---\n'
+    expected = skill_catalog._frontmatter_parts(BytesIO(source))
+    if without_extension:
+        monkeypatch.delattr(yaml, "CSafeLoader", raising=False)
+    with monkeypatch.context() as scoped:
+        enabled = _use_c_safe_loader(scoped)
+        assert enabled == hasattr(yaml, "CSafeLoader")
+        assert (skill_catalog._yaml() is yaml) == (not enabled)
+        assert yaml.safe_load is safe_load
+        assert skill_catalog._frontmatter_parts(BytesIO(source)) == expected
+        for bad in (b"name: [", b"name: !!python/tuple [1]"):
+            with pytest.raises(ValueError, match="Invalid skill YAML"):
+                skill_catalog._frontmatter_parts(BytesIO(b"---\n" + bad + b"\n---\n"))
+    assert skill_catalog._yaml() is yaml
+
+
+@pytest.mark.usefixtures("retrieval_skill_yaml")
 @pytest.mark.parametrize(
     "experiment,card_timing,extra_read,scenario,expected_gap",
     [
@@ -376,13 +420,14 @@ def test_required_card_delivery_controls_pair_eligibility(
             assert "Delivered UTF-8 bytes" in text and "Requested bytes" not in text
 
 
-def test_single_capture_verifies_the_original_body_or_budget_omission(tmp_path):
+def test_single_capture_verifies_the_original_body_or_budget_omission(tmp_path, legacy_records):
     from inferrsi.apps.delivery.snapshot import Snapshot
     from inferrsi.apps.workflows.campaign import capture_context, create_campaign
 
     create_campaign(tmp_path, "single-delivery")
     task = "qwen21-denoise-npu"
     manifest = json.loads((compare.task_resources(task) / "task.json").read_bytes())
+    manifest["knowledge_delivery"].pop("decision")
     frozen = compare._freeze_knowledge_delivery(manifest, task)
     reader = KnowledgeReader()
     for budget in (frozen["context_bytes"], 1024):
@@ -417,12 +462,15 @@ def test_single_capture_verifies_the_original_body_or_budget_omission(tmp_path):
     (1024, [65536], "differs"), (1024, [1024, 65536], "exceeded"),
     (65536, [65536, 131072], "differs"),
 ])
-def test_historical_find_keeps_retry_limits(tmp_path, limit, declared, expected_gap):
+def test_historical_find_keeps_retry_limits(
+    tmp_path, limit, declared, expected_gap, legacy_records,
+):
     from inferrsi.apps.delivery.snapshot import Snapshot
     from inferrsi.harness.records.knowledge_capture import prepare_capture, store_capture
     from inferrsi.knowledge.context_projection import assemble_context_text
 
     manifest = json.loads((compare.task_resources("qwen21-denoise-npu") / "task.json").read_bytes())
+    manifest["knowledge_delivery"].pop("decision")
     frozen = compare._freeze_knowledge_delivery(manifest, "qwen21-denoise-npu")
     del frozen["budget_source"]
     frozen["context_bytes"] = limit
@@ -587,6 +635,19 @@ def test_new_metrics_missing_tokens_does_not_remove_valid_performance(experiment
     assert metrics["token_consumption_ratio"]["missing_reasons"]
 
 
+def test_knowledge_final_can_remain_comparable_after_terminal_host_failure(experiment):
+    on, off = [trial["id"] for trial in experiment[1]["trials"]]
+    _, failed = finish(experiment, on, host_state="failed", factor=3)
+    finish(experiment, off, factor=2)
+    assert failed["metrics_comparable"] and not failed["eligible"]
+    report = operation(experiment, "report")
+    assert report["assessment"]["conclusion"]["kind"] == "insufficient_evidence"
+    metrics = report["benchmark_metrics"]["tasks"][0]["metrics"]
+    row, = report["final_performance"]["tasks"]
+    assert row["value"] == metrics["performance_benefit_ratio"]["value"] == 1.5
+    assert row["direction"] == 1
+
+
 def test_boolean_child_schema_cannot_upgrade_unknown_tokens(experiment, monkeypatch):
     from inferrsi.harness import manager
 
@@ -617,7 +678,36 @@ def test_default_cli_requires_environment_and_discovers_both_tasks(capsys, monke
     assert not list(tmp_path.iterdir())
 
 
-def test_real_default_preparation_and_off_runtime_boots(tmp_path, capsys):
+def test_unspecified_target_cannot_freeze_authored_actions(tmp_path, capsys, monkeypatch):
+    task = "qwen21-denoise-npu"
+    directory = tmp_path / task
+    shutil.copytree(compare.task_resources(task), directory)
+    path = directory / "task.json"
+    manifest = json.loads(path.read_bytes())
+    manifest["knowledge_delivery"].pop("decision")
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    original = compare.task_resources
+    monkeypatch.setattr(compare, "task_resources",
+                        lambda n: directory if n == task else original(n))
+    root = tmp_path / "unscoped"
+    with pytest.raises(SystemExit) as refused:
+        main(["benchmarks", "compare", "--environment-id", "software-control",
+              "--output", str(root)])
+    assert refused.value.code == 2
+    assert "qwen_image_21_eager_t2i" in capsys.readouterr().err
+    assert not root.exists()
+
+
+def test_legacy_unsealed_preparation_and_off_runtime_boots(
+    tmp_path, capsys, legacy_package, monkeypatch,
+):
+    monkeypatch.setattr(compare, "files", lambda _: legacy_package)
+    tasks = legacy_package / "benchmark/tasks"
+    monkeypatch.setattr(compare, "task_resources", lambda name: tasks / name)
+    task = tasks / "qwen21-denoise-npu/task.json"
+    manifest = json.loads(task.read_bytes())
+    manifest["knowledge_delivery"].pop("decision")
+    task.write_text(json.dumps(manifest), encoding="utf-8")
     root = tmp_path / "real-corpus-comparison"
     assert main(["benchmarks", "compare", "--environment-id", "software-control",
                  "--output", str(root)]) == 0
@@ -627,6 +717,12 @@ def test_real_default_preparation_and_off_runtime_boots(tmp_path, capsys):
     plan = json.loads((root / "experiment.json").read_text(encoding="utf-8"))
     assert "knowledge_delivery" in plan["task_settings"]["qwen21-denoise-npu"]
     assert "knowledge_delivery" not in plan["task_settings"]["moe-forward-npu"]
+    on = next(t for t in prepared["trials"]
+              if t["condition"] == "on" and t["task"] == "qwen21-denoise-npu")
+    card = plan["task_settings"][on["task"]]["knowledge_delivery"]
+    path = "knowledge/data/skill_library/records/" + card["ref"].split(":", 1)[1] + ".json"
+    on_root = compare._io_path(root / on["workspace"] / "runtime/inferrsi")
+    assert (on_root / path).read_bytes() == (legacy_package / path).read_bytes()
     off = next(trial for trial in prepared["trials"]
                if trial["condition"] == "off" and trial["task"] == "qwen21-denoise-npu")
     assert "Knowledge argv" not in compare._prompt(root, plan, off, root / off["workspace"])
@@ -690,6 +786,46 @@ def test_preparation_separates_corpus_and_preserves_shared_runtime(experiment):
     assert [trial["state"] for trial in status["trials"]] == ["pending", "pending"]
 
 
+def test_off_runtime_omits_installed_and_authored_knowledge(tmp_path):
+    source = tmp_path / "package"
+    private = {"_release_intake_generation.txt", "_atomic/knowledge/seal.json",
+               "_atomic/skills/card.md", "knowledge/data/card.json",
+               "knowledge/atoms/claim.json", "knowledge/compositions/card.json"}
+    shared = {"knowledge/atomic/reader.py", "benchmark/tasks/task/task.json"}
+    for name in private | shared:
+        path = source / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(b"fixture")
+    root = tmp_path / "plan"
+    root.mkdir()
+    decision = {"purpose": "mechanism", "target": {"backend": "ascend"}}
+    settings = {"task": {"knowledge_delivery": {"decision": decision}}}
+    compare._prepare_at({"tasks": ["task"], "repeats": 1}, {}, source, settings, root)
+    plan, _ = compare._load(root)
+    assert set(plan["runtime_files"]) == shared
+    assert set(plan["knowledge_files"]) == private
+    on, off = plan["trials"]
+    conditions = root / on["workspace"] / on["knowledge_conditions_file"]
+    assert json.loads(conditions.read_bytes()) == decision["target"]
+    assert "knowledge_conditions_file" not in off
+    assert not (root / off["workspace"] / conditions.name).exists()
+    conditions.write_bytes(b"{}")
+    assert compare._runtime_error(root, plan, on, 1) == "changed_knowledge_conditions"
+    with pytest.raises(ValueError, match="Frozen comparison runtime changed"):
+        compare._load(root)
+    conditions.unlink()
+    assert compare._runtime_error(root, plan, on, 1) == "missing_knowledge_conditions"
+    for trial, expected in ((on, shared | private), (off, shared)):
+        runtime = root / trial["workspace"] / "runtime/inferrsi"
+        assert set(compare._manifest(runtime)) == expected
+    # A previously frozen common manifest could put the seal and pin in both arms.
+    plan["runtime_files"].update(plan["knowledge_files"])
+    for name in private:
+        (runtime / name).parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(source / name, runtime / name)
+    assert compare._runtime_error(root, plan, off, 1) == "changed"
+
+
 def test_dispatch_once_and_serial_order(experiment):
     first, second = [trial["id"] for trial in experiment[1]["trials"]]
     assert operation(experiment, "dispatch", first)["may_create"]
@@ -740,6 +876,7 @@ def test_full_pair_collects_independent_finals_trace_and_report(experiment):
 def test_report_excludes_legacy_duplicate_bindings(experiment):
     first, second = [trial["id"] for trial in experiment[1]["trials"]]
     finish(experiment, first)
+    _export_allocations(experiment, first)
     finish(experiment, second, legacy_session_id=first)
     report = operation(experiment, "report")
     assert report["assessment"]["counts"]["eligible_pairs"] == 0
@@ -760,6 +897,8 @@ def test_report_excludes_legacy_duplicate_bindings(experiment):
             "selected_attempt_current_evidence_not_verified"]
         # Both arms exported valid usage and windows for the one shared session; neither
         # arm may claim that usage or interval as its own.
+        assert row["device_seconds"] is None and row["device_seconds_missing"] == (
+            "native_session_bound_to_multiple_attempts")
         assert row["tokens"] is None and row["attempt_window"] is None
         assert row["tokens_missing"] == row["attempt_window_missing"] == (
             "native_session_bound_to_multiple_attempts")
@@ -801,6 +940,10 @@ def test_report_excludes_different_observed_environments(experiment):
     finish(experiment, second, environment_digest="b" * 64)
     report = operation(experiment, "report")
     assert report["assessment"]["counts"]["eligible_pairs"] == 0
+    performance, = report["final_performance"]["tasks"]
+    assert performance["direction"] is performance["value"] is None
+    assert performance["eligible_pairs"] == 0
+    assert any("incomparable_or_missing_trial" in gap for gap in performance["missing_reasons"])
     document = json.loads(Path(report["reports"]["json"]).read_text(encoding="utf-8"))
     assert all("Paired actual Agent/environment settings differ" in trial["gaps"]
                for trial in document["trials"])
@@ -1130,7 +1273,115 @@ def test_retry_rejects_reused_sessions_concurrency_and_changed_archives(experime
         compare.report(root)
 
 
-def fail_before_campaign(experiment, trial, *, session_id):
+def _export_allocations(experiment, trial, *spans, **overrides):
+    root, _, _ = experiment
+    trials = operation(experiment, "status")["trials"]
+    job = Path(next(row["job"] for row in trials if row["id"] == trial))
+    state = json.loads((job / "state.json").read_bytes())
+    data = json.loads((job / state["last_observation"]["path"]).read_bytes())
+    data["benchmark_device_allocations"] = {
+        "trial_id": trial, "session_id": data["session_id"], "scope": "trial_agent_session",
+        "unit": "seconds", "complete": True, "intervals": [
+            {"device": device, "started_at": start, "ended_at": end}
+            for device, start, end in spans], **overrides}
+    receipt = root / "allocation-export.json"
+    receipt.write_text(json.dumps(data), encoding="utf-8")
+    operation(experiment, "record", trial, "--observation", str(receipt))
+    return receipt
+
+
+def test_device_accounting_rereads_terminal_exports_without_changing_assessment(experiment):
+    on, off = [trial["id"] for trial in experiment[1]["trials"]]
+    fail_before_campaign(experiment, on, session_id=on, window=(0, 4))
+    _export_allocations(experiment, on, ("alias-A", 0, 3), ("alias-B", 0, 4), ("alias-A", 2, 4))
+    operation(experiment, "retry", on)
+    finish(experiment, on, session_id=on + "-retry", window={"started_at": 5})
+    finish(experiment, off)
+    before = operation(experiment, "report")
+    partial = _document(before)["trials"][0]["attempt_accounting"]
+    assert partial["device_seconds"] is None and partial["observed_device_seconds"] == 8
+    assert partial["device_coverage"] == "partial"
+    assert partial["missing_reasons"]["device_seconds"] == [
+        "attempt 2: device_allocations_not_exported"]
+
+    receipt = _export_allocations(experiment, on, ("alias-A", 5, 11))
+    after = operation(experiment, "report")
+    assert after["assessment"] == before["assessment"]
+    assert after["benchmark_metrics"] == before["benchmark_metrics"]
+    arm, other = _document(after)["trials"]
+    accounting = arm["attempt_accounting"]
+    assert [row["device_seconds"] for row in arm["attempts"]] == [8, 6]
+    assert accounting["device_seconds"] == accounting["observed_device_seconds"] == 14
+    assert accounting["device_coverage"] == "complete"
+    assert other["attempt_accounting"]["device_coverage"] == "unknown"
+    assert other["attempt_accounting"]["observed_device_seconds"] is None
+    for key in ("total_wall_seconds", "success_wall_seconds", "tokens", "failed_attempts"):
+        assert accounting[key] == partial[key]
+    for kind, path in after["reports"].items():
+        text = Path(path).read_text(encoding="utf-8")
+        assert "alias-A" not in text and "alias-B" not in text
+        if kind != "json":
+            assert "Allocated device-seconds" in text and "1: 8; 2: 6" in text
+    data = json.loads(receipt.read_bytes())
+    del data["benchmark_device_allocations"]
+    receipt.write_text(json.dumps(data), encoding="utf-8")
+    operation(experiment, "record", on, "--observation", str(receipt))
+    assert _document(operation(experiment, "report"))["trials"][0]["attempt_accounting"] == partial
+    # No stale allocation may survive a failed re-read of the archived runtime.
+    root, initial, _ = experiment
+    runtime = root / initial["trials"][0]["workspace"] / "runtime"
+    shutil.rmtree(runtime)
+    stale = _document(operation(experiment, "report"))["trials"][0]["attempt_accounting"]
+    assert stale["observed_device_seconds"] is None
+    assert stale["missing_reasons"]["device_seconds"][0] == (
+        "attempt 1: frozen_runtime_not_verifiable")
+
+
+def test_allocation_export_must_match_job_and_fit_observation(experiment):
+    on = experiment[1]["trials"][0]["id"]
+    finish(experiment, on)
+    for mismatch in ({"session_id": "other"}, {"trial_id": "other"}, {"scope": "round"}):
+        _export_allocations(experiment, on, **mismatch)
+        row = _document(operation(experiment, "report"))["trials"][0]["attempts"][0]
+        assert row["device_seconds"] is None
+        assert row["device_seconds_missing"] == "device_allocations_unbound"
+    before = operation(experiment, "report")
+    _export_allocations(experiment, on, *[("alias", 0, 1)] * 4097)
+    bounded = operation(experiment, "report")
+    assert bounded["assessment"] == before["assessment"]
+    row = _document(bounded)["trials"][0]["attempts"][0]
+    assert row["device_seconds"] is None and row["device_seconds_missing"] == (
+        "device_allocations_too_large")
+    receipt = _export_allocations(experiment, on)
+    arm = _document(operation(experiment, "report"))["trials"][0]
+    assert arm["attempt_accounting"]["device_seconds"] == 0
+    assert arm["attempt_accounting"]["device_coverage"] == "complete"
+    # Exercise the caller's omission rule just below and just above the receipt limit.
+    data = json.loads(receipt.read_bytes())
+    limit = 2 * 1024 * 1024
+    data["native_receipt"]["padding"] = ""
+    data["native_receipt"]["padding"] = "x" * (limit - 1 - len(json.dumps(data).encode()))
+    receipt.write_bytes(json.dumps(data).encode())
+    assert receipt.stat().st_size == limit - 1
+    operation(experiment, "record", on, "--observation", str(receipt))
+    before = operation(experiment, "report")
+    data["native_receipt"]["padding"] += "xx"
+    assert len(json.dumps(data).encode()) == limit + 1
+    del data["benchmark_device_allocations"]
+    receipt.write_bytes(json.dumps(data).encode())
+    operation(experiment, "record", on, "--observation", str(receipt))
+    after = operation(experiment, "report")
+    assert after["assessment"] == before["assessment"]
+    assert after["benchmark_metrics"] == before["benchmark_metrics"]
+    old, new = [_document(r)["trials"][0]["attempt_accounting"] for r in (before, after)]
+    for key in ("tokens", "total_wall_seconds", "success_wall_seconds"):
+        assert old[key] == new[key] is not None
+    assert old["device_seconds"] == 0 and new["device_seconds"] is None
+    assert new["missing_reasons"]["device_seconds"] == [
+        "attempt 1: device_allocations_not_exported"]
+
+
+def fail_before_campaign(experiment, trial, *, session_id, window=None):
     """A terminal native failure that never created a campaign, with its exported window."""
     root, _, _ = experiment
     opened = time.time()
@@ -1143,8 +1394,10 @@ def fail_before_campaign(experiment, trial, *, session_id):
         "host": "synthetic", "host_id": None, "session_id": session_id, "state": "failed",
         "native_receipt": {"synthetic_host_terminal": True},
         "usage_scope": "session_total", "usage": {"input_tokens": 30, "output_tokens": 5},
-        "native_session_window": {"session_id": session_id, "started_at": opened,
-                                  "ended_at": time.time()}}), encoding="utf-8")
+        "native_session_window": {"session_id": session_id,
+                                  "started_at": window[0] if window else opened,
+                                  "ended_at": window[1] if window else time.time()}}),
+        encoding="utf-8")
     operation(experiment, "record", trial, "--observation", str(receipt))
     return operation(experiment, "collect", trial)["trial"]
 
@@ -1154,6 +1407,7 @@ def test_unreadable_retained_attempt_keeps_recorded_failure(experiment, damage):
     root, initial, _ = experiment
     on, off = [trial["id"] for trial in initial["trials"]]
     early = fail_before_campaign(experiment, on, session_id=on)
+    _export_allocations(experiment, on)
     # No campaign: the failure, its tokens and its own session interval are still recorded.
     assert early["status"] == "failed" and early["campaign_window"] is None
     assert early["attempt_tokens"] == 35 and early["attempt_window"] is not None
@@ -1168,6 +1422,7 @@ def test_unreadable_retained_attempt_keeps_recorded_failure(experiment, damage):
                                        "added_gaps": []}
     assert arm["attempt_accounting"]["total_wall_seconds"] == (
         arm["attempts"][1]["attempt_window"]["ended_at"] - early["attempt_window"]["started_at"])
+    assert first["device_seconds"] == 0
     assert arm["attempt_accounting"]["tokens"] == 155
 
     job = root / "jobs" / on
@@ -1192,6 +1447,8 @@ def test_unreadable_retained_attempt_keeps_recorded_failure(experiment, damage):
     assert accounting["statuses"][0] == {"attempt": 1, "status": "failed", "eligible": False,
                                          "reverified": False}
     # Unverifiable cost is unknown with a reason, never a stale value or zero.
+    assert first["device_seconds"] is None
+    assert first["device_seconds_missing"] == "native_job_evidence_not_verifiable"
     assert first["tokens"] is None and first["attempt_window"] is None
     assert accounting["total_wall_seconds"] is None
     assert accounting["missing_reasons"]["total_wall_seconds"] == [
@@ -1245,6 +1502,8 @@ def test_unverifiable_archived_runtime_is_that_attempts_gap(experiment, damage, 
     # Its cost is unknown with a reason, never the recorded value.
     assert first["tokens"] is None and first["wall_seconds"] is None
     assert first["attempt_window"] is None and first["campaign_window"] is None
+    assert first["device_seconds"] is None
+    assert first["device_seconds_missing"] == "frozen_runtime_not_verifiable"
     assert accounting["total_wall_seconds"] is None
     assert accounting["missing_reasons"]["total_wall_seconds"] == [
         "attempt 1: frozen_runtime_not_verifiable"]
@@ -1404,7 +1663,10 @@ def test_attempt_time_requires_a_bound_session_window(experiment, window, reason
     assert collected["eligible"] and collected["campaign_window"]["started_at"] is not None
     assert collected["attempt_window"] is None
     assert collected["attempt_window_missing"] == reason
+    _export_allocations(experiment, on)
     accounting = _document(operation(experiment, "report"))["trials"][0]["attempt_accounting"]
+    assert accounting["device_seconds"] is None
+    assert accounting["missing_reasons"]["device_seconds"] == [f"attempt 1: {reason}"]
     # The campaign window never substitutes; the campaign's own wall is still kept.
     assert accounting["total_wall_seconds"] is None
     assert accounting["missing_reasons"]["total_wall_seconds"] == [f"attempt 1: {reason}"]
@@ -1637,3 +1899,382 @@ def test_retained_record_limit_applies_to_bytes_read(experiment, monkeypatch):
     monkeypatch.setattr(os, "fstat", understated)
     with pytest.raises(ValueError, match="exceeds 2 MiB"):
         compare._retained(root, reference, on, 1)
+
+
+def _optimizer_pair(experiment, *extras):
+    root, _, capsys = experiment
+    output = root.parent / "pair"
+    assert main(["benchmarks", "compare", "--focus", "inferrsi",
+                 "--config", str(root.parent / "config.json"), "--output", str(output),
+                 *extras]) == 0
+    return output, json.loads(capsys.readouterr().out), capsys
+
+
+def _plain_job(pair, trial, *, parallel=False):
+    root, _, _ = pair
+    dispatched = operation(pair, "dispatch", trial, *(["--parallel"] if parallel else []))
+    handoff = dispatched["handoff"]
+    assert handoff["context_mode"] == "fresh"
+    assert "session start" not in handoff["prompt"] and "diagnose" not in handoff["prompt"]
+    agent = Path(handoff["workspace"])
+    assert {f.name for f in agent.iterdir()} == {"baseline.py", "TASK.md", "candidate.py"}
+    assert not (agent.parent / "runtime/inferrsi/knowledge/data").exists()
+    assert (agent / "baseline.py").read_bytes() == (agent / "candidate.py").read_bytes()
+    receipt = root / "plain.json"
+    receipt.write_text('{"synthetic_host_creation":true}', encoding="utf-8")
+    operation(pair, "bind", trial, "--host", "synthetic", "--session-id", trial,
+              "--receipt", str(receipt))
+    plan, state, _ = manager.read_session_records(agent.parent / "campaign")
+    assert plan["grading_job"] == dispatched["job_id"]
+    assert plan["runtime_identity"] == benchmark_grading.runtime_identity()
+    assert benchmark_grading.SOURCE not in session_runtime_identity()
+    assert not plan["diagnosis_required"] and not plan["knowledge_allowed"]
+    assert not state["contexts"]
+    return agent
+
+
+def _plain_record(pair, trial, *, optimizer="plain", usage=True):
+    receipt = pair[0] / "plain.json"
+    observation = {
+        "host": "synthetic", "host_id": None, "session_id": trial,
+        "state": "completed", "native_receipt": {"synthetic_host_terminal": True},
+        "benchmark_observation": {"model": "synthetic-model", "effort": "high",
+            "environment_id": "test-environment", "environment_fingerprint": "a" * 64,
+            "knowledge_policy_violation": False, "optimizer": optimizer},
+    }
+    if usage:
+        observation.update(usage_scope="session_total",
+                           usage={"input_tokens": 110, "output_tokens": 40})
+    receipt.write_text(json.dumps(observation), encoding="utf-8")
+    operation(pair, "record", trial, "--observation", str(receipt))
+    return operation(pair, "collect", trial)["trial"]
+
+
+def test_native_report_keeps_both_speedup_directions_neutral_at_the_limit(experiment):
+    config = experiment[0].parent / "config.json"
+    settings = json.loads(config.read_bytes())
+    settings["policy"] = {"metrics": ["speedup"], "tolerances": {"speedup": 0.05}}
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    pair = _optimizer_pair(experiment)
+    for trial in pair[1]["trials"]:
+        identity = trial["id"]
+        if trial["condition"] == "inferrsi":
+            finish(pair, identity, knowledge=True, final_score=2.1)
+        else:
+            agent = _plain_job(pair, identity)
+            (agent / "candidate.py").write_text("FACTOR = 2\n", encoding="utf-8")
+            operation(pair, "grade", identity, "--step", "1", "--description", "Double")
+            _plain_record(pair, identity)
+
+    report = operation(pair, "report")
+    saved = _document(report)
+    for field in ("assessment", "benchmark_metrics", "final_performance"):
+        assert saved[field] == report[field]
+    joint = saved["assessment"]
+    assert joint["conclusion"]["kind"] == "no_gain"
+    assert joint["counts"]["eligible_pairs"] == 1
+    speedup = joint["tasks"][0]["metrics"]["speedup"]
+    final, = saved["final_performance"]["tasks"]
+    assert speedup["paired_factor"] == final["value"] == 1.05
+    assert speedup["direction"] == final["direction"] == 0
+    for name in ("markdown", "html"):
+        body = Path(report["reports"][name]).read_text(encoding="utf-8")
+        assert "Within tolerance" in body and "1.05" in body
+
+
+@pytest.mark.parametrize(("missing", "joint_pairs", "joint_factor"), [
+    (None, 2, 0.5**0.5), (1, 1, 0.25), (2, 1, 2.0),
+])
+def test_final_performance_uses_both_retests_when_selected_tokens_are_missing(
+        experiment, missing, joint_pairs, joint_factor):
+    config = experiment[0].parent / "config.json"
+    settings = json.loads(config.read_bytes())
+    settings["policy"] = {**compare.DEFAULT_POLICY, "metrics": ["speedup", "tokens"]}
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    pair = _optimizer_pair(experiment, "--repeats", "2")
+    for trial in pair[1]["trials"]:
+        identity, repeat = trial["id"], trial["repeat"]
+        if trial["condition"] == "inferrsi":
+            finish(pair, identity, knowledge=True, final_score=2 if repeat == 1 else 1,
+                   usage_counts={"input_tokens": 110, "output_tokens": 40})
+        else:
+            agent = _plain_job(pair, identity)
+            (agent / "candidate.py").write_text("FACTOR = 2\n", encoding="utf-8")
+            (agent.parent / "campaign/final-score.json").write_text(
+                "1" if repeat == 1 else "4", encoding="utf-8")
+            operation(pair, "grade", identity, "--step", "1", "--description", "Double")
+            _plain_record(pair, identity, usage=repeat != missing)
+
+    result = operation(pair, "report")
+    snapshot = _document(result)
+    assert snapshot["final_performance"] == result["final_performance"]
+    assert snapshot["assessment"] == result["assessment"]
+    for trial in snapshot["trials"]:
+        assert trial["metrics_comparable"] and trial["eligible"] and not trial["gaps"]
+        omitted = trial["condition"] == "plain" and trial["repeat"] == missing
+        assert trial["metrics"]["tokens"] == (None if omitted else 150)
+    joint = result["assessment"]["tasks"][0]
+    assert joint["eligible_pairs"] == joint_pairs
+    assert joint["metrics"]["speedup"]["paired_factor"] == pytest.approx(joint_factor)
+    assert joint["conclusion"]["kind"] == ("regression" if missing is None
+                                           else "insufficient_evidence")
+    performance = result["final_performance"]
+    assert (performance["treatment"], performance["reference"]) == ("inferrsi", "plain")
+    row, = performance["tasks"]
+    assert row["direction"] == -1 and row["value"] == pytest.approx(0.5**0.5)
+    assert row["eligible_pairs"] == row["planned_pairs"] == 2
+    assert not row["missing_reasons"]
+    for name in ("markdown", "html"):
+        body = Path(result["reports"][name]).read_text(encoding="utf-8")
+        assert "Final performance" in body and "inferrsi/plain" in body
+        assert "Lower" in body and "0.707" in body and "2/2" in body
+        assert "Joint pairs with value" in body
+        assert f"{joint_pairs}/2" in body.split("Joint pairs with value", 1)[1]
+
+
+def test_inferrsi_rejects_different_selection_in_either_arm(experiment):
+    root, _, _ = _optimizer_pair(experiment)
+    plan = json.loads((root / "experiment.json").read_bytes())
+    host = {"job_id": "synthetic"}
+    for trial in plan["trials"]:
+        campaign = compare._campaign_settings(plan, trial, host["job_id"])
+        selection = {"direction": "maximize", "initial_score": 1.0, "metric": "speedup"}
+        assert campaign["selection"] == selection
+        assert compare._matches_campaign(plan, trial, campaign, host)
+        for change in ({"direction": "minimize"}, {"initial_score": 0.0}, {"metric": "score"}):
+            campaign["selection"] = {**selection, **change}
+            assert not compare._matches_campaign(plan, trial, campaign, host)
+        del campaign["selection"]
+        assert not compare._matches_campaign(plan, trial, campaign, host)
+
+
+def test_inferrsi_pair_uses_plain_grader_and_independent_finals(experiment):
+    pair = _optimizer_pair(experiment)
+    managed, plain = [t["id"] for t in pair[1]["trials"]]
+    assert pair[1]["config"]["rounds"] == 1
+    assert pair[1]["parameter_sources"]["rounds"] == "config"
+    managed_root, treatment = finish(pair, managed, knowledge=True, factor=4, final_score=3)
+    assert treatment["eligible"], treatment["gaps"]
+    snapshot, delivery, _ = compare.project(managed_root, export_id="comparison-read")
+    inputs = manager.read_session_records(managed_root)[1]["rounds"][0]["contexts"]
+    campaign_id = delivery["campaign"]["id"]
+    read = treatment["knowledge_delivery"]["capture"]
+    assert read["kind"] == "delivered_context"
+    assert compare._linked_read(snapshot, campaign_id, inputs) == read
+    assert compare._linked_read(snapshot, campaign_id, inputs[::-1]) is None
+    agent = _plain_job(pair, plain)
+    assert "--action grade" in operation(pair, "status")["next_action"]["grading"]
+    campaign = agent.parent / "campaign"
+    (agent / "candidate.py").write_text("FACTOR = 2\n", encoding="utf-8")
+    (campaign / "final-score.json").write_text("1.5", encoding="utf-8")
+    (campaign / "miss-target").touch()
+    graded = operation(pair, "grade", plain, "--step", "1", "--description", "Change factor")
+    assert graded["feedback"]["score"] == 2 and graded["final"]["score"] == 1.5
+    assert graded["state"] == "completed" and "retrieval_guidance" not in graded
+    control = _plain_record(pair, plain)
+    assert control["eligible"], control["gaps"]
+    assert control["final"]["assessment"]["verdict"] == "FAIL"
+    assert control["final"]["delivery_accepted"] is False
+    assert control["metrics"]["tokens"] == 150
+    assert not control["knowledge_deliveries"] and control["trace"][0]["diagnosis_id"] is None
+    report = operation(pair, "report")
+    assert report["assessment"]["counts"]["eligible_pairs"] == 1
+    metrics = report["benchmark_metrics"]["tasks"][0]["metrics"]
+    assert metrics["performance_benefit_ratio"]["value"] == pytest.approx(3 / 1.5)
+    for name in ("html", "markdown"):
+        body = Path(report["reports"][name]).read_text(encoding="utf-8")
+        assert "inferrsi/plain" in body and "Quality passed" in body and "Target met" in body
+        assert "Knowledge on" not in body
+    candidate, = (campaign / "final").glob("*/candidate.py")
+    candidate.write_text("FACTOR = 5\n", encoding="utf-8")
+    changed = operation(pair, "report")
+    assert changed["assessment"]["counts"]["eligible_pairs"] == 0
+    assert report["final_performance"]["tasks"][0]["direction"] == 1
+    assert changed["final_performance"]["tasks"][0]["direction"] is None
+
+
+def test_inferrsi_excludes_numeric_final_that_fails_quality(experiment):
+    pair = _optimizer_pair(experiment)
+    managed, plain = [t["id"] for t in pair[1]["trials"]]
+    _, treatment = finish(pair, managed, knowledge=True, factor=4)
+    assert treatment["eligible"], treatment["gaps"]
+    agent = _plain_job(pair, plain)
+    (agent / "candidate.py").write_text("FACTOR = 2\n", encoding="utf-8")
+    (agent.parent / "campaign" / "fail-final-quality").touch()
+    graded = operation(pair, "grade", plain, "--step", "1", "--description", "Change factor")
+    assert graded["feedback"]["verdict"] == "PASS"
+    assert graded["final"]["quality_passed"] is False
+    assert graded["final"]["speedup"] == 2
+    control = _plain_record(pair, plain)
+    assert control["benchmark_metrics"]["final_speedup"] is None
+    assert control["metrics"]["speedup"] is None
+    assert not control["eligible"]
+    report = operation(pair, "report")
+    assert report["assessment"]["counts"]["eligible_pairs"] == 0
+    assert report["benchmark_metrics"]["performance_benefit_ratio"] is None
+    assert report["final_performance"]["tasks"][0]["direction"] is None
+
+
+def test_inferrsi_plain_steps_are_ordered_and_not_replayed(experiment):
+    pair = _optimizer_pair(experiment, "--rounds", "2", "--repeats", "2")
+    assert [t["condition"] for t in pair[1]["trials"]] == [
+        "inferrsi", "plain", "plain", "inferrsi"]
+    plain = pair[1]["trials"][1]["id"]
+
+    def grade(step):
+        return operation(pair, "grade", plain, "--step", str(step), "--description", "Edit")
+
+    with pytest.raises(SystemExit):
+        grade(1)
+    assert "running, bound" in pair[2].readouterr().err
+    agent = _plain_job(pair, plain, parallel=True)
+    (agent / "candidate.py").write_text("FACTOR = 3\n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        grade(2)
+    assert "next --step" in pair[2].readouterr().err
+    with pytest.raises(SystemExit):
+        main(["session", "round", "--session", str(agent.parent / "campaign"),
+              "--candidate", str(agent / "candidate.py"), "--hypothesis", "Bypass"])
+    assert "bound comparison job" in pair[2].readouterr().err
+    assert grade(1)["final"] is None
+    with pytest.raises(SystemExit):
+        grade(1)
+    assert "next --step" in pair[2].readouterr().err
+    (agent / "candidate.py").write_text("FACTOR = 2\n", encoding="utf-8")
+    assert grade(2)["final"]["score"] == 3
+    with pytest.raises(SystemExit):
+        grade(3)
+    assert "next --step" in pair[2].readouterr().err
+    result = _plain_record(pair, plain, optimizer="inferrsi")
+    assert not result["eligible"] and not result["metrics_comparable"]
+    assert any("Observed optimizer" in gap for gap in result["gaps"])
+    assert [row["adopted"] for row in result["trace"]] == [True, False]
+    operation(pair, "retry", plain)
+    retry = operation(pair, "dispatch", plain, "--parallel")
+    new = Path(retry["handoff"]["workspace"])
+    assert new != agent
+    assert (new / "candidate.py").read_bytes() == (agent / "baseline.py").read_bytes()
+    shutil.copytree(agent.parent / "campaign", new.parent / "campaign")
+    with pytest.raises(SystemExit):
+        operation(pair, "bind", plain, "--host", "synthetic", "--session-id", "second",
+                  "--receipt", str(pair[0] / "plain.json"))
+    assert "different job" in pair[2].readouterr().err
+    with pytest.raises(SystemExit):
+        grade(1)
+    assert "Plain grading inputs differ" in pair[2].readouterr().err
+
+
+def test_inferrsi_requires_measured_knowledge_delivery(experiment):
+    pair = _optimizer_pair(experiment)
+    managed = pair[1]["trials"][0]["id"]
+    _, result = finish(pair, managed)
+    assert not result["eligible"] and not result["metrics_comparable"]
+    assert any("Find and Read" in gap for gap in result["gaps"])
+
+
+def test_inferrsi_plain_ledger_requires_its_frozen_grader(experiment, monkeypatch):
+    pair = _optimizer_pair(experiment)
+    plain = pair[1]["trials"][1]["id"]
+    agent = _plain_job(pair, plain, parallel=True)
+    campaign = agent.parent / "campaign"
+    before = (campaign / "state.json").read_bytes()
+    # Going directly to Harness must also fail, independently of CLI routing.
+    with pytest.raises(ValueError, match="Optimization runtime changed"):
+        manager.run_session(
+            manager.EvaluateSessionRound(session=campaign, candidate=agent / "candidate.py",
+                                         hypothesis="Bypass"),
+            ranking_policy_for=None, assess_packaged=None,
+        )
+    changed = benchmark_grading.runtime_identity()
+    changed[benchmark_grading.SOURCE] = "0" * 64
+    monkeypatch.setattr(benchmark_grading, "runtime_identity", lambda: changed)
+    with pytest.raises(SystemExit):
+        operation(pair, "grade", plain, "--step", "1", "--description", "Edit")
+    assert "Plain grading inputs differ" in pair[2].readouterr().err
+    assert (campaign / "state.json").read_bytes() == before
+
+
+def test_inferrsi_grade_cannot_replace_a_managed_round(experiment):
+    trial = experiment[1]["trials"][0]["id"]
+    operation(experiment, "dispatch", trial)
+    with pytest.raises(SystemExit):
+        operation(experiment, "grade", trial, "--step", "1", "--description", "Edit")
+    assert "running, bound" in experiment[2].readouterr().err
+
+
+def test_inferrsi_parallel_grading_reserves_only_the_bound_attempt(experiment, monkeypatch):
+    pair = _optimizer_pair(experiment, "--repeats", "2", "--max-minutes", "8",
+                           "--evaluation-timeout-seconds", "180", "--final-reserve-seconds", "180")
+    root = pair[0]
+    a, b = [t["id"] for t in pair[1]["trials"] if t["condition"] == "plain"]
+    second = _plain_job(pair, b, parallel=True)
+    agent = _plain_job(pair, a, parallel=True)
+    entered, release, at_final, finish_final = Event(), Event(), Event(), Event()
+    execute = benchmark_grading.executor.execute_ordinary
+
+    def hold_first(campaign, directory, plan, deadline):
+        if campaign == agent.parent / "campaign":
+            final = directory.parent.name == "final"
+            (at_final if final else entered).set()
+            assert (finish_final if final else release).wait(120)
+        return execute(campaign, directory, plan, deadline)
+
+    monkeypatch.setattr(benchmark_grading.executor, "execute_ordinary", hold_first)
+    receipt = root / "observation-a.json"
+    receipt.write_text(json.dumps({"host": "synthetic", "session_id": a, "state": "completed",
+                                   "native_receipt": {"synthetic": True}}), encoding="utf-8")
+
+    def first(action):
+        return compare.compare_command(SimpleNamespace(
+            output=root, trial=a, action=action, parallel=True, observation=receipt,
+            **({"step": 1, "description": "First"} if action == "grade" else {}),
+        ))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(first, "grade")
+        try:
+            assert entered.wait(60)
+            (second / "candidate.py").write_text("FACTOR = 3\n", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, "-B", "-m", "inferrsi", "benchmarks", "compare",
+                 "--action", "grade", "--output", str(root), "--trial", b,
+                 "--step", "1", "--description", "Second"],
+                text=True, capture_output=True, timeout=90,
+            )
+            assert result.returncode == 0, result.stderr
+            assert json.loads(result.stdout)["final"]["score"] == 3
+            assert _plain_record(pair, b)["eligible"]
+            for action in ("grade", "record", "collect", "retry"):
+                with pytest.raises(BlockingIOError):
+                    first(action)
+            release.set()
+            assert at_final.wait(60)
+            with pytest.raises(BlockingIOError):
+                manager.record_agent_session(root / "jobs" / a, observation=receipt)
+            report = _document(operation(pair, "report"))
+            assert next(t for t in report["trials"] if t["id"] == a)["status"] == "running"
+        finally:
+            release.set()
+            finish_final.set()
+        assert pending.result(timeout=60)["state"] == "completed"
+    assert _plain_record(pair, a)["eligible"]
+
+
+def test_inferrsi_grade_withholds_feedback_if_binding_changes(experiment, monkeypatch):
+    pair = _optimizer_pair(experiment)
+    plain = pair[1]["trials"][1]["id"]
+    _plain_job(pair, plain, parallel=True)
+    path = pair[0] / "jobs" / plain / "state.json"
+
+    def replace_binding(*args, **kwargs):
+        # An out-of-band write does not respect the native job lock.
+        state = json.loads(path.read_bytes())
+        state["native_session"]["session_id"] = "unrelated"
+        path.write_text(json.dumps(state), encoding="utf-8")
+        return {"state": "active", "rounds": [{"assessment": {}}], "final": None}
+
+    monkeypatch.setattr(benchmark_grading, "grade", replace_binding)
+    with pytest.raises(SystemExit):
+        operation(pair, "grade", plain, "--step", "1", "--description", "Edit")
+    output = pair[2].readouterr()
+    assert not output.out and "binding changed during evaluation" in output.err

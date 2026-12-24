@@ -1,0 +1,3011 @@
+"""Offline CPU tests for iterative optimization protocols of both Qwen4-35B tasks."""
+
+import hashlib
+import json
+import os
+import re
+import runpy
+import shlex
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import Mock, call
+
+import pytest
+
+from inferrsi.apps.cli import main as cli_main
+from inferrsi.apps.cli.arguments import _session_parser, parser
+from inferrsi.benchmark import registry
+from inferrsi.harness.executor import prepare_task_protocol, run_task_protocol
+from inferrsi.harness.executor._ordinary import execute_ordinary
+from tests.benchmark.engineering_task_support import load_task_module
+from tests.benchmark.test_qwen4_pd_decode_benchmark import _set_trial_timings
+from tests.fixtures.diagnosis import diagnosis_args
+
+ROOT = Path(__file__).resolve().parents[2]
+TTFT_TASK_DIR = ROOT / "src/inferrsi/benchmark/tasks/qwen4-35b-ttft-npu"
+PD_TASK_DIR = ROOT / "src/inferrsi/benchmark/tasks/qwen4-35b-pd-decode-npu"
+TEST_IMAGE_DIGEST = "sha256:" + "a" * 64
+
+
+def _benchmark_start_block(path: Path) -> str:
+    text = path.read_bytes().decode("utf-8")
+    match = re.search(r"^(inferrsi session start benchmark .*?)\r?\n```", text, re.M | re.S)
+    assert match, path
+    return match.group(1)
+
+
+@pytest.mark.parametrize("task_dir", [TTFT_TASK_DIR, PD_TASK_DIR], ids=lambda path: path.name)
+@pytest.mark.parametrize("guide", [False, True], ids=["task", "guide"])
+def test_qwen4_documented_benchmark_start(task_dir, guide):
+    task = task_dir / "TASK.md"
+    block = _benchmark_start_block(task)
+    if guide:
+        slug = task_dir.name.removesuffix("-npu")
+        published = _benchmark_start_block(ROOT / "docs/benchmarks" / f"{slug}-benchmark.md")
+        assert published == block
+        block = published
+
+    numbers = {"<N>": "2", "<M>": "60", "<T>": "600"}
+    argv = shlex.split(block.replace("\r\n", "\n").replace("\\\n", ""))[1:]
+    argv = [numbers.get(arg, arg) for arg in argv]
+    expected = (
+        "--prepared <prepared-dir> --repo <vllm-ascend-repo> --model-path <local-qwen4-w4a8-dir> "
+        "--reference-trial <baseline-dir> --reference-identity <baseline-identity.json>"
+    )
+    if task_dir == PD_TASK_DIR:
+        expected += " --local-ip <host-service-ip> --nic-name <service-network-interface>"
+
+    for build_parser in (parser, _session_parser):
+        args = build_parser().parse_args(argv)
+        assert args.task == task_dir.name
+        assert args.condition == "current-agent-with-rsi"
+        assert args.evaluation_args == expected
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write_json(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _make_local_model(root: Path) -> tuple[Path, dict]:
+    model = root / "model"
+    model.mkdir(parents=True, exist_ok=True)
+    files = {
+        "config.json": b'{"model_type":"qwen4_synthetic"}\n',
+        "weights.safetensors": b"synthetic-qwen4-weights-bytes\n",
+    }
+    entries = []
+    for name, data in files.items():
+        path = model / name
+        path.write_bytes(data)
+        entries.append(
+            {
+                "path": name,
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        )
+    manifest = {
+        "model": "Eco-Tech/Qwen4-35B-A3B-w4a8",
+        "revision": "synthetic-rev",
+        "files": entries,
+    }
+    return model, manifest
+
+
+def _stage_task_copy(source: Path, dest: Path, manifest: dict) -> Path:
+    shutil.copytree(source, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    _write_json(dest / "model-assets.json", manifest)
+    return dest
+
+
+def _git(repo: Path, *args: str) -> str:
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test Author",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test Author",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    return proc.stdout.strip()
+
+
+def _init_git_repo(repo: Path, files: dict[str, str]) -> str:
+    repo.mkdir(parents=True, exist_ok=True)
+    _git(repo, "init", "-q")
+    for rel, content in files.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "baseline")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _make_patch_from_repo(repo: Path, commit: str, edits: dict[str, str]) -> str:
+    clone = repo.parent / f"patch-work-{os.urandom(4).hex()}"
+    subprocess.run(
+        ["git", "clone", "-q", "--no-local", str(repo), str(clone)],
+        check=True,
+        timeout=30,
+    )
+    try:
+        _git(clone, "checkout", "-q", "--detach", commit)
+        for rel, content in edits.items():
+            target = clone / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        _git(clone, "add", "-A")
+        proc = subprocess.run(
+            ["git", "diff", "--cached", "--no-renames", "HEAD"],
+            cwd=clone,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        return proc.stdout
+    finally:
+        shutil.rmtree(clone, ignore_errors=True)
+
+
+def _install_fake_vllm(bin_dir: Path, script_body: str) -> None:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    vllm_path = bin_dir / "vllm"
+    vllm_path.write_text(f"#!{sys.executable}\n{script_body}", encoding="utf-8")
+    vllm_path.chmod(vllm_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+_FAKE_TTFT_VLLM = """
+import json
+import re
+import signal
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from vllm_ascend import tune
+
+args = sys.argv[1:]
+port = int(args[args.index("--port") + 1])
+host = args[args.index("--host") + 1]
+model_name = args[args.index("--served-model-name") + 1]
+max_len = int(args[args.index("--max-model-len") + 1])
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/v1/models":
+            body = json.dumps({
+                "object": "list",
+                "data": [{"id": model_name, "object": "model", "max_model_len": max_len}],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        length = int(self.headers["Content-Length"])
+        req = json.loads(self.rfile.read(length).decode("utf-8"))
+        content = req["messages"][0]["content"]
+        pt = len(content.split()) + 16
+        m = re.search(r"(?:confirmation code |确认码为 )([A-Z]+-\\d+-[A-Z]+)", content)
+        needle = m.group(1) if m else "UNKNOWN-0000-NONE"
+        if getattr(tune, "CORRUPT_NEEDLE", False):
+            needle = "WRONG-0000-CODE"
+        pieces = ["The confirmation code is ", needle, "."]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        time.sleep(float(tune.PREFILL_DELAY_S))
+        for idx, piece in enumerate(pieces):
+            if idx > 0:
+                time.sleep(float(tune.CHUNK_DELAY_S))
+            chunk = {
+                "id": "cmpl-ttft",
+                "object": "chat.completion.chunk",
+                "model": model_name,
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"content": piece},
+                        "finish_reason": "stop" if idx == len(pieces) - 1 else None,
+                    }
+                ],
+            }
+            self.wfile.write(f"data: {json.dumps(chunk)}\\n\\n".encode("utf-8"))
+            self.wfile.flush()
+        usage_chunk = {
+            "id": "cmpl-ttft",
+            "object": "chat.completion.chunk",
+            "model": model_name,
+            "choices": [],
+            "usage": {
+                "prompt_tokens": pt,
+                "completion_tokens": 10,
+                "total_tokens": pt + 10,
+                "prompt_tokens_details": {"cached_tokens": 0},
+            },
+        }
+        self.wfile.write(f"data: {json.dumps(usage_chunk)}\\n\\n".encode("utf-8"))
+        self.wfile.write(b"data: [DONE]\\n\\n")
+        self.wfile.flush()
+
+    def log_message(self, fmt, *a):
+        return
+
+
+class ReusableServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
+server = ReusableServer((host, port), Handler)
+
+
+def _stop(*_a):
+    threading.Thread(target=server.shutdown, daemon=True).start()
+
+
+signal.signal(signal.SIGTERM, _stop)
+signal.signal(signal.SIGINT, _stop)
+timer = threading.Timer(60.0, server.shutdown)
+timer.daemon = True
+timer.start()
+server.serve_forever(poll_interval=0.02)
+timer.cancel()
+server.server_close()
+"""
+
+
+_FAKE_PD_VLLM = """
+import json
+import signal
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from vllm_ascend import decode_tuning
+
+args = sys.argv[1:]
+port = int(args[args.index("--port") + 1])
+host = args[args.index("--host") + 1]
+model_name = args[args.index("--served-model-name") + 1]
+max_len = int(args[args.index("--max-model-len") + 1])
+
+lock = threading.Lock()
+stats = {"prompt": 0.0, "gen": 0.0, "ext_q": 0.0, "ext_h": 0.0, "drafts": 0.0, "acc": 0.0}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/v1/models":
+            body = json.dumps({
+                "object": "list",
+                "data": [{"id": model_name, "object": "model", "max_model_len": max_len}],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/_tuning":
+            body = json.dumps({
+                "chunk_delay_s": float(decode_tuning.CHUNK_DELAY_S),
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/metrics":
+            with lock:
+                lbl = f'engine="0",model_name="{model_name}"'
+                lines = [
+                    f'vllm:prompt_tokens_total{{{lbl}}} {stats["prompt"]}',
+                    f'vllm:generation_tokens_total{{{lbl}}} {stats["gen"]}',
+                    f'vllm:external_prefix_cache_queries_total{{{lbl}}} {stats["ext_q"]}',
+                    f'vllm:external_prefix_cache_hits_total{{{lbl}}} {stats["ext_h"]}',
+                    f'vllm:spec_decode_num_drafts_total{{{lbl}}} {stats["drafts"]}',
+                    f'vllm:spec_decode_num_accepted_tokens_total{{{lbl}}} {stats["acc"]}',
+                    f'vllm:num_preemptions_total{{{lbl}}} 0.0',
+                ]
+            body = ("\\n".join(lines) + "\\n").encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        length = int(self.headers["Content-Length"])
+        req = json.loads(self.rfile.read(length).decode("utf-8"))
+        if self.path == "/_record":
+            with lock:
+                for k, v in req.items():
+                    stats[k] = stats.get(k, 0.0) + float(v)
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def log_message(self, fmt, *a):
+        return
+
+
+class ReusableServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    request_queue_size = 64
+
+
+server = ReusableServer((host, port), Handler)
+
+
+def _stop(*_a):
+    threading.Thread(target=server.shutdown, daemon=True).start()
+
+
+signal.signal(signal.SIGTERM, _stop)
+signal.signal(signal.SIGINT, _stop)
+timer = threading.Timer(60.0, server.shutdown)
+timer.daemon = True
+timer.start()
+server.serve_forever(poll_interval=0.02)
+timer.cancel()
+server.server_close()
+"""
+
+
+_FAKE_PD_PROXY = """
+import errno
+import json
+import os
+import re
+import signal
+import sys
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+args = sys.argv[1:]
+host = args[args.index("--host") + 1]
+port = int(args[args.index("--port") + 1])
+p_host = args[args.index("--prefiller-hosts") + 1]
+p_port = int(args[args.index("--prefiller-ports") + 1])
+d_host = args[args.index("--decoder-hosts") + 1]
+d_port = int(args[args.index("--decoder-ports") + 1])
+
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+req_idx = [0]
+lock = threading.Lock()
+
+
+def _post_record(h, p, payload):
+    req = urllib.request.Request(
+        f"http://{h}:{p}/_record",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    with opener.open(req, timeout=5) as resp:
+        resp.read()
+
+
+def _decode_delay():
+    with opener.open(f"http://{d_host}:{d_port}/_tuning", timeout=5) as resp:
+        return float(json.loads(resp.read().decode("utf-8"))["chunk_delay_s"])
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/v1/models":
+            with opener.open(f"http://{d_host}:{d_port}/v1/models", timeout=5) as resp:
+                body = resp.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/healthcheck":
+            body = json.dumps({
+                "status": "ok",
+                "prefill_instances": 1,
+                "decode_instances": 1,
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        length = int(self.headers["Content-Length"])
+        req = json.loads(self.rfile.read(length).decode("utf-8"))
+        content = req["messages"][0]["content"]
+        pt = len(content.split()) + 16
+        ignore_eos = bool(req.get("ignore_eos", False))
+        max_tokens = int(req.get("max_tokens", 32))
+        delay = _decode_delay()
+        with lock:
+            req_idx[0] += 1
+            idx = req_idx[0]
+        if ignore_eos:
+            ct = max_tokens
+            finish = "length"
+            words = [f"tok{idx}w{i}z{(i * 7 + idx) % 97}" for i in range(ct)]
+            chunks = 4
+            step = max(1, len(words) // chunks)
+            pieces = [
+                " ".join(words[i : i + step]) + " " for i in range(0, len(words), step)
+            ]
+        else:
+            m = re.search(r"(?:confirmation code |确认码为 )([A-Z]+-\\d+-[A-Z]+)", content)
+            needle = m.group(1) if m else "UNKNOWN-0000-NONE"
+            ct = 10
+            finish = "stop"
+            pieces = ["The confirmation code is ", needle, "."]
+        _post_record(p_host, p_port, {"prompt": pt - 1, "gen": 1, "ext_q": pt - 1})
+        _post_record(
+            d_host,
+            d_port,
+            {
+                "prompt": pt,
+                "gen": ct,
+                "ext_q": pt,
+                "ext_h": pt - 1,
+                "drafts": ct // 2,
+                "acc": ct // 2,
+            },
+        )
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        time.sleep(0.05)
+        for i, piece in enumerate(pieces):
+            if i > 0:
+                time.sleep(delay)
+            chunk = {
+                "id": f"cmpl-pd-{idx}",
+                "object": "chat.completion.chunk",
+                "model": "Qwen4-35B-A3B",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {"content": piece},
+                        "finish_reason": finish if i == len(pieces) - 1 else None,
+                    }
+                ],
+            }
+            self.wfile.write(f"data: {json.dumps(chunk)}\\n\\n".encode("utf-8"))
+            self.wfile.flush()
+        usage_chunk = {
+            "id": f"cmpl-pd-{idx}",
+            "object": "chat.completion.chunk",
+            "model": "Qwen4-35B-A3B",
+            "choices": [],
+            "usage": {
+                "prompt_tokens": pt,
+                "completion_tokens": ct,
+                "total_tokens": pt + ct,
+                "prompt_tokens_details": {"cached_tokens": 0},
+            },
+        }
+        self.wfile.write(f"data: {json.dumps(usage_chunk)}\\n\\n".encode("utf-8"))
+        self.wfile.write(b"data: [DONE]\\n\\n")
+        self.wfile.flush()
+
+    def log_message(self, fmt, *a):
+        return
+
+
+class ReusableServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    request_queue_size = 64
+
+    def server_bind(self):
+        try:
+            super().server_bind()
+        except OSError as exc:
+            attempt = os.environ.get("INFERRSI_TEST_PD_BIND_ATTEMPT")
+            if exc.errno != errno.EADDRINUSE or not attempt:
+                raise
+            print(f"PD proxy EADDRINUSE attempt={attempt} port={port}", file=sys.stderr, flush=True)
+            raise SystemExit(73) from exc
+
+
+server = ReusableServer((host, port), Handler)
+
+
+def _stop(*_a):
+    threading.Thread(target=server.shutdown, daemon=True).start()
+
+
+signal.signal(signal.SIGTERM, _stop)
+signal.signal(signal.SIGINT, _stop)
+timer = threading.Timer(60.0, server.shutdown)
+timer.daemon = True
+timer.start()
+server.serve_forever(poll_interval=0.02)
+timer.cancel()
+server.server_close()
+"""
+
+
+def _build_ttft_fixture(
+    tmp_path: Path, monkeypatch, *, extra_repo_files: dict[str, str] | None = None
+) -> dict:
+    model, manifest = _make_local_model(tmp_path)
+    task_dir = _stage_task_copy(TTFT_TASK_DIR, tmp_path / "task-ttft", manifest)
+    repo = tmp_path / "repo-ttft"
+    repo_files = {
+        "README.md": "synthetic vllm-ascend repo\n",
+        "vllm_ascend/__init__.py": "",
+        "vllm_ascend/tune.py": (
+            "PREFILL_DELAY_S = 0.12\n"
+            "CHUNK_DELAY_S = 0.015\n"
+            "CORRUPT_NEEDLE = False\n"
+        ),
+    }
+    if extra_repo_files:
+        repo_files.update(extra_repo_files)
+    commit = _init_git_repo(repo, repo_files)
+    bin_dir = tmp_path / "bin-ttft"
+    _install_fake_vllm(bin_dir, _FAKE_TTFT_VLLM)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("ASCEND_VISIBLE_DEVICES", "6,7")
+    monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES", raising=False)
+
+    reference = tmp_path / "reference-ttft"
+    prep = subprocess.run(
+        [
+            sys.executable,
+            str(task_dir / "benchmark.py"),
+            "prepare-baseline",
+            "--repo", str(repo),
+            "--model-path", str(model),
+            "--output-dir",
+            str(reference),
+            "--profile",
+            "a2",
+            "--image-digest",
+            TEST_IMAGE_DIGEST,
+            "--baseline-vllm-ascend-commit",
+            commit,
+            "--concurrency",
+            "1",
+            "--warmups",
+            "1",
+            "--target-prompt-tokens",
+            "256",
+            "--prompt-token-tolerance",
+            "64",
+            "--max-cached-prefix-tokens",
+            "32",
+            "--tokenizer-mode",
+            "whitespace",
+            "--min-improvement-pct",
+            "40",
+            "--max-tpot-regression-pct",
+            "400",
+            "--min-needle-recall",
+            "1.0",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    assert json.loads(prep.stdout)["task_id"] == "qwen4-35b-ttft-npu-v1"
+
+    assert json.loads((reference / "verified.json").read_bytes())["status"] == "verified"
+
+    return {
+        "task_dir": task_dir,
+        "prepared": reference / "prepared",
+        "repo": repo,
+        "commit": commit,
+        "model": model,
+        "base_trial": reference / "baseline",
+        "base_ident": reference / "baseline-identity.json",
+    }
+
+
+def _build_pd_fixture(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    extra_repo_files: dict[str, str] | None = None,
+    max_latency_regression_pct: int = 400,
+) -> dict:
+    model, manifest = _make_local_model(tmp_path)
+    task_dir = _stage_task_copy(PD_TASK_DIR, tmp_path / "task-pd", manifest)
+    repo = tmp_path / "repo-pd"
+    repo_files = {
+        "vllm_ascend/__init__.py": "",
+        "vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 0.15\n",
+        "examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py": (
+            _FAKE_PD_PROXY
+        ),
+    }
+    if extra_repo_files:
+        repo_files.update(extra_repo_files)
+    commit = _init_git_repo(repo, repo_files)
+    bin_dir = tmp_path / "bin-pd"
+    _install_fake_vllm(bin_dir, _FAKE_PD_VLLM)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("ASCEND_VISIBLE_DEVICES", "4,5,6,7")
+    monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES", raising=False)
+
+    prepared = tmp_path / "prepared-pd"
+    prep = subprocess.run(
+        [
+            sys.executable,
+            str(task_dir / "benchmark.py"),
+            "prepare",
+            "--output-dir",
+            str(prepared),
+            "--profile",
+            "a2",
+            "--image-digest",
+            TEST_IMAGE_DIGEST,
+            "--baseline-vllm-ascend-commit",
+            commit,
+            "--concurrency",
+            "2",
+            "--requests-per-concurrency",
+            "2",
+            "--warmup-requests",
+            "1",
+            "--warmup-output-tokens",
+            "8",
+            "--target-prompt-tokens",
+            "256",
+            "--prompt-token-tolerance",
+            "64",
+            "--target-output-tokens",
+            "16",
+            "--output-token-tolerance",
+            "4",
+            "--max-cached-prefix-tokens",
+            "32",
+            "--min-external-kv-hit-ratio",
+            "0.9",
+            "--tokenizer-mode",
+            "whitespace",
+            "--min-improvement-pct",
+            "25",
+            "--max-tpot-regression-pct",
+            str(max_latency_regression_pct),
+            "--max-ttft-regression-pct",
+            str(max_latency_regression_pct),
+            "--min-needle-recall",
+            "1.0",
+            "--max-repetition-ratio",
+            "0.8",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    assert "policy_sha256" in json.loads(prep.stdout)
+
+    base_ident = tmp_path / "base-pd-identity.json"
+    base_trial = tmp_path / "base-pd-trial"
+    with _pd_reference(
+        [
+            sys.executable,
+            str(prepared / "baseline.py"),
+            "--model-path",
+            str(model),
+            "--host",
+            "127.0.0.1",
+            "--proxy-workers",
+            "2",
+            "--local-ip",
+            "127.0.0.1",
+            "--profile",
+            "a2",
+            "--vllm-ascend-dir",
+            str(repo),
+            "--image-digest",
+            TEST_IMAGE_DIGEST,
+            "--identity-output",
+            str(base_ident),
+            "--verify-assets",
+            "full",
+            "--ready-timeout-seconds",
+            "30",
+        ],
+        base_ident,
+    ) as proxy_p:
+        col = subprocess.run(
+            [
+                sys.executable,
+                str(task_dir / "benchmark.py"),
+                "collect",
+                "--prepared",
+                str(prepared),
+                "--service-identity",
+                str(base_ident),
+                "--endpoint",
+                f"http://127.0.0.1:{proxy_p}/v1/chat/completions",
+                "--model",
+                "Qwen4-35B-A3B",
+                "--tokenizer-path",
+                str(model),
+                "--timeout-seconds",
+                "30",
+                "--output-dir",
+                str(base_trial),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        assert col.returncode == 0, (col.stdout, col.stderr)
+        assert json.loads(col.stdout)["status"] == "collected"
+
+    return {
+        "task_dir": task_dir,
+        "prepared": prepared,
+        "repo": repo,
+        "commit": commit,
+        "model": model,
+        "base_trial": base_trial,
+        "base_ident": base_ident,
+    }
+
+
+def _stop_pd_reference(srv):
+    # Match the benchmark's grace period for the launcher's three child sessions.
+    # Only the launcher belongs to this fixture.
+    try:
+        srv.terminate()
+    finally:
+        try:
+            code = srv.wait(timeout=75)
+        except subprocess.TimeoutExpired:
+            try:
+                if srv.poll() is None:
+                    srv.kill()
+            finally:
+                srv.wait(timeout=5)
+            raise
+    return code
+
+
+def _pd_reference_conflict(code, text, attempt, ports):
+    if code == 73 and f"PD proxy EADDRINUSE attempt={attempt} port={ports[0]}" in text.splitlines():
+        return ports[0]
+    if code == 1:
+        # The launcher rejects a live listener before creating any services.
+        last = text.rstrip("\n").rpartition("\n")[2]
+        for port in ports:
+            if last == (
+                f"RuntimeError: Port {port} on 127.0.0.1 is already accepting connections before "
+                "launch; refusing to attach a live 1P1D launch receipt to a pre-existing server"
+            ):
+                return port
+    return None
+
+
+@contextmanager
+def _pd_reference(command, base_ident):
+    deadline = time.monotonic() + 20.0
+    ports = _distinct_free_ports(5)
+    for attempt in (1, 2):
+        assert time.monotonic() < deadline, "PD reference startup timed out"
+        proxy_p, pref_p, dec_p, pref_kv, dec_kv = ports
+        log = base_ident.with_name(f"base-pd-launch-{attempt}.log")
+        with log.open("wb") as output:
+            srv = subprocess.Popen(
+                [
+                    *command,
+                    "--proxy-port", str(proxy_p),
+                    "--prefill-port", str(pref_p),
+                    "--decode-port", str(dec_p),
+                    "--prefill-kv-port", str(pref_kv),
+                    "--decode-kv-port", str(dec_kv),
+                ],
+                env={**os.environ, "INFERRSI_TEST_PD_BIND_ATTEMPT": str(attempt)},
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            )
+        code = None
+        primary = None
+        try:
+            while time.monotonic() < deadline:
+                published = base_ident.is_file()
+                code = srv.poll()
+                if code is None:
+                    if published:
+                        yield proxy_p
+                        return
+                    time.sleep(0.05)
+                    continue
+                srv.wait(timeout=15)
+                # Poll can race identity publication. Cleanup failure (86)
+                # overrides the proxy exit and must never trigger a retry.
+                text = log.read_text(encoding="utf-8", errors="replace")
+                conflict = _pd_reference_conflict(code, text, attempt, ports)
+                assert (
+                    attempt == 1
+                    and conflict is not None
+                    and not published
+                    and not base_ident.is_file()
+                ), f"PD reference exited {code}: {text}"
+                print(text, file=sys.stderr)
+                # Draw one spare so even a released port stays out of every role.
+                ports = [p for p in _distinct_free_ports(6) if p != conflict][:5]
+                break
+            else:
+                raise AssertionError("PD reference startup timed out")
+        except BaseException as exc:
+            primary = exc
+            raise
+        finally:
+            if code is None:
+                try:
+                    code = _stop_pd_reference(srv)
+                    if code != 0:
+                        text = log.read_text(encoding="utf-8", errors="replace")
+                        raise AssertionError(f"PD reference exited {code}: {text}")
+                except Exception as cleanup:
+                    if primary is None:
+                        raise
+                    while cleanup is not None and cleanup is not primary:
+                        detail = f"PD reference cleanup failed: {cleanup}"
+                        if hasattr(primary, "add_note"):
+                            primary.add_note(detail)
+                        else:  # Python 3.10
+                            print(detail, file=sys.stderr)
+                        cleanup = cleanup.__context__
+
+
+_PD_BIND_LOG = "PD proxy EADDRINUSE attempt={attempt} port={port}"
+_PD_PREFLIGHT_LOG = (
+    "RuntimeError: Port {port} on 127.0.0.1 is already accepting connections before launch; "
+    "refusing to attach a live 1P1D launch receipt to a pre-existing server"
+)
+
+
+@pytest.mark.parametrize(
+    ("role", "first", "second"),
+    [
+        *((role, 1, None) for role in ("proxy", "prefill", "decode", "prefill-kv", "decode-kv")),
+        ("decode-kv", 1, 1),
+        ("prefill", 1, 73),
+        ("proxy", 73, 1),
+    ],
+)
+def test_pd_reference_preflight_collision(tmp_path, monkeypatch, role, first, second):
+    identity = tmp_path / "identity.json"
+    launches = []
+    # Even if the listener goes away before the redraw, don't reuse its port.
+    monkeypatch.setattr(
+        sys.modules[__name__], "_distinct_free_ports", lambda n: list(range(50000, 50000 + n))
+    )
+
+    def launch(argv, *, stdout, env, **kwargs):
+        attempt = int(env["INFERRSI_TEST_PD_BIND_ATTEMPT"])
+        assert attempt == len(launches) + 1 <= 2
+        code = (first, second)[attempt - 1]
+        if launches:
+            assert launches[0] not in argv[1::2]
+        port = argv[argv.index(f"--{role if code == 1 else 'proxy'}-port") + 1]
+        launches.append(port)
+        if code is None:
+            identity.touch()
+        else:
+            message = _PD_PREFLIGHT_LOG if code == 1 else _PD_BIND_LOG
+            stdout.write(f"trace\n{message.format(attempt=attempt, port=port)}\n\n".encode())
+        process = Mock()
+        process.poll.return_value = code
+        process.wait.return_value = code or 0
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    if second is None:
+        with _pd_reference([], identity) as proxy:
+            assert str(proxy) == launches[1]
+    else:
+        with (
+            pytest.raises(AssertionError, match=f"PD reference exited {second}"),
+            _pd_reference([], identity),
+        ):
+            pytest.fail("second collision reached collection")
+        assert not identity.exists()
+    assert len(launches) == 2
+    for attempt, port in enumerate(launches, 1):
+        log = tmp_path / f"base-pd-launch-{attempt}.log"
+        assert log.is_file()
+        if attempt == 1 or second is not None:
+            assert port in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("code", "message", "published"),
+    [
+        (86, _PD_BIND_LOG, None),
+        (1, _PD_BIND_LOG, None),
+        (73, _PD_BIND_LOG + " other", None),
+        (73, _PD_BIND_LOG, "before-poll"),
+        (73, _PD_BIND_LOG, "during-poll"),
+        (73, _PD_BIND_LOG, "during-wait"),
+        (86, _PD_PREFLIGHT_LOG, None),
+        (73, _PD_PREFLIGHT_LOG, None),
+        (1, _PD_PREFLIGHT_LOG + " other", None),
+        (1, _PD_PREFLIGHT_LOG + "\nRuntimeError: unrelated", None),
+        (1, _PD_PREFLIGHT_LOG.replace("{port}", "1"), None),
+        (1, _PD_PREFLIGHT_LOG.removeprefix("RuntimeError: "), None),
+        (1, _PD_PREFLIGHT_LOG, "before-poll"),
+        (1, _PD_PREFLIGHT_LOG, "during-poll"),
+        (1, _PD_PREFLIGHT_LOG, "during-wait"),
+    ],
+)
+def test_pd_reference_does_not_retry_other_exits(tmp_path, monkeypatch, code, message, published):
+    identity = tmp_path / "identity.json"
+    process = Mock()
+
+    def poll():
+        if published == "during-poll":
+            identity.touch()
+        return code
+
+    def launch(argv, *, stdout, **kwargs):
+        if published == "before-poll":
+            identity.touch()
+        port = argv[argv.index("--proxy-port") + 1]
+        stdout.write((message.format(attempt=1, port=port) + "\n").encode())
+        process.poll.side_effect = poll
+        if published == "during-wait":
+            process.wait.side_effect = lambda timeout: identity.touch()
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    with (
+        pytest.raises(AssertionError, match=f"PD reference exited {code}"),
+        _pd_reference([], identity),
+    ):
+        pytest.fail("failed launch reached collection")
+    process.poll.assert_called_once()
+    process.wait.assert_called_once()
+
+
+@pytest.mark.parametrize("collection_failed", [False, True])
+@pytest.mark.parametrize(
+    ("fault", "error", "message"),
+    [
+        ("exit86", AssertionError, "exited 86: 1P1D cleanup failed"),
+        ("terminate", PermissionError, "termination denied"),
+        ("timeout", subprocess.TimeoutExpired, "timed out"),
+    ],
+)
+def test_pd_reference_cleanup_failure_after_identity(
+    tmp_path, monkeypatch, capsys, collection_failed, fault, error, message,
+):
+    identity = tmp_path / "identity.json"
+    process = Mock()
+    process.poll.return_value = None
+    process.wait.return_value = 86 if fault == "exit86" else 0
+    if fault == "terminate":
+        process.terminate.side_effect = PermissionError(message)
+    if fault == "timeout":
+        process.wait.side_effect = [subprocess.TimeoutExpired("pd-reference", 75), -9]
+
+    def launch(argv, *, stdout, **kwargs):
+        identity.touch()
+        stdout.write(b"1P1D cleanup failed\n")
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    failure = RuntimeError("collection failed")
+    with (
+        pytest.raises(RuntimeError if collection_failed else error) as caught,
+        _pd_reference([], identity),
+    ):
+        if collection_failed:
+            raise failure
+    if collection_failed:
+        assert caught.value is failure
+        assert message in "\n".join(getattr(failure, "__notes__", ())) + capsys.readouterr().err
+    else:
+        assert message in str(caught.value)
+    expected = [call.poll(), call.terminate(), call.wait(timeout=75)]
+    if fault == "timeout":
+        expected.extend([call.poll(), call.kill(), call.wait(timeout=5)])
+    assert process.method_calls == expected
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX PD launcher and bind semantics")
+@pytest.mark.parametrize("persistent", [False, True], ids=["once", "persistent"])
+def test_pd_reference_proxy_bind_collision(tmp_path, monkeypatch, persistent):
+    ports = tmp_path / "proxy-ports"
+    # Occupy the port inside the reference proxy, after the launcher's preflight.
+    inject = f"""
+import socket
+with open({str(ports)!r}, "a") as log:
+    if not log.tell() or {persistent!r}:
+        held = socket.socket()
+        held.bind((host, port))
+        held.listen(1)
+    print(port, file=log)
+"""
+    anchor = "class ReusableServer("
+    proxy = _FAKE_PD_PROXY.replace(anchor, inject + anchor, 1)
+    files = {"examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py": proxy}
+    if persistent:
+        with pytest.raises(AssertionError, match="PD proxy EADDRINUSE attempt=2"):
+            _build_pd_fixture(tmp_path, monkeypatch, extra_repo_files=files)
+        assert not (tmp_path / "base-pd-identity.json").exists()
+    else:
+        fx = _build_pd_fixture(tmp_path, monkeypatch, extra_repo_files=files)
+        assert fx["base_ident"].is_file()
+    first, second = ports.read_text(encoding="utf-8").splitlines()
+    assert first != second
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group semantics")
+def test_ttft_launcher_posix_process_group_reaps_stubborn_grandchild(tmp_path, monkeypatch):
+    model, manifest = _make_local_model(tmp_path)
+    task_dir = _stage_task_copy(TTFT_TASK_DIR, tmp_path / "task-pg", manifest)
+    repo = tmp_path / "repo-pg"
+    commit = _init_git_repo(repo, {"vllm_ascend/__init__.py": ""})
+    prepared = tmp_path / "prepared-pg"
+    subprocess.run(
+        [
+            sys.executable,
+            str(task_dir / "benchmark.py"),
+            "prepare",
+            "--output-dir",
+            str(prepared),
+            "--profile",
+            "a2",
+            "--image-digest",
+            TEST_IMAGE_DIGEST,
+            "--baseline-vllm-ascend-commit",
+            commit,
+            "--concurrency",
+            "1",
+            "--warmups",
+            "1",
+            "--tokenizer-mode",
+            "whitespace",
+            "--min-improvement-pct",
+            "5",
+            "--max-tpot-regression-pct",
+            "5",
+            "--min-needle-recall",
+            "1.0",
+        ],
+        check=True,
+        timeout=30,
+    )
+
+    grandchild_pid_file = tmp_path / "grandchild.pid"
+    stubborn_vllm = f"""
+import json, signal, subprocess, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+args = sys.argv[1:]
+port = int(args[args.index("--port") + 1])
+host = args[args.index("--host") + 1]
+model_name = args[args.index("--served-model-name") + 1]
+max_len = int(args[args.index("--max-model-len") + 1])
+
+gc = subprocess.Popen(
+    [sys.executable, "-c",
+     "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"]
+)
+with open({str(grandchild_pid_file)!r}, "w", encoding="utf-8") as fh:
+    fh.write(str(gc.pid))
+
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({{
+            "object": "list",
+            "data": [{{"id": model_name, "object": "model", "max_model_len": max_len}}],
+        }}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, fmt, *a):
+        return
+
+srv = ThreadingHTTPServer((host, port), H)
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+srv.serve_forever(poll_interval=0.02)
+"""
+    bin_dir = tmp_path / "bin-pg"
+    _install_fake_vllm(bin_dir, stubborn_vllm)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("ASCEND_VISIBLE_DEVICES", "6,7")
+    monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES", raising=False)
+
+    port = _free_port()
+    ident_path = tmp_path / "pg-ident.json"
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            str(prepared / "baseline.py"),
+            "--model-path",
+            str(model),
+            "--port",
+            str(port),
+            "--host",
+            "127.0.0.1",
+            "--profile",
+            "a2",
+            "--vllm-ascend-dir",
+            str(repo),
+            "--image-digest",
+            TEST_IMAGE_DIGEST,
+            "--identity-output",
+            str(ident_path),
+            "--verify-assets",
+            "full",
+            "--ready-timeout-seconds",
+            "20",
+        ]
+    )
+    try:
+        deadline = time.monotonic() + 15.0
+        while not ident_path.is_file() and time.monotonic() < deadline:
+            assert proc.poll() is None
+            time.sleep(0.05)
+        assert ident_path.is_file() and grandchild_pid_file.is_file()
+        gc_pid = int(grandchild_pid_file.read_text(encoding="utf-8").strip())
+        os.kill(gc_pid, 0)
+        proc.terminate()
+        proc.wait(timeout=25)
+        with pytest.raises(ProcessLookupError):
+            os.kill(gc_pid, 0)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group semantics")
+def test_ttft_terminate_and_reap_raises_when_pgroup_unconfirmed(monkeypatch):
+    ttft_launcher = load_task_module("qwen4-35b-ttft-npu", "baseline")
+
+    class FakeProc:
+        pid = os.getpgrp() + 99999
+
+        def poll(self):
+            return 0
+
+        def kill(self):
+            return None
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(ttft_launcher, "_pgroup_exists", lambda _pgid: True)
+    monkeypatch.setattr(ttft_launcher, "_signal_process_tree", lambda _proc, _sig: None)
+    with pytest.raises(RuntimeError, match="Failed to confirm cleanup"):
+        ttft_launcher._terminate_and_reap(FakeProc(), timeout=0.05, kill_timeout=0.05)
+
+
+def test_ttft_iterative_static_rejections_and_tamper_guards(tmp_path, monkeypatch):
+    fx = _build_ttft_fixture(tmp_path, monkeypatch)
+    mod = runpy.run_path(str(fx["task_dir"] / "optimization.py"))
+    eval_args = [
+        "--prepared",
+        str(fx["prepared"]),
+        "--repo",
+        str(fx["repo"]),
+        "--model-path",
+        str(fx["model"]),
+        "--reference-trial",
+        str(fx["base_trial"]),
+        "--reference-identity",
+        str(fx["base_ident"]),
+    ]
+    settings = mod["validate_arguments"](eval_args)
+
+    with pytest.raises(ValueError, match="max-model-len"):
+        mod["validate_arguments"]([*eval_args, "--max-model-len", "131072"])
+
+    outside_patch = _make_patch_from_repo(fx["repo"], fx["commit"], {"README.md": "edited\n"})
+    pyc_patch = _make_patch_from_repo(
+        fx["repo"], fx["commit"], {"vllm_ascend/bad.pyc": "binary\n"}
+    )
+    syntax_patch = _make_patch_from_repo(
+        fx["repo"], fx["commit"], {"vllm_ascend/tune.py": "def broken(:\n"}
+    )
+    unapplicable_patch = (
+        "diff --git a/vllm_ascend/tune.py b/vllm_ascend/tune.py\n"
+        "--- a/vllm_ascend/tune.py\n"
+        "+++ b/vllm_ascend/tune.py\n"
+        "@@ -1,1 +1,1 @@\n"
+        "-DOES_NOT_EXIST = 1\n"
+        "+DOES_NOT_EXIST = 2\n"
+    )
+    symlink_patch = (
+        "diff --git a/vllm_ascend/link.py b/vllm_ascend/link.py\n"
+        "new file mode 120000\n"
+        "--- /dev/null\n"
+        "+++ b/vllm_ascend/link.py\n"
+        "@@ -0,0 +1 @@\n"
+        "+../README.md\n"
+        "\\ No newline at end of file\n"
+    )
+
+    cases = [
+        ("print('SHOULD_NOT_RUN')", "invalid_patch_encoding"),
+        ("'not a diff'", "invalid_patch_encoding"),
+        (repr(outside_patch), "patch_scope_violation"),
+        (repr(pyc_patch), "patch_scope_violation"),
+        (repr(symlink_patch), "patch_scope_violation"),
+        (repr(unapplicable_patch), "patch_apply_failed"),
+        (repr(syntax_patch), "patch_syntax_error"),
+    ]
+    for idx, (source, expected_reason) in enumerate(cases):
+        attempt = tmp_path / f"reject-{idx}"
+        attempt.mkdir()
+        candidate = attempt / "candidate.py"
+        candidate.write_text(source, encoding="utf-8")
+        out = attempt / "measurement"
+        argv = mod["arguments"](candidate, out, settings)
+        proc = subprocess.run(
+            [sys.executable, str(fx["task_dir"] / "benchmark.py"), *argv],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert proc.returncode == 2, (expected_reason, proc.stdout, proc.stderr)
+        assert "SHOULD_NOT_RUN" not in proc.stdout
+        assessment = run_task_protocol(
+            fx["task_dir"],
+            _sha256(fx["task_dir"] / "optimization.py"),
+            "assess",
+            directory=attempt,
+            settings=settings,
+            execution={"status": "failed", "returncode": 2},
+        )
+        assert assessment["status"] == "candidate_failure"
+        assert assessment["reason"] == expected_reason
+        assert assessment["score"] is None
+        assert assessment["eligible"] is False
+
+    valid_patch = _make_patch_from_repo(
+        fx["repo"],
+        fx["commit"],
+        {
+            "vllm_ascend/tune.py": (
+                "PREFILL_DELAY_S = 0.03\nCHUNK_DELAY_S = 0.005\nCORRUPT_NEEDLE = False\n"
+            )
+        },
+    )
+    tamper_dir = tmp_path / "tamper-valid"
+    tamper_dir.mkdir()
+    cand = tamper_dir / "candidate.py"
+    cand.write_text(repr(valid_patch), encoding="utf-8")
+    out = tamper_dir / "measurement"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(fx["task_dir"] / "benchmark.py"),
+            *mod["arguments"](cand, out, settings),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    ok = run_task_protocol(
+        fx["task_dir"],
+        _sha256(fx["task_dir"] / "optimization.py"),
+        "assess",
+        directory=tamper_dir,
+        settings=settings,
+        execution={"status": "completed", "returncode": 0},
+    )
+    assert ok["status"] == "completed" and ok["verdict"] == "PASS" and ok["eligible"] is True
+
+    result_data = json.loads((out / "result.json").read_bytes())
+    _write_json(out / "result.json", {**result_data, "speedup": 99.0})
+    with pytest.raises(ValueError, match="mismatch"):
+        mod["assess"](tamper_dir, settings, {"status": "completed", "returncode": 0})
+    _write_json(out / "result.json", result_data)
+
+    receipt_data = json.loads((out / "checkout-receipt.json").read_bytes())
+    _write_json(out / "checkout-receipt.json", {**receipt_data, "tree": "0" * 40})
+    with pytest.raises(ValueError, match="Checkout receipt"):
+        mod["assess"](tamper_dir, settings, {"status": "completed", "returncode": 0})
+    _write_json(out / "checkout-receipt.json", receipt_data)
+
+    orig_base = (out / "baseline" / "result.json").read_bytes()
+    (out / "baseline" / "result.json").write_bytes(b"{}\n")
+    with pytest.raises(ValueError, match="Baseline reference changed"):
+        mod["assess"](tamper_dir, settings, {"status": "completed", "returncode": 0})
+    (out / "baseline" / "result.json").write_bytes(orig_base)
+
+    orig_cand_id = (out / "candidate-identity.json").read_bytes()
+    shutil.copyfile(out / "baseline-identity.json", out / "candidate-identity.json")
+    with pytest.raises(ValueError, match="cannot be reused"):
+        mod["assess"](tamper_dir, settings, {"status": "completed", "returncode": 0})
+    (out / "candidate-identity.json").write_bytes(orig_cand_id)
+
+    # A matching digest plus a plausible diagnostic is insufficient: the logged
+    # fault must resolve to a line added by the submitted patch.
+    fake = tmp_path / "unrelated-error"
+    measurement = fake / "measurement"
+    shutil.copytree(out, measurement)
+    shutil.copyfile(cand, fake / "candidate.py")
+    (measurement / "checkout-receipt.json").unlink()
+    log = measurement / "server.log"
+    log.write_text('File "vllm_ascend/other.py", line 1\nKeyError: missing\n')
+    _write_json(measurement / "result.json", {
+        "log": "server.log", "diagnostic": "KeyError at vllm_ascend/tune.py:1",
+        "patch_sha256": _sha256(measurement / "engine.patch"), "log_sha256": _sha256(log),
+    })
+    frozen = tmp_path / "frozen"
+    plan = prepare_task_protocol(
+        fx["task_dir"], frozen, eval_args,
+        shared_resources=registry.protocol_resources(TTFT_TASK_DIR.name),
+    )
+    with pytest.raises(ValueError, match="Invalid candidate failure evidence"):
+        run_task_protocol(
+            frozen, plan["frozen_files"]["optimization.py"], "assess",
+            directory=fake, settings=settings, execution={"status": "failed", "returncode": 3},
+        )
+
+    forged_fail = tmp_path / "forged-fail"
+    forged_fail.mkdir()
+    (forged_fail / "candidate.py").write_text(repr(valid_patch), encoding="utf-8")
+    _write_json(
+        forged_fail / "measurement" / "result.json",
+        mod["candidate_failure_result"](forged_fail / "candidate.py", "invalid_patch_encoding"),
+    )
+    with pytest.raises(ValueError, match="disagrees with reproduced"):
+        mod["assess"](forged_fail, settings, {"status": "failed", "returncode": 2})
+
+    orig_policy = (fx["prepared"] / "policy.json").read_bytes()
+    (fx["prepared"] / "policy.json").write_bytes(b"{}\n")
+    with pytest.raises(ValueError, match="Prepared task files changed"):
+        mod["assess"](tamper_dir, settings, {"status": "completed", "returncode": 0})
+    (fx["prepared"] / "policy.json").write_bytes(orig_policy)
+
+
+def test_ttft_request_timeout_ignores_handled_startup_error(tmp_path, monkeypatch):
+    fx = _build_ttft_fixture(tmp_path, monkeypatch)
+    patch = _make_patch_from_repo(
+        fx["repo"], fx["commit"],
+        {"vllm_ascend/tune.py": (
+            "import traceback\n"
+            "try:\n"
+            "    object().optional_backend\n"
+            "except AttributeError:\n"
+            "    traceback.print_exc()\n"
+            "class Delay:\n"
+            "    def __float__(self):\n"
+            "        raise RuntimeError('HCCL operation timed out')\n"
+            "PREFILL_DELAY_S = Delay()\n"
+        )},
+    )
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text(repr(patch), encoding="utf-8")
+    output = tmp_path / "measurement"
+    bench = runpy.run_path(str(fx["task_dir"] / "benchmark.py"))
+    with pytest.raises(RuntimeError, match="candidate collection failed: request_failure"):
+        bench["main"]([
+            "evaluate", "--candidate", str(candidate), "--output-dir", str(output),
+            "--prepared", str(fx["prepared"]), "--repo", str(fx["repo"]),
+            "--model-path", str(fx["model"]), "--reference-trial", str(fx["base_trial"]),
+            "--reference-identity", str(fx["base_ident"]),
+        ])
+    log = (output / "server.log").read_text(encoding="utf-8")
+    assert "AttributeError:" in log and "RuntimeError: HCCL operation timed out" in log
+    trial = json.loads((output / "candidate/result.json").read_bytes())
+    assert trial["status"] == "request_failure"
+    assert not (output / "result.json").exists()
+
+
+@pytest.mark.parametrize("startup_error", [
+    None, "AttributeError", "ModuleNotFoundError", "KeyError", "ZeroDivisionError",
+])
+def test_ttft_full_managed_iterative_session_and_final(
+    tmp_path, monkeypatch, capsys, startup_error,
+):
+    fx = _build_ttft_fixture(tmp_path, monkeypatch)
+    real_resources = registry.task_resources
+    monkeypatch.setattr(
+        registry,
+        "task_resources",
+        lambda name: fx["task_dir"] if name == "qwen4-35b-ttft-npu" else real_resources(name),
+    )
+
+    session = tmp_path / "session-ttft"
+    rounds = 3 if startup_error else 4
+    eval_args = shlex.join(
+        [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+        ]
+    )
+    assert (
+        cli_main(
+            [
+                "session",
+                "start",
+                "benchmark",
+                "qwen4-35b-ttft-npu",
+                "--session",
+                str(session),
+                "--rounds",
+                str(rounds),
+                "--max-minutes",
+                "10",
+                "--evaluation-timeout-seconds",
+                "60",
+                "--condition",
+                "software-control",
+                "--knowledge",
+                "off",
+                "--python",
+                sys.executable,
+                "--evaluation-args",
+                eval_args,
+            ]
+        )
+        == 0
+    )
+    started = json.loads(capsys.readouterr().out)
+    assert started["next_action"] == "record_bottleneck_diagnosis"
+
+    assert cli_main(diagnosis_args(session, "session")) == 0
+    capsys.readouterr()
+
+    broken_source = {
+        "AttributeError": "PREFILL_DELAY_S = object().missing\n",
+        "ModuleNotFoundError": "import missing_candidate_backend\n",
+        "KeyError": 'PREFILL_DELAY_S = {}["key"]\n',
+        "ZeroDivisionError": "PREFILL_DELAY_S = 1 / 0\n",
+    }
+    r1_patch = _make_patch_from_repo(
+        fx["repo"],
+        fx["commit"],
+        {
+            "vllm_ascend/tune.py": (
+                broken_source[startup_error] if startup_error else
+                "PREFILL_DELAY_S = 0.02\nCHUNK_DELAY_S = 0.005\nCORRUPT_NEEDLE = True\n"
+            )
+        },
+    )
+    (session / "work/candidate.py").write_text(repr(r1_patch), encoding="utf-8")
+    assert (
+        cli_main(
+            [
+                "session",
+                "round",
+                "--session",
+                str(session),
+                "--candidate",
+                str(session / "work/candidate.py"),
+                "--hypothesis",
+                "Aggressive prefill shortcut (expected quality failure)",
+            ]
+        )
+        == 0
+    )
+    r1_status = json.loads(capsys.readouterr().out)
+    assert r1_status["state"] == "active"
+    assert r1_status["best"]["kind"] == "baseline"
+    if startup_error:
+        assessment = r1_status["latest_observation"]["assessment"]
+        assert assessment["reason"] == "candidate_code_error"
+        assert assessment["diagnostic"] == f"{startup_error} at vllm_ascend/tune.py:1"
+        assert assessment["score"] is None and not assessment["eligible"]
+
+    r2_patch = _make_patch_from_repo(
+        fx["repo"],
+        fx["commit"],
+        {
+            "vllm_ascend/tune.py": (
+                "PREFILL_DELAY_S = 0.085\nCHUNK_DELAY_S = 0.005\nCORRUPT_NEEDLE = False\n"
+            )
+        },
+    )
+    (session / "work/candidate.py").write_text(repr(r2_patch), encoding="utf-8")
+    assert (
+        cli_main(
+            [
+                "session",
+                "round",
+                "--session",
+                str(session),
+                "--candidate",
+                str(session / "work/candidate.py"),
+                "--hypothesis",
+                "Moderate valid prefill improvement below target gate",
+            ]
+        )
+        == 0
+    )
+    r2_status = json.loads(capsys.readouterr().out)
+    assert r2_status["best"]["kind"] == "candidate"
+    assert r2_status["best"]["score"] > 1.0
+
+    if not startup_error:
+        # The server starts successfully, then the first request reaches a broken edit.
+        broken_patch = _make_patch_from_repo(
+            fx["repo"], fx["commit"],
+            {"vllm_ascend/tune.py": (
+                "class QwenGatedDeltaNetAttention:\n"
+                "    def __float__(self):\n"
+                "        return self._get_gdn_decay_scale()\n"
+                "PREFILL_DELAY_S = QwenGatedDeltaNetAttention()\n"
+            )},
+        )
+        candidate = session / "work/candidate.py"
+        candidate.write_text(repr(broken_patch), encoding="utf-8")
+        assert cli_main([
+            "session", "round", "--session", str(session), "--candidate", str(candidate),
+            "--hypothesis", "Reuse the GDN decay scale during prefill",
+        ]) == 0
+        failed = json.loads(capsys.readouterr().out)
+        assert failed["state"] == "active"
+        assert failed["best"]["candidate_id"] == r2_status["best"]["candidate_id"]
+        assessment = failed["latest_observation"]["assessment"]
+        assert assessment["reason"] == "candidate_code_error"
+        assert assessment["diagnostic"] == "AttributeError at vllm_ascend/tune.py:3"
+        assert assessment["score"] is None and not assessment["eligible"]
+
+    last_patch = _make_patch_from_repo(
+        fx["repo"],
+        fx["commit"],
+        {
+            "vllm_ascend/tune.py": (
+                "PREFILL_DELAY_S = 0.025\nCHUNK_DELAY_S = 0.005\nCORRUPT_NEEDLE = False\n"
+            )
+        },
+    )
+    (session / "work/candidate.py").write_text(repr(last_patch), encoding="utf-8")
+    assert (
+        cli_main(
+            [
+                "session",
+                "round",
+                "--session",
+                str(session),
+                "--candidate",
+                str(session / "work/candidate.py"),
+                "--hypothesis",
+                "Full sparse prefill optimization meeting target gate",
+            ]
+        )
+        == 0
+    )
+    last_status = json.loads(capsys.readouterr().out)
+    assert last_status["best"]["candidate_id"] == f"candidate-{rounds:03d}"
+    assert last_status["best"]["score"] > r2_status["best"]["score"]
+
+    assert cli_main(["session", "final", "--session", str(session)]) == 0
+    final_status = json.loads(capsys.readouterr().out)
+    assert final_status["state"] == "completed"
+    summary = json.loads((session / "summary.json").read_bytes())
+    assert summary["optimization_speedup"] > 1.5
+    state = json.loads((session / "state.json").read_bytes())
+    assert state["rounds"][0]["assessment"]["status"] == "candidate_failure"
+    assert state["rounds"][0]["assessment"]["reason"] == (
+        "candidate_code_error" if startup_error else "quality_or_guardrail_rejected"
+    )
+    assert state["rounds"][1]["assessment"]["verdict"] == "FAIL"
+    assert state["rounds"][1]["selection"]["outcome"] == "adopted"
+    assert state["rounds"][-1]["assessment"]["verdict"] == "PASS"
+    assert state["final"]["assessment"]["verdict"] == "PASS"
+
+
+def test_ttft_zero_improvement_session_final_replays_baseline(tmp_path, monkeypatch, capsys):
+    fx = _build_ttft_fixture(tmp_path, monkeypatch)
+    real_resources = registry.task_resources
+    monkeypatch.setattr(
+        registry,
+        "task_resources",
+        lambda name: fx["task_dir"] if name == "qwen4-35b-ttft-npu" else real_resources(name),
+    )
+
+    session = tmp_path / "session-ttft-zero"
+    eval_args = shlex.join(
+        [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+        ]
+    )
+    assert (
+        cli_main(
+            [
+                "session",
+                "start",
+                "benchmark",
+                "qwen4-35b-ttft-npu",
+                "--session",
+                str(session),
+                "--rounds",
+                "1",
+                "--max-minutes",
+                "10",
+                "--evaluation-timeout-seconds",
+                "60",
+                "--condition",
+                "software-control",
+                "--knowledge",
+                "off",
+                "--python",
+                sys.executable,
+                "--evaluation-args",
+                eval_args,
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert cli_main(diagnosis_args(session, "session")) == 0
+    capsys.readouterr()
+
+    (session / "work/candidate.py").write_text("'not a valid git diff'", encoding="utf-8")
+    assert (
+        cli_main(
+            [
+                "session",
+                "round",
+                "--session",
+                str(session),
+                "--candidate",
+                str(session / "work/candidate.py"),
+                "--hypothesis",
+                "Malformed candidate submission",
+            ]
+        )
+        == 0
+    )
+    r1 = json.loads(capsys.readouterr().out)
+    assert r1["best"]["kind"] == "baseline"
+
+    assert cli_main(["session", "final", "--session", str(session)]) == 0
+    final_status = json.loads(capsys.readouterr().out)
+    assert final_status["state"] == "completed"
+    state = json.loads((session / "state.json").read_bytes())
+    assert state["final"]["assessment"]["status"] == "completed"
+    assert state["final"]["assessment"]["reason"] == "no_change"
+    assert state["final"]["assessment"]["score"] == 1.0
+
+
+def test_pd_decode_iterative_static_rejections_and_tamper_guards(tmp_path, monkeypatch):
+    fx = _build_pd_fixture(tmp_path, monkeypatch)
+    mod = runpy.run_path(str(fx["task_dir"] / "optimization.py"))
+    eval_args = [
+        "--prepared",
+        str(fx["prepared"]),
+        "--repo",
+        str(fx["repo"]),
+        "--model-path",
+        str(fx["model"]),
+        "--reference-trial",
+        str(fx["base_trial"]),
+        "--reference-identity",
+        str(fx["base_ident"]),
+        "--local-ip",
+        "127.0.0.1",
+    ]
+    settings = mod["validate_arguments"](eval_args)
+    assert settings["proxy_workers"] == 2
+
+    with pytest.raises(ValueError, match="pairwise distinct"):
+        mod["validate_arguments"]([*eval_args, "--proxy-port", "18510", "--prefill-port", "18510"])
+    with pytest.raises(ValueError, match="proxy-workers"):
+        mod["validate_arguments"]([*eval_args, "--proxy-workers", "4"])
+    with pytest.raises(ValueError, match="max-model-len"):
+        mod["validate_arguments"]([*eval_args, "--max-model-len", "131072"])
+
+    proxy_edit_patch = _make_patch_from_repo(
+        fx["repo"],
+        fx["commit"],
+        {
+            "examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py": (
+                _FAKE_PD_PROXY + "\nX = 1\n"
+            )
+        },
+    )
+    syntax_patch = _make_patch_from_repo(
+        fx["repo"], fx["commit"], {"vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = (\n"}
+    )
+    for idx, (source, expected_reason) in enumerate(
+        [
+            ("print('NO_EXEC')", "invalid_patch_encoding"),
+            (repr(proxy_edit_patch), "patch_scope_violation"),
+            (repr(syntax_patch), "patch_syntax_error"),
+        ]
+    ):
+        attempt = tmp_path / f"pd-reject-{idx}"
+        attempt.mkdir()
+        cand = attempt / "candidate.py"
+        cand.write_text(source, encoding="utf-8")
+        out = attempt / "measurement"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(fx["task_dir"] / "benchmark.py"),
+                *mod["arguments"](cand, out, settings),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert proc.returncode == 2, (expected_reason, proc.stdout, proc.stderr)
+        assert "NO_EXEC" not in proc.stdout
+        assessment = run_task_protocol(
+            fx["task_dir"],
+            _sha256(fx["task_dir"] / "optimization.py"),
+            "assess",
+            directory=attempt,
+            settings=settings,
+            execution={"status": "failed", "returncode": 2},
+        )
+        assert assessment["status"] == "candidate_failure"
+        assert assessment["reason"] == expected_reason
+        assert assessment["score"] is None
+        assert assessment["eligible"] is False
+
+
+@pytest.mark.parametrize(
+    ("ttft_ms", "tpot_ms", "span_s", "reason"),
+    [
+        (115.0, 13.8, 0.45, "target_reached"),
+        (115.0, 13.8, 0.55, "target_not_reached"),
+        (115.000001, 13.8, 0.45, "quality_or_guardrail_rejected"),
+        (115.0, 13.800001, 0.45, "quality_or_guardrail_rejected"),
+    ],
+)
+def test_pd_latency_boundary_survives_isolated_replay(
+    tmp_path, monkeypatch, ttft_ms, tpot_ms, span_s, reason
+):
+    fx = _build_pd_fixture(tmp_path, monkeypatch, max_latency_regression_pct=15)
+    _set_trial_timings(fx["base_trial"], ttft_ms=100, tpot_ms=12, decode_span_s=0.6)
+    task = fx["task_dir"]
+    protocol = runpy.run_path(str(task / "optimization.py"))
+    settings = protocol["validate_arguments"](
+        [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+            "--local-ip",
+            "127.0.0.1",
+        ]
+    )
+    patch = _make_patch_from_repo(
+        fx["repo"],
+        fx["commit"],
+        {"vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 0.03\n"},
+    )
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text(repr(patch), encoding="utf-8")
+    measurement = tmp_path / "measurement"
+    benchmark = load_task_module("qwen4-35b-pd-decode-npu", "benchmark")
+    collect = benchmark.collect
+
+    def collect_at_boundary(prepared, output, **kwargs):
+        # Keep the launch, identities, counters and cleanup from the loopback
+        # stack. Set deterministic timestamps before evaluate calls assess.
+        collected = collect(prepared, output, **kwargs)
+        _set_trial_timings(output, ttft_ms=ttft_ms, tpot_ms=tpot_ms, decode_span_s=span_s)
+        return collected
+
+    monkeypatch.setattr(benchmark, "collect", collect_at_boundary)
+    rc, recorded = benchmark.evaluate(
+        candidate=candidate,
+        output=measurement,
+        prepared=fx["prepared"],
+        repo=fx["repo"],
+        model_path=fx["model"],
+        reference_trial=fx["base_trial"],
+        reference_identity=fx["base_ident"],
+        ready_timeout_seconds=30,
+        collect_timeout_seconds=30,
+    )
+    assert rc == 0
+    quality_ok = reason != "quality_or_guardrail_rejected"
+    assert recorded["quality_passed"] is quality_ok
+    assert recorded["target_met"] is (reason == "target_reached")
+    assert recorded["raw_speedup"] == pytest.approx(0.6 / span_s)
+
+    replay = run_task_protocol(
+        task,
+        _sha256(task / "optimization.py"),
+        "assess",
+        directory=tmp_path,
+        settings=settings,
+        execution={"status": "completed", "returncode": rc},
+    )
+    assert replay["reason"] == reason
+    assert replay["status"] == ("completed" if quality_ok else "candidate_failure")
+    assert replay["eligible"] is quality_ok
+    assert replay["score"] == (recorded["speedup"] if quality_ok else None)
+    assert replay["assess_reasons"] == recorded["assess_reasons"]
+    assert replay["evidence_files"]["measurement/result.json"] == _sha256(
+        measurement / "result.json"
+    )
+
+
+def test_pd_decode_full_managed_iterative_session_and_final(tmp_path, monkeypatch, capsys):
+    fx = _build_pd_fixture(tmp_path, monkeypatch)
+    real_resources = registry.task_resources
+    monkeypatch.setattr(
+        registry,
+        "task_resources",
+        lambda name: fx["task_dir"] if name == "qwen4-35b-pd-decode-npu" else real_resources(name),
+    )
+
+    session = tmp_path / "session-pd"
+    eval_args = shlex.join(
+        [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+            "--local-ip",
+            "127.0.0.1",
+        ]
+    )
+    assert (
+        cli_main(
+            [
+                "session",
+                "start",
+                "benchmark",
+                "qwen4-35b-pd-decode-npu",
+                "--session",
+                str(session),
+                "--rounds",
+                "2",
+                "--max-minutes",
+                "10",
+                "--evaluation-timeout-seconds",
+                "60",
+                "--condition",
+                "software-control",
+                "--knowledge",
+                "off",
+                "--python",
+                sys.executable,
+                "--evaluation-args",
+                eval_args,
+            ]
+        )
+        == 0
+    )
+    started = json.loads(capsys.readouterr().out)
+    assert started["next_action"] == "record_bottleneck_diagnosis"
+
+    assert cli_main(diagnosis_args(session, "session")) == 0
+    capsys.readouterr()
+
+    proxy_edit_patch = _make_patch_from_repo(
+        fx["repo"],
+        fx["commit"],
+        {
+            "examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py": (
+                _FAKE_PD_PROXY + "\nY = 1\n"
+            )
+        },
+    )
+    (session / "work/candidate.py").write_text(repr(proxy_edit_patch), encoding="utf-8")
+    assert (
+        cli_main(
+            [
+                "session",
+                "round",
+                "--session",
+                str(session),
+                "--candidate",
+                str(session / "work/candidate.py"),
+                "--hypothesis",
+                "Attempt out-of-scope proxy edit",
+            ]
+        )
+        == 0
+    )
+    r1 = json.loads(capsys.readouterr().out)
+    assert r1["state"] == "active"
+    assert r1["best"]["kind"] == "baseline"
+
+    faster_patch = _make_patch_from_repo(
+        fx["repo"],
+        fx["commit"],
+        {"vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 0.03\n"},
+    )
+    (session / "work/candidate.py").write_text(repr(faster_patch), encoding="utf-8")
+    assert (
+        cli_main(
+            [
+                "session",
+                "round",
+                "--session",
+                str(session),
+                "--candidate",
+                str(session / "work/candidate.py"),
+                "--hypothesis",
+                "Optimize decode step kernel inside vllm_ascend",
+            ]
+        )
+        == 0
+    )
+    r2 = json.loads(capsys.readouterr().out)
+    assert r2["best"]["candidate_id"] == "candidate-002"
+    assert r2["best"]["score"] > 1.5
+
+    assert cli_main(["session", "final", "--session", str(session)]) == 0
+    final_status = json.loads(capsys.readouterr().out)
+    assert final_status["state"] == "completed"
+    summary = json.loads((session / "summary.json").read_bytes())
+    assert summary["optimization_speedup"] > 1.5
+    state = json.loads((session / "state.json").read_bytes())
+    assert state["rounds"][0]["assessment"]["reason"] == "patch_scope_violation"
+    assert state["rounds"][1]["assessment"]["verdict"] == "PASS"
+    assert state["final"]["assessment"]["verdict"] == "PASS"
+    final_case = state["final"]["assessment"]["cases"][0]
+    assert final_case["baseline"]["tpot_median_ms"] > 10.0
+    assert final_case["candidate"]["tpot_median_ms"] > 1.0
+    assert re.fullmatch(r"[0-9a-f]{40}", state["final"]["assessment"]["checkout_tree"])
+
+
+def test_stage_gitignored_build_artifacts_preserves_prebuilt_extensions(tmp_path):
+    ttft_bench = load_task_module("qwen4-35b-ttft-npu", "benchmark")
+    pd_bench = load_task_module("qwen4-35b-pd-decode-npu", "benchmark")
+    ttft_opt = runpy.run_path(str(TTFT_TASK_DIR / "optimization.py"))
+    pd_opt = runpy.run_path(str(PD_TASK_DIR / "optimization.py"))
+    repo = tmp_path / "repo-prebuilt"
+    commit = _init_git_repo(
+        repo,
+        {
+            ".gitignore": (
+                "vllm_ascend/_version.py\n"
+                "vllm_ascend/*.so\n"
+                "vllm_ascend/_custom/\n"
+                "csrc/build/\n"
+                "__pycache__/\n"
+            ),
+            "vllm_ascend/__init__.py": "VALUE = 1\n",
+        },
+    )
+    (repo / "vllm_ascend" / "_version.py").write_text("__version__ = '0.34.0'\n", encoding="utf-8")
+    (repo / "vllm_ascend" / "libkernels.so").write_bytes(b"\x7fELFprebuilt")
+    (repo / "vllm_ascend" / "_custom" / "lib").mkdir(parents=True)
+    real_so = repo / "vllm_ascend" / "_custom" / "lib" / "real.so"
+    real_so.write_bytes(b"so-body")
+    if os.name == "posix":
+        os.symlink("real.so", repo / "vllm_ascend" / "_custom" / "lib" / "alias.so")
+    (repo / "vllm_ascend" / "__pycache__").mkdir()
+    (repo / "vllm_ascend" / "__pycache__" / "junk.pyc").write_bytes(b"pyc")
+    (repo / "csrc" / "build").mkdir(parents=True)
+    (repo / "csrc" / "build" / "cmake.cache").write_text("cached\n", encoding="utf-8")
+
+    exclude_file = repo / ".git" / "info" / "exclude"
+    exclude_file.parent.mkdir(parents=True, exist_ok=True)
+    exclude_file.write_text(
+        "vllm_ascend/_local_only.so\nvllm_ascend/_local\\[1\\].bin\n",
+        encoding="utf-8",
+    )
+    (repo / "vllm_ascend" / "_local_only.so").write_bytes(b"\x7fELFlocal-exclude")
+    (repo / "vllm_ascend" / "_local[1].bin").write_bytes(b"\x7fELFbrackets")
+
+    for name, bench, opt in (("ttft", ttft_bench, ttft_opt), ("pd", pd_bench, pd_opt)):
+        with pytest.raises(ValueError, match="Invalid pinned commit SHA"):
+            bench._checkout_and_patch(repo, "not-a-sha", b"", tmp_path / f"bad-sha-{name}")
+        with pytest.raises(ValueError, match="Unsupported newline"):
+            bench._escape_gitignore_literal("vllm_ascend/bad\nname.so")
+
+        eng = tmp_path / f"staged-{name}"
+        tree, status = bench._checkout_and_patch(repo, commit, b"", eng)
+        staged_sha, staged_rels = bench._stage_gitignored_build_artifacts(repo, eng)
+        initial_ignored = tuple(sorted(bench._discover_gitignored_build_files(eng).keys()))
+        assert staged_sha == bench._hash_gitignored_build_artifacts(repo)
+        assert staged_sha == opt["_hash_gitignored_build_artifacts"](repo)
+        assert staged_sha == bench._hash_staged_paths(eng, staged_rels)
+        assert initial_ignored == staged_rels
+        assert "vllm_ascend/_local_only.so" in staged_rels
+        assert "vllm_ascend/_local[1].bin" in staged_rels
+        assert status == ""
+        assert (eng / "vllm_ascend" / "_version.py").read_text(encoding="utf-8") == (
+            "__version__ = '0.34.0'\n"
+        )
+        assert (eng / "vllm_ascend" / "libkernels.so").read_bytes() == b"\x7fELFprebuilt"
+        assert (eng / "vllm_ascend" / "_local_only.so").read_bytes() == b"\x7fELFlocal-exclude"
+        assert (eng / "vllm_ascend" / "_local[1].bin").read_bytes() == b"\x7fELFbrackets"
+        assert (eng / "vllm_ascend" / "_custom" / "lib" / "real.so").is_file()
+        if os.name == "posix":
+            alias = eng / "vllm_ascend" / "_custom" / "lib" / "alias.so"
+            assert alias.is_file() and not alias.is_symlink()
+            assert alias.read_bytes() == b"so-body"
+        assert not (eng / "vllm_ascend" / "__pycache__").exists()
+        assert not (eng / "csrc" / "build").exists()
+        post_tree = subprocess.check_output(["git", "write-tree"], cwd=eng, text=True).strip()
+        assert post_tree == tree
+        assert subprocess.check_output(["git", "status", "--short"], cwd=eng, text=True) == ""
+
+        extra = eng / "vllm_ascend" / "_custom" / "lib" / "runtime_extra.so"
+        extra.write_bytes(b"created-at-runtime")
+        assert subprocess.check_output(["git", "status", "--short"], cwd=eng, text=True) == ""
+        assert bench._hash_staged_paths(eng, staged_rels) == staged_sha
+        final_ignored = tuple(sorted(bench._discover_gitignored_build_files(eng).keys()))
+        assert final_ignored != initial_ignored
+        assert "vllm_ascend/_custom/lib/runtime_extra.so" in final_ignored
+        extra.unlink()
+
+        (eng / "vllm_ascend" / "_local_only.so").write_bytes(b"\x7fELFmutated")
+        assert bench._hash_staged_paths(eng, staged_rels) != staged_sha
+
+    if os.name == "posix":
+        outside = tmp_path / "outside-secret.so"
+        outside.write_bytes(b"outside")
+        escape = repo / "vllm_ascend" / "_custom" / "escape.so"
+        os.symlink(str(outside), escape)
+        for bench in (ttft_bench, pd_bench):
+            with pytest.raises(ValueError, match="Out-of-scope symlink"):
+                bench._hash_gitignored_build_artifacts(repo)
+        escape.unlink()
+
+        dangling = repo / "vllm_ascend" / "_custom" / "dangling.so"
+        os.symlink("does-not-exist.so", dangling)
+        for bench in (ttft_bench, pd_bench):
+            with pytest.raises(ValueError, match="Dangling symlink"):
+                bench._hash_gitignored_build_artifacts(repo)
+        dangling.unlink()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group semantics")
+def test_pgroup_exists_ignores_zombie_only_container_grandchildren(tmp_path, monkeypatch):
+    ttft_base = load_task_module("qwen4-35b-ttft-npu", "baseline")
+    pd_base = load_task_module("qwen4-35b-pd-decode-npu", "baseline")
+    ttft_bench = load_task_module("qwen4-35b-ttft-npu", "benchmark")
+    pd_bench = load_task_module("qwen4-35b-pd-decode-npu", "benchmark")
+
+    proc_dir = tmp_path / "proc"
+    (proc_dir / "7487").mkdir(parents=True)
+    (proc_dir / "7487" / "stat").write_text(
+        "7487 (VLLM::Worker_TP) Z 1 6914 6914 0 -1\n", encoding="utf-8"
+    )
+    (proc_dir / "7488").mkdir(parents=True)
+    (proc_dir / "7488" / "stat").write_text(
+        "7488 (VLLM::Worker_TP) X 1 6914 6914 0 -1\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(os, "killpg", lambda _pgid, _sig: None)
+
+    for mod in (ttft_base, pd_base, ttft_bench, pd_bench):
+        assert mod._pgroup_exists(6914, proc_root=proc_dir) is False
+
+    (proc_dir / "7489").mkdir(parents=True)
+    (proc_dir / "7489" / "stat").write_text(
+        "7489 (VLLM::Worker (1)) S 1 6914 6914 0 -1\n", encoding="utf-8"
+    )
+    for mod in (ttft_base, pd_base, ttft_bench, pd_bench):
+        assert mod._pgroup_exists(6914, proc_root=proc_dir) is True
+
+
+def test_candidate_file_is_never_imported_or_executed_on_rejection(tmp_path, monkeypatch):
+    ttft_fx = _build_ttft_fixture(tmp_path / "ttft", monkeypatch)
+    pd_fx = _build_pd_fixture(tmp_path / "pd", monkeypatch)
+
+    for label, fx in (("ttft", ttft_fx), ("pd", pd_fx)):
+        marker = tmp_path / f"executed-{label}.txt"
+        cand = tmp_path / f"side-effect-{label}.py"
+        cand.write_text(
+            f"from pathlib import Path\nPath({str(marker)!r}).write_text('EXECUTED')\n",
+            encoding="utf-8",
+        )
+        out = tmp_path / f"eval-{label}"
+        cmd = [
+            sys.executable,
+            str(fx["task_dir"] / "benchmark.py"),
+            "evaluate",
+            "--candidate",
+            str(cand),
+            "--output-dir",
+            str(out),
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+        ]
+        if label == "pd":
+            cmd.extend(["--prefill-devices", "0,1", "--decode-devices", "2,3"])
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        assert proc.returncode == 2
+        assert not marker.exists()
+        recorded = json.loads((out / "result.json").read_bytes())
+        assert recorded["status"] == "candidate_failure"
+        assert recorded["reason"] == "invalid_patch_encoding"
+
+        mod = runpy.run_path(str(fx["task_dir"] / "optimization.py"))
+        val_args = [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+        ]
+        if label == "pd":
+            val_args.extend(["--prefill-devices", "0,1", "--decode-devices", "2,3"])
+        settings = mod["validate_arguments"](val_args)
+        cand_dir = tmp_path / f"assess-{label}"
+        cand_dir.mkdir()
+        shutil.copyfile(cand, cand_dir / "candidate.py")
+        shutil.copytree(out, cand_dir / "measurement")
+        verdict = mod["assess"](
+            cand_dir, settings, {"status": "failed", "returncode": 2}
+        )
+        assert verdict["status"] == "candidate_failure"
+        assert verdict["reason"] == "invalid_patch_encoding"
+        assert not marker.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group cleanup semantics")
+def test_ttft_early_server_exit_reaps_port_holding_grandchild_and_cleanup_failure_not_promotable(
+    tmp_path, monkeypatch
+):
+    fx = _build_ttft_fixture(tmp_path, monkeypatch)
+    fixed_port = _free_port()
+    grandchild_pid_file = tmp_path / "early-exit-gc.pid"
+
+    gc_script = tmp_path / "early_exit_gc.py"
+    gc_script.write_text(
+        "import http.server, json, os, signal, socketserver, sys\n"
+        "from pathlib import Path\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "host, port = sys.argv[1], int(sys.argv[2])\n"
+        "model_name, pid_file = sys.argv[3], sys.argv[4]\n"
+        "class H(http.server.BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        body = json.dumps({'data': [{'id': model_name, 'max_model_len': 524288}]})\n"
+        "        data = body.encode()\n"
+        "        self.send_response(200)\n"
+        "        self.send_header('Content-Type', 'application/json')\n"
+        "        self.send_header('Content-Length', str(len(data)))\n"
+        "        self.end_headers()\n"
+        "        self.wfile.write(data)\n"
+        "    def log_message(self, *a):\n"
+        "        pass\n"
+        "class S(socketserver.ThreadingMixIn, http.server.HTTPServer):\n"
+        "    allow_reuse_address = True\n"
+        "Path(pid_file).write_text(str(os.getpid()), encoding='utf-8')\n"
+        "S((host, port), H).serve_forever(poll_interval=0.02)\n",
+        encoding="utf-8",
+    )
+    early_exit_vllm = (
+        "import subprocess, sys, time\n"
+        "args = sys.argv[1:]\n"
+        "port = args[args.index('--port') + 1]\n"
+        "host = args[args.index('--host') + 1]\n"
+        "model_name = args[args.index('--served-model-name') + 1]\n"
+        f"subprocess.Popen([sys.executable, {str(gc_script)!r}, host, port, model_name, "
+        f"{str(grandchild_pid_file)!r}])\n"
+        "time.sleep(0.4)\n"
+        "sys.exit(0)\n"
+    )
+    orig_path = os.environ.get("PATH", "")
+    bin_early = tmp_path / "bin-early"
+    _install_fake_vllm(bin_early, early_exit_vllm)
+    monkeypatch.setenv("PATH", f"{bin_early}{os.pathsep}{orig_path}")
+
+    ident1 = tmp_path / "early-ident.json"
+    p1 = subprocess.run(
+        [
+            sys.executable,
+            str(fx["prepared"] / "baseline.py"),
+            "--model-path",
+            str(fx["model"]),
+            "--port",
+            str(fixed_port),
+            "--host",
+            "127.0.0.1",
+            "--profile",
+            "a2",
+            "--vllm-ascend-dir",
+            str(fx["repo"]),
+            "--image-digest",
+            TEST_IMAGE_DIGEST,
+            "--identity-output",
+            str(ident1),
+            "--verify-assets",
+            "full",
+            "--ready-timeout-seconds",
+            "10",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert p1.returncode != 0
+    gc_pid = int(grandchild_pid_file.read_text(encoding="utf-8").strip())
+    with pytest.raises(ProcessLookupError):
+        os.kill(gc_pid, 0)
+
+    monkeypatch.setenv("PATH", orig_path)
+    fast_patch = _make_patch_from_repo(
+        fx["repo"],
+        fx["commit"],
+        {"vllm_ascend/prefill_tuning.py": "PREFILL_DELAY_S = 0.030\n"},
+    )
+    cand = tmp_path / "reuse-port-candidate.py"
+    cand.write_text(repr(fast_patch), encoding="utf-8")
+    out_reuse = tmp_path / "eval-reuse-port"
+    reuse = subprocess.run(
+        [
+            sys.executable,
+            str(fx["task_dir"] / "benchmark.py"),
+            "evaluate",
+            "--candidate",
+            str(cand),
+            "--output-dir",
+            str(out_reuse),
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+            "--port",
+            str(fixed_port),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert reuse.returncode == 0, reuse.stderr
+    receipt = json.loads((out_reuse / "checkout-receipt.json").read_bytes())
+    assert receipt["cleanup_confirmed"] is True
+    assert receipt["launcher_exit_code"] == 0
+    assert re.fullmatch(r"[0-9a-f]{64}", receipt["staged_artifacts_sha256"])
+    cand_ident = json.loads((out_reuse / "candidate-identity.json").read_bytes())
+    assert cand_ident["bind_port"] == fixed_port
+
+    mod = runpy.run_path(str(fx["task_dir"] / "optimization.py"))
+    settings = mod["validate_arguments"](
+        [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+            "--port",
+            str(fixed_port),
+        ]
+    )
+
+    unconfirmed_dir = tmp_path / "unconfirmed-cleanup"
+    unconfirmed_dir.mkdir()
+    shutil.copyfile(cand, unconfirmed_dir / "candidate.py")
+    shutil.copytree(out_reuse, unconfirmed_dir / "measurement")
+    bad_receipt = json.loads((unconfirmed_dir / "measurement/checkout-receipt.json").read_bytes())
+    bad_receipt["cleanup_confirmed"] = False
+    _write_json(unconfirmed_dir / "measurement/checkout-receipt.json", bad_receipt)
+    with pytest.raises(ValueError, match="Unconfirmed launcher cleanup"):
+        mod["assess"](unconfirmed_dir, settings, {"status": "completed", "returncode": 0})
+
+    sigkill_receipt_dir = tmp_path / "sigkill-launcher-receipt"
+    sigkill_receipt_dir.mkdir()
+    shutil.copyfile(cand, sigkill_receipt_dir / "candidate.py")
+    shutil.copytree(out_reuse, sigkill_receipt_dir / "measurement")
+    bad_rc = json.loads((sigkill_receipt_dir / "measurement/checkout-receipt.json").read_bytes())
+    bad_rc["launcher_exit_code"] = -9
+    _write_json(sigkill_receipt_dir / "measurement/checkout-receipt.json", bad_rc)
+    with pytest.raises(ValueError, match="Unconfirmed launcher cleanup"):
+        mod["assess"](sigkill_receipt_dir, settings, {"status": "completed", "returncode": 0})
+
+    tampered_staged_dir = tmp_path / "tampered-staged-receipt"
+    tampered_staged_dir.mkdir()
+    shutil.copyfile(cand, tampered_staged_dir / "candidate.py")
+    shutil.copytree(out_reuse, tampered_staged_dir / "measurement")
+    bad_staged = json.loads(
+        (tampered_staged_dir / "measurement/checkout-receipt.json").read_bytes()
+    )
+    bad_staged["staged_artifacts_sha256"] = "0" * 64
+    _write_json(tampered_staged_dir / "measurement/checkout-receipt.json", bad_staged)
+    with pytest.raises(ValueError, match="Checkout receipt does not match"):
+        mod["assess"](tampered_staged_dir, settings, {"status": "completed", "returncode": 0})
+
+    exit86_dir = tmp_path / "exit86-cleanup"
+    exit86_dir.mkdir()
+    shutil.copyfile(cand, exit86_dir / "candidate.py")
+    (exit86_dir / "measurement").mkdir()
+    verdict86 = mod["assess"](exit86_dir, settings, {"status": "failed", "returncode": 86})
+    assert verdict86["status"] == "infrastructure_failure"
+    assert verdict86["verdict"] == "INCONCLUSIVE"
+    assert verdict86["reason"] == "launcher_cleanup_failed"
+    assert verdict86["score"] is None
+
+    ttft_bench = load_task_module("qwen4-35b-ttft-npu", "benchmark")
+    orig_stop = ttft_bench._stop_launcher_process
+
+    def _fail_cleanup_after_collect(proc, timeout=30.0, **kwargs):
+        orig_stop(proc, timeout=timeout, **kwargs)
+        raise ttft_bench._CleanupFailureError("simulated unconfirmed cleanup")
+
+    monkeypatch.setattr(ttft_bench, "_stop_launcher_process", _fail_cleanup_after_collect)
+    out_fail_cleanup = tmp_path / "eval-fail-cleanup"
+    with pytest.raises(ttft_bench._CleanupFailureError):
+        ttft_bench.evaluate(
+            candidate=cand,
+            output=out_fail_cleanup,
+            prepared=fx["prepared"],
+            repo=fx["repo"],
+            model_path=fx["model"],
+            reference_trial=fx["base_trial"],
+            reference_identity=fx["base_ident"],
+            port=fixed_port,
+        )
+    assert not (out_fail_cleanup / "result.json").exists()
+    assert not (out_fail_cleanup / "checkout-receipt.json").exists()
+
+
+def test_real_protocol_subprocess_empty_patch_parity_and_120s_budget(tmp_path, monkeypatch):
+    for label, builder in (("ttft", _build_ttft_fixture), ("pd", _build_pd_fixture)):
+        fx = builder(tmp_path / label, monkeypatch)
+        eval_args = [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+        ]
+        if label == "pd":
+            eval_args.extend(["--prefill-devices", "0,1", "--decode-devices", "2,3"])
+
+        proto_sha = _sha256(fx["task_dir"] / "optimization.py")
+        t0 = time.monotonic()
+        settings = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "validate_arguments",
+            arguments=eval_args,
+        )
+        t_val = time.monotonic() - t0
+        assert t_val < 15.0
+
+        cand_dir = tmp_path / f"proto-{label}"
+        cand_dir.mkdir()
+        cand_file = cand_dir / "candidate.py"
+        shutil.copyfile(fx["prepared"] / "baseline.py", cand_file)
+        out = cand_dir / "measurement"
+
+        cli_args = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "arguments",
+            candidate=str(cand_file),
+            output=str(out),
+            settings=settings,
+        )
+        assert cli_args[0] == "evaluate"
+
+        proc = subprocess.run(
+            [sys.executable, str(fx["task_dir"] / "benchmark.py"), *cli_args],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+
+        base_ident = json.loads((out / "baseline-identity.json").read_bytes())
+        cand_ident = json.loads((out / "candidate-identity.json").read_bytes())
+        assert (
+            cand_ident["vllm_ascend_source"]["source_tree_sha256"]
+            == base_ident["vllm_ascend_source"]["source_tree_sha256"]
+        )
+        assert (
+            cand_ident["vllm_ascend_source"]["git_head"]
+            == base_ident["vllm_ascend_source"]["git_head"]
+        )
+        assert cand_ident["vllm_ascend_source"]["git_dirty"] is False
+
+        t1 = time.monotonic()
+        verdict = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "assess",
+            directory=str(cand_dir),
+            settings=settings,
+            execution={"status": "completed", "returncode": 0},
+        )
+        t_assess = time.monotonic() - t1
+        assert t_assess < 15.0
+        assert verdict["status"] == "completed"
+        assert verdict["reason"] == "no_change"
+        assert verdict["speedup"] == 1.0
+        assert verdict["eligible"] is False
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group cleanup semantics")
+def test_abrupt_launcher_exit_and_surviving_serving_pgroup_rejected_as_non_promotable(
+    tmp_path, monkeypatch
+):
+    ttft_bench = load_task_module("qwen4-35b-ttft-npu", "benchmark")
+    pd_bench = load_task_module("qwen4-35b-pd-decode-npu", "benchmark")
+
+    class StubProc:
+        def __init__(self, pid: int, rc: int):
+            self.pid = pid
+            self.returncode = rc
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            return None
+
+        def kill(self):
+            return None
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    for bench in (ttft_bench, pd_bench):
+        monkeypatch.setattr(bench, "_pgroup_exists", lambda _pgid: False)
+        assert bench._stop_launcher_process(
+            StubProc(os.getpgrp() + 1001, 0),
+            serving_pgids=(os.getpgrp() + 2001,),
+            require_zero_exit=True,
+        ) == 0
+
+        for bad_rc in (-9, -15, 1, 86):
+            with pytest.raises(bench._CleanupFailureError):
+                bench._stop_launcher_process(
+                    StubProc(os.getpgrp() + 1002, bad_rc),
+                    serving_pgids=(os.getpgrp() + 2002,),
+                    require_zero_exit=True,
+                )
+
+        assert bench._stop_launcher_process(
+            StubProc(os.getpgrp() + 1003, 1),
+            serving_pgids=(os.getpgrp() + 2003,),
+            require_zero_exit=False,
+        ) == 1
+        with pytest.raises(bench._CleanupFailureError):
+            bench._stop_launcher_process(
+                StubProc(os.getpgrp() + 1004, 86),
+                serving_pgids=(os.getpgrp() + 2004,),
+                require_zero_exit=False,
+            )
+
+        stray_pgid = os.getpgrp() + 3001
+        reaped: list[int] = []
+        monkeypatch.setattr(bench, "_pgroup_exists", lambda pgid, sp=stray_pgid: pgid == sp)
+        monkeypatch.setattr(bench, "_reap_stray_pgroup", lambda pgid, acc=reaped: acc.append(pgid))
+        with pytest.raises(bench._CleanupFailureError, match="survived launcher exit"):
+            bench._stop_launcher_process(
+                StubProc(os.getpgrp() + 1005, 0),
+                serving_pgids=(stray_pgid,),
+                require_zero_exit=True,
+            )
+        assert reaped == [stray_pgid]
+
+    monkeypatch.undo()
+    fx = _build_ttft_fixture(tmp_path / "sigkill-e2e", monkeypatch)
+    ttft_mod = load_task_module("qwen4-35b-ttft-npu", "benchmark")
+    real_popen = ttft_mod.subprocess.Popen
+    real_collect = ttft_mod.collect
+    launched: list[subprocess.Popen] = []
+
+    def _capture_popen(*args, **kwargs):
+        proc = real_popen(*args, **kwargs)
+        launched.append(proc)
+        return proc
+
+    def _collect_then_sigkill_launcher(*args, **kwargs):
+        res = real_collect(*args, **kwargs)
+        assert launched
+        launched[-1].kill()
+        launched[-1].wait(timeout=5)
+        return res
+
+    monkeypatch.setattr(ttft_mod.subprocess, "Popen", _capture_popen)
+    monkeypatch.setattr(ttft_mod, "collect", _collect_then_sigkill_launcher)
+    cand = tmp_path / "sigkill-e2e" / "cand.py"
+    shutil.copyfile(fx["prepared"] / "baseline.py", cand)
+    out_sigkill = tmp_path / "sigkill-e2e" / "eval-out"
+    rc = ttft_mod.main(
+        [
+            "evaluate",
+            "--candidate",
+            str(cand),
+            "--output-dir",
+            str(out_sigkill),
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+        ]
+    )
+    assert rc == 86
+    assert (out_sigkill / "candidate" / "result.json").is_file()
+    assert not (out_sigkill / "result.json").exists()
+    assert not (out_sigkill / "checkout-receipt.json").exists()
+    ident = json.loads((out_sigkill / "candidate-identity.json").read_bytes())
+    assert ttft_mod._pgroup_exists(ident["launch_pid"]) is False
+
+
+def test_caller_local_exclude_prebuilt_artifact_scores_and_detects_mid_session_drift(
+    tmp_path, monkeypatch
+):
+    new_ignored_writer = (
+        "from pathlib import Path as _P\n"
+        "_d = _P(__file__).resolve().parent / '_ignored_build'\n"
+        "_d.mkdir(parents=True, exist_ok=True)\n"
+        "(_d / 'runtime_extra.so').write_bytes(b'created-during-measurement')\n"
+    )
+    for label, builder, patch_updates, new_ignored_updates in (
+        (
+            "ttft",
+            _build_ttft_fixture,
+            {
+                "vllm_ascend/tune.py": (
+                    "PREFILL_DELAY_S = 0.03\nCHUNK_DELAY_S = 0.015\nCORRUPT_NEEDLE = False\n"
+                )
+            },
+            {
+                "vllm_ascend/tune.py": (
+                    new_ignored_writer
+                    + "PREFILL_DELAY_S = 0.03\nCHUNK_DELAY_S = 0.015\nCORRUPT_NEEDLE = False\n"
+                )
+            },
+        ),
+        (
+            "pd",
+            _build_pd_fixture,
+            {"vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 0.03\n"},
+            {"vllm_ascend/decode_tuning.py": new_ignored_writer + "CHUNK_DELAY_S = 0.03\n"},
+        ),
+    ):
+        fx = builder(
+            tmp_path / label,
+            monkeypatch,
+            extra_repo_files={".gitignore": "vllm_ascend/_ignored_build/\n"},
+        )
+        ignored_dir = fx["repo"] / "vllm_ascend" / "_ignored_build"
+        ignored_dir.mkdir(parents=True, exist_ok=True)
+        (ignored_dir / "pre.so").write_bytes(b"\x7fELFtracked-ignored-pre")
+        exclude_file = fx["repo"] / ".git" / "info" / "exclude"
+        exclude_file.parent.mkdir(parents=True, exist_ok=True)
+        exclude_file.write_text("vllm_ascend/_local_prebuilt.so\n", encoding="utf-8")
+        prebuilt = fx["repo"] / "vllm_ascend" / "_local_prebuilt.so"
+        prebuilt.write_bytes(b"\x7fELFlocal-prebuilt-v1")
+
+        eval_args = [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+        ]
+        if label == "pd":
+            eval_args.extend(["--prefill-devices", "0,1", "--decode-devices", "2,3"])
+
+        proto_sha = _sha256(fx["task_dir"] / "optimization.py")
+        settings = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "validate_arguments",
+            arguments=eval_args,
+        )
+        assert settings["staged_artifacts_sha256"] != hashlib.sha256(b"{}").hexdigest()
+
+        empty_dir = tmp_path / f"local-exc-empty-{label}"
+        empty_dir.mkdir()
+        empty_cand = empty_dir / "candidate.py"
+        shutil.copyfile(fx["prepared"] / "baseline.py", empty_cand)
+        empty_out = empty_dir / "measurement"
+        empty_cli = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "arguments",
+            candidate=str(empty_cand),
+            output=str(empty_out),
+            settings=settings,
+        )
+        r_empty = subprocess.run(
+            [sys.executable, str(fx["task_dir"] / "benchmark.py"), *empty_cli],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        assert r_empty.returncode == 0, r_empty.stderr
+        empty_ident = json.loads((empty_out / "candidate-identity.json").read_bytes())
+        assert empty_ident["vllm_ascend_source"]["git_dirty"] is False
+        empty_receipt = json.loads((empty_out / "checkout-receipt.json").read_bytes())
+        assert empty_receipt["staged_artifacts_sha256"] == settings["staged_artifacts_sha256"]
+        v_empty = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "assess",
+            directory=str(empty_dir),
+            settings=settings,
+            execution={"status": "completed", "returncode": 0},
+        )
+        assert v_empty["status"] == "completed"
+        assert v_empty["reason"] == "no_change"
+
+        fast_dir = tmp_path / f"local-exc-fast-{label}"
+        fast_dir.mkdir()
+        fast_cand = fast_dir / "candidate.py"
+        patch_text = _make_patch_from_repo(fx["repo"], fx["commit"], patch_updates)
+        fast_cand.write_text(repr(patch_text), encoding="utf-8")
+        fast_out = fast_dir / "measurement"
+        fast_cli = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "arguments",
+            candidate=str(fast_cand),
+            output=str(fast_out),
+            settings=settings,
+        )
+        r_fast = subprocess.run(
+            [sys.executable, str(fx["task_dir"] / "benchmark.py"), *fast_cli],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        assert r_fast.returncode == 0, r_fast.stderr
+        fast_receipt = json.loads((fast_out / "checkout-receipt.json").read_bytes())
+        assert fast_receipt["staged_artifacts_sha256"] == settings["staged_artifacts_sha256"]
+        v_fast = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "assess",
+            directory=str(fast_dir),
+            settings=settings,
+            execution={"status": "completed", "returncode": 0},
+        )
+        assert v_fast["status"] == "completed"
+        assert v_fast["eligible"] is True
+        assert v_fast["verdict"] == "PASS"
+
+        new_ign_dir = tmp_path / f"new-ignored-during-run-{label}"
+        new_ign_dir.mkdir()
+        new_ign_cand = new_ign_dir / "candidate.py"
+        new_ign_patch = _make_patch_from_repo(fx["repo"], fx["commit"], new_ignored_updates)
+        new_ign_cand.write_text(repr(new_ign_patch), encoding="utf-8")
+        new_ign_out = new_ign_dir / "measurement"
+        new_ign_cli = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "arguments",
+            candidate=str(new_ign_cand),
+            output=str(new_ign_out),
+            settings=settings,
+        )
+        r_new_ign = subprocess.run(
+            [sys.executable, str(fx["task_dir"] / "benchmark.py"), *new_ign_cli],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        assert r_new_ign.returncode != 0
+        assert "Ignored vllm-ascend build artifact set changed during measurement" in (
+            r_new_ign.stderr
+        )
+        assert not (new_ign_out / "checkout-receipt.json").exists()
+        assert not (new_ign_out / "result.json").exists()
+        v_new_ign = run_task_protocol(
+            fx["task_dir"],
+            proto_sha,
+            "assess",
+            directory=str(new_ign_dir),
+            settings=settings,
+            execution={"status": "failed", "returncode": r_new_ign.returncode},
+        )
+        assert v_new_ign["status"] == "infrastructure_failure"
+        assert v_new_ign["verdict"] == "INCONCLUSIVE"
+        assert v_new_ign["reason"] == "missing_or_failed_evaluation"
+        assert v_new_ign["score"] is None
+        assert not v_new_ign.get("eligible", False)
+
+        prebuilt.write_bytes(b"\x7fELFlocal-prebuilt-v2-mutated")
+        mod = runpy.run_path(str(fx["task_dir"] / "optimization.py"))
+        with pytest.raises(ValueError, match="Staged prebuilt vllm_ascend artifacts"):
+            mod["assess"](fast_dir, settings, {"status": "completed", "returncode": 0})
+
+
+def _distinct_free_ports(count: int) -> list[int]:
+    sockets = []
+    try:
+        ports = []
+        for _ in range(count):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(("127.0.0.1", 0))
+            sockets.append(sock)
+            ports.append(int(sock.getsockname()[1]))
+        return ports
+    finally:
+        for sock in sockets:
+            sock.close()
+
+
+def _port_reusable(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.1)
+        if probe.connect_ex(("127.0.0.1", port)) == 0:
+            return False
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            listener.bind(("127.0.0.1", port))
+            listener.listen(1)
+            return True
+        except OSError:
+            return False
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX detached-session SIGKILL timeout semantics")
+@pytest.mark.parametrize("label", ["ttft", "pd"])
+def test_harness_timeout_tears_down_detached_serving_groups_and_frees_ports(
+    label, tmp_path, monkeypatch
+):
+    if label == "ttft":
+        fx = _build_ttft_fixture(tmp_path / "ttft", monkeypatch)
+        bench_mod = load_task_module("qwen4-35b-ttft-npu", "benchmark")
+        ports = _distinct_free_ports(1)
+        eval_args = [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+            "--port",
+            str(ports[0]),
+        ]
+        slow_edits = {
+            "vllm_ascend/tune.py": (
+                "PREFILL_DELAY_S = 10.0\nCHUNK_DELAY_S = 0.015\nCORRUPT_NEEDLE = False\n"
+            )
+        }
+        fast_edits = {
+            "vllm_ascend/tune.py": (
+                "PREFILL_DELAY_S = 0.03\nCHUNK_DELAY_S = 0.015\nCORRUPT_NEEDLE = False\n"
+            )
+        }
+        check_ports = ports
+    else:
+        fx = _build_pd_fixture(tmp_path / "pd", monkeypatch)
+        bench_mod = load_task_module("qwen4-35b-pd-decode-npu", "benchmark")
+        ports = _distinct_free_ports(5)
+        eval_args = [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+            "--prefill-devices",
+            "0,1",
+            "--decode-devices",
+            "2,3",
+            "--proxy-port",
+            str(ports[0]),
+            "--prefill-port",
+            str(ports[1]),
+            "--decode-port",
+            str(ports[2]),
+            "--prefill-kv-port",
+            str(ports[3]),
+            "--decode-kv-port",
+            str(ports[4]),
+        ]
+        slow_edits = {"vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 4.0\n"}
+        fast_edits = {"vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 0.03\n"}
+        check_ports = ports[:3]
+
+    session_root = tmp_path / f"session-timeout-{label}"
+    frozen = session_root / "frozen"
+    shutil.copytree(fx["task_dir"], frozen)
+    proto_sha = _sha256(frozen / "optimization.py")
+    settings = run_task_protocol(
+        frozen,
+        proto_sha,
+        "validate_arguments",
+        arguments=eval_args,
+    )
+    attempt_dir = session_root / "rounds" / "001"
+    attempt_dir.mkdir(parents=True)
+    patch_text = _make_patch_from_repo(fx["repo"], fx["commit"], slow_edits)
+    (attempt_dir / "candidate.py").write_text(repr(patch_text), encoding="utf-8")
+
+    plan = {
+        "task_source": "benchmark",
+        "python": sys.executable,
+        "evaluation_prefix": [],
+        "evaluation_timeout_seconds": 6.0,
+        "evaluation_settings": settings,
+        "frozen_files": {"optimization.py": proto_sha},
+    }
+    record = execute_ordinary(session_root, attempt_dir, plan, time.time() + 30.0)
+    assert record["status"] == "timeout"
+    assert record["returncode"] == -9
+
+    meas = attempt_dir / "measurement"
+    cand_ident_path = meas / "candidate-identity.json"
+    assert cand_ident_path.is_file()
+    assert not (meas / "result.json").exists()
+    assert not (meas / "checkout-receipt.json").exists()
+
+    ident = json.loads(cand_ident_path.read_bytes())
+    if label == "ttft":
+        serving_pgids = [int(ident["launch_pid"])]
+    else:
+        serving_pgids = [int(v) for v in ident["launch_pids"].values()]
+
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline:
+        groups_gone = all(not bench_mod._pgroup_exists(pgid) for pgid in serving_pgids)
+        ports_free = all(_port_reusable(port) for port in check_ports)
+        if groups_gone and ports_free:
+            break
+        time.sleep(0.1)
+
+    for pgid in serving_pgids:
+        assert bench_mod._pgroup_exists(pgid) is False, f"serving pgroup {pgid} survived timeout"
+    for port in check_ports:
+        assert _port_reusable(port) is True, f"port {port} still occupied after timeout"
+
+    verdict = run_task_protocol(
+        frozen,
+        proto_sha,
+        "assess",
+        directory=str(attempt_dir),
+        settings=settings,
+        execution=record,
+    )
+    assert verdict["status"] == "infrastructure_failure"
+    assert verdict["verdict"] == "INCONCLUSIVE"
+    assert verdict["score"] is None
+
+    followup_dir = session_root / "rounds" / "002"
+    followup_dir.mkdir(parents=True)
+    fast_patch = _make_patch_from_repo(fx["repo"], fx["commit"], fast_edits)
+    (followup_dir / "candidate.py").write_text(repr(fast_patch), encoding="utf-8")
+    followup_plan = {**plan, "evaluation_timeout_seconds": 60.0}
+    followup_record = execute_ordinary(
+        session_root, followup_dir, followup_plan, time.time() + 60.0
+    )
+    assert followup_record["status"] == "completed"
+    assert followup_record["returncode"] == 0
+    followup_verdict = run_task_protocol(
+        frozen,
+        proto_sha,
+        "assess",
+        directory=str(followup_dir),
+        settings=settings,
+        execution=followup_record,
+    )
+    assert followup_verdict["status"] == "completed"
+    assert followup_verdict["verdict"] == "PASS"
+    assert followup_verdict["eligible"] is True

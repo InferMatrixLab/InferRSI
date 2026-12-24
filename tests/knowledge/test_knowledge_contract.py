@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from inferrsi.knowledge.atomic.generation import filesystem_root
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from inferrsi.knowledge.skill_catalog import (
     skill_directories,
@@ -14,6 +15,7 @@ from inferrsi.knowledge.skill_catalog import (
     skill_records,
     skill_reference,
 )
+from tests.knowledge.skill_inventory import skill_owners
 
 ROOT = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_library"
 
@@ -33,7 +35,9 @@ def test_local_profiles_preserve_core_and_structured_ownership():
         assert metadata["kind"] == "skill"
         for readset in metadata["provenance_readsets"]:
             assert (directory / readset).is_file()
-    assert len(normalized) == 82
+    # Only the pre-profile owners may omit the local profile.
+    legacy = {"audit-fixed-workload-claim"}
+    assert sorted(normalized + list(legacy)) == sorted(skill_owners(ROOT))
 
 
 def test_local_profiles_omit_fields_that_equal_reader_defaults():
@@ -59,7 +63,7 @@ def _case_records():
 
 def test_case_documents_cite_their_record_without_copying_digests():
     cases = list(_case_records())
-    assert len(cases) == 8
+    assert len(cases) == 9
     for path, record in cases:
         body = (path.parent / record["content"]).read_text(encoding="utf-8")
         # The JSON record is the single home for source identities and digests;
@@ -139,7 +143,12 @@ def test_two_real_consumers_resolve_one_authoritative_case():
         directory = skill_directory(ROOT, owner)
         case = skill_directory(ROOT, "inference-optimization-casebook") / "cases"
         relative = os.path.relpath(case / "admission-drain-occupancy.md", directory)
-        return skill_reference(ROOT, owner, Path(relative).as_posix())
+        reference = Path(relative).as_posix()
+        expected = skill_reference(ROOT, owner, reference)
+        if os.name == "nt":
+            extended = skill_reference(filesystem_root(ROOT), owner, reference)
+            assert extended == filesystem_root(expected)
+        return expected
 
     first = read_case("inference-benchmark-design")
     second = read_case("dense-performance-evidence")
@@ -158,6 +167,23 @@ def test_declared_reference_escape_and_missing_dependency_fail(tmp_path, referen
     (directory / "metadata.json").write_text(json.dumps({"references": [reference]}))
     with pytest.raises(ValueError, match="inside|Missing"):
         skill_reference(tmp_path, "selected", reference)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended paths")
+def test_extended_parent_fallback_cannot_leave_then_reenter_library(tmp_path):
+    root = tmp_path / "library"
+    owner = root / "selected"
+    owner.mkdir(parents=True)
+    (owner / "SKILL.md").write_text("---\nname: selected\ndescription: test\n---\n")
+    valid = "../shared.md"
+    reentry = "../../library/shared.md"
+    (root / "shared.md").write_text("shared")
+    (owner / "metadata.json").write_text(json.dumps({"references": [valid, reentry]}))
+    extended = filesystem_root(root)
+    assert skill_reference(extended, "selected", valid) == extended / "shared.md"
+    if ".." in (extended / "selected" / reentry).resolve().parts:
+        with pytest.raises(ValueError, match="inside"):
+            skill_reference(extended, "selected", reentry)
 
 
 @pytest.mark.parametrize("references", ["private-notes.md", None, ["notes.md", 3], {"notes.md": 1}])

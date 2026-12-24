@@ -1,9 +1,10 @@
 # Knowledge contribution workflow
 
-Preview an authored entry under `src/inferrsi/knowledge/data/skill_library/`
-and regenerate the inputs for a registered Skill change. The workflow builds
-on the earlier projection format discussed in
-[issue #355](https://github.com/InferMatrixLab/InferRSI/issues/355#issuecomment-6730172305).
+For a standard Skill, commit only its directory under
+`src/inferrsi/knowledge/data/skill_library/`. The ordinary build derives its registry
+entry and compiled inputs. Use the [local checks](#steps) before opening a PR.
+[Issue #355](https://github.com/InferMatrixLab/InferRSI/issues/355#issuecomment-6730172305)
+describes the earlier projection format.
 
 ## Choose the submission
 
@@ -25,7 +26,7 @@ exists. In the PR describe the question, the previous answer, the correction,
 the pinned source and the limits. A new campaign or materials PR is unnecessary.
 
 For ordinary human and bot submissions, run
-`git diff --exit-code "$BASE...$HEAD" -- evidence/` with full history.
+`git diff --exit-code "$BASE...$HEAD" -- trace/evidence/ evidence/` with full history.
 Check for raw copies in tests, Knowledge and managed storage too. An exception
 only covers the approved portion of a mixed PR. A campaign-shaped path grants
 no permission to add or remove files.
@@ -47,14 +48,12 @@ inferrsi find "performance ceiling analysis" --skill-root src/inferrsi/knowledge
 
 `skills show` previews the instructions. `find` tests discoverability offline.
 Open the matching hit with `inferrsi` followed by its `decision_card.read_args`
-to check what readers see at L1. For a Record, use `knowledge show ID` to inspect
+to check what readers see at L1. For a Record, use `knowledge read ID --metadata` to inspect
 the catalog view and `find "<question>" --kinds record --no-external` to test discovery.
 For a Case, search with `--kinds case` and open the selected finding's
 `decision_card.read_args`.
 
-For a registered Skill change, commit the affected inputs and follow the
-generation and PR steps below. The Skill index generator computes SHA-256
-from committed Git file bytes.
+The catalog builder computes SHA-256 hashes from committed Git file bytes.
 Maintainers bind exact source revisions, byte ranges and publication permissions
 when preparing a [released snapshot](knowledge-layout.md#atomic-library-for-domain-authors-and-apps).
 
@@ -129,14 +128,14 @@ For a Case, open the selected **finding's** `decision_card.read_args`. Follow
 `source_read_args` to review its direction, outcome, reason, bounds and
 revisit condition in the original `case.json`. A positional pointer identifies
 that finding only in that revision. Run Find again after an edit. Correct the
-canonical source and regenerate derived files using the steps below.
+canonical source and repeat the local checks below.
 
 ## What you write and what tools derive
 
 | You write | Tools derive |
 | --- | --- |
-| Skill document (including frontmatter), references, cases, registry entry | Runtime catalog views, compiled YAML headers and resource hashes |
-| Matrix rows in `docs/reference-matrix.md` and `docs/searchspace-matrix.md` | `docs/skill-coverage.md` |
+| Candidate skill document, references and cases | Registry entry, catalog views, headers and resource hashes |
+| Matrix rows in `docs/reference-matrix.md` and `docs/searchspace-matrix.md` | [Local coverage and coordinate exports](../../skill-coverage.md) |
 | The PR's knowledge authorship declaration: every material AI author's actual tool, model and effort, or `human_only` | The head SHA and the exact protected, policy and generated path lists |
 
 Tooling never infers authorship, model, effort, human contribution or an exception
@@ -182,30 +181,40 @@ returned by Find. Reviewers can compare its card and original using the
 
 ## Steps
 
-1. Edit the Skill's canonical files. Update
-   [`skill-index.json`](../../../src/inferrsi/knowledge/data/skill_library/skill-index.json)
-   when registering a Skill or changing its path or backend. Update matrix rows
-   when their entries change. Commit these inputs as the source revision.
-2. Regenerate from that commit and check:
+1. Commit one owner directory with its `SKILL.md`, declared references and provenance
+   files. Put a new `local-skill-v1` candidate under its category. The CUDA and
+   Ascend platform paths set the backend. Host and playbooks are shared. Elsewhere
+   set `backend` inside `metadata.inferrsi`. Preserve reviewed assignments. Edit
+   matrix rows only when an editorial judgment changes.
+2. From a clean Git checkout, verify the catalog in a fresh directory outside
+   the library. Use Git 2.45 or newer and the development dependencies.
 
    ```bash
-   python tools/knowledge/build_skill_index.py --source-revision <source-commit>
+   export PYTHONPATH=src
+   out=$(mktemp -d)
+   python tools/knowledge/build_skill_index.py --source-revision HEAD --catalog-dir "$out/catalog"
+   python tools/knowledge/build_skill_index.py --source-revision HEAD --catalog-dir "$out/catalog" --check
    python tools/knowledge/build_skill_coverage.py
-   python tools/knowledge/build_skill_index.py --source-revision <source-commit> --check
    python tools/knowledge/build_skill_coverage.py --check
    ```
 
-   The recorded prefix is `src/inferrsi/knowledge/data/skill_library/`, the same
-   path as the current checkout. The index generator writes its two files under
-   `skill_library/_compiled/`.
+   The build creates `skill-index.json`, `_compiled/inputs.json` and
+   `_compiled/_provenance.json` together. The local coverage report lives at
+   `docs/skill-coverage.generated.md`. Add `--searchspace-index` for a coordinate
+   export. Find computes coordinates in memory when the export is absent.
+   After switching branches or changing Skill metadata, rerun the command
+   with `--searchspace-index` if Find reports a stale index.
+   The documentation navigation check reads only the Git copy of `skill-index.json`.
+   Use the local coverage report to check newly discovered owners.
 
-3. Commit the generated changes. List the declaration paths for the final head:
+3. Leave the generated catalog and reports out of the commit. The ordinary build
+   derives the catalog from committed inputs. Registration grants no release rights.
+   List the declaration paths for the final head:
 
    ```bash
    python tools/governance/knowledge_declaration_paths.py --base origin/main --head HEAD
    ```
-   The path lists overlap: under the current policy every generated path is also a
-   protected path. Do not add their counts.
+   The generated paths can overlap the other path lists. Do not add their counts.
 
 4. Write the declaration in the PR body with the reported `head_sha`. Update it after
    every new commit.
@@ -235,11 +244,15 @@ python -B -m tools.knowledge.check_knowledge_lifecycle \
 ```
 
 Set `AS_OF` to a value such as `2026-12-12T19:20:06Z`. For the second
-command check out the event's merge commit first. Its two parents must
-equal the full base and head SHAs in that order. The proposal covers the
-unique merge base through the submitted head. Publication, removals and
-capacity compare the event base with the merge result. Comparing the two
-branch tips directly can charge a contributor for unrelated changes.
+command check out the pull request merge commit first. Its second parent
+must be the full head SHA. Its first parent must be the full base SHA or
+a descendant of that base, which is what happens when the base branch
+moves before checkout. The proposal covers the unique merge base through
+the submitted head. Publication, removals and capacity compare that
+checked-out first parent with the merge result. `revisions.base` is that
+parent, and `revisions.event_base` records the requested base when the
+two differ. Comparing the two branch tips directly can charge a
+contributor for unrelated changes.
 
 Review the JSON in this order.
 
@@ -253,6 +266,11 @@ Review the JSON in this order.
    that grew in this comparison. A standalone run has no delta.
    Use `budget_regressions` to review this PR and `budget_over` to check
    the cumulative release limits. A zero delta does not waive an excess.
+   Compare `vs_baseline` with the original `47c8b60d` byte counts and
+   `vs_limit` with the approved ceilings ([#1393](https://github.com/InferMatrixLab/InferRSI/issues/1393#issuecomment-7668682255),
+   with fixtures and evidence updated in [#1519](https://github.com/InferMatrixLab/InferRSI/issues/1519)).
+   Only source, fixtures and evidence received additional space. Recheck all six
+   buckets before default cutover and at the first release that includes it.
    The three baseline fixture directories always count. Check
    `extra_fixture_bytes` against the diff. To catch relocated examples,
    the tool also charges the full size of new or edited fixture paths,
@@ -317,8 +335,16 @@ link decisions to the owning change. Keep generated reports out of Git.
 
 ## Packaged format
 
-The only authored engineering records are `skill_library/records/<id>.json`. Their source tier, provenance and validation state travel with the record. For registered skills the catalog assembles the public schema-1 view from the registry, the canonical metadata and two generated inputs. `_compiled/inputs.json` stores each owner's original YAML header and Git file hashes keyed by its local resource names. `_compiled/_provenance.json` stores the source revision and registry hash. The body remains in SKILL.md. The base wheel can reconstruct views without Git or PyYAML. Indexed material selection checks actual resource hashes against the declaration.
+Engineering findings live in `skill_library/records/<id>.json`. Their source
+tier, provenance and validation state travel with each record. The catalog assembles
+public schema-1 views on demand. Each owner's header and Git file hashes live
+in `_compiled/inputs.json`. The procedure stays in `SKILL.md`.
 
-A concurrent edit to two owners can conflict in the compiled files. Resolve the canonical edits first, commit their combined sources and regenerate. The deterministic checker compares the generated files with their committed contents. Old raw projection paths were removed. Consumers can look up the same stable ID with `knowledge show`.
+For ordinary builds, the v2 manifest records the source revision and two registry
+hashes. The source hash identifies the reviewed Git blob. The derived hash checks
+the bytes in the package. Build a wheel from a Git checkout or a complete sdist.
+The sdist carries its catalog and a digest of the library so the wheel build can
+check the handoff without Git. Rebuild from source after resolving owner edits.
+The separate grant-filtered release still uses its own approved inputs.
 
 After a squash merge, the recorded source revision can fall outside the new main branch history. The installed wheel still contains its inputs. Git-backed SkillEval planning requires a reachable source pin and reports an unavailable check otherwise.

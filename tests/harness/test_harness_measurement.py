@@ -5,6 +5,7 @@ import math
 import random
 from fractions import Fraction
 from statistics import median
+from unittest.mock import call, patch
 
 import pytest
 
@@ -14,6 +15,7 @@ from inferrsi.harness.evaluator import (
     explain,
     gate_speedup,
     interval_rank,
+    measurement,
     median_interval,
     min_pairs,
     paired_speedups,
@@ -133,6 +135,35 @@ def test_exact_ranks_and_minimum_pairs():
     # Bonferroni over k expectations needs a tail of 0.025 / k on each side.
     assert [min_pairs(1 - 0.05 / k) for k in (1, 2, 3, 4, 6, 7)] == [6, 7, 7, 8, 8, 9]
     assert min_pairs(Fraction(19, 20)) == 6
+
+
+@pytest.mark.parametrize("pairs,rank", [(6, 1), (12, 2), (31, 10), (64, 24), (1024, 480)])
+def test_exact_interval_at_and_around_a_binomial_boundary(pairs, rank):
+    values = list(reversed(range(pairs)))
+    numerator = sum(math.comb(pairs, k) for k in range(rank))
+    boundary = 1 - Fraction(2 * numerator, 2**pairs)
+    step = Fraction(1, 2**(pairs + 1))
+    for confidence, expected in (
+        (boundary - step, rank), (boundary, rank), (boundary + step, rank - 1)
+    ):
+        assert interval_rank(pairs, confidence) == (expected or None)
+        actual = median_interval(values, confidence)
+        if not expected:
+            assert actual is None
+            continue
+        tail_count = sum(math.comb(pairs, k) for k in range(expected))
+        assert actual == {
+            "interval": [expected - 1, pairs - expected],
+            "rank": expected,
+            "achieved_confidence": float(1 - Fraction(2 * tail_count, 2**pairs)),
+        }
+
+
+@pytest.mark.parametrize("pairs", [2, 6, 54, 1024])
+def test_min_pairs_includes_exact_endpoint_without_rounding(pairs):
+    boundary = 1 - Fraction(2, 2**pairs)
+    assert min_pairs(boundary) == pairs
+    assert min_pairs(boundary + Fraction(1, 2**pairs)) == pairs + 1
 
 
 @pytest.mark.parametrize(
@@ -357,6 +388,51 @@ def test_bonferroni_family_sets_the_pairs_needed(pairs, family, status):
     assert evidence["pairs_needed"] == min_pairs(1 - 0.05 / family)
     mechanism = validate_mechanism({"mechanism": "m", "expect": expect})
     assert explain(mechanism, evidence)["status"] == status
+
+
+@pytest.mark.parametrize("width", [2, 32])
+@pytest.mark.parametrize("pairs,family,levels", [
+    (6, 4, [0.95]), (12, 4, [0.9875, 0.95]), (12, 1, [0.95]),
+])
+def test_profile_derives_each_needed_rank_and_minimum_once(width, pairs, family, levels):
+    row = {"breakdown": {f"r{i}": i + 1 for i in range(width)},
+           "counters": {f"c{i}": i + 1 for i in range(8)}}
+    rows = [row] * pairs
+    adjusted = 1 - (1 - measurement.CONFIDENCE) / family
+    with (
+        patch.object(measurement, "_interval_bounds", wraps=measurement._interval_bounds) as bounds,
+        patch.object(measurement, "min_pairs", wraps=min_pairs) as minimum,
+    ):
+        result = profile_evidence(rows, rows, reference_regions=["r0"], family_size=family)
+    assert len(result["regions"]) == width
+    assert len(result["counters"]) == 8
+    minimum.assert_called_once_with(adjusted)
+    assert bounds.call_count == len(levels)
+    bounds.assert_has_calls([call(pairs, level) for level in levels], any_order=True)
+
+
+def test_insufficient_adjusted_pairs_keep_the_unadjusted_share_interval():
+    base = [{"breakdown": {"ref": 1, "work": 1}, "counters": {"zero": 0}}] * 6
+    cand = [{"breakdown": {"ref": 1, "work": n}, "counters": {"zero": 1}}
+            for n in (3, 1, 7, 1, 3, 1)]
+    report = profile_evidence(base, cand, reference_regions=["ref"], family_size=4)
+    assert report["pairs_needed"] == 8
+    insufficient = {
+        "ratio_median": None, "interval": None, "observed": "insufficient_pairs",
+        "note": "At least 8 pairs are needed at this confidence",
+    }
+    assert report["regions"]["work"]["raw"] == insufficient
+    assert report["regions"]["work"]["normalized"] == insufficient
+    assert report["counters"]["zero"]["raw"] == insufficient
+    assert report["share_based_speedup"] == {"median": 0.75, "interval": [0.25, 1.0]}
+
+
+def test_no_shared_metrics_skip_the_binomial_search():
+    with patch.object(measurement, "_interval_bounds") as bounds:
+        report = profile_evidence([{"counters": {"x": 1}}] * 1024,
+                                  [{"counters": {"y": 1}}] * 1024)
+    assert report["status"] == "absent"
+    bounds.assert_not_called()
 
 
 def test_evidence_adjusted_for_fewer_expectations_is_not_trusted():

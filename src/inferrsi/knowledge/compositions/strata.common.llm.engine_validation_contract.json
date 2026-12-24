@@ -14,7 +14,7 @@
       ]
     },
     "limitations": [
-      "A configure/import check or absent fixture cannot certify the engine; unavailable required hardware leaves the campaign INCONCLUSIVE.",
+      "Engine validation remains INCONCLUSIVE when required hardware or fixtures are missing. Import and configure checks alone are insufficient.",
       "Batch versus solo text differences require the applicable CPU/GPU rounding contract before attributing them to scheduling.",
       "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
       "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
@@ -31,47 +31,77 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.engine_validation_contract.json",
-        "sha256": "15b0d2c2f5fd76219a4bc85c04e96c09573f1c4ed6513df8d924bd71de4dabc8"
+        "sha256": "c9c42efc2db440b5dd83544edeeb93806b8663d900bf23124f71056051e8dee7"
       },
       {
-        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/CMakeLists.txt",
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/CMakeLists.txt#L58-L71",
         "type": "source",
         "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "build",
+        "locator": "Lines 58–71. Explicit CUDA and HIP build options."
       },
       {
-        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/ab_engine.py",
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/ab_engine.py#L78-L124",
         "type": "source",
         "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "paired-run",
+        "locator": "Lines 78–124. Arm order, engine restart, readiness and request metrics."
       },
       {
-        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py",
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py#L783-L802",
         "type": "source",
         "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "report",
+        "locator": "Lines 783–802. Fresh prompt, short chat and follow-up measurements."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/setup.py#L4-L30",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "content_sha256": "dd8c42cc1bd1f7b0c2316410b21ac39dcbbf7ff3b69cd3f0a7aae96648882e29",
+        "accessed_at": "2026-12-13",
+        "id": "installer",
+        "locator": "Lines 4–30. Installation, dependency setup, model download and server startup."
       }
     ],
     "attribution": [
       {
-        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/CMakeLists.txt",
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/CMakeLists.txt#L58-L71",
         "type": "source",
         "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "build",
+        "locator": "Lines 58–71. Explicit CUDA and HIP build options."
       },
       {
-        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/ab_engine.py",
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/ab_engine.py#L78-L124",
         "type": "source",
         "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "paired-run",
+        "locator": "Lines 78–124. Arm order, engine restart, readiness and request metrics."
       },
       {
-        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py",
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py#L783-L802",
         "type": "source",
         "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
-        "accessed_at": "2026-10-14"
+        "accessed_at": "2026-10-14",
+        "id": "report",
+        "locator": "Lines 783–802. Fresh prompt, short chat and follow-up measurements."
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/setup.py#L4-L30",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "content_sha256": "dd8c42cc1bd1f7b0c2316410b21ac39dcbbf7ff3b69cd3f0a7aae96648882e29",
+        "accessed_at": "2026-12-13",
+        "id": "installer",
+        "locator": "Lines 4–30. Installation, dependency setup, model download and server startup."
       }
     ],
     "id": "strata.common.llm.engine_validation_contract",
@@ -91,66 +121,47 @@
       "nodes": {
         "original": {
           "ref": "package:strata.common.llm.engine_validation_contract.original",
-          "revision": "sha256:5a524d9a2c43f0602ccccc7b39b9e3d451ebe1e61049b5e539155e656e3d85d7"
-        },
-        "identity": {
-          "ref": "package:strata.common.llm.engine_validation_contract.original.identity",
-          "revision": "sha256:594ae513d5fe96d50aa03d01dcf3d678356491532046ee87ab6b23fd68ff3538"
-        },
-        "status": {
-          "ref": "package:strata.common.llm.engine_validation_contract.original.status",
-          "revision": "sha256:e3f3651e6675fb8972ca0b96e4ccfd835ad0ae47d69e7d7f291838416aa9cd5c"
-        },
-        "summary": {
-          "ref": "package:strata.common.llm.engine_validation_contract.original.summary",
-          "revision": "sha256:05a9efb5d7648e4d41e7c0509fd896dd22148dc821bb89894a955550b7db5797"
-        },
-        "translation": {
-          "ref": "package:strata.common.llm.engine_validation_contract.original.translation",
-          "revision": "sha256:d23b31dd3405b5c04f9d8b03f6033370420415e5c405fe8ef00f4a0bdb515774"
-        },
-        "identity-2": {
-          "ref": "package:strata.common.llm.engine_validation_contract.original.identity-2",
-          "revision": "sha256:bda0984450a585ef955c8e6fb31f86302b2fc7416571d0e3f7c4561f00566e4e"
-        },
-        "sources": {
-          "ref": "package:strata.common.llm.engine_validation_contract.original.sources",
-          "revision": "sha256:3d53a9dc2dd60452a63e3c430036464befaa63415b1ece342425622c0498c338"
-        },
-        "skill-documents": {
-          "ref": "package:strata.common.llm.engine_validation_contract.original.skill-documents",
-          "revision": "sha256:9be0855a8e9123094a8cd16f43e19a795e63052df31293624c24a6ea5d5d5f3a"
-        },
-        "scope": {
-          "ref": "package:strata.common.llm.engine_validation_contract.original.scope",
-          "revision": "sha256:a7bbf8c8d2fce62303b3ca06553fcbacfcba6d4d4eac9facf816b7dba9206a79"
-        },
-        "actions": {
-          "ref": "package:strata.common.llm.engine_validation_contract.original.actions",
-          "revision": "sha256:fcf09de0a957f0ab864318f2709658d5c6994fa975d63371288290c07554826a",
-          "requires": [
-            "scope",
-            "limits",
-            "verification",
-            "sources",
-            "status"
-          ]
-        },
-        "validation": {
-          "ref": "package:strata.common.llm.engine_validation_contract.original.validation",
-          "revision": "sha256:3d7bb8630524ac8b0d7d777b97bcdf2eebc207bc2bbf0ea52b9baaab3af6c43b"
-        },
-        "limits": {
-          "ref": "package:strata.common.llm.engine_validation_contract.original.limits",
-          "revision": "sha256:3a8f92599cd1192819144226ca29417e32302f7e708360950e2913cfbdb1ccb5"
-        },
-        "verification": {
-          "ref": "package:strata.common.llm.engine_validation_contract.original.verification",
-          "revision": "sha256:755398f341c91fa048bd03a03722d520666aea520736a116227fa9e412baf203"
+          "revision": "sha256:c15699aa10c9d60125beb805c4750f84d7e6ea00e3a1ef16d8a99bc6f92aa177"
         },
         "attachment-1": {
           "ref": "package:engine-directory.strata.validate-engine-guide.original",
-          "revision": "sha256:cc6adcff919449dcf94d9ff5df37d7a7c70c59329d0560c6501373bacce689b8"
+          "revision": "sha256:49b2a162d4dcf0c2926aa68c2681b042245d73ca7190bbdf15339c5431ea926c"
+        },
+        "identity": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.identity",
+          "revision": "sha256:d48847dd4ca6e6e86fb04fb88418e055f875368c64db3716568f38beb39c8c33"
+        },
+        "status": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.status",
+          "revision": "sha256:c1b8f67d4836509c3227c51f4d15d637939d760959c68ccc3bbd99e808e4036d"
+        },
+        "summary": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.summary",
+          "revision": "sha256:002665132db77677d6584aba974a66dee45fe8ad4930a67021acaa3d3c1e773d"
+        },
+        "translation": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.translation",
+          "revision": "sha256:fa197e4014a2f039b524654d41431cd85dd136d62398f47e7d15d366942394e3"
+        },
+        "skill-documents": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.skill-documents",
+          "revision": "sha256:21776e2f11f5d0af5a1272aa9fed8db8a9fb3f97c4b32863ed0529372d5c9bfc"
+        },
+        "actions": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:1ecdc624c10f89af687d56efa3a0d3ba4b2fa503ea2c3a71674296fee12fdc02"
+        },
+        "validation": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.validation",
+          "revision": "sha256:f517a3fb49a43df89d0582f6687be4097a22dc6b143ed9b7eef75fd89ef5dc52"
+        },
+        "when": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.when",
+          "revision": "sha256:cbf71ef227494a86f12fa3052117a0a4151286ce68d7ff1ccdaff02da63fe0b2"
         }
       },
       "routes": {
@@ -159,9 +170,7 @@
           "required": [
             "identity",
             "status",
-            "summary",
-            "identity-2",
-            "verification"
+            "summary"
           ]
         },
         "decide": {

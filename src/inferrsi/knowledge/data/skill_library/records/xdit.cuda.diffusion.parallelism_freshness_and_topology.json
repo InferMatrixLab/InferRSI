@@ -1,22 +1,29 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "xdit.cuda.diffusion.parallelism_freshness_and_topology",
+  "title": "xDiT parallelism: separate current-state attention from stale-state pipelines",
   "tier": "peer",
   "repo": "xdit",
   "backend": "cuda",
   "component": "diffusion",
   "scenario": "diffusion.*",
-  "title": "xDiT parallelism: separate current-state attention from stale-state pipelines",
-  "status": "imported",
+  "tags": ["sequence_parallel", "ulysses", "ring", "pipefusion", "cfg", "quality", "transfer_hypothesis"],
   "summary": "USP, CFG splitting and PipeFusion have different topology, memory and quality tradeoffs; qualify each before combining them.",
-  "tags": [
-    "sequence_parallel",
-    "ulysses",
-    "ring",
-    "pipefusion",
-    "cfg",
-    "quality",
-    "transfer_hypothesis"
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
+  "applicability": {
+    "hardware": ["Multiple CUDA GPUs with recorded interconnect topology; model support is method-specific"],
+    "software": ["xdit-project/xDiT at f7c16aa958379a9f0a0302350fe0e1bfcec5f23c; later revisions need reinspection"],
+    "conditions": [
+      "A supported diffusion pipeline and compatible sequence/head partitioning",
+      "Record CFG setting, denoising schedule and all parallel degrees"
+    ]
+  },
+  "limitations": [
+    "Backend-specific implementations and model matrices do not transfer with the high-level method.",
+    "Current-state attention still requires numerical validation; stale-state methods must not be advertised as lossless from a speed benchmark.",
+    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
   ],
   "sources": [
     {
@@ -24,50 +31,77 @@
       "type": "technical_document",
       "commit": "f7c16aa958379a9f0a0302350fe0e1bfcec5f23c",
       "accessed_at": "2026-10-15",
-      "content_sha256": "07bfd6874db892623db179ca9cc7e51d3b7c2036bf624e50b7a6e314081979e9"
+      "content_sha256": "07bfd6874db892623db179ca9cc7e51d3b7c2036bf624e50b7a6e314081979e9",
+      "id": "methods",
+      "locator": "README lines 60–66, 247–265 and 387–408, sequence and CFG parallelism, hybrid launch example, warmup and attention KV cost table."
     }
   ],
-  "applicability": {
-    "hardware": [
-      "Multiple CUDA GPUs with recorded interconnect topology; model support is method-specific"
-    ],
-    "software": [
-      "xdit-project/xDiT at f7c16aa958379a9f0a0302350fe0e1bfcec5f23c; later revisions need reinspection"
-    ],
-    "conditions": [
-      "A supported diffusion pipeline and compatible sequence/head partitioning",
-      "Record CFG setting, denoising schedule and all parallel degrees"
-    ]
-  },
   "claims": [
     {
+      "id": "usp",
       "kind": "upstream_reported",
-      "description": "USP combines Ulysses and Ring sequence parallelism. CFG parallelism splits the two guidance branches when CFG is active."
+      "use": "mechanism",
+      "description": "xDiT describes USP as a combination of DeepSpeed-Ulysses and Ring-Attention.",
+      "when": {},
+      "evidence_refs": ["methods"],
+      "limitations": ["Partition support depends on model dimensions, rank layout and interconnect."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:13:50Z", "reason": "The method list identifies both constituents of USP.", "revisit_when": ["The sequence parallel implementation or supported layouts change."]}
     },
     {
+      "id": "cfg",
       "kind": "upstream_reported",
-      "description": "The source cost table labels Ulysses/Ring attention data as fresh and PipeFusion as using stale information. PipeFusion requires serial warmup steps that affect its benefit."
+      "use": "mechanism",
+      "description": "With classifier-free guidance enabled, xDiT Split Batch uses two ranks per CFG group.",
+      "when": {},
+      "evidence_refs": ["methods"],
+      "limitations": ["The split requires classifier-free guidance. The example topology is specific to its launch arguments."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:13:50Z", "reason": "The method and example specify a CFG degree of two.", "revisit_when": ["The guidance implementation or device grouping changes."]}
+    },
+    {
+      "id": "freshness",
+      "kind": "upstream_reported",
+      "use": "mechanism",
+      "description": "The xDiT cost table marks Ulysses and Ring sequence parallel attention KV as fresh and PipeFusion KV as stale-.",
+      "when": {},
+      "evidence_refs": ["methods"],
+      "limitations": ["The table classifies attention state. It gives no numerical or output-quality guarantee."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:13:50Z", "reason": "The attn-KV column distinguishes these methods.", "revisit_when": ["The implementation changes its attention state reuse policy."]}
+    },
+    {
+      "id": "warmup",
+      "kind": "upstream_reported",
+      "use": "mechanism",
+      "description": "PipeFusion accepts warmup_steps=0. Positive warmup steps run serially and reduce the portion of the schedule available for parallel execution.",
+      "when": {},
+      "evidence_refs": ["methods"],
+      "limitations": ["The zero-step example and observation for PixArt give no default for other models."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:13:50Z", "reason": "The example sets warmup_steps to zero and the accompanying note describes serial warmup.", "revisit_when": ["PipeFusion initialization or the denoising schedule changes."]}
     }
   ],
   "downstream_impact": [
-    "vLLM-Omni: compare sequence partition choices using exposed communication and memory, not only rank count.",
-    "Treat PipeFusion as a separate quality-sensitive experiment, particularly for few-step/distilled models where warmup consumes much of the schedule.",
-    "vllm-ascend: transfer topology reasoning only after independently checking collectives, rank ownership and numerical behavior."
+    "vLLM-Omni topology and pipeline comparisons remain transfer hypotheses.",
+    "vllm-ascend has different collectives, rank ownership and numerical behavior. This CUDA source establishes no Ascend support."
   ],
   "recommendations": [
-    "Treat downstream impact as an InferRSI transfer hypothesis, not an upstream compatibility or performance result."
+    {
+      "id": "compare-topologies",
+      "text": "For a CUDA transfer study, record every parallel degree and rank group. Compare exposed communication and per-rank memory at fixed model, seed, shape and steps. Check uneven token and head splits and the CFG-disabled path.",
+      "when": {},
+      "requires": [{"ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology", "id": "usp"}, {"ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology", "id": "cfg"}],
+      "limitations": ["No downstream compatibility, memory savings or speedup has been established."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:13:50Z", "reason": "The hybrid example shows how multiple parallel degrees share a fixed device budget.", "revisit_when": ["The model, interconnect, head count or guidance mode changes."]}
+    },
+    {
+      "id": "qualify-pipeline",
+      "text": "Evaluate PipeFusion separately and in each combination. Measure serial warmup, denoise and end-to-end time, then compare outputs against a fixed baseline before drawing any quality conclusion.",
+      "when": {},
+      "requires": [{"ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology", "id": "freshness"}, {"ref": "package:xdit.cuda.diffusion.parallelism_freshness_and_topology", "id": "warmup"}],
+      "limitations": ["A few-step or distilled schedule can leave very few parallel steps. No downstream quality result is available."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:13:50Z", "reason": "The KV classification and warmup semantics introduce distinct quality and latency questions.", "revisit_when": ["The scheduler, step count, model or pipeline partition changes."]}
+    }
   ],
   "validation_plan": [
     "Measure denoise and whole-generation latency, communication overlap, per-rank memory and scaling under fixed model/seed/shape/steps.",
     "Evaluate output quality for each method and combination; test uneven token/head layouts and disabled CFG."
-  ],
-  "limitations": [
-    "Backend-specific implementations and model matrices do not transfer with the high-level method.",
-    "Current-state attention still requires numerical validation; stale-state methods must not be advertised as lossless from a speed benchmark.",
-    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  ]
 }

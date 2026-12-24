@@ -1,8 +1,9 @@
 """Adapt sequential evaluation evidence to the shared Dashboard views."""
 
+import re
 from datetime import datetime, timezone
 
-from inferrsi.harness.manager import _static_round as static_round
+from inferrsi.harness.manager.static_round_view import public_static_round_record
 from inferrsi.harness.records.evidence import STAGES, relative_location, sanitized_text
 
 from .dashboard_data import (
@@ -71,7 +72,7 @@ def service_inputs(plan, state, captures):
                         "items": [{**{key: item.get(key) for key in ("ref", "title", "revision")},
                                    "delivered": item["ref"] in delivered}
                                   for item in items]})
-    pending = static_round.public(state.get("pending"))
+    pending = public_static_round_record(state.get("pending"))
     return public_value({"service_objectives": objectives, "stage_objectives": by_stage,
                          "service_pending": pending,
                          "managed_diagnoses": diagnoses, "managed_retrievals": queries})
@@ -93,7 +94,7 @@ def sequential_inputs(root, plan, state, summary):
     attempts = [*attempts.values(), *([pending] if pending else [])]
     return public_value({
         "comparison": plan["comparison"], "service_lifetime": plan["service_lifetime"],
-        "sequential_optimization": summary, "service_pending": static_round.public(pending),
+        "sequential_optimization": summary, "service_pending": public_static_round_record(pending),
         "service_objectives": {settings["metric_key"]: {
             "unit": settings["metric_unit"], "direction": settings["direction"],
             "aggregate": "median", "workload": settings.get("scope"),
@@ -116,13 +117,26 @@ def _timestamp(value):
     return None
 
 
+def _step_roles(label):
+    # Keep historical validation events, but count only emitted, non-parent step IDs.
+    stage = "validation" if label.removeprefix("parent-").startswith("quality") else "execution"
+    if label in ("quality", "quality-baseline", "quality-candidate"):
+        return stage, "quality_validation"
+    if re.fullmatch(r"measure(?:-[0-9]+)?|measurement-[0-9]+-(?:baseline|candidate)", label):
+        return stage, "measurement"
+    return stage, None
+
+
 def _stages(attempt, refs):
     nodes, events = [], []
+    grouped = {}
     for index, step in enumerate((attempt.get("execution") or {}).get("steps", []), start=1):
         label = step["id"]
-        stage = "validation" if label.removeprefix("parent-").startswith("quality") else "execution"
+        stage, kind = _step_roles(label)
         start, end = _timestamp(step.get("started_at")), _timestamp(step.get("ended_at"))
         status = step.get("status", "unknown")
+        if kind:
+            grouped.setdefault(kind, []).append(status)
         seconds = _number(step.get("elapsed_seconds"))
         nodes.append({"kind": "service_stage", "label": label, "state": status,
                       "start": start, "end": end, "seconds": seconds,
@@ -132,12 +146,10 @@ def _stages(attempt, refs):
                        "details": {"state": status, "summary": step.get("reason") or status},
                        "refs": refs})
     groups = []
-    for label, kind, unit in (("measure", "measurement", "trials"),
-                              ("quality", "quality_validation", "checks")):
-        work = [node for node in nodes if node["label"] == label]
-        if work:
-            groups.append({"kind": kind, "unit": unit, "state": work[-1]["state"],
-                           "completed": sum(node["state"] == "completed" for node in work),
+    for kind, unit in (("measurement", "trials"), ("quality_validation", "checks")):
+        if states := grouped.get(kind):
+            groups.append({"kind": kind, "unit": unit, "state": states[-1],
+                           "completed": states.count("completed"),
                            "total": None, "wall_seconds": None})
     return {"nodes": nodes, "groups": groups}, events
 
@@ -150,8 +162,8 @@ def _objective_rows(attempt, objectives, order, sequential):
     measured = (execution.get("measurements") or {}).get("values", {})
     measurement_times = [_timestamp(step.get("ended_at"))
                          for step in execution.get("steps", [])
-                         if (step["id"] == "measure" or step["id"].startswith("measurement-"))
-                         and step.get("status") == "completed"]
+                         if step.get("status") == "completed"
+                         and _step_roles(step["id"])[1] == "measurement"]
     measured_at = max((time for time in measurement_times if time), default=None)
     rows, points = [], []
     for name in dict.fromkeys([*assessed, *measured]):

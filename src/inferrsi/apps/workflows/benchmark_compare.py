@@ -12,31 +12,37 @@ import shlex
 import shutil
 import stat
 import uuid
+from contextlib import ExitStack
 from copy import deepcopy
 from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from inferrsi.apps.workflows.benchmark_operations import validate_rounds
 from inferrsi.benchmark.comparison import (
     DEFAULT_POLICY,
     DEFAULT_TASKS,
     STATUSES,
+    allocation_seconds,
     attempt_accounting,
+    final_performance,
     summarize,
     validate_policy,
 )
-from inferrsi.benchmark.registry import has_iterative_protocol, task_resources
+from inferrsi.benchmark.registry import has_iterative_protocol, protocol_resources, task_resources
 from inferrsi.benchmark.summary import POLICY, supported_policy
 from inferrsi.benchmark.summary import comparison as metrics_comparison
 from inferrsi.harness import manager
 from inferrsi.harness.executor import run_task_protocol
-from inferrsi.harness.manager import session_runtime_identity
+from inferrsi.harness.manager import benchmark_grading, session_runtime_identity
 from inferrsi.harness.records.artifact_primitives import digest, file_lock, sha256
 from inferrsi.harness.records.atomic_json import atomic_write_json
 from inferrsi.harness.records.knowledge_capture import verify_capture
 from inferrsi.knowledge.atomic.delivery import assemble_context_text
+from inferrsi.knowledge.atomic.generation import RELEASE_INTAKE_PIN
 from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader
+from inferrsi.knowledge.atomic.library import InstalledKnowledge
 from inferrsi.knowledge.atomic.source_catalog import SCENARIO_ALIASES
 
 from ..delivery import project
@@ -86,6 +92,8 @@ def _object(path):
 def resolve_config(args):
     """CLI > project JSON > built-ins; retain field-level provenance."""
     config = deepcopy(DEFAULT_CONFIG)
+    if getattr(args, "focus", None) == "inferrsi":
+        config["rounds"] = 2
     sources = {key: "default" for key in config}
     path = args.config or (CONFIG_NAME if CONFIG_NAME.is_file() else None)
     if path is not None:
@@ -142,6 +150,9 @@ def _validate_config(config):
     for task in tasks:
         if not has_iterative_protocol(task):
             raise ValueError(f"Task has no iterative protocol: {task}")
+        resource = task_resources(task).joinpath("task.json")
+        if resource.is_file():
+            validate_rounds(task, json.loads(resource.read_bytes()), config["rounds"])
         if not isinstance(config["task_arguments"].get(task), str):
             raise ValueError(f"Missing task arguments: {task}")
     for key in ("model", "effort", "environment_id"):
@@ -170,12 +181,22 @@ def _manifest(root):
             and "__pycache__" not in path.parts and path.suffix != ".pyc"}
 
 
+_KNOWLEDGE_PATHS = (
+    RELEASE_INTAKE_PIN, "_atomic", "knowledge/data", "knowledge/atoms", "knowledge/compositions",
+)
+
+
+def _knowledge_path(relative):
+    return any(relative == path or relative.startswith(path + "/") for path in _KNOWLEDGE_PATHS)
+
+
 def _copy_runtime(source, destination, condition):
     source, destination = _io_path(source), _io_path(destination)
     def ignored(directory, names):
         result = [name for name in names if name == "__pycache__" or name.endswith(".pyc")]
-        if Path(directory) == source / "knowledge" and condition == "off":
-            result.append("data")
+        if condition == "off":
+            parent = Path(directory).relative_to(source)
+            result.extend(name for name in names if _knowledge_path((parent / name).as_posix()))
         return result
     shutil.copytree(source, destination, ignore=ignored)
 
@@ -187,13 +208,18 @@ def _prefix(config, manifest):
     return config["evaluation_prefix"].replace("{devices}", str(devices))
 
 
-def _freeze_knowledge_delivery(manifest, task):
+def _view_digest(view):
+    # Find and Read evaluate independently. Only the evaluation instant may vary.
+    return digest({**view, "as_of": None})
+
+
+def _freeze_knowledge_delivery(manifest, task, *, bundled_seal=None):
     if "knowledge_delivery" not in manifest:
         return None
     requirement = manifest["knowledge_delivery"]
     fields = {"query", "scenario", "ref"}
     if (not isinstance(requirement, dict)
-            or requirement.keys() not in (fields, fields | {"context_bytes"})
+            or not fields <= requirement.keys() <= fields | {"context_bytes", "decision"}
             or any(not isinstance(requirement[key], str) or not requirement[key].strip()
                    for key in fields)
             or not requirement["ref"].startswith("package:")):
@@ -201,8 +227,27 @@ def _freeze_knowledge_delivery(manifest, task):
     limit = requirement.get("context_bytes", KNOWLEDGE_CONTEXT_BYTES)
     if type(limit) is not int or limit < 0:
         raise ValueError(f"{task}: knowledge_delivery.context_bytes must be a nonnegative integer")
-    card = KnowledgeReader().read(requirement["ref"]).view()
     scenario = SCENARIO_ALIASES.get(requirement["scenario"], requirement["scenario"])
+    library = InstalledKnowledge.for_request(bundled_seal)
+    if "decision" in requirement or library is not None:
+        ref = requirement["ref"]
+        if library is None or "decision" not in requirement:
+            raise ValueError(f"{task}: {ref} requires installed Knowledge and a decision target")
+        backend = manifest.get("backend")
+        reader, decision = library.session_decisions(requirement["decision"], backend=backend)
+        found = reader.find(requirement["query"], scenario=scenario, backend=backend,
+                            kinds=("record",), decision=decision)
+        for hit in found["items"]:
+            receipt = hit["decision_receipt"]
+            if (receipt["binding"]["ref"] == ref and receipt["delivered"]
+                    and not receipt["omitted"]):
+                return {**requirement, "scenario": scenario,
+                        "revision": receipt["binding"]["revision"], "decision_receipt": receipt,
+                        "view_sha256": _view_digest(hit["decision_view"]),
+                        "context_bytes": limit, "budget_source": "experiment_plan"}
+        raise ValueError(f"{task}: no deliverable decision for {ref}")
+    # Historical task inputs may refer to a v1 record from an unsealed source tree.
+    card = KnowledgeReader().read(requirement["ref"]).view()
     card_scenario = card.get("scenario")
     if (card["kind"] != "knowledge" or card["entrypoint"] != "record.json"
             or SCENARIO_ALIASES.get(card_scenario, card_scenario) != scenario):
@@ -213,11 +258,14 @@ def _freeze_knowledge_delivery(manifest, task):
 
 
 def _arms_for_focus(focus):
+    if focus == "inferrsi":
+        return ("inferrsi", "plain")
     return ("candidate", "baseline") if focus in ("indexer", "analyzer") else ("on", "off")
 
 
 def _knowledge_enabled(plan, trial):
-    return plan.get("focus") in ("indexer", "analyzer") or trial["condition"] == "on"
+    return (plan.get("focus") in ("indexer", "analyzer")
+            or trial["condition"] in ("on", "inferrsi"))
 
 
 def _knowledge_requirement(plan, trial):
@@ -387,9 +435,9 @@ def _resolve_analyzer_inputs(args):
     return {"baseline": base_meta, "candidate": cand_meta}, overhead
 
 
-def prepare(args):
+def prepare(args, *, bundled_seal=None):
     focus = getattr(args, "focus", "knowledge")
-    if focus not in ("knowledge", "indexer", "analyzer"):
+    if focus not in ("knowledge", "inferrsi", "indexer", "analyzer"):
         raise ValueError(f"Unsupported comparison focus: {focus}")
     indexer_flags = (
         "baseline_ranking_policy",
@@ -409,7 +457,7 @@ def prepare(args):
         getattr(args, name, None) is not None for name in analyzer_flags
     ):
         raise ValueError("Analysis policy options require --focus analyzer")
-    if focus == "knowledge" and getattr(args, "evolution_report", None) is not None:
+    if focus in ("knowledge", "inferrsi") and getattr(args, "evolution_report", None) is not None:
         raise ValueError("--evolution-report requires --focus indexer or --focus analyzer")
     ranking_policies = None
     analysis_policies = None
@@ -447,9 +495,14 @@ def prepare(args):
         settings = run_task_protocol(resource, sha256(resource / "optimization.py"),
                                       "validate_arguments",
                                       arguments=shlex.split(config["task_arguments"][name]))
-        task_settings[name] = {"settings": settings, "files": _manifest(resource),
+        task_files = _manifest(resource)
+        for shared in protocol_resources(name, benchmark_root=runtime / "benchmark"):
+            if shared.name in task_files:
+                raise ValueError(f"Duplicate task resource: {shared.name}")
+            task_files[shared.name] = sha256(shared)
+        task_settings[name] = {"settings": settings, "files": task_files,
                                "evaluation_prefix": _prefix(config, manifest)}
-        requirement = _freeze_knowledge_delivery(manifest, name)
+        requirement = _freeze_knowledge_delivery(manifest, name, bundled_seal=bundled_seal)
         if requirement is not None:
             task_settings[name]["knowledge_delivery"] = requirement
         elif focus == "indexer":
@@ -477,7 +530,7 @@ def _prepare_at(
 ):
     runtime_files = _manifest(runtime)
     knowledge_files = {key: value for key, value in runtime_files.items()
-                       if key.startswith("knowledge/data/")}
+                       if _knowledge_path(key)}
     treatment, reference = _arms_for_focus(focus)
     trials = []
     for task in config["tasks"]:
@@ -487,11 +540,17 @@ def _prepare_at(
                 trial_id = f"{task}-r{repeat:03d}-{condition}"
                 workspace = root / "trials" / f"{len(trials) + 1:04d}"
                 workspace.mkdir(parents=True)
-                copy_mode = "on" if focus in ("indexer", "analyzer") else condition
+                copy_mode = "off" if condition in ("plain", "off") else "on"
                 _copy_runtime(runtime, workspace / "runtime/inferrsi", copy_mode)
                 entry = {"id": trial_id, "task": task, "repeat": repeat,
                          "condition": condition,
                          "workspace": workspace.relative_to(root).as_posix()}
+                requirement = task_settings[task].get("knowledge_delivery", {})
+                if copy_mode == "on" and "decision" in requirement:
+                    target_path = workspace / "knowledge_conditions.json"
+                    atomic_write_json(target_path, requirement["decision"]["target"])
+                    entry["knowledge_conditions_file"] = target_path.name
+                    entry["knowledge_conditions_file_sha256"] = sha256(target_path)
                 if focus == "indexer" and ranking_policies[condition]["source"] == "configuration":
                     policy_path = workspace / "ranking_policy.json"
                     atomic_write_json(policy_path, ranking_policies[condition]["receipt"])
@@ -517,6 +576,12 @@ def _prepare_at(
             "trials": trials,
             "knowledge_boundary": "isolated runtime corpus and session gate; native host "
             "filesystem/network access follows identical task instructions, not an OS sandbox"}
+    if focus == "inferrsi":
+        plan["knowledge_boundary"] = (
+            "Only the InferRSI agent receives the optimization runtime. The plain agent receives "
+            "task inputs and measurement feedback from a host grader. Workspace and instruction "
+            "isolation depend on the native host, without an OS sandbox."
+        )
     if focus == "indexer":
         plan["ranking_policies"] = ranking_policies
         if evolution_overhead is not None:
@@ -534,6 +599,10 @@ def _expected_runtime(plan, trial):
     expected = dict(plan["runtime_files"])
     if _knowledge_enabled(plan, trial):
         expected.update(plan["knowledge_files"])
+    else:
+        # Older plans counted the sealed generation as shared code. Never retry
+        # or dispatch an off arm that still contains that corpus.
+        expected = {key: value for key, value in expected.items() if not _knowledge_path(key)}
     return expected
 
 
@@ -688,6 +757,10 @@ def _runtime_error(root, plan, trial, number):
             return "changed"
         for field_key, sha_key, missing_err, changed_err in (
             (
+                "knowledge_conditions_file", "knowledge_conditions_file_sha256",
+                "missing_knowledge_conditions", "changed_knowledge_conditions",
+            ),
+            (
                 "ranking_policy_file", "ranking_policy_file_sha256",
                 "missing_ranking_policy", "changed_ranking_policy",
             ),
@@ -729,6 +802,94 @@ def _select(plan, trial_id):
     if len(found) != 1:
         raise ValueError("Select a declared --trial ID from comparison status")
     return found[0]
+
+
+def _plain_handoff(plan, trial, workspace):
+    """Expose public inputs only. The host keeps the evaluator and its ledger outside."""
+    source = workspace / "runtime/inferrsi/benchmark/tasks" / trial["task"]
+    agent = workspace / "agent"
+    agent.mkdir(exist_ok=True)
+    if agent.is_symlink() or any(agent.iterdir()):
+        raise ValueError("Plain agent workspace must be fresh")
+    for name in ("TASK.md", "baseline.py"):
+        shutil.copyfile(source / name, agent / name)
+    shutil.copyfile(source / "baseline.py", agent / "candidate.py")
+    revision = _object(source / "task.json").get("revision")
+    target = f"Use target revision {revision}. " if revision else ""
+    config = plan["config"]
+    prompt = (
+        f"Optimize {trial['task']} in this fresh conversation. Read TASK.md and baseline.py. "
+        f"{target}Use only this workspace and supplied inputs in {config['environment_id']}. "
+        "Do not inspect parent directories, other trials, earlier solutions or conversations. "
+        "Do not delegate, use optimizer tools, skills, knowledge stores or web research. "
+        "Public target library APIs are available. Report any policy violation.\n"
+        f"{config['execution_instructions']}\n"
+        f"Submit exactly {config['rounds']} cumulative candidates, one at a time, within "
+        f"{config['max_minutes']} minutes including a {config['final_reserve_seconds']} second "
+        "final reserve. Write candidate.py and send the host the submission number (from 1) "
+        "and a short description of your change. Wait for the host's measurement before editing "
+        "again. The host independently retests the best valid submission after the last step."
+    )
+    return agent, prompt
+
+
+def _start_grading(plan, trial, workspace, job_id):
+    campaign = workspace / "campaign"
+    if campaign.exists():
+        if campaign.is_symlink() or _object(campaign / "plan.json").get("grading_job") != job_id:
+            raise ValueError("Plain grading ledger belongs to a different job")
+        return  # Repeated binding cannot reset the clock or best candidate.
+    task = trial["task"]
+    benchmark_grading.start(
+        campaign, settings=_campaign_settings(plan, trial, job_id),
+        task_source=workspace / "runtime/inferrsi/benchmark/tasks" / task,
+        shared_resources=protocol_resources(
+            task, benchmark_root=workspace / "runtime/inferrsi/benchmark",
+        ),
+        arguments=shlex.split(plan["config"]["task_arguments"][task]),
+    )
+
+
+def _grade(root, plan, progress, trial_id, step, description):
+    trial = _select(plan, trial_id)
+    if plan["focus"] != "inferrsi" or trial["condition"] != "plain":
+        raise ValueError("Grade requires a running, bound plain trial")
+    number = _attempt_number(progress, trial)
+    reference = {"comparison": digest(plan), "trial": trial_id, "attempt": number}
+    workspace = _workspace(root, trial, number)
+    campaign = workspace / "campaign"
+    if campaign.is_symlink():
+        raise ValueError("Plain grading inputs differ from the frozen comparison")
+    if not description or not description.strip():
+        raise ValueError("Grade requires the agent's --description")
+    agent = workspace / "agent"
+    if agent.is_symlink() or (agent / "candidate.py").is_symlink():
+        raise ValueError("Plain submission must be a regular file in the agent workspace")
+
+    def check_attempt():
+        _, current = _load_records(root)
+        if (current["plan_digest"] != reference["comparison"]
+                or _attempt_number(current, trial) != number or trial_id in current["collections"]):
+            raise ValueError("Plain grading attempt changed or was already collected")
+
+    # Take the job lock before releasing the comparison lock. Only this attempt
+    # stays reserved across step validation, evaluation and the independent final.
+    with ExitStack() as reservation:
+        with file_lock(root / ".compare.lock"):
+            check_attempt()
+            job = _job(root, trial, number)
+            job_id = reservation.enter_context(benchmark_grading.reserve(job, reference))
+        if _runtime_error(root, plan, trial, number) is not None:
+            raise ValueError(f"Frozen comparison runtime changed: {trial_id}")
+        state = benchmark_grading.grade(
+            campaign, candidate=agent / "candidate.py", description=description,
+            settings=_campaign_settings(plan, trial, job_id), step=step,
+        )
+        check_attempt()
+    # Forward task measurements only, never session guidance or other trials' evidence.
+    return {"trial": trial["id"], "step": step, "state": state["state"],
+            "feedback": state["rounds"][-1]["assessment"],
+            "final": state["final"]["assessment"] if state["final"] else None}
 
 
 def _prompt(root, plan, trial, workspace):
@@ -777,12 +938,22 @@ def _prompt(root, plan, trial, workspace):
     # Dispatch and retry also operate on experiments that froze an older runtime.
     scoped_find = plan.get("knowledge_command") == "find"
     lookup = "find with --session <campaign>" if scoped_find else "benchmarks session knowledge"
+    if plan.get("focus") == "inferrsi" and requirement is None:
+        retrieval = (
+            "Before the first submission, run find with --session <campaign> for a specific "
+            "implementation question. Execute a relevant hit's read_args and retain the "
+            "nonempty linked read receipt. Report unavailable knowledge honestly.\n"
+        )
     if requirement is not None:
         entry = ([*cli, "find", requirement["query"], "--session", str(campaign)]
                  if scoped_find else
                  [*cli, "benchmarks", "session", "knowledge", "--session", str(campaign),
                   "--query", requirement["query"]])
         knowledge = [*entry, "--scenario", requirement["scenario"]]
+        if "decision" in requirement:
+            knowledge.extend(("--purpose", requirement["decision"]["purpose"],
+                              "--conditions", str(workspace / trial["knowledge_conditions_file"]),
+                              "--kinds", "record", "--no-external"))
         if requirement.get("budget_source") != "experiment_plan":
             knowledge.extend(("--context-bytes", str(requirement["context_bytes"])))
         retrieval = (
@@ -793,7 +964,14 @@ def _prompt(root, plan, trial, workspace):
             retrieval += (f"The first-round limit is {requirement['context_bytes']} UTF-8 resource "
                           "bytes from this search, including repeated reads.\n")
         if scoped_find:
-            retrieval += (f"Select the hit whose material_ref equals {requirement['ref']} and "
+            key = "material_ref"
+            if "decision" in requirement:
+                key = "ref"
+                if requirement["decision"]["purpose"] == "mechanism":
+                    retrieval += ("The conditions describe the reference implementation being "
+                                  "studied. Use its mechanism only. They do not establish the "
+                                  "trial environment, applicability or performance.\n")
+            retrieval += (f"Select the hit whose {key} equals {requirement['ref']} and "
                           "execute its read_args with the same runtime before the first round. "
                           "Retain the returned read receipt.\n")
     return (
@@ -917,6 +1095,15 @@ def _status(root, plan, state, *, host_views=None):
                           "{session_id, started_at, ended_at} in Unix seconds from the host's "
                           "own record of this session; never campaign or receipt times",
                       }}
+    if plan["focus"] == "inferrsi" and "observation_fields" in action:
+        action["observation_fields"]["benchmark_observation"]["optimizer"] = (
+            "observed optimizer: inferrsi or plain")
+        if active["condition"] == "plain" and active["state"] == "running":
+            action["grading"] = (
+                "For each submission use --action grade --trial " + active["id"]
+                + " --step N --description TEXT. Return only feedback to the same agent. "
+                "The last submission triggers an independent final before terminal record."
+            )
     return {"output": str(root), "focus": plan["focus"], "config": plan["config"],
             "parameter_sources": plan["parameter_sources"], "trials": rows,
             "state": "collected" if active is None else "running", "next_action": action}
@@ -933,8 +1120,12 @@ def dispatch(root, trial_id, *, parallel=False):
             if current.get("trial") != trial_id or current["operation"] != "dispatch":
                 raise ValueError("Dispatch the next declared trial or pass --parallel")
         job.parent.mkdir(exist_ok=True)
+        if trial["condition"] == "plain":
+            agent, prompt = _plain_handoff(plan, trial, workspace)
+        else:
+            agent, prompt = workspace, _prompt(root, plan, trial, workspace)
         manager.prepare_agent_session(
-            job, prompt=_prompt(root, plan, trial, workspace), workspace=workspace,
+            job, prompt=prompt, workspace=agent,
             title=trial_id if number == 1 else f"{trial_id} attempt {number}",
             max_seconds=plan["config"]["job_max_minutes"] * 60,
             model=plan["config"]["model"], effort=plan["config"]["effort"],
@@ -1010,10 +1201,22 @@ def _complete_card_pages(pages, body_sha256):
     return []
 
 
+def _same_selection(item, requirement):
+    if (item.get("ref"), item.get("revision")) != (requirement["ref"], requirement["revision"]):
+        return False
+    if "decision" not in requirement:
+        return "decision_receipt" not in item
+    actual = item.get("decision_receipt")
+    expected = requirement["decision_receipt"]
+    return (actual is not None and actual["omitted"] == 0
+            and all(actual[key] == expected[key] for key in ("binding", "sources", "delivered")))
+
+
 def _card_delivery(snapshot, campaign_id, references, requirement):
     """Account for all actual resources in each frozen query's verified first-round inputs."""
     limit = requirement["context_bytes"]
     plan_budget = requirement.get("budget_source") == "experiment_plan"
+    scoped = "decision" in requirement
     result = {"ref": requirement["ref"], "revision": requirement["revision"], "capture": None,
               "context_bytes": limit, "requests": []}
     if plan_budget:
@@ -1025,10 +1228,16 @@ def _card_delivery(snapshot, campaign_id, references, requirement):
     unknown_totals = set()
     for ref in references:
         kind = ref.get("kind")
-        if kind not in ("knowledge_search", "delivered_context"):
+        if (kind not in ("knowledge_search", "delivered_context")
+                and not (scoped and kind == "empty_context")):
             continue
         capture = _verified_capture(snapshot, ref, campaign_id)
         request = capture["request"] if capture else {}
+        if capture and _card_request(request, requirement) and scoped:
+            if (request.get("decision") != requirement["decision"]
+                    or request.get("knowledge_generation")
+                    != requirement["decision_receipt"]["binding"]["generation"]):
+                evidence_problem = True
         search_ref = ref.get("search_ref") or request.get("search_ref")
         if search_ref:
             group = groups.get(search_ref)
@@ -1056,9 +1265,7 @@ def _card_delivery(snapshot, campaign_id, references, requirement):
             groups[search_ref] = group
             result["requests"].append(group)
             if kind == "knowledge_search":
-                if any(hit.get("ref") == requirement["ref"]
-                       and hit.get("revision") == requirement["revision"]
-                       for hit in capture["items"]):
+                if any(_same_selection(hit, requirement) for hit in capture["items"]):
                     card_hits.add(search_ref)
                 continue
             if (capture.get("retrieval") or {}).get("entrypoint") == "read":
@@ -1070,17 +1277,28 @@ def _card_delivery(snapshot, campaign_id, references, requirement):
         # Historical tools declared their own cap; the current protocol measures
         # delivered resource bytes directly against the frozen experiment plan.
         budget = capture.get("context_budget")
-        if plan_budget and ("context_bytes" in request or budget is not None):
+        decision_read = request.get("mode") == "decision_view"
+        if plan_budget and ("context_bytes" in request
+                            or (budget is not None and not decision_read)):
             evidence_problem = True
         if (not plan_budget and (budget is not None or search_ref == ref["path"])
                 and (not isinstance(budget, dict) or type(budget.get("max_bytes")) is not int
                      or budget["max_bytes"] != group["requested_bytes"])):
             evidence_problem = True
         for context in capture["contexts"]:
+            if context.get("kind") == "decision_view":
+                group["delivered_bytes"] += len(context["content"].encode("utf-8"))
+                if (scoped and kind == "delivered_context" and search_ref in card_hits
+                        and group["body_capture"] is None
+                        and _same_selection(context, requirement)
+                        and _view_digest(json.loads(context["content"]))
+                        == requirement["view_sha256"]):
+                    group["body_capture"] = ref
+                continue
             for resource in context["resources"]:
                 data = resource["content"].encode("utf-8")
                 group["delivered_bytes"] += len(data)
-                if (context["ref"] != requirement["ref"] or search_ref not in card_hits
+                if (scoped or context["ref"] != requirement["ref"] or search_ref not in card_hits
                         or context["revision"] != requirement["revision"]
                         or resource["path"] != "record.json"):
                     continue
@@ -1131,6 +1349,69 @@ def _card_delivery(snapshot, campaign_id, references, requirement):
     return result, gap
 
 
+def _campaign_runtime(plan, trial):
+    identity = plan["session_runtime_identity"]
+    # Historical comparisons used the managed runtime for both ledgers.
+    source = benchmark_grading.SOURCE
+    if trial["condition"] == "plain" and source in plan["runtime_files"]:
+        return {**identity, source: plan["runtime_files"][source]}
+    return identity
+
+
+def _campaign_settings(plan, trial, job_id):
+    settings = plan["task_settings"][trial["task"]]
+    wanted = {"task": trial["task"], "condition": trial["id"],
+              "knowledge_allowed": _knowledge_enabled(plan, trial),
+              "round_limit": plan["config"]["rounds"], "round_mode": "exact",
+              "max_seconds": plan["config"]["max_minutes"] * 60,
+              "evaluation_timeout_seconds": plan["config"]["evaluation_timeout_seconds"],
+              "final_reserve_seconds": plan["config"]["final_reserve_seconds"],
+              "evaluation_settings": settings["settings"],
+              "evaluation_prefix": shlex.split(settings["evaluation_prefix"]),
+              "frozen_files": settings["files"]}
+    if "metrics_policy" in plan:
+        wanted["report_metadata"] = {"benchmark_metrics": plan["metrics_policy"]}
+    if plan.get("focus") == "inferrsi":
+        plain = trial["condition"] == "plain"
+        wanted.update(task_source="benchmark", python=plan["config"]["python"],
+                      diagnosis_required=not plain)
+        # Grade and collect both arms against the same packaged-task objective.
+        objective = POLICY["objective"]
+        wanted["selection"] = {"metric": objective["key"], "direction": objective["direction"],
+                               "initial_score": 1.0}
+        wanted["grading_job"] = job_id if plain else None
+        wanted["runtime_identity"] = _campaign_runtime(plan, trial)
+    return wanted
+
+
+def _matches_campaign(plan, trial, campaign_plan, host):
+    wanted = _campaign_settings(plan, trial, host["job_id"])
+    return all(campaign_plan.get(key) == value for key, value in wanted.items())
+
+
+def _linked_read(snapshot, campaign_id, references):
+    """Require a verified Find before its nonempty Read in the round's ordered inputs."""
+    hits = {}
+    for ref in references:
+        if ref["kind"] not in ("knowledge_search", "delivered_context"):
+            continue
+        capture = _verified_capture(snapshot, ref, campaign_id)
+        if not capture:
+            continue
+        if ref["kind"] == "knowledge_search":
+            hits[ref["path"]] = {(item["ref"], item["revision"]) for item in capture["items"]}
+            continue
+        search = ref.get("search_ref")
+        if search not in hits or capture["request"].get("search_ref") != search:
+            continue
+        for context in capture["contexts"]:
+            if ((context["ref"], context["revision"]) in hits[search]
+                    and (context.get("content")
+                         or any(item["content"] for item in context.get("resources", [])))):
+                return ref
+    return None
+
+
 def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=None):
     result = {"id": trial["id"], "task": trial["task"], "repeat": trial["repeat"],
               "condition": trial["condition"], "status": "blocked", "eligible": False,
@@ -1169,6 +1450,8 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
     for key in ("model", "effort"):
         if plan["config"][key] and observed.get(key) != plan["config"][key]:
             result["gaps"].append(f"Observed {key} differs from the requested setting")
+    if plan.get("focus") == "inferrsi" and observed.get("optimizer") != trial["condition"]:
+        result["gaps"].append("Observed optimizer is missing or differs from the frozen arm")
     if observed.get("knowledge_policy_violation") is not False:
         result["gaps"].append("Knowledge-policy observation is missing or reports a violation")
     if host["usage"] is not None and host["state"] == "completed":
@@ -1190,19 +1473,7 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
                 for value in bounds):
             result["attempt_window"] = None
             result["attempt_window_missing"] = "native_session_window_excludes_campaign"
-        settings = plan["task_settings"][trial["task"]]
-        wanted = {"task": trial["task"], "condition": trial["id"],
-                  "knowledge_allowed": _knowledge_enabled(plan, trial),
-                  "round_limit": plan["config"]["rounds"], "round_mode": "exact",
-                  "max_seconds": plan["config"]["max_minutes"] * 60,
-                  "evaluation_timeout_seconds": plan["config"]["evaluation_timeout_seconds"],
-                  "final_reserve_seconds": plan["config"]["final_reserve_seconds"],
-                  "evaluation_settings": settings["settings"],
-                  "evaluation_prefix": shlex.split(settings["evaluation_prefix"]),
-                  "frozen_files": settings["files"]}
-        if "metrics_policy" in plan:
-            wanted["report_metadata"] = {"benchmark_metrics": plan["metrics_policy"]}
-        if any(campaign_plan.get(key) != value for key, value in wanted.items()):
+        if not _matches_campaign(plan, trial, campaign_plan, host):
             result["gaps"].append("Campaign task, condition, protocol or budget differs from plan")
         if plan.get("focus") == "indexer":
             arm_policy = plan["ranking_policies"][trial["condition"]]
@@ -1224,24 +1495,36 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
                 result["gaps"].append(
                     "Campaign analysis policy differs from frozen comparison arm"
                 )
-        if plan.get("diagnosis_required") and campaign_plan.get("diagnosis_required") is not True:
+        if trial["condition"] == "plain":
+            if campaign.is_symlink():
+                result["gaps"].append("Plain grading ledger must be inside its own workspace")
+            if control.get("diagnoses"):
+                result["gaps"].append("Plain grading recorded a managed diagnosis")
+        elif plan.get("diagnosis_required") and campaign_plan.get("diagnosis_required") is not True:
             result["gaps"].append("Campaign did not require measured bottleneck evidence")
-        if campaign_plan.get("runtime_identity") != plan["session_runtime_identity"]:
+        if campaign_plan.get("runtime_identity") != _campaign_runtime(plan, trial):
             result["gaps"].append("Campaign runtime identity differs from the frozen runtime")
         result["knowledge_deliveries"] = control["contexts"]
         if not _knowledge_enabled(plan, trial) and control["contexts"]:
             result["gaps"].append("Knowledge retrieval was recorded in the off condition")
         requirement = _knowledge_requirement(plan, trial)
-        if requirement is not None:
+        if requirement is not None or trial["condition"] == "inferrsi":
             # The verified observation pins the inputs snapshotted at round start.
             first_inputs = []
             if (control["rounds"] and delivery["rounds"]
                     and delivery["rounds"][0].get("record_verified")):
                 first_inputs = control["rounds"][0]["contexts"]
-            result["knowledge_delivery"], gap = _card_delivery(
-                snapshot, delivery["campaign"]["id"], first_inputs, requirement)
-            if gap:
-                result["gaps"].append(gap)
+            if requirement is not None:
+                result["knowledge_delivery"], gap = _card_delivery(
+                    snapshot, delivery["campaign"]["id"], first_inputs, requirement)
+                if gap:
+                    result["gaps"].append(gap)
+            else:
+                read = _linked_read(snapshot, delivery["campaign"]["id"], first_inputs)
+                if read:
+                    result["knowledge_delivery"] = {"capture": read}
+                else:
+                    result["gaps"].append("No verified Find and Read before the first submission")
         elif plan.get("focus") == "indexer":
             result["gaps"].append(
                 "Indexer comparison requires a frozen knowledge_delivery target and receipt"
@@ -1258,7 +1541,16 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
                 and supported_policy(child_metrics_policy)):
             update_metrics(result["benchmark_metrics"], terminal_token_usage(
                 host, payload, trial_id=trial["id"], control=control, source=receipt["sha256"]))
-        if delivery["acceptance"]["delivery_accepted"] and control["final"]:
+        valid_final = delivery["acceptance"]["delivery_accepted"]
+        if plan.get("focus") == "inferrsi":
+            # Task targets and measurement validity are separate. Projection verifies
+            # the final binding, raw evidence, quality and baseline fallback.
+            metrics = result["benchmark_metrics"] or {}
+            result["metrics"]["speedup"] = metrics.get("final_speedup")
+            valid_final = result["metrics"]["speedup"] is not None
+            if metrics.get("assessed_steps") != plan["config"]["rounds"]:
+                result["gaps"].append("Missing verified candidate assessments")
+        elif valid_final and control["final"]:
             final_assessment = control["final"]["assessment"]
             result["metrics"]["speedup"] = (
                 1.0 if control["best"]["kind"] == "baseline"
@@ -1283,14 +1575,17 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
                 "available_contexts": record["contexts"],
                 "knowledge_attribution": "agent_declared; delivery is not proof of use",
                 "speedup": assessment.get("speedup", assessment.get("score")),
-                "best_speedup": record["best_after"]["score"], "quality": assessment["verdict"],
+                "best_speedup": record["best_after"]["score"],
+                "quality": assessment.get("quality_passed", assessment["verdict"]),
                 "assessment_status": assessment["status"],
                 "adopted": (assessment["status"] != "interrupted" and
                             record["best_after"].get("candidate_id") == record["candidate_id"]),
             })
-        if (host["state"] != "completed" or not delivery["acceptance"]["delivery_accepted"]
+        if (host["state"] != "completed" or not valid_final
                 or delivery["completion"]["status"] != "completed"):
             result["gaps"].append("A completed, verified independent final is required")
+        if plan.get("focus") == "inferrsi" and result["gaps"]:
+            result["metrics_comparable"] = False
         if not snapshot.stable():
             result["gaps"].append("Campaign changed while collecting")
             result["metrics_comparable"] = False
@@ -1364,6 +1659,8 @@ def retry(root, trial_id, *, parallel=False):
     policy_files = [
         (trial[fk], trial.get(sk), label)
         for fk, sk, label in (
+            ("knowledge_conditions_file", "knowledge_conditions_file_sha256",
+             "knowledge conditions"),
             ("ranking_policy_file", "ranking_policy_file_sha256", "ranking policy"),
             ("analysis_policy_file", "analysis_policy_file_sha256", "analysis policy"),
         )
@@ -1408,6 +1705,33 @@ def retry(root, trial_id, *, parallel=False):
     return status(root)
 
 
+def _device_cost(host, payload, trial_id, result):
+    """Only the current terminal export can describe this attempt's allocation."""
+    window = result["attempt_window"]
+    if window is None:
+        return None, result["attempt_window_missing"]
+    if "benchmark_device_allocations" not in payload:
+        return None, "device_allocations_not_exported"
+    export = payload["benchmark_device_allocations"]
+    native = host["native_session"]
+    if (not isinstance(export, dict) or export.get("trial_id") != trial_id
+            or export.get("session_id") != native["session_id"]
+            or export.get("scope") != "trial_agent_session"
+            or payload.get("state") != host["state"]
+            or any(payload.get(key) != native.get(key)
+                   for key in ("host", "host_id", "session_id"))):
+        return None, "device_allocations_unbound"
+    campaign = result["campaign_window"]
+    if campaign is None and host["state"] == "completed":
+        return None, "device_campaign_window_invalid"
+    if campaign is not None:
+        start, end = (_finite(campaign.get(key)) for key in ("started_at", "ended_at"))
+        if (start is None or end is None
+                or not window["started_at"] <= start <= end <= window["ended_at"]):
+            return None, "device_campaign_window_invalid"
+    return allocation_seconds(export, window)
+
+
 def _reverify(root, plan, trial, number, *, collected=False, archived=False):
     """Rebuild one attempt from its own job and campaign; never trust a stale collection.
 
@@ -1417,11 +1741,12 @@ def _reverify(root, plan, trial, number, *, collected=False, archived=False):
     """
     job = _job(root, trial, number)
     workspace = _workspace(root, trial, number)
+    payload = None
     try:
         if collected and not job.is_dir():
             # A collected attempt had a terminal job: losing it is unverifiable, not "not run".
             raise FileNotFoundError("Collected native job is missing")
-        host = manager.agent_session_status(job) if job.exists() else None
+        host = manager.agent_session_status(job, read_only=True) if job.exists() else None
         payload = _host_payload(job, host)
     except (OSError, ValueError) as error:
         host = {"state": "blocked", "native_session": None}
@@ -1437,10 +1762,10 @@ def _reverify(root, plan, trial, number, *, collected=False, archived=False):
         result.update(eligible=False, metrics_comparable=False, attempt_tokens=None,
                       attempt_window=None, campaign_window=None,
                       metrics=dict.fromkeys(result["metrics"]))
-    return host, result
+    return host, result, _device_cost(host, payload, trial["id"], result)
 
 
-def _attempt_row(number, result, host, recorded=None):
+def _attempt_row(number, result, host, recorded, device_cost):
     """One attempt for accounting; recorded classification and current re-read stay apart.
 
     A collected attempt's ``status``, ``eligible`` and ``gaps`` are exactly those of
@@ -1451,6 +1776,9 @@ def _attempt_row(number, result, host, recorded=None):
     and attempt boundaries come only from evidence that re-reads now, so an
     unreadable attempt has unknown cost rather than a stale one.
     """
+    # A later duplicate-session exclusion also invalidates the allocation export.
+    seconds, missing = device_cost if result["attempt_window"] is not None else (
+        None, result["attempt_window_missing"])
     row = {"attempt": number, "status": result["status"], "eligible": result["eligible"],
            "gaps": list(result["gaps"]), "wall_seconds": result["metrics"]["wall_seconds"],
            "campaign_window": result.get("campaign_window"),
@@ -1458,6 +1786,7 @@ def _attempt_row(number, result, host, recorded=None):
            "attempt_window_missing": result.get("attempt_window_missing"),
            "tokens": result.get("attempt_tokens"),
            "tokens_missing": result.get("attempt_tokens_missing"),
+           "device_seconds": seconds, "device_seconds_missing": missing,
            "native_session": (host or {}).get("native_session"), "reverification": None}
     if recorded is not None:
         if (recorded.get("status") not in STATUSES or type(recorded.get("eligible")) is not bool
@@ -1488,16 +1817,16 @@ def report(root):
         attempts[trial["id"]] = []
         for entry in _attempts(state, trial):
             recorded = _archived_result(root, trial, entry)
-            host, attempt = _reverify(root, plan, trial, entry["attempt"], collected=True,
-                                      archived=True)
-            attempts[trial["id"]].append((entry["attempt"], attempt, host, recorded))
+            host, attempt, cost = _reverify(
+                root, plan, trial, entry["attempt"], collected=True, archived=True)
+            attempts[trial["id"]].append((entry["attempt"], attempt, host, recorded, cost))
         # Reverify current evidence; a stale collection cannot hide later evidence loss.
         number = _attempt_number(state, trial)
-        host, result = _reverify(root, plan, trial, number, collected=collected is not None)
+        host, result, cost = _reverify(root, plan, trial, number, collected=collected is not None)
         host_views[trial["id"]] = host
         trials.append(result)
-        attempts[trial["id"]].append((number, result, host, collected))
-        for _, attempt, attempt_host, _ in attempts[trial["id"]]:
+        attempts[trial["id"]].append((number, result, host, collected, cost))
+        for _, attempt, attempt_host, _, _ in attempts[trial["id"]]:
             if attempt_host and attempt_host["native_session"]:
                 sessions.setdefault(_session_key(attempt_host["native_session"]), []).append(
                     (trial["id"], attempt))
@@ -1561,26 +1890,33 @@ def report(root):
         trials, plan["config"]["tasks"], plan["config"]["repeats"],
         plan.get("metrics_policy"), arms=arms,
     )
+    result["final_performance"] = final_performance(result["benchmark_metrics"], result["policy"])
     destination = root / "reports" / uuid.uuid4().hex
     paths = write_comparison_report(result, destination)
     state["report"] = {"collection_digest": _collection_digest(state), "paths": paths}
     atomic_write_json(root / "state.json", state)
     return {"assessment": result["assessment"], "benchmark_metrics": result["benchmark_metrics"],
+            "final_performance": result["final_performance"],
             "reports": paths,
             "next_action": _status(root, plan, state, host_views=host_views)["next_action"]}
 
 
-def compare_command(args):
+def compare_command(args, *, bundled_seal=None):
+    if args.action != "grade" and any(getattr(args, key, None) is not None
+                                      for key in ("step", "description")):
+        raise ValueError("--step and --description require --action grade")
     if args.action == "prepare":
-        return prepare(args)
+        return prepare(args, bundled_seal=bundled_seal)
     if args.output is None:
         raise ValueError("Existing comparison operations require --output")
     root = args.output.resolve()
     if args.action == "status":
         return status(root)
-    # Reject a changed runtime before opening the lock. The guarded actions
-    # each reload the runtime under the lock before mutating the comparison.
-    _load(root)
+    # Reject a changed runtime before opening a lock. Grading reserves its own
+    # job and never writes shared comparison state.
+    plan, state = _load(root)
+    if args.action == "grade":
+        return _grade(root, plan, state, args.trial, args.step, args.description)
     with file_lock(root / ".compare.lock"):
         if args.action == "report":
             return report(root)
@@ -1602,12 +1938,17 @@ def compare_command(args):
                     other_job = _job(root, other, number)
                     if other_job == job or not other_job.exists():
                         continue
-                    native = manager.agent_session_status(other_job)["native_session"]
+                    other_view = manager.agent_session_status(other_job, read_only=True)
+                    native = other_view["native_session"]
                     if native and _session_key(native) == (args.host, args.session_id):
                         raise ValueError("Native session is already bound to trial "
                                          f"{other['id']} attempt {number}")
-            return manager.bind_agent_session(job, host=args.host, session_id=args.session_id,
-                                       host_id=args.host_id, receipt=args.receipt)
+            host = manager.bind_agent_session(job, host=args.host, session_id=args.session_id,
+                                              host_id=args.host_id, receipt=args.receipt)
+            if trial["condition"] == "plain" and host["state"] == "running":
+                workspace = _workspace(root, trial, _attempt_number(state, trial))
+                _start_grading(plan, trial, workspace, host["job_id"])
+            return host
         if args.observation is None:
             raise ValueError("record requires --observation")
         return manager.record_agent_session(job, observation=args.observation)

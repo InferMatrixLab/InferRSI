@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.cli import main
+from inferrsi.knowledge.atomic_generation import PUBLIC_TASKS, filesystem_root
 from inferrsi.knowledge.catalog import search_knowledge
 from inferrsi.knowledge.knowledge_find import (
     FINDING_OUTCOMES,
@@ -28,6 +29,7 @@ from inferrsi.knowledge.knowledge_find import (
     tokens,
 )
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+from tests.knowledge.skill_inventory import skill_owners
 
 PROJECT = Path(__file__).resolve().parents[2]
 ROOT = Path(files("inferrsi").joinpath("knowledge", "data", "skill_library"))
@@ -56,37 +58,42 @@ def _ranked(result, identity):
     return None
 
 
-def test_find_loads_canonical_owners_without_compiled_catalog(monkeypatch):
+def test_find_loads_canonical_owners_without_compiled_catalog(monkeypatch, legacy_records):
     from inferrsi.knowledge import catalog
 
     def unexpected_view(*args, **kwargs):
         pytest.fail("find materialized a duplicate packaged-skill view")
 
     monkeypatch.setattr(catalog, "skill_views", unexpected_view)
-    corpus = load_corpus(ROOT)
-    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents}) == 141
+    _assert_corpus_owners(load_corpus(ROOT))
 
 
-def test_corpus_covers_all_three_kinds_without_double_counting(corpus):
+def _assert_corpus_owners(corpus):
+    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents})
+    # All task procedures resolve by exact ID, outside the evidence corpus and its IDF.
+    navigation = {path.parent.name for path in (ROOT / "tasks").glob("*/SKILL.md")}
+    owners = skill_owners(ROOT)
+    assert navigation == PUBLIC_TASKS | {"inference-task-router"}
+    assert navigation <= owners.keys()
+    skills = [doc.identity for doc in corpus.documents if doc.kind == "skill"]
+    assert sorted(skills) == sorted(owners.keys() - navigation)
+    assert navigation.isdisjoint(document.identity for document in corpus.documents)
     kinds = {}
     for document in corpus.documents:
         kinds[document.kind] = kinds.get(document.kind, 0) + 1
-    assert kinds["skill"] == 85
-    # All task procedures resolve by exact ID, outside the evidence corpus and its IDF.
-    navigation = {path.parent.name for path in (ROOT / "tasks").glob("*/SKILL.md")}
-    assert len(navigation) == 8
-    assert navigation.isdisjoint(document.identity for document in corpus.documents)
+    assert kinds == {"skill": len(skills), "case": 9, "record": 48}
+
+
+def test_corpus_covers_all_three_kinds_without_double_counting(legacy_records):
+    corpus = load_corpus(ROOT)
+    _assert_corpus_owners(corpus)
     day0 = find("day-0 model integration on Ascend", corpus, limit=3)
     assert day0["items"] and _ranked(day0, "inference-task-router") is None
-    assert kinds["case"] == 8
-    assert kinds["record"] == 48
     # Packaged-skill projections are excluded so one owner is not ranked twice.
     assert all(
         document.kind != "record" or "skills." not in document.identity
         for document in corpus.documents
     )
-    identities = [document.identity for document in corpus.documents]
-    assert len(set(identities)) == len(identities)
 
 
 def test_cases_are_ranked_beside_skills(corpus):
@@ -98,6 +105,8 @@ def test_epd_free_text_query_returns_an_openable_case(corpus, capsys):
     identity = "case.epd-cold-provisioning"
     expected = KnowledgeReader(skill_root=ROOT).read(f"checkout:{identity}")
     result = find("EPD cold MMMU GPU allocation stage capacity", corpus, limit=5)
+    guidance = " ".join(result["limitations"])
+    assert "read_args" in guidance and "read/resource" not in guidance
     hit = next(item for item in result["items"] if item["id"] == identity)
     assert main(hit["read_args"]) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -137,7 +146,10 @@ def test_partial_query_still_ranks_instead_of_filtering(corpus):
     ("offload graph qxsearchtoken", {"repo": "vllm_omni", "tier": "contribution",
                                     "backend": "ascend", "scenario": "diffusion.t2v"}),
 ])
-def test_catalog_ranks_find_documents_over_the_filtered_package_scope(corpus, query, filters):
+def test_catalog_ranks_find_documents_over_the_filtered_package_scope(
+    legacy_records, query, filters,
+):
+    corpus = load_corpus(ROOT)
     inventory = search_knowledge(**filters, limit=1000)
     by_find_ref = {record.get("checkout_ref", f"package:{record['id']}"): record
                    for record in inventory}
@@ -170,7 +182,8 @@ def test_repeated_query_terms_contribute_once(corpus):
     "CUDA graph capture",
     "How should I warm up CUDA graph capture?",
 ])
-def test_cuda_graph_capture_queries_reach_cuda_guidance(corpus, query):
+def test_cuda_graph_capture_queries_reach_cuda_guidance(legacy_records, query):
+    corpus = load_corpus(ROOT)
     result = find(query, corpus, limit=3, explain=True)
     assert _ranked(result, "pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes") == 1
     assert _ranked(result, "skill-evolution-playbook") is None
@@ -296,7 +309,7 @@ def test_packaged_cases_declare_known_outcomes():
             assert finding["direction"].strip() and finding["reason"].strip()
             assert finding["keywords"]
             total += 1
-    assert total == 37
+    assert total == 42
 
 
 def test_result_carries_a_reference_the_caller_can_open(corpus):
@@ -341,7 +354,7 @@ def test_read_accepts_the_reference_find_reports(capsys, tmp_path):
 def test_reference_survives_a_root_whose_path_has_spaces(tmp_path, capsys):
     """An unquoted argument splits on the space and the command fails."""
     root = tmp_path / "a directory with spaces" / "skill_library"
-    shutil.copytree(ROOT, root)
+    shutil.copytree(ROOT, filesystem_root(root))
     corpus = load_corpus(root)
     result = find("mask caching ran out of device memory", corpus, limit=10)
     item = next(i for i in result["items"] if i["id"] == "case.qwen-ascend-rejected-directions")
@@ -547,13 +560,9 @@ def test_invalid_material_has_no_open_command(tmp_path, problem, reason):
     assert not {"ref", "read_args", "open_argv"} & item.keys()
 
 
-def test_packaged_hits_with_an_incomplete_source_record_are_not_offered(corpus):
-    """`husky` cites an unversioned document, which `read` rejects."""
-    result = find("husky evidence qualification negative results", corpus, limit=5)
-    husky = next(i for i in result["items"] if i["id"] == "husky")
-    assert "ref" not in husky
-    assert "version or snapshot" in husky["unreadable"]
-    # Everything that is offered must open.
+def test_packaged_hits_offered_by_find_all_open(corpus):
+    """Everything that `find` offers with `read_args` must open."""
+    result = find("evidence qualification negative results", corpus, limit=5)
     for item in result["items"]:
         if "read_args" in item:
             assert main(item["read_args"]) == 0
@@ -645,7 +654,7 @@ def _plant_custom_case(root: Path, record: dict) -> None:
     )
 
 
-def test_find_opens_both_authorities_when_ids_overlap(tmp_path, capsys):
+def test_find_opens_both_authorities_when_ids_overlap(tmp_path, capsys, legacy_records):
     identity = "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i"
     _plant_custom_case(tmp_path, {
         "id": identity, "kind": "case", "content": "demo.md",
@@ -912,7 +921,7 @@ def test_cli_json_mode_states_its_limits(capsys):
     assert any("not a learned ranking" in line for line in payload["limitations"])
 
 
-def test_record_only_search_ignores_an_unused_skill_root(tmp_path, capsys):
+def test_record_only_search_ignores_an_unused_skill_root(tmp_path, capsys, legacy_records):
     assert main([
         "find", "vae tiling", "--kinds", "record", "--skill-root", str(tmp_path / "missing"),
         "--limit", "1", "--json",
@@ -923,7 +932,43 @@ def test_record_only_search_ignores_an_unused_skill_root(tmp_path, capsys):
     assert item["locally_verified"] is False
 
 
-def test_record_body_excludes_fields_scored_separately(corpus):
+@pytest.mark.parametrize("kinds", [[], ["--kinds", "case"], ["--kinds", "skill"]])
+def test_find_explains_incomplete_installed_library(tmp_path, monkeypatch, capsys, kinds):
+    from inferrsi.knowledge import knowledge_find
+
+    monkeypatch.setattr(knowledge_find, "installed_skill_root", lambda: tmp_path)
+    index = {"schema_version": 1, "skills": {"ordinary": {"path": "ordinary", "backend": "common"}}}
+    (tmp_path / "skill-index.json").write_text(json.dumps(index), encoding="utf-8")
+    with pytest.raises(SystemExit) as caught:
+        main(["find", "vLLM CUDA graph replay", "--no-external", "--json", *kinds])
+    streams = capsys.readouterr()
+    assert caught.value.code == 2 and not streams.out
+    assert "Unknown skill: ordinary" in streams.err
+    assert "Git source archive" in streams.err
+    assert "full checkout" in streams.err and "release wheel" in streams.err
+
+
+@pytest.mark.parametrize(
+    "path, error",
+    [
+        ("ordinary", "Unknown skill: ordinary"),
+        ("../ordinary", "Skill path must be a relative POSIX path"),
+        (None, "Skill index requires a path and supported backend"),
+    ],
+)
+def test_find_preserves_custom_root_registration_errors(tmp_path, capsys, path, error):
+    index = {"schema_version": 1, "skills": {"ordinary": {"path": path, "backend": "common"}}}
+    (tmp_path / "skill-index.json").write_text(json.dumps(index), encoding="utf-8")
+    with pytest.raises(SystemExit) as caught:
+        main(["find", "graph", "--skill-root", str(tmp_path), "--no-external", "--json"])
+    streams = capsys.readouterr()
+    assert caught.value.code == 2 and not streams.out
+    assert error in streams.err
+    assert "Git source archive" not in streams.err
+
+
+def test_record_body_excludes_fields_scored_separately(legacy_records):
+    corpus = load_corpus(ROOT, kinds=("record",))
     record = next(document for document in corpus.documents if document.kind == "record")
     fields = json.loads(record.fields["body"])
     assert fields.keys().isdisjoint({"title", "summary", "tags", "applicability"})

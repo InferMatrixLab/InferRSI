@@ -2139,3 +2139,223 @@ def test_ascend_worker_allows_external_runtime_imports_and_blocks_disallowed_edi
         for key in list(sys.modules):
             if key == ext_pkg or key.startswith(f"{ext_pkg}."):
                 sys.modules.pop(key, None)
+
+
+@pytest.mark.parametrize("role", ["kv_producer", "kv_consumer"])
+def test_pd_role_is_explicit_and_preserves_single_service_kv_refusal(role):
+    worker, ascend = _eager_worker_stub()
+    extra = {"pull_receipt_dir": "private-fixture", "pull_transfer_mode": "request"}
+    transfer = worker.vllm_config.kv_transfer_config = NS(
+        kv_connector="MooncakeConnectorV2", kv_role=role, kv_load_failure_policy="fail",
+        kv_connector_extra_config=extra,
+    )
+    with pytest.raises(BoxError, match="KV transfer"):
+        validate_eager_worker(worker, ascend_config=ascend)
+    validate_eager_worker(worker, ascend_config=ascend, pd_role=role)
+    other = "kv_producer" if role == "kv_consumer" else "kv_consumer"
+    with pytest.raises(BoxError, match="Mooncake"):
+        validate_eager_worker(worker, ascend_config=ascend, pd_role=other)
+    for change in ({"use_layerwise": True}, {"local_decode_benchmark": True},
+                   {"pull_transfer_mode": "batch"}, {"pull_receipt_dir": None}):
+        transfer.kv_connector_extra_config = {**extra, **change}
+        with pytest.raises(BoxError, match="Mooncake"):
+            validate_eager_worker(worker, ascend_config=ascend, pd_role=role)
+    if role == "kv_consumer":
+        transfer.kv_connector_extra_config = extra
+        transfer.kv_load_failure_policy = "recompute"
+        with pytest.raises(BoxError, match="Mooncake"):
+            validate_eager_worker(worker, ascend_config=ascend, pd_role=role)
+
+
+def test_pd_decode_allows_graph_only_when_non_eager_and_prefill_stays_strictly_eager():
+    worker, ascend = _eager_worker_stub()
+    extra = {"pull_receipt_dir": "private-fixture", "pull_transfer_mode": "request"}
+    worker.vllm_config.kv_transfer_config = NS(
+        kv_connector="MooncakeConnectorV2",
+        kv_role="kv_consumer",
+        kv_load_failure_policy="fail",
+        kv_connector_extra_config=extra,
+    )
+    # Graph mode on decode requires model_config.enforce_eager == False.
+    with pytest.raises(BoxError, match="Mooncake"):
+        validate_eager_worker(worker, ascend_config=ascend, allow_graph=True, pd_role="kv_consumer")
+    worker.vllm_config.model_config.enforce_eager = False
+    with pytest.raises(BoxError, match="Mooncake"):
+        validate_eager_worker(
+            worker, ascend_config=ascend, allow_graph=False, pd_role="kv_consumer"
+        )
+    validate_eager_worker(worker, ascend_config=ascend, allow_graph=True, pd_role="kv_consumer")
+
+    # Alternate graph paths (xlite / static kernel) stay blocked even for decode allow_graph=True.
+    ascend.xlite_graph_config = NS(enabled=True)
+    with pytest.raises(BoxError, match="xlite_graph_config"):
+        validate_eager_worker(worker, ascend_config=ascend, allow_graph=True, pd_role="kv_consumer")
+    ascend.xlite_graph_config = NS(enabled=False)
+    ascend.ascend_compilation_config = NS(enable_static_kernel=True)
+    with pytest.raises(BoxError, match="enable_static_kernel"):
+        validate_eager_worker(worker, ascend_config=ascend, allow_graph=True, pd_role="kv_consumer")
+    ascend.ascend_compilation_config = NS(enable_static_kernel=False)
+
+    # Prefill (kv_producer) never admits allow_graph=True regardless of enforce_eager.
+    worker.vllm_config.kv_transfer_config.kv_role = "kv_producer"
+    for eager in (False, True):
+        worker.vllm_config.model_config.enforce_eager = eager
+        with pytest.raises(BoxError, match="Mooncake"):
+            validate_eager_worker(
+                worker, ascend_config=ascend, allow_graph=True, pd_role="kv_producer"
+            )
+
+    # Eager mode rejects captured speculator ACLGraphs (e.g., MTP on eager prefill).
+    worker.vllm_config.model_config.enforce_eager = True
+    worker.model_runner.speculator = NS(
+        prefill_cudagraph_manager=NS(_graphs_captured=True, graphs={1: object()})
+    )
+    with pytest.raises(BoxError, match="speculator.prefill_cudagraph_manager"):
+        validate_eager_worker(
+            worker, ascend_config=ascend, allow_graph=False, pd_role="kv_producer"
+        )
+
+
+def test_pd_worker_extension_box_verify_boot_enforces_graph_role_contract(tmp_path):
+    from inferrsi.box.protocol import Identity
+    from inferrsi.box.repos.vllm_ascend.pd import PDWorkerExtension
+
+    mod_name = "vllm_ascend_pd_boot_test_mod"
+    mod_file = tmp_path / f"{mod_name}.py"
+    mod_file.write_text("def step(x):\n    return x + 1\n", encoding="utf-8")
+    spec = importlib.util.spec_from_file_location(mod_name, mod_file)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    spec.loader.exec_module(mod)
+
+    class StubBackend:
+        name = "ascend"
+        device_prefix = "npu"
+        default_module_prefixes = (mod_name,)
+        default_distributions = ()
+
+        def __init__(self, graphs_obj=None):
+            self._graphs_obj = graphs_obj
+
+        def validate_worker(self, worker, config, *, allow_graph=False):
+            return None
+
+        def graph_recapture(self, worker, config):
+            if config.effective_engine_args()["enforce_eager"]:
+                return None
+            return self._graphs_obj
+
+        def device_context(self, worker):
+            from contextlib import nullcontext
+
+            return nullcontext()
+
+        def synchronize(self, worker):
+            return None
+
+    class StubPDWorker(PDWorkerExtension):
+        def __init__(self, backend):
+            self.box_backend = backend
+            self.rank = 0
+            self.device = NS(type="npu", index=0)
+            self.model_runner = NS(execute_model_state=None)
+            self.vllm_config = NS(
+                cache_config=NS(enable_prefix_caching=False),
+                parallel_config=NS(
+                    world_size=1,
+                    tensor_parallel_size=1,
+                    data_parallel_size=1,
+                    pipeline_parallel_size=1,
+                    prefill_context_parallel_size=1,
+                    decode_context_parallel_size=1,
+                ),
+            )
+
+        def synchronize_device(self):
+            return None
+
+    identity = asdict(Identity("inst-pd", "lease-pd", "worker-0", 0, "act-0"))
+
+    def make_config(role, *, eager=True, compilation=None):
+        engine_args = {
+            "enforce_eager": eager,
+            "enable_prefix_caching": False,
+            "kv_transfer_config": {"kv_role": role},
+        }
+        if compilation is not None:
+            engine_args["compilation_config"] = compilation
+        return {
+            "model": "m",
+            "engine_args": engine_args,
+            "module_prefixes": [mod_name],
+            "allowed_modules": [mod_name],
+            "allowed_targets": [f"{mod_name}:step"],
+            "observed_distributions": [],
+        }
+
+    try:
+        # 1. Eager prefill boots with graphs_enabled=False.
+        prefill_worker = StubPDWorker(StubBackend(graphs_obj=None))
+        boot_p = prefill_worker.box_verify_boot(
+            identity, make_config("kv_producer", eager=True), native_http=True
+        )
+        assert boot_p["graphs_enabled"] is False
+        for managed in prefill_worker.box_service.endpoint.log.modules.values():
+            managed.deactivate()
+
+        # 2. Non-eager prefill fails closed before touching WorkerService.
+        bad_prefill = StubPDWorker(StubBackend(graphs_obj=NS(engine=NS(verify=lambda: None))))
+        with pytest.raises(BoxError, match="kv_consumer"):
+            bad_prefill.box_verify_boot(
+                identity,
+                make_config(
+                    "kv_producer",
+                    eager=False,
+                    compilation={"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
+                ),
+                native_http=True,
+            )
+        assert not hasattr(bad_prefill, "box_service")
+
+        # 3. Non-eager decode with bad compilation_config fails closed.
+        bad_decode_cfg = StubPDWorker(StubBackend(graphs_obj=NS(engine=NS(verify=lambda: None))))
+        with pytest.raises(BoxError, match="FULL_DECODE_ONLY"):
+            bad_decode_cfg.box_verify_boot(
+                identity,
+                make_config(
+                    "kv_consumer",
+                    eager=False,
+                    compilation={"mode": 3, "cudagraph_mode": "FULL_DECODE_ONLY"},
+                ),
+                native_http=True,
+            )
+        assert not hasattr(bad_decode_cfg, "box_service")
+
+        # 4. Non-eager decode where backend silently returned None fails closed and cleans up.
+        silent_eager = StubPDWorker(StubBackend(graphs_obj=None))
+        with pytest.raises(BoxError, match="graph recapture state differs"):
+            silent_eager.box_verify_boot(
+                identity,
+                make_config(
+                    "kv_consumer",
+                    eager=False,
+                    compilation={"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
+                ),
+                native_http=True,
+            )
+        assert not hasattr(silent_eager, "box_service")
+
+        # 5. Non-eager decode with Recapture graph handle boots with graphs_enabled=True.
+        ok_decode = StubPDWorker(StubBackend(graphs_obj=NS(engine=NS(verify=lambda: None))))
+        boot_d = ok_decode.box_verify_boot(
+            identity,
+            make_config(
+                "kv_consumer",
+                eager=False,
+                compilation={"mode": "NONE", "cudagraph_mode": "FULL_DECODE_ONLY"},
+            ),
+            native_http=True,
+        )
+        assert boot_d["graphs_enabled"] is True
+    finally:
+        sys.modules.pop(mod_name, None)

@@ -1,0 +1,120 @@
+steps:
+  - group: "Vllm-omni Real agent optimization"
+    if: build.env("NIGHTLY") == "1"
+    steps:
+      - label: "Build Qwen E2E image · Ascend A2"
+        key: build-qwen-image-agent-a2
+        depends_on: upload-nightly-pipeline
+        mirror_hardwares: cpu
+        timeout_in_minutes: 180
+        command: bash .buildkite/build_image.sh
+      - &omni_agent
+        label: "Qwen-Image 2.1 Turbo · Ascend A2"
+        key: &qwen_step qwen-image-agent-a2
+        agent_sandbox: true
+        pass_env:
+          - INFERRSI_JOB_OIDC
+          - BUILDKITE_JOB_ID
+          - BUILDKITE_BUILD_ID
+          - BUILDKITE_BRANCH
+          - BUILDKITE_COMMIT
+          - INFERRSI_E2E_OMNI_COMMIT
+          - PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
+        secrets:
+          HF_TOKEN: HF_TOKEN
+          YIBU_API_KEY: YIBU_API_KEY
+        env:
+          INFERRSI_TEST_AGENT_TASK: &qwen_task tests/e2e/task/qwen-image-21-turbo-agent.json
+        depends_on: build-qwen-image-agent-a2
+        mirror_hardwares: 910B4_1
+        timeout_in_minutes: 780
+        command: >-
+          python3 -m pytest -sv -p no:cacheprovider
+          --basetemp=/tmp/inferrsi-e2e tests/e2e/test_agent_optimization.py
+        artifact_paths:
+          - "buildkite-artifacts/*"
+      - <<: *omni_agent
+        label: "MiniCPM-o 4.5 · Seed-TTS C64 · Ascend 910B2 × 2"
+        key: &minicpm_step minicpmo-4-5-agent-a2
+        mirror_hardwares: 910B2_2
+        env:
+          INFERRSI_TEST_AGENT_TASK: &minicpm_task tests/e2e/task/minicpmo-4-5-agent.json
+      - &omni_publish
+        label: "Qwen-Image 2.1 Turbo · Publish PR"
+        key: qwen-image-agent-a2-publish
+        if: >-
+          build.env("INFERRSI_E2E_PR_FORK") != null &&
+          build.env("INFERRSI_E2E_PR_FORK") != ""
+        depends_on: *qwen_step
+        mirror_hardwares: cpu
+        timeout_in_minutes: 30
+        secrets:
+          GH_TOKEN: GH_TOKEN
+          INFERRSI_PR_GIT_NAME: INFERRSI_PR_GIT_NAME
+          INFERRSI_PR_GIT_EMAIL: INFERRSI_PR_GIT_EMAIL
+        env:
+          INFERRSI_TEST_AGENT_TASK: *qwen_task
+          EXPERIMENT_STEP: *qwen_step
+        command: >-
+          buildkite-agent artifact download 'buildkite-artifacts/publication.json'
+          . --step "$$EXPERIMENT_STEP" &&
+          buildkite-agent artifact download 'buildkite-artifacts/vllm-omni-optimization.patch'
+          . --step "$$EXPERIMENT_STEP" &&
+          PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1
+          GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+          python3 .buildkite/publish_upstream_pr.py
+          --task "$$INFERRSI_TEST_AGENT_TASK"
+          --artifacts buildkite-artifacts
+        artifact_paths:
+          - "buildkite-artifacts/*_upstream-pr-url.txt"
+      - <<: *omni_publish
+        label: "MiniCPM-o 4.5 · Seed-TTS C64 · Publish PR"
+        key: minicpmo-4-5-agent-a2-publish
+        depends_on: *minicpm_step
+        env:
+          INFERRSI_TEST_AGENT_TASK: *minicpm_task
+          EXPERIMENT_STEP: *minicpm_step
+  - group: "RSI Test"
+    if: build.env("NIGHTLY") == "1"
+    benchmark_tasks:
+      vllm-omni-qwen-image-npu:
+        mirror_hardwares: 910B4_1
+        secrets: [HF_TOKEN]
+        pass_env:
+          - PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
+        build:
+          label: "Build Qwen-Image HTTP benchmark image"
+          key: build-qwen-image-rsi-test-a2
+          depends_on: upload-nightly-pipeline
+          mirror_hardwares: cpu
+          timeout_in_minutes: 180
+          env:
+            INFERRSI_E2E_IMAGE_SUFFIX: "-rsi-test"
+          command: bash .buildkite/build_image.sh --rsi-test
+      qwen4-35b-ttft-npu:
+        mirror_hardwares: 910B4_2
+        build:
+          label: "Build Qwen4-35B TTFT benchmark image"
+          key: build-qwen4-ttft-a2
+          depends_on: upload-nightly-pipeline
+          mirror_hardwares: cpu
+          timeout_in_minutes: 180
+          env:
+            INFERRSI_E2E_IMAGE_SUFFIX: "-qwen4-ttft"
+          command: bash .buildkite/build_image.sh --qwen4-ttft
+        image_from: QWEN4_TTFT_IMAGE
+        pass_env:
+          - QWEN4_TTFT_MODEL
+    weak_model: "gpt-5.2"
+    benchmark_job:
+      agent_sandbox: true
+      timeout_in_minutes: 780
+      secrets: [YIBU_API_KEY]
+      command: >-
+        python3 -m pytest -sv -p no:cacheprovider
+        --basetemp=/tmp/inferrsi-e2e tests/e2e/test_benchmark_optimization.py
+      artifact_paths:
+        - "buildkite-artifacts/*_optimization-metrics.json"
+        - "buildkite-artifacts/*_agent.log"
+        - "buildkite-artifacts/*_round-profile-*.json"
+    steps: []

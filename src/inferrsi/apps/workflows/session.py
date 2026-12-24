@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from typing import TYPE_CHECKING
 
@@ -42,6 +43,11 @@ def run(
     """Run a managed session request with its selected task and knowledge providers."""
     from ...harness.manager import SessionStatus, StartBenchmarkSession, StartProjectSession
 
+    if request.action not in ("start", "status"):
+        plan = request.session / "plan.json"
+        if plan.is_file() and json.loads(plan.read_bytes()).get("grading_job"):
+            raise ValueError("Use the bound comparison job to grade plain submissions")
+
     if isinstance(request, SessionStatus):
         if round_receipt is not None:
             from ..views.round_citations import read_round_receipt
@@ -57,11 +63,15 @@ def run(
     from ...knowledge.atomic.ranking_policy import managed_ranking_policy
 
     task_source = None
+    shared_resources = ()
     report_metadata = None
     if isinstance(request, StartBenchmarkSession):
+        from inferrsi.benchmark.registry import protocol_resources
+
         from .benchmark_operations import session_task
 
-        task_source, report_metadata = session_task(request.task)
+        shared_resources = protocol_resources(request.task)
+        task_source, report_metadata = session_task(request.task, rounds=request.rounds)
 
     settings = None
     external_project = None
@@ -83,7 +93,8 @@ def run(
     aligned_lease = _aligned_box_search_lease(box_search_profiles, box_search_lease)
 
     return run_session(
-        request, task_source=task_source, assess_packaged=assess_packaged_task,
+        request, task_source=task_source, shared_resources=shared_resources,
+        assess_packaged=assess_packaged_task,
         ranking_policy_for=managed_ranking_policy,
         external_knowledge=settings, external_project=external_project,
         external_provider_for=_round_provider,

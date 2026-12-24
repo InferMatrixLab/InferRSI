@@ -7,10 +7,11 @@ import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.apps.cli.arguments import parser
-from inferrsi.knowledge.catalog import search_knowledge
+from inferrsi.knowledge.catalog import search_knowledge, skill_views
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from inferrsi.knowledge.skill_catalog import get_skill, skill_metadata, skill_records
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
+from tests.knowledge.skill_inventory import freeze_skills, skill_owners
 from tools.knowledge import build_skill_index as index_builder
 from tools.knowledge.build_skill_index import (
     DESTINATION,
@@ -50,13 +51,24 @@ def _physical(relative: str) -> Path:
     return PROJECT / LIBRARY / relative[len(pinned) + 1:]
 
 
-def test_complete_index_retains_metadata_states_and_unknown_license():
-    records = search_knowledge(repo="inferrsi", limit=100)
-    names = {record["name"] for record in skill_records(ROOT)}
-    registry = json.loads((ROOT / "skill-index.json").read_text(encoding="utf-8"))["skills"]
-    assert len(records) == len(names) == 93
-    assert {record["skill_metadata"]["name"] for record in records} == names
-    states = []
+@pytest.fixture(scope="module")
+def inventory():
+    return freeze_skills(ROOT)
+
+
+def test_complete_index_retains_metadata_states_and_unknown_license(inventory):
+    records = search_knowledge(repo="inferrsi", limit=len(inventory) + 1)
+    registry = {name: entry["registration"] for name, entry in inventory.items()}
+    assert sorted(record["name"] for record in skill_records(ROOT)) == sorted(inventory)
+    assert sorted(record["skill_metadata"]["name"] for record in records) == sorted(inventory)
+    seed = (ROOT / "skill-index.json").read_bytes()
+    if inventory.keys() != json.loads(seed)["skills"].keys():
+        revision = subprocess.check_output(
+            ["git", "-C", str(PROJECT), "rev-parse", "HEAD"], text=True,
+        ).strip()
+    else:
+        manifest = json.loads((PROJECT / DESTINATION / "_provenance.json").read_bytes())
+        revision = manifest["source_revision"]
     for record in records:
         metadata = record["skill_metadata"]
         name = metadata["name"]
@@ -70,18 +82,22 @@ def test_complete_index_retains_metadata_states_and_unknown_license():
         assert record["skill_documents"] == {
             "original": f"data/skill_library/{registry[name]['path']}/SKILL.md",
         }
+        assert record["sources"][0]["commit"] == revision
         assert set(record["source_files"]) == set(record["sources"][0]["paths"])
-        states.append(metadata.get("status"))
-    assert states.count("candidate") == 93
-    profiling = next(r for r in records if r["title"] == "ascend-operator-profiling")
-    assert profiling["skill_metadata"]["license"] == "UNKNOWN"
-    assert profiling["skill_metadata"]["synced-commit"] == (
-        "ac5bbd2b4cf427d011874e11f8d1e8b1bef66eda"
-    )
+        directory = f"{LIBRARY.as_posix()}/{registry[name]['path']}"
+        owner = inventory[name]["inputs"]["files"]
+        assert record["source_files"] == {
+            f"{LIBRARY.as_posix()}/skill-index.json": hashlib.sha256(seed).hexdigest(),
+            **{f"{directory}/{path}": digest for path, digest in owner.items()},
+        }
+        assert metadata["status"] == "candidate"
+    titles = {r["title"] for r in records}
+    assert "ascend-operator-profiling" not in titles
+    assert "npu-skill-factory" not in titles
 
 
-def test_generated_index_matches_current_sources_without_historical_git_objects():
-    records = search_knowledge(repo="inferrsi", limit=100)
+def test_generated_index_matches_reviewed_sources_without_historical_git_objects(reviewed_library):
+    records = list(skill_views(reviewed_library))
     revisions = {record["sources"][0]["commit"] for record in records}
     assert len(revisions) == 1
     snapshot = json.loads((PROJECT / DESTINATION / "_provenance.json").read_text(encoding="utf-8"))
@@ -93,7 +109,7 @@ def test_generated_index_matches_current_sources_without_historical_git_objects(
         for record in records for relative, digest in record["source_files"].items()
     }
     source_files = {}
-    for relative in source_inputs(ROOT):
+    for relative in source_inputs(reviewed_library):
         data = _physical(relative).read_bytes()
         raw_hash = hashlib.sha256(data).hexdigest()
         # Byte-preserved upstream notices can contain canonical CRLF. Ordinary
@@ -103,7 +119,7 @@ def test_generated_index_matches_current_sources_without_historical_git_objects(
             raw_hash if raw_hash == recorded_hashes.get(relative)
             else hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
         )
-    generated = render_index(ROOT, revisions.pop(), source_files)
+    generated = render_index(reviewed_library, revisions.pop(), source_files)
     destination = PROJECT / DESTINATION
     actual = {
         path.relative_to(destination).as_posix(): path.read_text(encoding="utf-8")
@@ -287,8 +303,11 @@ def test_package_index_and_checkout_skill_have_distinct_read_boundaries():
     assert reader.resolve(identity) == f"package:{identity}"
     assert reader.resolve("claim-contract") == "checkout:claim-contract"
     assert reader.read("claim-contract").metadata["kind"] == "skill"
-    collected = reader.collect(repo="inferrsi", kind="knowledge", limit=100, material=True)
-    assert len(collected["items"]) == 93
+    owners = skill_owners(ROOT)
+    collected = reader.collect(
+        repo="inferrsi", kind="knowledge", limit=len(owners) + 1, material=True,
+    )
+    assert sorted(item["title"] for item in collected["items"]) == sorted(owners)
     assert not collected["collisions"] and not collected["omissions"]
     assert all(item["authority"] == "package" for item in collected["items"])
     assert all("record.json" in item["resources"] for item in collected["items"])
@@ -302,10 +321,10 @@ def test_index_cli_search_show_context_and_execution_boundary(capsys):
     ]) == 0
     records = json.loads(capsys.readouterr().out)
     assert records and all(record["repo"] == "inferrsi" for record in records)
-    identity = "inferrsi.ascend.skills.ascend_operator_profiling"
+    identity = "inferrsi.ascend.skills.ascend_performance_analysis"
     assert main(["knowledge", "show", identity]) == 0
     shown = json.loads(capsys.readouterr().out)
-    assert shown["skill_metadata"]["license"] == "UNKNOWN"
+    assert shown["skill_metadata"]["name"] == "ascend-performance-analysis"
     assert main(["context", "--id", "package:" + identity]) == 0
     context = capsys.readouterr().out
     assert identity in context and "not the original skill" in context
@@ -317,10 +336,15 @@ def test_index_cli_search_show_context_and_execution_boundary(capsys):
         parser().parse_args(["doctor", "--repo-type", "inferrsi"])
 
 
-def test_hardware_filters_include_only_matching_and_shared_skills():
-    for backend, count in (("ascend", 85), ("cuda", 77), ("cpu", 69)):
-        records = search_knowledge(repo="inferrsi", backend=backend, limit=100)
-        assert len(records) == count
-        assert all(record["backend"] in (backend, "common") for record in records)
+def test_hardware_filters_include_only_matching_and_shared_skills(inventory):
+    owners = {name: item["registration"]["backend"] for name, item in inventory.items()}
+    assert owners["torch-npu"] == owners["vllm-ascend"] == "ascend"
+    assert owners["audit-afd-p2p-exchanges"] == owners["audit-flare-session-lifecycle"] == "cuda"
+    shared = {name for name, backend in owners.items() if backend == "common"}
+    for backend in ("ascend", "cuda", "cpu"):
+        specific = {name for name, scope in owners.items() if scope == backend}
+        records = search_knowledge(repo="inferrsi", backend=backend, limit=len(owners) + 1)
+        assert sorted(row["title"] for row in records) == sorted(shared | specific)
+        for row in records:
+            assert row["backend"] == ("common" if row["title"] in shared else backend)
     assert not (PROJECT / "skills").exists()
-    assert len(list(ROOT.rglob("SKILL.md"))) == 156

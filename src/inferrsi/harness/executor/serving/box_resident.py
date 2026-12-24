@@ -39,10 +39,52 @@ from .box_search import (
 )
 
 OWNER_RECORD_NAME = "service-search-owner.json"
+DEFAULT_CALLER_LOCK_PATH = ".session.lock"
 RESIDENT_SCHEMA_VERSION = 2
 RESIDENT_MODE = "resident"
 DEFAULT_IDLE_TIMEOUT_SECONDS = 300.0
 _MAX_RPC_BYTES = 8 * 1024 * 1024
+
+
+def resolve_caller_lock_path(root: Path, raw: object = None) -> tuple[Path, str]:
+    """Resolve and validate a campaign-relative caller liveness lock path."""
+    if raw is None:
+        return root / DEFAULT_CALLER_LOCK_PATH, DEFAULT_CALLER_LOCK_PATH
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("caller_lock_path must be a campaign-relative path")
+    resolved = service_io.safe_path(root, raw)
+    rel = resolved.resolve().relative_to(root.resolve()).as_posix()
+    return resolved, rel
+
+
+def _live_async_worker_exists(root: Path) -> bool:
+    """Return True when state.json records a pending attempt with a live worker lock."""
+    state_path = root / "state.json"
+    if not state_path.is_file():
+        return False
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return False
+    pending = state.get("pending") if isinstance(state, dict) else None
+    if not isinstance(pending, dict):
+        return False
+    relative = pending.get("path")
+    if not isinstance(relative, str) or not relative:
+        return False
+    try:
+        lock_path = service_io.safe_path(root, relative) / ".runtime-worker.lock"
+    except ValueError:
+        return False
+    if not lock_path.exists():
+        return False
+    try:
+        with file_lock(lock_path):
+            return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
 
 
 def read_owner_record(root: Path) -> dict | None:
@@ -140,6 +182,147 @@ def _read_bounded_json_object(path: Path, label: str) -> dict | None:
     return data
 
 
+def _spec_lease_devices(spec) -> tuple[str, ...]:
+    native = getattr(spec, "native_serve", None)
+    if isinstance(native, dict) and "pd" in native:
+        from .pd_search import pd_lease_devices
+
+        return pd_lease_devices(native["pd"])
+    return (spec.device,)
+
+
+def _record_lease_devices(record: dict) -> tuple[str, ...] | None:
+    raw = record.get("lease_devices")
+    if raw is not None:
+        if (
+            not isinstance(raw, list)
+            or not raw
+            or any(not _nonempty_str(item) for item in raw)
+            or len(raw) != len(set(raw))
+        ):
+            return None
+        return tuple(raw)
+    device = _nonempty_str(record.get("device"))
+    return (device,) if device is not None else None
+
+
+def _record_pd_devices(
+    record: dict, lease_devices: tuple[str, ...]
+) -> dict[str, list[int]] | None:
+    raw = record.get("pd_devices")
+    if not isinstance(raw, dict) or not raw:
+        return None
+    parsed: dict[str, list[int]] = {}
+    seen: list[str] = []
+    for name, devs in raw.items():
+        if (
+            not _nonempty_str(name)
+            or not isinstance(devs, list)
+            or not devs
+            or any(type(d) is not int or d < 0 for d in devs)
+        ):
+            return None
+        parsed[name] = list(devs)
+        seen.extend(f"npu-{d}" for d in devs)
+    if len(seen) != len(set(seen)) or tuple(seen) != lease_devices:
+        return None
+    return parsed
+
+
+def _verify_pd_service_owners(
+    root: Path,
+    record: dict,
+    proof: dict,
+    pd_devices: dict[str, list[int]],
+) -> list[dict]:
+    try:
+        resident_dir = service_io.safe_path(root, record.get("path"))
+    except OSError as error:
+        raise ValueError("Recorded resident service owner receipt is unreadable") from error
+    raw_unstarted = proof.get("unstarted_pd_instances", [])
+    if (
+        not isinstance(raw_unstarted, list)
+        or any(not _nonempty_str(item) for item in raw_unstarted)
+        or len(raw_unstarted) != len(set(raw_unstarted))
+        or not set(raw_unstarted) <= set(pd_devices)
+    ):
+        raise ValueError("Resident cleanup receipt has invalid unstarted_pd_instances")
+    unstarted = set(raw_unstarted)
+    if "pd_devices" in proof and proof.get("pd_devices") != pd_devices:
+        raise ValueError("Resident cleanup receipt mismatch for pd_devices")
+    expected_dirs = {
+        name: ("service" if idx == 0 else f"service-{name}")
+        for idx, name in enumerate(pd_devices)
+    }
+    receipts: list[dict] = []
+    for name, rel_dir in expected_dirs.items():
+        try:
+            inst_dir = service_io.safe_path(resident_dir, rel_dir)
+            owner_path = service_io.safe_path(resident_dir, f"{rel_dir}/owner.json")
+            marker_path = service_io.safe_path(resident_dir, f"pd-launch-{name}.json")
+        except OSError as error:
+            raise ValueError(
+                f"Recorded PD instance path is unreadable ({name})"
+            ) from error
+        if inst_dir.is_symlink():
+            raise ValueError(
+                f"Recorded resident service owner directory is symbolic ({rel_dir})"
+            )
+        launch_marker = _read_bounded_json_object(
+            marker_path, f"Recorded PD launch marker ({name})"
+        )
+        owner_receipt = _read_bounded_json_object(
+            owner_path, f"Recorded PD instance owner receipt ({name})"
+        )
+        if owner_receipt is not None:
+            if owner_receipt.get("service_id") != record["service_id"]:
+                raise ValueError(
+                    f"Recorded PD instance owner receipt service_id mismatch ({name})"
+                )
+            if (
+                owner_receipt.get("launch_status") == "not_spawned"
+                and owner_receipt.get("domain_empty") is True
+                and owner_receipt.get("pid") is None
+                and owner_receipt.get("process_group_id") is None
+            ):
+                continue
+            if (
+                _positive_int(owner_receipt.get("pid")) is None
+                or _positive_int(owner_receipt.get("process_group_id")) is None
+            ):
+                raise ValueError(
+                    f"Recorded PD instance owner receipt is incomplete ({name})"
+                )
+            receipts.append(owner_receipt)
+            continue
+        if (
+            launch_marker is None
+            and not inst_dir.exists()
+            and record.get("service_pid") is None
+            and name in unstarted
+        ):
+            continue
+        raise ValueError(f"Recorded PD instance {name!r} is missing verified owner receipt")
+    if resident_dir.is_dir():
+        known_dirs = set(expected_dirs.values())
+        for entry in sorted(resident_dir.iterdir()):
+            if not entry.name.startswith("service-"):
+                continue
+            if entry.is_symlink():
+                raise ValueError(
+                    f"Recorded resident service owner directory is symbolic ({entry.name})"
+                )
+            if entry.name in known_dirs or not entry.is_dir():
+                continue
+            extra = _read_bounded_json_object(
+                service_io.safe_path(entry, "owner.json"),
+                f"Recorded resident service owner receipt ({entry.name})",
+            )
+            if extra is not None:
+                receipts.append(extra)
+    return receipts
+
+
 def _read_service_owner_receipt(root: Path, record: dict) -> dict | None:
     try:
         resident_dir = service_io.safe_path(root, record.get("path"))
@@ -147,6 +330,37 @@ def _read_service_owner_receipt(root: Path, record: dict) -> dict | None:
     except OSError as error:
         raise ValueError("Recorded resident service owner receipt is unreadable") from error
     return _read_bounded_json_object(owner_path, "Recorded resident service owner receipt")
+
+
+def _read_all_service_owner_receipts(root: Path, record: dict) -> list[dict]:
+    try:
+        resident_dir = service_io.safe_path(root, record.get("path"))
+    except OSError as error:
+        raise ValueError("Recorded resident service owner receipt is unreadable") from error
+    receipts: list[dict] = []
+    primary = _read_bounded_json_object(
+        service_io.safe_path(resident_dir, "service/owner.json"),
+        "Recorded resident service owner receipt",
+    )
+    if primary is not None:
+        receipts.append(primary)
+    if resident_dir.is_dir():
+        for entry in sorted(resident_dir.iterdir()):
+            if not entry.name.startswith("service-"):
+                continue
+            if entry.is_symlink():
+                raise ValueError(
+                    f"Recorded resident service owner directory is symbolic ({entry.name})"
+                )
+            if not entry.is_dir():
+                continue
+            extra = _read_bounded_json_object(
+                service_io.safe_path(entry, "owner.json"),
+                f"Recorded resident service owner receipt ({entry.name})",
+            )
+            if extra is not None:
+                receipts.append(extra)
+    return receipts
 
 
 def _zygote_receipt_ok(
@@ -473,6 +687,9 @@ def _reconstruct_spec(kind: str, data: dict):
     if data.get("modules"):
         fields.update(compound_module_fields(data))
     if kind == "compound_profile":
+        fields["rebuild"] = tuple(data.get("rebuild", ()))
+        if data.get("sizes") is not None:
+            fields["sizes"] = tuple(data["sizes"])
         return CompoundBoxSearchProfile(**fields)
     fields["targets"] = tuple(data["targets"])
     if kind == "profile":
@@ -522,12 +739,15 @@ class _ResidentSupervisor:
         self.nonce = bootstrap["nonce"]
         self.lease = DeviceLease(Path(bootstrap["lease_dir"]))
         self.device = bootstrap["device"]
+        self.lease_devices = tuple(bootstrap.get("lease_devices") or (self.device,))
         self.spec = _reconstruct_spec(bootstrap["spec_kind"], bootstrap["spec_dict"])
         self.settings = bootstrap["settings"]
         self.idle_timeout = float(bootstrap["idle_timeout_seconds"])
         self.binding = dict(bootstrap["binding"])
-        self.managed = (
-            NativeVllmBoxSearch(
+        if self.spec.native_serve is not None and "pd" in self.spec.native_serve:
+            from .pd_search import ManagedPDSearch
+
+            self.managed = ManagedPDSearch(
                 self.resident_dir,
                 self.spec,
                 self.settings,
@@ -535,9 +755,17 @@ class _ResidentSupervisor:
                 session_root=self.root,
                 lease_dir=self.lease.directory,
             )
-            if self.spec.native_serve is not None
-            else ManagedBoxSearch(self.resident_dir, self.spec, self.settings, None)
-        )
+        elif self.spec.native_serve is not None:
+            self.managed = NativeVllmBoxSearch(
+                self.resident_dir,
+                self.spec,
+                self.settings,
+                None,
+                session_root=self.root,
+                lease_dir=self.lease.directory,
+            )
+        else:
+            self.managed = ManagedBoxSearch(self.resident_dir, self.spec, self.settings, None)
         self.managed.service_id = bootstrap["service_id"]
         self.managed.formal = self.binding.get("purpose") == "round"
         if bootstrap.get("lease_id"):
@@ -545,6 +773,7 @@ class _ResidentSupervisor:
                 self.managed.start_identity, lease_id=bootstrap["lease_id"],
             )
         self.state = "awaiting_open"
+        self._busy_lock_path: Path | None = None
         self.last_activity = time.monotonic()
         self.parent_restored = False
         self.isolated = False
@@ -652,6 +881,8 @@ class _ResidentSupervisor:
                     or record.get("supervisor_nonce") != self.nonce
                 ):
                     return
+                if _live_async_worker_exists(self.root):
+                    return
                 if record.get("state") != "idle_ready":
                     # Manager crashed after end_batch before updating owner record to idle_ready:
                     # fail closed (unverified_terminal) AND still tear down the live service.
@@ -700,21 +931,46 @@ class _ResidentSupervisor:
             self._exit_code = 1
             self._should_exit = True
 
-    def _reclaim_abandoned_busy(self) -> None:
-        """Reclaim a busy grant only after proving Manager no longer holds .session.lock.
+    def _busy_probe_lock(self) -> Path:
+        record = read_owner_record(self.root)
+        if is_resident_record(record) and record.get("supervisor_nonce") == self.nonce:
+            raw = record.get("caller_lock_path")
+            if raw is not None:
+                try:
+                    return resolve_caller_lock_path(self.root, raw)[0]
+                except ValueError:
+                    pass
+        return self._busy_lock_path or (self.root / DEFAULT_CALLER_LOCK_PATH)
 
-        While a live batch runs (even longer than idle_timeout), Manager holds .session.lock,
-        so nonblocking file_lock raises BlockingIOError and the active batch is never interrupted.
-        If Manager exits or disconnects after verify_and_acquire without sending end_batch, the OS
-        releases .session.lock; this method tears down the exact instance/lease, keeps quarantine
-        whenever domain_empty cannot be proven, and records unverified_terminal so later calls
-        cannot silently cold-start without explicit recovery.
+    def _reclaim_abandoned_busy(self) -> None:
+        """Reclaim a busy grant only after proving the caller lock is released.
+
+        For synchronous callers the caller lock is ``.session.lock``; for async workers it is the
+        worker's ``attempt/.runtime-worker.lock`` recorded on ``verify_and_acquire`` /
+        ``begin_batch`` and persisted in ``service-search-owner.json``. While the caller lives,
+        nonblocking ``file_lock`` raises ``BlockingIOError`` and the active batch is never
+        interrupted. If the caller exits without sending ``end_batch``, the OS releases the lock;
+        this method acquires ``.session.lock``, tears down the exact instance/lease, keeps
+        quarantine whenever ``domain_empty`` cannot be proven, and records ``unverified_terminal``.
         """
         record: dict | None = None
+        session_lock = self.root / DEFAULT_CALLER_LOCK_PATH
+        probe_lock = self._busy_probe_lock()
         try:
-            with file_lock(self.root / ".session.lock"):
+            with ExitStack() as locks:
+                if probe_lock != session_lock:
+                    locks.enter_context(file_lock(probe_lock))
+                locks.enter_context(file_lock(session_lock))
                 record = read_owner_record(self.root)
+                if (
+                    probe_lock != session_lock
+                    and is_resident_record(record)
+                    and record.get("supervisor_nonce") == self.nonce
+                    and record.get("state") != "busy"
+                ):
+                    return
                 self.isolated = True
+                self._busy_lock_path = None
                 live = self._live_identity_fields()
                 verified, domain_empty, error = self._teardown()
                 reason = (
@@ -736,10 +992,11 @@ class _ResidentSupervisor:
                 self._exit_code = 1
                 self._should_exit = True
         except BlockingIOError:
-            # Manager still holds .session.lock; the active batch is genuinely live.
+            # Caller still holds its liveness lock (or Manager holds .session.lock); yield.
             return
         except Exception as error:
             self.isolated = True
+            self._busy_lock_path = None
             live = self._live_identity_fields()
             self._teardown()
             if is_resident_record(record) and record.get("supervisor_nonce") == self.nonce:
@@ -793,7 +1050,11 @@ class _ResidentSupervisor:
                 "parent_hash": self.managed.parent_hash,
                 "patch_stack": stack,
                 "parent_restored": self.parent_restored,
-                "isolated": self.isolated or bool(self.managed.box and self.managed.box.isolated),
+                "isolated": (
+                    self.isolated
+                    or bool(self.managed.box and self.managed.box.isolated)
+                    or bool(getattr(getattr(self.managed, "_lab", None), "isolated", False))
+                ),
                 "binding": self.binding,
                 "service_receipt": str(self.managed.service_receipt),
             }
@@ -821,11 +1082,22 @@ class _ResidentSupervisor:
                 and actual_lease == expected_lease
                 and self.parent_restored
                 and stack == req.get("patch_stack", [])
-                and not (self.isolated or bool(self.managed.box and self.managed.box.isolated))
+                and not (
+                    self.isolated
+                    or bool(self.managed.box and self.managed.box.isolated)
+                    or bool(getattr(getattr(self.managed, "_lab", None), "isolated", False))
+                )
             )
+            try:
+                lock_path, rel_lock = resolve_caller_lock_path(
+                    self.root, req.get("caller_lock_path")
+                )
+            except ValueError as error:
+                return {"ok": False, "error": str(error)}
             acquired = False
             if identity_ok and req.get("expected_binding") == self.binding:
                 self.state = "busy"
+                self._busy_lock_path = lock_path
                 self.last_activity = time.monotonic()
                 acquired = True
             return {
@@ -834,6 +1106,7 @@ class _ResidentSupervisor:
                 "identity_ok": identity_ok,
                 "acquired": acquired,
                 "state": self.state,
+                **({"caller_lock_path": rel_lock} if acquired else {}),
                 "supervisor_pid": os.getpid(),
                 "supervisor_pgid": os.getpgrp(),
                 "service_live": live,
@@ -847,7 +1120,11 @@ class _ResidentSupervisor:
                 "parent_hash": self.managed.parent_hash,
                 "patch_stack": stack,
                 "parent_restored": self.parent_restored,
-                "isolated": self.isolated or bool(self.managed.box and self.managed.box.isolated),
+                "isolated": (
+                    self.isolated
+                    or bool(self.managed.box and self.managed.box.isolated)
+                    or bool(getattr(getattr(self.managed, "_lab", None), "isolated", False))
+                ),
                 "binding": self.binding,
                 "service_receipt": str(self.managed.service_receipt),
             }
@@ -857,9 +1134,16 @@ class _ResidentSupervisor:
                     "ok": False,
                     "error": f"resident supervisor cannot accept batch in {self.state}",
                 }
+            try:
+                lock_path, rel_lock = resolve_caller_lock_path(
+                    self.root, req.get("caller_lock_path")
+                )
+            except ValueError as error:
+                return {"ok": False, "error": str(error)}
             self.state = "busy"
+            self._busy_lock_path = lock_path
             self.last_activity = time.monotonic()
-            return {"ok": True, "state": self.state}
+            return {"ok": True, "state": self.state, "caller_lock_path": rel_lock}
         if action == "open":
             if self.isolated or self.state != "busy":
                 return {"ok": False, "error": f"resident open rejected in state {self.state}"}
@@ -883,6 +1167,13 @@ class _ResidentSupervisor:
             evidence = {}
             try:
                 end = time.monotonic() + float(req["remaining_seconds"])
+                attempt = req.get("attempt_path")
+                if attempt is not None and (
+                    req["expected"]["attempt_id"] != req["pending"]["attempt_id"]
+                    or self.managed.formal and attempt != req["pending"]["path"]
+                    or not service_io.safe_path(self.root, attempt).is_dir()
+                ):
+                    raise BoxSearchError("Box attempt does not match the opening request")
                 if self.managed.formal:
                     cold = bool(launch and launch.get("cold"))
                     revision = req["pending"]["revision"] if cold else (
@@ -905,6 +1196,7 @@ class _ResidentSupervisor:
                     close_external,
                     evidence,
                     on_launch_rejected=on_rejected,
+                    **({"attempt": (self.root, attempt)} if attempt is not None else {}),
                     **({"launch": launch} if launch else {}),
                 )
                 if (
@@ -975,6 +1267,112 @@ class _ResidentSupervisor:
                 }
             evidence = dict(self.managed._current_evidence or {})
             return {"ok": True, "definition": definition, "evidence": evidence}
+        if action == "profile_start":
+            if self.isolated or self.state != "busy":
+                return {
+                    "ok": False,
+                    "error": f"resident profile_start rejected in state {self.state}",
+                }
+            if not getattr(self.managed, "supports_uds_profile", False):
+                return {"ok": False, "error": "resident Box does not support UDS profiling"}
+            self.last_activity = time.monotonic()
+            remaining = _finite_positive_timeout(req.get("remaining_seconds"))
+            if remaining is None:
+                return {
+                    "ok": False,
+                    "error": "profile_start deadline expired",
+                    "error_type": "TimeoutError",
+                }
+            try:
+                receipt = self.managed.profile_start(
+                    req.get("stage_id"),
+                    time.monotonic() + remaining,
+                    trace_directory=req.get("trace_directory"),
+                )
+            except Exception as error:
+                if getattr(getattr(self.managed, "_lab", None), "isolated", False):
+                    self.isolated = True
+                return {
+                    "ok": False,
+                    "error": str(error),
+                    "error_type": type(error).__name__,
+                }
+            return {"ok": True, **receipt}
+        if action == "profile_stop":
+            if self.isolated or self.state != "busy":
+                return {
+                    "ok": False,
+                    "error": f"resident profile_stop rejected in state {self.state}",
+                }
+            if not getattr(self.managed, "supports_uds_profile", False):
+                return {"ok": False, "error": "resident Box does not support UDS profiling"}
+            self.last_activity = time.monotonic()
+            remaining = _finite_positive_timeout(req.get("remaining_seconds"))
+            if remaining is None:
+                lab = getattr(self.managed, "_lab", None)
+                if lab is not None and getattr(lab, "profiler_active", False):
+                    lab.isolate()
+                self.isolated = True
+                return {
+                    "ok": False,
+                    "error": "profile_stop deadline expired",
+                    "error_type": "TimeoutError",
+                }
+            try:
+                receipt = self.managed.profile_stop(
+                    req.get("stage_id"), time.monotonic() + remaining,
+                )
+            except Exception as error:
+                if getattr(getattr(self.managed, "_lab", None), "isolated", False):
+                    self.isolated = True
+                return {
+                    "ok": False,
+                    "error": str(error),
+                    "error_type": type(error).__name__,
+                }
+            return {"ok": True, **receipt}
+        if action == "profile_drain":
+            if self.isolated or self.state != "busy":
+                return {
+                    "ok": False,
+                    "error": f"resident profile_drain rejected in state {self.state}",
+                }
+            if not getattr(self.managed, "supports_uds_profile", False):
+                return {"ok": False, "error": "resident Box does not support UDS profiling"}
+            stage_id = req.get("stage_id")
+            active_stage = getattr(self.managed, "_active_profile_stage_id", None)
+            if (
+                not isinstance(stage_id, str)
+                or not stage_id
+                or not isinstance(active_stage, str)
+                or not hmac.compare_digest(stage_id, active_stage)
+            ):
+                return {
+                    "ok": False,
+                    "error": (
+                        "profiler control rejected outside authenticated profile-active stage"
+                    ),
+                    "error_type": "BoxSearchError",
+                }
+            self.last_activity = time.monotonic()
+            remaining = _finite_positive_timeout(req.get("remaining_seconds"))
+            if remaining is None:
+                self.isolated = True
+                return {
+                    "ok": False,
+                    "error": "profile_drain deadline expired",
+                    "error_type": "TimeoutError",
+                }
+            try:
+                receipt = self.managed.profile_drain(stage_id, time.monotonic() + remaining)
+            except Exception as error:
+                self.isolated = True
+                return {
+                    "ok": False,
+                    "error": str(error),
+                    "error_type": type(error).__name__,
+                }
+            return {"ok": True, **receipt}
         if action == "restored":
             self.last_activity = time.monotonic()
             evidence = dict(req.get("evidence") or {})
@@ -1014,17 +1412,24 @@ class _ResidentSupervisor:
                 self.managed.client_cleanup_verified and client_ok
             )
             transaction_isolated = bool(self.managed.box and self.managed.box.isolated)
+            lab_isolated = bool(getattr(getattr(self.managed, "_lab", None), "isolated", False))
+            profiler_active = bool(
+                getattr(getattr(self.managed, "_lab", None), "profiler_active", False)
+            )
             keep_alive = (
                 req.get("keep_alive") is True
                 and client_ok
                 and not self.isolated
                 and not transaction_isolated
+                and not lab_isolated
+                and not profiler_active
                 and self.parent_restored
                 and self._service_live()
                 and (self.managed.formal or self._live_patch_stack() == [])
             )
             if keep_alive:
                 self.state = "idle_ready"
+                self._busy_lock_path = None
                 self.last_activity = time.monotonic()
                 return {
                     "ok": True,
@@ -1037,6 +1442,7 @@ class _ResidentSupervisor:
                     "binding": self.binding,
                     "patch_stack": self.managed.parent_stack,
                 }
+            self._busy_lock_path = None
             live = self._live_identity_fields()
             verified, domain_empty, error = self._teardown()
             self._should_exit = True
@@ -1083,7 +1489,11 @@ class _ResidentSupervisor:
         startup_error_path = self.resident_dir / "supervisor-startup-error.json"
         try:
             with self._lease_scope:
-                self._reservation = self._lease_scope.enter_context(self.lease.guard(self.device))
+                self._reservation = self._lease_scope.enter_context(
+                    self.lease.guard(self.lease_devices[0])
+                    if len(self.lease_devices) == 1
+                    else self.lease.guard_many(self.lease_devices)
+                )
                 self.socket_path.unlink(missing_ok=True)
                 try:
                     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
@@ -1130,6 +1540,7 @@ class _ResidentSupervisor:
                         self.managed.process is not None
                         or getattr(getattr(self.managed, "_lab", None), "_process", None)
                         is not None
+                        or bool(getattr(getattr(self.managed, "_lab", None), "attempted", None))
                         or getattr(self.managed, "_zygote_campaign", None) is not None
                     )
                     if has_spawned and self._teardown_result is None:
@@ -1157,6 +1568,7 @@ class _ResidentSupervisor:
             if (
                 self.managed.process is None
                 and getattr(getattr(self.managed, "_lab", None), "_process", None) is None
+                and not getattr(getattr(self.managed, "_lab", None), "attempted", None)
                 and getattr(self.managed, "_zygote_campaign", None) is None
             ):
                 atomic_write_json(
@@ -1212,6 +1624,7 @@ class ResidentBoxProxy:
         service_pgid: int | None = None,
         plan_python: str = sys.executable,
         evaluation_prefix: list[str] | tuple[str, ...] = (),
+        supports_uds_profile: bool = False,
     ) -> None:
         self.root = root
         self.directory = resident_dir
@@ -1224,6 +1637,7 @@ class ResidentBoxProxy:
         self.service_receipt = service_receipt
         self.settings = settings
         self.reused = reused
+        self.supports_uds_profile = bool(supports_uds_profile)
         self.service_pid = _positive_int(service_pid)
         self.service_pgid = _positive_int(service_pgid)
         self._observed_instance_id = _nonempty_str(instance_id) if reused else None
@@ -1278,7 +1692,7 @@ class ResidentBoxProxy:
 
     def open(
         self, workspace, argv, environment, expected, pending, end, close_external, evidence,
-        *, on_launch_rejected, launch=None,
+        *, on_launch_rejected, launch=None, attempt=None,
     ):
         remaining = max(0.5, end - time.monotonic())
         self._current_evidence = evidence
@@ -1316,6 +1730,7 @@ class ResidentBoxProxy:
                 "environment": dict(environment),
                 "expected": expected,
                 "pending": pending,
+                **({"attempt_path": attempt[1]} if attempt is not None else {}),
                 "remaining_seconds": remaining,
                 "stop_meta": stop_meta,
                 "launch": launch,
@@ -1378,6 +1793,56 @@ class ResidentBoxProxy:
         if not reply.get("ok"):
             raise BoxSearchError(reply.get("error") or "resident finish_stage failed")
 
+    def _call_profile(
+        self, action: str, *, deadline: float, notify_expired: bool = False, **fields
+    ) -> dict:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 and not notify_expired:
+            raise TimeoutError(f"resident {action} deadline expired")
+        bounded = max(0.0, remaining)
+        reply = _rpc(
+            self._socket,
+            {
+                "action": action,
+                "nonce": self._nonce,
+                "remaining_seconds": bounded,
+                **fields,
+            },
+            timeout=max(2.0, bounded + 5.0),
+        )
+        if not reply.get("ok"):
+            message = reply.get("error") or f"resident supervisor {action} failed"
+            if reply.get("error_type") == "TimeoutError":
+                raise TimeoutError(message)
+            raise BoxSearchError(message)
+        return reply
+
+    def profile_start(
+        self, stage_id: str, deadline: float, *, trace_directory: str | None = None
+    ) -> dict:
+        return self._call_profile(
+            "profile_start",
+            deadline=deadline,
+            stage_id=stage_id,
+            trace_directory=trace_directory,
+        )
+
+    def profile_stop(self, stage_id: str, deadline: float) -> dict:
+        return self._call_profile(
+            "profile_stop",
+            deadline=deadline,
+            notify_expired=True,
+            stage_id=stage_id,
+        )
+
+    def profile_drain(self, stage_id: str, deadline: float) -> dict:
+        return self._call_profile(
+            "profile_drain",
+            deadline=deadline,
+            notify_expired=True,
+            stage_id=stage_id,
+        )
+
     def restored(self, evidence):
         reply = _rpc(
             self._socket,
@@ -1391,11 +1856,15 @@ class ResidentBoxProxy:
             raise BoxSearchError(reply.get("error") or "resident restore failed")
 
     def settle_round(self, evidence, *, keep):
-        reply = self._call(
-            "settle_round", evidence=evidence, keep=keep,
+        reply = _rpc(
+            self._socket,
+            {"action": "settle_round", "nonce": self._nonce, "evidence": evidence, "keep": keep},
             timeout=self.settings["sampling"]["stage_timeout_seconds"] + 5.0,
         )
-        evidence.update(reply["evidence"])
+        if isinstance(reply.get("evidence"), dict):
+            evidence.update(reply["evidence"])
+        if not reply.get("ok"):
+            raise BoxSearchError(reply.get("error") or "resident supervisor settle_round failed")
 
     def finish_batch(self, *, keep_alive: bool) -> dict:
         if self._batch_ended:
@@ -1452,10 +1921,11 @@ def finish_resident_batch(root, proxy, owner_record, *, keep_alive, require_reco
         lease_id=summary.get("lease_id") or proxy._observed_lease_id,
     )
     if summary["state"] == "idle_ready" and summary["cleanup_verified"]:
+        idle_owner = {k: v for k, v in merged_owner.items() if k != "caller_lock_path"}
         write_owner_record(
             root,
             {
-                **merged_owner,
+                **idle_owner,
                 "state": "idle_ready",
                 "binding": summary.get("binding", merged_owner["binding"]),
                 **({"patch_stack": summary["patch_stack"]}
@@ -1558,8 +2028,8 @@ def _reap_child_nonblocking(pid: int) -> None:
 def _wait_supervisor_release(record: dict, deadline: float) -> bool:
     sup_pid = _positive_int(record.get("supervisor_pid"))
     lease_dir_raw = _nonempty_str(record.get("lease_dir"))
-    device = _nonempty_str(record.get("device"))
-    if lease_dir_raw is None or device is None:
+    devices = _record_lease_devices(record)
+    if lease_dir_raw is None or not devices:
         return False
     lease_dir = Path(lease_dir_raw)
     try:
@@ -1572,7 +2042,9 @@ def _wait_supervisor_release(record: dict, deadline: float) -> bool:
         if sup_pid is not None:
             _reap_child_nonblocking(sup_pid)
         try:
-            with lease.acquire(device):
+            with ExitStack() as acquired:
+                for dev in sorted(devices):
+                    acquired.enter_context(lease.acquire(dev))
                 if sup_pid is not None:
                     _reap_child_nonblocking(sup_pid)
                 return True
@@ -1644,11 +2116,16 @@ def _pid_is_alive(pid: object) -> bool:
         return False
     try:
         os.kill(pid, 0)
-        return True
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
+    try:
+        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        state = stat_text.rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return True
+    return state not in ("Z", "X")
 
 
 def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None:
@@ -1770,12 +2247,23 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
             or proof.get("startup_incomplete") is not True
         ):
             raise ValueError("Resident cleanup receipt mismatch for startup_id")
-    service_owner = _read_service_owner_receipt(root, record)
+    lease_devices = _record_lease_devices(record)
+    if lease_devices is None:
+        raise ValueError("Recorded resident lease_devices is invalid")
+    if "lease_devices" in record and proof.get("lease_devices") != list(lease_devices):
+        raise ValueError("Resident cleanup receipt mismatch for lease_devices")
+    if "pd_devices" in record or len(lease_devices) > 1:
+        pd_devices = _record_pd_devices(record, lease_devices)
+        if pd_devices is None:
+            raise ValueError("Recorded resident pd_devices is invalid")
+        service_owners = _verify_pd_service_owners(root, record, proof, pd_devices)
+    else:
+        service_owners = _read_all_service_owner_receipts(root, record)
     pids: list[int] = []
     pgids: list[int] = []
     for source, pid_keys, pgid_keys in (
         (record, ("service_pid", "supervisor_pid"), ("service_pgid", "supervisor_pgid")),
-        (service_owner, ("pid",), ("process_group_id",)),
+        *((owner, ("pid",), ("process_group_id",)) for owner in service_owners),
     ):
         if source is None:
             continue
@@ -1812,8 +2300,11 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
     device = record["device"]
     lease = DeviceLease(lease_dir)
     try:
-        with file_lock(lease_dir / device):
-            lease._marker(device).unlink(missing_ok=True)
+        with ExitStack() as locks:
+            for dev in sorted(lease_devices):
+                locks.enter_context(file_lock(lease_dir / dev))
+            for dev in sorted(lease_devices):
+                lease._marker(dev).unlink(missing_ok=True)
             (root / OWNER_RECORD_NAME).unlink(missing_ok=True)
     except BlockingIOError as error:
         raise ValueError("Recorded resident device lease is still held") from error
@@ -1823,6 +2314,7 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
         "lease_id": record["lease_id"],
         "service_id": record["service_id"],
         "device": device,
+        **({"lease_devices": list(lease_devices)} if "lease_devices" in record else {}),
         "domain_empty": True,
         "quarantine_cleared": True,
         **(
@@ -1846,6 +2338,7 @@ def verify_and_acquire_resident(
     idle_timeout_seconds: float,
     formal: bool = False,
     replace_drifted: bool = True,
+    caller_lock_path: str | None = None,
 ) -> tuple[ResidentBoxProxy | None, dict]:
     """Verify an existing idle_ready resident Box or spawn a new Resident Supervisor.
 
@@ -1853,9 +2346,20 @@ def verify_and_acquire_resident(
     resident record is ``unverified_terminal`` or fails identity/retirement verification.
     A caller allowing only reuse of the existing domain receives its retired record on drift.
     """
+    _, rel_caller_lock = resolve_caller_lock_path(root, caller_lock_path)
     expected_binding = resident_binding(root, plan, parent, selected_spec)
     if formal:
         expected_binding["purpose"] = "round"
+    is_pd = (
+        isinstance(getattr(selected_spec, "native_serve", None), dict)
+        and "pd" in selected_spec.native_serve
+    )
+    expected_lease_devices = _spec_lease_devices(selected_spec)
+    expected_pd_devices = None
+    if is_pd:
+        from .pd_search import pd_devices_map
+
+        expected_pd_devices = pd_devices_map(selected_spec.native_serve["pd"])
     record = read_owner_record(root)
     if record is not None:
         if not is_resident_record(record):
@@ -1870,6 +2374,8 @@ def verify_and_acquire_resident(
         if (
             record.get("lease_dir") != str(lease.directory.resolve())
             or record.get("device") != selected_spec.device
+            or _record_lease_devices(record) != expected_lease_devices
+            or (is_pd and record.get("pd_devices") != expected_pd_devices)
         ):
             _mark_unverified_terminal(
                 root, record, "resident supervisor lease namespace or device mismatch"
@@ -1888,6 +2394,7 @@ def verify_and_acquire_resident(
                     "service_pgid": record.get("service_pgid"),
                     "patch_stack": record.get("patch_stack", []),
                     "expected_binding": expected_binding,
+                    "caller_lock_path": rel_caller_lock,
                 },
                 timeout=10.0,
             )
@@ -1914,6 +2421,7 @@ def verify_and_acquire_resident(
             and verified.get("isolated") is False
             and record.get("lease_dir") == str(lease.directory.resolve())
             and record.get("device") == selected_spec.device
+            and _record_lease_devices(record) == expected_lease_devices
         )
         if not identity_ok:
             _mark_unverified_terminal(
@@ -1922,7 +2430,11 @@ def verify_and_acquire_resident(
             raise BoxSearchError("resident Box identity mismatch (unverified_terminal)")
 
         if verified.get("acquired") is True and verified.get("binding") == expected_binding:
-            busy_record = {**record, "state": "busy"}
+            busy_record = {
+                **record,
+                "state": "busy",
+                "caller_lock_path": rel_caller_lock,
+            }
             write_owner_record(root, busy_record)
             proxy = ResidentBoxProxy(
                 root=root,
@@ -1939,6 +2451,7 @@ def verify_and_acquire_resident(
                 service_pgid=record.get("service_pgid"),
                 plan_python=plan["python"],
                 evaluation_prefix=plan["evaluation_prefix"],
+                supports_uds_profile=selected_spec.native_serve is not None and not is_pd,
             )
             return proxy, busy_record
 
@@ -1968,6 +2481,12 @@ def verify_and_acquire_resident(
         spec_kind = "local"
     else:
         spec_kind = "compound_profile" if selected_spec.is_compound else "profile"
+    pd_meta = {}
+    if is_pd:
+        pd_meta = {
+            "lease_devices": list(expected_lease_devices),
+            "pd_devices": expected_pd_devices,
+        }
     atomic_write_json(
         bootstrap_path,
         {
@@ -1977,6 +2496,7 @@ def verify_and_acquire_resident(
             "nonce": nonce,
             "lease_dir": str(lease.directory.resolve()),
             "device": selected_spec.device,
+            **pd_meta,
             "spec_kind": spec_kind,
             "spec_dict": asdict(selected_spec),
             "settings": plan["evaluation_settings"],
@@ -2001,6 +2521,7 @@ def verify_and_acquire_resident(
         "startup_id": startup_id,
         "lease_dir": str(lease.directory.resolve()),
         "device": selected_spec.device,
+        **pd_meta,
         "enrollment_mode": selected_spec.enrollment_mode,
         "profile_registration": selected_spec.registration,
         "binding": expected_binding,
@@ -2061,7 +2582,11 @@ def verify_and_acquire_resident(
         _mark_unverified_terminal(root, owner_record, "resident supervisor failed to start")
         raise BoxSearchError("resident supervisor failed to start (unverified_terminal)")
 
-    begin = _rpc(socket_path, {"action": "begin_batch", "nonce": nonce}, timeout=5.0)
+    begin = _rpc(
+        socket_path,
+        {"action": "begin_batch", "nonce": nonce, "caller_lock_path": rel_caller_lock},
+        timeout=5.0,
+    )
     if not begin.get("ok"):
         _mark_unverified_terminal(root, owner_record, begin.get("error") or "begin_batch failed")
         raise BoxSearchError("resident supervisor failed to enter busy state")
@@ -2069,6 +2594,7 @@ def verify_and_acquire_resident(
     busy_record = {
         **owner_record,
         "state": "busy",
+        "caller_lock_path": rel_caller_lock,
         "supervisor_pid": ping["supervisor_pid"],
         "supervisor_pgid": ping["supervisor_pgid"],
         "instance_id": ping["instance_id"],
@@ -2088,6 +2614,7 @@ def verify_and_acquire_resident(
         reused=False,
         plan_python=plan["python"],
         evaluation_prefix=plan["evaluation_prefix"],
+        supports_uds_profile=selected_spec.native_serve is not None and not is_pd,
     )
     return proxy, busy_record
 

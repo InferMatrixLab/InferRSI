@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,12 +25,13 @@ from inferrsi.knowledge._source_snapshot import BUNDLE_LIBRARY, LIBRARY
 from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN
 from inferrsi.knowledge.catalog import (
     _split_skill_metadata,
+    authored_records,
     get_knowledge,
     knowledge_records,
     search_knowledge,
 )
 from inferrsi.knowledge.knowledge_find import find, load_corpus
-from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+from inferrsi.knowledge.knowledge_operations import IdentityError, KnowledgeReader
 from inferrsi.resources import repository_packs
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
 
@@ -158,8 +160,14 @@ def bundle_key(logical):
     return logical
 
 
+def skill_sections(raw):
+    # A description can contain "---" in the middle of a line.
+    _, header, body = re.split(r"^---[ \t]*(?=\r?$)", raw, maxsplit=2, flags=re.MULTILINE)
+    return header, body
+
+
 def owner_fields(skill_bytes):
-    _, fields = _split_skill_metadata(skill_bytes.decode("utf-8").split("---", 2)[1])
+    _, fields = _split_skill_metadata(skill_sections(skill_bytes.decode("utf-8"))[0])
     assert isinstance(fields, dict)
     return fields
 
@@ -205,32 +213,133 @@ def _inventory(root, prefix):
     return found
 
 
+def local_skill_paths(source):
+    """Fallback for manual checks without a frozen checkout."""
+    expected = {}
+    for entry in source.rglob("SKILL.md"):
+        relative = entry.parent.relative_to(source)
+        if "sub-skills" in relative.parts:
+            continue
+        header, _ = skill_sections(entry.read_text(encoding="utf-8"))
+        if _split_skill_metadata(header)[1] is None:  # imported research routers
+            continue
+        assert entry.parent.name not in expected, relative
+        expected[entry.parent.name] = relative.as_posix()
+    return expected
+
+
+def catalog_hash(data):
+    raw = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def check_skill_membership(library, checkout):
+    source = Path(checkout) / "knowledge/data/skill_library" if checkout else library
+    inventory = os.environ.get("INFERRSI_SKILL_INVENTORY")
+    if inventory:
+        frozen = json.loads(Path(inventory).read_bytes())
+        expected = {name: row["registration"]["path"] for name, row in frozen.items()}
+    else:
+        expected = local_skill_paths(source)
+    registry = json.loads(library.joinpath("skill-index.json").read_bytes())["skills"]
+    compiled = json.loads(library.joinpath("_compiled", "inputs.json").read_bytes())
+    for kind, actual in (("registry", registry), ("compiled inputs", compiled)):
+        missing = sorted(expected.keys() - actual.keys())
+        extra = sorted(actual.keys() - expected.keys())
+        assert expected and not (missing or extra), f"{kind}: {missing=} {extra=}"
+    for name, relative in expected.items():
+        assert registry[name]["path"] == relative, name
+        directory = library.joinpath(*relative.split("/"))
+        assert directory.joinpath("SKILL.md").is_file(), name
+        if inventory:
+            row = frozen[name]
+            assert registry[name] == row["registration"], name
+            assert compiled[name] == row["inputs"], name
+            for path, digest in row["inputs"]["files"].items():
+                resource = directory.joinpath(*path.split("/"))
+                assert resource.is_file(), (name, path)
+                assert hashlib.sha256(resource.read_bytes()).hexdigest() == digest, (name, path)
+    generated = {}
+    if checkout:
+        revision = subprocess.check_output(
+            ["git", "-C", str(Path(checkout).parents[1]), "rev-parse", "HEAD"], text=True,
+        ).strip()
+        reviewed = json.loads((source / "skill-index.json").read_bytes())["skills"]
+        for name, row in reviewed.items():
+            assert registry.get(name) == row, name
+        expected_registry, inputs = registry, compiled
+        if inventory:
+            expected_registry = {name: row["registration"] for name, row in frozen.items()}
+            inputs = {name: row["inputs"] for name, row in frozen.items()}
+            for item in inputs.values():
+                item["files"] = dict(sorted(item["files"].items()))
+        digest = catalog_hash({"schema_version": 1, "skills": expected_registry})
+        manifest = {
+            "schema_version": 2,
+            "repository": "https://github.com/InferMatrixLab/InferRSI",
+            "source_revision": revision,
+            "registry": {
+                "path": f"{LIBRARY}/skill-index.json",
+                "sha256": hashlib.sha256((source / "skill-index.json").read_bytes()).hexdigest(),
+            },
+            "derived_registry_sha256": digest,
+        }
+        generated = {
+            "skill-index.json": digest,
+            "_compiled/inputs.json": catalog_hash(inputs),
+            "_compiled/_provenance.json": catalog_hash(manifest),
+        }
+        for path, fingerprint in generated.items():
+            raw = library.joinpath(*path.split("/")).read_bytes()
+            assert hashlib.sha256(raw).hexdigest() == fingerprint, path
+    records = search_knowledge(repo="inferrsi", limit=len(expected) + 1)
+    assert sorted((r["title"], r["backend"]) for r in records) == sorted(
+        (name, row["backend"]) for name, row in registry.items()
+    ), "Installed skill abstracts differ from the registry"
+    if inventory:
+        for record in records:
+            name = record["title"]
+            assert record["skill_metadata"]["status"] == frozen[name]["status"], name
+    return registry, records, generated
+
+
 def check_legacy_knowledge(checkout):
-    records = knowledge_records()
-    assert len(records) == 141, "Knowledge is missing from the installation"
+    library = resource("data/skill_library")
+    registry, skill_index, generated = check_skill_membership(library, checkout)
+    # A development wheel carries the author files. It has no release grant
+    # that would allow whole-Record reads or unscoped recommendations.
+    records = authored_records(library)
+    assert len(records) == 45 and all(row["schema_version"] == 2 for row in records)
+    assert not knowledge_records(include_skill_views=False)
+    reader = KnowledgeReader()
+    for row in records:
+        try:
+            reader.read("package:" + row["id"])
+        except IdentityError as error:
+            assert error.code == "unknown_identity"
+        else:
+            raise AssertionError(f"Unscoped Record read succeeded for {row['id']}")
     assert resource("data/skill_library/records/README.md").is_file()
     assert repository_pack("vllm_rlt")["id"] == "vllm_rlt"
-    assert search_knowledge(repo="vllm_omni", backend="ascend")
+    assert not search_knowledge(repo="vllm_omni", backend="ascend")
     assert all(not item["verification"]["locally_verified"] for item in records)
     mlx_ids = {
         "mlx.mlx.execution.evaluation_completion",
         "mlx.mlx.execution.cross_stream_dependency",
         "mlx.mlx.execution.post_detachment_buffer_lifetime",
     }
-    mlx_records = search_knowledge(repo="mlx", tier="dependency", backend="mlx", limit=100)
+    mlx_records = [r for r in records if r["repo"] == "mlx" and r.get("tier") == "dependency"]
     assert {record["id"] for record in mlx_records} == mlx_ids
     assert all(record["backend"] == "mlx" for record in mlx_records)
     mlx_document = (
         "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md"
     )
-    mlx_reader = KnowledgeReader()
-    for record in mlx_records:
-        bundle = mlx_reader.read("package:" + record["id"])
-        assert mlx_reader.resource(
-            "package:" + record["id"], mlx_document, revision=bundle.revision
-        ) == resource(mlx_document).read_bytes()
-    skill_index = search_knowledge(repo="inferrsi", limit=100)
-    assert len(skill_index) == 93, "Missing installed skill abstracts"
+    mlx_ref = "package:inferrsi.common.skills.lazy_evaluation_stream_lifetimes"
+    bundle = reader.read(mlx_ref)
+    assert reader.resource(
+        mlx_ref, mlx_document, revision=bundle.revision,
+    ) == resource(mlx_document).read_bytes()
+    assert all(not item["verification"]["locally_verified"] for item in skill_index)
     assert all(record["index_type"] == "packaged-skill" for record in skill_index)
     ascend_rc = KnowledgeReader().read("inferrsi.ascend.skills.vllm_ascend")
     for note in ("plugin-registration", "minimax-cache", "dspark-pd", "sources",
@@ -245,11 +354,6 @@ def check_legacy_knowledge(checkout):
     assert not resource(
         "data/skill_library/systems/engines/vllm-ascend/references/history-inventory.json"
     ).is_file()
-    indexed = KnowledgeReader().read("inferrsi.ascend.skills.ascend_operator_profiling")
-    assert (
-        "data/skill_library/systems/platforms/ascend/ascend-operator-profiling/SKILL.md"
-        in indexed.content
-    )
     video_diffusion = KnowledgeReader().read(
         "inferrsi.ascend.skills.ascend_video_diffusion_optimization"
     )
@@ -261,9 +365,12 @@ def check_legacy_knowledge(checkout):
         "data/skill_library/casebooks/inference/inference-optimization-casebook/"
         "cases/admission-drain-occupancy.md"
     )
-    assert case_path in indexed.content
-    assert indexed.dependencies
-    assert json.loads(indexed.content["record.json"])["skill_metadata"]["license"] == "UNKNOWN"
+    assert case_path in video_diffusion.content
+    assert video_diffusion.dependencies
+    assert (
+        json.loads(video_diffusion.content["record.json"])["skill_metadata"]["name"]
+        == "ascend-video-diffusion-optimization"
+    )
     h3_identity = "inferrsi.common.skills.audit_h3_runtime_residency"
     h3_bundle = KnowledgeReader().read(h3_identity)
     h3_prefix = "data/skill_library/systems/engines/h3-c/audit-h3-runtime-residency/"
@@ -412,7 +519,7 @@ def check_legacy_knowledge(checkout):
         ("FlashMLA", mla_identity, "cuda"),
     ):
         assert any(item["id"] == identity for item in find_records(
-            query, repo="inferrsi", backend=backend, limit=100,
+            query, repo="inferrsi", backend=backend, limit=len(skill_index) + 1,
         ))
     selection_reader = KnowledgeReader()
     found = find("cgroupv2 cpu.stat.local", load_corpus(repo="inferrsi"), limit=1,
@@ -440,19 +547,25 @@ def check_legacy_knowledge(checkout):
     assert selection["context_bytes"] <= 65536
     assert resource("data/skill_library/_compiled/inputs.json").is_file()
     for tier, count in (("dependency", 6), ("peer", 5)):
-        imported = search_knowledge(tier=tier, limit=100)
+        imported = [r for r in records if r.get("tier") == tier]
         assert len(imported) >= count, f"Missing installed {tier} records"
-        assert all(item["tier"] == tier for item in imported)
-    qwen_tts = find_records(
-        "Qwen3-TTS", tier="peer", repo="qwen3_tts_engine",
-        backend="ascend", scenario="audio.tts", limit=10,
-    )
+        assert not search_knowledge(tier=tier, limit=100)
+    qwen_tts = [r for r in records if r["repo"] == "qwen3_tts_engine"
+                and r.get("tier") == "peer" and r["backend"] == "ascend"
+                and r["scenario"] == "audio.tts"]
     assert len(qwen_tts) == 3, "Missing installed Qwen3-TTS peer techniques"
     assert all(not record["verification"]["locally_verified"] for record in qwen_tts)
-    library = resource("data/skill_library")
     for record in skill_index:
         for relative, expected_hash in record["source_files"].items():
-            pinned = resource(relative)
+            if relative == f"{LIBRARY}/skill-index.json":
+                if checkout:
+                    pinned = Path(checkout) / "knowledge/data/skill_library/skill-index.json"
+                else:
+                    raw = library.joinpath("_compiled", "_provenance.json").read_bytes()
+                    assert expected_hash == json.loads(raw)["registry"]["sha256"]
+                    continue
+            else:
+                pinned = resource(relative)
             assert pinned.is_file(), relative
             data = pinned.read_bytes()
             digest = hashlib.sha256(data).hexdigest()
@@ -461,11 +574,6 @@ def check_legacy_knowledge(checkout):
             if digest != expected_hash:
                 digest = hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
             assert digest == expected_hash, relative
-    skill_index_path = library.joinpath("skill-index.json")
-    registry = json.loads(skill_index_path.read_text(encoding="utf-8"))["skills"]
-    assert len(registry) == 93
-    for entry in registry.values():
-        assert library.joinpath(*entry["path"].split("/"), "SKILL.md").is_file()
     # The default wheel opens every primary procedure before an agent searches for evidence.
     for task in ("day-0", "performance", "debug", "accuracy", "version-alignment",
                  "derived-engine", "independent-engine"):
@@ -475,10 +583,10 @@ def check_legacy_knowledge(checkout):
         entered = json.loads(stdout.getvalue())
         assert entered["name"] == name
         owner = library.joinpath(*registry[name]["path"].split("/"), "SKILL.md")
-        raw = owner.read_text(encoding="utf-8")
-        native, fields = _split_skill_metadata(raw.split("---", 2)[1])
+        header, body = skill_sections(owner.read_text(encoding="utf-8"))
+        native, fields = _split_skill_metadata(header)
         assert fields["discovery_role"] == "task-entry"
-        assert entered["instructions"] == "---" + native + "---" + raw.split("---", 2)[2]
+        assert entered["instructions"] == "---" + native + "---" + body
 
     for framework, backend in (("pytorch", "common"), ("torch-npu", "ascend")):
         identity = f"inferrsi.{backend}.skills.{framework.replace('-', '_')}"
@@ -514,11 +622,11 @@ def check_legacy_knowledge(checkout):
         repo = slug.replace("-", "_")
         assert repository_pack(repo)["id"] == repo
         imported = [
-            item
-            for item in search_knowledge(repo=repo, backend="cpu", limit=100)
-            if "skill_documents" in item
+            item for item in records
+            if item["repo"] == repo and item["backend"] == "common" and "skill_documents" in item
         ]
-        assert len(imported) == 3, f"Missing indexed knowledge for {repo}"
+        assert len(imported) == 3, f"Missing authored knowledge for {repo}"
+        assert not search_knowledge(repo=repo, backend="cpu", limit=100)
         owner = library.joinpath("systems", "engines", slug)
         assert owner.joinpath("SKILL.md").is_file()
         assert owner.joinpath("LICENSE").is_file()
@@ -527,11 +635,21 @@ def check_legacy_knowledge(checkout):
             assert set(record["skill_documents"]) == {"en"}
             for reference in record["skill_documents"].values():
                 assert resource(reference).is_file(), reference
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            assert main(["context", "--id", imported[0]["id"]]) == 0
-        assert '"skill_documents"' in output.getvalue()
-        assert '"locally_verified": false' in output.getvalue()
+        output, errors = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            try:
+                main(["knowledge", "read", imported[0]["id"], "--format", "markdown"])
+            except SystemExit as error:
+                assert error.code == 2
+            else:
+                raise AssertionError("Legacy context exported a raw Record")
+        assert not output.getvalue() and "Unknown knowledge ID" in errors.getvalue()
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        assert main(["knowledge", "read", "inferrsi.common.skills.performance_ceiling_analysis",
+                     "--format", "markdown"]) == 0
+    assert '"skill_documents"' in output.getvalue()
+    assert '"locally_verified": false' in output.getvalue()
     assert router.joinpath("SKILL.md").is_file()
     assert router.joinpath("references", "overview.md").is_file()
     assert not router.joinpath("translations", "zh-CN").is_dir()
@@ -595,14 +713,16 @@ def check_legacy_knowledge(checkout):
     ascend_image = find_records(
         "Qwen-Image-2.1", repo="vllm_omni", backend="ascend", scenario="diffusion.image_generation"
     )
-    assert ascend_image[0]["id"] == "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i"
+    assert not ascend_image
+    assert any(r["id"] == "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i"
+               and r["scenario"] == "diffusion.image_generation" for r in records)
     assert resource(
         "data/skill_library/records/vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.json"
     ).is_file()
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
-        assert main(["skills", "show", "ascend-operator-profiling"]) == 0
-    assert json.loads(output.getvalue())["name"] == "ascend-operator-profiling"
+        assert main(["skills", "show", "ascend-performance-analysis"]) == 0
+    assert json.loads(output.getvalue())["name"] == "ascend-performance-analysis"
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         assert main(["skills", "resource", "audit-h3-runtime-residency",
@@ -721,143 +841,8 @@ def check_legacy_knowledge(checkout):
     assert not inference_modules & sys.modules.keys()
     print(
         f"Installed package: {inferrsi.__file__}; "
-        f"{len(records)} source-grounded records available."
+        f"{len(records)} authored Records checked, {len(skill_index)} Skills available."
     )
-
-    splash_notices = resource("data/skill_library/systems/engines/splash/THIRD_PARTY_NOTICES")
-    assert splash_notices.is_file(), "Splash third-party notices are missing from the wheel"
-    assert "The ggml authors" in splash_notices.read_text(encoding="utf-8")
-
-    # Document-only candidate remains available without implying native verification.
-    husky = library.joinpath("systems", "engines", "husky")
-    assert husky.joinpath("references", "source-availability.json").is_file()
-    assert husky.joinpath("scripts", "audit_evidence_card.py").is_file()
-    assert owner_fields(husky.joinpath("SKILL.md").read_bytes())["status"] == "candidate"
-
-    # Maya retains safe support and unverified-native candidate state in the wheel.
-    maya = library.joinpath("systems", "engines", "project-maya")
-    assert maya.joinpath("LICENSE").is_file()
-    audit_runtime = maya.joinpath("sub-skills", "model-runtime", "scripts", "audit_runtime_plan.py")
-    assert audit_runtime.is_file()
-    assert owner_fields(maya.joinpath("SKILL.md").read_bytes())["status"] == "candidate"
-
-    # vLLM Metal remains a source/CPU-only candidate with complete bundled helpers.
-    vllm_metal_skill = library.joinpath("systems", "engines", "vllm-metal")
-    source_identity = vllm_metal_skill.joinpath("references", "source-identity.json")
-    identity = json.loads(source_identity.read_text())
-    assert hashlib.sha256(vllm_metal_skill.joinpath("LICENSE").read_bytes()).hexdigest() == (
-        identity["files"]["LICENSE"]
-    )
-    assert owner_fields(vllm_metal_skill.joinpath("SKILL.md").read_bytes())["status"] == "candidate"
-    for area, script in (
-        ("platform-config", "check_environment_plan.py"),
-        ("cache-lifecycle", "screen_pool_budget.py"),
-        ("qualification", "summarize_serving_records.py"),
-    ):
-        assert vllm_metal_skill.joinpath("sub-skills", area, "scripts", script).is_file()
-    vllm_metal_bundle = KnowledgeReader().read("inferrsi.common.skills.vllm_metal")
-    assert any("screen_pool_budget.py" in name for name in vllm_metal_bundle.content)
-    assert not inference_modules & sys.modules.keys()
-
-    # mistral.rs packages source evidence/support without an upstream Rust/Metal import.
-    mistral = library.joinpath("systems", "engines", "mistral-rs")
-    mistral_meta = owner_fields(mistral.joinpath("SKILL.md").read_bytes())
-    assert mistral_meta["status"] == "candidate"
-    assert mistral_meta["empirical_validation"] == "not_run"
-    source_identity = mistral.joinpath("references", "source-identity.json")
-    mistral_identity = json.loads(source_identity.read_text())
-    for upstream, relative in (
-        ("LICENSE", "LICENSE"),
-        ("mistralrs-paged-attn/LICENSE-APACHE", "references/apache-component-license.md"),
-        ("mistralrs-paged-attn/NOTICE", "references/paged-component-notice.md"),
-    ):
-        assert hashlib.sha256(mistral.joinpath(*relative.split("/")).read_bytes()).hexdigest() == (
-            mistral_identity["files"][upstream]
-        )
-    for area, script in (
-        ("decode-contract", "audit_decode_metadata.py"),
-        ("prefill-contract", "screen_prefill_metadata.py"),
-        ("qualification", "warmup_shape_inventory.py"),
-    ):
-        assert mistral.joinpath("sub-skills", area, "scripts", script).is_file()
-    mistral_bundle = KnowledgeReader().read("inferrsi.common.skills.mistral_rs")
-    assert any("warmup_shape_inventory.py" in name for name in mistral_bundle.content)
-    assert not inference_modules & sys.modules.keys()
-
-    # Swift source/support candidate is packaged without a Swift/MLX runtime import.
-    swift_lm = library.joinpath("systems", "engines", "mlx-swift-lm")
-    swift_meta = owner_fields(swift_lm.joinpath("SKILL.md").read_bytes())
-    assert swift_meta["status"] == "candidate"
-    assert swift_meta["empirical_validation"] == "not_run"
-    swift_identity = json.loads(swift_lm.joinpath("references", "source-identity.json").read_text())
-    assert hashlib.sha256(swift_lm.joinpath("LICENSE").read_bytes()).hexdigest() == (
-        swift_identity["files"]["LICENSE"]
-    )
-    for area, script in (
-        ("generation-lifecycle", "audit_generation_evidence.py"),
-        ("gated-delta-contract", "audit_gated_delta_declarations.py"),
-    ):
-        assert swift_lm.joinpath("sub-skills", area, "scripts", script).is_file()
-    swift_bundle = KnowledgeReader().read("inferrsi.common.skills.mlx_swift_lm")
-    assert any("audit_generation_evidence.py" in name for name in swift_bundle.content)
-    assert any("audit_gated_delta_declarations.py" in name for name in swift_bundle.content)
-    assert not inference_modules & sys.modules.keys()
-
-    # MLC source contracts remain readable without native MLC/TVM imports.
-    mlc = library.joinpath("systems", "engines", "mlc-llm")
-    mlc_meta = owner_fields(mlc.joinpath("SKILL.md").read_bytes())
-    assert mlc_meta["status"] == "candidate" and mlc_meta["empirical_validation"] == "not_run"
-    mlc_identity = json.loads(mlc.joinpath("references", "source-identity.json").read_text())
-    mlc_sources = {source["repository"]: source for source in mlc_identity["sources"]}
-    for repository, upstream, relative in (
-        ("mlc-ai/mlc-llm", "LICENSE", "LICENSE"),
-        ("mlc-ai/mlc-llm", "NOTICE", "references/mlc-notice.md"),
-        ("mlc-ai/relax", "LICENSE", "references/tvm-license.md"),
-        ("mlc-ai/relax", "NOTICE", "references/tvm-notice.md"),
-    ):
-        assert hashlib.sha256(mlc.joinpath(*relative.split("/")).read_bytes()).hexdigest() == (
-            mlc_sources[repository]["files"][upstream]
-        )
-    for area, script in (
-        ("artifact-contract", "audit_artifact_declarations.py"),
-        ("metal-build-runtime", "audit_apple_target_declarations.py"),
-        ("runtime-kv-limits", "audit_kv_limit_declarations.py"),
-    ):
-        assert mlc.joinpath("sub-skills", area, "scripts", script).is_file()
-    mlc_bundle = KnowledgeReader().read("inferrsi.common.skills.mlc_llm")
-    assert any("audit_kv_limit_declarations.py" in name for name in mlc_bundle.content)
-    assert not (inference_modules | {"tvm", "tvm_ffi", "mlc_llm"}) & sys.modules.keys()
-
-    # Local Dream is packaged source knowledge, not a native Android runtime.
-    dream_bundle = KnowledgeReader().read("inferrsi.common.skills.local_dream")
-    dream_prefix = "data/skill_library/systems/engines/local-dream/"
-    dream_metadata = owner_fields(dream_bundle.content[dream_prefix + "SKILL.md"])
-    assert dream_metadata["status"] == "candidate"
-    assert dream_metadata["empirical_validation"] == "not_run"
-    assert dream_metadata["license"] == "NOASSERTION"
-    dream_identity = json.loads(dream_bundle.content[
-        dream_prefix + "references/source-identity.json"
-    ])
-    assert dream_identity["license_resolution"]["pinned_license_identification"] == "CC-BY-NC-4.0"
-    assert hashlib.sha256(dream_bundle.content[
-        dream_prefix + "references/upstream-license.md"
-    ]).hexdigest() == dream_identity["sources"][0]["files"]["LICENSE"]
-    dream_files = {name.removeprefix(dream_prefix) for name in dream_bundle.content
-                   if name.startswith(dream_prefix)}
-    assert dream_files == {
-        "SKILL.md", "references/android-lifecycle.md", "references/native-contracts.md",
-        "references/packaging-and-abi.md", "references/repo-provenance.md",
-        "references/source-identity.json", "references/upstream-license.md",
-        "scripts/screen_declarations.py",
-    }
-    dream_namespace = {"__name__": "installed_local_dream_declarations"}
-    exec(compile(dream_bundle.content[dream_prefix + "scripts/screen_declarations.py"],
-                 "screen_declarations.py", "exec"), dream_namespace)
-    dream_result = dream_namespace["audit"](dream_namespace["example"]())
-    assert dream_result["native_execution"] == "not_run"
-    assert dream_result["qualification"] == "INCONCLUSIVE"
-    assert dream_result["running_process_proven"] is False
-    assert not inference_modules & sys.modules.keys()
 
     # K02 acceptance: the installed resource roots are enumerated completely, not
     # sampled. Every file under the Knowledge corpus and the Harness repository pack
@@ -867,7 +852,6 @@ def check_legacy_knowledge(checkout):
         **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
         **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
     }
-    assert len(inventory) == 799, f"installed resource count is {len(inventory)}, expected 799"
     assert (
         "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/"
         "references/sm90-sm100-operator-sol.json"
@@ -910,6 +894,8 @@ def check_legacy_knowledge(checkout):
         expected.update(
             _inventory(Path(checkout) / "resources" / "repo_packs", "resources/repo_packs")
         )
+        for path, digest in generated.items():
+            expected[f"knowledge/data/skill_library/{path}"] = digest
         only_installed = sorted(set(inventory) - set(expected))[:8]
         only_checkout = sorted(set(expected) - set(inventory))[:8]
         changed = sorted(
@@ -1247,6 +1233,204 @@ def check_installed_indexer_compare(
         assert not plain_remote_out.exists()
 
 
+def check_installed_comparison(expected):
+    """The default task must prepare using the installed seal, without running a trial."""
+    from inferrsi.apps.workflows.benchmark_compare import _io_path
+
+    env = os.environ.copy()
+    for name in ("INFERRSI_KNOWLEDGE_GENERATION", "PYTHONPATH"):
+        env.pop(name, None)
+    python = [sys.executable, "-I", "-B"]
+    with tempfile.TemporaryDirectory(dir=_io_path(tempfile.gettempdir())) as directory:
+        root = Path(directory) / "plan"
+        subprocess.run(
+            [*python, "-m", "inferrsi", "benchmarks", "compare", "--environment-id",
+             "software-control", "--output", str(root)],
+            cwd=directory, env=env, check=True, stdout=subprocess.DEVNULL, timeout=300,
+        )
+        plan = json.loads((root / "experiment.json").read_bytes())
+        task = "qwen21-denoise-npu"
+        requirement = plan["task_settings"][task]["knowledge_delivery"]
+        receipt = requirement["decision_receipt"]
+        binding = receipt["binding"]
+        assert binding["generation"] == expected and binding["purpose"] == "mechanism"
+        assert binding["ref"] == requirement["ref"] and not receipt["omitted"]
+        assert [row["id"] for row in receipt["delivered"]] == ["pairing"]
+        arms = {t["condition"]: t for t in plan["trials"] if t["task"] == task}
+        target = root / arms["on"]["workspace"] / arms["on"]["knowledge_conditions_file"]
+        assert json.loads(target.read_bytes()) == requirement["decision"]["target"]
+        assert "knowledge_conditions_file" not in arms["off"]
+
+        # Dispatch only constructs a local handoff. Do not launch an agent or a trial.
+        def prompt(arm):
+            result = subprocess.run(
+                [*python, "-m", "inferrsi", "benchmarks", "compare", "--output", str(root),
+                 "--action", "dispatch", "--trial", arms[arm]["id"], "--parallel"],
+                cwd=directory, env=env, capture_output=True, timeout=180,
+            )
+            assert result.returncode == 0, result.stderr[-500:]
+            return json.loads(result.stdout)["handoff"]["prompt"]
+
+        assert "Knowledge argv" not in prompt("off")
+        on = prompt("on")
+        line, = (line for line in on.splitlines() if "Knowledge argv" in line)
+        argv = json.loads(line.split(": ", 1)[1])
+        assert argv[1:4] == ["-B", "-m", "inferrsi"]
+        assert argv[4:7] == ["find", requirement["query"], "--session"]
+        assert Path(argv[7]).parent.samefile(target.parent)
+        assert argv[8:13] == ["--scenario", requirement["scenario"], "--purpose",
+                             "mechanism", "--conditions"]
+        assert Path(argv[13]).samefile(target)
+        assert argv[14:] == ["--kinds", "record", "--no-external"]
+
+        def invoke(arm, *args):
+            home = root / arms[arm]["workspace"]
+            # Import the frozen copy, even though a fully populated wheel is installed.
+            code = ("import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); "
+                    "runpy.run_module('inferrsi', run_name='__main__')")
+            return subprocess.run(
+                [*python, "-c", code, str(home / "runtime"), *args],
+                cwd=home, env=env, capture_output=True, timeout=180,
+            )
+
+        # Replay the handoff query without the as-yet unstarted optimization session.
+        query = [*argv[4:6], *argv[8:], "--json"]
+        found = invoke("on", *query)
+        assert found.returncode == 0, found.stderr[-500:]
+        hit, = (row for row in json.loads(found.stdout)["items"]
+                if row["decision_receipt"]["binding"]["ref"] == binding["ref"])
+        read = invoke("on", *hit["read_args"])
+        assert read.returncode == 0, read.stderr[-500:]
+
+        def check_decision(row):
+            actual = row["decision_receipt"]
+            assert actual["binding"] == binding and actual["delivered"] == receipt["delivered"]
+            data = json.dumps(row["decision_view"], ensure_ascii=False, sort_keys=True,
+                              separators=(",", ":")).encode()
+            assert actual["bytes"] == len(data)
+            assert actual["sha256"] == hashlib.sha256(data).hexdigest()
+            return data
+
+        check_decision(hit)
+        check_decision(json.loads(read.stdout))
+        for request in (query, hit["read_args"]):
+            denied = invoke("off", *request)
+            assert denied.returncode == 2 and not denied.stdout
+
+        # Use a separate manual capture to exercise session routing on a real wheel.
+        # Leave both trial workspaces without an optimization session.
+        from inferrsi.harness.records import knowledge_capture
+
+        manual = Path(directory) / "manual"
+        manual.mkdir()
+        (manual / "campaign.json").write_bytes(b'{"campaign_id":"manual"}')
+        search = invoke("on", *argv[4:7], str(manual), *argv[8:])
+        assert search.returncode == 0, search.stderr[-500:]
+        registered = json.loads(search.stdout)
+        assert registered["knowledge_generation"] == expected
+        scoped, = (row for row in registered["items"] if row["ref"] == binding["ref"])
+        assert scoped["decision_receipt"]["binding"] == binding
+        assert not knowledge_capture.read_retained(manual, registered["reference"])["contexts"]
+        opened = invoke("on", *scoped["read_args"])
+        assert opened.returncode == 0, opened.stderr[-500:]
+        body = json.loads(opened.stdout)
+        saved = knowledge_capture.read_retained(manual, body["reference"])
+        assert saved["contexts"][0]["decision_receipt"] == body["decision_receipt"]
+        assert saved["assembled_text"].encode() == check_decision(body)
+
+
+def check_installed_record(package, expected):
+    """Exercise a real sealed Record using only the wheel, including its default pin."""
+    name = "vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse"
+    ref = "package:" + name
+    root = package / "_atomic" / "knowledge"
+    original = (root / "atoms" / f"{name}.original" / "record.json").read_bytes()
+    seal = json.loads((root / "generation.json").read_bytes())
+    schema = json.loads(original)["schema_version"]
+    if schema == 1:
+        assert seal["format"] == 2
+        return  # The previous grant predates scoped Records.
+    assert schema == 2 and seal["format"] == 3
+    check_installed_comparison(expected)
+    revision = seal["entries"][ref]["revision"]
+    digest = hashlib.sha256(original).hexdigest()
+    env = os.environ.copy()
+    env.pop("INFERRSI_KNOWLEDGE_GENERATION", None)
+
+    def cli(*args, allow_number=False, denial=None):
+        result = subprocess.run(
+            [sys.executable, "-I", "-m", "inferrsi", *args],
+            cwd=workspace, env=env, capture_output=True, timeout=180,
+        )
+        if denial:
+            assert result.returncode == 2 and not result.stdout and denial in result.stderr
+            return
+        assert result.returncode == 0, result.stderr[-500:]
+        assert allow_number or b"15.80%" not in result.stdout
+        value = json.loads(result.stdout)
+        assert value["knowledge_generation"] == expected
+        return value
+
+    def verify(row, purpose, required):
+        receipt = row["decision_receipt"]
+        if "content" in row:
+            data = row["content"].encode()
+            assert row["content_bytes"] == len(data)
+            view = json.loads(data)
+        else:
+            view = row["decision_view"]
+            data = json.dumps(
+                view, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            ).encode()
+        assert receipt["bytes"] == len(data)
+        assert receipt["sha256"] == hashlib.sha256(data).hexdigest()
+        binding = receipt["binding"]
+        assert binding == view["binding"] and binding["purpose"] == purpose
+        assert binding["ref"] == ref and binding["revision"] == revision
+        assert binding["generation"] == expected and binding["sha256"] == digest
+        assert receipt["as_of"] == view["as_of"]
+        ids = [item["id"] for item in view["items"]]
+        assert required in ids and [item["id"] for item in receipt["delivered"]] == ids
+        return {k: v for k, v in view.items() if k != "as_of"}
+
+    with tempfile.TemporaryDirectory() as workspace:
+        collect = ("knowledge", "read", "--id", ref, "--limit", "1", "--json")
+        find_args = ("find", "MiniMax-H3 reference KV Ulysses", "--limit", "1",
+                     "--no-external", "--json")
+        inventory, = cli(*collect)["items"]
+        assert inventory["requires_decision"] and inventory["revision"] == revision
+        assert "read_args" not in inventory
+        assert all(ref not in h.get("read_args", []) for h in cli(*find_args)["items"])
+        read = ("read", ref, "--revision", revision, "--layer", "L3")
+        cli(*read, denial=b"decision query")
+        target = Path(workspace) / "target.json"
+        facts = dict(model="MiniMax-H3", engine_version="0.30.0", hardware="910B3",
+                     dtype="BF16", backend="ascend", workload="4-images")
+        target.write_text(json.dumps(facts), encoding="utf-8")
+        action = ("--purpose", "action", "--conditions", str(target))
+        hit, = cli(*find_args, *action)["items"]
+        method = verify(hit, "action", "audit-shards")
+        context, = cli(*collect, *action)["contexts"]
+        assert verify(context, "action", "audit-shards") == method
+        for purpose in ("effect", "quality"):
+            denied = cli(*collect, "--purpose", purpose, "--conditions", str(target))
+            assert not denied["items"] and not denied["contexts"]
+
+        # Changing the facts file after Find must not retarget its pinned Read.
+        facts["engine_version"] = "0.28.0"
+        target.write_text(json.dumps(facts), encoding="utf-8")
+        assert verify(cli(*hit["read_args"]), "action", "audit-shards") == method
+        observed, = cli(*collect, "--purpose", "observation", "--conditions", str(target),
+                        allow_number=True)["contexts"]
+        verify(observed, "observation", "kv-028-4img")
+        assert "15.80%" in observed["content"] and "One request" in observed["content"]
+        history = cli(*read, "--history", allow_number=True)
+        assert history["status"] == "delivered" and history["revision"] == revision
+        assert history["bodies"][0]["text"].encode() == original
+        assert history["receipt"]["body_bytes"] == len(original)
+        assert history["receipt"]["delivered"][0]["sha256"] == digest
+
+
 checkout = os.environ.get("INFERRSI_CHECKOUT_RESOURCES")
 atomic_release = len(sys.argv) == 3 and sys.argv[1] == "--atomic-generation"
 if atomic_release:
@@ -1257,12 +1441,14 @@ if atomic_release:
     atomic = InstalledGeneration(package / "_atomic", expected=expected)
     assert atomic.catalog and atomic.release_pinned
     assert (package / RELEASE_INTAKE_PIN).read_bytes() == f"{expected}\n".encode("ascii")
+    check_installed_record(package, expected)
     for legacy in ("knowledge/data/skill_library", "data/skill_library"):
         assert not (package / legacy).exists(), legacy
     env = dict(os.environ, INFERRSI_KNOWLEDGE_GENERATION=expected)
     argv = [sys.executable, "-I", "-m", "inferrsi"]
     collected = subprocess.check_output(
-        [*argv, "collect", "--limit", "1", "--json"], env=env, text=True, encoding="utf-8",
+        [*argv, "knowledge", "read", "--limit", "1", "--json"],
+        env=env, text=True, encoding="utf-8",
     )
     result = json.loads(collected)
     assert result["knowledge_generation"] == expected
@@ -1275,7 +1461,7 @@ if atomic_release:
     assert material["knowledge_generation"] == expected and material["receipt"] == item["receipt"]
     ceiling_ref = "checkout:performance-ceiling-analysis"
     ceiling_collect = json.loads(subprocess.check_output(
-        [*argv, "collect", "--id", ceiling_ref, "--limit", "1", "--json"],
+        [*argv, "knowledge", "read", "--id", ceiling_ref, "--limit", "1", "--json"],
         env=env, text=True, encoding="utf-8",
     ))
     assert ceiling_collect["knowledge_generation"] == expected
@@ -1339,7 +1525,7 @@ if atomic_release:
         "backend": "cuda",
     }
     bw_collect = json.loads(subprocess.check_output(
-        [*argv, "collect", "--id", bw_ref, "--limit", "1", "--json"],
+        [*argv, "knowledge", "read", "--id", bw_ref, "--limit", "1", "--json"],
         env=env, text=True, encoding="utf-8",
     ))
     assert bw_collect["knowledge_generation"] == expected
@@ -1406,7 +1592,7 @@ if atomic_release:
         "backend": "cuda",
     }
     moe_collect = json.loads(subprocess.check_output(
-        [*argv, "collect", "--id", moe_ref, "--limit", "1", "--json"],
+        [*argv, "knowledge", "read", "--id", moe_ref, "--limit", "1", "--json"],
         env=env, text=True, encoding="utf-8",
     ))
     assert moe_collect["knowledge_generation"] == expected

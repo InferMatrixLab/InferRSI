@@ -8,8 +8,17 @@ The RFC's completion and campaign acceptance remain separate owner decisions.
 
 Retain implementation, necessary tests, goals, conclusions, limitations, key
 metrics, effective configuration, input/validator identities, a complete trial
-index and verification entry points. Start from [the bundle template](../../evidence/_template/README.md).
+index and verification entry points. Start from [the bundle template](../../trace/evidence/_template/README.md).
 Small test fixtures stay only when their consumers and necessity are clear.
+
+Current bundles live under `trace/evidence/<campaign-id>/`. For a replay pinned
+to an earlier revision, use the paths and tools from that revision. Historical
+manifests and validators may refer to `evidence/<campaign-id>/` at the repository
+root. Keep those frozen references intact. In this checkout, translate the old
+archive prefix in retained Skills, the Knowledge guide and the reference and
+search-space matrices. For example, `evidence/drama3-b300-scale150/` maps to
+[the same Drama3 bundle](../../trace/evidence/drama3-b300-scale150/).
+The `inferrsi evidence` command and session-local output paths stay the same.
 
 Archive per-request results, per-sample scores, profiler output, logs, media,
 complete source inventories and generated process reports outside Git. Classify
@@ -30,7 +39,7 @@ local artifact path. Do not copy URL/hash/bytes/owner into inventory entries.
 The offline inventory rejects such duplicate `external_assets` metadata.
 
 New documents use **schema_version 2**, illustrated by
-[artifacts.example.json](../../evidence/_template/results/artifacts.example.json).
+[artifacts.example.json](../../trace/evidence/_template/results/artifacts.example.json).
 Replace placeholders with measured values, including integer byte/file counts.
 The executable format contract is `normalize_manifest` in
 [tools/evidence/evidence_archives.py](../../tools/evidence/evidence_archives.py).
@@ -74,17 +83,17 @@ From the repository root (replace angle-bracket placeholders):
 
 ```bash
 # Offline metadata only. Never downloads or certifies content.
-python tools/evidence/verify_evidence_archive.py evidence/<campaign-id>/results/artifacts.json
+python tools/evidence/verify_evidence_archive.py trace/evidence/<campaign-id>/results/artifacts.json
 python tools/evidence/validate_evidence.py
 
 # Explicit network operation, bounded bytes/hash/member verification.
-python tools/evidence/verify_evidence_archive.py evidence/<campaign-id>/results/artifacts.json --download
+python tools/evidence/verify_evidence_archive.py trace/evidence/<campaign-id>/results/artifacts.json --download
 
 # Controlled storage: retrieve through its authorized client, then verify offline.
-python tools/evidence/verify_evidence_archive.py evidence/<campaign-id>/results/artifacts.json --archive <local-archive>
+python tools/evidence/verify_evidence_archive.py trace/evidence/<campaign-id>/results/artifacts.json --archive <local-archive>
 
 # Separately run the reviewed, pinned replay command from the manifest, then:
-python tools/evidence/verify_evidence_archive.py evidence/<campaign-id>/results/artifacts.json \
+python tools/evidence/verify_evidence_archive.py trace/evidence/<campaign-id>/results/artifacts.json \
   --archive <local-archive> --recomputed <new-output-directory>
 ```
 
@@ -114,7 +123,7 @@ their own identity and explicit limits, never overwrite frozen originals.
 
 ## R6 reporting and exceptions
 
-Existing R6 thresholds remain report-only: 512 KiB per `evidence/` file and
+Existing R6 thresholds remain report-only: 512 KiB per `trace/evidence/` file and
 2 MiB net evidence growth per PR. This change adds no blocking size gate.
 Reconsideration remains on or after 2026-12-02 under the existing decision.
 
@@ -133,7 +142,7 @@ an authorized local archive for those and report that compatibility gap. The
 view does not claim remote availability. Added/deleted/net byte reporting
 remains in #328's follow-up scope.
 
-Use [the exception record](../../evidence/_template/plan/storage-exception.md) when
+Use [the exception record](../../trace/evidence/_template/plan/storage-exception.md) when
 a specific oversized artifact must stay in Git. Record purpose, consumers,
 externalization obstacle, byte count, maintenance owner and explicit maintainer
 agreement. An exception record does not create automatic enforcement.
@@ -158,8 +167,8 @@ closes the parent RFC.
 
 ### Scoped legacy record projections
 
-The [H3 four-device bundle](../../evidence/h3-ref2va-910c-4logical-20261101-297/README.md)
-and [Qwen3.8 bundle](../../evidence/qwen38-h20-fp8-single-request-vllm032/README.md)
+The [H3 four-device bundle](../../trace/evidence/h3-ref2va-910c-4logical-20261101-297/README.md)
+and [Qwen3.8 bundle](../../trace/evidence/qwen38-h20-fp8-single-request-vllm032/README.md)
 use v2 for their explicitly requested cleanup. Their full originals, including
 superseded cumulative checkpoints and repeated diagnostic code, remain in the
 archives. This is not blanket authorization to migrate other frozen campaigns.

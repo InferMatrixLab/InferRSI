@@ -97,6 +97,46 @@ def test_service_dashboard_keeps_reference_epochs_separate_and_missing_values_un
     assert pending["service_attempt"]["elapsed_seconds"] is None
 
 
+@pytest.mark.parametrize(
+    ("mode", "labels", "counts", "timestamp"),
+    [
+        ("service", ["measure", "quality"],
+         {"measurement": 1, "quality_validation": 1}, "1970-01-01T00:00:01+00:00"),
+        ("service", ["warmup-001", "measure-001", "measure-002", "quality", "parent-measure-001"],
+         {"measurement": 2, "quality_validation": 1}, "1970-01-01T00:00:03+00:00"),
+        ("sequential", ["quality-candidate", "measurement-001-candidate",
+                        "parent-quality-baseline", "parent-measurement-001-baseline"],
+         {"measurement": 1, "quality_validation": 1}, "1970-01-01T00:00:02+00:00"),
+        ("sequential", ["quality-baseline", "quality-candidate", "measurement-001-candidate",
+                        "measurement-001-baseline"],
+         {"measurement": 2, "quality_validation": 2}, "1970-01-01T00:00:04+00:00"),
+        ("service", ["screening-001", "measure_custom", "measure-1x", "quality-rejected",
+                     "quality-001", "candidate-quality-baseline", "measurement-001-other",
+                     "measurement-x-candidate"], {}, None),
+    ],
+    ids=["exact", "indexed", "candidate-with-refresh", "both-sides", "unrelated"],
+)
+def test_service_dashboard_groups_and_timestamps(mode, labels, counts, timestamp):
+    steps = [{"id": label, "status": "completed", "ended_at": i}
+             for i, label in enumerate(labels, start=1)]
+    attempt = {"attempt_id": "attempt-1", "kind": "round", "round_number": 1,
+               "execution": {"steps": steps, "measurements": {"values": {"latency": 7}}}}
+    view = service_dashboard_view({
+        f"{mode}_optimization": {"accepted_attempt_ids": [], "attempts": [attempt]},
+        "attempt_knowledge": {},
+    })
+    row, = view["candidates"]
+    workflow = row["run_workflow"]
+    assert [node["label"] for node in workflow["nodes"]] == labels
+    assert [event["phase"] for event in row["events"]] == labels
+    assert [event["phase"] for event in row["events"] if event["stage"] == "validation"] == [
+        label for label in labels if label.startswith(("quality", "parent-quality"))
+    ]
+    assert {g["kind"]: g["completed"] for g in workflow["groups"]} == counts
+    point, = view["experiments"]["points"]
+    assert point["timestamp"] == timestamp
+
+
 def test_dashboard_projects_recorded_measurements_for_managed_and_service_rounds():
     fields = {"metric_and_scope": "batch RTF", "limiting_dependency": "input pacing",
               "evidence": "trace /private/trace.json", "upper_bound": "2 ms",
@@ -777,7 +817,7 @@ def test_profile_first_round_chart_uses_paired_speedup(tmp_path):
     assert chart["references"][0]["value"] == 200
     page = write_dashboard(tmp_path).read_text(encoding="utf-8")
     assert 'id="baseline-title"' in page and 'id="temporal-chart"' not in page
-    assert page.count("<svg") == 1
+    assert page.split('id="native-evidence"', 1)[1].count("<svg") == 1
 
 
 @pytest.mark.parametrize("gain,target", [
@@ -852,7 +892,8 @@ def test_dashboard_can_be_regenerated(tmp_path):
 def test_performance_charts_precede_story_and_candidate_details(tmp_path):
     write_json(tmp_path / "run.lock.json", {})
     html = write_dashboard(tmp_path).read_text(encoding="utf-8")
-    main = html.split("<main>", 1)[1].split("</main>", 1)[0]
+    native = html.split('id="native-evidence"', 1)[1]
+    main = native.split("<main>", 1)[1].split("</main>", 1)[0]
     sections = ["Performance trend · all candidates",
                 "Results and stages over time · all candidates", "Optimization story",
                 "Candidate details"]

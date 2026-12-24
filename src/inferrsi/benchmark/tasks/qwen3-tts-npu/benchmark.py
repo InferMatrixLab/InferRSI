@@ -18,6 +18,7 @@ import sys
 import time
 import urllib.request
 import wave
+from fractions import Fraction
 from pathlib import Path
 
 TASK_FILES = (
@@ -179,6 +180,10 @@ class _DeadlineHandler(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
         return super().do_open(connection, request, **kwargs)
 
 
+def _natural_completion(event):
+    return event.get("finish_reason") == "stop"
+
+
 def _request(endpoint, payload, output, request_id, timeout):
     """One attempt, including failed partial audio. SSE chunks may split PCM samples."""
     started = time.perf_counter()
@@ -222,7 +227,7 @@ def _request(endpoint, payload, output, request_id, timeout):
                         record["ttfa_seconds"] = elapsed
                     record["chunks"].append({"seconds": elapsed, "bytes": len(block)})
                 elif kind == "speech.audio.done":
-                    if event.get("finish_reason") in {"length", "abort", "error", "cancelled"}:
+                    if not _natural_completion(event):
                         raise ValueError("Unsuccessful generation termination")
                     record["terminal"] = event
                 else:
@@ -321,7 +326,66 @@ def collect(prepared, output, *, endpoint, model, timeout):
     return records
 
 
-def _verify_trial(directory, policy, workload, policy_hash):
+class _TimingError(ValueError):
+    """Safe diagnostic using the trial side, cohort, request ID and field names."""
+
+
+def _verify_timing(row, pcm_bytes, side):
+    request = f"{side} {row['id']}"
+    elapsed = row.get("elapsed_seconds")
+    if type(elapsed) not in (int, float) or not 0 < elapsed <= sys.float_info.max:
+        raise _TimingError(f"{request}: invalid elapsed_seconds")
+    chunks = row.get("chunks")
+    if not isinstance(chunks, list) or not chunks:
+        raise _TimingError(f"{request}: missing or invalid chunks")
+    total = 0
+    previous = 0
+    first_sample = None
+    for index, chunk in enumerate(chunks):
+        if not isinstance(chunk, dict):
+            raise _TimingError(f"{request}: invalid chunks[{index}]")
+        size = chunk.get("bytes")
+        seconds = chunk.get("seconds")
+        if type(size) is not int or size < 0:
+            raise _TimingError(f"{request}: invalid chunks[{index}].bytes")
+        if type(seconds) not in (int, float) or not previous <= seconds <= elapsed:
+            raise _TimingError(f"{request}: invalid chunks[{index}].seconds")
+        previous = seconds
+        total += size
+        if first_sample is None and total >= 2:
+            first_sample = seconds
+    if total != pcm_bytes:
+        raise _TimingError(f"{request}: chunks byte total differs from PCM length")
+    # The collector records the same clock reading in both fields, even for split PCM16.
+    ttfa = row.get("ttfa_seconds")
+    if ttfa != first_sample or not positive(ttfa):
+        raise _TimingError(f"{request}: ttfa_seconds inconsistent with first sample in chunks")
+
+
+def _verify_cohort_timing(cohort, side):
+    # The timed pool starts after warmups and runs at most this many requests at once.
+    concurrency = cohort["concurrency"]
+    label = f"{side} concurrency {concurrency}"
+    wall = cohort.get("wall_seconds")
+    if type(wall) not in (int, float) or not 0 < wall <= sys.float_info.max:
+        raise _TimingError(f"{label}: invalid wall_seconds")
+    requests = cohort["requests"]
+    for row in requests:
+        if row["elapsed_seconds"] > wall:
+            raise _TimingError(f"{label}: {row['id']} elapsed_seconds exceeds wall_seconds")
+    capacity = concurrency * wall
+    if not 0 < capacity <= sys.float_info.max:
+        raise _TimingError(f"{label}: invalid concurrency * wall_seconds")
+    try:
+        total = math.fsum(row["elapsed_seconds"] for row in requests)
+    except OverflowError as error:
+        raise _TimingError(f"{label}: sum(elapsed_seconds) overflow") from error
+    # Allow one ULP at the capacity for independent rounding, e.g. fsum([0.1]*3) vs 0.3.
+    if not math.isfinite(total) or total > math.nextafter(capacity, math.inf):
+        raise _TimingError(f"{label}: sum(elapsed_seconds) exceeds concurrency * wall_seconds")
+
+
+def _verify_trial(directory, policy, workload, policy_hash, *, side):
     document = read(Path(directory) / "result.json")
     if document["policy_sha256"] != policy_hash or document["status"] != "collected":
         raise ValueError("Trial is incomplete or belongs to another prepared evaluation")
@@ -363,29 +427,27 @@ def _verify_trial(directory, policy, workload, policy_hash):
                     or sha(pcm) != row["pcm_sha256"]
                     or len(pcm) != row["pcm_bytes"]
                     or len(pcm) / 48000 != row["audio_seconds"]
-                    or not positive(row["elapsed_seconds"])
-                    or not positive(row["ttfa_seconds"])
-                    or row["ttfa_seconds"] > row["elapsed_seconds"]
                     or not isinstance(row["terminal"], dict)
                     or row["terminal"].get("type") != "speech.audio.done"
-                    or row["terminal"].get("finish_reason")
-                    in {"length", "abort", "error", "cancelled"}
+                    or not _natural_completion(row["terminal"])
                 ):
                     raise ValueError("Missing or inconsistent retained audio/timing evidence")
                 samples = array.array("h", pcm)
                 if sys.byteorder != "little":
                     samples.byteswap()
-                if min(samples) == max(samples) or sum(c["bytes"] for c in row["chunks"]) != len(
-                    pcm
-                ):
-                    raise ValueError("Constant audio or inconsistent chunk evidence")
+                if min(samples) == max(samples):
+                    raise ValueError("Constant audio")
+                _verify_timing(row, len(pcm), side)
                 retained[row["id"]] = row
-        if (
-            not positive(cohort["wall_seconds"])
-            or summarize(cohort["requests"], cohort["wall_seconds"]) != cohort["metrics"]
-        ):
+        _verify_cohort_timing(cohort, side)
+        if summarize(cohort["requests"], cohort["wall_seconds"]) != cohort["metrics"]:
             raise ValueError("Metrics do not match retained requests")
     return document, retained
+
+
+def _exceeds(value, limit):
+    """Allow roundoff only at an inclusive floating-point boundary."""
+    return value > limit and not math.isclose(value, limit, rel_tol=1e-12)
 
 
 def assess(prepared, baseline, candidate, quality):
@@ -401,8 +463,8 @@ def assess(prepared, baseline, candidate, quality):
     try:
         policy, workload, policy_hash = load_prepared(prepared)
         result["policy_sha256"] = policy_hash
-        before, base_rows = _verify_trial(baseline, policy, workload, policy_hash)
-        after, cand_rows = _verify_trial(candidate, policy, workload, policy_hash)
+        before, base_rows = _verify_trial(baseline, policy, workload, policy_hash, side="baseline")
+        after, cand_rows = _verify_trial(candidate, policy, workload, policy_hash, side="candidate")
         if before["model"] != after["model"]:
             raise ValueError("Served model identities differ")
         scores = read(quality)
@@ -428,14 +490,19 @@ def assess(prepared, baseline, candidate, quality):
                     raise ValueError("Invalid audio score")
         failed = []
         gates = policy["gates"]
+        # The format is fixed, so the duration ratio is exactly the PCM byte ratio.
+        duration_limit = Fraction(str(gates["max_duration_change_pct"])) / 100
         for request_id, base in base_rows.items():
             cand = cand_rows[request_id]
             bs, cs = by_side["baseline"][request_id], by_side["candidate"][request_id]
+            max_error = bs["error_rate"] + gates["max_error_rate_increase"]
+            min_similarity = bs["speaker_similarity"] - gates["max_speaker_drop"]
+            byte_delta = abs(cand["pcm_bytes"] - base["pcm_bytes"])
             if (
-                cs["error_rate"] > bs["error_rate"] + gates["max_error_rate_increase"]
-                or cs["speaker_similarity"] < bs["speaker_similarity"] - gates["max_speaker_drop"]
-                or abs(cand["audio_seconds"] / base["audio_seconds"] - 1) * 100
-                > gates["max_duration_change_pct"]
+                _exceeds(cs["error_rate"], max_error)
+                or _exceeds(min_similarity, cs["speaker_similarity"])
+                or byte_delta * duration_limit.denominator
+                > base["pcm_bytes"] * duration_limit.numerator
             ):
                 failed.append("Audio quality/duration gate failed for " + request_id)
         for bc, cc in zip(before["cohorts"], after["cohorts"]):
@@ -450,18 +517,26 @@ def assess(prepared, baseline, candidate, quality):
                 }
             )
             gain = (1 - cm["rtf"] / bm["rtf"]) * 100
-            if gain <= 0 or gain < gates["min_improvement_pct"]:
-                failed.append("RTF gain gate failed at concurrency " + str(bc["concurrency"]))
-            if cm["ttfa_median_ms"] > bm["ttfa_median_ms"] * (
-                1 + gates["max_ttfa_regression_pct"] / 100
+            minimum = gates["min_improvement_pct"]
+            # Subtracting a ratio near 1 can lose precision for small gains.
+            # Below a target of 1e-12 percentage points, any positive gain passes.
+            if gain <= 0 or (
+                gain < minimum and not math.isclose(gain, minimum, rel_tol=1e-12, abs_tol=1e-12)
             ):
+                failed.append("RTF gain gate failed at concurrency " + str(bc["concurrency"]))
+            max_ttfa = bm["ttfa_median_ms"] * (1 + gates["max_ttfa_regression_pct"] / 100)
+            if _exceeds(cm["ttfa_median_ms"], max_ttfa):
                 failed.append("First-audio gate failed at concurrency " + str(bc["concurrency"]))
         result.update(verdict="FAIL" if failed else "PASS", reasons=failed)
         if not failed:
             result["speedup"] = math.exp(
                 statistics.mean(math.log(c["observed_speedup"]) for c in result["cases"])
             )
-    except (OSError, ValueError, KeyError, TypeError, wave.Error, ZeroDivisionError) as error:
+    except _TimingError as error:
+        result["reasons"].append(str(error))
+    except (
+        OSError, ValueError, KeyError, TypeError, wave.Error, EOFError, ZeroDivisionError
+    ) as error:
         result["reasons"].append(type(error).__name__ + ": incomplete or inconsistent evidence")
     return result
 

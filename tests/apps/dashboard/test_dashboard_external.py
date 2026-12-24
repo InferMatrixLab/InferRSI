@@ -5,6 +5,7 @@ import pytest
 
 from inferrsi.apps.views.dashboard import dashboard_snapshot
 from inferrsi.apps.views.dashboard_data import _environment_signature, load_dashboard
+from tests.apps.test_optimization_trace import trace_document, write_trace
 
 
 def assemble(root, record):
@@ -203,6 +204,29 @@ def test_external_record_cannot_override_a_native_run(tmp_path):
     row = load_dashboard(tmp_path)["candidates"][0]
     assert not row["external"]
     assert row["artifacts"]["external_record"]["missing_reason"] == "conflicting_run"
+
+
+@pytest.mark.parametrize("trace", ["present", "absent", "wrong_run"])
+def test_external_artifacts_keep_only_a_present_candidate_trace(tmp_path, trace):
+    assemble(tmp_path, record())
+    path = tmp_path / "candidates/example/candidate.json"
+    candidate = json.loads(path.read_text())
+    if trace != "absent":
+        document = dict(trace_document(), campaign_id="example", candidate_id="example")
+        if trace == "wrong_run":
+            document["run_id"] = "native-run"
+        digest = write_trace(tmp_path / "trace.json", document)
+        candidate["optimization_trace_ref"] = {"path": "trace.json", "sha256": digest}
+        path.write_text(json.dumps(candidate))
+
+    row = load_dashboard(tmp_path)["candidates"][0]
+    refs = row["artifacts"]
+    expected = {"candidate_metadata", "external_record", "external_source_0"}
+    if trace == "present":
+        expected.add("optimization_trace")
+        assert refs["optimization_trace"]["state"] == "present"
+        assert refs["optimization_trace"]["sha256"] == candidate["optimization_trace_ref"]["sha256"]
+    assert set(refs) == expected
 
 
 def test_collector_freshness_is_independent_of_dashboard_connection(tmp_path):

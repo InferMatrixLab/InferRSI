@@ -155,12 +155,22 @@ def _indexed_directories(root: Path) -> dict[str, Path] | None:
 
 
 def skill_registrations(root: Path) -> dict[str, tuple[Path, str | None]]:
-    """Resolve each skill's directory and declared backend without reading its body."""
+    """Resolve reviewed registrations and any new owners in a source checkout."""
+    from ._skill_owners import _documents
+
+    return _registrations(root, _documents, inventory=True)
+
+
+def _registrations(root: Path, discover, *, inventory: bool) -> dict[str, tuple[Path, str | None]]:
+    from ._skill_owners import checkout_project, checkout_registrations
+
     root = root.resolve()
     if not root.is_dir():
         raise ValueError(f"Skill root is not a directory: {root}")
     indexed = _indexed_skills(root)
     if indexed is not None:
+        if checkout_project(root) is not None:
+            return checkout_registrations(root, indexed, discover(root), inventory=inventory)
         return indexed
     return {
         path.parent.name: (_directory(root, path.parent.name, path.parent.name), None)
@@ -169,20 +179,27 @@ def skill_registrations(root: Path) -> dict[str, tuple[Path, str | None]]:
 
 
 def skill_directories(root: Path) -> dict[str, Path]:
-    """Resolve registered skill locations without reading instruction bodies."""
+    """Resolve registered skill locations."""
     return {name: directory for name, (directory, _) in skill_registrations(root).items()}
 
 
 def skill_directory(root: Path, name: str) -> Path:
     """Resolve one named skill in an indexed library or a legacy flat root."""
+    return _resolve_directory(root, name, skill_registrations)
+
+
+def _resolve_directory(root: Path, name: str, registrations) -> Path:
     _skill_name(name)
     root = root.resolve()
     indexed = _indexed_directories(root)
     if indexed is None:
         return _directory(root, name, name)
-    if name not in indexed:
+    if name in indexed:
+        return indexed[name]
+    expanded = registrations(root)
+    if name not in expanded:
         raise ValueError(f"Unknown skill: {name}")
-    return indexed[name]
+    return expanded[name][0]
 
 
 def _entry(directory: Path, filename: str) -> Path:
@@ -383,8 +400,18 @@ def _reference_path(root: Path, directory: Path, reference: str) -> Path:
     """Resolve a reference already declared by this owner."""
     if "\\" in reference or Path(reference).is_absolute():
         raise ValueError("Reference must use a relative POSIX path")
+    resolved_root = root.resolve()
     path = (directory / reference).resolve()
-    if not path.is_relative_to(root.resolve()):
+    if os.name == "nt" and path.drive.startswith("\\\\?\\") and ".." in path.parts:
+        # Python 3.10 can leave leading parent steps literal on extended Windows paths.
+        base = directory.resolve()
+        parts = Path(reference).parts
+        while parts and parts[0] == "..":
+            base, parts = base.parent, parts[1:]
+            if not base.is_relative_to(resolved_root):
+                raise ValueError("Reference must stay inside the skills root")
+        path = base.joinpath(*parts).resolve()
+    if not path.is_relative_to(resolved_root):
         raise ValueError("Reference must stay inside the skills root")
     if not path.is_file():
         raise ValueError(f"Missing skill reference: {reference}")

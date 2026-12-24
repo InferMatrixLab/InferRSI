@@ -1,0 +1,71 @@
+{
+  "id": "vllm-omni-qwen-image-npu-v1",
+  "backend": "ascend",
+  "devices": 1,
+  "model": "Qwen/Qwen-Image-2.1-Turbo",
+  "dtype": "bfloat16",
+  "repository": "https://github.com/Bounty-hunter/vllm-omni",
+  "branch": "baseline/qwen-image-2.1-turbo-basic-1024",
+  "revision": "7b509700456d6e58bd5bebd61dd150de287458ba",
+  "entrypoint": "tests/e2e/accuracy/qwen_image_21/run_ci.sh",
+  "scope": "vllm_omni/",
+  "max_rounds": 8,
+  "sigmas": [
+    1.0,
+    0.978453,
+    0.95418,
+    0.926626,
+    0.89508,
+    0.845148,
+    0.704534,
+    0.414568
+  ],
+  "case": {
+    "prompt": "A ceramic teapot on a wooden table, warm natural window light, detailed photograph.",
+    "width": 1024,
+    "height": 1024,
+    "seed": 42
+  },
+  "measurement": {
+    "metric": "latency_median_s",
+    "direction": "minimize",
+    "workload": "HTTP /v1/images/generations, 1024x1024, concurrency 1, 8 native steps",
+    "warmups": 2,
+    "requests": 6,
+    "min_reduction_pct": 50
+  },
+  "quality": {
+    "min_ssim": 0.99,
+    "min_psnr_db": 40
+  },
+  "reference_files": [
+    "receipt.json",
+    "pytest.xml",
+    "performance/server.json",
+    "performance/protocol.json",
+    "performance/summary.json",
+    "performance/prompts.json",
+    "performance/warmup.json",
+    "performance/manifest.json",
+    "accuracy/native/server.json",
+    "accuracy/accuracy.json",
+    "accuracy/reference/reference.json"
+  ],
+  "model_revision": "fc13ba1986fcb905854dc8de2f52eee395f49b5b",
+  "model_sha256": {
+    "model_index.json": "97e2febeb19d93cb41fa44807cde8bd42757950b5dffeacdb0331fb2d390cf20",
+    "scheduler/scheduler_config.json": "16c948c71f9152a34cce6e3a2f309e97ad2dca32beecbe5e2fd3a7925b7eb4bb",
+    "transformer/config.json": "2c567038ca190824728844b8d06d94ae02360e668707afd9734e789a7eb58ce3",
+    "text_encoder/config.json": "89050cba6b66c4f68f52305b54fc37efe28d95232246b94aa8dc0cfa36f3b734",
+    "vae/config.json": "42bfdec412459bbb7bc38a0617ab70edcfc873f84ec47e0c7d01c53ba09885a5",
+    "processor/tokenizer.json": "be75606093db2094d7cd20f3c2f385c212750648bd6ea4fb2bf507a6a4c55506",
+    "processor/tokenizer_config.json": "fd42a0b35a8d13cd473e88e310b50cbf1bccaa9eb60ed0fd873af5f8f0c59307",
+    "processor/processor_config.json": "14932921ca485d458a04dafd8069fbb0a4505622a48208d19ed247115801385b",
+    "text_encoder/model.safetensors": "a1eee8233f3063466dd3b06e857b0a2cf13a77c543908374771d51a546beb2e0",
+    "processor/chat_template.jinja": "3636d0f0bd6bef02654cdffdc447b79cb2cef8ab02cc75267345946291a489e4",
+    "vae/diffusion_pytorch_model.safetensors": "71879ffd5321e6d10c3c87513e2b474b1252efa7f3dec2969214a9bf06a6dd5c",
+    "transformer/diffusion_pytorch_model.safetensors.index.json": "17987f6623b1c814d0ef55a137d99142b7b3b040eb1bf241b5575dd35af803a2",
+    "transformer/diffusion_pytorch_model-00001-of-00002.safetensors": "6cccd922767f01694461bdcf1f34ea7b771f3442e4d5e338ea9aa55277431cc0",
+    "transformer/diffusion_pytorch_model-00002-of-00002.safetensors": "69f53ebb063d2f606bdaff7e22e0e2144f28d978d73dc75e6e4293fc5982eab5"
+  }
+}

@@ -10,6 +10,7 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration, filesystem_root
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.historical_records import restore_skill_pins
 from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
@@ -44,6 +45,10 @@ def installed_skills(tmp_path_factory):
             descriptor = ATOMS / atom_name
             raw = stage_library_atom(descriptor, author, pinned)
             assert digest(raw) == old["resources"][path]
+    restore_skill_pins(
+        author, pinned, RELEASE["source_commit"],
+        "13494c79178d9782ca7d1ee34bcfe58da3d48621bb45d199fd6524dcb4af1474",
+    )
     target = root / "installed"
     seal = build_generation(
         author, target, permits=allow, source_roots={RELEASE["source_commit"]: pinned},

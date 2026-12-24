@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from tests.repository.test_ci_pytest_reports import _bash
-from tests.repository.test_doc_navigation import commit, git
+from tests.repository.test_doc_navigation import commit, git, merge_context
 from tests.repository.test_doc_navigation import repo as repo
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -77,7 +77,8 @@ def test_reference_result_and_new_doc_finding(repo, tmp_path, closing):
     git(repo, "merge", "--no-ff", "-qm", "fixture", "topic")
     marker = tmp_path / "output"
     env = dict(os.environ, PR_BASE_SHA=base, PR_HEAD_SHA=head,
-               GITHUB_OUTPUT=marker.as_posix(), RUNNER_TEMP=tmp_path.as_posix())
+               GITHUB_OUTPUT=marker.as_posix(), RUNNER_TEMP=tmp_path.as_posix(),
+               **merge_context(git(repo, "rev-parse", "HEAD")))
     body = "Closes #1" if closing else "No reference"
     result = shell(refs, repo, dict(env, PR_BODY=body, GITHUB_API_URL="https://example.invalid",
                                     GITHUB_REPOSITORY="owner/test"))
@@ -95,6 +96,33 @@ def test_reference_result_and_new_doc_finding(repo, tmp_path, closing):
     result = shell(docs, repo, dict(env, PR_HEAD_SHA=base))
     assert result.returncode == 2 and not marker.read_text()
     assert "expected ordered event parents" in (tmp_path / "navigation.txt").read_text()
+
+
+def test_ready_summary_distinguishes_the_merge_from_the_unchecked_event_base(repo, tmp_path):
+    event_base = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-qb", "topic")
+    head = commit(repo, **{"README.md": "[guide](target.md#before)"})
+    git(repo, "checkout", "-q", "main")
+    base = commit(repo, **{"target.md": "## After"})
+    git(repo, "merge", "-q", "--no-edit", "topic")
+    merge = git(repo, "rev-parse", "HEAD")
+    marker = tmp_path / "output"
+    env = dict(os.environ, PR_BASE_SHA=event_base, PR_HEAD_SHA=head,
+               GITHUB_OUTPUT=marker.as_posix(), RUNNER_TEMP=tmp_path.as_posix(),
+               **merge_context(merge))
+    docs = JOB["steps"][2]
+    result = shell(docs, repo, env)
+    assert result.returncode == 2 and not marker.exists()
+    report, log = summarize(tmp_path, "failure", "")
+    assert "incomplete" in report and "::warning::" in log and "New: 0" not in report
+
+    git(repo, "update-ref", "refs/remotes/pull/42/merge", merge)
+    result = shell(docs, repo, env)
+    assert result.returncode == 0 and marker.read_text().strip() == "complete=true"
+    report, log = summarize(tmp_path, "success", "true")
+    assert not log and "Documentation navigation (complete)" in report
+    assert f"first parent {base}" in report and f"Event base {event_base} was not checked" in report
+    assert "target.md#before" in report and "New: 1" in report
 
 
 @pytest.mark.parametrize(("outcome", "marker"), [

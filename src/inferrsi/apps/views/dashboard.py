@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import re
-import tempfile
 from importlib.resources import files
 from pathlib import Path
 
 from inferrsi.harness.records.evidence import inside, sanitized_text
 
+from ..storage._staging import ensure_output_parent, staged
 from .attempt_html import render_attempt
 from .dashboard_data import _number, load_dashboard
 from .dashboard_timeline import temporal_chart
@@ -307,8 +306,16 @@ def _translations(path: Path | None) -> dict:
 
 
 def dashboard_snapshot(source: Path, translations: Path | None = None) -> dict:
-    """Read one view and its charts from the currently recorded evidence."""
+    """Build the primary review and native evidence for the same dashboard refresh."""
+    from .case_trace import native_review
+
     source = Path(source).resolve()
+    snapshot = _evidence_snapshot(source, translations)
+    snapshot["case_review"] = native_review(source, snapshot["data"])
+    return snapshot
+
+
+def _evidence_snapshot(source: Path, translations: Path | None) -> dict:
     view = load_dashboard(source)
     if "sequential_optimization" in view or "service_optimization" in view:
         from .dashboard_service import service_dashboard_view
@@ -351,6 +358,11 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
     """Render a snapshot; only the local live view enables same-origin requests."""
     if "fixed_attempt" in snapshot["data"]:
         return render_attempt(snapshot["data"]["fixed_attempt"], title="fixed attempt Dashboard")
+    primary = ""
+    if "case_review" in snapshot:
+        from .trace_review import primary_panel
+
+        primary = primary_panel(snapshot["case_review"], live=live)
     view = {**snapshot["data"], "live": live}
     payload = json.dumps(view, ensure_ascii=False, allow_nan=False)
     # The JSON data block cannot terminate its script element or create markup.
@@ -376,14 +388,14 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
         "apps", "views", "knowledge_view.html").read_text(encoding="utf-8"),
                     "__DASHBOARD_OVERVIEW__": files("inferrsi").joinpath(
                         "apps", "views", "overview_view.html").read_text(encoding="utf-8"),
-                    "__DASHBOARD_DATA__": payload,
+                    "__DASHBOARD_PRIMARY__": primary, "__DASHBOARD_DATA__": payload,
                     "__DASHBOARD_CHART__": "" if sequential else chart,
                     "__DASHBOARD_TEMPORAL__": snapshot.get("temporal", ""),
                     "__DASHBOARD_FALLBACK__": fallback, "__DASHBOARD_REFRESH__": refresh,
                     "__DASHBOARD_EXPERIMENTS__": files("inferrsi").joinpath(
                         "apps", "views", "experiment_view.html").read_text(encoding="utf-8")}
     return re.sub(
-        r"__DASHBOARD_(?:DATA|CHART|TEMPORAL|FALLBACK|REFRESH|EXPERIMENTS|KNOWLEDGE|OVERVIEW|"
+        r"__DASHBOARD_(?:PRIMARY|DATA|CHART|TEMPORAL|FALLBACK|REFRESH|EXPERIMENTS|KNOWLEDGE|OVERVIEW|"
         r"ROUND_DECISIONS)__",
         lambda match: replacements[match.group()],
         template,
@@ -408,7 +420,7 @@ def write_attempt_document(view: dict, destination: Path, *, kind: str) -> Path:
 
 
 def _write_view_document(output: Path, document: str, *, generator: str) -> Path:
-    output.parent.mkdir(parents=True, exist_ok=True)
+    ensure_output_parent(output)
     if output.is_symlink():
         raise ValueError("dashboard output cannot be a symbolic link")
     if output.exists():
@@ -419,16 +431,7 @@ def _write_view_document(output: Path, document: str, *, generator: str) -> Path
         with output.open("r", encoding="utf-8", errors="replace") as existing:
             if f'<meta name="generator" content="{generator}">' not in existing.read(1024):
                 raise ValueError("refusing to overwrite an existing non-dashboard file")
-    temporary = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=output.parent, prefix=".dashboard-",
-            suffix=".tmp", delete=False,
-        ) as stream:
-            temporary = Path(stream.name)
-            stream.write(document)
-        os.replace(temporary, output)
-    finally:
-        if temporary is not None and temporary.exists():
-            temporary.unlink()
+    prefix = ".dashboard_" if output.name.casefold().startswith(".dashboard-") else ".dashboard-"
+    with staged(output, prefix, "w", encoding="utf-8") as stream:
+        stream.write(document)
     return output.resolve()

@@ -51,7 +51,8 @@ def _module(relative):
 def test_harness_root_exposes_the_accepted_component_layout():
     root = ROOT / "harness"
     assert {p.name for p in root.iterdir() if p.is_dir() and p.name != "__pycache__"} == {
-        "analyzer", "api", "evaluator", "executor", "indexer", "manager", "profiler", "records",
+        "analyzer", "api", "continuous_lane", "evaluator", "executor", "indexer", "manager",
+        "profiler", "records",
     }
     assert {p.name for p in root.glob("*.py")} == {"__init__.py"}
     assert (root / "README.md").is_file()
@@ -332,15 +333,21 @@ class TargetModuleImportGateTest(unittest.TestCase):
                       "integrations/mindie/mcp.py", "integrations/mindie/read_worker.py"):
             self.assertTrue((ROOT / "apps" / moved).is_file(), moved)
 
-    def test_first_wave_policy_holds_on_current_tree(self) -> None:
-        self.assertEqual(first_wave_report().violations, ())
-
     def test_registered_harness_entries_are_present_in_the_import_graph(self) -> None:
         graph = support._scan(ROOT, exact_pairs(load_manifest()))
         self.assertIn("inferrsi.harness.profiler", support.NEW_H_ENTRIES)
         self.assertEqual(set(support.NEW_H_ENTRIES) - graph.trees.keys(), set())
 
     def test_clean_scan_is_not_isolation(self) -> None:
+        report = first_wave_report()
+        with self.subTest("first-wave policy"):
+            self.assertEqual(report.violations, ())
+        with self.subTest("static isolation"):
+            self._check_static_isolation(report)
+        with self.subTest("split skill evaluation"):
+            self._check_split_skill_evaluation(report)
+
+    def _check_static_isolation(self, report: support.IsolationReport) -> None:
         # Facts that hold at every stage.
         self.assertTrue((ROOT / "benchmark" / "registry.py").is_file())
         self.assertTrue((ROOT / "harness").is_dir())
@@ -394,7 +401,6 @@ class TargetModuleImportGateTest(unittest.TestCase):
         self.assertTrue((ROOT / "apps" / "storage" / "evidence_layout.py").is_file())
         # #412 R3: every staged trigger is gone, so the final tree is fully isolated in
         # the static import-closure sense.
-        report = first_wave_report()
         for name in NEW_CORES:
             self.assertTrue((ROOT / name).is_dir())
         kinds = blocker_kinds(report)
@@ -406,7 +412,6 @@ class TargetModuleImportGateTest(unittest.TestCase):
         self.assertFalse(hasattr(support, "REGISTERED_RESIDUALS"))
         self.assertFalse(hasattr(report, "residuals"))
         self.assertNotIn("residual", kinds)
-        self.assertEqual(report.violations, ())
         # R2 closed the Harness -> Infra/Model edges; R3 retired the five temporary
         # resource loaders and their blocker.
         self.assertFalse(hasattr(support, "RESOURCE_LOADERS"))
@@ -425,10 +430,9 @@ class TargetModuleImportGateTest(unittest.TestCase):
             "importlib.util.module_from_spec executes files loaded by path in-process",
         ))
 
-    def test_split_skill_eval_modules_reach_no_model_or_infra(self) -> None:
+    def _check_split_skill_evaluation(self, report: support.IsolationReport) -> None:
         # S01: the split Harness modules own their writes and digests. The
         # remaining harness -> model/infra hits belong to other modules.
-        report = first_wave_report()
         for name in (
             "executor.skill_evaluation",
             "manager.search.improvement",

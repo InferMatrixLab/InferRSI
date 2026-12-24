@@ -12,7 +12,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "61f486ddf6225a66eb75fae9eab37845e8521b47",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md",
         "sha256": "2545b8694a7b1a2ad30f1c95529b177b4117695e0b55fd748c3599975561f19a"
       },
@@ -102,34 +102,34 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:lazy-evaluation-stream-lifetimes.original.navigation",
-          "revision": "sha256:f70df941e3959db91d851341cdbfe5e7359394cf2787742100ead2ffbaa10d65"
+          "revision": "sha256:367797fee30d24716b0586cb1fe23df952bccf69aa4d2f37278af51b6e49f046"
         },
         "decision": {
           "ref": "checkout:lazy-evaluation-stream-lifetimes.original.decision",
-          "revision": "sha256:37ddbda464f8756bebacfe24b73550d46371f4397c54ffc20c2ca8e1666811d1"
+          "revision": "sha256:a2ab9dc995369c541a058b0f69b39bb417f7a1f2a6dcdf0ebdbcaafbec184506"
         },
         "procedure": {
           "ref": "checkout:lazy-evaluation-stream-lifetimes.original.procedure",
-          "revision": "sha256:4147b444bcec82ae13cff7fa12668214cfcd1928305fcf78aac2284bb5629fcf",
+          "revision": "sha256:9edbeee8ce2f29001cdf920b6fd837288d95391675ae88759c0ebb646e46f67d",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:lazy-evaluation-stream-lifetimes.original",
-          "revision": "sha256:4f4b37b88eaa8720f203ca3c8e087b4a7314b530b2dd7df79c5c97e3ae37192f"
+          "revision": "sha256:c45711dd4e834af5efdad1623574c75db7b742dbb7b8dd957321f60022afc261"
         },
         "execution-lifetime": {
           "ref": "checkout:lazy-evaluation-stream-lifetimes.execution-lifetime",
-          "revision": "sha256:e84627376cee611454a7a24a57d4f2e0628977ac983df373d8e62a8d8411a89e"
+          "revision": "sha256:bf13798c35f569f3243502aab2cc7beac5a6387c88f4513fbd056458871106b3"
         },
         "source-map": {
           "ref": "checkout:lazy-evaluation-stream-lifetimes.source-map",
-          "revision": "sha256:cd8d6d6ebba193a467141cf0f218c0740c1befa1f0d8ed6f5f842739a0e524c7"
+          "revision": "sha256:548454dc5024e3099ebd9a99c21a759da9b2284b71c3fd0490941fdc5cc40fd6"
         },
         "validation": {
           "ref": "checkout:lazy-evaluation-stream-lifetimes.validation",
-          "revision": "sha256:5b2b90bbed5e9ff23260616281210c1612e4a18788c4356ef1988e2cbe9207c1"
+          "revision": "sha256:86debf4a2e20c9e45be90b1cf8762edda055f94bdca11a3c6ced104366c72d34"
         }
       },
       "routes": {

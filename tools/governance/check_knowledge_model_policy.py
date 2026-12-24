@@ -66,8 +66,9 @@ RERUN_KINDS = {"evaluator-error", "unverified", "deferred", "advanced", "publica
 NO_PUBLISH = {"closed", "advanced"}
 # Kinds that settle a target for this attempt. A later attempt trusts one only after re-checking
 # that the target is still open against the policy branch at the same head.
-COMPLETED_KINDS = {"compliant", "noncompliant", "closed", "budget-exhausted", "budget-saturated",
-                   "status-rejected"}
+TERMINAL_WRITES = {"budget-exhausted", "budget-saturated", "status-rejected"}
+COMPLETED_KINDS = {"compliant", "noncompliant", "closed"} | TERMINAL_WRITES
+MISSING_OWNER = "Open PR list did not confirm this PR at its current head. Ownership is unverified."
 
 
 def summarize(results):
@@ -407,14 +408,10 @@ def evaluation_failure(error):
 def head_owner(prs, number, head):
     # Commit status is per SHA/context, so ownership must be unique across all open PRs.
     peers = {pr["number"] for pr in prs if pr["head"]["sha"] == head}
+    if number not in peers:
+        return MISSING_OWNER
     return None if peers == {number} else \
         "Head must belong to exactly one open PR; shared heads are ineligible"
-
-
-def require_unique_head(prs, number, head):
-    reason = head_owner(prs, number, head)
-    if reason is not None:
-        raise ValueError(reason)
 
 
 def closed_result(description):
@@ -440,17 +437,17 @@ def unverified(reason):
             "errors": [reason]}
 
 
-def read_pr_result(api, pr, policy, policy_sha, open_prs):
+def read_pr_result(api, pr, policy, policy_sha, ownership):
     number = pr["number"]
     head = pr["head"]["sha"]
     comments = []
     if not addressable(pr, policy):
         # A target that left the sweep publishes nothing; its earlier verdict stays historical.
         return closed_result("Not open against the policy branch"), comments
-    try:
-        require_unique_head(open_prs, number, head)
-    except ValueError as error:
-        return refused(str(error)), comments
+    if ownership == MISSING_OWNER:
+        return unverified(ownership), comments
+    if ownership is not None:
+        return refused(ownership), comments
     base_route = f"git/ref/heads/{policy['base_branch']}"
     try:
         base_sha = api.get(base_route)["object"]["sha"]
@@ -661,20 +658,32 @@ def lifecycle_result(result, scan_error):
     return {**result, "rerun": False}
 
 
-def plan_file(path, policy_sha):
-    # The plan is scoped to one trusted base and one runner invocation. A different base means the
-    # loaded policy and checker are different code, so earlier verdicts may not describe it.
+def plan_file(path, policy_sha, binding=None):
+    plan = {"policy_sha": policy_sha, "completed": {}}
+    if binding is not None:
+        # Only the runner's own event may resume deferred work. No verdict crosses a base change.
+        plan["scope"] = [binding["repository"], binding["event_name"], binding["event_digest"],
+                         os.environ.get("GITHUB_RUN_ID"), os.environ.get("GITHUB_RUN_ATTEMPT")]
+        plan["deferred"] = {}
     if path is None or not path.exists():
-        return {"policy_sha": policy_sha, "completed": {}}
+        return plan
     try:
         value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
     except (OSError, ValueError, TypeError):
-        return {"policy_sha": policy_sha, "completed": {}}
-    if not isinstance(value, dict) or value.get("policy_sha") != policy_sha:
-        return {"policy_sha": policy_sha, "completed": {}}
-    if not isinstance(value.get("completed"), dict):
-        return {"policy_sha": policy_sha, "completed": {}}
-    return value
+        return plan
+    if not isinstance(value, dict) or value.get("scope") != plan.get("scope"):
+        return plan
+    if value.get("policy_sha") == policy_sha and isinstance(value.get("completed"), dict):
+        plan["completed"] = value["completed"]
+    if binding is not None and isinstance(value.get("deferred"), dict):
+        for key, head in value["deferred"].items():
+            try:
+                number = int(key)
+            except ValueError:
+                continue
+            if number > 0 and str(number) == key and isinstance(head, str) and SHA.fullmatch(head):
+                plan["deferred"][key] = head
+    return plan
 
 
 def write_plan(path, plan):
@@ -690,9 +699,8 @@ def still_current(api, number, entry, policy, open_prs, scan_error):
     # stored premise that is missing cannot be revalidated, so it falls back to full evaluation.
     if "comments" not in entry or "ownership" not in entry:
         return False
-    if scan_error is not None:
-        # Without the open-PR collection the target alone looks like a unique owner, which is the
-        # same assumption `lifecycle_result` refuses for a fresh verdict.
+    # A failed scan invalidates cached verdicts. Terminal writes still need a target check.
+    if scan_error is not None and entry["result"]["kind"] not in TERMINAL_WRITES:
         return False
     try:
         live = api.get(f"pulls/{number}")
@@ -701,7 +709,13 @@ def still_current(api, number, entry, policy, open_prs, scan_error):
         return False
     if snapshot != tuple(entry.get("snapshot") or ()) or not addressable(live, policy):
         return False
-    if head_owner(open_prs or [live], number, live["head"]["sha"]) != entry["ownership"]:
+    ownership = head_owner(open_prs, number, live["head"]["sha"])
+    if MISSING_OWNER in (ownership, entry["ownership"]):
+        # An incomplete scan cannot validate an admission verdict or justify repeating a
+        # terminal status write for the same target.
+        if entry["result"]["kind"] not in TERMINAL_WRITES:
+            return False
+    elif ownership != entry["ownership"]:
         # A peer appearing or leaving changes eligibility without changing this PR.
         return False
     if entry["comments"]:
@@ -714,8 +728,26 @@ def still_current(api, number, entry, policy, open_prs, scan_error):
     return True
 
 
+def omitted_deferred(api, policy, number, head):
+    """A direct read can retire a pair, but cannot establish unique head ownership."""
+    try:
+        live = api.get(f"pulls/{number}")
+        if type(live["number"]) is not int or live["number"] != number:
+            raise ValueError("Deferred PR identity could not be verified")
+        if live["state"] == "closed":
+            return None
+        if (live["state"] != "open" or not text(live["base"]["ref"])
+                or not SHA.fullmatch(live["head"]["sha"])):
+            raise ValueError("Deferred PR lifecycle could not be verified")
+        if not addressable(live, policy) or live["head"]["sha"] != head:
+            return None
+    except API_ERRORS as error:
+        return unverified(evaluation_failure(error)["errors"][0])
+    return unverified("Deferred head missing from this sweep")
+
+
 def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger=None,
-              report_scope=False, reconciliation=None):
+              report_scope=False, reconciliation=None, retry_heads=None):
     # The sweep deadline bounds the whole evaluation pass and keeps publication time free; each
     # target's read is bounded separately by its share of what remains.
     full_sweep = numbers is None
@@ -738,7 +770,7 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
         # A close/base-change event must receive a fresh explicit N/A result as well.
         if trigger is not None:
             numbers = [trigger, *(number for number in numbers if number != trigger)]
-    enumerated = sorted(numbers)
+    enumerated = list(numbers)
     initial_scan_complete = scan_error is None
     if reconciliation is not None:
         try:
@@ -765,6 +797,8 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
     # One evaluation pass. Stale work is returned as deferred so the outer runner, which can
     # refetch trusted main, owns retries; this checker never repairs its own loaded policy.
     records = {}
+    published = {}
+    deferred_heads = {}
     for index, number in enumerate(numbers):
         try:
             pr = api.get(f"pulls/{number}")
@@ -777,6 +811,11 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
         head = pr["head"]["sha"]
         if not SHA.fullmatch(head):
             raise ValueError("Invalid PR head")
+        if retry_heads and number in retry_heads and retry_heads[number] != head:
+            # The route only authorized retrying the old head. Do not invalidate its replacement.
+            previous = retry_heads[number]
+            published[number] = {**advanced_result(previous), "head": previous, "rerun": True}
+            continue
         if not addressable(pr, policy):
             records[number] = {"head": head, "snapshot": None, "comments": [],
                                "ownership": None, "publish": False,
@@ -784,24 +823,21 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
             continue
         failure, publish = invalidated(api, head, dry_run,
                                       target_deadline(deadline, len(numbers) - index))
+        # A failed scan contributes no rows. Only a verified sole owner may yield None.
+        ownership = head_owner(open_prs, number, head)
         if failure is not None:
             # No admission verdict exists without invalidation. Terminal write errors can be
             # carried only as errors within this invocation, after premise revalidation.
             terminal = plan is not None and failure["kind"] in COMPLETED_KINDS
             records[number] = {"head": head,
                                "snapshot": admission_snapshot(pr) if terminal else None,
-                               "comments": [],
-                               "ownership": (None if scan_error is not None else
-                                             head_owner(open_prs or [pr], number, head)),
+                               "comments": [], "ownership": ownership,
                                "result": failure, "publish": publish, "pre": True}
             continue
-        # An unreadable collection must not be mistaken for a shared head under an explicit
-        # --pull-request target; the target itself is the only known peer in that case.
-        result, comments = read_pr_result(api, pr, policy, policy_sha, open_prs or [pr])
+        result, comments = read_pr_result(api, pr, policy, policy_sha, ownership)
         records[number] = {"head": head, "snapshot": admission_snapshot(pr),
                            "comments": comments, "result": result, "publish": True,
-                           "ownership": (None if scan_error is not None
-                                         else head_owner(open_prs or [pr], number, head))}
+                           "ownership": ownership}
     # One publication pass. Ownership and metadata are read fresh here; a target that left the
     # sweep is dropped, and a changed premise is reassessed once before any write.
     scan_error = None
@@ -809,7 +845,6 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
         open_prs = api.pages("pulls?state=open")
     except API_ERRORS as error:
         open_prs, scan_error = [], error
-    published = {}
     for number, record in records.items():
         head = record["head"]
         try:
@@ -868,17 +903,18 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
                                      "head": head, "rerun": True}
                 continue
         ownership = None if scan_error is not None else head_owner(open_prs, number, head)
-        if premise or ownership != record["ownership"]:
+        if MISSING_OWNER in (ownership, record["ownership"]):
+            # A live target can disappear between pages. Both scans must include its head.
+            result = unverified(MISSING_OWNER)
+            initial_scan_complete = False
+        elif premise or ownership != record["ownership"]:
             # Reassess against current metadata and the current open-PR collection: a closed
             # peer can end head sharing, and a moved body or approval changes the verdict. The
             # premises recorded afterwards must be the ones this reassessment used, or the plan
             # would pair a new verdict with evidence that no longer produced it.
-            result, comments = read_pr_result(api, live, policy, policy_sha,
-                                              open_prs if open_prs else [live])
+            result, comments = read_pr_result(api, live, policy, policy_sha, ownership)
             record["comments"] = comments
             record["snapshot"] = admission_snapshot(live)
-            ownership = (None if scan_error is not None
-                         else head_owner(open_prs, number, head))
             record["ownership"] = ownership
         if result["kind"] in NO_PUBLISH:
             # The reassessment observed that this head is no longer the target.
@@ -897,21 +933,62 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
         if not dry_run:
             try:
                 api.status(head, result["state"], result["description"])
+                if result["kind"] == "deferred":
+                    deferred_heads[str(number)] = head
             except API_ERRORS as error:
                 result = status_write_failure(error, result)
         published[number] = {**result, "head": head,
                              "rerun": result["kind"] in RERUN_KINDS}
+    # A cached admission also needs the target in the publication scan. A retry must
+    # invalidate and evaluate it afresh, without writing to a head missing from this scan.
+    for number, entry in list(carried.items()):
+        if (entry["result"]["kind"] not in TERMINAL_WRITES
+                and head_owner(open_prs, number, entry["head"]) == MISSING_OWNER):
+            del carried[number]
+            initial_scan_complete = False
+            published[number] = {**unverified(MISSING_OWNER), "head": entry["head"], "rerun": True}
     # Carried verdicts are reported as they were published by the earlier attempt. Nothing is
-    # rewritten for them here: their head was re-confirmed as current at the start of this run.
-    for number, entry in carried.items():
-        if number not in published:
-            published[number] = {**entry["result"], "head": entry["head"], "rerun": False}
+    # rewritten here. A peer appearing after revalidation invalidates the cached admission,
+    # leaving any replacement status to the next attempt's normal write budget.
+    owners = {}
+    if carried:
+        for pr in open_prs:
+            owners.setdefault(pr["head"]["sha"], set()).add(pr["number"])
+    for number, entry in list(carried.items()):
+        if number in published:
+            continue
+        head = entry["head"]
+        peers = owners.get(head, ())
+        if entry["result"]["kind"] == "compliant" and number in peers and len(peers) > 1:
+            del carried[number]
+            initial_scan_complete = False
+            reason = "Head ownership changed before publication (multiple open PRs share this head)"
+            published[number] = {**unverified(reason), "head": head, "rerun": True}
+        else:
+            published[number] = {**entry["result"], "head": head, "rerun": False}
     if plan is not None:
+        # Page shifts can omit a target from either a narrow route or a full sweep.
+        for key, head in plan.get("deferred", {}).items():
+            number = int(key)
+            if number not in published:
+                missing = omitted_deferred(api, policy, number, head)
+                if missing is not None:
+                    published[number] = {**missing, "head": head, "rerun": True}
+                    enumerated.append(number)
         # The next attempt inherits only what this one settled, together with the premise the
         # verdict was assessed against: the head alone would let an edited declaration or a moved
         # base be carried as if it had been evaluated.
         plan["completed"] = {str(number): entry for number, entry in carried.items()}
         for number, item in published.items():
+            # A failed read can leave the reported head empty. Keep the original target until
+            # settled, but never transfer the retry to a replacement head.
+            previous = plan.get("deferred", {}).get(str(number))
+            # A rejected or saturated write has not replaced the old status. Keep
+            # the failure in scope if another target retries. The validated
+            # completed entry above prevents replaying the same terminal write.
+            unwritten = item["kind"] in {"status-rejected", "budget-saturated"}
+            if previous and (item["rerun"] or unwritten) and item["head"] in ("", previous):
+                deferred_heads[str(number)] = previous
             settled = plan["completed"].get(str(number), {})
             record = records.get(number)
             head_value = record["head"] if record else settled.get("head")
@@ -926,6 +1003,8 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
                     "result": {key: item[key] for key in
                                ("state", "kind", "description", "errors", "capacity_evidence")
                                if key in item}}
+        if "deferred" in plan:
+            plan["deferred"] = deferred_heads
     results = []
     for number in sorted(published):
         item = published[number]
@@ -953,10 +1032,14 @@ def check_prs(api, policy, policy_sha, dry_run, numbers=None, plan=None, trigger
             and admission_snapshot(final_prs[number]) == tuple(entry["snapshot"])
             and head_owner(open_prs, number, entry["head"]) == entry["ownership"]
             for number, entry in carried.items())
+        # Confirmed capacity findings keep the existing push-health projection.
+        deferred_accounted = all(confirmed_capacity(item) for number, item in published.items()
+                                 if str(number) in deferred_heads)
         reconciliation.update(
             complete=(initial_scan_complete and scan_error is None and carried_current
+                      and deferred_accounted
                       and (not full_sweep or final_targets <= set(enumerated))),
-            targets=enumerated)
+            targets=sorted(enumerated))
     return results
 
 
@@ -1317,12 +1400,24 @@ def main(argv=None):
         if numbers is None:
             numbers, routing, route_snapshot = admission_route(
                 api, event, event_name, policy, args.policy_sha, args.repository or "")
-    plan = plan_file(args.plan, args.policy_sha)
+    plan = plan_file(args.plan, args.policy_sha, binding)
+    retry_heads = {}
+    if route_snapshot is not None and plan.get("deferred"):
+        # Full sweeps already include every open target. Extend a proven narrow route only with
+        # deferred pairs still present on the policy branch, preserving normal route priority.
+        selected = set(numbers)
+        retry_heads = {number: head for number, head, base, *_ in route_snapshot
+                       if number not in selected and base == policy["base_branch"]
+                       and plan["deferred"].get(str(number)) == head}
+        numbers = [*numbers, *retry_heads]
     reconciliation = {}
     results = check_prs(api, policy, args.policy_sha, args.dry_run, numbers, plan,
                         trigger=binding["trigger"] if binding else None,
-                        report_scope=binding is not None, reconciliation=reconciliation)
+                        report_scope=binding is not None, reconciliation=reconciliation,
+                        retry_heads=retry_heads)
     if route_snapshot is not None:
+        if "targets" in reconciliation:
+            routing["targets"] = reconciliation["targets"]
         try:
             current = routing_current(api, args.policy_sha, route_snapshot)
         except API_ERRORS:

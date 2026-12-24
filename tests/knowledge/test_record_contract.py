@@ -6,7 +6,7 @@ from copy import deepcopy
 import pytest
 
 from inferrsi.knowledge.atomic import _source_snapshot, source_catalog
-from inferrsi.knowledge.atomic.build import _validate_pinned_records
+from inferrsi.knowledge.atomic.atom_parts import validate_pinned_records
 from inferrsi.knowledge.atomic.composition import AtomPin
 from inferrsi.knowledge.atomic.generation import digest
 from inferrsi.knowledge.atomic.knowledge_operations import Bundle
@@ -143,6 +143,53 @@ def test_invalid_contracts(mutation, reason):
     mutation(row)
     with pytest.raises(ValueError, match=reason):
         snapshot(row)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("status", "open"), ("merge_commit", None), ("merge_commit", "b" * 40),
+    ("upstream_state", "closed"), ("metadata", {"status": "merged"}), ("acessed_at", None),
+])
+def test_v2_source_fields_are_closed_but_legacy_provenance_survives(field, value):
+    row = record()
+    source = row["sources"][0]
+    source.update(type="source_code", authors=["Owner"], accessed_at="2025-01-01",
+                  rechecked_at="2025-01-02", content_sha256="a" * 64)
+    snapshot(row)
+    source[field] = value
+    with pytest.raises(ValueError, match=field):
+        snapshot(row)
+    del source["content_sha256"]
+    with pytest.raises(ValueError, match=field):
+        snapshot(row)
+    by_digest = dict(source, content_sha256="d" * 64)
+    del by_digest["commit"]
+    with pytest.raises(ValueError, match=field):
+        snapshot(dict(row, sources=[by_digest]))
+
+    legacy = dict(row, schema_version=1)
+    del legacy["when"], legacy["claims"]
+    assert decode(legacy)["sources"][0] == source
+
+
+@pytest.mark.parametrize("field,value", [
+    ("type", "  "), ("authors", "Ada"), ("authors", []), ("authors", ["Owner", None]),
+    ("rechecked_at", "2025-02-29"), ("accessed_at", 20250101), ("accessed_at", "20250101"),
+])
+def test_optional_provenance_has_explicit_types(field, value):
+    row = record()
+    row["sources"][0][field] = value
+    with pytest.raises(ValueError, match=field):
+        snapshot(row)
+
+
+def test_v2_source_accepts_trial_identity_alongside_provenance():
+    row = record()
+    source = row["sources"][0]
+    source.update(type="upstream_report", authors=["Owner"], content_sha256="b" * 64,
+                  trial={"project": "a/b", "session": "s", "id": "1", "arm": "base"})
+    snapshot(row)
+    del source["commit"]
+    snapshot(row)
 
 
 def test_fixed_content_can_substitute_for_a_commit_only_on_v2():
@@ -296,11 +343,20 @@ def test_pinned_graph_uses_compositions_not_unbound_originals_and_never_seals_as
         a["skill_documents"] = {"original": "data/skill_library/manual/SKILL.md"}
     a["recommendations"] = [action(edge(b))]
     material, compositions = pinned([a, b])
-    with pytest.raises(ValueError, match="legacy generation"):
-        _validate_pinned_records(material, compositions)
+    assert validate_pinned_records(material, compositions) == material.keys()
     partial = deepcopy(compositions)
     partial.pop(next(pin for pin in partial if pin.ref == key(b)[0]))
     with pytest.raises(ValueError, match="unresolved claim"):
-        _validate_pinned_records(material, partial)
-    with pytest.raises(ValueError, match="legacy generation"):
-        _validate_pinned_records(material, {})
+        validate_pinned_records(material, partial)
+    with pytest.raises(ValueError, match="fully bound"):
+        validate_pinned_records(material, {})
+
+
+def test_reviewed_record_cannot_use_an_unrelated_atom_as_its_original():
+    material, compositions = pinned([record()])
+    (pin, value), = material.items()
+    other = AtomPin("package:other.original", pin.revision)
+    bundle, = compositions.values()
+    bundle.metadata["composition"]["nodes"]["original"]["ref"] = other.ref
+    with pytest.raises(ValueError, match="own pinned original"):
+        validate_pinned_records({other: value}, compositions)

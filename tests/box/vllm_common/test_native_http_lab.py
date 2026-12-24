@@ -38,9 +38,6 @@ TARGET = f"{MODULE}:render_token"
 SRC = Path(__file__).resolve().parents[3] / "src"
 FIXTURE_DIR = Path(__file__).resolve().parent
 
-pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups require POSIX")
-
-
 @pytest.mark.parametrize("config_cls", [VllmConfig, VllmAscendConfig])
 @pytest.mark.parametrize("enforce_eager", [None, True, False])
 @pytest.mark.parametrize("json_args", [False, True], ids=["dict", "json"])
@@ -116,7 +113,12 @@ def _stop_on_term(stop_event: Event | None = None):
 def _http_worker_main(pipe, extension: str, caching: bool, rank: int):
     import native_fixture
 
-    worker = getattr(native_fixture, extension.rsplit(".", 1)[-1])(caching, rank)
+    if extension.endswith(".PDWorkerExtension"):
+        from pd_fixture import PDWorker
+
+        worker = PDWorker(caching, rank)
+    else:
+        worker = getattr(native_fixture, extension.rsplit(".", 1)[-1])(caching, rank)
     while True:
         method, args = pipe.recv()
         try:
@@ -156,7 +158,19 @@ def _serve_public_http(argv: list[str]):
     sse_tail_delay = float(mode_flags.get("sse_tail_delay", 0.0))
     disable_metrics_counter = bool(mode_flags.get("disable_metrics_counter", False))
     unlabeled_metrics_counter = bool(mode_flags.get("unlabeled_metrics_counter", False))
+    write_profile_trace = bool(mode_flags.get("write_profile_trace", False))
+    nested_profile_trace = bool(mode_flags.get("nested_profile_trace", False))
+    stop_profile_status = int(mode_flags.get("stop_profile_status", 200))
+    stop_profile_fail_on_call = int(mode_flags.get("stop_profile_fail_on_call", 0))
+    inject_profile_symlink_on_call = int(mode_flags.get("inject_profile_symlink_on_call", 0))
     state_dir = Path(mode_flags["state_dir"]) if "state_dir" in mode_flags else Path.cwd()
+
+    pd = None
+    if "--kv-transfer-config" in argv:
+        from pd_fixture import PDService
+
+        pd = PDService(json.loads(argv[argv.index("--kv-transfer-config") + 1]))
+        state_dir = pd.directory
 
     stop_event = Event()
     _stop_on_term(stop_event)
@@ -196,6 +210,8 @@ def _serve_public_http(argv: list[str]):
         "resume_calls": 0,
         "pause_modes": [],
         "request_success_total": 0,
+        "profile_start_calls": 0,
+        "profile_stop_calls": 0,
         "finish_reason_counts": {
             "stop": 0,
             "length": 0,
@@ -219,6 +235,8 @@ def _serve_public_http(argv: list[str]):
                     "resume_calls": state["resume_calls"],
                     "pause_modes": list(state["pause_modes"]),
                     "request_success_total": state["request_success_total"],
+                    "profile_start_calls": state["profile_start_calls"],
+                    "profile_stop_calls": state["profile_stop_calls"],
                     "tail_settled": state["tail_settled"],
                 }
             ),
@@ -266,6 +284,10 @@ def _serve_public_http(argv: list[str]):
         }
         for route in missing_routes:
             all_paths.pop(route, None)
+        if pd:
+            all_paths["/reset_prefix_cache"]["post"]["parameters"] = [
+                {"in": "query", "name": "reset_external"}
+            ]
         return {"openapi": "3.1.0", "paths": all_paths}
 
     def hold_until_release(prompt: str, abort_event: Event) -> bool:
@@ -349,7 +371,59 @@ def _serve_public_http(argv: list[str]):
                 self._send_json(404, {"detail": "Not Found"})
                 return
 
-            if route in ("/start_profile", "/stop_profile"):
+            if route == "/start_profile":
+                with state_cond:
+                    state["profile_start_calls"] += 1
+                    record_state()
+                self._send_json(200, {})
+                return
+
+            if route == "/stop_profile":
+                with state_cond:
+                    state["profile_stop_calls"] += 1
+                    stop_call = state["profile_stop_calls"]
+                    record_state()
+                if stop_profile_fail_on_call and stop_call == stop_profile_fail_on_call:
+                    self._send_json(500, {"error": "injected stop_profile failure"})
+                    return
+                if stop_profile_status != 200:
+                    self._send_json(stop_profile_status, {"error": "injected stop_profile status"})
+                    return
+                trace_dir_env = os.environ.get("VLLM_TORCH_PROFILER_DIR")
+                if write_profile_trace and trace_dir_env:
+                    trace_root = Path(trace_dir_env)
+                    trace_payload = {
+                        "traceEvents": [
+                            {
+                                "ph": "X",
+                                "cat": "user_annotation",
+                                "name": "stage",
+                                "pid": 1,
+                                "tid": 1,
+                                "ts": 10,
+                                "dur": 10 + stop_call,
+                            }
+                        ],
+                        "distributedInfo": {"rank": 0},
+                    }
+                    if nested_profile_trace:
+                        target_dir = trace_root / f"worker0_call_{stop_call}"
+                        target_dir.mkdir(parents=True, exist_ok=True)
+                        (target_dir / "trace.json").write_text(
+                            json.dumps(trace_payload), encoding="utf-8"
+                        )
+                    else:
+                        (trace_root / f"worker0_call_{stop_call}.json").write_text(
+                            json.dumps(trace_payload), encoding="utf-8"
+                        )
+                    if (
+                        inject_profile_symlink_on_call
+                        and stop_call == inject_profile_symlink_on_call
+                    ):
+                        os.symlink(
+                            str(state_dir / "fixture_state.json"),
+                            str(trace_root / "injected-link.json"),
+                        )
                 self._send_json(200, {})
                 return
 
@@ -368,11 +442,17 @@ def _serve_public_http(argv: list[str]):
                             self._send_json(500, {"error": "abort hung"})
                             return
                         state["aborted_event"].set()
+                        state["tail_settled"] = True
+                        state_cond.notify_all()
                         while state["in_flight"] > 0:
                             state_cond.wait(timeout=0.05)
                     elif mode == "wait":
                         while state["in_flight"] > 0 or not state["tail_settled"]:
+                            if state["aborted_event"].is_set():
+                                return
                             state_cond.wait(timeout=0.05)
+                        if state["aborted_event"].is_set():
+                            return
                     state["paused"] = True
                 self._send_json(200, {"status": "paused"})
                 return
@@ -393,6 +473,8 @@ def _serve_public_http(argv: list[str]):
                     state["reset_cache_calls"] += 1
                     call_num = state["reset_cache_calls"]
                     record_state()
+                if pd and query.get("reset_external") == ["true"]:
+                    pd.publish(call_num)
                 success = not (fail_reset_cache or (fail_reset_cache_once and call_num == 1))
                 self._send_json(200, {"success": success})
                 return
@@ -490,15 +572,21 @@ def _serve_public_http(argv: list[str]):
                         return
                     prompt = req["prompt"]
                     if route == "/tokenize":
+                        if prompt.startswith("hold-") and hold_until_release(prompt, abort_event):
+                            self._send_json(499, {"error": "aborted"})
+                            return
                         self._send_json(200, {"tokens": list(map(ord, prompt))})
                         return
                     request_id = req.get("request_id", f"req-{monotonic()}")
+                    transfer = pd.infer(req) if pd else {}
                     max_tokens = int(req.get("max_tokens", 2))
                     stream = bool(req.get("stream", False))
                     graph_size = {"graph-narrow": 1, "graph-wide": 2}.get(prompt, 0)
                     sparse = prompt == "sparse"
                     if prompt.startswith("err-"):
                         with state_cond:
+                            if prompt.startswith("err-tail-"):
+                                state["tail_settled"] = False
                             state["finish_reason_counts"]["error"] += 1
                             state["request_success_total"] += 1
                             record_state()
@@ -606,6 +694,7 @@ def _serve_public_http(argv: list[str]):
                         200,
                         {
                             "id": f"cmpl-{request_id}",
+                            **transfer,
                             "choices": [
                                 {
                                     "text": " ".join(map(str, tokens)),
@@ -664,6 +753,10 @@ def _launch_http(
     extra_engine_args: dict | None = None,
     preload_core_modules: tuple[str, ...] | None = None,
 ):
+    if os.name != "posix":
+        pytest.skip("process groups require POSIX")
+    if not hasattr(socketserver, "UnixStreamServer"):
+        pytest.skip("native HTTP lab requires a Unix domain socket server")
     executable = tmp_path / "vllm-http-cli"
     executable.write_text(
         f"#!{sys.executable}\n"
@@ -695,6 +788,7 @@ def _launch_http(
                 f"{MODULE}:TokenLayer.__init__",
                 f"{MODULE}:TokenLayer.adjust",
                 f"{MODULE}:TokenMetadata.__init__",
+                f"{MODULE}:TokenMetadata.offset",
                 f"{MODULE}:TokenMetadata.adjust",
             )
             if structural
@@ -715,9 +809,13 @@ def _launch_http(
 
     @contextmanager
     def launch(argv, count):
+        existing_pythonpath = os.environ.get("PYTHONPATH")
+        pythonpath_parts = [str(SRC), str(FIXTURE_DIR)]
+        if existing_pythonpath:
+            pythonpath_parts.append(existing_pythonpath)
         env = {
             **os.environ,
-            "PYTHONPATH": os.pathsep.join(map(str, (SRC, FIXTURE_DIR))),
+            "PYTHONPATH": os.pathsep.join(pythonpath_parts),
         }
         with supervised_service(
             argv,
@@ -1016,7 +1114,6 @@ def test_abort_timeout_fails_closed_to_in_doubt_and_respawns(tmp_path: Path):
         fixture_flags={"abort_hang": True},
         wait_timeout=0.2,
         abort_timeout=0.3,
-        timeout=3.0,
     )
     try:
         patch = _patch(box, "cannot-abort")
@@ -1024,7 +1121,8 @@ def test_abort_timeout_fails_closed_to_in_doubt_and_respawns(tmp_path: Path):
             pool.submit(_status, lab, "/v1/completions", {"prompt": "hang-wedged"})
             _wait(lambda: (tmp_path / "hang-wedged.waiting").is_file())
             res = box.install(patch)
-            assert res["code"] == "in_doubt"
+            assert (res["code"], res["phase"]) == ("in_doubt", "in_doubt"), res
+            assert "mode=abort timed out" in res["details"]["reason"]
             assert box.isolated
             assert _fixture_state(tmp_path)["commit_rpc_calls"] == 0
         # Respawn replaces the wedged process group cleanly.
@@ -1943,15 +2041,28 @@ def test_proxy_captures_stage_before_reading_request_body(tmp_path: Path):
 def test_unavailable_profiling_endpoint_allows_next_inference_stage(tmp_path: Path):
     lab, box = _launch_http(tmp_path, fixture_flags={"missing_routes": ["/start_profile"]})
     try:
-        assert lab.begin_inference_stage("profile", allow_profiler=True)
+        assert lab.begin_inference_stage("profile")
         parsed = urlparse(lab.base_url)
         with closing(HTTPConnection(parsed.hostname, parsed.port, timeout=5.0)) as conn:
-            conn.request("POST", "/start_profile", headers={"X-Inferrsi-Box-Profiler": "profile"})
-            response = conn.getresponse()
-            response.read()
-            assert response.status == 404
+            for route in ("/start_profile", "/stop_profile"):
+                conn.request(
+                    "POST",
+                    route,
+                    body=b"{}",
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Inferrsi-Box-Profiler": "profile",
+                    },
+                )
+                response = conn.getresponse()
+                response.read()
+                assert response.status == 403
+        with pytest.raises(BoxError) as err:
+            lab.start_profile(monotonic() + 5.0)
+        assert err.value.code == "restart_required"
         assert lab.finish_inference_stage("profile") == 0
         assert not lab.isolated
+        assert not lab.profiler_active
         assert lab.begin_inference_stage("measure")
         assert _tokens(lab) == [1, 2]
         assert lab.finish_inference_stage("measure") == 1
@@ -2015,10 +2126,30 @@ def test_controller_uds_boundary_and_inference_isolation(tmp_path: Path):
         ):
             assert raw_req(method, path, body) == 403, (method, path)
 
-        # None of those blocked probes reached the server's control handlers.
+        assert lab.begin_inference_stage("profile-active-token")
+        try:
+            for route in ("/start_profile", "/stop_profile"):
+                with closing(HTTPConnection(parsed.hostname, parsed.port, timeout=5.0)) as conn:
+                    conn.request(
+                        "POST",
+                        route,
+                        json.dumps({}),
+                        {
+                            "Content-Type": "application/json",
+                            "X-Inferrsi-Box-Profiler": "profile-active-token",
+                        },
+                    )
+                    resp = conn.getresponse()
+                    resp.read()
+                    assert resp.status == 403, route
+        finally:
+            assert lab.finish_inference_stage("profile-active-token") == 0
+
         after = _fixture_state(tmp_path)
         assert after["pause_modes"] == before["pause_modes"]
         assert after["reset_cache_calls"] == before["reset_cache_calls"]
+        assert after["profile_start_calls"] == 0
+        assert after["profile_stop_calls"] == 0
         assert lab.is_paused(monotonic() + 5.0) is False
 
         # Weakening the UDS dir permissions fails the boundary verification closed.
@@ -2031,3 +2162,762 @@ def test_controller_uds_boundary_and_inference_isolation(tmp_path: Path):
             os.chmod(lab._uds_path.parent, 0o700)
     finally:
         assert box.close() is True
+
+
+def _send_partial_post(base_url: str, path: str, payload: dict) -> tuple[object, bytes]:
+    import socket as _socket
+
+    parsed = urlparse(base_url)
+    assert parsed.hostname is not None and parsed.port is not None
+    raw_body = json.dumps(payload).encode("utf-8")
+    raw_headers = (
+        f"POST {path} HTTP/1.1\r\n"
+        "Host: localhost\r\n"
+        "Content-Type: application/json\r\n"
+        f"Content-Length: {len(raw_body)}\r\n"
+        "Connection: close\r\n\r\n"
+    ).encode("ascii")
+    sock = _socket.create_connection((parsed.hostname, parsed.port), timeout=10.0)
+    sock.sendall(raw_headers + raw_body[:10])
+    return sock, raw_body[10:]
+
+
+def _finish_raw_post(sock, remainder: bytes) -> bytes:
+    sock.sendall(remainder)
+    chunks = bytearray()
+    while True:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        chunks.extend(chunk)
+    return bytes(chunks)
+
+
+def test_run_check_proxy_gate_blocks_public_and_slow_body_then_recovers(tmp_path: Path):
+    """Check window rejects public and slow-body requests, then recovers on settled exits."""
+    lab, box = _launch_http(tmp_path, "Ascend", ranks=1, timeout=8.0)
+    try:
+        _ok(box.source(MODULE))
+        assert lab._proxy is not None
+        assert lab.base_url is not None
+
+        held_sock, remainder = _send_partial_post(
+            lab.base_url, "/v1/completions", {"prompt": "slow-body-check", "max_tokens": 2}
+        )
+        try:
+            _wait(lambda: len(lab._proxy._in_flight) == 1)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                check_fut = pool.submit(
+                    box.check, "tokenize", {"prompt": "hold-tok-gate"}
+                )
+                _wait(lambda: (tmp_path / "hold-tok-gate.waiting").is_file())
+                assert lab._proxy.check_window_active is True
+
+                for path, payload in (
+                    ("/health", None),
+                    ("/tokenize", {"prompt": "blocked"}),
+                    ("/v1/completions", {"prompt": "blocked", "max_tokens": 2}),
+                ):
+                    conn, resp = _request(lab, path, payload)
+                    with closing(conn), resp:
+                        assert resp.status == 503
+                        assert "error" in json.load(resp)
+
+                raw_slow = _finish_raw_post(held_sock, remainder)
+                assert raw_slow.startswith(b"HTTP/1.1 503")
+                assert b"check window" in raw_slow
+                _wait(lambda: len(lab._proxy._in_flight) == 0)
+
+                (tmp_path / "hold-tok-gate.release").touch()
+                checked = _ok(check_fut.result(timeout=8.0))
+        finally:
+            held_sock.close()
+
+        assert checked["output"]["token_ids"] == list(map(ord, "hold-tok-gate"))
+        assert checked["witnesses"][TARGET]["calls"] == 0
+        assert checked["witnesses"][TARGET]["hit"] is False
+        assert lab._proxy.check_window_active is False
+        assert not box.isolated
+        assert not lab.isolated
+        assert _status(lab, "/health") == 200
+        assert _tokens(lab) == [1, 2]
+
+        err_res = box.check("generate", {"prompt": "err-check-settled"})
+        assert err_res["code"] != "in_doubt"
+        assert lab._proxy.check_window_active is False
+        assert not box.isolated
+        assert not lab.isolated
+        assert _status(lab, "/health") == 200
+        assert _tokens(lab) == [1, 2]
+
+        pre_cancel = Event()
+        pre_cancel.set()
+        cancelled = box.check("tokenize", {"prompt": "abc"}, cancellation=pre_cancel)
+        assert cancelled["code"] == "cancelled"
+        assert lab._proxy.check_window_active is False
+        assert not box.isolated
+        assert not lab.isolated
+        assert _status(lab, "/health") == 200
+        assert _tokens(lab) == [1, 2]
+    finally:
+        assert box.close() is True
+
+
+def test_run_check_waits_for_in_flight_dispatch_before_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Pre-gate admitted upstream dispatches drain while paused before arm() and _resume()."""
+    from inferrsi.box.repos.vllm_common import http_lab as http_lab_mod
+
+    lab, box = _launch_http(tmp_path, "Ascend", ranks=1, timeout=8.0)
+    try:
+        _ok(box.source(MODULE))
+        assert lab._proxy is not None
+        assert lab._participants is not None
+
+        dispatch_entered = Event()
+        release_dispatch = Event()
+        order: list[str] = []
+        intercepted = False
+        orig_request = http_lab_mod._UnixHTTPConnection.request
+
+        def gated_request(self, method, url, *args, **kwargs):
+            nonlocal intercepted
+            if not intercepted and url == "/v1/completions" and lab._proxy._active_dispatches > 0:
+                intercepted = True
+                dispatch_entered.set()
+                assert release_dispatch.wait(timeout=8.0)
+            return orig_request(self, method, url, *args, **kwargs)
+
+        orig_arm = lab._participants.arm
+        orig_resume = lab._resume
+
+        def traced_arm(*args, **kwargs):
+            assert lab._proxy.check_window_active is True
+            order.append(f"arm:{lab._proxy._active_dispatches}")
+            return orig_arm(*args, **kwargs)
+
+        def traced_resume(*args, **kwargs):
+            assert lab._proxy.check_window_active is True
+            order.append(f"resume:{lab._proxy._active_dispatches}")
+            return orig_resume(*args, **kwargs)
+
+        monkeypatch.setattr(http_lab_mod._UnixHTTPConnection, "request", gated_request)
+        monkeypatch.setattr(lab._participants, "arm", traced_arm)
+        monkeypatch.setattr(lab, "_resume", traced_resume)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            public_fut = pool.submit(
+                _status, lab, "/v1/completions", {"prompt": "pre-gate-dispatch"}
+            )
+            assert dispatch_entered.wait(timeout=5.0)
+            check_fut = pool.submit(
+                box.check,
+                "generate",
+                {"prompt": "after-dispatch-drain", "sampling_params": {"max_tokens": 2}},
+            )
+            _wait(lambda: lab._proxy.check_window_active)
+            _wait(lambda: lab.is_paused(monotonic() + 2.0) is True)
+            assert not order
+            assert not check_fut.done()
+
+            release_dispatch.set()
+            assert public_fut.result(timeout=5.0) == 503
+            checked = _ok(check_fut.result(timeout=8.0))
+
+        assert order[:2] == ["arm:0", "resume:0"]
+        assert checked["witnesses"][TARGET]["calls"] == 2
+        assert lab._proxy.check_window_active is False
+        assert _tokens(lab) == [1, 2]
+    finally:
+        assert box.close() is True
+
+
+def test_run_check_in_flight_cancel_transition_stays_closed_until_respawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """In-flight check cancellation keeps admission closed through isolation until respawn."""
+    lab, box = _launch_http(tmp_path, "Ascend", ranks=1, timeout=8.0)
+    try:
+        _ok(box.source(MODULE))
+        assert lab._proxy is not None
+        assert lab.base_url is not None
+        old_identity = box.identity
+        proxy = lab._proxy
+
+        in_isolate = Event()
+        finish_isolate = Event()
+        transition_log: list[tuple[str, bool, bool]] = []
+        orig_isolate = lab.isolate
+        orig_exit = proxy.exit_check_window
+        isolate_hook_used = False
+
+        def traced_isolate():
+            nonlocal isolate_hook_used
+            transition_log.append(("isolate_enter", lab.isolated, proxy.check_window_active))
+            if not isolate_hook_used:
+                isolate_hook_used = True
+                in_isolate.set()
+                assert finish_isolate.wait(timeout=8.0)
+            orig_isolate()
+            transition_log.append(("isolate_done", lab.isolated, proxy.check_window_active))
+
+        def traced_exit():
+            transition_log.append(("exit_enter", lab.isolated, proxy.check_window_active))
+            orig_exit()
+            transition_log.append(("exit_done", lab.isolated, proxy.check_window_active))
+
+        monkeypatch.setattr(lab, "isolate", traced_isolate)
+        monkeypatch.setattr(proxy, "exit_check_window", traced_exit)
+
+        held_sock, remainder = _send_partial_post(
+            lab.base_url, "/v1/completions", {"prompt": "slow-body-cancel", "max_tokens": 2}
+        )
+        try:
+            _wait(lambda: len(proxy._in_flight) == 1)
+            cancel_ev = Event()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                check_fut = pool.submit(
+                    box.check,
+                    "tokenize",
+                    {"prompt": "hold-tok-cancel"},
+                    cancellation=cancel_ev,
+                )
+                _wait(lambda: (tmp_path / "hold-tok-cancel.waiting").is_file())
+                cancel_ev.set()
+                (tmp_path / "hold-tok-cancel.release").touch()
+                assert in_isolate.wait(timeout=5.0)
+
+                assert _status(lab, "/health") == 503
+                raw_slow = _finish_raw_post(held_sock, remainder)
+                assert raw_slow.startswith(b"HTTP/1.1 503")
+
+                finish_isolate.set()
+                res = check_fut.result(timeout=8.0)
+        finally:
+            held_sock.close()
+
+        assert (res["code"], res["phase"]) == ("in_doubt", "in_doubt")
+        assert box.isolated is True
+        assert lab.isolated is True
+        assert proxy.check_window_active is False
+        assert ("isolate_enter", False, True) in transition_log
+        assert ("isolate_done", True, True) in transition_log
+        assert ("exit_enter", True, True) in transition_log
+        assert ("exit_done", True, False) in transition_log
+        assert transition_log.index(("isolate_done", True, True)) < transition_log.index(
+            ("exit_enter", True, True)
+        )
+
+        assert _status(lab, "/health") == 503
+        assert _status(lab, "/v1/completions", {"prompt": "still-isolated"}) == 503
+
+        cancel_ev.clear()
+        assert box.isolated is True
+        assert lab.isolated is True
+        assert _status(lab, "/health") == 503
+        assert _status(lab, "/v1/completions", {"prompt": "after-clear"}) == 503
+
+        pre_set = Event()
+        pre_set.set()
+        still_isolated = box.check("tokenize", {"prompt": "no-clear"}, cancellation=pre_set)
+        assert still_isolated["code"] == "in_doubt"
+        assert box.isolated is True
+        assert lab.isolated is True
+
+        respawn = _ok(box.reset("respawn"))
+        assert respawn["old_domain_empty"] is True
+        assert box.identity.instance_id != old_identity.instance_id
+        assert box.identity.activation_id != old_identity.activation_id
+        assert box.isolated is False
+        assert lab.isolated is False
+        assert _status(lab, "/health") == 200
+        assert _tokens(lab) == [1, 2]
+    finally:
+        assert box.close() is True
+
+
+def test_run_check_residual_aborted_prefix_cache_reset_controls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Verify independent negative, pre-check, post-check, and refusal prefix-cache resets."""
+    from inferrsi.box.protocol import Command, Identity, encode, receipt
+
+    lab, box = _launch_http(
+        tmp_path,
+        "Ascend",
+        enable_prefix_caching=False,
+        wait_timeout=0.25,
+        abort_timeout=2.0,
+        timeout=8.0,
+    )
+    try:
+        _ok(box.source(MODULE))
+
+        before_neg = _fixture_state(tmp_path)["reset_cache_calls"]
+        _ok(box.check("generate", {"prompt": "clean-neg", "sampling_params": {"max_tokens": 2}}))
+        assert _fixture_state(tmp_path)["reset_cache_calls"] == before_neg
+        assert lab.last_drain_audit == {"mode": "wait", "residual_aborted": False}
+        assert not box.isolated
+
+        before_pre = _fixture_state(tmp_path)["reset_cache_calls"]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            hung = pool.submit(_status, lab, "/v1/completions", {"prompt": "hang-precheck-reset"})
+            _wait(lambda: (tmp_path / "hang-precheck-reset.waiting").is_file())
+            _ok(
+                box.check(
+                    "generate",
+                    {"prompt": "after-precheck-abort", "sampling_params": {"max_tokens": 2}},
+                )
+            )
+            assert hung.result(timeout=5.0) == 499
+        assert _fixture_state(tmp_path)["reset_cache_calls"] == before_pre + 1
+        assert not box.isolated
+        assert _tokens(lab) == [1, 2]
+
+        before_post = _fixture_state(tmp_path)["reset_cache_calls"]
+        post_res = box.check("generate", {"prompt": "err-tail-postcheck"})
+        assert post_res["code"] != "in_doubt"
+        assert lab.last_drain_audit == {"mode": "abort", "residual_aborted": True}
+        assert _fixture_state(tmp_path)["reset_cache_calls"] == before_post + 1
+        assert not box.isolated
+        assert not lab.isolated
+        assert _tokens(lab) == [1, 2]
+    finally:
+        assert box.close() is True
+
+    def make_double(pre_aborted: bool, post_aborted: bool, reset_ok: bool, arm_rejects: bool):
+        cfg = VllmConfig(model="fixture", allowed_modules=(MODULE,), allowed_targets=(TARGET,))
+        dbl = NativeHttpVllmLab(cfg, "double-lease", None)
+        ident = Identity("inst-1", "double-lease", "worker-0", 0, "act-1")
+        dbl._identity = ident
+        events: list[str] = []
+        pauses = iter((pre_aborted, post_aborted))
+
+        class FakeProxy:
+            def __init__(self) -> None:
+                self._depth = 0
+
+            @property
+            def check_window_active(self) -> bool:
+                return self._depth > 0
+
+            def enter_check_window(self) -> None:
+                self._depth += 1
+                events.append("gate_enter")
+
+            def wait_for_dispatches(self, deadline, cancellation=None) -> None:
+                events.append("wait_dispatches")
+
+            def exit_check_window(self) -> None:
+                events.append(f"gate_exit:isolated={dbl.isolated}")
+                self._depth = max(0, self._depth - 1)
+
+        class FakeParticipants:
+            def arm(self, command, external_ids):
+                events.append("arm")
+                if arm_rejects:
+                    return encode(
+                        receipt(
+                            command,
+                            ident,
+                            "invalid_request",
+                            phase="rejected",
+                            details={"reason": "rejected-arm"},
+                        )
+                    )
+                return None
+
+            def finish(self, command, output, policy):
+                events.append("finish")
+                return (
+                    encode(
+                        receipt(
+                            command,
+                            ident,
+                            "ok",
+                            phase="observed",
+                            details={"completed": True, "output": output, "witnesses": {}},
+                        )
+                    ),
+                    ident,
+                )
+
+            def abort(self, command):
+                events.append("abort")
+                return (
+                    encode(
+                        receipt(
+                            command,
+                            ident,
+                            "invalid_request",
+                            phase="rejected",
+                            details={"reason": "aborted"},
+                        )
+                    ),
+                    ident,
+                )
+
+        dbl._proxy = FakeProxy()
+        dbl._participants = FakeParticipants()
+        monkeypatch.setattr(
+            dbl,
+            "_pause_and_quiesce",
+            lambda deadline, cancellation, *, allow_abort_escalation: (
+                events.append(f"pause:{allow_abort_escalation}"),
+                next(pauses),
+            )[1],
+        )
+        monkeypatch.setattr(
+            dbl,
+            "_reset_prefix_cache",
+            lambda deadline, cancellation: (events.append("reset"), reset_ok)[1],
+        )
+        monkeypatch.setattr(
+            dbl,
+            "_resume",
+            lambda deadline, cancellation: events.append("resume"),
+        )
+        monkeypatch.setattr(
+            dbl,
+            "_workload",
+            lambda *args, **kwargs: (events.append("workload"), {"token_ids": [1]})[1],
+        )
+        monkeypatch.setattr(
+            dbl,
+            "isolate",
+            lambda: (
+                events.append(f"isolate:gate={dbl._proxy.check_window_active}"),
+                setattr(dbl, "_isolated", True),
+            )[0],
+        )
+        cmd = Command(
+            "check",
+            "op-1",
+            "tx-1",
+            monotonic() + 10.0,
+            ident,
+            {"workload": "tokenize", "input": {"prompt": "hi"}},
+        )
+        return dbl, cmd, events
+
+    dbl_rej, cmd_rej, ev_rej = make_double(True, False, True, True)
+    dbl_rej.exchange(cmd_rej.wire(), cmd_rej.deadline, None)
+    assert ev_rej == [
+        "gate_enter",
+        "pause:True",
+        "wait_dispatches",
+        "reset",
+        "arm",
+        "resume",
+        "gate_exit:isolated=False",
+    ]
+    assert dbl_rej.isolated is False
+
+    dbl_post_ok, cmd_post_ok, ev_post_ok = make_double(False, True, True, False)
+    dbl_post_ok.exchange(cmd_post_ok.wire(), cmd_post_ok.deadline, None)
+    assert ev_post_ok == [
+        "gate_enter",
+        "pause:True",
+        "wait_dispatches",
+        "arm",
+        "resume",
+        "workload",
+        "pause:False",
+        "reset",
+        "finish",
+        "resume",
+        "gate_exit:isolated=False",
+    ]
+    assert dbl_post_ok.isolated is False
+
+    dbl_post_refuse, cmd_post_refuse, ev_post_refuse = make_double(False, True, False, False)
+    with pytest.raises(BoxError) as refuse_err:
+        dbl_post_refuse.exchange(cmd_post_refuse.wire(), cmd_post_refuse.deadline, None)
+    assert refuse_err.value.code == "in_doubt"
+    assert dbl_post_refuse.isolated is True
+    assert dbl_post_refuse._proxy.check_window_active is False
+    assert ev_post_refuse == [
+        "gate_enter",
+        "pause:True",
+        "wait_dispatches",
+        "arm",
+        "resume",
+        "workload",
+        "pause:False",
+        "reset",
+        "isolate:gate=True",
+        "gate_exit:isolated=True",
+    ]
+
+
+def test_run_check_refused_prefix_cache_reset_transition_isolates_until_respawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Refused pre-check prefix-cache reset keeps admission closed through isolation to respawn."""
+    lab, box = _launch_http(
+        tmp_path,
+        "Ascend",
+        enable_prefix_caching=False,
+        fixture_flags={"fail_reset_cache_once": True},
+        wait_timeout=0.25,
+        abort_timeout=2.0,
+        timeout=8.0,
+    )
+    try:
+        _ok(box.source(MODULE))
+        assert lab._proxy is not None
+        assert lab.base_url is not None
+        old_identity = box.identity
+        proxy = lab._proxy
+        before = _fixture_state(tmp_path)
+
+        in_isolate = Event()
+        finish_isolate = Event()
+        transition_log: list[tuple[str, bool, bool]] = []
+        orig_isolate = lab.isolate
+        orig_exit = proxy.exit_check_window
+        isolate_hook_used = False
+
+        def traced_isolate():
+            nonlocal isolate_hook_used
+            transition_log.append(("isolate_enter", lab.isolated, proxy.check_window_active))
+            if not isolate_hook_used:
+                isolate_hook_used = True
+                in_isolate.set()
+                assert finish_isolate.wait(timeout=8.0)
+            orig_isolate()
+            transition_log.append(("isolate_done", lab.isolated, proxy.check_window_active))
+
+        def traced_exit():
+            transition_log.append(("exit_enter", lab.isolated, proxy.check_window_active))
+            orig_exit()
+            transition_log.append(("exit_done", lab.isolated, proxy.check_window_active))
+
+        monkeypatch.setattr(lab, "isolate", traced_isolate)
+        monkeypatch.setattr(proxy, "exit_check_window", traced_exit)
+
+        held_sock, remainder = _send_partial_post(
+            lab.base_url, "/v1/completions", {"prompt": "slow-body-refuse", "max_tokens": 2}
+        )
+        try:
+            _wait(lambda: len(proxy._in_flight) == 1)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                hung = pool.submit(
+                    _status, lab, "/v1/completions", {"prompt": "hang-precheck-refuse"}
+                )
+                _wait(lambda: (tmp_path / "hang-precheck-refuse.waiting").is_file())
+                check_fut = pool.submit(
+                    box.check,
+                    "generate",
+                    {"prompt": "refused-reset", "sampling_params": {"max_tokens": 2}},
+                )
+                assert in_isolate.wait(timeout=5.0)
+
+                assert _status(lab, "/health") == 503
+                raw_slow = _finish_raw_post(held_sock, remainder)
+                assert raw_slow.startswith(b"HTTP/1.1 503")
+
+                finish_isolate.set()
+                res = check_fut.result(timeout=8.0)
+                assert hung.result(timeout=5.0) == 499
+        finally:
+            held_sock.close()
+
+        assert (res["code"], res["phase"]) == ("in_doubt", "in_doubt")
+        assert box.isolated is True
+        assert lab.isolated is True
+        assert proxy.check_window_active is False
+        assert transition_log.index(("isolate_done", True, True)) < transition_log.index(
+            ("exit_enter", True, True)
+        )
+        after = _fixture_state(tmp_path)
+        assert after["reset_cache_calls"] == before["reset_cache_calls"] + 1
+        assert after["resume_calls"] == before["resume_calls"]
+        assert _status(lab, "/health") == 503
+        assert _status(lab, "/v1/completions", {"prompt": "isolated-after-refuse"}) == 503
+
+        respawn = _ok(box.reset("respawn"))
+        assert respawn["old_domain_empty"] is True
+        assert box.identity.instance_id != old_identity.instance_id
+        assert box.identity.activation_id != old_identity.activation_id
+        assert box.isolated is False
+        assert lab.isolated is False
+        assert _status(lab, "/health") == 200
+        assert _tokens(lab) == [1, 2]
+    finally:
+        assert box.close() is True
+
+
+def test_inference_proxy_upstream_drop_before_vs_after_headers():
+    """Pre-header upstream failures return 502; post-header drops close without 502 injection."""
+    import http.client
+    import socket as _socket
+    import struct
+    from tempfile import TemporaryDirectory
+
+    from inferrsi.box.repos.vllm_common.http_lab import _InferenceProxy
+
+    if os.name != "posix" or not hasattr(socketserver, "UnixStreamServer"):
+        pytest.skip("native HTTP proxy requires POSIX Unix domain sockets")
+
+    temp_base = "/tmp" if Path("/tmp").is_dir() else None
+    sock_dir = TemporaryDirectory(prefix="px-", dir=temp_base)
+    uds_path = Path(sock_dir.name) / "u.sock"
+
+    class FaultHandler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            raw_headers = bytearray()
+            while b"\r\n\r\n" not in raw_headers:
+                chunk = self.connection.recv(4096)
+                if not chunk:
+                    return
+                raw_headers.extend(chunk)
+            head, tail = bytes(raw_headers).split(b"\r\n\r\n", 1)
+            content_length = 0
+            for line in head.split(b"\r\n")[1:]:
+                if line.lower().startswith(b"content-length:"):
+                    content_length = int(line.split(b":", 1)[1].strip())
+            body = bytearray(tail)
+            while len(body) < content_length:
+                chunk = self.connection.recv(content_length - len(body))
+                if not chunk:
+                    break
+                body.extend(chunk)
+            mode = json.loads(body)["prompt"]
+
+            if mode == "drop-before-headers":
+                return
+            if mode == "reset-before-headers":
+                self.connection.setsockopt(
+                    _socket.SOL_SOCKET, _socket.SO_LINGER, struct.pack("ii", 1, 0)
+                )
+                return
+            if mode == "trunc-chunked-mid":
+                frame = b'data: {"choices":[{"text":"a","finish_reason":null}]}\n\n'
+                self.connection.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n"
+                    + f"{len(frame):x}\r\n".encode("ascii")
+                    + frame
+                    + b"\r\n20\r\npartial-chunk"
+                )
+                return
+            if mode == "trunc-chunked-no-eof":
+                frame = b'data: {"choices":[{"text":"b","finish_reason":null}]}\n\n'
+                self.connection.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n"
+                    + f"{len(frame):x}\r\n".encode("ascii")
+                    + frame
+                    + b"\r\n"
+                )
+                return
+            if mode == "trunc-content-length":
+                self.connection.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Content-Length: 100\r\n\r\n"
+                    b'{"partial":'
+                )
+                return
+            if mode == "ok-sse":
+                frame = (
+                    b'data: {"choices":[{"text":"ok","finish_reason":"stop"}]}\n\n'
+                    b"data: [DONE]\n\n"
+                )
+                self.connection.sendall(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: text/event-stream\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n"
+                    + f"{len(frame):x}\r\n".encode("ascii")
+                    + frame
+                    + b"\r\n0\r\n\r\n"
+                )
+
+    class UpstreamServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
+        block_on_close = False
+
+    upstream = UpstreamServer(str(uds_path), FaultHandler)
+    upstream_thread = Thread(target=upstream.serve_forever, kwargs={"poll_interval": 0.05})
+    upstream_thread.daemon = True
+    upstream_thread.start()
+    proxy = _InferenceProxy(uds_path, 0, lambda: False)
+
+    def raw_post(prompt: str) -> bytes:
+        body = json.dumps({"prompt": prompt}).encode("utf-8")
+        req = (
+            b"POST /v1/completions HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(body)}\r\n".encode("ascii")
+            + b"Connection: close\r\n\r\n"
+            + body
+        )
+        with _socket.create_connection(("127.0.0.1", proxy.port), timeout=5.0) as sock:
+            sock.sendall(req)
+            out = bytearray()
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                out.extend(chunk)
+            return bytes(out)
+
+    try:
+        for pre_mode in ("drop-before-headers", "reset-before-headers"):
+            with closing(HTTPConnection("127.0.0.1", proxy.port, timeout=5.0)) as conn:
+                conn.request(
+                    "POST",
+                    "/v1/completions",
+                    json.dumps({"prompt": pre_mode}),
+                    {"Content-Type": "application/json"},
+                )
+                resp = conn.getresponse()
+                assert resp.status == 502, pre_mode
+                assert json.loads(resp.read()) == {"error": "upstream unavailable"}
+
+        for post_mode, marker in (
+            ("trunc-chunked-mid", b'"text":"a"'),
+            ("trunc-chunked-no-eof", b'"text":"b"'),
+        ):
+            raw = raw_post(post_mode)
+            assert raw.startswith(b"HTTP/1.1 200"), (post_mode, raw)
+            assert marker in raw, (post_mode, raw)
+            assert b"HTTP/1.1 502" not in raw, (post_mode, raw)
+            assert b"upstream unavailable" not in raw, (post_mode, raw)
+            assert b"\r\n0\r\n\r\n" not in raw, (post_mode, raw)
+
+            with closing(HTTPConnection("127.0.0.1", proxy.port, timeout=5.0)) as conn:
+                conn.request(
+                    "POST",
+                    "/v1/completions",
+                    json.dumps({"prompt": post_mode}),
+                    {"Content-Type": "application/json"},
+                )
+                resp = conn.getresponse()
+                assert resp.status == 200, post_mode
+                with pytest.raises(http.client.IncompleteRead):
+                    resp.read()
+
+        raw_cl = raw_post("trunc-content-length")
+        assert raw_cl.startswith(b"HTTP/1.1 200"), raw_cl
+        assert b'{"partial":' in raw_cl, raw_cl
+        assert b"HTTP/1.1 502" not in raw_cl, raw_cl
+        assert b"upstream unavailable" not in raw_cl, raw_cl
+        assert proxy.completed_requests == 0
+
+        raw_ok = raw_post("ok-sse")
+        assert raw_ok.startswith(b"HTTP/1.1 200"), raw_ok
+        assert b"data: [DONE]" in raw_ok
+        assert raw_ok.endswith(b"\r\n0\r\n\r\n")
+        assert proxy.completed_requests == 1
+    finally:
+        proxy.close()
+        upstream.shutdown()
+        upstream.server_close()
+        upstream_thread.join(timeout=2.0)
+        sock_dir.cleanup()

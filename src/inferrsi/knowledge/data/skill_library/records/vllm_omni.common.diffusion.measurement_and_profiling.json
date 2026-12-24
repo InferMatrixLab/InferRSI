@@ -1,84 +1,128 @@
 {
+  "schema_version": 2,
   "id": "vllm_omni.common.diffusion.measurement_and_profiling",
   "title": "Diffusion measurement and profiling discipline",
+  "repo": "vllm_omni",
   "backend": "common",
+  "component": "diffusion",
   "scenario": "diffusion.*",
+  "tags": ["baseline", "profiling", "parallelism", "warmup", "quality_gate"],
   "summary": "Freeze the serving, single-request and benchmark commands; measure performance without diagnostic profiler overhead, then use targeted traces to choose one-variable experiments.",
-  "tags": [
-    "baseline",
-    "profiling",
-    "parallelism",
-    "warmup",
-    "quality_gate"
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
+  "applicability": {
+    "hardware": [],
+    "software": ["vllm-omni guidance snapshot ee81f33001922f8d91dd09da0a57ee1531a8df82; parser flags and model capabilities must be checked at the target revision"],
+    "models": ["Wan/Qwen/Flux-style image and video pipelines; adapt to other diffusion models"],
+    "conditions": [
+      "Named device SKU/count/topology, model revision, assets, seed, shape, frames, schedule, dtype, attention backend and compile state are frozen",
+      "Backend-native profiler and low-overhead stage timings are available or their absence is recorded"
+    ]
+  },
+  "limitations": [
+    "This is imported methodological guidance, not a performance result.",
+    "Parallelism and compiler benefits depend on model implementation, shapes, topology and target software.",
+    "No remote device run or upstream tool execution was performed by InferRSI during this import."
   ],
   "sources": [
     {
       "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/diffusion-perf-opt/SKILL.md",
       "type": "skill",
       "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
-      "accessed_at": "2026-10-09"
+      "accessed_at": "2026-10-09",
+      "id": "workflow",
+      "locator": "Lines 16–46, 51–106, 143–148 and 416–423, commands, A/B, quality and trace modes"
     },
     {
       "url": "https://github.com/vllm-project/vllm-omni/blob/ee81f33001922f8d91dd09da0a57ee1531a8df82/.claude/skills/diffusion-perf-opt/references/optimization-playbook.md",
       "type": "skill",
       "commit": "ee81f33001922f8d91dd09da0a57ee1531a8df82",
-      "accessed_at": "2026-10-09"
+      "accessed_at": "2026-10-09",
+      "id": "playbook",
+      "locator": "Lines 7–19, 27–37 and 62–82, candidate selection and caveats"
     }
   ],
-  "applicability": {
-    "hardware": [],
-    "software": [
-      "vllm-omni guidance snapshot ee81f33001922f8d91dd09da0a57ee1531a8df82; parser flags and model capabilities must be checked at the target revision"
-    ],
-    "models": [
-      "Wan/Qwen/Flux-style image and video pipelines; adapt to other diffusion models"
-    ],
-    "conditions": [
-      "Named device SKU/count/topology, model revision, assets, seed, shape, frames, schedule, dtype, attention backend and compile state are frozen",
-      "Backend-native profiler and low-overhead stage timings are available or their absence is recorded"
-    ]
-  },
   "claims": [
     {
+      "id": "timing-boundaries",
       "kind": "guidance",
-      "description": "Performance baseline and operator/host-stack diagnostic traces serve different purposes. PyTorch profiler, shape recording and stack collection can distort measured latency."
+      "use": "procedure",
+      "description": "Performance baseline and operator/host-stack diagnostic traces serve different purposes. PyTorch profiler, shape recording and stack collection can distort measured latency.",
+      "when": {},
+      "evidence_refs": ["workflow", "playbook"],
+      "limitations": ["Confirm instrumentation costs on the target backend."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:44:17Z", "reason": "The workflow separates baseline, operator and host traces.", "revisit_when": ["Check changes in profiler overhead or available timing modes."]}
     },
     {
+      "id": "stage-attribution",
       "kind": "guidance",
-      "description": "Compare client E2E, server inference, encode, denoise, decode and peak memory independently. A kernel or denoise win can be offset by decode, communication or transport."
+      "use": "procedure",
+      "description": "Compare client and server timing, encode, denoise, decode and peak memory separately. Check whether other stages, communication or transport offset a kernel gain.",
+      "when": {},
+      "evidence_refs": ["workflow"],
+      "limitations": ["Use the target pipeline’s actual stage boundaries."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:44:17Z", "reason": "The reporting fields distinguish client, server and stage costs.", "revisit_when": ["Review when transport or stage timers change."]}
     },
     {
+      "id": "parallel-candidates",
       "kind": "guidance",
-      "description": "For CFG-enabled models, compare CFG2×USP(world/2) with USP(world); treat HSDP primarily as capacity until an A/B demonstrates speed; tune VAE patch parallel only where its stage share is material."
+      "use": "procedure",
+      "description": "For CFG-enabled models, compare CFG2×USP(world/2) with USP(world); treat HSDP primarily as capacity until an A/B demonstrates speed; tune VAE patch parallel only where its stage share is material.",
+      "when": {},
+      "evidence_refs": ["workflow", "playbook"],
+      "limitations": ["Check model support, divisibility, topology and capacity first."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:44:17Z", "reason": "Candidate selection depends on CFG work, memory and stage shares.", "revisit_when": ["Revisit changes to parallel groups or model stages."]}
     },
     {
+      "id": "output-checks",
       "kind": "guidance",
-      "description": "Every optimization, including intended math-preserving layout/cache changes, needs artifact and numerical evidence. Quantization, sparse/approximate attention and reduced steps are quality-sensitive hypotheses."
+      "use": "procedure",
+      "description": "Every optimization, including intended math-preserving layout/cache changes, needs artifact and numerical evidence. Quantization, sparse/approximate attention and reduced steps are quality-sensitive hypotheses.",
+      "when": {},
+      "evidence_refs": ["workflow"],
+      "limitations": ["Define model-specific tolerances against self-run variance."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:44:17Z", "reason": "The workflow includes both exact and approximate changes.", "revisit_when": ["Review changes to output semantics or quality gates."]}
     }
   ],
   "recommendations": [
-    "Freeze explicit CLI argument vectors for server startup, single request, benchmark and diagnostic collection separately; retain raw responses and exit statuses.",
-    "Run an explicit warmup policy and at least three measured repetitions for shortlisted fixed-work candidates; retain every sample and report median/mean plus spread in milliseconds.",
-    "Collect operator+shape and host-stack traces as separate diagnostic runs. Start at rank 0; expand when imbalance/communication hypotheses justify it.",
-    "Choose candidates from measured dominant stages and trace evidence; include both a latency objective and memory/quality constraints."
+    {
+      "id": "pin-commands",
+      "text": "Capture exact server, single request, benchmark and diagnostic arguments separately. Retain responses and exit status with each run.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.common.diffusion.measurement_and_profiling", "id": "timing-boundaries"}],
+      "limitations": ["Check CLI support at the target revision. Keep run artifacts with the experiment."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:44:17Z", "reason": "Separate command lines prevent trace options leaking into baseline runs.", "revisit_when": ["Update for parser or tracing changes."]}
+    },
+    {
+      "id": "repeat-baseline",
+      "text": "Specify warmup, then collect at least three unprofiled repetitions per shortlisted configuration. Keep each sample and report central tendency and spread in milliseconds.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.common.diffusion.measurement_and_profiling", "id": "timing-boundaries"}],
+      "limitations": ["Three requests cannot establish tail latency."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:44:17Z", "reason": "Shortlisted candidates require warmup and repeated fixed work.", "revisit_when": ["Revisit changes to the benchmark protocol."]}
+    },
+    {
+      "id": "split-traces",
+      "text": "Collect operator+shape and host-stack traces as separate diagnostic runs. Start at rank 0; expand when imbalance/communication hypotheses justify it.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.common.diffusion.measurement_and_profiling", "id": "timing-boundaries"}, {"ref": "package:vllm_omni.common.diffusion.measurement_and_profiling", "id": "stage-attribution"}],
+      "limitations": ["Use a backend-native profiler. Confirm rank coverage explicitly."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:44:17Z", "reason": "The two trace modes attribute different costs.", "revisit_when": ["Revisit changes to trace modes or rank topology."]}
+    },
+    {
+      "id": "plan-comparison",
+      "text": "Choose candidates from measured dominant stages and trace evidence; include both a latency objective and memory/quality constraints.",
+      "when": {},
+      "requires": [{"ref": "package:vllm_omni.common.diffusion.measurement_and_profiling", "id": "stage-attribution"}, {"ref": "package:vllm_omni.common.diffusion.measurement_and_profiling", "id": "output-checks"}],
+      "limitations": ["Compare against an unprofiled control with the same inputs and placement."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T22:44:17Z", "reason": "Selection must account for output quality and end-to-end cost.", "revisit_when": ["Revisit changes to performance goals or quality metrics."]}
+    }
   ],
   "validation_plan": [
     "Confirm A/B source, assets, random seed, schedule, attention backend, precision, compile warmup and resource placement differ only in the tested variable.",
     "Run unprofiled baseline and candidate, validate output artifacts, measure stage and client timings, and compare against baseline self-run variance.",
     "Validate per-rank device memory and host memory; do not derive p95/p99 from three fixed-work repeats.",
     "On ROCm/Ascend use their appropriate profiling workflow; CUDA kernel/profiler evidence does not establish another backend."
-  ],
-  "limitations": [
-    "This is imported methodological guidance, not a performance result.",
-    "Parallelism and compiler benefits depend on model implementation, shapes, topology and target software.",
-    "No remote device run or upstream tool execution was performed by InferRSI during this import."
-  ],
-  "schema_version": 1,
-  "repo": "vllm_omni",
-  "component": "diffusion",
-  "status": "imported",
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  ]
 }

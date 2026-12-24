@@ -1,5 +1,6 @@
 """Native WorkSwarm packaging, with common runtime journeys in test_codex_plugin."""
 
+import ast
 import io
 import json
 import runpy
@@ -22,10 +23,79 @@ NATIVE_TOOLS = {
 }
 
 
-def test_find_preserves_readable_matches_and_reports_omissions(monkeypatch):
+@pytest.mark.parametrize("file, name", sorted(
+    (tool["file"], tool["class"])
+    for tool in json.loads(
+        (PROJECT / "plugins/workswarm/inferrsi/manifest.json").read_text(encoding="utf-8")
+    )["tools"]
+))
+def test_native_validator_can_see_each_tool_in_its_own_class(file, name):
+    # WorkSwarm checks the declared class body, not its inherited methods.
+    tree = ast.parse((PROJECT / "plugins/workswarm/inferrsi" / file).read_bytes())
+    cls, = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == name]
+    assert any(isinstance(n, ast.AsyncFunctionDef) and n.name == "invoke" for n in cls.body)
+    card, = [n for n in ast.walk(cls) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name) and n.func.id == "ToolCard"]
+    kwargs = {kw.arg: kw.value for kw in card.keywords}
+    assert {"id", "name", "input_params"} <= kwargs.keys()
+    params = kwargs["input_params"]
+    assert isinstance(params, ast.Dict)
+    assert any(isinstance(k, ast.Constant) and k.value == "type"
+               and isinstance(v, ast.Constant) and v.value == "object"
+               for k, v in zip(params.keys, params.values))
+
+
+@pytest.fixture
+def adapter(monkeypatch):
     monkeypatch.setitem(sys.modules, "openjiuwen.core.foundation.tool",
                         SimpleNamespace(Tool=object, ToolCard=None, ToolExposure=None))
-    adapter = runpy.run_path(str(PROJECT / "plugins/workswarm/inferrsi/tools/knowledge_tool.py"))
+    return runpy.run_path(str(PROJECT / "plugins/workswarm/inferrsi/tools/knowledge_tool.py"))
+
+
+@pytest.mark.parametrize("resource", ["SKILL.md", "--session", "-a=b/../SKILL.md", "--resource=x"])
+def test_read_replays_resource_continuation(adapter, monkeypatch, resource):
+    from inferrsi.apps.workflows.knowledge import read_continuation
+
+    ref, revision = "package:demo", "sha256:" + "a" * 64
+    args = SimpleNamespace(id=ref, resource=resource, skill_root=None, store=None, session=None,
+                           search_ref=None, installed_library=False)
+    read = adapter["_read"]
+    calls = []
+
+    def launch(argv):
+        calls.append(argv)
+        if len(calls) == 1:
+            page = {"revision": revision, "next_byte_range": [1000, 2]}
+            return {"next_read_args": read_continuation(args, page)}
+        return {"content": "end"}
+
+    monkeypatch.setitem(read.__globals__, "_run", launch)
+    request = adapter["_pack_read"](["read", ref, "--revision", revision, "--resource", resource])
+    first = read(**request)
+    assert read(**first["next_read"]) == {"content": "end"}
+    assert calls == [
+        ["read", f"--revision={revision}", f"--resource={resource}", "--", ref],
+        ["read", f"--revision={revision}", "--omit-resources", f"--resource={resource}",
+         "--byte-range", "1000", "2", "--", ref],
+    ]
+
+
+@pytest.mark.parametrize("options", [
+    ["--resource=-a", "--resource", "other"],
+    ["--resource="],
+    ["--resource= "],
+    ["--resource-other=-a"],
+    ["--layer=core"],
+    ["--resource=-a", "--byte-range", "0", "0"],
+    ["--resource=-" + "x" * 8192],
+])
+def test_pack_read_rejects_invalid_options(adapter, options):
+    revision = "sha256:" + "a" * 64
+    with pytest.raises((KeyError, ValueError)):
+        adapter["_pack_read"](["read", "package:demo", "--revision", revision, *options])
+
+
+def test_find_preserves_readable_matches_and_reports_omissions(adapter, monkeypatch):
     find, read_argv = adapter["_find"], adapter["_read_argv"]
     revision = "sha256:" + "a" * 64
     good = ["read", "package:readable", "--revision", revision]
@@ -47,8 +117,39 @@ def test_find_preserves_readable_matches_and_reports_omissions(monkeypatch):
     assert found["omissions"] == [{"id": "filtered", "reason": "filters"},
                                   {"id": "unpinned", "reason": "no_pinned_read"}]
 
+    result["items"].pop()
+    dropped = find("inference memory")
+    assert not dropped["matches"] and dropped["no_match"] is True
+    assert dropped["omissions"] == found["omissions"]
+    assert "next_step" not in dropped
+
     result.update(items=[], omissions=[], no_match=True)
     assert find("no matching knowledge") == {"matches": [], "no_match": True}
+
+
+def test_find_explains_record_scope_without_guessing_target_facts(adapter, monkeypatch):
+    find = adapter["_find"]
+    result = {"items": [], "no_match": True, "knowledge_generation": "sealed"}
+    requests = []
+
+    def launch(args):
+        if "--purpose" in args:
+            facts = json.loads(Path(args[args.index("--conditions") + 1]).read_bytes())
+            requests.append((args[args.index("--purpose") + 1], facts))
+        else:
+            assert "--conditions" not in args
+            requests.append(None)
+        return result
+
+    monkeypatch.setitem(find.__globals__, "_run", launch)
+    assert "purpose" in find("CUDA streams")["scope_hint"]
+    mechanism = find("CUDA streams", purpose="mechanism")
+    assert "conditions.backend" in mechanism["scope_hint"]
+    with pytest.raises(ValueError, match="conditions.*requires.*purpose"):
+        find("CUDA streams", conditions={"backend": "cuda"})
+    scoped = find("CUDA streams", purpose="mechanism", conditions={"backend": "ascend"})
+    assert "scope_hint" not in scoped and scoped["no_match"] is True
+    assert requests == [None, ("mechanism", {}), ("mechanism", {"backend": "ascend"})]
 
 
 @pytest.mark.parametrize("invalid", [
@@ -160,6 +261,8 @@ def test_version_stamp_keeps_canonical_inputs_unchanged(tmp_path):
                  "plugins/_shared/compact_runtime.py",
                  "plugins/workswarm/inferrsi/tools/runtime_info_tool.py",
                  "plugins/workswarm/inferrsi/tools/knowledge_tool.py",
+                 "plugins/inferrsi/skills/inferrsi/references/optimization-components.md",
+                 "plugins/inferrsi/skills/inferrsi/references/agent-trace.md",
                  "plugins/inferrsi/skills/inferrsi/scripts/inferrsi.py", "LICENSE"):
         target = project / name
         target.parent.mkdir(parents=True, exist_ok=True)

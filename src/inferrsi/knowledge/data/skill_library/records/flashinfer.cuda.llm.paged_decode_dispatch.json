@@ -1,20 +1,29 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "id": "flashinfer.cuda.llm.paged_decode_dispatch",
+  "title": "FlashInfer paged decode: freeze backend selection and graph buffers",
   "tier": "dependency",
   "repo": "flashinfer",
   "backend": "cuda",
   "component": "llm",
   "scenario": "llm.*",
-  "title": "FlashInfer paged decode: freeze backend selection and graph buffers",
-  "status": "imported",
+  "tags": ["attention", "paged_kv", "cuda_graph", "dispatch", "dependency_drift"],
   "summary": "Paged attention separates planning from execution; auto dispatch and CUDA graph buffer ownership are part of the reproducibility boundary.",
-  "tags": [
-    "attention",
-    "paged_kv",
-    "cuda_graph",
-    "dispatch",
-    "dependency_drift"
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "guidance"},
+  "when": {},
+  "applicability": {
+    "hardware": ["NVIDIA CUDA; the inspected auto-cuDNN dispatch specifically distinguishes SM100/SM103 and frontend versions"],
+    "software": ["flashinfer-ai/flashinfer at 3637083a3a3d08538cce60937cd876b17779c6f0; later revisions need reinspection"],
+    "conditions": [
+      "Paged KV decode with known head dimensions, dtype, page layout and batch shape",
+      "Caller-owned graph buffers must remain valid across planning and replay"
+    ]
+  },
+  "limitations": [
+    "The library GPU table is not an operator-by-operator support matrix.",
+    "No downstream dependency bump or universal speedup is recommended from this snapshot.",
+    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
   ],
   "sources": [
     {
@@ -22,36 +31,46 @@
       "type": "technical_document",
       "commit": "3637083a3a3d08538cce60937cd876b17779c6f0",
       "accessed_at": "2026-10-15",
-      "content_sha256": "472bc506d8a67ca7d8048650b9fc8f17d75f5adbaa016b505b76bbb48a8b4fbc"
+      "content_sha256": "472bc506d8a67ca7d8048650b9fc8f17d75f5adbaa016b505b76bbb48a8b4fbc",
+      "id": "installation",
+      "locator": "README line 109. The CUDA 13 extra for Blackwell CuTe DSL kernels."
     },
     {
       "url": "https://github.com/flashinfer-ai/flashinfer/blob/3637083a3a3d08538cce60937cd876b17779c6f0/flashinfer/decode.py",
       "type": "source_code",
       "commit": "3637083a3a3d08538cce60937cd876b17779c6f0",
       "accessed_at": "2026-10-15",
-      "content_sha256": "85411257e706ffdcb4334d2a8d721268fe236145ac855e4b32bef9109a7bf780"
+      "content_sha256": "85411257e706ffdcb4334d2a8d721268fe236145ac855e4b32bef9109a7bf780",
+      "id": "decode-plan",
+      "locator": "decode.py lines 1315–1356, 1558–1567 and 2555–2648. BatchDecodeWithPagedKVCacheWrapper auto selection, resolved_backend, cuDNN validation and block-table capacity."
     }
   ],
-  "applicability": {
-    "hardware": [
-      "NVIDIA CUDA; the inspected auto-cuDNN dispatch specifically distinguishes SM100/SM103 and frontend versions"
-    ],
-    "software": [
-      "flashinfer-ai/flashinfer at 3637083a3a3d08538cce60937cd876b17779c6f0; later revisions need reinspection"
-    ],
-    "conditions": [
-      "Paged KV decode with known head dimensions, dtype, page layout and batch shape",
-      "Caller-owned graph buffers must remain valid across planning and replay"
-    ]
-  },
   "claims": [
     {
+      "id": "planned-backend",
       "kind": "upstream_reported",
-      "description": "BatchDecodeWithPagedKVCacheWrapper exposes resolved_backend after planning. Auto selection depends on architecture, kernel availability, shapes and optional cuDNN/CuTe dependencies."
+      "use": "mechanism",
+      "description": "BatchDecodeWithPagedKVCacheWrapper exposes resolved_backend after planning. Auto selection can change with architecture, cuDNN frontend, kernel availability and request shape.",
+      "when": {},
+      "evidence_refs": ["decode-plan"],
+      "limitations": ["This covers the pinned paged decode wrapper. CuDNN selection on SM100 and SM103 depends on the frontend and the shape. Other attention operations may dispatch differently."],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-12T23:55:38Z",
+        "reason": "The property reports the decision from the last plan. The automatic path includes architecture, kernel availability and shape conditions.",
+        "revisit_when": ["The dispatch predicate, frontend compatibility or meaning of resolved_backend changes."]
+      }
     },
     {
+      "id": "cudnn-contract",
       "kind": "upstream_reported",
-      "description": "The inspected cuDNN path accepts a narrower feature set than the whole library; it excludes RoPE, soft-cap and FP8/NVFP4 KV. Captured block tables and backend choice cannot change arbitrarily between re-plans."
+      "use": "mechanism",
+      "description": "The cuDNN planner requires a common FP16 or BF16 dtype for Q, KV and output. It rejects positive logits soft caps and internal position encoding. An auto-built block table cannot grow in CUDA graph mode.",
+      "when": {},
+      "evidence_refs": ["decode-plan"],
+      "limitations": ["These checks belong to the cuDNN planning path. They do not describe every kernel available in the library."],
+      "review": {"state": "active", "evidence": "source", "checked_through": "2026-12-12T23:55:38Z", "reason": "The planner rejects unsupported feature combinations and refuses to grow the auto-built table during graph use.", "revisit_when": ["The cuDNN dtype, position encoding, logits or graph allocation checks change."]}
     }
   ],
   "downstream_impact": [
@@ -60,19 +79,24 @@
     "vllm-ascend: the CUDA kernels are not portable; only the explicit-dispatch and lifetime checks are candidate review practices."
   ],
   "recommendations": [
-    "Treat downstream impact as an InferRSI transfer hypothesis, not an upstream compatibility or performance result."
+    {
+      "id": "audit-plans",
+      "text": "Log architecture, installed extensions, frontend version, dtype, shape and resolved_backend after each plan. Exercise the largest supported page table with stable graph buffers and check decode outputs against a reference.",
+      "when": {},
+      "requires": [{"ref": "package:flashinfer.cuda.llm.paged_decode_dispatch", "id": "planned-backend"}, {"ref": "package:flashinfer.cuda.llm.paged_decode_dispatch", "id": "cudnn-contract"}],
+      "evidence_refs": ["installation"],
+      "limitations": ["Only apply to adapters invoking this CUDA wrapper. Installing Blackwell CuTe DSL extras alone cannot identify the selected backend or establish downstream speed."],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-12T23:55:38Z",
+        "reason": "The installation requirements and the concrete plan are separate checks. Dispatch and graph table capacity can vary across production shapes.",
+        "revisit_when": ["The dependency set, architecture, graph buffers or request shape distribution changes."]
+      }
+    }
   ],
   "validation_plan": [
     "Compare numerical outputs with a reference over supported dtype/head/layout/masking combinations and require a defined fallback for unsupported inputs.",
     "Measure cold planning/JIT, warm run, graph capture and replay separately; vary batch and sequence shapes and test caller-owned buffer reuse."
-  ],
-  "limitations": [
-    "The library GPU table is not an operator-by-operator support matrix.",
-    "No downstream dependency bump or universal speedup is recommended from this snapshot.",
-    "Point-in-time source extraction, not a historical commit-delta audit. No local accelerator or model-quality reproduction was run."
-  ],
-  "verification": {
-    "locally_verified": false,
-    "evidence_level": "guidance"
-  }
+  ]
 }

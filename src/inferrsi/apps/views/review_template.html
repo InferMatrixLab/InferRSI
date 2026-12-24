@@ -10,6 +10,7 @@
 :root{color-scheme:dark;--bg:#0c121c;--panel:#121c29;--line:#304152;--sub:#adbdce;--text:#edf3f8;--accent:#69e5cd;--green:var(--accent);--red:#ff91a0;--violet:#aaaafa;--dim:#98a9bd;--muted:var(--sub)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+#native-evidence{width:min(1454px,calc(100% - clamp(24px,6vw,96px)));margin:auto;padding:24px 0 10px;font-size:20px}
 main,header>div{width:min(1454px,calc(100% - clamp(24px,6vw,96px)));margin:auto}
 header{border-bottom:1px solid var(--line);background:var(--panel)}
 header>div{display:flex;align-items:center;gap:14px;min-height:52px;flex-wrap:wrap;padding:8px 0}
@@ -108,6 +109,8 @@ pre{max-height:22rem;overflow:auto;white-space:pre-wrap;padding:9px 12px;backgro
 </style>
 </head>
 <body>
+<div data-no-translate>__DASHBOARD_PRIMARY__</div>
+<h2 id="native-evidence" lang="zh-CN" tabindex="-1" data-no-translate>实验与原始证据</h2>
 <header><div><span class="brand"><span class="logo" aria-hidden="true"></span>InferRSI</span><small id="mode"></small><small id="connection" role="status"></small><button id="language" type="button"></button></div></header>
 <main>
 <div class="review-banner hero" id="overview">
@@ -227,6 +230,7 @@ function profileTable(box,d){
     d.components.map(c=>[recorded(c.name),range(c.samples),fmt(median(c.samples))]));
 }
 function status(state){
+  if(state==='external_recorded')return tr('外部记录 · 未经验证','External record · Unverified');
   const zh={completed:'已完成',running:'运行中',cancelled:'已中止',failed:'失败',crashed:'异常退出',queued:'已排队',
     passed:'通过',not_recorded:'未记录',pending:'待决策',adopted:'已采纳',rejected:'未采纳',rolled_back:'已回滚',
     no_gain:'未见收益',noise:'噪声范围内',noise_not_recorded:'未记录噪声范围',unverified:'未经验证',
@@ -266,6 +270,7 @@ function checkText(text){
     [/^capture (.+) is (.+); its text is not shown$/,(_,path,reason)=>'采集 '+path+' 不可用（'+checkText(reason)+'），正文已隐藏'],
     [/^(candidate|evidence) (.+) has (.+)$/,(_,kind,id,why)=>(kind==='candidate'?'候选方案 ':'证据 ')+id+'：'+checkText(why)],
     [/^candidate (.+) is recorded in round (\d+)$/,(_,id,num)=>'候选方案 '+id+' 记录在第 '+num+' 轮'],
+    [/^external record (.+) does not verify an improvement for candidate (.+)$/,(_,path,id)=>'外部记录 '+path+' 无法证实候选方案 '+id+' 有提升'],
     [/^the decision names (.+), which is not a candidate of this round$/,(_,id)=>'决定中指定的 '+id+' 不在本轮候选方案中'],
     [/^(.+) is adopted but its recorded outcome is (.+)$/,(_,id,outcome)=>'已采纳 '+id+'，其运行结果为'+label(outcome)],
     [/^marked (.+), but round (\d+) tried it$/,(_,state,num)=>'标记为'+checkText(state)+'，第 '+num+' 轮已尝试'],
@@ -961,7 +966,11 @@ async function poll(){
       if(!response.ok)throw Error('snapshot unavailable');
       const next=await response.json();
       if(next.data.review_layout!=='profile_first'){location.reload();return;}
-      data=next.data;chart=next.chart;render();etag=response.headers.get('ETag');
+      data=next.data;chart=next.chart;render();
+      if(next.case_review){
+        window.dispatchEvent(new CustomEvent('inferrsi:case-review',{detail:next.case_review}));
+      }
+      etag=response.headers.get('ETag');
     }
     connected=true;
   }catch{connected=false;}

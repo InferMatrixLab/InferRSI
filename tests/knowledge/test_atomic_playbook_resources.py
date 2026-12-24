@@ -11,7 +11,7 @@ from inferrsi.knowledge import atomic_generation
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import stage_historical_atom
 from tests.knowledge.test_atomic_dense_evidence import stage_atom
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import RELEASE, allow
@@ -74,7 +74,7 @@ def test_installed_reader_reopens_original_playbook_navigation_material(tmp_path
         old_entry = PurePosixPath(baseline["refs"][owner]["entrypoint"])
         atom_id = old_entry.parent.name + "." + path.stem
         descriptor = atom_id + ".json"
-        body = stage_library_atom(ATOMS / descriptor, authors, release)
+        body = stage_historical_atom(ATOMS / descriptor, authors, release)
         checksum = hashlib.sha256(body).hexdigest()
         assert baseline["files"][old_path] == {"bytes": len(body), "sha256": checksum}
         assert baseline["refs"][owner]["required_resources"][old_path] == checksum

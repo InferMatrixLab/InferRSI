@@ -21,6 +21,8 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
+EVIDENCE_ROOT = "trace/evidence"
+
 
 class VerificationError(ValueError):
     def __init__(self, code, message):
