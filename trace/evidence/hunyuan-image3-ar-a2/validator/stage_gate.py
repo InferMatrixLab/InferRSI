@@ -1,170 +1,132 @@
-"""Full-stage Hunyuan AR receipts: explicit run path, three indexed pairs, token parity.
-
-The InferRSI CLI may still print PASS at a zero gain threshold. This module is the
-campaign gate: exact tokens across both arms, every paired delta positive, and
-median gain above max(1%, baseline peak-to-peak spread).
-"""
-from __future__ import annotations
+"""R19 offline checks. Only observed batches, held-outs and logged durations are inputs."""
 
 import hashlib
 import json
 import math
-import statistics
-from pathlib import Path
-
-TRIALS = ("trial-001", "trial-002", "trial-003")
-ARMS = ("baseline", "candidate")
+import re
+from statistics import median
 
 
 class StageGateError(ValueError):
-    """Receipt layout or campaign-gate failure."""
+    pass
 
 
-def _read_json(path: Path) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))
+def require(ok, message):
+    if not ok:
+        raise StageGateError(message)
 
 
-def _token_map(value) -> dict:
-    if not isinstance(value, dict) or not value:
-        raise StageGateError("expected a nonempty token map")
-    return value
+def token_map(rows, count):
+    require(isinstance(rows, dict) and len(rows) == count, "wrong prompt count")
+    for key, tokens in rows.items():
+        require(isinstance(key, str) and re.fullmatch("[0-9a-f]{64}", key), "invalid prompt ID")
+        require(isinstance(tokens, list) and len(tokens) == 32, "expected 32 tokens")
+        require(all(type(t) is int and t >= 0 for t in tokens), "invalid token ID")
+    return rows
 
 
-def sequence_fingerprint(row: dict) -> str:
-    """Stable digest of timed batches + held-out tokens. Never returns the tokens."""
-    if isinstance(row.get("sequence_hash"), str) and len(row["sequence_hash"]) == 64:
-        return row["sequence_hash"]
-    payload = {
-        "token_ids": _token_map(row["token_ids"]),
-        "round_tokens": row["round_tokens"],
-        "held_out_token_ids": _token_map(row["held_out_token_ids"]),
-    }
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(encoded).hexdigest()
+def sequence_fingerprint(row):
+    require(isinstance(row, dict), "expected a result object")
+    tokens = token_map(row.get("token_ids"), 8)
+    held = token_map(row.get("held_out_token_ids"), 1)
+    require(tokens.keys().isdisjoint(held), "held-out prompt reused")
+    batches = row.get("round_tokens")
+    require(isinstance(batches, list) and len(batches) == 5, "expected five batches")
+    for batch in batches:
+        require(token_map(batch, 8) == tokens, "batch differs from reference tokens")
+    payload = {"token_ids": tokens, "round_tokens": batches, "held_out_token_ids": held}
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode())
+    actual = digest.hexdigest()
+    if "sequence_hash" in row:
+        require(row["sequence_hash"] == actual, "declared digest differs from observed tokens")
+    return actual
 
 
-def _assert_token_shapes(row: dict) -> None:
-    token_ids = _token_map(row["token_ids"])
-    held = _token_map(row["held_out_token_ids"])
-    rounds = row["round_tokens"]
-    if len(token_ids) != 8:
-        raise StageGateError(f"timed token_ids must cover 8 prompts, got {len(token_ids)}")
-    if len(held) != 1:
-        raise StageGateError(f"held_out_token_ids must cover 1 prompt, got {len(held)}")
-    if not isinstance(rounds, list) or len(rounds) != 5:
-        raise StageGateError("round_tokens must list 5 batches")
-    lengths = [len(ids) for ids in [*token_ids.values(), *held.values()]]
-    if any(n != 32 for n in lengths):
-        raise StageGateError("every sequence must be 32 greedy tokens")
-    if any(batch != token_ids for batch in rounds):
-        raise StageGateError("across-round greedy token mismatch")
+def positive(value):
+    return type(value) in (int, float) and 0 < value < math.inf
+
+
+def trial(row, source, log, arm, revision):
+    require(isinstance(source, dict) and source.get("side") == arm, "wrong source arm")
+    for which in ("before", "after"):
+        snap = source.get(which)
+        require(isinstance(snap, dict) and snap.get("head") == revision, f"{which} pin mismatch")
+        require(snap.get("available") is True and snap.get("dirty") is False, "unclean source")
+    digest = sequence_fingerprint(row)
     samples = row.get("samples")
-    if not isinstance(samples, list) or len(samples) != 3 or min(samples) <= 0:
-        raise StageGateError("samples must be three positive durations")
-    if not isinstance(row.get("output_tps"), (int, float)) or not math.isfinite(row["output_tps"]):
-        raise StageGateError("output_tps missing")
+    require(isinstance(samples, list) and len(samples) == 3, "expected three timed samples")
+    require(all(positive(rate) for rate in samples), "invalid rate")
+    require(
+        positive(row.get("output_tps")) and median(samples) == row["output_tps"],
+        "trial median disagrees with samples",
+    )
+    lines = log.splitlines()
+    require(len(lines) == 5, "missing or extra logged batch")
+    rates = []
+    for index, line in enumerate(lines):
+        match = re.fullmatch(rf"round={index} requests=8 duration=(\d+\.\d{{4}})", line)
+        require(match, "invalid batch log or order")
+        seconds = float(match[1])
+        require(positive(seconds), "invalid duration")
+        if index >= 2:
+            count = sum(map(len, row["round_tokens"][index].values()))
+            # The worker prints elapsed wall time to four decimal places.
+            require(f"{count / samples[index - 2]:.4f}" == match[1], "rate and log disagree")
+            rates.append(count / seconds)
+    return digest, median(rates)
 
 
-def _revision(trial_dir: Path) -> str | None:
-    source = trial_dir / "source.json"
-    if not source.exists():
-        return None
-    data = _read_json(source)
-    return data.get("before", {}).get("head") or data.get("after", {}).get("head")
-
-
-def load_run(
-    run_dir: Path,
-    *,
-    require_candidate: bool = True,
-    baseline_rev: str | None = None,
-    candidate_rev: str | None = None,
-) -> dict:
-    """Load three indexed receipts per required arm. ``run_dir`` is the run, not its parent."""
-    run_dir = Path(run_dir).resolve()
-    if not run_dir.is_dir():
-        raise StageGateError(f"run directory not found: {run_dir}")
-    if run_dir.name in ARMS:
-        raise StageGateError("pass the InferRSI run directory, not an arm subdirectory")
-    arms = ARMS if require_candidate else ("baseline",)
-    receipts: dict[tuple[str, int], dict] = {}
-    for arm in arms:
-        for index, trial in enumerate(TRIALS, start=1):
-            trial_dir = run_dir / arm / trial
-            result_path = trial_dir / "result.json"
-            if not result_path.is_file():
-                raise StageGateError(f"missing {arm}/{trial}/result.json under {run_dir.name}")
-            row = _read_json(result_path)
-            _assert_token_shapes(row)
-            revision = _revision(trial_dir)
-            expected_rev = baseline_rev if arm == "baseline" else candidate_rev
-            if expected_rev and revision and revision != expected_rev:
-                raise StageGateError(
-                    f"{arm}/{trial} revision {revision} != pinned {expected_rev}"
-                )
-            if expected_rev and revision is None:
-                raise StageGateError(f"{arm}/{trial} has no source.json revision to pin")
-            pair_id = f"{run_dir.name}/pair-{index}"
-            receipts[(arm, index)] = {
-                "path": str(result_path),
-                "arm": arm,
-                "trial": trial,
-                "index": index,
-                "pair_id": pair_id,
-                "output_tps": float(row["output_tps"]),
-                "revision": revision,
-                "sequence_hash": sequence_fingerprint(row),
-            }
-    if require_candidate:
-        extra = sorted(run_dir.glob("*/trial-*/result.json"))
-        expected = {Path(item["path"]) for item in receipts.values()}
-        unexpected = [str(path) for path in extra if path.resolve() not in expected]
-        if unexpected:
-            raise StageGateError(f"unexpected trial receipts: {unexpected}")
-    return receipts
-
-
-def check_token_parity(receipts: dict[tuple[str, int], dict]) -> str:
-    hashes = {item["sequence_hash"] for item in receipts.values()}
-    if len(hashes) != 1:
-        raise StageGateError("token sequences differ across matched trials")
-    return next(iter(hashes))
-
-
-def full_stage_verdict(receipts: dict[tuple[str, int], dict], *, min_improvement_pct: float = 1.0) -> dict:
-    if any((arm, index) not in receipts for arm in ARMS for index in (1, 2, 3)):
-        raise StageGateError("full-stage verdict needs three baseline and three candidate trials")
-    sequence_hash = check_token_parity(receipts)
-    baseline = [receipts[("baseline", i)]["output_tps"] for i in (1, 2, 3)]
-    candidate = [receipts[("candidate", i)]["output_tps"] for i in (1, 2, 3)]
-    pair_ids = [receipts[("baseline", i)]["pair_id"] for i in (1, 2, 3)]
-    paired_pct = [100.0 * (c - b) / b for b, c in zip(baseline, candidate)]
-    base_median = statistics.median(baseline)
-    cand_median = statistics.median(candidate)
-    spread_pct = 100.0 * (max(baseline) - min(baseline)) / base_median
-    threshold = max(float(min_improvement_pct), spread_pct)
-    median_gain = 100.0 * (cand_median - base_median) / base_median
-    losing = [pair_ids[i] for i, delta in enumerate(paired_pct) if delta <= 0]
-    reasons = []
-    if losing:
-        reasons.append(f"non-positive pair(s): {', '.join(losing)}")
-    if median_gain <= threshold:
-        reasons.append(
-            f"median gain {median_gain:.4f}% does not exceed max(1%, baseline spread {spread_pct:.4f}%)"
-        )
-    verdict = "PASS" if not reasons else "FAIL"
+def full_stage_verdict(baseline, candidate):
+    """Apply both the Issue floor and the stricter recorded R19 protocol."""
+    for rates in (baseline, candidate):
+        require(len(rates) == 3 and all(map(positive, rates)), "invalid arm")
+    base, cand = median(baseline), median(candidate)
+    gains = [100 * (c - b) / b for b, c in zip(baseline, candidate)]
+    spread = 100 * (max(baseline) - min(baseline)) / base
+    gain = 100 * (cand - base) / base
+    require(all(map(math.isfinite, [*gains, gain, spread])), "non-finite comparison")
+    passed = min(gains) > 0 and gain > max(1.0, spread) and gain >= 2.0
     return {
-        "verdict": verdict,
-        "diagnostic_only": False,
-        "pair_ids": pair_ids,
-        "baseline_tps": baseline,
-        "candidate_tps": candidate,
-        "paired_pct": paired_pct,
-        "baseline_median": base_median,
-        "candidate_median": cand_median,
-        "median_gain_pct": median_gain,
-        "baseline_spread_pct": spread_pct,
-        "threshold_pct": threshold,
-        "sequence_hash": sequence_hash,
-        "reasons": reasons,
+        "baseline_tps": base,
+        "candidate_tps": cand,
+        "gain_pct": gain,
+        "paired_pct": gains,
+        "baseline_spread_pct": spread,
+        "meets_rate_gate": passed,
     }
+
+
+def evaluate(run, pins, read_json, read_text):
+    """Read a single indexed run. Callers supply the versioned plan and archive readers."""
+    require(run in pins, "run has no frozen pins")
+    plan = pins[run]
+    rates = {}
+    observed = {}
+    reference = sequence_fingerprint(read_json(f"{run}/anchor-1.json"))
+    require(
+        reference == sequence_fingerprint(read_json(f"{run}/anchor-2.json")),
+        "A/A controls disagree",
+    )
+    for arm in ("baseline", "candidate"):
+        pin = plan.get(arm)
+        require(isinstance(pin, str) and re.fullmatch("[0-9a-f]{40}", pin), "missing revision")
+        rates[arm] = []
+        for i in range(1, 4):
+            name = f"{run}/{arm}/trial-{i:03d}"
+            row = read_json(name + "/result.json")
+            digest, rate = trial(
+                row, read_json(name + "/source.json"), read_text(name + "/rounds.log"), arm, pin
+            )
+            require(digest == reference, f"token mismatch in {name}")
+            rates[arm].append(rate)
+            observed[name] = {"logged_tokens_per_second": rate, "reported_tps": row["output_tps"]}
+    require(plan["baseline"] != plan["candidate"], "identical revision pins")
+    summary = full_stage_verdict(rates["baseline"], rates["candidate"])
+    summary.update(
+        run=run,
+        sequence_hash=reference,
+        token_exact=True,
+        qualification="INCONCLUSIVE",
+        qualified=False,
+    )
+    return summary, observed

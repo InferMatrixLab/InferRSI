@@ -1,11 +1,31 @@
-# HunyuanImage-3.0 AR batch inference on Ascend A2
+# Frozen scope and replay inputs
 
-Tracking issue [#775](https://github.com/InferMatrixLab/InferRSI/issues/775). The objective is batched autoregressive output tokens per second. Freeze the checkpoint, greedy sampling, batch, prompt set, output limit and device topology within each comparison. Measure only stage 0. Report full requests and component measurements independently.
+The two [run IDs](runs.json) pin the baseline, candidate and InferRSI revisions
+separately. The original plan's `c0526319` → `08ffb60c` refers to R1 only.
+Use `tencent/HunyuanImage-3.0-Instruct` at
+`2ec2c78bee7d4b94157341fba86c4c2c7b1858b2`. See the [base deployment](ar-tp4.yaml),
+[fixed admission](fixed_admission.py) and [measurement code and prompts](stage_fixed_admission.py).
+These three files match the retained collector inputs byte for byte. For R19,
+the candidate injects FULL decode graph capture for 1, 2, 4 and 8 rows with
+kernel fusions off. Larger prefill stays eager. Each reference uses eager decode.
 
-The first component trial isolates the comprehension sampler's logits transformation. Run 3 alternating paired trials at 8 and 16 rows using the checkpoint vocabulary and blocklist. Each timing uses 40 warmups and the median of 11 groups of 200 synchronized calls. Same NPU, fp32 logits, float32 minimum masking, no base sampler or transformer timing. The metric is total rows across the two batch sizes divided by their summed batch latencies. Gate the component on at least 5% higher row throughput and exact masked logits and greedy token IDs for 1, 4, 8, 16 and 31 rows. This engineering threshold is above within-run calibration variation. It applies only to this local operation. Label stage-throughput evidence inconclusive until matched full-stage runs complete.
+Each comparison starts with two independent A/A calibrations. Measure three
+fresh process pairs in A/B, B/A, A/B order. Each process runs two warmups,
+three timed batches and a separate held-out request. Require all of the following.
 
-## Full-stage protocol
+1. Both clean source snapshots per trial match the arm's pinned revision.
+2. All five batches of eight prompts and the one held-out sequence reproduce
+   both A/A controls exactly. Each sequence has 32 integer token IDs. Derive
+   the digest from observed arrays and reject a conflicting declared digest.
+3. Divide observed generated token counts by logged wall time for each timed
+   batch. Take the median per trial and then the median per arm. Each matched
+   pair improves. The percentage change in medians exceeds both 1% and the
+   baseline range divided by its median, expressed as a percentage. Both
+   original R19 run protocols additionally require at least 2% improvement.
+   The replay enforces both rules with no threshold or revision overrides.
 
-Use the text-only AR pipeline, bf16 weights, eager execution and four 64 GiB Ascend 910B1 devices in tensor parallel. The deployment file freezes batch and scheduler capacity. Run the eight fixed prompts in the stage validator with greedy sampling, disabled prefix caching and exactly 32 output tokens per request. After two warmup batches, measure three complete batches through the offline Omni API. Divide 256 by each elapsed wall time in seconds. Report the median for each trial. Compare three alternating pairs on the same devices. Separately generate 32 greedy tokens for the held-out salt/water prompt after timing. Require exact token-ID sequences across all arms and trials for both workloads. Report each measured rate and its spread. Exclude engine startup from throughput.
-
-The full-stage claim requires exact token parity, a positive delta in all three pairs and a median gain exceeding the greater of 1% and the baseline peak-to-peak range divided by its median. `validator/validate_stage.py` computes that verdict from an explicit run directory (`baseline/trial-001` … `candidate/trial-003`). The InferRSI CLI comparator still uses a zero minimum gain and is diagnostic-only for this campaign. A single losing pair is FAIL even if the median is positive. `lossless/validator/check_stage.py` is the token-parity half of the same gate and rejects a baseline-only directory. Stage base `c05263194f621d6eaa49b5ddd18851ff9061e1eb` and candidate `08ffb60cb22df23cdfdaaae504c3ff6a84bacce3` include the intervening upstream documentation commit. The executable runtime trees are unchanged from the corresponding isolated trials.
+The original worker logged durations to four decimal places. Recomputed rates
+use those durations directly. Each full-precision reported sample must imply
+the same logged duration at that precision. The reported and recomputed values
+are kept separately in [the summary](../results/summary.json). No trial was
+rerun to prepare this export.

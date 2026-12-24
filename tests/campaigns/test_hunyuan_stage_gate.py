@@ -1,121 +1,161 @@
-"""Synthetic coverage for the Hunyuan AR full-stage checkers."""
-
-from __future__ import annotations
+"""CPU-only regression tests for the Hunyuan AR evidence checks."""
 
 import importlib.util
 import json
 import subprocess
 import sys
-import tempfile
-import unittest
+from copy import deepcopy
 from pathlib import Path
 
+import pytest
+
 CAMPAIGN = Path(__file__).resolve().parents[2] / "trace/evidence/hunyuan-image3-ar-a2"
-CHECK = CAMPAIGN / "lossless/validator/check_stage.py"
-VALIDATE = CAMPAIGN / "validator/validate_stage.py"
-
-spec = importlib.util.spec_from_file_location(
-    "hunyuan_stage_gate", CAMPAIGN / "validator/stage_gate.py"
-)
-stage_gate = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(stage_gate)
-
-TOKENS = {f"p{i}": list(range(32)) for i in range(8)}
-HELD = {"held": list(range(32))}
+CLI = CAMPAIGN / "validator/validate_stage.py"
+spec = importlib.util.spec_from_file_location("hunyuan_gate", CLI.with_name("stage_gate.py"))
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+PINS = json.loads((CAMPAIGN / "plan/runs.json").read_text(encoding="utf-8"))
+RUN = next(iter(PINS))
+FIRST = RUN + "/candidate/trial-001/"
 
 
-def _write_trial(
-    root: Path, arm: str, trial: str, tps: float, *, tokens=None, rev: str = "abc"
-) -> None:
-    trial_dir = root / arm / trial
-    trial_dir.mkdir(parents=True, exist_ok=True)
-    ids = tokens if tokens is not None else TOKENS
-    (trial_dir / "result.json").write_text(
-        json.dumps(
-            {
-                "output_tps": tps,
-                "samples": [tps, tps, tps],
-                "token_ids": ids,
-                "round_tokens": [ids] * 5,
-                "held_out_token_ids": HELD,
+@pytest.fixture
+def files():
+    tokens = {f"{i:064x}": list(range(32)) for i in range(8)}
+    row = {
+        "token_ids": tokens,
+        "round_tokens": [deepcopy(tokens) for _ in range(5)],
+        "held_out_token_ids": {"f" * 64: list(range(32))},
+    }
+    records = {f"{RUN}/anchor-{i}.json": deepcopy(row) for i in (1, 2)}
+    for arm, duration in (("baseline", 8), ("candidate", 4)):
+        snap = {"head": PINS[RUN][arm], "available": True, "dirty": False}
+        for i in range(1, 4):
+            name = f"{RUN}/{arm}/trial-{i:03d}/"
+            speed = 256 / duration
+            records[name + "result.json"] = dict(
+                deepcopy(row), samples=[speed] * 3, output_tps=speed
+            )
+            records[name + "source.json"] = {
+                "side": arm,
+                "before": snap.copy(),
+                "after": snap.copy(),
             }
-        ),
-        encoding="utf-8",
+            records[name + "rounds.log"] = "".join(
+                f"round={j} requests=8 duration={duration:.4f}\n" for j in range(5)
+            )
+    return records
+
+
+def replay(files, pins=PINS):
+    return gate.evaluate(RUN, pins, files.get, files.get)
+
+
+def test_rates_are_derived_from_logged_time(files):
+    reported = 256 / 4.00004
+    row = files[FIRST + "result.json"]
+    row.update(output_tps=reported, samples=[reported] * 3)
+    report, observed = replay(files)
+    assert report["meets_rate_gate"] and report["token_exact"]
+    assert report["qualification"] == "INCONCLUSIVE" and not report["qualified"]
+    assert len(observed) == 6 and report["gain_pct"] == 100
+    assert observed[FIRST.rstrip("/")]["logged_tokens_per_second"] == 64 != reported
+
+
+@pytest.mark.parametrize("which", ["before", "after"])
+@pytest.mark.parametrize("field,value", [("head", "a" * 40), ("dirty", True), ("available", False)])
+def test_drift_or_unavailable_snapshot(files, which, field, value):
+    files[FIRST + "source.json"][which][field] = value
+    with pytest.raises(gate.StageGateError):
+        replay(files)
+
+
+def test_pins_are_mandatory(files):
+    with pytest.raises(gate.StageGateError):
+        replay(files, {})
+    with pytest.raises(gate.StageGateError):
+        replay(files, {RUN: {"baseline": PINS[RUN]["baseline"]}})
+
+
+def test_copied_digest_cannot_mask_different_tokens(files):
+    row = files[FIRST + "result.json"]
+    row["sequence_hash"] = gate.sequence_fingerprint(row)
+    row["held_out_token_ids"]["f" * 64][0] += 1
+    with pytest.raises(gate.StageGateError, match="digest"):
+        replay(files)
+    del row["sequence_hash"]
+    with pytest.raises(gate.StageGateError, match="token mismatch"):
+        replay(files)
+
+
+@pytest.mark.parametrize("field", ["token_ids", "round_tokens", "held_out_token_ids", "samples"])
+def test_digest_only_or_missing_fields(files, field):
+    row = files[FIRST + "result.json"]
+    row["sequence_hash"] = gate.sequence_fingerprint(row)
+    del row[field]
+    with pytest.raises(gate.StageGateError):
+        replay(files)
+
+
+def test_baseline_only(files):
+    with pytest.raises(gate.StageGateError):
+        replay({k: v for k, v in files.items() if "/candidate/" not in k})
+
+
+@pytest.mark.parametrize("invalid", [None, True, float("nan"), float("inf"), -1, 0, 63])
+def test_sample_must_match_the_timed_batch(files, invalid):
+    files[FIRST + "result.json"]["samples"][1] = invalid
+    with pytest.raises(gate.StageGateError):
+        replay(files)
+
+
+@pytest.mark.parametrize("log", ["", "bad", "round=0 requests=8 duration=0.0000\n" * 5])
+def test_invalid_timing(files, log):
+    files[FIRST + "rounds.log"] = log
+    with pytest.raises(gate.StageGateError):
+        replay(files)
+
+
+@pytest.mark.parametrize(
+    "baseline,candidate",
+    [
+        ([40] * 3, [40.2] * 3),  # Half a percent
+        ([40] * 3, [40.6] * 3),  # Above the Issue minimum, below the recorded R19 minimum
+        ([40, 41, 42], [44, 40, 50]),  # One losing pair
+        ([40, 41, 44], [41, 44, 45]),  # Gain below the spread
+    ],
+)
+def test_frozen_rate_gate(baseline, candidate):
+    assert not gate.full_stage_verdict(baseline, candidate)["meets_rate_gate"]
+
+
+@pytest.mark.parametrize("value", ["0", "NaN", "-1", "inf"])
+def test_threshold_cannot_be_overridden(tmp_path, value):
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(CLI),
+            "--archive",
+            "unused",
+            "--output",
+            str(tmp_path / "out"),
+            "--min-improvement-pct",
+            value,
+        ],
+        capture_output=True,
+        text=True,
     )
-    (trial_dir / "source.json").write_text(
-        json.dumps({"before": {"head": rev}, "after": {"head": rev}}),
-        encoding="utf-8",
+    assert proc.returncode == 2 and "unrecognized arguments" in proc.stderr
+
+
+def test_wrong_archive_fails_before_replay(tmp_path):
+    path = tmp_path / "bad.tar.gz"
+    path.write_bytes(b"invalid")
+    output = tmp_path / "out"
+    proc = subprocess.run(
+        [sys.executable, str(CLI), "--archive", str(path), "--output", str(output)],
+        capture_output=True,
+        text=True,
     )
-
-
-def _write_run(root: Path, baseline, candidate, name="20260101T000000Z-deadbeef") -> Path:
-    run = root / name
-    for i, tps in enumerate(baseline, start=1):
-        _write_trial(run, "baseline", f"trial-00{i}", tps, rev="base")
-    for i, tps in enumerate(candidate, start=1):
-        _write_trial(run, "candidate", f"trial-00{i}", tps, rev="cand")
-    return run
-
-
-class StageGateTests(unittest.TestCase):
-    def test_check_stage_rejects_baseline_only(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            run = Path(tmp) / "20260101T000000Z-onlybase"
-            for i in range(1, 4):
-                _write_trial(run, "baseline", f"trial-00{i}", 40.0 + i)
-            proc = subprocess.run(
-                [sys.executable, str(CHECK), str(run)], capture_output=True, text=True
-            )
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertIn("missing candidate/trial-001/result.json", proc.stderr)
-
-    def test_validate_stage_rejects_one_losing_pair(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            run = _write_run(Path(tmp), baseline=[40.0, 41.0, 42.0], candidate=[44.0, 40.0, 50.0])
-            receipts = stage_gate.load_run(run)
-            report = stage_gate.full_stage_verdict(receipts)
-            self.assertEqual(report["verdict"], "FAIL")
-            self.assertTrue(any("non-positive" in reason for reason in report["reasons"]))
-            proc = subprocess.run(
-                [sys.executable, str(VALIDATE), str(run)], capture_output=True, text=True
-            )
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertEqual(json.loads(proc.stdout)["verdict"], "FAIL")
-
-    def test_validate_stage_passes_three_positive_pairs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            run = _write_run(Path(tmp), baseline=[40.0, 40.5, 41.0], candidate=[44.0, 45.0, 46.0])
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    str(VALIDATE),
-                    str(run),
-                    "--baseline-rev",
-                    "base",
-                    "--candidate-rev",
-                    "cand",
-                ],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            report = json.loads(proc.stdout)
-            self.assertEqual(report["verdict"], "PASS")
-            self.assertEqual(
-                report["pair_ids"],
-                [
-                    "20260101T000000Z-deadbeef/pair-1",
-                    "20260101T000000Z-deadbeef/pair-2",
-                    "20260101T000000Z-deadbeef/pair-3",
-                ],
-            )
-
-    def test_parent_directory_is_not_a_run(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            _write_run(Path(tmp), baseline=[40, 40, 40], candidate=[50, 50, 50])
-            with self.assertRaises(stage_gate.StageGateError):
-                stage_gate.load_run(tmp)
-
-
-if __name__ == "__main__":
-    unittest.main()
+    assert proc.returncode == 1 and "Invalid replay" in proc.stderr
+    assert not output.exists() and "Traceback" not in proc.stderr

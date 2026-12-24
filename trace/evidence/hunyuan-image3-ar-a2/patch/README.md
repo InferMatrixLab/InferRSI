@@ -1,1 +1,15 @@
-The vLLM-Omni change compares upstream baseline `129da3620a9c1c9e1d4f192f32e2e593bf154520` with [candidate df9661a](https://github.com/BLANKETusers/vllm-omni/commit/df9661a98643032c9c37f1017ffeeec0053e0530). It changes only the comprehension-only MRv2 sampler path. The experiment ran on InferRSI revision `7626c58f8158986770f0515888572ebb550d1751`.
+# Implementation references
+
+The [controller index](../results/trials.jsonl) records the full measured revision
+for every arm. Use those revisions to identify the tested code. PR heads can move.
+
+| Round | vLLM-Omni change |
+|---|---|
+| R1 | [Sampler mask](https://github.com/vllm-project/vllm-omni/pull/11283) |
+| R3 | [Shared RoPE](https://github.com/vllm-project/vllm-omni/pull/11295) |
+| R6 | [Packed rotary](https://github.com/vllm-project/vllm-omni/pull/11309) |
+| R14 | [Direct FP32 MoE routing](https://github.com/vllm-project/vllm-omni/pull/11328) |
+| R19 | [Decode ACL graph](https://github.com/vllm-project/vllm-omni/pull/11390) |
+
+The archive retains the earlier candidate diffs under `history/`. The
+[R19 pins](../plan/runs.json) distinguish stock from the R15 stack.

@@ -357,6 +357,12 @@
         {
           "path": "plan/retained-sha256.json",
           "schema": "bundle-sha256"
+        },
+        {
+          "path": "results/artifacts.json",
+          "schema": "archive-sha256",
+          "field": "archive",
+          "artifact": "results/hunyuan-image3-ar-a2-48f7d3fc-v1.tar.gz"
         }
       ]
     },
