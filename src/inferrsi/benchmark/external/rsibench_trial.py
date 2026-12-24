@@ -250,35 +250,68 @@ def inspect_run(work: Path, request: dict, receipt: dict) -> dict:
     return inspect_trial(trial, receipt, _file(work, "inferrsi/calls.jsonl"))
 
 
+def _unverified(status: str, **fields) -> dict:
+    return dict(status=status, formal=False, receipts_verified=False, trial_checks_passed=False,
+                optimization_attribution="unverified", **fields)
+
+
+def _recheck(work: Path, request: dict, receipt: dict) -> dict:
+    try:
+        return inspect_run(work, request, receipt)
+    except _ERRORS:
+        return _unverified("invalid_result", reason="unreadable_run")
+
+
+def _reconcile(copies: list[tuple[Path, dict, dict]]) -> dict:
+    """Compare receipts before opening any trial layers. A disputed key keeps no score."""
+    first, *others = copies
+    if not others:
+        return _recheck(*first)
+
+    _, _, receipt = first
+    identity = {"job_id": receipt["job_id"], "trial_id": receipt["trial_id"]}
+    original = json.dumps(receipt, sort_keys=True)
+    if any(json.dumps(other, sort_keys=True) != original for _, _, other in others):
+        return _unverified("invalid_result", **identity, reason="conflicting_receipts")
+
+    row = _recheck(*first)
+    if any(_recheck(*copy) != row for copy in others):
+        return _unverified("invalid_result", **identity, reason="conflicting_evidence")
+    return row
+
+
 def summarize(outputs: Iterable[Path]) -> list[dict]:
-    """Re-read trusted controller directories once per job/trial, including failed attempts."""
-    unverified = dict(formal=False, receipts_verified=False, trial_checks_passed=False,
-                      optimization_attribution="unverified")
+    """Reconcile retained copies in first-seen order, keeping unidentified runs separate."""
     rows = []
-    seen = {}
-    for output in dict.fromkeys(path.resolve() for path in outputs):
-        work = output / "private"
+    groups = {}
+    seen = set()
+    for path in outputs:
         try:
+            output = path.resolve()
+            if output in seen:
+                continue
+            seen.add(output)
+            work = output / "private"
             request = _object(work, "request.json")
             task = request["task"]
             if task not in TASKS:
                 raise ValueError
-            status = _object(output, "result.json")
-            if status["status"] == "runner_failed":
-                rows.append(dict(unverified, task=task, status="runner_failed"))
+            if _object(output, "result.json")["status"] == "runner_failed":
+                rows.append(_unverified("runner_failed", task=task))
                 continue
             receipt = _object(work, "receipt.json")
             key = (receipt["job_id"], receipt["trial_id"])
-            if key in seen:
-                original, row = seen[key]
-                if original != receipt:
-                    row.clear()
-                    row.update(unverified, status="invalid_result", reason="conflicting_receipts",
-                               job_id=key[0], trial_id=key[1])
-                continue
-            row = inspect_run(work, request, receipt)
-            seen[key] = (receipt, row)
-            rows.append(row)
+            if not all(isinstance(value, str) and value.strip() for value in key):
+                raise ValueError
         except _ERRORS:
-            rows.append(dict(unverified, status="invalid_result", reason="unreadable_run"))
+            rows.append(_unverified("invalid_result", reason="unreadable_run"))
+            continue
+        if key not in groups:
+            groups[key] = len(rows), []
+            rows.append(None)
+        _, copies = groups[key]
+        copies.append((work, request, receipt))
+
+    for index, copies in groups.values():
+        rows[index] = _reconcile(copies)
     return rows
