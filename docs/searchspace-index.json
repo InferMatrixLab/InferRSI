@@ -4,9 +4,9 @@
     "matrix_path": "docs/searchspace-matrix.md",
     "catalog_path": "src/inferrsi/knowledge/data/skill_library/skill-index.json",
     "skill_root": "src/inferrsi/knowledge/data/skill_library",
-    "matrix_sha256": "ffec2bdb734dd65ae68e1281a4046feec310c9a15f428c49a41cab9395e20378",
-    "catalog_sha256": "87bbf66f9598ed9bf37070222383dbc0b0b98ae37a9678a57be8df569e62536f",
-    "metadata_sha256": "d77acef6022f76afceab7ad31bea8a1bad64b70ab5f71a941ecd7af2e5f94744"
+    "matrix_sha256": "2e9dac3be1644e7ea133da6b92b545b5fcc458ebd3c853028ef49097bf6d72da",
+    "catalog_sha256": "9f43fc837fab971212dd9896b74ecefeeaa62c4ef2826d4d9890c0e1f019dadb",
+    "metadata_sha256": "dd8c6d935f59b9d168cc73f43deb8173443b9738db8c53d3354645cfa604a163"
   },
   "skills": {
     "ascend-aclgraph-capture-replay": {"path": "systems/platforms/ascend/ascend-aclgraph-capture-replay/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
@@ -21,7 +21,6 @@
     "ascend-video-diffusion-optimization": {"path": "systems/platforms/ascend/ascend-video-diffusion-optimization/SKILL.md", "state": "supplementary", "coordinates": []},
     "ascendc-tiling-design": {"path": "systems/platforms/ascend/ascendc-tiling-design/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Optimize"]]},
     "assess-serving-preemption": {"path": "playbooks/planning/assess-serving-preemption/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"], ["RAM/Host", "Configure"], ["RAM/Host", "Diagnose"], ["RAM/Host", "Optimize"], ["RAM/Host", "Verify"]]},
-    "assess-split-backward-schedule": {"path": "playbooks/planning/assess-split-backward-schedule/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
     "audit-afd-p2p-exchanges": {"path": "systems/engines/afd-plugin/audit-afd-p2p-exchanges/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Verify"]]},
     "audit-fixed-workload-claim": {"path": "playbooks/measurement/audit-fixed-workload-claim/SKILL.md", "state": "not-applicable", "coordinates": [], "exclusion_reason": "SKILL.md §§ Preserve the observation hierarchy, Check what was actually compared, and Return an auditable conclusion audit supplied measurements and verdicts; device identity is comparison metadata, not a hardware-resource mechanism."},
     "audit-flare-session-lifecycle": {"path": "systems/engines/flare-local-inference/audit-flare-session-lifecycle/SKILL.md", "state": "supplementary", "coordinates": []},
@@ -42,7 +41,6 @@
     "cite-check-downstream-pr": {"path": "workflows/governance/cite-check-downstream-pr/SKILL.md", "state": "not-applicable", "coordinates": [], "exclusion_reason": "SKILL.md §§ Checklist and Red flags check acceptance links, revision/artifact citations and claim wording; they provide no hardware-resource mechanism."},
     "claim-contract": {"path": "workflows/governance/claim-contract/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Verify"]]},
     "comfy-ui": {"path": "systems/engines/comfy-ui/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Verify"], ["RAM/Host", "Configure"], ["RAM/Host", "Diagnose"], ["RAM/Host", "Verify"]]},
-    "competitor-scan": {"path": "workflows/research/competitor-scan/SKILL.md", "state": "not-applicable", "coordinates": [], "exclusion_reason": "SKILL.md §§ Frame, Rules and Deliverable produce a qualitative competitive comparison with evidence limits, not a hardware-resource decision or implementation mechanism."},
     "cuda-cudagraph-pool-lifecycle": {"path": "systems/platforms/cuda/cuda-cudagraph-pool-lifecycle/SKILL.md", "state": "unknown", "coordinates": []},
     "cuda-green-contexts-mps-mig": {"path": "systems/platforms/cuda/cuda-green-contexts-mps-mig/SKILL.md", "state": "unknown", "coordinates": []},
     "cuda-kernel-system-profiling": {"path": "systems/platforms/cuda/cuda-kernel-system-profiling/SKILL.md", "state": "unknown", "coordinates": []},
@@ -85,7 +83,6 @@
     "pcie-iommu-hardware-topology": {"path": "systems/platforms/host/pcie-iommu-hardware-topology/SKILL.md", "state": "unknown", "coordinates": []},
     "pd-disaggregated-kv-transfer": {"path": "playbooks/optimization/pd-disaggregated-kv-transfer/SKILL.md", "state": "unknown", "coordinates": []},
     "performance-ceiling-analysis": {"path": "playbooks/measurement/performance-ceiling-analysis/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Diagnose"], ["Accelerator", "Verify"], ["OS", "Configure"]]},
-    "plan-activation-residency": {"path": "playbooks/planning/plan-activation-residency/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
     "pytorch": {"path": "systems/frameworks/pytorch/pytorch/SKILL.md", "state": "supplementary", "coordinates": []},
     "rdma-roce-ib-fabric-tuning": {"path": "systems/platforms/host/rdma-roce-ib-fabric-tuning/SKILL.md", "state": "unknown", "coordinates": []},
     "reason-blackwell-kernels": {"path": "systems/platforms/cuda/reason-blackwell-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
