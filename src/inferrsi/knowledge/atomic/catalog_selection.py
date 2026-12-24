@@ -605,19 +605,28 @@ class CatalogSelection:
         if path.endswith("SKILL.md"):
             from .source_catalog import _skill_search_source
 
-            prefix = posixpath.dirname(path) + "/"
+            parent = posixpath.dirname(path)
+            prefix = f"{parent}/" if parent else ""
             # Same conservative owner closure as direct reader._skill. Markdown
             # cross-owner navigation is optional and must not become a dependency.
-            required = [path, *(p for p in sorted(bundle.content)
-                                if p.startswith(prefix) and p != path)]
+            required = [
+                path,
+                *(
+                    p for p in sorted(bundle.content)
+                    if p != path and (p.startswith(prefix) if parent else "/" not in p)
+                ),
+            ]
             _, metadata = _skill_search_source(bundle.content[path].decode("utf-8"))
             sidecar = prefix + "metadata.json"
             if metadata is None and sidecar in bundle.content:
                 metadata = json.loads(bundle.content[sidecar])
             metadata = metadata or {}
             for relative in declared_skill_references(metadata):
+                if "\\" in relative or posixpath.isabs(relative):
+                    return None, {"ref": ref, "path": relative,
+                                  "reason": "required_resource_unavailable"}
                 target = posixpath.normpath(prefix + relative)
-                if target not in bundle.content or "\\" in relative:
+                if target == ".." or target.startswith("../") or target not in bundle.content:
                     return None, {"ref": ref, "path": relative,
                                   "reason": "required_resource_unavailable"}
                 if target not in required:
