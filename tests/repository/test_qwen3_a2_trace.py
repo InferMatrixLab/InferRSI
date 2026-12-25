@@ -10,6 +10,7 @@ from tools.evidence import case_catalog, trace_view
 
 CASE = "qwen3_32b_a2"
 ROOT = trace_view.ROOT / "trace" / CASE
+SVG = "{http://www.w3.org/2000/svg}"
 
 
 def test_paired_curve_is_review_only():
@@ -25,9 +26,6 @@ def test_paired_curve_is_review_only():
     assert path["retrievals"] == []
     assert len(case["attempts"]) == len(case["controls"]) == len(path["iterations"]) == 4
     assert case["coverage"]["measured_attempts"] == 4
-    table = (ROOT / "README.md").read_text(encoding="utf-8")
-    figure = ElementTree.parse(ROOT / "latency.svg")
-    labels = [el.text for el in figure.iter("{http://www.w3.org/2000/svg}text")]
     previous = "initial"
     for n, (control, candidate, step) in enumerate(
         zip(case["controls"], case["attempts"], path["iterations"], strict=True), 1
@@ -37,7 +35,7 @@ def test_paired_curve_is_review_only():
         assert control["round"] == candidate["round"] == step["round"] == n
         assert control["candidate_id"] == previous
         previous = candidate["candidate_id"]
-        assert previous == step["decision"]["candidate_id"] and previous in labels
+        assert previous == step["decision"]["candidate_id"]
         assert candidate["option_ids"] == step["candidates"][0]["option_ids"]
         for arm in (control, candidate):
             ext = arm["extensions"]
@@ -48,14 +46,40 @@ def test_paired_curve_is_review_only():
                 runs = metric["extensions"]["run_means_ms"]
                 assert len(runs) == 3 and min(runs) > 0
                 assert metric["unit"] == "ms" and metric["value"] == median(runs)
-                label = ",.0f" if metric["name"] == "e2e" else ",.1f"
-                labels.remove(format(metric["value"], label))
-        for base, trial in zip(control["metrics"], candidate["metrics"], strict=True):
-            assert f'{base["value"]:,.3f} → {trial["value"]:,.3f}' in table
     assert not any(key in json.dumps(case) for key in (
         "/home/", "/dataset/", "/Users/", "127.0.0.1", "token_ids", "request_id",
         "redacted-credential", "command", "prompt",
     ))
+
+
+def test_each_segment_matches_its_metric_and_paired_table_row():
+    case = json.loads((ROOT / "case_trace.json").read_bytes())
+    figure = ElementTree.parse(ROOT / "latency.svg")
+    panels = figure.findall(f".//{SVG}g[@data-metric]")
+    assert [p.get("data-metric") for p in panels] == ["ttft", "tpot", "e2e"]
+    table = (ROOT / "README.md").read_text(encoding="utf-8").splitlines()
+    for i, (control, trial) in enumerate(zip(case["controls"], case["attempts"], strict=True)):
+        names = f'{control["candidate_id"]} → {trial["candidate_id"]}'
+        values = []
+        for panel, base, candidate in zip(
+            panels, control["metrics"], trial["metrics"], strict=True
+        ):
+            key = panel.get("data-metric")
+            assert key == base["name"] == candidate["name"]
+            assert panel.find(f"{SVG}text").text == key.upper()
+            segments = panel.findall(f"{SVG}g")
+            assert len(segments) == 4
+            segment = segments[i]
+            assert segment.get("data-control") == control["attempt_id"]
+            assert segment.get("data-candidate") == trial["attempt_id"]
+            left, right, name = segment.findall(f"{SVG}text")
+            assert name.text == trial["candidate_id"]
+            assert float(left.get("x")) < float(name.get("x")) < float(right.get("x"))
+            fmt = ",.0f" if key == "e2e" else ",.1f"
+            assert left.text == format(base["value"], fmt)
+            assert right.text == format(candidate["value"], fmt)
+            values.append(f'{base["value"]:,.3f} → {candidate["value"]:,.3f}')
+        assert f"| {i + 1} | {names} | " + " | ".join(values) + " |" in table
 
 
 def test_snapshot_requires_reviewed_bytes(tmp_path):

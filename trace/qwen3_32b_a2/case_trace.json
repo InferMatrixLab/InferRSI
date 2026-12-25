@@ -36,7 +36,7 @@
       "quality_verdict": null,
       "hypothesis": "Can one prefill pass preserve all logical chunk boundaries?",
       "rationale": "The deterministic reference depends on the visible key range of each chunk.",
-      "reason": "The selected configuration retained the reference sequence. Other layouts did not displace it.",
+      "reason": "The selected configuration retained the reference sequence. Other layouts did not displace it. All four local latency evaluations returned FAIL. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
       "next_step": "Measure communication overlap in the packed path.",
       "ref": null,
       "metrics": [
@@ -104,7 +104,7 @@
       "quality_verdict": null,
       "hypothesis": "Can the next band start before the previous reduction finishes?",
       "rationale": "The projections and collectives were serialized. A single decode query already has a bounded context.",
-      "reason": "The retained path matched the reference. A separate head-layout screen changed generated tokens and was excluded.",
+      "reason": "The retained path matched the reference. A separate head-layout screen changed generated tokens and was excluded. All four local latency evaluations returned FAIL. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
       "next_step": "Check whether draft proposals can reduce target-model steps.",
       "ref": null,
       "metrics": [
@@ -173,7 +173,7 @@
       "quality_verdict": null,
       "hypothesis": "How much target work can a short proposal avoid?",
       "rationale": "Verifying multiple queries together can change the generated sequence. Each position must see exactly its own prefix.",
-      "reason": "The short draft survived the equality check. Longer static proposals occupied more verification rows.",
+      "reason": "The short draft survived the equality check. Longer static proposals occupied more verification rows. All four local latency evaluations returned FAIL. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
       "next_step": "Vary draft width with the active batch.",
       "ref": null,
       "metrics": [
@@ -242,7 +242,7 @@
       "quality_verdict": null,
       "hypothesis": "Can the scheduler reduce verification work in larger batches?",
       "rationale": "Longer drafts consume target rows even when the first proposal is rejected.",
-      "reason": "Retained for further investigation. The latency objectives remained unmet.",
+      "reason": "Retained for further investigation. The latency objectives remained unmet. All four local latency evaluations returned FAIL. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
       "next_step": "Profile the remaining prefill and verification costs before another paired comparison.",
       "ref": null,
       "metrics": [
@@ -363,7 +363,8 @@
       "knowledge_refs": [],
       "extensions": {
         "exact_sequences": 759,
-        "checked_sequences": 759
+        "checked_sequences": 759,
+        "why": "Control for packprior within this reservation. All four local latency evaluations returned FAIL. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only."
       }
     },
     {
@@ -426,7 +427,8 @@
       "knowledge_refs": [],
       "extensions": {
         "exact_sequences": 759,
-        "checked_sequences": 759
+        "checked_sequences": 759,
+        "why": "Control for causal within this reservation. All four local latency evaluations returned FAIL. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only."
       }
     },
     {
@@ -489,7 +491,8 @@
       "knowledge_refs": [],
       "extensions": {
         "exact_sequences": 759,
-        "checked_sequences": 759
+        "checked_sequences": 759,
+        "why": "Control for swift within this reservation. All four local latency evaluations returned FAIL. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only."
       }
     },
     {
@@ -552,14 +555,15 @@
       "knowledge_refs": [],
       "extensions": {
         "exact_sequences": 759,
-        "checked_sequences": 759
+        "checked_sequences": 759,
+        "why": "Control for bands within this reservation. All four local latency evaluations returned FAIL. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only."
       }
     }
   ],
   "search_path": {
     "campaign_id": "qwen3_32b_a2",
     "source": "reconstructed",
-    "goal": "Reduce TTFT, TPOT and end-to-end latency while retaining a fixed greedy output sequence.",
+    "goal": "Reduce TTFT, TPOT and E2E with exact greedy outputs on a synthetic replay. All four local latency evaluations returned FAIL. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
     "allowed_use": "review_only",
     "eligible_for_evolver": false,
     "retrievals": [],
@@ -647,7 +651,7 @@
         ],
         "decision": {
           "outcome": "adopted",
-          "reason": "The selected configuration retained the reference sequence. Other layouts did not displace it.",
+          "reason": "The selected configuration retained the reference sequence. Other layouts did not displace it. All four local latency evaluations returned FAIL. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
           "candidate_id": "packprior"
         },
         "next_step": "Measure communication overlap in the packed path."
@@ -670,7 +674,7 @@
         ],
         "decision": {
           "outcome": "adopted",
-          "reason": "The retained path matched the reference. A separate head-layout screen changed generated tokens and was excluded.",
+          "reason": "The retained path matched the reference. A separate head-layout screen changed generated tokens and was excluded. All four local latency evaluations returned FAIL. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
           "candidate_id": "causal"
         },
         "next_step": "Check whether draft proposals can reduce target-model steps."
@@ -693,7 +697,7 @@
         ],
         "decision": {
           "outcome": "adopted",
-          "reason": "The short draft survived the equality check. Longer static proposals occupied more verification rows.",
+          "reason": "The short draft survived the equality check. Longer static proposals occupied more verification rows. All four local latency evaluations returned FAIL. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
           "candidate_id": "swift"
         },
         "next_step": "Vary draft width with the active batch."
@@ -718,7 +722,7 @@
         ],
         "decision": {
           "outcome": "adopted",
-          "reason": "Retained for further investigation. The latency objectives remained unmet.",
+          "reason": "Retained for further investigation. The latency objectives remained unmet. All four local latency evaluations returned FAIL. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
           "candidate_id": "bands"
         },
         "next_step": "Profile the remaining prefill and verification costs before another paired comparison."

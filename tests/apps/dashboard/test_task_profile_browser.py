@@ -12,6 +12,34 @@ from tools.evidence.trace_view import ROOT, build, export
 pytest.importorskip("playwright.sync_api")
 
 
+def test_qwen3_search_and_review_distinguish_adoption_from_acceptance(browser, tmp_path):
+    out = tmp_path / "paired"
+    export(build(ROOT), out)
+    page = browser.new_page()
+    try:
+        page.goto((out / "index.html").as_uri() + "#qwen3_32b_a2")
+
+        def check_scope(selector):
+            note = page.locator(selector)
+            assert note.is_visible()
+            text = note.inner_text()
+            assert "All four local latency evaluations returned FAIL" in text
+            assert "Independent acceptance remains INCONCLUSIVE" in text
+            assert "Adopted means retained for further testing only" in text
+
+        check_scope("#view .intro")
+        page.locator('nav [data-page="review"]').click()
+        for mode in ("attempts", "controls"):
+            page.locator(f'[data-mode="{mode}"]').click()
+            rows = page.locator(".rounds button")
+            assert rows.count() == 4
+            for i in range(4):
+                rows.nth(i).click()
+                check_scope("#detail")
+    finally:
+        page.close()
+
+
 def test_source_catalog_counts_only_registered_evidence(browser, tmp_path):
     inventory = json.loads((ROOT / "tools/evidence/evidence_inventory.json").read_bytes())
     data = build(ROOT)

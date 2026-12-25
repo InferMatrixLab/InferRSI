@@ -129,4 +129,4 @@ def http_snapshot(repo, entry):
 
 def qwen3_snapshot(repo, entry):
     return _snapshot(repo, entry, "qwen3_32b_a2", ["case_trace.json", "latency.svg"],
-                     "6d85dc25435fc0d9047d6607c724491eda625549c578d9ff74a2eb8c478ac96e")
+                     "d7d7852fb5ac2ee5570ec59d5adda1c0d5b77b9228179bd884528ff0503dd07e")
