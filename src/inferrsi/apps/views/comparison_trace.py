@@ -7,6 +7,9 @@ from . import case_trace
 _ASSESSMENTS = ("completed", "candidate_failure", "infrastructure_failure", "interrupted")
 _VERDICTS = ("PASS", "FAIL", "INCONCLUSIVE")
 _STATUSES = ("pending", "running", "completed", "failed", "blocked")
+_OWNERSHIP = (
+    "attempt", "grading_job", "legacy_trial_only", "campaign_mismatch", "request_mismatch",
+)
 
 
 def _choice(value, choices):
@@ -30,6 +33,7 @@ def _history(trial, root):
             "ref": f"{root}/attempts/{index}",
             "status": _choice(item.get("status"), _STATUSES),
             "eligible": _flag(item.get("eligible")),
+            "campaign_ownership": _choice(item.get("campaign_ownership"), _OWNERSHIP),
             "reverification": None if check is None else {
                 "status": _choice(check.get("status"), _STATUSES),
                 "eligible": _flag(check.get("eligible")),

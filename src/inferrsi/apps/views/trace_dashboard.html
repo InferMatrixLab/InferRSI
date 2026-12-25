@@ -308,13 +308,17 @@ function comparisonStats(t) {
   const entries = history.map((a) => {
     const check = a.reverification;
     const current = a.attempt === comparison.current_attempt;
+    const ownership = {
+      attempt: '尝试一致', grading_job: '评分任务一致', legacy_trial_only: '旧记录 · 仅试验级',
+      campaign_mismatch: '返回记录不匹配', request_mismatch: '派发请求不匹配',
+    }[a.campaign_ownership] || '未知';
     return '<tr>' + [
       a.attempt, check ? a.status : '未收集', check ? check.status : a.status, flag(check?.verified),
-      current ? '当前尝试' : '历史摘要 · 逐轮记录未知', a.ref,
+      ownership, current ? '当前尝试' : '历史摘要 · 逐轮记录未知', a.ref,
     ].map((v) => '<td>' + esc(v) + '</td>').join('') + '</tr>';
   });
   return summary + '<section class="panel"><h2>对照试验记录</h2>' +
-    table(['尝试', '收集时状态', '当前状态', '核验一致', '范围', '来源'], entries, 'comparison-history') +
+    table(['尝试', '收集时状态', '当前状态', '核验一致', '实验归属', '范围', '来源'], entries, 'comparison-history') +
     '<p class="small">comparison-result.json · SHA-256 <code>' + esc(comparison.sha256) +
     '</code></p></section>';
 }

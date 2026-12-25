@@ -284,10 +284,15 @@ def test_comparison_switches_between_retry_final_and_pending(browser, tmp_path):
 
     snapshot = report()
     retry, pending = snapshot["trials"]
-    retry.update(attempts=[_attempt(1, "failed", reverification={
-        "verified": False, "eligible": False, "status": "blocked", "added_gaps": [],
-    }), _attempt(2, "completed")], final={"speedup": 1.75, "assessment": {
-        "verdict": "PASS", "status": "completed"}})
+    retry.update(
+        attempts=[
+            _attempt(1, "failed", campaign_ownership="campaign_mismatch", reverification={
+                "verified": False, "eligible": False, "status": "blocked", "added_gaps": [],
+            }),
+            _attempt(2, "completed", campaign_ownership="attempt"),
+        ],
+        final={"speedup": 1.75, "assessment": {"verdict": "PASS", "status": "completed"}},
+    )
     pending.update(attempts=[_attempt(1, "pending")], trace=[], final=None,
                    status="pending", eligible=False)
     paths = write_comparison_report(snapshot, tmp_path / "out", case_trace=True)
@@ -297,6 +302,8 @@ def test_comparison_switches_between_retry_final_and_pending(browser, tmp_path):
         history = page.locator(".comparison-history tbody tr")
         assert history.count() == 2
         assert "failed" in history.first.inner_text() and "blocked" in history.first.inner_text()
+        assert "返回记录不匹配" in history.first.inner_text()
+        assert "尝试一致" in history.last.inner_text()
         page.locator('.rounds button[aria-label*="独立终验"]').click()
         assert "独立终验 · 尝试 2" in page.locator("#detail").inner_text()
         assert "/trials/0/final/speedup" in page.locator("#detail").inner_text()

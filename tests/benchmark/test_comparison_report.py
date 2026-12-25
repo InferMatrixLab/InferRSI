@@ -412,6 +412,7 @@ def test_comparison_dashboard_only_projects_review_fields(tmp_path):
     value = report()
     for trial in value["trials"]:
         trial["attempts"] = [_attempt(1, "completed", native_session={"session_id": private})]
+        trial["attempts"][0]["campaign_ownership"] = private
         trial["attempts"][0]["reverification"] = {
             "status": "completed", "eligible": True, "verified": True, "added_gaps": [private],
         }
@@ -428,6 +429,7 @@ def test_comparison_dashboard_only_projects_review_fields(tmp_path):
     for key in ("trace", "dashboard"):
         assert "private-sentinel" not in Path(paths[key]).read_text(encoding="utf-8")
     case = json.loads(Path(paths["trace"]).read_bytes())["cases"][0]
+    assert case["extensions"]["comparison"]["attempts"][0]["campaign_ownership"] is None
     accepted, other, final = case["attempts"]
     assert accepted["extensions"]["quality_passed"] is True and accepted["verdict"] is None
     assert other["extensions"]["quality_passed"] is False and not other["metrics"]

@@ -191,13 +191,44 @@ The CLI neither starts a hidden Agent CLI nor invents a conversation identity.
    It is also refused while another trial is active, unless you pass `--parallel`.
    The retry keeps the collected attempt as evidence. It opens a fresh attempt
    with its own native job (`jobs/<id>-attempt-NNN`) and workspace
-   (`<workspace>-attempt-NNN`), the same frozen runtime and the same prompt.
+   (`<workspace>-attempt-NNN`) and the same frozen runtime. Use the retry's
+   new start command, including its exact `--condition`.
    Dispatch, bind, record and collect that attempt as in steps 2-5, with a new
    native session ID. Never rename, move or edit an earlier campaign to retry.
    Retry does not change how Harness classifies a failure.
 7. Generate a progress or final comparison with `--action report`. Read
    `--action status` to resume. It shows each trial's current `attempt` and its
    `previous_attempts`. Reporting never executes missing rounds/finals.
+
+### Returning a campaign to the right attempt
+
+New plans freeze a distinct `campaign_binding` (`attempt-v1` and a random ID)
+even when two comparisons use identical settings. The managed start command
+includes the trial ID, attempt number and comparison plan digest in the frozen
+session condition. Keep this value unchanged when running remotely. Copy the
+complete returned tree to that attempt's `campaign/` directory. The public
+`--trial` ID and arm name stay the same across retries.
+
+At collection and on every report, including archived attempts, Apps checks
+the native request and the returned campaign. Read `campaign_ownership` in
+each JSON attempt or the Case Trace comparison history for the live check.
+
+| Value | What the evidence supports |
+| --- | --- |
+| `attempt` | The managed campaign matches this dispatch. |
+| `grading_job` | The plain grader ledger matches its native job. |
+| `legacy_trial_only` | An older managed plan identifies the trial. Its original rules still apply and cannot distinguish retries by condition. |
+| `request_mismatch` | The native job belongs to another attempt or lacks its expected reference. Its receipts cannot supply this attempt's observations. |
+| `campaign_mismatch` | The returned campaign does not match the dispatch or changed between reads. Its rounds, final and measurements are withheld. |
+| `null` | No ownership check is available, for example before a campaign returns. |
+
+If a late return replaces a retry's campaign, the planned pair remains in the
+report with an evidence gap. A verified native session can still supply its own
+time window and observed counters. The campaign wall and costs that require
+campaign coverage stay unknown. Restore the original tree and run `--action
+report` again. A fresh check uses the restored evidence. The first collection
+still determines retry eligibility. This check detects a misdirected return
+and does not attest what ran on an external host.
 
 All managed optimization arms require a diagnosis. Before
 search, each such session profiles the frozen baseline or uses measurements from the
