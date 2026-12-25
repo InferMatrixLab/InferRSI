@@ -297,12 +297,26 @@ def test_attempts_section_shows_failed_attempts_and_unknown_tokens(tmp_path):
         assert "not attempt boundaries" in document
     row = next(line for line in markdown.splitlines() if "1: blocked; 2: completed" in line)
     assert row == ("| task | on | 1 | 2 | 1 | 1: blocked; 2: completed | 10.00 | 110.00 "
-                   "| unknown | partial | tokens: attempt 1: "
+                   "| 50 | unknown | partial | tokens: attempt 1: "
                    "complete\\_session\\_usage\\_unavailable |")
     # Older snapshots without accounting still render, with unknown attempt fields.
     legacy = next(line for line in markdown.splitlines() if line.startswith("| task | off | 1 |"))
     assert legacy == ("| task | off | 1 | unknown | unknown | unknown | unknown | unknown "
-                      "| unknown | unknown | unknown |")
+                      "| unknown | unknown | unknown | unknown |")
+
+
+@pytest.mark.parametrize("observed", [0, 37])
+def test_attempt_accounting_counts_each_observation_once(observed):
+    covered = _attempt(1, "completed", tokens=15, observed_tokens=15)
+    partial = _attempt(2, "failed", tokens=None, observed_tokens=observed)
+    missing = _attempt(3, "blocked", tokens=None)
+    result = attempt_accounting([covered, partial, missing])
+    assert result["tokens"] is None and result["token_coverage"] == "partial"
+    assert result["observed_tokens"] == 15 + observed
+    assert result["missing_reasons"]["tokens"] == [
+        "attempt 2: complete_session_usage_unavailable",
+        "attempt 3: complete_session_usage_unavailable",
+    ]
 
 
 def test_attempts_section_separates_recorded_status_from_current_evidence(tmp_path):

@@ -5,6 +5,7 @@ import math
 from .summary import median_ratio, paired_ratio
 
 DEFAULT_TASKS = ("qwen21-denoise-npu", "moe-forward-npu")
+TOKEN_COVERAGE_RULE = "terminal-session-v1"
 DEFAULT_POLICY = {
     "metrics": ["speedup", "wall_seconds"],
     "tolerances": {"speedup": 0.0, "wall_seconds": 0.0, "tokens": 0.0},
@@ -435,8 +436,10 @@ def attempt_accounting(attempts: list[dict]) -> dict:
             reasons["total_wall_seconds"] = ["attempt_window_span_nonfinite"]
     tokens = [attempt.get("tokens") if type(attempt.get("tokens")) is int
               and attempt["tokens"] >= 0 else None for attempt in attempts]
-    known = [value for value in tokens if value is not None]
-    complete = len(known) == len(tokens)
+    observed = [total if total is not None else attempt.get("observed_tokens")
+                for attempt, total in zip(attempts, tokens)]
+    known = [value for value in observed if type(value) is int and value >= 0]
+    complete = None not in tokens
     if not complete:
         reasons["tokens"] = [
             f"attempt {number}: "

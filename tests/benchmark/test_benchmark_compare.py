@@ -113,6 +113,15 @@ def operation(experiment, action, trial=None, *arguments):
     return json.loads(capsys.readouterr().out)
 
 
+def _coverage(campaign, trial, session_id):
+    control = json.loads((campaign / "state.json").read_bytes())
+    return {
+        "trial_id": trial, "session_id": session_id, "scope": "trial_agent_session",
+        "started_at": control["started_at"], "ended_at": control["settled_at"],
+        "includes": dict.fromkeys(("pre_start", "retrieval", "failures_retries", "final"), True),
+    }
+
+
 def finish(experiment, trial, *, factor=2, final=True, model="synthetic-model", usage=True,
            final_score=None, legacy_session_id=None, python=None, environment_digest="a" * 64,
            knowledge=False, token_coverage=False, usage_counts=None, collect=True,
@@ -225,13 +234,10 @@ def finish(experiment, trial, *, factor=2, final=True, model="synthetic-model", 
         observation.update(usage_scope="session_total", usage=usage_counts or {
             "input_tokens": 100, "output_tokens": 20})
     if token_coverage:
-        control = json.loads((campaign / "state.json").read_text(encoding="utf-8"))
-        observation["benchmark_token_coverage"] = {
-            "trial_id": trial, "session_id": session_id, "scope": "trial_agent_session",
-            "started_at": control["started_at"], "ended_at": control["settled_at"],
-            "includes": dict.fromkeys(
-                ("pre_start", "retrieval", "failures_retries", "final"), True),
-        }
+        coverage = _coverage(campaign, trial, session_id)
+        if callable(token_coverage):
+            token_coverage(coverage)
+        observation["benchmark_token_coverage"] = coverage
     if window:
         observation["native_session_window"] = {
             "session_id": session_id, "started_at": opened, "ended_at": time.time(),
@@ -624,6 +630,186 @@ def test_conflicting_or_wrong_page_bytes_cannot_prove_the_frozen_hash():
     assert not compare._complete_card_pages([left, right], hashlib.sha256(b"abd").hexdigest())
 
 
+def _token_comparison(experiment, *, select_tokens=True):
+    root, _, capsys = experiment
+    config = root.parent / "config.json"
+    settings = json.loads(config.read_bytes())
+    settings["policy"] = {"metrics": ["speedup", "tokens"] if select_tokens else ["speedup"]}
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    output = root.parent / "token-comparison"
+    assert main(["benchmarks", "compare", "--config", str(config), "--output", str(output)]) == 0
+    return output, json.loads(capsys.readouterr().out), capsys
+
+
+@pytest.mark.parametrize(("declared", "counts", "ratio", "benefit", "verdict"), [
+    (True, (10, 100), 0.1, 10, "efficiency_improved"),
+    (False, (10, 100), None, None, "insufficient_evidence"),
+    (True, (0, 0), None, 1, "no_gain"),
+    (False, (0, 0), None, None, "insufficient_evidence"),
+])
+def test_token_verdict_and_observations_share_one_scope(
+        experiment, declared, counts, ratio, benefit, verdict):
+    pair = _token_comparison(experiment)
+    root, initial, _ = pair
+    plan = json.loads((root / "experiment.json").read_bytes())
+    assert plan["token_coverage_rule"] == "terminal-session-v1"
+    assert plan["metrics_policy"] == compare.POLICY
+    assert json.loads((root / "state.json").read_bytes())["plan_digest"] == compare.digest(plan)
+    coverage = "complete" if declared else "partial"
+    collected = []
+    for trial, count in zip(initial["trials"], counts):
+        _, retained = finish(pair, trial["id"], factor=2, token_coverage=declared,
+                             usage_counts={"input_tokens": count, "output_tokens": 0,
+                                           "cached_input_tokens": count})
+        collected.append(retained)
+
+    report = operation(pair, "report")
+    saved = _document(report)
+    for field in ("assessment", "benchmark_metrics", "final_performance"):
+        assert saved[field] == report[field]
+    assert saved["assessment"]["conclusion"]["kind"] == verdict
+    assert saved["assessment"]["pairs"][0]["metrics"]["tokens"]["factor"] == benefit
+    metrics = saved["benchmark_metrics"]["tasks"][0]["metrics"]
+    assert metrics["token_consumption_ratio"]["value"] == ratio
+    assert metrics["performance_benefit_ratio"]["value"] == 1
+    assert saved["final_performance"]["tasks"][0]["value"] == 1
+    markdown = Path(report["reports"]["markdown"]).read_text(encoding="utf-8")
+    html = Path(report["reports"]["html"]).read_text(encoding="utf-8")
+    for retained, trial, count in zip(collected, saved["trials"], counts):
+        expected = count if declared else None
+        assert trial["eligible"] and trial["metrics_comparable"]
+        assert trial["metrics"]["tokens"] == retained["metrics"]["tokens"] == expected
+        native = trial["usage"]["host_session_tokens"]
+        usage = trial["benchmark_metrics"]["token_usage"]
+        assert native == retained["usage"]["host_session_tokens"]
+        assert usage == retained["benchmark_metrics"]["token_usage"]
+        assert native["source"] == usage["source"] and len(usage["source"]) == 64
+        assert native["coverage"] == usage["coverage"] == coverage
+        assert native["observed_tokens"] == usage["observed_tokens"] == count
+        assert usage["total_tokens"] == expected
+        assert ("token_usage" in trial["benchmark_metrics"]["missing_reasons"]) == (not declared)
+        attempt, = trial["attempts"]
+        for row in (attempt, trial["attempt_accounting"]):
+            assert row["tokens"] == expected
+            assert row["observed_tokens"] == count
+            assert row["token_coverage"] == coverage
+        total = str(count) if declared else "unknown"
+        assert f"| Agent session | {count} | 0 | {count} | {total} | {coverage} |" in markdown
+        cells = ("Agent session", count, 0, count, total, coverage)
+        assert "".join(f"<td>{value}</td>" for value in cells) in html
+
+
+@pytest.mark.parametrize("invalidate", [
+    pytest.param(lambda c: c.update(session_id="other"), id="wrong-session"),
+    pytest.param(lambda c: c.update(trial_id="other"), id="wrong-trial"),
+    pytest.param(lambda c: c.update(started_at=c["started_at"] + 1), id="late-start"),
+    pytest.param(lambda c: c.update(ended_at=c["ended_at"] - 1), id="early-end"),
+    pytest.param(lambda c: c["includes"].update(failures_retries=False), id="omitted-retries"),
+    pytest.param(lambda c: c["includes"].update(final=1), id="non-boolean"),
+    pytest.param(lambda c: c.update(scope="settled_search_rounds"), id="wrong-scope"),
+])
+def test_incomplete_declaration_retains_only_observed_tokens(experiment, invalidate):
+    pair = _token_comparison(experiment)
+    on, off = [t["id"] for t in pair[1]["trials"]]
+    _, result = finish(pair, on, token_coverage=invalidate)
+    finish(pair, off, token_coverage=True)
+    assert result["metrics"]["tokens"] is result["attempt_tokens"] is None
+    usage = result["benchmark_metrics"]["token_usage"]
+    assert usage["total_tokens"] is None and usage["observed_tokens"] == 120
+    assert usage["coverage"] == "partial"
+    assert usage["missing_reason"] == "complete_session_usage_unavailable"
+    report = operation(pair, "report")
+    assert report["assessment"]["conclusion"]["kind"] == "insufficient_evidence"
+    assert report["final_performance"]["tasks"][0]["value"] == 1
+    assert _document(report)["trials"][0]["benchmark_metrics"]["token_usage"] == usage
+
+
+def test_coverage_rule_cannot_be_removed_after_preparation(experiment):
+    root, _, _ = experiment
+    plan_path = root / "experiment.json"
+    plan = json.loads(plan_path.read_bytes())
+    del plan["token_coverage_rule"]
+    compare.atomic_write_json(plan_path, plan)
+    with pytest.raises(ValueError, match="Frozen comparison plan changed"):
+        compare.report(root)
+
+
+def test_partial_tokens_do_not_block_a_speedup_only_policy(experiment):
+    pair = _token_comparison(experiment, select_tokens=False)
+    on, off = [t["id"] for t in pair[1]["trials"]]
+    finish(pair, on, factor=3)
+    finish(pair, off, factor=2)
+    report = operation(pair, "report")
+    assert report["assessment"]["conclusion"]["kind"] == "efficiency_improved"
+    assert report["assessment"]["pairs"][0]["metrics"]["tokens"]["factor"] is None
+    assert report["final_performance"]["tasks"][0]["value"] == 1.5
+
+
+def _freeze_token_rule(root, marker):
+    plan_path, state_path = root / "experiment.json", root / "state.json"
+    plan = json.loads(plan_path.read_bytes())
+    del plan["token_coverage_rule"]
+    plan.update(marker)
+    state = json.loads(state_path.read_bytes())
+    state["plan_digest"] = compare.digest(plan)
+    compare.atomic_write_json(plan_path, plan)
+    compare.atomic_write_json(state_path, state)
+
+
+@pytest.mark.parametrize("marker", [{}, {"token_coverage_rule": "future"},
+                                    {"token_coverage_rule": None}, {"token_coverage_rule": True}])
+def test_only_absent_marker_replays_the_historical_token_verdict(experiment, marker):
+    pair = _token_comparison(experiment)
+    root, initial, _ = pair
+    _freeze_token_rule(root, marker)
+    for trial, count in zip(initial["trials"], (10, 100)):
+        finish(pair, trial["id"], token_coverage=bool(marker),
+               usage_counts={"input_tokens": count, "output_tokens": 0})
+    report = _document(operation(pair, "report"))
+    expected = "insufficient_evidence" if marker else "efficiency_improved"
+    assert report["assessment"]["conclusion"]["kind"] == expected
+    assert report["final_performance"]["tasks"][0]["value"] == 1
+    for trial, count in zip(report["trials"], (10, 100)):
+        usage = trial["benchmark_metrics"]["token_usage"]
+        assert usage["observed_tokens"] == count and usage["total_tokens"] is None
+        assert trial["metrics"]["tokens"] == (None if marker else count)
+        assert trial["attempt_accounting"]["tokens"] == (None if marker else count)
+        if marker:
+            assert usage["missing_reason"] == "unsupported_token_coverage_rule"
+            assert trial["attempt_accounting"]["token_coverage"] == "partial"
+
+
+def test_covered_retry_cannot_complete_an_earlier_subtotal(experiment):
+    pair = _token_comparison(experiment)
+    on, off = [t["id"] for t in pair[1]["trials"]]
+    _, failed = finish(pair, on, final=False, host_state="failed",
+                       usage_counts={"input_tokens": 20, "output_tokens": 4})
+    operation(pair, "retry", on)
+    finish(pair, on, session_id=on + "-retry", token_coverage=True,
+           usage_counts={"input_tokens": 80, "output_tokens": 20})
+    finish(pair, off, token_coverage=True)
+    report = operation(pair, "report")
+    trial = _document(report)["trials"][0]
+    first, retry = trial["attempts"]
+    assert first["status"] == failed["status"] == "blocked"
+    assert first["observed_tokens"] == 24 and first["tokens"] is None
+    assert first["token_coverage"] == "partial"
+    assert retry["tokens"] == retry["observed_tokens"] == trial["metrics"]["tokens"] == 100
+    assert retry["token_coverage"] == "complete"
+    assert report["assessment"]["pairs"][0]["metrics"]["tokens"]["factor"] == 1.2
+    assert report["assessment"]["conclusion"]["kind"] == "efficiency_improved"
+    arm = trial["attempt_accounting"]
+    assert arm["failed_attempts"] == 1 and arm["token_coverage"] == "partial"
+    assert arm["tokens"] is None and arm["observed_tokens"] == 124
+    assert arm["missing_reasons"]["tokens"] == [
+        "attempt 1: complete_session_usage_unavailable"]
+    markdown = Path(report["reports"]["markdown"]).read_text(encoding="utf-8")
+    html = Path(report["reports"]["html"]).read_text(encoding="utf-8")
+    for observed in (24, 124):
+        assert f"| {observed} | unknown | partial |" in markdown
+        assert f"<td>{observed}</td><td>unknown</td><td>partial</td>" in html
+
+
 def test_new_metrics_missing_tokens_does_not_remove_valid_performance(experiment):
     _, initial, _ = experiment
     for trial in initial["trials"]:
@@ -855,7 +1041,7 @@ def test_binding_is_idempotent_for_one_trial_and_rejects_reuse(experiment):
 
 def test_full_pair_collects_independent_finals_trace_and_report(experiment):
     first, second = [trial["id"] for trial in experiment[1]["trials"]]
-    _, on = finish(experiment, first)
+    _, on = finish(experiment, first, token_coverage=True)
     assert on["eligible"] and on["metrics"]["speedup"] == 2
     assert on["trace"][0]["strategy"] == "Synthetic strategy"
     assert on["trace"][0]["knowledge_refs"] is None
@@ -875,7 +1061,7 @@ def test_full_pair_collects_independent_finals_trace_and_report(experiment):
 
 def test_report_excludes_legacy_duplicate_bindings(experiment):
     first, second = [trial["id"] for trial in experiment[1]["trials"]]
-    finish(experiment, first)
+    finish(experiment, first, token_coverage=True)
     _export_allocations(experiment, first)
     finish(experiment, second, legacy_session_id=first)
     report = operation(experiment, "report")
@@ -900,6 +1086,9 @@ def test_report_excludes_legacy_duplicate_bindings(experiment):
         assert row["device_seconds"] is None and row["device_seconds_missing"] == (
             "native_session_bound_to_multiple_attempts")
         assert row["tokens"] is None and row["attempt_window"] is None
+        assert row["observed_tokens"] is None and row["token_coverage"] == "unknown"
+        assert trial["metrics"]["tokens"] is None
+        assert trial["benchmark_metrics"]["token_usage"]["observed_tokens"] is None
         assert row["tokens_missing"] == row["attempt_window_missing"] == (
             "native_session_bound_to_multiple_attempts")
         assert accounting["tokens"] is None and accounting["observed_tokens"] is None
@@ -911,13 +1100,39 @@ def test_report_excludes_legacy_duplicate_bindings(experiment):
             "attempt 1: native_session_bound_to_multiple_attempts"]
 
 
+def test_shared_failed_hosts_clear_versioned_observations_on_unmarked_plans(experiment):
+    root, initial, _ = experiment
+    _freeze_token_rule(root, {})
+    first, second = [trial["id"] for trial in initial["trials"]]
+    for trial in (first, second):
+        _, collected = finish(experiment, trial, final=False, host_state="failed",
+                              legacy_session_id=first if trial == second else None)
+        assert "host_session_tokens" not in collected["usage"]
+        assert collected["benchmark_metrics"]["token_usage"]["observed_tokens"] == 120
+
+    report = operation(experiment, "report")
+    assert report["assessment"]["conclusion"]["kind"] == "insufficient_evidence"
+    for trial in _document(report)["trials"]:
+        assert trial["attempt_accounting"]["observed_tokens"] is None
+        metrics = trial["benchmark_metrics"]
+        usage = metrics["token_usage"]
+        assert usage["observed_tokens"] is usage["total_tokens"] is None
+        assert usage["coverage"] == "unknown"
+        assert usage["missing_reason"] == compare.SHARED_SESSION
+        assert metrics["missing_reasons"]["token_usage"] == [compare.SHARED_SESSION]
+    for kind in ("markdown", "html"):
+        text = Path(report["reports"][kind]).read_text(encoding="utf-8")
+        assert "tokens: partial" not in text
+        assert text.count("tokens: unknown") == 2
+
+
 def test_report_does_not_double_count_a_session_shared_by_one_arms_attempts(experiment):
     root, initial, _ = experiment
     on, off = [trial["id"] for trial in initial["trials"]]
     finish(experiment, on, final=False, host_state="failed")
     operation(experiment, "retry", on)
-    finish(experiment, on, legacy_session_id=on, legacy_attempt=2)
-    finish(experiment, off, factor=1.5)
+    finish(experiment, on, legacy_session_id=on, legacy_attempt=2, token_coverage=True)
+    finish(experiment, off, factor=1.5, token_coverage=True)
     document = _document(operation(experiment, "report"))
     arm = document["trials"][0]
     attempts, accounting = arm["attempts"], arm["attempt_accounting"]
@@ -925,6 +1140,8 @@ def test_report_does_not_double_count_a_session_shared_by_one_arms_attempts(expe
     assert [(item["status"], item["eligible"]) for item in attempts] == [
         ("blocked", False), ("completed", True)]
     assert all(item["tokens"] is None and item["attempt_window"] is None for item in attempts)
+    assert all(item["observed_tokens"] is None for item in attempts)
+    assert accounting["observed_tokens"] is None
     assert accounting["failed_attempts"] == 1
     assert accounting["tokens"] is None and accounting["token_coverage"] == "unknown"
     assert accounting["total_wall_seconds"] is None
@@ -1166,7 +1383,8 @@ def test_failed_attempt_is_retained_and_counted_after_explicit_retry(experiment)
     assert (resumed["next_action"]["operation"], resumed["next_action"]["trial"]) == (
         "dispatch", on)
     assert (root / row["workspace"] / "runtime/inferrsi/knowledge/data").is_dir()
-    second_campaign, retried = finish(experiment, on, session_id=on + "-attempt-2")
+    second_campaign, retried = finish(experiment, on, session_id=on + "-attempt-2",
+                                      token_coverage=True)
     assert retried["eligible"] and second_campaign != first_campaign
     with pytest.raises(ValueError, match="eligible completed"):
         compare.retry(root, on)
@@ -1191,7 +1409,8 @@ def test_failed_attempt_is_retained_and_counted_after_explicit_retry(experiment)
     assert accounting["total_wall_seconds"] == total > accounting["success_wall_seconds"]
     assert total >= campaigns[1]["ended_at"] - campaigns[0]["started_at"]
     assert all(item["reverification"]["verified"] for item in attempts)
-    assert accounting["tokens"] == 240 and accounting["token_coverage"] == "complete"
+    assert accounting["tokens"] is None and accounting["token_coverage"] == "partial"
+    assert accounting["observed_tokens"] == 240
     assert first_campaign.is_dir() and (first_campaign / "state.json").is_file()
     from inferrsi.benchmark.comparison import summarize
 
@@ -1208,7 +1427,7 @@ def test_failed_attempt_is_retained_and_counted_after_explicit_retry(experiment)
 
 def test_arm_without_retry_has_one_attempt_and_equal_walls(experiment):
     on, _ = [trial["id"] for trial in experiment[1]["trials"]]
-    finish(experiment, on)
+    finish(experiment, on, token_coverage=True)
     document = _document(operation(experiment, "report"))
     completed, pending = (trial["attempt_accounting"] for trial in document["trials"])
     assert completed["attempts"] == 1 and completed["failed_attempts"] == 0
@@ -1233,7 +1452,7 @@ def test_missing_attempt_export_keeps_arm_tokens_unknown(experiment):
     on = initial["trials"][0]["id"]
     finish(experiment, on, final=False, usage=False, host_state="failed")
     operation(experiment, "retry", on)
-    finish(experiment, on, session_id=on + "-attempt-2")
+    finish(experiment, on, session_id=on + "-attempt-2", token_coverage=True)
     report = operation(experiment, "report")
     arm = _document(report)["trials"][0]
     accounting = arm["attempt_accounting"]
@@ -1339,7 +1558,7 @@ def test_device_accounting_rereads_terminal_exports_without_changing_assessment(
 
 def test_allocation_export_must_match_job_and_fit_observation(experiment):
     on = experiment[1]["trials"][0]["id"]
-    finish(experiment, on)
+    finish(experiment, on, token_coverage=True)
     for mismatch in ({"session_id": "other"}, {"trial_id": "other"}, {"scope": "round"}):
         _export_allocations(experiment, on, **mismatch)
         row = _document(operation(experiment, "report"))["trials"][0]["attempts"][0]
@@ -1410,9 +1629,10 @@ def test_unreadable_retained_attempt_keeps_recorded_failure(experiment, damage):
     _export_allocations(experiment, on)
     # No campaign: the failure, its tokens and its own session interval are still recorded.
     assert early["status"] == "failed" and early["campaign_window"] is None
-    assert early["attempt_tokens"] == 35 and early["attempt_window"] is not None
+    assert early["attempt_tokens"] is None and early["attempt_window"] is not None
+    assert early["usage"]["host_session_tokens"]["observed_tokens"] == 35
     operation(experiment, "retry", on)
-    finish(experiment, on, session_id=on + "-attempt-2")
+    finish(experiment, on, session_id=on + "-attempt-2", token_coverage=True)
     finish(experiment, off, factor=1.5)
     before = operation(experiment, "report")
     arm = _document(before)["trials"][0]
@@ -1423,7 +1643,8 @@ def test_unreadable_retained_attempt_keeps_recorded_failure(experiment, damage):
     assert arm["attempt_accounting"]["total_wall_seconds"] == (
         arm["attempts"][1]["attempt_window"]["ended_at"] - early["attempt_window"]["started_at"])
     assert first["device_seconds"] == 0
-    assert arm["attempt_accounting"]["tokens"] == 155
+    assert arm["attempt_accounting"]["tokens"] is None
+    assert arm["attempt_accounting"]["observed_tokens"] == 155
 
     job = root / "jobs" / on
     if damage == "missing-job":
@@ -1468,14 +1689,23 @@ def test_unreadable_retained_attempt_keeps_recorded_failure(experiment, damage):
 
 @pytest.mark.parametrize(("damage", "reason"), [("missing", "missing"),
                                                 ("changed", "changed")])
-def test_unverifiable_archived_runtime_is_that_attempts_gap(experiment, damage, reason):
+@pytest.mark.parametrize("legacy", [False, True], ids=["marked", "unmarked"])
+def test_unverifiable_archived_runtime_is_that_attempts_gap(experiment, damage, reason, legacy):
     root, initial, _ = experiment
+    if legacy:
+        _freeze_token_rule(root, {})
     on, off = [trial["id"] for trial in initial["trials"]]
     finish(experiment, on, final=False, host_state="failed", collect=False)
     failed = operation(experiment, "collect", on)["trial"]
-    assert failed["status"] == "blocked" and failed["attempt_tokens"] == 120
+    assert failed["status"] == "blocked"
+    assert failed["benchmark_metrics"]["token_usage"]["observed_tokens"] == 120
+    if legacy:
+        assert failed["attempt_tokens"] == 120 and "host_session_tokens" not in failed["usage"]
+    else:
+        assert failed["attempt_tokens"] is None
+        assert failed["usage"]["host_session_tokens"]["observed_tokens"] == 120
     operation(experiment, "retry", on)
-    finish(experiment, on, session_id=on + "-attempt-2")
+    finish(experiment, on, session_id=on + "-attempt-2", token_coverage=True)
     finish(experiment, off, factor=1.5)
     before = operation(experiment, "report")
 
@@ -1501,6 +1731,17 @@ def test_unverifiable_archived_runtime_is_that_attempts_gap(experiment, damage, 
                                          "reverified": False}
     # Its cost is unknown with a reason, never the recorded value.
     assert first["tokens"] is None and first["wall_seconds"] is None
+    assert first["observed_tokens"] is None and first["token_coverage"] == "unknown"
+    assert first["tokens_missing"] == "frozen_runtime_not_verifiable"
+    assert accounting["missing_reasons"]["tokens"] == [
+        "attempt 1: frozen_runtime_not_verifiable"]
+    plan, _ = compare._load(root)
+    _, reread, _ = compare._reverify(root, plan, compare._select(plan, on), 1,
+                                      collected=True, archived=True)
+    assert "host_session_tokens" not in reread["usage"]
+    usage = reread["benchmark_metrics"]["token_usage"]
+    assert usage["observed_tokens"] is usage["total_tokens"] is None
+    assert usage["missing_reason"] == first["tokens_missing"]
     assert first["attempt_window"] is None and first["campaign_window"] is None
     assert first["device_seconds"] is None
     assert first["device_seconds_missing"] == "frozen_runtime_not_verifiable"
@@ -1945,6 +2186,9 @@ def _plain_record(pair, trial, *, optimizer="plain", usage=True):
     if usage:
         observation.update(usage_scope="session_total",
                            usage={"input_tokens": 110, "output_tokens": 40})
+        workspace = next(t["workspace"] for t in pair[1]["trials"] if t["id"] == trial)
+        observation["benchmark_token_coverage"] = _coverage(
+            pair[0] / workspace / "campaign", trial, trial)
     receipt.write_text(json.dumps(observation), encoding="utf-8")
     operation(pair, "record", trial, "--observation", str(receipt))
     return operation(pair, "collect", trial)["trial"]
@@ -1995,7 +2239,8 @@ def test_final_performance_uses_both_retests_when_selected_tokens_are_missing(
     for trial in pair[1]["trials"]:
         identity, repeat = trial["id"], trial["repeat"]
         if trial["condition"] == "inferrsi":
-            finish(pair, identity, knowledge=True, final_score=2 if repeat == 1 else 1,
+            finish(pair, identity, knowledge=True, token_coverage=True,
+                   final_score=2 if repeat == 1 else 1,
                    usage_counts={"input_tokens": 110, "output_tokens": 40})
         else:
             agent = _plain_job(pair, identity)

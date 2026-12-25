@@ -359,7 +359,22 @@ as knowledge used by every round.
 The report leads with [Benchmark metrics](benchmark-metrics.md): each arm's
 independent final speedup, accepted/assessed steps and token coverage, followed
 by paired performance benefit and token consumption ratios. This versioned
-summary preserves the existing comparison conclusion and old factor directions.
+summary and the efficiency assessment use opposite token ratio directions.
+
+**Session tokens.** Newly prepared comparisons freeze
+`"token_coverage_rule": "terminal-session-v1"` in `experiment.json`. Both
+collection and reporting check the selected attempt's
+[terminal declaration](benchmark-metrics.md#token-scope-and-producer).
+For example, two hosts exporting 10 and 100 tokens without coverage
+declarations provide two observations. Both the consumption ratio and the
+efficiency factor stay unknown. A policy selecting tokens reports
+`insufficient_evidence`. A speedup-only policy can still compare the finals.
+With complete declarations the ratios are 0.1 and 10 respectively. Two
+verified zeros give a neutral efficiency factor and an undefined consumption ratio.
+
+On a historical plan without the rule, the attempt table can show `complete`
+for a host export while the versioned metric shows `partial`. The table replays
+the original counting rule. The versioned metric requires a coverage declaration.
 
 **Final performance** describes how each task's independently retested speedups
 compare. Read `final_performance.tasks[]` in the command output or JSON report.
@@ -413,10 +428,16 @@ arrival times are never used as attempt boundaries. When a needed boundary is
 missing, invalid or unverifiable, total wall stays unknown. The **Unknown
 reasons** column then names the attempt and the reason. Failed attempts are
 terminal attempts without an eligible completed result; a pending or running
-attempt is not counted as failed. Tokens across attempts are summed only when
-every attempt has a complete `session_total` export. Otherwise they stay
-unknown, and the observed subtotal is shown with `partial` coverage. Trials with
-more than one attempt also get a per-attempt table.
+attempt is not counted as failed. Trials with more than one attempt also get
+a per-attempt table.
+
+**Observed tokens** sums attributable counters once per attempt. **Tokens
+across attempts** requires every attempt to have complete coverage under
+the frozen rule. If a failed attempt exports 24 tokens without a declaration
+and a covered retry uses 100, the selected attempt contributes 100 to the
+assessment. The arm reports `observed_tokens: 124`, `token_coverage: partial`
+and `tokens: null`. Unreadable or shared sessions contribute to neither sum.
+With no attributable observations, coverage is `unknown`.
 
 A collected attempt keeps the status, eligibility and gaps it was collected
 with. Failed attempts count only this recorded classification. A lost or changed
