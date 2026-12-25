@@ -1,6 +1,7 @@
 """External channels: gating, per-channel states, and no mixing into `items`."""
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ from inferrsi.knowledge.channels import (
     ChannelRegistry,
     ChannelResult,
     ChannelStatus,
+    DiscoveryResult,
     explain_gate,
     search_channels,
 )
@@ -391,3 +393,78 @@ def test_cleanup_failure_is_visible_and_does_not_hide_other_channels():
     assert cleaned == [True]
     assert results[1].status.state == "ok"
     assert results[1].items
+
+
+class _Discovery:
+    name = "approved-docs"
+
+    def __init__(self):
+        self.calls = []
+        self.grant = "approved"
+
+    def approval(self):
+        return self.grant
+
+    def lookup(self, query, *, deadline):
+        self.calls.append((query, deadline))
+        return DiscoveryResult(
+            {"state": OK, "items": [{"title": "A"}, {"title": "B"}], "grant_sha256": "approved"},
+            ("private A", "private B"),
+        )
+
+
+def test_mixed_registry_keeps_discovery_out_of_find_and_read(corpus):
+    docs = _Discovery()
+    channel = FakeChannel(items=[_hit()])
+    registry = ChannelRegistry([channel], discovery=(docs,))
+    assert registry.named(docs.name) is None and registry.named(channel.name) is channel
+    assert registry.discovery_named(channel.name) is None
+    assert registry.ungated() == [channel] and registry.for_backend("ascend") == [channel]
+    assert [s["channel"] for s in explain_gate(registry, None)] == [channel.name]
+    ordinary = find("tiling", corpus, registry=registry, backend="ascend")
+    assert [s["channel"] for s in ordinary["external"]] == [channel.name]
+    assert channel.searched == 1 and not docs.calls
+    deadline = time.monotonic() + 10
+    result = registry.discover(docs.name, "tiling", limit=1, deadline=deadline)
+    assert docs.calls == [("tiling", deadline)] and channel.searched == 1
+    assert result.previews == ("private A",) and "private A" not in repr(result)
+    assert result.record["items"] == [{"title": "A"}]
+
+
+def test_discovery_fails_closed_on_unknown_duplicate_expired_or_changed_grant():
+    docs = _Discovery()
+    registry = ChannelRegistry(discovery=(docs,))
+    deadline = time.monotonic() + 10
+    duplicate = ChannelRegistry(discovery=(docs, docs))
+    assert not duplicate.discovery_names()
+    for owner, name in ((duplicate, docs.name), (registry, "other")):
+        assert owner.discover(name, "q", limit=1, deadline=deadline).record["state"] == NOT_ENABLED
+    late = registry.discover(docs.name, "q", limit=1, deadline=time.monotonic() - 1)
+    assert late.record["state"] == "unavailable" and not docs.calls
+    docs.grant = "replacement"
+    result = registry.discover(docs.name, "q", limit=1, deadline=deadline)
+    assert not result.previews and result.record == {"state": NOT_ENABLED, "items": []}
+
+
+@pytest.mark.parametrize("defect", ["exception", "snippet", "read_args", "misaligned", "late"])
+def test_discovery_rejects_invalid_or_late_results(monkeypatch, defect):
+    now = 10.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+
+    class BadSource(_Discovery):
+        def lookup(self, query, *, deadline):
+            nonlocal now
+            if defect == "exception":
+                raise OSError("private failure details")
+            if defect == "late":
+                now = deadline
+            item = {"title": "file"}
+            if defect in ("snippet", "read_args"):
+                item[defect] = "forbidden"
+            record = {"state": OK, "grant_sha256": self.grant, "items": [item]}
+            return DiscoveryResult(record, () if defect == "misaligned" else ("preview",))
+
+    source = BadSource()
+    registry = ChannelRegistry(discovery=(source,))
+    result = registry.discover(source.name, "q", deadline=11.0, limit=1)
+    assert not result.previews and result.record == {"state": "unavailable", "items": []}

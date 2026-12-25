@@ -19,6 +19,11 @@ def _registry():
     return json.loads((PROJECT / coverage.INDEX).read_text(encoding="utf-8"))["skills"]
 
 
+def test_skill_selection_reads_frozen_protocols_in_the_trace_archive():
+    campaigns = coverage.eval_campaigns(PROJECT)
+    assert "skill-eval-v1-20261021" in campaigns["inference-benchmark-design"]
+
+
 def test_view_lists_every_registered_skill_exactly_once():
     registry = _registry()
     rows, unregistered, documents, dead, _ = coverage.collect(PROJECT)
@@ -90,19 +95,40 @@ def test_view_rows_copy_owner_state_without_promotion():
         assert row["validation"] == owner.get("empirical_validation", "unknown")
 
 
-def test_non_default_owner_state_is_projected_not_downgraded():
+def test_non_default_owner_state_is_projected_not_downgraded(tmp_path):
     """A skill may record a validation state other than not_run."""
-    registry = _registry()
-    rows, _, _, _, _ = coverage.collect(PROJECT)
+    lib = tmp_path / "src/inferrsi/knowledge/data/skill_library"
+    skill_dir = lib / "systems/platforms/host/synthetic-verified-skill"
+    skill_dir.mkdir(parents=True)
+    (tmp_path / "docs").mkdir(parents=True)
+    (tmp_path / "docs/searchspace-matrix.md").write_text("# SearchSpace\n", encoding="utf-8")
+    (tmp_path / "docs/reference-matrix.md").write_text("# Reference\n", encoding="utf-8")
+    (lib / "skill-index.json").write_text(
+        json.dumps({
+            "schema_version": 1,
+            "skills": {
+                "synthetic-verified-skill": {
+                    "path": "systems/platforms/host/synthetic-verified-skill",
+                    "backend": "common",
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: synthetic-verified-skill\n"
+        "description: Synthetic skill with non-default validation state.\n"
+        "metadata:\n"
+        "  inferrsi: |\n"
+        "    {\"status\": \"active\", \"empirical_validation\": \"verified\"}\n"
+        "---\n# Synthetic\n",
+        encoding="utf-8",
+    )
+    rows, _, _, _, _ = coverage.collect(tmp_path)
     by_id = {row["id"]: row for row in rows}
-    non_default = {}
-    for name in registry:
-        validation = skill_metadata(LIBRARY, name).get("empirical_validation")
-        if validation not in (None, "not_run"):
-            non_default[name] = validation
-    assert non_default, "expected at least one non-not_run owner at this revision"
-    for name, validation in non_default.items():
-        assert by_id[name]["validation"] == validation
+    assert by_id["synthetic-verified-skill"]["status"] == "active"
+    assert by_id["synthetic-verified-skill"]["validation"] == "verified"
 
 
 def test_layer_stages_are_unioned_not_repeated():
@@ -242,8 +268,8 @@ def test_declared_workflow_conditions_reach_the_rows():
     rows, _, _, _, _ = coverage.collect(PROJECT)
     by_id = {row["id"]: row for row in rows}
     for name in (
-        "cite-check-downstream-pr", "claim-contract", "competitor-scan",
-        "draft-acceptance-issue", "rsi-evidence", "npu-skill-factory",
+        "cite-check-downstream-pr", "claim-contract",
+        "draft-acceptance-issue", "rsi-evidence",
     ):
         assert name in by_id, f"{name} is not registered at this revision"
         row = by_id[name]

@@ -7,7 +7,7 @@ from pathlib import Path
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import stage_historical_atom
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import RELEASE, allow
 
@@ -39,7 +39,7 @@ def test_installed_benchmark_dependencies_retain_published_order_and_read_togeth
     expected = []
 
     def stage_original(atom_id, path, old_revision, metadata_digest=None):
-        body = stage_library_atom(originals / f"{atom_id}.json", authors, release)
+        body = stage_historical_atom(originals / f"{atom_id}.json", authors, release)
         checksum = hashlib.sha256(body).hexdigest()
         assert benchmark["required_resources"][path] == checksum
         assert benchmark["dependencies"][path] == "sha256:" + checksum

@@ -10,12 +10,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from threading import Thread
 
+from ..evaluator import _l1_timing as timing
 from ..evaluator._l1_gate import run_default_probes
 from ..executor import candidates
 from ..records import service_io
 from ..records.artifact_primitives import digest, file_lock
 from ..records.atomic_json import durable_write_json
-from . import _l1_device, _l1_manifest
+from . import _l1_device, _l1_manifest, _l1_round
 from . import _static_round as static_round
 from ._round_worker import child_command, child_directory
 
@@ -34,17 +35,16 @@ def _record(directory: Path, name: str, attempt_id: str, snapshot_id: str):
         return None
     record = service_io.read(path)
     if record.get("attempt_id") != attempt_id:
-        raise ValueError("L1 probe receipt belongs to another attempt")
+        raise timing.Refusal("conflicting_l1_receipt_attempt")
     if record.get("snapshot_id") != snapshot_id:
-        raise ValueError("L1 probe receipt does not match the retained snapshot")
+        raise timing.Refusal("conflicting_l1_receipt_snapshot")
     timestamp = "finished_at" if name == FINISHED else "accepted_at"
-    if not service_io.finite_number(record.get(timestamp)):
-        raise ValueError(f"L1 probe receipt missing valid {timestamp}")
+    timing.clock(record, timestamp)
     if name == FINISHED and (
         record.get("status") not in (SUCCEEDED, TIMEOUT, EXPIRED, INPUT_CHANGED)
         or not isinstance(record.get("evidence"), dict)
     ):
-        raise ValueError("Invalid finished L1 probe receipt")
+        raise timing.Refusal("invalid_l1_finished_receipt")
     return record
 
 
@@ -105,6 +105,25 @@ def dispatch(
     if state_name is not None:
         return state_name, receipt
 
+    from ._state import _control
+
+    plan, state = _control(root)
+    if timing.versioned(plan.get(static_round.CONFIG) or {}):
+        current = state.get("pending")
+        if (not current or current["attempt_id"] != attempt_id
+                or current["pre_check"]["phase"] != "l1_running"
+                or current["pre_check"].get("timing_refusal")
+                or current["pre_check"]["l1_deadline"] != l1_deadline
+                or current["evaluation_deadline"] != evaluation_deadline
+                or static_round.cancellation_at(directory, attempt_id) is not None
+                or time.time() >= min(l1_deadline, evaluation_deadline)):
+            return None, None
+        try:
+            frozen = _l1_round.load(root, plan, current)
+            if not frozen or frozen[0]["action"] != "run_probes":
+                return None, None
+        except timing.Refusal:
+            return None, None  # Manager records the refusal under the session lock.
     options = (
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         if os.name == "nt" else {"start_new_session": True}
@@ -129,7 +148,8 @@ def dispatch(
     )
     if state_name is not None:
         return state_name, receipt
-    if static_round.committed_probe_plan(root, pending) is None:
+    if (timing.versioned(plan.get(static_round.CONFIG) or {})
+            or static_round.committed_probe_plan(root, pending) is None):
         return None, None
     raise ValueError("L1 probe worker exited before acknowledging the attempt")
 
@@ -153,7 +173,16 @@ def accept(root: Path, directory: Path, relative: str) -> None:
 
     l1_deadline = pc["l1_deadline"]
     evaluation_deadline = min(pc["evaluation_deadline"], pc["search_deadline"])
-    l1_plan = static_round.committed_probe_plan(root, pending)
+    frozen = None
+    if timing.versioned(plan.get(static_round.CONFIG) or {}):
+        if (pc.get("timing_refusal")
+                or static_round.cancellation_at(directory, attempt_id) is not None):
+            return
+        frozen = _l1_round.load(root, plan, pending)
+        if not frozen or frozen[0]["action"] != "run_probes":
+            return
+    l1_plan = (frozen[0]["l1_plan"] if frozen and frozen[0]["l1_plan"].get("stage") == "S2"
+               else static_round.committed_probe_plan(root, pending))
     if l1_plan is None:
         return
     manifest = None
@@ -170,6 +199,8 @@ def accept(root: Path, directory: Path, relative: str) -> None:
                 manifest, l1_plan, single_file_entry=static_round.target_entry_name(plan)
                 if plan.get("candidate_kind") == "file" else None,
             )
+            if l1_plan.get("stage") == "S2" and not set(missing_assets) - {"op_shape_corpus"}:
+                missing_probes, missing_assets = [], []
         # Device replay verifies snapshots when it reads the entries after allocation.
         will_schedule = (manifest is not None and not missing_probes and not missing_assets
                          and time.time() < min(l1_deadline, evaluation_deadline))
@@ -181,6 +212,9 @@ def accept(root: Path, directory: Path, relative: str) -> None:
         if isinstance(error, _l1_manifest.InvalidManifestHeader):
             evidence["reason"] = "invalid_frozen_manifest"
     now = time.time()
+    if frozen and (now < frozen[1]["admitted_at"]
+                   or static_round.cancellation_at(directory, attempt_id) is not None):
+        return
     if not inputs_match:
         status = INPUT_CHANGED
     elif now >= evaluation_deadline:
@@ -216,12 +250,22 @@ def accept(root: Path, directory: Path, relative: str) -> None:
     )
     try:
         if manifest is not None:
-            evidence = _l1_device.schedule(
-                root, pending, min(l1_deadline, evaluation_deadline), python=plan["python"],
-                scheduler_prefix=manifest.get("scheduler_prefix"),
-            )
+            deadline = min(l1_deadline, evaluation_deadline)
+            evidence = None
+            options = {}
+            if l1_plan.get("stage") == "S2":
+                from . import _s2_host
+
+                evidence, options["preparation_seconds"] = _s2_host.prepare(
+                    root, plan, pending, manifest, l1_plan, deadline,
+                )
             if evidence is None:
-                return
+                evidence = _l1_device.schedule(
+                    root, pending, deadline, python=plan["python"],
+                    scheduler_prefix=manifest.get("scheduler_prefix"), **options,
+                )
+                if evidence is None:
+                    return
         else:
             evidence = run_default_probes(plan, l1_plan)
         cleanup_verified = evidence.get("cleanup_verified") is True

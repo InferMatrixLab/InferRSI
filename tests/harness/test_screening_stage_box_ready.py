@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,7 +29,7 @@ from inferrsi.harness.executor.serving.box_search import (
     conditions_digest,
     protocol_digest,
 )
-from inferrsi.harness.manager import BaselineSession, DiagnoseSession
+from inferrsi.harness.manager import BaselineSession, DiagnoseSession, ScreenServiceCandidates
 from inferrsi.harness.records import service_io
 from inferrsi.harness.records.atomic_json import atomic_write_json
 from tests.fixtures.campaign_intake import approved_start
@@ -49,8 +50,9 @@ def _git(repo: Path, *argv: str) -> str:
     ).strip()
 
 
-def _commit_engine(repo: Path, body: str) -> str:
-    (repo / "engine.py").write_text(f"def predict(value):\n    return {body}\n", encoding="utf-8")
+def _commit_engine(repo: Path, body: str, module="engine") -> str:
+    source = f"def predict(value):\n    return {body}\n"
+    (repo / f"{module}.py").write_text(source, encoding="utf-8")
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "Synthetic revision")
     return _git(repo, "rev-parse", "HEAD")
@@ -91,31 +93,41 @@ def _formal_box_screening_campaign(tmp_path: Path, screen_mode: str):
     repo.mkdir(parents=True)
     protocol.mkdir(parents=True)
     _git(repo, "init", "-q")
-    baseline = _commit_engine(repo, "value + 1, 100")
+    matrix = screen_mode == "s4"
+    module = "scheduler" if matrix else "engine"
+    baseline = _commit_engine(repo, "value + 1, 100", module)
     candidate = tmp_path / "cand-a"
     _git(repo, "worktree", "add", "--quiet", "--detach", str(candidate), baseline)
-    _commit_engine(candidate, "1 + value, 80")
+    _commit_engine(candidate, "value + 9, 80" if matrix else "1 + value, 80", module)
 
-    configuration = settings()
+    if matrix:
+        from tests.harness.test_s4 import configuration as s4_configuration
+
+        configuration = s4_configuration()
+        del configuration["commands"]["profile"]
+        configuration["commands"]["measure"][1:3] = ["{protocol}/protocol.py", "s4"]
+    else:
+        configuration = settings()
+        configuration["scenarios"] = [
+            {"id": "a", "workload": "synthetic", "requests": 2, "required_successes": 2}
+        ]
+        configuration["objectives"] = [{**configuration["objectives"][0], "id": "latency"}]
+        configuration["ranking"] = ["latency"]
+        configuration["screening"] = {
+            "command": [
+                "{python}", "{protocol}/screen_probe.py", screen_mode,
+                "{service_receipt}", "{result}",
+            ],
+            "estimated_gain": 50,
+        }
+        (protocol / "screen_probe.py").write_text(_SCREEN_PROBE, encoding="utf-8")
     configuration["reference_guard"] = {"disabled": True, "reason": "CPU fixture"}
     configuration["conditions"]["effective_config"] = {"fault": None}
     configuration["sampling"]["stage_timeout_seconds"] = 10.0
     configuration["sampling"]["candidate"]["repetitions"] = 1
     configuration["sampling"]["baseline"]["repetitions"] = 1
-    configuration["scenarios"] = [
-        {"id": "a", "workload": "synthetic", "requests": 2, "required_successes": 2}
-    ]
-    configuration["objectives"] = [{**configuration["objectives"][0], "id": "latency"}]
-    configuration["ranking"] = ["latency"]
-    configuration["screening"] = {
-        "command": [
-            "{python}", "{protocol}/screen_probe.py", screen_mode, "{service_receipt}", "{result}",
-        ],
-        "estimated_gain": 50,
-    }
     configuration["box_resident"] = {"enabled": True, "idle_timeout_seconds": 60.0}
     shutil.copyfile(REPO_ROOT / "tests/fixtures/box_serving_protocol.py", protocol / "protocol.py")
-    (protocol / "screen_probe.py").write_text(_SCREEN_PROBE, encoding="utf-8")
 
     profile = BoxSearchProfile(
         id="cpu-screening-fixture",
@@ -125,8 +137,8 @@ def _formal_box_screening_campaign(tmp_path: Path, screen_mode: str):
         protocol_digest=protocol_digest(
             protocol, configuration, python=sys.executable, prefix=[],
         ),
-        module="engine",
-        module_path="engine.py",
+        module=module,
+        module_path=f"{module}.py",
         targets=("predict",),
         workload="predict",
         workload_input=1,
@@ -150,12 +162,15 @@ def _formal_box_screening_campaign(tmp_path: Path, screen_mode: str):
     profile_path.write_text(json.dumps(asdict(profile)) + "\n", encoding="utf-8")
     args = [
         "session", "start", "project", "--session", str(root),
-        "--repo", str(repo), "--include", "engine.py", "--protocol", str(protocol),
+        "--repo", str(repo), "--include", f"{module}.py", "--protocol", str(protocol),
         "--instructions", str(instructions), "--evaluation-config", str(config_path),
-        "--target-review", str(review), "--rounds", "1", "--max-minutes", "4",
+        "--target-review", str(review), "--rounds", "3" if matrix else "1",
+        "--max-minutes", "4",
         "--evaluation-timeout-seconds", "40", "--final-reserve-seconds", "30",
         "--python", sys.executable, "--box-profile", str(profile_path),
     ]
+    if matrix:
+        args.extend(["--candidate-pre-check", "multistage"])
     assert cli_main(approved_start(args, overrides={"protocol.hot_reload_box": "on"})) == 0
     run_session_op(BaselineSession(session=root), project=None)
     run_session_op(
@@ -183,6 +198,89 @@ def _run_round_cli(root: Path, candidate: Path, lease_dir: Path):
         check=False,
     )
     return completed, json.loads(completed.stdout)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="S4 service isolation requires Linux")
+def test_multistage_s4_stop_drains_hot_box_and_reuses_parent(tmp_path, monkeypatch):
+    lease_dir = tmp_path / "leases"
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease_dir))
+    root, candidate = _formal_box_screening_campaign(tmp_path, "s4")
+
+    def run_round(number, signal):
+        completed, _ = _run_round_cli(root, candidate, lease_dir)
+        attempt = next((root / f"rounds/round-{number:02d}").glob("attempt-*"))
+        obs = service_io.read(attempt / "observation.json")
+        assert completed.returncode == 0, (obs["assessment"], completed.stderr)
+        execution = obs["execution"]
+        assert obs["pre_check"]["verdict"] == "PASS"
+        assert execution["evaluation_path"] == "box" and execution["s4_mode"] == "matrix"
+        plan = service_io.read(root / "plan.json")
+        assert service_evidence.evaluation_reason(root, plan, obs) is None
+        box = execution["box"]
+        if signal == "precision":
+            assert obs["assessment"]["reason"] == "s4_early_stop"
+            assert obs["selected"] is False and box["handoff"]["retained"] is False
+            assert box["handoff"]["revision"] == obs["parent"]["revision"]
+            box["handoff"]["retained"] = True
+            assert service_evidence.evaluation_reason(root, plan, obs) is not None
+            box["handoff"]["retained"] = False
+            identity = box["handoff"]["identity"]
+            box["handoff"]["identity"] = {**identity, "instance_id": "foreign"}
+            assert service_evidence.evaluation_reason(root, plan, obs) is not None
+            box["handoff"]["identity"] = identity
+            for field, bad in (
+                ("uninstall", None),
+                ("uninstall", {**box["uninstall"], "code": "failed"}),
+                ("handoff", {**box["handoff"], "patch_stack": [box["patch_id"]]}),
+            ):
+                changed = deepcopy(obs)
+                if bad is None:
+                    del changed["execution"]["box"][field]
+                else:
+                    changed["execution"]["box"][field] = bad
+                assert service_evidence.evaluation_reason(root, plan, changed) is not None
+            changed = deepcopy(obs)
+            changed["execution"]["resident"]["service_pid"] += 1
+            assert service_evidence.evaluation_reason(root, plan, changed) is not None
+            changed = deepcopy(obs)
+            changed["execution"]["steps"].append({"id": "quality", "status": "completed"})
+            assert service_evidence.evaluation_reason(root, plan, changed) is not None
+            assert execution["s4_stop"]["trigger"]["reason"] == "precision"
+            count = execution["s4_stop"]["requests"]
+            assert 0 < count < 32
+        elif signal == "performance":
+            assert obs["assessment"]["reason"] == "performance_gate_not_met"
+            assert obs["selected"] is False and box["handoff"]["retained"] is False
+            assert "s4_stop" not in execution and execution["measurements"] is not None
+            summary = service_io.read(attempt / "execution/measure-001/result.json")["s4"]
+            assert summary["performance_observation"]["boundary"] == 12
+            assert summary["trigger"] is None and not summary["interrupted"]
+            count = 32
+        else:
+            assert obs["selected"] is True and box["handoff"]["retained"] is True
+            count = 32
+        assert execution["resident"]["state"] == "idle_ready"
+        stages = box["drain_window_verification"]["stages"]
+        assert [(s["stage"], s["requests_verified"]) for s in stages] == [
+            ("warmup-001", 1), ("measure-001", count),
+        ]
+        return execution["resident"]
+
+    try:
+        with pytest.raises(ValueError, match="session round for the frozen candidate"):
+            run_session_op(
+                ScreenServiceCandidates(session=root, candidates=(candidate,)), project=None,
+            )
+        assert not (root / "search").exists()
+        first = run_round(1, "precision")
+        for number, delay, reason in ((2, 500, "performance"), (3, 70, None)):
+            _commit_engine(candidate, f"1 + value, {delay}", "scheduler")
+            resident = run_round(number, reason)
+            assert resident["reused"]
+            assert resident["service_pid"] == first["service_pid"]
+            assert resident["instance_id"] == first["instance_id"]
+    finally:
+        retire_resident_box(root)
 
 
 @pytest.mark.skipif(
@@ -581,7 +679,7 @@ def test_screening_unverified_client_cleanup_fails_closed_before_measure(
     assert "measure-001" not in managed.began
 
 
-def test_native_vllm_box_search_finish_stage_fails_closed_on_stage_close_error():
+def _native_search():
     identity = SimpleNamespace(activation_id="act-1", generation=1)
     search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
     search.formal = True
@@ -593,6 +691,92 @@ def test_native_vllm_box_search_finish_stage_fails_closed_on_stage_close_error()
     search._timeout = 5.0
     search.end = time.monotonic() + 30.0
     search._current_evidence = {"drain_window_verification": {"verified": False, "stages": []}}
+    return search
+
+
+@pytest.fixture
+def native_s4_stage(tmp_path):
+    from inferrsi.box.repos.vllm_common.http_lab import _InferenceProxy
+
+    proxy = _InferenceProxy(tmp_path / "unused.sock", 0, lambda: False)
+    search = _native_search()
+    search.settings.update(sampling={"s4": {"stop": "enforce"}}, scenarios=[{"requests": 32}])
+    search._lab = SimpleNamespace(
+        isolated=False,
+        is_paused=lambda _: False,
+        request_success_total=lambda _: proxy.completed_requests,
+        begin_inference_stage=proxy.begin_stage,
+        finish_inference_stage=proxy.finish_stage,
+    )
+    try:
+        yield search, proxy
+    finally:
+        proxy.close()
+
+
+@pytest.mark.parametrize(("sent", "interrupted", "completed", "metrics", "error"), [
+    (12, True, 12, 12, None),
+    (12, True, 12, None, None),
+    (32, False, 32, 32, None),
+    (12, False, 12, 12, "Invalid S4"),
+    (12, True, 13, 12, "proxy counter"),
+    (12, True, 12, 13, "/metrics"),
+    (32, False, 33, 33, "proxy counter"),
+])
+def test_native_s4_closes_stage_and_counts_all_requests(
+    native_s4_stage, sent, interrupted, completed, metrics, error,
+):
+    search, proxy = native_s4_stage
+    samples = iter([100, 100 + metrics] if metrics is not None else [None])
+    search._lab.request_success_total = lambda _: next(samples)
+    scope = search.begin_stage("measure-001", search.end)
+    assert scope[2] == 32
+    for _ in range(completed):
+        request = proxy._enter_counted_request()
+        proxy._record_completed(request)
+        proxy._exit_counted_request(request)
+    step = {"id": "measure-001"}
+    doc = {"status": "completed", "s4": {"requests": sent, "interrupted": interrupted}}
+    if error:
+        with pytest.raises(BoxSearchError, match=error):
+            search.finish_stage(scope, doc, search.end, step)
+        assert not search._current_evidence["drain_window_verification"]["verified"]
+    else:
+        search.finish_stage(scope, doc, search.end, step)
+        audit = step["box_request_audit"]
+        assert audit["requests_required"] == audit["completed_requests_delta"] == sent
+        assert audit["admitted_requests_delta"] == sent
+        assert audit["failed_requests_delta"] == audit["in_flight"] == 0
+        assert audit["metrics_delta"] == metrics and audit["verified"]
+    assert proxy._active_stage_id is None
+
+
+@pytest.mark.parametrize("extra", ["failed", "pending", "terminal_without_eof"])
+def test_native_s4_rejects_hidden_failure_or_incomplete_drain(native_s4_stage, extra):
+    search, proxy = native_s4_stage
+    scope = search.begin_stage("measure-001", search.end)
+    request = proxy._enter_counted_request()
+    proxy._record_completed(request)
+    if extra != "terminal_without_eof":
+        proxy._exit_counted_request(request)
+        request = proxy._enter_counted_request()
+        if extra == "failed":
+            proxy._exit_counted_request(request)
+    doc = {"status": "completed", "s4": {"requests": 1, "interrupted": True}}
+    step = {}
+    with pytest.raises(BoxSearchError, match="proxy counter"):
+        search.finish_stage(scope, doc, time.monotonic(), step)
+    audit = step["box_request_audit"]
+    assert not audit["verified"] and proxy._active_stage_id is None
+    assert audit["completed_requests_delta"] == 1
+    assert audit["admitted_requests_delta"] == (1 if extra == "terminal_without_eof" else 2)
+    assert audit["in_flight"] == int(extra != "failed")
+    assert audit["failed_requests_delta"] == int(extra == "failed")
+    assert search._current_evidence["drain_window_verification"]["stages"] == [audit]
+
+
+def test_native_vllm_box_search_finish_stage_fails_closed_on_stage_close_error():
+    search = _native_search()
 
     def raise_close(_stage_id, _deadline=None):
         raise OSError("proxy close error")
@@ -925,6 +1109,43 @@ def _box_ready_fixture(tmp_path: Path, mode: str):
         return service_io.read(attempt_dir / f"execution/{name}/result.json")
 
     return root, plan, record, execution, ready, receipt
+
+
+@pytest.mark.parametrize(
+    ("field", "bad"), [
+        ("requests_required", 11), ("completed_requests_delta", 13), ("metrics_delta", 13),
+        ("admitted_requests_delta", 13), ("admitted_requests_delta", 12.0),
+        ("failed_requests_delta", 1), ("failed_requests_delta", False), ("in_flight", 1),
+        ("metrics_delta", None), ("counter_source", "proxy_stage"),
+    ],
+)
+def test_native_s4_replay_requires_exact_request_counts(tmp_path, field, bad):
+    from tests.harness.test_s4 import configuration
+
+    root, plan, record, execution, ready, receipt = _box_ready_fixture(tmp_path, "native_http")
+    plan.update(candidate_pre_check="multistage", evaluation_settings=configuration())
+    execution["s4_mode"] = "matrix"
+    stages = execution["box"]["drain_window_verification"]["stages"]
+    stages[:] = [stage for stage in stages if stage["stage"] != "quality"]
+    audit = next(stage for stage in stages if stage["stage"] == "measure-001")
+    audit.update(
+        requests_required=12, admitted_requests_delta=12, completed_requests_delta=12,
+        failed_requests_delta=0, in_flight=0, metrics_delta=12.0,
+    )
+    path = root / record["path"] / "execution/measure-001/result.json"
+    atomic_write_json(path, {
+        "status": "completed", "binding": execution["binding"],
+        "s4": {"requests": 12, "interrupted": True},
+    })
+    assert service_evidence._box_ready(root, plan, record, execution, ready, receipt)
+    original = audit.copy()
+    audit[field] = bad
+    assert not service_evidence._box_ready(root, plan, record, execution, ready, receipt)
+    audit.update(original, counter_source="proxy_stage", metrics_delta=None)
+    assert service_evidence._box_ready(root, plan, record, execution, ready, receipt)
+    step = next(item for item in execution["steps"] if item["id"] == "measure-001")
+    step["box_request_audit"] = {**audit, "failed_requests_delta": False}
+    assert not service_evidence._box_ready(root, plan, record, execution, ready, receipt)
 
 
 @pytest.mark.parametrize("mode", ["native_http", "legacy_box_requests"])

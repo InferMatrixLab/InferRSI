@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "729d223c229d30f99f6aa57c4382b799d335fbf5",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/planning/training-resource-budget/SKILL.md",
-        "sha256": "e8adf9d115975844d6c7a1b1809c1cbc2baeabc1318198a777050f159a0fe8e2"
+        "sha256": "cdefc6a8e07f4e7799f3028b4f3ae787c9d444110b0b996a7a30bfaedd0c1cea"
       },
       {
         "type": "unknown",
@@ -61,9 +61,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/planning/training-resource-budget/SKILL.md",
         "byte_range": [
           0,
-          12306
+          11822
         ],
-        "sha256": "e8adf9d115975844d6c7a1b1809c1cbc2baeabc1318198a777050f159a0fe8e2"
+        "sha256": "cdefc6a8e07f4e7799f3028b4f3ae787c9d444110b0b996a7a30bfaedd0c1cea"
       }
     }
   },
@@ -87,18 +87,18 @@
       "layer": "L1",
       "byte_range": [
         0,
-        4973
+        4888
       ],
-      "sha256": "c430e1e846bb7aec1a91b42a4588f05cc44816233cb1832c9c3fa106c2848dc4"
+      "sha256": "e5a7d56491f08c282c49410ad4410b934607bee8a5b6715aa85bfa09f2b0bdc1"
     },
     "procedure": {
       "skill_section": "procedure",
       "layer": "L2",
       "byte_range": [
-        4973,
-        12306
+        4888,
+        11822
       ],
-      "sha256": "7a7316954032fb9cd4b6506f9f7b63ef72afc2a34ac5d55448850d18e020097a"
+      "sha256": "77ff5f3c1e44d827121b1117228ad92ba0f80b940d2eb84342166019fa29e97a"
     }
   }
 }

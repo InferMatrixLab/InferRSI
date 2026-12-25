@@ -11,7 +11,7 @@ from tools.knowledge.lifecycle_inputs import DATA, INVENTORIES, Tree
 
 FIXTURE = "tests/fixtures/find/a.txt"
 SOURCE = DATA + "skill_library/records/a.json"
-ASSET = "evidence/legacy/raw.json"
+ASSET = "trace/evidence/legacy/raw.json"
 
 
 def initial():
@@ -74,7 +74,8 @@ def test_declared_decrease_is_never_remote_release_and_equal_digests_must_agree(
 
 @pytest.mark.parametrize(("bucket", "original", "ceiling"), [
     ("source", 5_934_508, 6_136_225),
-    ("fixtures", 936_540, 987_224),
+    ("fixtures", 936_540, 1_786_268),
+    ("evidence", 23_833_029, 24_506_434),
 ])
 def test_cutover_ceiling_preserves_baseline_and_flags_one_extra_byte(
     repo, bucket, original, ceiling,
@@ -89,7 +90,7 @@ def test_cutover_ceiling_preserves_baseline_and_flags_one_extra_byte(
     assert row["limit"] == ceiling and row["vs_limit"] == 0
     assert first["over_limit"] == []
     for name, entry in first["buckets"].items():
-        if name not in ("source", "fixtures"):
+        if name not in ("source", "fixtures", "evidence"):
             assert entry["limit"] == entry["baseline_bytes"]
     after = measure(tree, {"bytes": 1}, anchor=anchor)
     after.totals[bucket]["bytes"] = ceiling + 1

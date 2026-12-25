@@ -24,7 +24,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/admission-drain-occupancy.json",
         "sha256": "4f8544292b2cc3391f4d4d75994cb81fdd295eff99e55b7e60374c6c122de09e"
       },
@@ -50,39 +50,39 @@
       "nodes": {
         "original": {
           "ref": "checkout:case.admission-drain-occupancy.original",
-          "revision": "sha256:2b53c58c066e63a9b86c71be3c0306b6fd3097a3ef0d2baad634d080363893d5"
+          "revision": "sha256:20ffc5add3c29e74d71c2fc2aaa9985eb97343eff3c085195c2a114160c463fd"
         },
         "guide": {
           "ref": "checkout:case.admission-drain-occupancy.guide",
-          "revision": "sha256:e44d3cf8be60a00fd4878283026d001f3b4008639494d2d916ee61d36f89deaa"
+          "revision": "sha256:c63a7139663f5f5f9907174a81835e487839cbaaab555061138b6f5f687445f4"
         },
         "identity": {
           "ref": "checkout:case.admission-drain-occupancy.original.identity",
-          "revision": "sha256:e253ec161014fe35b0fb50fe9fb9a1b92953fccea9b783fdd9db477357716644"
+          "revision": "sha256:e3bde4de7fb5452a7e10e0a625d3aa4004e936114623c26ff729de90086418bc"
         },
         "origin-state": {
           "ref": "checkout:case.admission-drain-occupancy.original.origin-state",
-          "revision": "sha256:f04879c8dd393d125845e9291615e4f4cd9bb923bb672ff468ad6a51390955dd"
+          "revision": "sha256:cd72724b195c0fe28d4b7b35a089ae7c9357acbca85059e5e1291cd1cab3d414"
         },
         "resources": {
           "ref": "checkout:case.admission-drain-occupancy.original.resources",
-          "revision": "sha256:d7be1a24bbfce858b4feb4c1299e690c9be6ca86e5858f3418e4a50e1cc94d0d"
+          "revision": "sha256:e03af7f2bb2cbe1a34f47a4a2baeec3cf500253259af5d1ac1177d79f1703c78"
         },
         "sources": {
           "ref": "checkout:case.admission-drain-occupancy.original.sources",
-          "revision": "sha256:c7486fe74355f6bdb3d004465daa0cc689ca3f20da44f8634bb4f4d68c3ed3d5"
+          "revision": "sha256:ce5729f619b1cff8c37acd34cf9e77c5c84d0f3cf6872e6d66f2607c9c33888c"
         },
         "applicability": {
           "ref": "checkout:case.admission-drain-occupancy.original.applicability",
-          "revision": "sha256:c0c8d7f191e3bbae6514be1efba49081c8accd354d8f063f3035b0d4290ba4cd"
+          "revision": "sha256:9a3d406d8309ec03e9402e0317b7b2e8e7f6d0d0131890a8a25dd5f1bd10c862"
         },
         "limits-attribution": {
           "ref": "checkout:case.admission-drain-occupancy.original.limits-attribution",
-          "revision": "sha256:aa31eb72cbb61634b0ab9376e0507a7e170cb95fff60292d3302b5bc472d73ae"
+          "revision": "sha256:73426815cf62a4e2573988fcd4f7524f663e95c3c0dd76e540534394949808bc"
         },
         "finding-0": {
           "ref": "checkout:case.admission-drain-occupancy.original.finding-0",
-          "revision": "sha256:d20980e4727d59d320f9997326d2310eefa9a190d4e245f3c5a60dc194bf4e1c",
+          "revision": "sha256:5023054a6a948dffd77ec656f8438240c93d78e939f505b545a48e4298b55567",
           "requires": [
             "origin-state",
             "sources",
@@ -92,7 +92,7 @@
         },
         "finding-1": {
           "ref": "checkout:case.admission-drain-occupancy.original.finding-1",
-          "revision": "sha256:74c6ea8880fc56a782e26eac88633371cb1ae7002be86f02f6c4c5542f633262",
+          "revision": "sha256:9c07cd78a7a34a25ee7fd1549530f2be1c665aa2d48af21485b9fef8b874d3c3",
           "requires": [
             "origin-state",
             "sources",
@@ -102,7 +102,7 @@
         },
         "finding-2": {
           "ref": "checkout:case.admission-drain-occupancy.original.finding-2",
-          "revision": "sha256:b92090930f6801a39bc28d214b9f25dfb19c7aa2739ab0ffb527f6fa3a2b4a23",
+          "revision": "sha256:b2ac6127aabdfe74188c379a0fbbfc35b552009a3c664a9c54a4023b8eea862b",
           "requires": [
             "origin-state",
             "sources",

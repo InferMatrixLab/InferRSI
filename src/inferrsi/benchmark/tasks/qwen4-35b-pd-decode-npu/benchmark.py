@@ -40,6 +40,7 @@ _PROM_LINE_RE = re.compile(
     r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+([0-9eE.+\-]+)$"
 )
 _REPETITION_UNIT_RE = re.compile(r"[\u4e00-\u9fff]|[a-z0-9]+")
+_MIN_PERIODIC_CHARS = 96
 
 TASK_FILES = (
     "task.json",
@@ -156,11 +157,32 @@ def percentile(values: list[float], pct: float) -> float:
     return ordered[lo] + (ordered[hi] - ordered[lo]) * (rank - lo)
 
 
+def _periodic_repetition_ratio(text: str) -> float:
+    """Score the fraction after the first period, allowing a partial final copy."""
+    size = len(text)
+    if size < _MIN_PERIODIC_CHARS:
+        return 0.0
+
+    # The longest proper prefix that is also a suffix gives the shortest
+    # period. Compute the prefix function in linear time, even for long runs.
+    prefix = [0] * size
+    for i in range(1, size):
+        matched = prefix[i - 1]
+        while matched and text[i] != text[matched]:
+            matched = prefix[matched - 1]
+        if text[i] == text[matched]:
+            matched += 1
+        prefix[i] = matched
+
+    period = size - prefix[-1]
+    return prefix[-1] / size if 2 * period < size else 0.0
+
+
 def compute_repetition_ratio(text: str, ngram: int = 5) -> float:
-    """Return repeated n-gram fraction in [0.0, 1.0]; short outputs return 0.0."""
+    """Use character periodicity only when there are too few units for n-grams."""
     units = _REPETITION_UNIT_RE.findall(text.lower())
     if len(units) < ngram * 2:
-        return 0.0
+        return _periodic_repetition_ratio(text)
     total = len(units) - ngram + 1
     unique = len({tuple(units[i : i + ngram]) for i in range(total)})
     return max(0.0, min(1.0, 1.0 - (unique / total)))
@@ -716,11 +738,17 @@ def _extract_cached_tokens(usage: dict) -> int:
     )
 
 
+def _matches_needle(code: str, text: str) -> bool:
+    """Match a complete ASCII code even when adjacent Chinese text has no spaces."""
+    pattern = rf"(?<![A-Za-z0-9_-]){re.escape(code)}(?![A-Za-z0-9_-])"
+    return re.search(pattern, text) is not None
+
+
 def _request(
     endpoint: str,
     payload: dict,
     *,
-    output: Path,
+    output: Path | None,
     request_id: str,
     case_row: dict,
     phase: str,
@@ -918,7 +946,9 @@ def _request(
             record["chunk_itl_median_ms"] = 0.0
             record["chunk_itl_p99_ms"] = 0.0
 
-        record["needle_matched"] = bool(expect_needle and case_row["needle_value"] in output_text)
+        record["needle_matched"] = bool(expect_needle) and _matches_needle(
+            case_row["needle_value"], output_text
+        )
         record["success"] = True
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
         end_ns = time.perf_counter_ns()
@@ -927,7 +957,8 @@ def _request(
         record["error"] = type(error).__name__
         record["error_detail"] = str(error)[:240]
 
-    write(output / (request_id + ".json"), record)
+    if output is not None:
+        write(output / (request_id + ".json"), record)
     return record
 
 
@@ -2225,9 +2256,10 @@ def _compute_and_verify_pd_metrics(
             raise ValueError(f"Negative /metrics delta for {key}")
         return max(0.0, diff)
 
-    def _mtp_delta(key: str) -> float | None:
-        # The parser zero-fills absent counters. Check each pair independently
-        # so a missing sample cannot hide a reset of the other counter.
+    def _optional_decode_delta(key: str) -> float | None:
+        # The parser zero-fills absent counters. Check each optional Decode
+        # counter independently so a missing sample cannot hide a reset of
+        # another counter.
         if key not in d_before["present_metrics"] or key not in d_after["present_metrics"]:
             return None
         return _delta(d_before, d_after, key)
@@ -2237,10 +2269,10 @@ def _compute_and_verify_pd_metrics(
     d_prompt = _delta(d_before, d_after, "prompt_tokens_total")
     d_gen = _delta(d_before, d_after, "generation_tokens_total")
     d_ext_hits = _delta(d_before, d_after, "external_prefix_cache_hits_total")
-    d_ext_queries = _delta(d_before, d_after, "external_prefix_cache_queries_total")
-    d_drafts = _mtp_delta("spec_decode_num_drafts_total")
-    d_accepted = _mtp_delta("spec_decode_num_accepted_tokens_total")
-    d_preempt = _delta(d_before, d_after, "num_preemptions_total")
+    d_ext_queries = _optional_decode_delta("external_prefix_cache_queries_total")
+    d_drafts = _optional_decode_delta("spec_decode_num_drafts_total")
+    d_accepted = _optional_decode_delta("spec_decode_num_accepted_tokens_total")
+    d_preempt = _optional_decode_delta("num_preemptions_total")
 
     total_in = sum(int(r["usage"]["prompt_tokens"]) for r in records)
     total_out = sum(int(r["usage"]["completion_tokens"]) for r in records)
@@ -2546,6 +2578,8 @@ def collect(
     document: dict = {
         "schema_version": 1,
         "policy_sha256": policy_hash,
+        # A packaged collector can run against an older, self-consistent plan.
+        "collector_sha256": sha(Path(__file__).read_bytes()),
         "service_identity_sha256": verified_ident["identity_sha256"],
         "endpoint_readiness": endpoint_readiness,
         "session_continuity": {"before": session_before, "after": None},
@@ -2777,7 +2811,7 @@ def collect(
                         _request,
                         endpoint,
                         payload,
-                        output=output,
+                        output=None,  # Persist the cohort after the measurement window.
                         request_id=request_id,
                         case_row=row,
                         phase="throughput",
@@ -2795,8 +2829,14 @@ def collect(
             wall_seconds = time.perf_counter() - started
             if power_sampler is not None:
                 power_sampler.stop()
-        c_p_after = _scrape_role_metrics(prefill_metrics_url, timeout)
-        c_d_after = _scrape_role_metrics(decode_metrics_url, timeout)
+        try:
+            c_p_after = _scrape_role_metrics(prefill_metrics_url, timeout)
+            c_d_after = _scrape_role_metrics(decode_metrics_url, timeout)
+        finally:
+            # Keep completed requests even if the final scrape fails. Synchronous
+            # writes here propagate I/O errors before we report a successful trial.
+            for record in c_records:
+                write(output / (record["id"] + ".json"), record)
         c_pd_raw = {
             "prefill": {"before": c_p_before, "after": c_p_after},
             "decode": {"before": c_d_before, "after": c_d_after},
@@ -2971,7 +3011,7 @@ def _verify_request_row(
     ):
         raise ValueError(f"Inconsistent repetition_ratio: {row['id']}")
 
-    recomputed_needle = bool(expect_needle and spec["needle_value"] in output_text)
+    recomputed_needle = bool(expect_needle) and _matches_needle(spec["needle_value"], output_text)
     if row["needle_matched"] is not recomputed_needle:
         raise ValueError(f"Inconsistent needle_matched flag: {row['id']}")
 
@@ -3288,6 +3328,15 @@ def _verify_trial(
     return document
 
 
+_OPTIONAL_PD_SUMMARY_KEYS = frozenset(
+    {
+        "decode_external_kv_queries",
+        "decode_mtp_accepted_per_draft",
+        "decode_preemptions",
+    }
+)
+
+
 def _verify_pd_history(document: dict, ident: dict, min_external_kv_hit_ratio: float) -> None:
     """Replay one launch in collection order, starting after warmup."""
     previous = None
@@ -3343,7 +3392,7 @@ def _verify_pd_history(document: dict, ident: dict, min_external_kv_hit_ratio: f
             raise ValueError(f"{name}: missing or invalid pd_summary")
         for key, expected in summary.items():
             value = retained.get(key)
-            if key == "decode_mtp_accepted_per_draft" and expected is None:
+            if key in _OPTIONAL_PD_SUMMARY_KEYS and expected is None:
                 matches = key in retained and value is None
             else:
                 matches = (

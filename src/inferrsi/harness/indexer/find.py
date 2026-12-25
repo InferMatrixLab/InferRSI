@@ -36,6 +36,12 @@ def prepare_find(
     external_provider_for, remaining_time, retained_source, sealed,
 ) -> PreparedFind:
     """Run a scoped search and prepare its delivery under the caller's session lock."""
+    mode = scope.get("search_mode", "find")
+    if mode not in ("find", "ripgrep"):
+        raise ValueError("Unknown session search mode")
+    if mode == "ripgrep" and (not plan or not scope["no_external"] or "decision" in scope
+                              or retained_source is not None or scope["explain"]):
+        raise ValueError("ripgrep requires an ordinary local knowledge search")
     backend = scope["backend"] or campaign_backend
     settings = plan.get("external_knowledge")
     external_enabled = (
@@ -63,8 +69,13 @@ def prepare_find(
     else:
         source = (reader.find_source(query, **find_options, retained_source=retained_source)
                   if sealed is None else sealed.find_source(query, **find_options))
-    tokens, expanded, ranked = source.rank()
-    result = source.project(tokens, expanded, len(ranked), ranked[:scope["limit"]])
+    if mode == "ripgrep":
+        if source.ripgrep is None:
+            raise ValueError("This knowledge source does not support ripgrep")
+        result = source.ripgrep(remaining_time)
+    else:
+        tokens, expanded, ranked = source.rank()
+        result = source.project(tokens, expanded, len(ranked), ranked[:scope["limit"]])
     check_find_return(plan, result, query=query, limit=scope["limit"])
     request = {
         "query": query, "relevance": query, "relevance_method": "find-lexical-v1",
@@ -72,6 +83,9 @@ def prepare_find(
         "scenario": scope["scenario"], "limit": scope["limit"], "kinds": scope["kinds"],
         "repo": scope["repo"], "tier": scope["tier"], "sources": result["sources"],
     }
+    if mode == "ripgrep":
+        request["relevance_method"] = "ripgrep-literal-v1"
+        request["search_mode"] = result["search_mode"] = mode
     if scope["no_external"]:
         request["external_source"] = "none"
     if scope["revisions"]:
@@ -84,7 +98,8 @@ def prepare_find(
         items = [decision_capture.register(hit, request, service=retained_source is not None)
                  for hit in result["items"]]
     else:
-        items = [{key: hit[key] for key in _HIT if key in hit} for hit in result["items"]]
+        fields = (*_HIT, "match_read_start") if mode == "ripgrep" else _HIT
+        items = [{key: hit[key] for key in fields if key in hit} for hit in result["items"]]
     for item in items:
         item["ref"] = item.get("material_ref") or f"{item['authority']}:{item['id']}"
         argv = list(item.get("material_read_args", ()))

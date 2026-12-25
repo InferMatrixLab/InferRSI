@@ -59,16 +59,19 @@ def _html_table(headers, rows):
                       + "</tr>" for row in rows) + "</tbody></table></div>")
 
 
-def _task_rows(assessment, *, arms=("on", "off")):
+def _task_rows(assessment, *, arms=("on", "off"), show_planned=False):
     treatment, reference = arms
     rows = []
     for task in assessment["tasks"]:
         for name, label in _METRICS.items():
             metric = task["metrics"][name]
+            pairs = metric["pair_count"]
+            if show_planned:
+                pairs = f"{pairs}/{task['planned_pairs']}"
             rows.append((task["task"], label, metric["selected"],
                          _metric_value(name, metric[f"{treatment}_median"]),
                          _metric_value(name, metric[f"{reference}_median"]),
-                         _metric_value("speedup", metric["paired_factor"]), metric["pair_count"],
+                         _metric_value("speedup", metric["paired_factor"]), pairs,
                          _LABELS[task["conclusion"]["kind"]]))
     return rows
 
@@ -81,6 +84,16 @@ def _metric_value(name, value):
     if name == "wall_seconds":
         return f"{value:,.2f}"
     return f"{value:,}" if type(value) is int else f"{value:,.1f}".removesuffix(".0")
+
+
+def _performance_rows(performance):
+    labels = {1: "Higher", -1: "Lower", 0: "Within tolerance", None: "Insufficient evidence"}
+    return [
+        (task["task"], f"{task['value']}×" if task["value"] is not None else None,
+         f"{task['eligible_pairs']}/{task['planned_pairs']}", labels[task["direction"]],
+         "; ".join(task["missing_reasons"]))
+        for task in performance["tasks"]
+    ]
 
 
 def benchmark_metric_rows(summary):
@@ -204,12 +217,20 @@ def _final_rows(final):
     candidate = final.get("selected_candidate") or {}
     rows = [
         ("Status", assessment.get("status")),
-        ("Quality verdict", assessment.get("verdict")),
+        ("Task verdict" if "quality_passed" in assessment else "Quality verdict",
+         assessment.get("verdict")),
         ("Final speedup", _metric_value("speedup", final.get("speedup"))),
         ("Selected candidate", candidate.get("candidate_id") or candidate.get("kind")),
         ("Candidate binding verified", binding.get("verified")),
         ("Delivery accepted", final.get("delivery_accepted")),
     ]
+    for key, label in (
+        ("quality_passed", "Quality passed"), ("target_met", "Target met"),
+        ("baseline_s", "Baseline (s)"), ("candidate_s", "Candidate (s)"),
+        ("reduction_pct", "Reduction (%)"), ("ssim", "SSIM"), ("psnr_db", "PSNR (dB)"),
+    ):
+        if key in assessment:
+            rows.append((label, assessment[key]))
     if assessment.get("reason"):
         rows.append(("Reason", assessment["reason"]))
     return rows
@@ -317,7 +338,10 @@ def _documents(report, json_digest):
     is_analyzer = focus == "analyzer"
     is_policy_pair = is_indexer or is_analyzer
     arms = ("candidate", "baseline") if is_policy_pair else ("on", "off")
-    if is_indexer:
+    if focus == "inferrsi":
+        arms = ("inferrsi", "plain")
+        title = "Agent with InferRSI vs plain agent"
+    elif is_indexer:
         title = "Indexer ranking comparison"
     elif is_analyzer:
         title = "Analyzer policy comparison"
@@ -356,7 +380,7 @@ def _documents(report, json_digest):
         table(("Task", "Arm", "Repeat", "Final speedup", "Step acceptance",
                "Token consumption", "Coverage / source"), basic)
         derived = []
-        ratio_tag = "candidate/baseline" if is_policy_pair else "on/off"
+        ratio_tag = "/".join(arms)
         labels = {"performance_benefit_ratio": f"Performance benefit ({ratio_tag})",
                   "token_consumption_ratio": f"Token consumption ({ratio_tag})",
                   "acceptance_rate_delta_pp": "Acceptance difference (pp)"}
@@ -371,10 +395,25 @@ def _documents(report, json_digest):
                                 "; ".join(metric["missing_reasons"])))
         table(("Task", "Comparison metric", "Value", "Observed only", "Valid pairs",
                "Missing reasons"), derived)
-        favored = "candidate" if is_policy_pair else "on"
+        favored = arms[0]
         paragraph("Final speedup uses an independent final; acceptance counts actual best "
                   f"promotions. Token consumption below 1 favors {favored}. Unknown costs remain "
                   "unknown; these metrics do not change the frozen comparison verdict below.")
+
+    performance = report.get("final_performance")
+    if performance is not None:
+        heading("Final performance")
+        ratio = f"{performance['treatment']}/{performance['reference']}"
+        table(("Task", f"Final speedup ratio ({ratio})", "Final pairs", "Direction",
+               "Missing reasons"), _performance_rows(performance))
+        paragraph(f"Direction describes {performance['treatment']} relative to "
+                  f"{performance['reference']} at a relative tolerance of "
+                  f"{performance['speedup_tolerance']}. It requires every planned final "
+                  f"pair and a minimum of {performance['minimum_pairs']}. Missing costs alone "
+                  "do not change it. This comparison does not establish a same-budget win.")
+        heading("Efficiency on selected metrics")
+        paragraph("Joint pairs require all selected metrics. A factor based on a subset "
+                  "describes only those pairs, even when all final measurements are available.")
 
     md.extend(["**" + label + "**", "", _md(conclusion["text"]), "",
                _md(conclusion["limitation"]), "", _md(scope), ""])
@@ -387,9 +426,12 @@ def _documents(report, json_digest):
     arm_headers = (
         ("Candidate median", "Baseline median") if is_policy_pair else ("On median", "Off median")
     )
+    if focus == "inferrsi":
+        arm_headers = ("InferRSI median", "Plain median")
+    pair_header = "Joint pairs with value" if performance is not None else "Valid pairs"
     table(("Task", "Metric", "Used in verdict", *arm_headers,
-           "Paired benefit factor", "Valid pairs", "Task conclusion"),
-          _task_rows(assessment, arms=arms))
+           "Paired benefit factor", pair_header, "Task conclusion"),
+          _task_rows(assessment, arms=arms, show_planned=performance is not None))
     if is_policy_pair:
         policy_noun = "ranking policy" if is_indexer else "analysis policy"
         paragraph(f"A benefit factor above 1 favors the candidate {policy_noun}. Speedup uses "
@@ -447,6 +489,10 @@ def _documents(report, json_digest):
                   budget.get("evolver_calls_submitted"), budget.get("spent_units"),
                   budget.get("reserved_units"), _metric_value("tokens", search_tokens))],
             )
+    elif focus == "inferrsi":
+        paragraph("A benefit factor above 1 favors InferRSI. Speedup uses inferrsi/plain, "
+                  "time and tokens use plain/inferrsi. A verified, quality-passing final can "
+                  "miss its task target and still count. A read receipt proves delivery only.")
     else:
         paragraph("A benefit factor above 1 favors knowledge on. Speedup uses on/off, while time "
                   "and tokens use off/on. Medians use eligible matched pairs.")
@@ -519,6 +565,14 @@ def _documents(report, json_digest):
         if final and (final.get("assessment") or final.get("verdict")):
             fields = _final_rows(final)
             table([label for label, _ in fields], [[value for _, value in fields]])
+            assessment = final.get("assessment") or final
+            if assessment.get("metric") == "median_ttfp_ms":
+                table(("Baseline median TTFP (ms)", "Candidate median TTFP (ms)",
+                       "Baseline median RTF", "Candidate median RTF",
+                       "Candidate RTF below 1", "Duplex overlap passed"),
+                      [[assessment.get(key) for key in (
+                          "baseline_ms", "candidate_ms", "baseline_rtf", "candidate_rtf",
+                          "rtf_target_met", "overlap_passed")]])
             cases = _case_rows(final)
             if cases:
                 table(("Case", "Baseline median (ms)", "Candidate median (ms)", "Speedup",
@@ -601,8 +655,10 @@ def write_comparison_report(report: dict, directory: Path) -> dict:
     """
     if (not isinstance(report, dict) or type(report.get("schema_version")) is not int
             or report["schema_version"] != 1
-            or report.get("focus") not in ("knowledge", "indexer", "analyzer")):
-        raise ValueError("Expected a version 1 knowledge, indexer, or analyzer comparison report")
+            or report.get("focus") not in ("knowledge", "inferrsi", "indexer", "analyzer")):
+        raise ValueError(
+            "Expected a version 1 knowledge, inferrsi, indexer, or analyzer comparison report"
+        )
     raw = (json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
            + "\n").encode("utf-8")
     markdown, html = _documents(report, hashlib.sha256(raw).hexdigest())

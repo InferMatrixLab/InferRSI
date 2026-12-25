@@ -4,6 +4,7 @@ Synthetic loopback HTTP SSE and Prometheus fixtures here verify task mechanics o
 they do not qualify real Ascend NPU execution or Qwen4 model accuracy.
 """
 
+import base64
 import contextlib
 import hashlib
 import json
@@ -21,6 +22,7 @@ import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -297,6 +299,7 @@ def pd_stack_service(
     reported_max_model_len=524288,
     cached_tokens=0,
     corrupt_needle=False,
+    needle_response=None,
     repetitive_output=False,
     bypass_prefill=False,
     bypass_kv_transfer=False,
@@ -307,6 +310,8 @@ def pd_stack_service(
     omit_usage=False,
     omit_decode_ext_hit_metric=False,
     decode_mtp_samples=None,
+    decode_optional_samples=None,
+    fixed_length_text=None,
     throughput_finish_reason="length",
     finish_sequence=None,
     finish_peers=(),
@@ -319,24 +324,38 @@ def pd_stack_service(
     d_stats = {"prompt": 0.0, "gen": 0.0, "ext_q": 0.0, "ext_h": 0.0, "drafts": 0.0, "acc": 0.0}
     # One (drafts, accepted) pair per Decode scrape. None omits that series.
     mtp_samples = iter(decode_mtp_samples) if decode_mtp_samples is not None else None
+    optional_iters = (
+        {key: iter(values) for key, values in decode_optional_samples.items()}
+        if decode_optional_samples is not None
+        else {}
+    )
 
     def _metrics_body(stats: dict, *, omit_ext_hit: bool = False) -> bytes:
         lbl = f'engine="0",model_name="{served_model_id}"'
         drafts, accepted = stats["drafts"], stats["acc"]
+        ext_q = stats["ext_q"]
+        preempt = 0.0
         if stats is d_stats and mtp_samples is not None:
             drafts, accepted = next(mtp_samples)
+        if stats is d_stats and optional_iters:
+            if "external_prefix_cache_queries_total" in optional_iters:
+                ext_q = next(optional_iters["external_prefix_cache_queries_total"])
+            if "num_preemptions_total" in optional_iters:
+                preempt = next(optional_iters["num_preemptions_total"])
         lines = [
             f'vllm:prompt_tokens_total{{{lbl}}} {stats["prompt"]}',
             f'vllm:generation_tokens_total{{{lbl}}} {stats["gen"]}',
-            f'vllm:external_prefix_cache_queries_total{{{lbl}}} {stats["ext_q"]}',
         ]
+        if ext_q is not None:
+            lines.append(f'vllm:external_prefix_cache_queries_total{{{lbl}}} {ext_q}')
         if not omit_ext_hit:
             lines.append(f'vllm:external_prefix_cache_hits_total{{{lbl}}} {stats["ext_h"]}')
         if drafts is not None:
             lines.append(f'vllm:spec_decode_num_drafts_total{{{lbl}}} {drafts}')
         if accepted is not None:
             lines.append(f'vllm:spec_decode_num_accepted_tokens_total{{{lbl}}} {accepted}')
-        lines.append(f'vllm:num_preemptions_total{{{lbl}}} 0.0')
+        if preempt is not None:
+            lines.append(f'vllm:num_preemptions_total{{{lbl}}} {preempt}')
         return ("\n".join(lines) + "\n").encode("utf-8")
 
     def _models_body() -> bytes:
@@ -429,7 +448,9 @@ def pd_stack_service(
             if ignore_eos:
                 comp_tokens = completion_override if completion_override is not None else max_tokens
                 finish = throughput_finish_reason
-                if repetitive_output:
+                if fixed_length_text is not None:
+                    text = fixed_length_text
+                elif repetitive_output:
                     text = "repeat phrase loop forever " * 40
                 else:
                     text = _diverse_text(idx, comp_tokens)
@@ -441,6 +462,9 @@ def pd_stack_service(
                     needle = "WRONG-0000-CODE"
                 if repetitive_output:
                     pieces = [f"Code {needle}. ", "stuck loop phrase " * 30]
+                elif needle_response is not None:
+                    answer = needle_response(needle)
+                    pieces = [answer[:3], answer[3:8], answer[8:]]
                 else:
                     pieces = ["The confirmation code is ", needle, "."]
                 comp_tokens = 12
@@ -629,12 +653,17 @@ def comparison(tmp_path):
     return _comparison(tmp_path)
 
 
-def _comparison(tmp_path, *, decode_mtp_samples=None, **overrides):
+def _comparison(
+    tmp_path, *, decode_mtp_samples=None, decode_optional_samples=None, **overrides
+):
     plan = _prepare_synthetic(tmp_path, **overrides)
     base, cand = tmp_path / "baseline", tmp_path / "candidate"
     base_src = _make_vllm_ascend_dir(tmp_path, "vllm-base", "v = 1\n")
     cand_src = _make_vllm_ascend_dir(tmp_path, "vllm-cand", "v = 2\n")
-    with pd_stack_service(decode_mtp_samples=decode_mtp_samples) as stack:
+    with pd_stack_service(
+        decode_mtp_samples=decode_mtp_samples,
+        decode_optional_samples=decode_optional_samples,
+    ) as stack:
         bi = _write_identity(
             plan,
             tmp_path,
@@ -773,6 +802,108 @@ def test_assess_checks_the_second_cohort_in_policy_order(tmp_path, arm):
     assert invalid["cases"] == []
     reason = invalid["reasons"][0]
     assert all(k in reason for k in (arm, "C=2 -> C=1", "prefill", "prompt_tokens_total"))
+
+
+@pytest.mark.parametrize(
+    "answer,hits",
+    [
+        ("{}", 6),
+        ("The confirmation code is {}.", 6),
+        ("确认码为{}。", 6),
+        ("确认码是{}。", 6),
+        ("唯一确认码为 {}，请勿混淆。", 6),
+        ("{}。", 6),
+        ("{}中", 6),
+        ("{}２", 6),  # Only ASCII digits extend the identifier.
+        ("{}X，正确的是{}。", 6),
+        ("{}X", 0),
+        ("X{}", 0),
+        ("{}2", 0),
+        ("_{}", 0),
+        ("{}_", 0),
+        ("-{}", 0),
+        ("{}-", 0),
+    ],
+)
+def test_needle_boundaries(tmp_path, answer, hits):
+    def render(code):
+        return answer.replace("{}", code)
+
+    _check_needle_recall(tmp_path, render, hits)
+
+
+def test_needle_is_case_sensitive(tmp_path):
+    _check_needle_recall(tmp_path, str.lower, 0)
+
+
+def test_needle_wrong_final_letter(tmp_path):
+    _check_needle_recall(tmp_path, lambda code: code[:-1] + "X", 0)
+
+
+def test_one_extended_code_fails_perfect_recall(tmp_path):
+    def extend_first(code):
+        return code + "X" if code.startswith("PDORBIT-") else code
+
+    _check_needle_recall(tmp_path, extend_first, 5)
+
+
+def _check_needle_recall(tmp_path, render, hits):
+    plan = _prepare_synthetic(tmp_path)
+    policy, _, _ = qwen4_pd.load_prepared(plan)
+
+    def collect(name, response, span):
+        folder = tmp_path / name
+        src = _make_vllm_ascend_dir(tmp_path, f"src-{name}", f"arm = '{name}'\n")
+        with pd_stack_service(needle_response=response) as stack:
+            ident = _write_identity(
+                plan, tmp_path, f"{name}.json", proxy_port=stack["proxy_port"],
+                prefill_port=stack["prefill_port"], decode_port=stack["decode_port"],
+                vllm_ascend_dir=src, git_dirty=(name == "candidate"),
+            )
+            _collect_live(
+                plan, folder, endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+                timeout=5, service_identity=ident, trial_nonce=name,
+            )
+        _set_trial_timings(folder, decode_span_s=span, wall_s=2.2)
+        return folder, ident
+
+    base, bi = collect("baseline", None, 2)
+    cand, ci = collect("candidate", render, 1)
+    probe = qwen4_pd.read(cand / "result.json")["quality_probe"]
+    rows = probe["requests"]
+    assert len(rows) == 6
+    assert all(r["output_text"] == render(r["needle_value"]) for r in rows)
+    assert all(isinstance(r["needle_matched"], bool) for r in rows)
+    assert sum(r["needle_matched"] for r in rows) == hits
+    assert probe["metrics"]["needle_matched_count"] == hits
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["quality"]["candidate"]["needle_recall"] == hits / 6
+    ok = hits == 6
+    assert report["verdict"] == ("PASS" if ok else "FAIL"), report["reasons"]
+    _assert_iterative_quality(report, policy, ok)
+
+
+@pytest.mark.parametrize("suffix,verdict", [("。", "PASS"), ("X", "INCONCLUSIVE")])
+def test_replay_archived_needle_hit(comparison, suffix, verdict):
+    plan, base, cand, bi, ci = comparison
+    doc = qwen4_pd.read(cand / "result.json")
+    probe = doc["quality_probe"]
+    row = probe["requests"][0]
+    # Recreate the old substring scorer's saved hit, including the per-request copy.
+    text = "确认码为" + row["needle_value"] + suffix
+    row["output_text"] = text
+    row["output_sha256"] = qwen4_pd.sha(text.encode("utf-8"))
+    row["repetition_ratio"] = qwen4_pd.compute_repetition_ratio(text)
+    row["needle_matched"] = row["needle_value"] in text
+    probe["metrics"] = qwen4_pd.summarize_quality(probe["requests"])
+    qwen4_pd.write(cand / (row["id"] + ".json"), row)
+    qwen4_pd.write(cand / "result.json", doc)
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == verdict, report["reasons"]
+    if verdict == "INCONCLUSIVE":
+        assert any("Inconsistent needle_matched flag" in reason for reason in report["reasons"])
 
 
 def _latency_comparison(tmp_path, **overrides):
@@ -1000,6 +1131,63 @@ def test_repetition_ratio_helper():
     assert qwen4_pd.compute_repetition_ratio("repeat token loop forever " * 30) > 0.85
 
 
+@pytest.mark.parametrize("unit", ["repeat", "123", "!!!", "重", "ab", "abcde"])
+def test_repetition_loops(unit):
+    score = qwen4_pd.compute_repetition_ratio
+    assert score((unit * 1024)[:1024]) > 0.99
+
+
+def test_character_period_boundaries():
+    score = qwen4_pd.compute_repetition_ratio
+    assert score("!" * 95) == 0.0
+    assert score("!" * 96) == pytest.approx(95 / 96)
+    assert score("123" * 32) == pytest.approx(93 / 96)
+    assert score("abcde" * 20 + "ab") == pytest.approx(97 / 102)
+    pair = "a" * 47 + "b"
+    assert score(pair * 2) == 0.0
+    assert score(pair * 2 + "a") == pytest.approx(49 / 97)
+    assert score("a" * 1023 + "b") == 0.0
+
+
+def test_repetition_preserves_nonperiodic_and_word_scores():
+    score = qwen4_pd.compute_repetition_ratio
+    digest = hashlib.sha512(b"diverse").hexdigest()
+    assert score(digest) == 0.0
+    assert score(base64.b64encode(digest.encode()).decode()) == 0.0
+    assert score("https://example.org/" + digest) == 0.0
+    assert score("PD" + digest + "END") == 0.0
+    assert score(_diverse_text(1, 1024)) == 0.0
+    assert score(" ".join(str(i) for i in range(1024))) == 0.0
+    assert score("确认码为 PDORBIT-4821-ALPHA。请保留 original code for later use.") == 0.0
+    assert score("repeat " * 32) == pytest.approx(27 / 28)
+
+
+@pytest.mark.parametrize("limit,verdict", [(0.99, "INCONCLUSIVE"), (1023 / 1024, "PASS")])
+def test_periodic_baseline_respects_frozen_limit(tmp_path, monkeypatch, limit, verdict):
+    # The mock reports 1,024 completion tokens. Keep warmup and quality responses intact.
+    diverse = _diverse_text
+
+    def render(index, count):
+        return "ab" * count if count == 1024 else diverse(index, count)
+
+    monkeypatch.setitem(globals(), "_diverse_text", render)
+    gates = {
+        "min_improvement_pct": 10.0,
+        "max_tpot_regression_pct": 10.0,
+        "max_tpot_p95_ms": None,
+        "max_ttft_regression_pct": 15.0,
+        "min_needle_recall": 1.0,
+        "max_repetition_ratio": limit,
+    }
+    plan, base, cand, bi, ci = _comparison(tmp_path, target_output_tokens=1024, gates=gates)
+    _set_trial_timings(base, decode_span_s=16.0, wall_s=16.2)
+    _set_trial_timings(cand, decode_span_s=12.0, wall_s=12.2)
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == verdict, report["reasons"]
+    if verdict == "INCONCLUSIVE":
+        assert any("Baseline failed repetition gate" in reason for reason in report["reasons"])
+
+
 @pytest.mark.parametrize(
     ("failure_case", "expected_reason"),
     [
@@ -1010,6 +1198,7 @@ def test_repetition_ratio_helper():
         ("needle_loss", "Candidate quality probe Needle recall gate failed"),
         ("quality_rep", "Candidate quality probe repetition gate failed"),
         ("throughput_rep", "Candidate output repetition gate failed"),
+        ("joined_loop", "Candidate output repetition gate failed"),
     ],
 )
 def test_candidate_gate_failures_return_fail_with_no_speedup(
@@ -1040,6 +1229,7 @@ def test_candidate_gate_failures_return_fail_with_no_speedup(
     with pd_stack_service(
         corrupt_needle=(failure_case == "needle_loss"),
         repetitive_output=(failure_case in {"quality_rep", "throughput_rep"}),
+        fixed_length_text="repeat" * 32 if failure_case == "joined_loop" else None,
     ) as stack:
         ci = _write_identity(
             plan, tmp_path, "ci.json",
@@ -1090,6 +1280,11 @@ def test_candidate_gate_failures_return_fail_with_no_speedup(
     assert report["verdict"] == "FAIL", report
     assert report["speedup"] is None
     assert any(expected_reason in r for r in report["reasons"])
+    if failure_case == "joined_loop":
+        policy, _, _ = qwen4_pd.load_prepared(plan)
+        opt = load_task_module("qwen4-35b-pd-decode-npu", "optimization")
+        assert not qwen4_pd._iterative_quality_passed(report, policy)
+        assert not opt._quality_passed(report, policy)
 
 
 @pytest.mark.parametrize(
@@ -1305,6 +1500,7 @@ def test_assess_allows_counter_gaps_and_optional_metrics_on_wildcard_bind(compar
     for snapshot in doc["cohorts"][0]["pd_metrics"]["decode"].values():
         snapshot["counters"]["generation_tokens_total"] += 5
         snapshot["present_metrics"].remove("num_preemptions_total")
+    doc["cohorts"][0]["pd_summary"]["decode_preemptions"] = None
     qwen4_pd.write(cand / "result.json", doc)
 
     report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
@@ -1591,6 +1787,245 @@ def test_unavailable_mtp_does_not_mask_inconsistent_history(mtp_history, defect,
         cohort["pd_summary"]["external_kv_hit_ratio"] = None
 
     with pytest.raises(ValueError, match=re.escape(reason)):
+        qwen4_pd._verify_pd_history(doc, ident, 0.9)
+
+
+_DECODE_EXT_QUERIES_COUNTER = "external_prefix_cache_queries_total"
+_DECODE_EXT_QUERIES_FIELD = "decode_external_kv_queries"
+_DECODE_PREEMPT_COUNTER = "num_preemptions_total"
+_DECODE_PREEMPT_FIELD = "decode_preemptions"
+_OPTIONAL_DECODE_COUNTERS = (
+    (_DECODE_EXT_QUERIES_COUNTER, _DECODE_EXT_QUERIES_FIELD),
+    (_DECODE_PREEMPT_COUNTER, _DECODE_PREEMPT_FIELD),
+)
+
+
+@pytest.mark.parametrize(("counter", "field"), _OPTIONAL_DECODE_COUNTERS)
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param(7, None, id="end-missing"),
+        pytest.param(None, 9, id="start-missing"),
+        pytest.param(None, None, id="both-missing"),
+        pytest.param(7, 9, id="advances"),
+        pytest.param(0, 9, id="advances-from-zero"),
+        pytest.param(7, 7, id="zero-delta"),
+        pytest.param(7, 6, id="decreases"),
+        pytest.param(7, 0, id="resets-to-zero"),
+    ],
+)
+def test_collect_and_replay_optional_decode_delta_matrix(
+    tmp_path, counter, field, before, after
+):
+    samples = {counter: [before, after, 10, 12]}
+    if before is not None and after is not None and after < before:
+        message = f"Negative /metrics delta for {counter}"
+        with pytest.raises(ValueError, match=message):
+            _comparison(tmp_path, decode_optional_samples=samples)
+        doc = qwen4_pd.read(tmp_path / "baseline" / "result.json")
+        assert doc["status"] == "anti_bypass_failure"
+        assert doc["error_detail"] == message
+        return
+
+    plan, base, cand, bi, ci = _comparison(tmp_path, decode_optional_samples=samples)
+    doc = qwen4_pd.read(base / "result.json")
+    probe = doc["quality_probe"]
+    for side, value in (("before", before), ("after", after)):
+        snapshot = probe["pd_metrics"]["decode"][side]
+        assert (counter in snapshot["present_metrics"]) == (value is not None)
+        assert snapshot["counters"][counter] == (0 if value is None else value)
+
+    expected = None if None in (before, after) else after - before
+    assert field in probe["pd_summary"]
+    assert probe["pd_summary"][field] == expected
+    assert probe["pd_summary"][field] is None or type(probe["pd_summary"][field]) in (float, int)
+    assert doc["cohorts"][0]["pd_summary"][field] == 2
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "PASS", report["reasons"]
+    assert report["speedup"] == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize(("counter", "field"), _OPTIONAL_DECODE_COUNTERS)
+def test_optional_decode_counter_missing_in_throughput_cohort_window(tmp_path, counter, field):
+    plan, base, cand, bi, ci = _comparison(
+        tmp_path,
+        concurrencies=[2, 1],
+        decode_optional_samples={counter: [1, 4, 7, None, 0, 0]},
+    )
+    doc = qwen4_pd.read(base / "result.json")
+    first, second = doc["cohorts"]
+    assert doc["quality_probe"]["pd_summary"][field] == 3.0
+    assert first["pd_summary"][field] is None
+    assert second["pd_summary"][field] == 0.0
+    assert qwen4_pd.verify_baseline(plan, base, bi)["status"] == "verified"
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "PASS", report["reasons"]
+    assert [case["concurrency"] for case in report["cases"]] == [2, 1]
+
+
+@pytest.mark.parametrize(("counter", "field"), _OPTIONAL_DECODE_COUNTERS)
+def test_optional_decode_counter_decrease_in_throughput_cohort_aborts(tmp_path, counter, field):
+    message = f"Negative /metrics delta for {counter}"
+    with pytest.raises(ValueError, match=message):
+        _comparison(tmp_path, decode_optional_samples={counter: [1, 4, 7, 5]})
+    doc = qwen4_pd.read(tmp_path / "baseline" / "result.json")
+    assert doc["status"] == "anti_bypass_failure"
+    assert doc["error_detail"] == message
+    assert doc["cohorts"][0]["pd_summary"] is None
+
+
+@pytest.mark.parametrize(
+    ("missing_counter", "decreased_counter"),
+    [
+        (_DECODE_EXT_QUERIES_COUNTER, _DECODE_PREEMPT_COUNTER),
+        (_DECODE_PREEMPT_COUNTER, _DECODE_EXT_QUERIES_COUNTER),
+    ],
+)
+def test_missing_optional_decode_counter_does_not_mask_other_decrease(
+    tmp_path, missing_counter, decreased_counter
+):
+    message = f"Negative /metrics delta for {decreased_counter}"
+    samples = {
+        missing_counter: [7, None, 10, 12],
+        decreased_counter: [7, 5, 10, 12],
+    }
+    with pytest.raises(ValueError, match=message):
+        _comparison(tmp_path, decode_optional_samples=samples)
+    doc = qwen4_pd.read(tmp_path / "baseline" / "result.json")
+    assert doc["status"] == "anti_bypass_failure"
+    assert doc["error_detail"] == message
+
+
+@pytest.mark.parametrize(
+    ("missing_counter", "missing_field", "advancing_counter", "advancing_field"),
+    [
+        (
+            _DECODE_EXT_QUERIES_COUNTER,
+            _DECODE_EXT_QUERIES_FIELD,
+            _DECODE_PREEMPT_COUNTER,
+            _DECODE_PREEMPT_FIELD,
+        ),
+        (
+            _DECODE_PREEMPT_COUNTER,
+            _DECODE_PREEMPT_FIELD,
+            _DECODE_EXT_QUERIES_COUNTER,
+            _DECODE_EXT_QUERIES_FIELD,
+        ),
+    ],
+)
+def test_missing_optional_decode_counter_preserves_other_numeric_delta(
+    tmp_path, missing_counter, missing_field, advancing_counter, advancing_field
+):
+    samples = {
+        missing_counter: [7, None, 10, 12],
+        advancing_counter: [4, 9, 10, 14],
+    }
+    plan, base, cand, bi, ci = _comparison(tmp_path, decode_optional_samples=samples)
+    doc = qwen4_pd.read(base / "result.json")
+    probe = doc["quality_probe"]["pd_summary"]
+    assert probe[missing_field] is None
+    assert probe[advancing_field] == 5.0
+    cohort = doc["cohorts"][0]["pd_summary"]
+    assert cohort[missing_field] == 2.0
+    assert cohort[advancing_field] == 4.0
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "PASS", report["reasons"]
+    assert report["speedup"] == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize(("counter", "field"), _OPTIONAL_DECODE_COUNTERS)
+@pytest.mark.parametrize(
+    ("arm", "before", "after", "legacy"),
+    [
+        ("Baseline", None, 9, 9.0),
+        ("Candidate", None, None, 0.0),
+        ("Candidate", 7, None, 0.0),
+    ],
+)
+def test_assess_rejects_legacy_numeric_optional_decode_for_unmeasured_window(
+    tmp_path, counter, field, arm, before, after, legacy
+):
+    plan, base, cand, bi, ci = _comparison(
+        tmp_path, decode_optional_samples={counter: [before, after, 10, 12]}
+    )
+    path = (base if arm == "Baseline" else cand) / "result.json"
+    doc = qwen4_pd.read(path)
+    doc["quality_probe"]["pd_summary"][field] = legacy
+    qwen4_pd.write(path, doc)
+    original = path.read_bytes()
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["cases"] == []
+    assert report["speedup"] is None
+    assert f"{arm} trial 0: quality: inconsistent pd_summary.{field}" in report["reasons"][0]
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(("counter", "field"), _OPTIONAL_DECODE_COUNTERS)
+def test_verify_baseline_requires_explicit_null_for_missing_optional_decode(
+    tmp_path, capsys, counter, field
+):
+    plan, base, _, bi, _ = _comparison(
+        tmp_path, decode_optional_samples={counter: [0, 0, None, 9]}
+    )
+    args = [
+        "verify-baseline",
+        "--prepared", str(plan),
+        "--trial", str(base),
+        "--identity", str(bi),
+    ]
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "verified"
+
+    path = base / "result.json"
+    doc = qwen4_pd.read(path)
+    summary = doc["cohorts"][0]["pd_summary"]
+    del summary[field]
+    qwen4_pd.write(path, doc)
+    assert main(args) == 2
+    invalid = json.loads(capsys.readouterr().out)
+    assert invalid["status"] == "invalid"
+    assert f"C=2: inconsistent pd_summary.{field}" in invalid["reason"]
+
+    summary[field] = 9.0
+    qwen4_pd.write(path, doc)
+    assert main(args) == 2
+    legacy = json.loads(capsys.readouterr().out)
+    assert legacy["reason"] == invalid["reason"]
+
+
+@pytest.mark.parametrize(("counter", "field"), _OPTIONAL_DECODE_COUNTERS)
+def test_optional_decode_replay_guards_and_measured_zero(tmp_path, counter, field):
+    _, base, _, bi, _ = _comparison(
+        tmp_path,
+        concurrencies=[2, 1],
+        decode_optional_samples={counter: [5, 5, 7, None, 10, 12]},
+    )
+    doc = qwen4_pd.read(base / "result.json")
+    ident = qwen4_pd.read(bi)
+
+    # Measured zero admits int/float zero and rejects False or None.
+    for value in (0, 0.0):
+        doc["quality_probe"]["pd_summary"][field] = value
+        qwen4_pd._verify_pd_history(doc, ident, 0.9)
+    for bad in (False, None):
+        doc["quality_probe"]["pd_summary"][field] = bad
+        with pytest.raises(ValueError, match=rf"quality: inconsistent pd_summary\.{field}"):
+            qwen4_pd._verify_pd_history(doc, ident, 0.9)
+    doc["quality_probe"]["pd_summary"][field] = 0.0
+
+    # Measured positive value rejects None, bool, string, off-by-epsilon, and non-finite floats.
+    for bad in (None, True, "2.0", 2.0000000000000004, float("nan"), float("inf")):
+        doc["cohorts"][1]["pd_summary"][field] = bad
+        with pytest.raises(ValueError, match=rf"C=1: inconsistent pd_summary\.{field}"):
+            qwen4_pd._verify_pd_history(doc, ident, 0.9)
+    doc["cohorts"][1]["pd_summary"][field] = 2.0
+
+    # An unavailable optional counter never admits null on non-optional fields.
+    assert doc["cohorts"][0]["pd_summary"][field] is None
+    doc["cohorts"][0]["pd_summary"]["external_kv_hit_ratio"] = None
+    with pytest.raises(ValueError, match=r"C=2: inconsistent pd_summary\.external_kv_hit_ratio"):
         qwen4_pd._verify_pd_history(doc, ident, 0.9)
 
 
@@ -3197,14 +3632,21 @@ def test_npu_power_coverage_rejects_partial_wrong_and_unproven_pd_boards():
     assert "power_npu_ids_mismatch_bound_pd_boards" in pm["unavailable_reason"]
 
 
-def test_power_sampler_stops_before_post_cohort_metrics_scrape(tmp_path, monkeypatch):
-    plan = _prepare_synthetic(tmp_path, name="pwr-window")
+def test_throughput_writes_follow_dispatch_power_stop_and_scrapes(tmp_path, monkeypatch):
+    # Four requests on two workers force a second wave of dispatches.
+    plan = _prepare_synthetic(tmp_path, name="pwr-window", requests_per_concurrency=4)
     trial = tmp_path / "trial-pwr"
     src = _make_vllm_ascend_dir(tmp_path, "vllm-pwr", "v = 1\n")
     events: list[str] = []
     orig_scrape = qwen4_pd._scrape_role_metrics
     orig_stop = qwen4_pd._NpuPowerSampler.stop
     orig_req = qwen4_pd._request
+    orig_write = qwen4_pd.write
+
+    def _traced_write(path, data):
+        if path.stem.startswith("c2-r"):
+            events.append("write")
+        orig_write(path, data)
 
     def _traced_scrape(url, timeout):
         events.append("scrape")
@@ -3221,6 +3663,7 @@ def test_power_sampler_stops_before_post_cohort_metrics_scrape(tmp_path, monkeyp
 
     monkeypatch.setattr(qwen4_pd, "_scrape_role_metrics", _traced_scrape)
     monkeypatch.setattr(qwen4_pd, "_request", _traced_req)
+    monkeypatch.setattr(qwen4_pd, "write", _traced_write)
     monkeypatch.setattr(qwen4_pd._NpuPowerSampler, "stop", _traced_stop)
     monkeypatch.setattr(qwen4_pd._NpuPowerSampler, "_poll_once", lambda self: 320.0)
     with pd_stack_service() as stack:
@@ -3238,6 +3681,68 @@ def test_power_sampler_stops_before_post_cohort_metrics_scrape(tmp_path, monkeyp
     last_req_idx = max(i for i, e in enumerate(events) if e == "cohort_req")
     assert stop_idx > last_req_idx
     assert events[stop_idx + 1 : stop_idx + 3] == ["scrape", "scrape"]
+    assert events.count("cohort_req") == events.count("write") == 4
+    assert events.index("write") > stop_idx + 2
+    cohort, = qwen4_pd.read(trial / "result.json")["cohorts"]
+    for row in cohort["requests"]:
+        assert qwen4_pd.read(trial / (row["id"] + ".json")) == row
+
+
+def test_post_cohort_scrape_error_preserves_throughput_records(tmp_path, monkeypatch):
+    original = qwen4_pd._scrape_role_metrics
+    scrapes = 0
+
+    def fail_after_cohort(url, timeout):
+        nonlocal scrapes
+        scrapes += 1
+        # Two roles before and after the quality probe, then two before throughput.
+        if scrapes == 7:
+            raise ValueError("post-cohort scrape failed")
+        return original(url, timeout)
+
+    monkeypatch.setattr(qwen4_pd, "_scrape_role_metrics", fail_after_cohort)
+    with pytest.raises(ValueError, match="post-cohort scrape failed"):
+        _comparison(tmp_path)
+    for name in ("c2-r0", "c2-r1"):
+        row = qwen4_pd.read(tmp_path / "baseline" / (name + ".json"))
+        assert row["id"] == name
+
+
+def test_throughput_write_error_prevents_success(tmp_path, monkeypatch):
+    original = qwen4_pd.write
+
+    def fail_last_write(path, data):
+        if path.stem == "c2-r1":
+            raise OSError("throughput record write failed")
+        original(path, data)
+
+    monkeypatch.setattr(qwen4_pd, "write", fail_last_write)
+    with pytest.raises(OSError, match="throughput record write failed"):
+        _comparison(tmp_path)
+    assert qwen4_pd.read(tmp_path / "baseline" / "result.json")["status"] != "collected"
+
+
+def test_collector_hash_tracks_running_code_with_an_older_plan(tmp_path):
+    plan = _prepare_synthetic(tmp_path)
+    # Simulate a self-consistent plan made by a different collector revision.
+    archived = plan / "benchmark.py"
+    archived.write_bytes(archived.read_bytes() + b"\n# archived revision\n")
+    policy = qwen4_pd.read(plan / "policy.json")
+    policy["evaluator_sha256"] = qwen4_pd.sha(archived.read_bytes())
+    qwen4_pd.write(plan / "policy.json", policy)
+
+    with pd_stack_service() as stack:
+        ident = _write_identity(
+            plan, tmp_path, "identity.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"],
+        )
+        doc = _collect_live(
+            plan, tmp_path / "trial", endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=ident, trial_nonce="collector-version",
+        )
+    assert doc["collector_sha256"] == qwen4_pd.sha(Path(qwen4_pd.__file__).read_bytes())
+    assert doc["collector_sha256"] != policy["evaluator_sha256"]
 
 
 def test_verify_trial_rejects_tampered_power_metrics(tmp_path):

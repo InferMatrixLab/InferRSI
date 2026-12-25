@@ -108,8 +108,7 @@ Activation checkpointing is rematerialization within training, not persistent re
 
 ## Candidate destinations
 
-- [Activation-residency skill](../../../../plan-activation-residency/SKILL.md): CM1–CM2 and OL1–OL2 share one live-range/retain/recompute decision, with separate capacity and correctness checks.
+- Activation-residency and split-backward candidates were retired in #1519 R4; CM1–CM2, OL1–OL2 and ZB1–ZB3 remain source evidence in these notes.
 - [Parallel-plan skill](../../../../choose-parallel-training-plan/SKILL.md): AL1–AL2 share one partition, mapping and resharding decision.
-- [Split-backward skill](../../../../assess-split-backward-schedule/SKILL.md): ZB1–ZB3 share a pipeline schedule, memory and optimizer-semantics decision.
 - ZO1–ZO3 are an [incremental knowledge extension](../knowledge/offload-delta.md) to the existing offload skill, avoiding a duplicate skill.
 - [Cases](../cases/paper-grounded-cases.md) are review examples, not executed tests. [Integration proposals](../INTEGRATION_NOTES.md) target only docs/reference-matrix.md and docs/searchspace-matrix.md.

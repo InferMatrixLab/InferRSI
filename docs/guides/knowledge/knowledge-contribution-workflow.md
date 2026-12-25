@@ -26,7 +26,7 @@ exists. In the PR describe the question, the previous answer, the correction,
 the pinned source and the limits. A new campaign or materials PR is unnecessary.
 
 For ordinary human and bot submissions, run
-`git diff --exit-code "$BASE...$HEAD" -- evidence/` with full history.
+`git diff --exit-code "$BASE...$HEAD" -- trace/evidence/ evidence/` with full history.
 Check for raw copies in tests, Knowledge and managed storage too. An exception
 only covers the approved portion of a mixed PR. A campaign-shaped path grants
 no permission to add or remove files.
@@ -48,7 +48,7 @@ inferrsi find "performance ceiling analysis" --skill-root src/inferrsi/knowledge
 
 `skills show` previews the instructions. `find` tests discoverability offline.
 Open the matching hit with `inferrsi` followed by its `decision_card.read_args`
-to check what readers see at L1. For a Record, use `knowledge show ID` to inspect
+to check what readers see at L1. For a Record, use `knowledge read ID --metadata` to inspect
 the catalog view and `find "<question>" --kinds record --no-external` to test discovery.
 For a Case, search with `--kinds case` and open the selected finding's
 `decision_card.read_args`.
@@ -267,8 +267,9 @@ Review the JSON in this order.
    Use `budget_regressions` to review this PR and `budget_over` to check
    the cumulative release limits. A zero delta does not waive an excess.
    Compare `vs_baseline` with the original `47c8b60d` byte counts and
-   `vs_limit` with the [approved ceilings](https://github.com/InferMatrixLab/InferRSI/issues/1393#issuecomment-7668682255).
-   Only source and fixtures received additional space. Recheck all six
+   `vs_limit` with the approved ceilings ([#1393](https://github.com/InferMatrixLab/InferRSI/issues/1393#issuecomment-7668682255),
+   with fixtures and evidence updated in [#1519](https://github.com/InferMatrixLab/InferRSI/issues/1519)).
+   Only source, fixtures and evidence received additional space. Recheck all six
    buckets before default cutover and at the first release that includes it.
    The three baseline fixture directories always count. Check
    `extra_fixture_bytes` against the diff. To catch relocated examples,

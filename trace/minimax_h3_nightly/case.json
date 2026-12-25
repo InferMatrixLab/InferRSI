@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "case_id": "minimax_h3_nightly",
+  "name": "MiniMax-H3 nightly evaluation",
+  "kind": "protocol",
+  "entrypoint": "nightly.sh",
+  "artifacts": []
+}

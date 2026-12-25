@@ -26,8 +26,8 @@ def _request(**overrides):
 
 def test_delivery_uses_exact_fixed_resource_bytes_in_knowledge_order():
     reader = knowledge_reader()
-    # local-dream includes a Python helper that must remain a reported omission.
-    refs = (_H3, _CGROUP, "package:inferrsi.common.skills.local_dream")
+    # audit-h3-metal-fasth3-semantics includes a Python helper that must remain a reported omission.
+    refs = (_H3, _CGROUP, "package:inferrsi.common.skills.audit_h3_metal_fasth3_semantics")
     revisions = {ref: reader.read(ref).revision for ref in refs}
     pins = [{"name": ref, "revision": revision} for ref, revision in revisions.items()]
     request = _request(ids=list(revisions), pins=pins, max_bytes=262144)

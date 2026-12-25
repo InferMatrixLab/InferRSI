@@ -151,6 +151,11 @@ Run `python -m pytest tests/repository -k doc_navigation` to include the Ready j
 
 ## Governance
 
+Ready CI uses the [pytest partition helper](../tests/repository/ready_shards.py)
+inside the test suite. It writes finished node IDs under `RUNNER_TEMP` and
+checks downloaded reports against the checkout. Exercise it with
+`python -m pytest tests/repository/test_ready_shards.py tests/repository/test_ci_pytest_reports.py`.
+
 Repository maintainers · maintained. Read Git, event payloads, policy and optionally GitHub
 metadata. The trusted runner may fetch revisions and report checks with CI permissions.
 Never use a proposed checkout to decide its own policy. Stop on missing inputs or uncertain
@@ -203,6 +208,11 @@ Run `python tools/evidence/validate_evidence.py` and `python -m pytest tests/rep
 
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
+| [evidence/task_profile.py](evidence/task_profile.py) | support | Check task spans and compute wall time and request percentiles for the trace view | — |
+| [evidence/search_path.py](evidence/search_path.py) | support | Bind reviewed optimization logs to the selected search and read receipts | — |
+| [evidence/trace_feedback.py](evidence/trace_feedback.py) | module | Aggregate explicitly selected counts-only feedback locally | — |
+| [evidence/case_catalog.py](evidence/case_catalog.py) | support | Read declared trace cases and historical exploratory scores | — |
+| [evidence/trace_view.py](evidence/trace_view.py) | module | Build a [local trace review](../trace/README.md) in a new directory from checked records, Qwen HTTP baseline receipts and optional A2 summaries | — |
 | [evidence/validate_evidence.py](evidence/validate_evidence.py) | file | Check local inventory, layout and content hashes | `validate_evidence.py` |
 | [evidence/evidence_inventory.json](evidence/evidence_inventory.json) | input | Registered evidence for inventory validation | `evidence_inventory.json` |
 | [evidence/verify_evidence_archive.py](evidence/verify_evidence_archive.py) | file | Inspect metadata or verify selected archive bytes | `verify_evidence_archive.py` |
@@ -262,9 +272,11 @@ benchmark session. Results are copied out before cleanup. Run
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
 | [experiments/continuous_lane.py](experiments/continuous_lane.py) | file | Coordinate Continuous Lane open/claim/serve/drain offline | — |
+| [experiments/corsi_evaluation.py](experiments/corsi_evaluation.py) | module | Migration notice for [inferrsi corsi evaluate and verify](../docs/examples/corsi-evaluation.md). Retire after one release cycle without regressions | — |
 | [experiments/direction_alpha_replay.py](experiments/direction_alpha_replay.py) | file | Replay UCB choices on synthetic rewards and print JSON offline | — |
 | [experiments/indexer_replay.py](experiments/indexer_replay.py) | module | Replay the [fixed inference queries](../tests/fixtures/indexer/inference/README.md) on local Harness Find | — |
 | [experiments/measurement_simulation.py](experiments/measurement_simulation.py) | file | Simulate paired measurement statistics on CPU | `measurement_simulation.py` |
+| [experiments/mindie_diagnosis.py](experiments/mindie_diagnosis.py) | module | Compatibility launcher for [inferrsi mindie import](../docs/examples/mindie-diagnosis.md). Retire after one release cycle without regressions | — |
 | [experiments/parallel_round.py](experiments/parallel_round.py) | file | Coordinate a synthetic round with local processes and files | `parallel_round.py` |
 | [experiments/qwen_http_container.sh](experiments/qwen_http_container.sh) | shell | Run a Qwen HTTP measurement or open a session workspace on Ascend | — |
 | [experiments/realtime_venus_lifecycle.py](experiments/realtime_venus_lifecycle.py) | file | Send audio over WebSocket and report protocol outcomes | `realtime_venus_lifecycle.py` |

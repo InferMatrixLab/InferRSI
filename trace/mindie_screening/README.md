@@ -1,0 +1,148 @@
+# Optional MindIE screening for Ascend services
+
+Use a new [multistage service campaign](../../docs/guides/candidate-static-check.md#multistage-screening-for-new-sessions).
+Leaving the evaluation file unchanged disables both stages. S1 uses a CPU
+cost table. S3 requires S1 and a single [Ascend hotspot](../stream_pool_operator/ascend.md).
+S1 and S3 have no vote in selection. A performance observation cannot stop S4.
+Only the S4 precision rule can trigger an early stop.
+
+## Before the baseline
+
+Use the [MindIE environment](../../docs/examples/mindie-diagnosis.md) with
+the full simulator installed. Choose the deployment first. The example
+`window.json` describes one decode window and its retained baseline decisions.
+Use actual workload shapes in descending order of expected use. Replace the
+illustrative counts and noise fraction with values for the task.
+
+```json
+{
+  "model": "qwen3-8b",
+  "sku": "Ascend910_9362",
+  "tp": 1,
+  "reuse": 20,
+  "noise": 0.03,
+  "steps": [
+    {"phase": "decode", "lengths": [1024, 1024]},
+    {"phase": "decode", "lengths": [1024]}
+  ],
+  "window": {
+    "entry": "scheduler.py",
+    "phase": "decode",
+    "requests": [{"length": 1024}, {"length": 1024, "arrival_ms": 1}],
+    "parent_batches": [[0], [1]]
+  }
+}
+```
+
+```sh
+python -I trace/mindie_screening/prepare.py evaluation.json window.json prepared.json
+```
+
+Use `prepared.json` as the evaluation config with
+`--candidate-pre-check=multistage`. The task freezes the resulting
+`mindie_screening` settings. The harness imports no MindIE package and makes
+no SDK or profiler calls during a candidate round. Keep the inputs outside
+candidate sources. Use an explicit Ascend runtime and set
+`conditions.effective_config.soc` to the selected SKU. The simulator checks
+the resolved hardware, model, tensor parallelism, precision, quantization
+and KV cache dtype. An unsupported configuration yields no prediction.
+
+* Set `reuse` to the expected number of cold and warm consumers. Optionally
+  supply `history` with `cold` and `warm` arrays of previous complete S4 wall
+  times in seconds on this task, protocol and deployment. With history,
+  `estimate_seconds` limits the number of missing rows to prepare. The SDK
+  process has a wall-clock timeout of 10% of the smaller median times `reuse`.
+  If its process group cannot be confirmed empty, the preparation command
+  stops before writing a configuration. Check cleanup before trying again.
+  Without history, preparation freezes the missing shapes and the absolute
+  path of the trusted SDK interpreter in the reviewed configuration. Make
+  that environment available on the campaign host. After the original
+  baseline releases its lease, one CPU worker may fill the missing rows
+  within the allowance derived from that baseline. The worker runs before
+  the first candidate and never retries during search. A failed simulation
+  with verified cleanup leaves the existing rows available for prediction.
+  If cleanup is uncertain, the harness discards the new output, retains
+  the completed baseline receipt and holds the baseline attempt pending.
+  No candidate or final measurement can start. After cleanup, run
+  `inferrsi session recover --session SESSION` on the original host.
+  Recovery checks the private `launch-simulation.json` for this attempt.
+  A live or unobservable group keeps the session blocked, even with a
+  service cleanup receipt. Once the group is verified empty, recovery
+  commits the original baseline without rerunning it or the SDK.
+* Pass `--reuse previous.json` to reuse matching rows from an earlier prepared
+  evaluation. Matching covers the SDK version, deployment conditions, protocol,
+  model, SKU, TP, phase, ordered lengths and optional `prefix`. One SDK scenario
+  supplies missing rows. Reuse never copies a previous device authorization.
+* The optional scheduler window supports a standalone Python candidate file
+  exposing `evaluate(requests, table)`. It returns batches of request indices
+  such as `[[0, 1]]`. The existing bubblewrap sandbox exposes system Python
+  without device access. S1 reads a committed admission. For a cold operator
+  or scheduler, the manager releases the session lock for replay before
+  dispatching the service precheck. Where a separate S2 device probe is
+  mandatory, it retains its original clock and runs before the advisory work.
+  Box resolves hot reuse before deciding whether to run S1.
+  Each request must appear once. The virtual clock
+  advances by arrival times and matching prefill or decode costs. Missing
+  shapes, isolation, decisions or comparable parents give no direction. This
+  adapter cannot import a full vLLM runtime.
+* For a kernel, omit `window` and put the representative step first. A rewrite
+  with unchanged shape has unknown benefit in S1.
+
+## Optional short measurement
+
+For `ascend-hotspot-cold-v2`, use the existing operator evaluation file and
+a previously authorized MindIE Profiler reconciliation JSON from
+`mindie sim reconcile`. The frozen trace URI, SKU, driver and selected operator must
+identify one matched occurrence. Keep capture and calibration offline.
+
+```sh
+python -I trace/mindie_screening/prepare.py evaluation.json window.json prepared.json \
+  --report reconciliation.json --short-measurement
+```
+
+Include the short measurement in the original task's real-device execution
+authorization. The switch declares the requested scope. It cannot acquire a
+device. S3 only runs after the existing precheck has verified the live lease,
+physical mapping, SoC, AscendCL version, loaded image and mandatory outputs.
+After the S2 verdict is durable, S3 uses the same lease and a separately
+supervised process. It checks the driver record in
+`/usr/local/Ascend/driver/version.info` and toolkit metadata beside the
+mapped AscendCL library. Missing or incompatible software records skip S3.
+It reloads the verified binary read-only, checks its device image and takes
+three independent samples with fresh inputs and readback. Process startup,
+loading, readbacks, cleanup and result publication count toward the budget.
+Unverified device identity or release stops further dispatch. Ordinary S3
+tool failures leave S2 intact. S2 samples never enter the median.
+Comparison uses the parent's matching launch-to-sync `compute` time.
+The profiler's kernel duration and the simulator's step duration have
+different boundaries and remain separate.
+
+## Inspect cost and advice
+
+Hot switches skip both stages. Cold and warm starts use their own full-run
+median including startup, warmup, measurement, quality and cleanup. Each
+complete run updates the private history, including unselected candidates.
+Early stops are excluded. Diagnostic
+capture is excluded. With only the other start mode available, the harness
+uses the measured post-ready interval. With no usable timing it skips both.
+S1 and S3 share 10% after deducting the estimated preparation share. The
+outer deadline still applies. Unknown or noisy results never trigger a retry.
+
+Read `.private/mindie/<attempt_id>/s1.json` and `s3.json` under the session.
+A running S1 that exhausts its budget, including during sandbox preflight,
+records `deadline`. A sandbox that cannot start within an otherwise available
+budget records `cpu_isolation_unavailable`.
+A completed formal run can also write `reference.json`. Replay uses existing
+evidence and never launches either stage. To check the effect of stopping a
+campaign earlier than planned, run
+
+```sh
+python -I trace/mindie_screening/account.py SESSION_DIRECTORY
+```
+
+The report divides preparation time by actual consumers of each stage and
+protocol, excluding hot and skipped attempts. It shows measured stage costs
+and flags budget overruns. A stage with no consumers retains a separate
+`unamortized_seconds` entry. A paired on-device comparison with screening
+disabled is still needed to measure total dispatch, persistence and cleanup
+overhead. Timing alone cannot certify a tenfold speed difference.

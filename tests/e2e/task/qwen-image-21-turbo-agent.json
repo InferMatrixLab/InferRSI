@@ -1,5 +1,6 @@
 {
   "platform": "linux",
+  "final_accuracy": "turbo-t2i",
   "profiling": {
     "requests": 2
   },

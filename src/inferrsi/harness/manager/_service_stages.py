@@ -2,7 +2,30 @@
 
 from .. import evaluator, executor
 from ..evaluator.reference_guard import REFERENCE_CHECK_UNAVAILABLE
+from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
 from ..records import service_io
+
+
+def operator_verifier(plan):
+    """Bind offline replay only for campaigns that require cold operator evidence."""
+    if plan["evaluation_settings"].get("verify_cold_operator") is True:
+        from ..evaluator import _cold_operator
+
+        return _cold_operator
+    return None
+
+
+def execute_attempt(root, directory, plan, pending, deadline, **options):
+    """Bind device ownership and optional screening outside the generic CPU executor."""
+    if "cold_device_lease" in plan["evaluation_settings"]:
+        options["device_lease"] = DeviceLease(resolve_box_lease_dir())
+    if (plan.get("candidate_pre_check") == "multistage"
+            and "mindie_screening" in plan["evaluation_settings"]
+            and pending["kind"] in ("round", "baseline")):
+        from ..executor.serving import _mindie
+
+        options["advisory"] = _mindie.Attempt(root, plan, pending, options.get("managed_search"))
+    return executor.execute_service_attempt(root, directory, plan, pending, deadline, **options)
 
 
 def _check_reference_guard(plan, settings):
@@ -209,10 +232,12 @@ def references(root, plan, state, pending, *, deadline=None):
                     result = {}
             elif attempt is pending and deadline is not None and time.time() < deadline:
                 directory.mkdir()
-                result = executor.execute_service_attempt(root, directory, plan, job, deadline)
+                result = execute_attempt(root, directory, plan, job, deadline)
             else:
                 continue
-            verified, valid = evaluator.service_reference_result(root, directory, plan, job, result)
+            verified, valid = evaluator.service_reference_result(
+                root, directory, plan, job, result, operator=operator_verifier(plan),
+            )
             if valid:
                 references.append(evaluator.service_choice(job, result))
                 runs.append(result)

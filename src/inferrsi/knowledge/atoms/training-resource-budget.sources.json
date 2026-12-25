@@ -35,7 +35,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "729d223c229d30f99f6aa57c4382b799d335fbf5",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/planning/training-resource-budget/references/sources.md",
         "sha256": "53d70671a183de4aaa3369f9caf2383a23b6f8a0a7b04464a8d8a639150afc6a"
       },

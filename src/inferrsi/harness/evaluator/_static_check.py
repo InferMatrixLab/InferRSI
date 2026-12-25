@@ -279,13 +279,13 @@ def build_handoff(
 def inspect_snapshot(
     baseline, candidate, baseline_id, candidate_id, *, repo,
     single_file_name="candidate.py", workload_id=None, handoff=False,
-    attempt_id=None, version=None, deadline=None,
+    attempt_id=None, version=None, deadline=None, cache_dir=None,
 ):
     """Use act-base's immutable Git diff entry point on the retained snapshots."""
     from ._act_base.l0_gatekeeper import run_gatekeeper
 
-    candidate_files = (
-        {single_file_name} if candidate.is_file() else set(candidates.members(candidate))
+    candidate_files = _snapshot_git.snapshot_file_names(
+        candidate, single_file_name=single_file_name,
     )
     if baseline_id == candidate_id:
         if (candidates.identity(baseline) != baseline_id
@@ -332,7 +332,7 @@ def inspect_snapshot(
     try:
         import_snapshots(
             repo, (("baseline", baseline, baseline_id), ("candidate", candidate, candidate_id)),
-            single_file_name=single_file_name,
+            single_file_name=single_file_name, cache_dir=cache_dir,
         )
     except SnapshotChanged:
         return {"status": "input_changed"}
@@ -365,6 +365,9 @@ def main():
         if rules_version() != version:
             result = {"status": "version_changed"}
         else:
+            raw_cache = options.get("cache_dir")
+            if raw_cache is not None and (not isinstance(raw_cache, str) or not raw_cache):
+                raise ValueError("Invalid cache_dir option")
             result = inspect_snapshot(
                 Path(baseline), Path(candidate), baseline_id, candidate_id, repo=repo,
                 single_file_name=options.get("single_file_name", "candidate.py"),
@@ -373,6 +376,7 @@ def main():
                 attempt_id=options.get("attempt_id"),
                 version=version,
                 deadline=cutoff,
+                cache_dir=Path(raw_cache) if raw_cache is not None else None,
             )
     except (OSError, ValueError, OverflowError, RecursionError, SyntaxError,
             subprocess.SubprocessError):

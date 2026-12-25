@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/workflows/research/repository-evolution-analysis/SKILL.md",
-        "sha256": "0f48cc6a77b3ac861af698048be7c250c3ef5c225dc238b9a0e6d71208cbd93e"
+        "sha256": "924b751346272d89f7eead13670c3d19fbdb8af7aaf23ed375d168e1ae31becf"
       },
       {
         "url": "https://github.com/LearningToCommit/LearningToCommit",
@@ -183,30 +183,30 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:repository-evolution-analysis.original.navigation",
-          "revision": "sha256:48f8a7deca581aa6517f0ddb6b02ddbdc0562d34dc243aafa82201b0736b1003"
+          "revision": "sha256:fafd17652b5310bf17fc6975b262bebacd88e47bc3b2d3fc1364c1a7dfb6740d"
         },
         "decision": {
           "ref": "checkout:repository-evolution-analysis.original.decision",
-          "revision": "sha256:9eacf6c23770465c9997a3bbc2679bcb91db5385e2122c4db8dc2e064cb840e0"
+          "revision": "sha256:3492e5f532deea49d43cb79338dd9f5f661ccfd0240e22e64a7dadc7d01e2378"
         },
         "procedure": {
           "ref": "checkout:repository-evolution-analysis.original.procedure",
-          "revision": "sha256:9384f41bb56baf15ebc692a82cc6c6f754593e9c90d8d1230b354d23861e3e5b",
+          "revision": "sha256:c32ea261aee3f09cab67a370023d97c68f0fcdb0e12446b692f0876b4704c729",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:repository-evolution-analysis.original",
-          "revision": "sha256:cd610034cfb37c854ad70e2f16ab17d24511dfe018f9cd8787543984bd8c0106"
+          "revision": "sha256:a1308b105965297ab70d0c1d43f83d18f25781ee4620146380a2a41bb04046fd"
         },
         "capability-presence-audit": {
           "ref": "checkout:repository-evolution-analysis.capability-presence-audit",
-          "revision": "sha256:ce7271af12488bb77a2309c1ddff44567f06c1cf03b3458b3d2a7bab178efe6f"
+          "revision": "sha256:8e07074406d54b9fdc418e1e6b7f9193643c6f8101a7e18c5cb4b330fb9acb66"
         },
         "rtk-consumer-path-transition": {
           "ref": "checkout:repository-evolution-analysis.rtk-consumer-path-transition",
-          "revision": "sha256:8fa3a2be27eba6edc3260bd2ac977176cb7b5ed4d5a80119f8a4b06f630cbe1b"
+          "revision": "sha256:aaaee8b8290a8e4e33a7a4743249e80f9decd2635e3c2126d689a62b5ab3a72d"
         }
       },
       "routes": {

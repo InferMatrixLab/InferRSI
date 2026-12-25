@@ -12,7 +12,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/inference-benchmark-design/SKILL.md",
         "sha256": "d2a78d46556eb49eb711e0ae842ddf248dd00966a3837489d7762f6a2abff641"
       },
@@ -1048,102 +1048,102 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:inference-benchmark-design.original.navigation",
-          "revision": "sha256:eeda7a6ceddef36c49b4c79846ce13b5b3691251fa8b86b1bda7c8f0fe8652f6"
+          "revision": "sha256:b3810e6e7857ff6f3c9ef113c1b69a20ddbbf99ed22acdf808a3d0e757c0f280"
         },
         "decision": {
           "ref": "checkout:inference-benchmark-design.original.decision",
-          "revision": "sha256:e88512df59918dbdff85d9747c29a20e0fcccaf025fb5a35f0fff2352ce99642"
+          "revision": "sha256:742f0ebe9366cecf8c4028f77931e14e655b70ae3d6e3842fb721dbb140135e7"
         },
         "procedure": {
           "ref": "checkout:inference-benchmark-design.original.procedure",
-          "revision": "sha256:9644af637f6df07984d920230b939d381d5f8cc0520cd1958d5e7745002fd100",
+          "revision": "sha256:764cff6c86759abdc513a360ff054e0219b67411694a709c9f60b6fc8e8b982e",
           "requires": [
             "decision"
           ]
         },
         "case-record": {
           "ref": "checkout:case.admission-drain-occupancy.original",
-          "revision": "sha256:2b53c58c066e63a9b86c71be3c0306b6fd3097a3ef0d2baad634d080363893d5"
+          "revision": "sha256:20ffc5add3c29e74d71c2fc2aaa9985eb97343eff3c085195c2a114160c463fd"
         },
         "case-guide": {
           "ref": "checkout:case.admission-drain-occupancy.guide",
-          "revision": "sha256:e44d3cf8be60a00fd4878283026d001f3b4008639494d2d916ee61d36f89deaa"
+          "revision": "sha256:c63a7139663f5f5f9907174a81835e487839cbaaab555061138b6f5f687445f4"
         },
         "original": {
           "ref": "checkout:inference-benchmark-design.original",
-          "revision": "sha256:e51aa08fadf993f79b595d2e6e6999dc2b2910bb72de87884414bb91a5b3759f"
+          "revision": "sha256:0a38a51895637d2aed654b243a72bea516526653b9efafeea4d4b7531fe5a1fd"
         },
         "autotunebench-source": {
           "ref": "checkout:inference-benchmark-design.autotunebench-source",
-          "revision": "sha256:d92d5a5a974cff81083f195478ae4853017ee4880f06cb0cb58df05d6d186946"
+          "revision": "sha256:48dd418f0b195a2c3b9cdb39d7f22ca20ade5a1b35d423254d443ec16df1aee3"
         },
         "autotunebench-trial-validity": {
           "ref": "checkout:inference-benchmark-design.autotunebench-trial-validity",
-          "revision": "sha256:57cd0f4318ac6d0b9313d8b55979afbb75cfac85f785f5ae181c07606ef82342"
+          "revision": "sha256:905cc7932b4ab46a62f83b4c533942d384b905d70545272000fcea4c8d56360a"
         },
         "benchmark-commands": {
           "ref": "checkout:inference-benchmark-design.benchmark-commands",
-          "revision": "sha256:6951d6a043c6f4767a7caaeb3702a69b93834bb0fe684f428d6b4b510caa7aa9"
+          "revision": "sha256:22a71cad40efe52d092dbb2324fd1938a9078b0bf033abf0eeb639b8f5efba0e"
         },
         "cache-aware-asr-stream-boundaries": {
           "ref": "checkout:inference-benchmark-design.cache-aware-asr-stream-boundaries",
-          "revision": "sha256:86c708bd9d0d8848c43598455acb53f426db0d850e35fadd8d29db5501366cf7"
+          "revision": "sha256:356f0338622ca5023d363c172a5024812c749ee36af67a438045b5ca86d69d8d"
         },
         "dependency-aware-tts-playout": {
           "ref": "checkout:inference-benchmark-design.dependency-aware-tts-playout",
-          "revision": "sha256:ab827b1fc11958d85f8e29d9fe610376fd161d4038fc70a0280409efa1f45bbb"
+          "revision": "sha256:934b29c29b63498cc0c57db43dae9bf645c1dbb7ccbf71638d8eae5fa846d276"
         },
         "embodied-cpp-boundary-and-quality": {
           "ref": "checkout:inference-benchmark-design.embodied-cpp-boundary-and-quality",
-          "revision": "sha256:5b59428e411aaa1c1bf29f0df5f96cb92e8995cbd3995f2f60041261cc6adbb5"
+          "revision": "sha256:99fdee6abaa31da112b478f2cb03e1a8ffbc5220c044de0d37b77cb94198a38c"
         },
         "embodied-cpp-source": {
           "ref": "checkout:inference-benchmark-design.embodied-cpp-source",
-          "revision": "sha256:b4194f8268ad03f23534605d8ca732fd9799cc1071edd9745b97b9abfc3be7f0"
+          "revision": "sha256:80d7b38004e201bd48f3cc1e323152c26e0989e1a4bd4ee74e31c73942cfea93"
         },
         "faster-cosyvoice-source": {
           "ref": "checkout:inference-benchmark-design.faster-cosyvoice-source",
-          "revision": "sha256:e4e58d779addb83d128da96bd07b5c5222281af86105401b2035c98ad63e3437"
+          "revision": "sha256:44dbb8889f5d460b33eca49cba3e3d773376ee9bab2c9a74e66ca5279d3d1585"
         },
         "gpu-measurement-validity": {
           "ref": "checkout:inference-benchmark-design.gpu-measurement-validity",
-          "revision": "sha256:a51dbd9486d6c390bbd5556b8cdbbdc7f6e4a144f0070709563a5b9328976919"
+          "revision": "sha256:c244d60273c19c81af7791f3a0cdbd2608f7ddeb080630b4efaee1e9b07fc8af"
         },
         "justgoal-evaluation-contracts": {
           "ref": "checkout:inference-benchmark-design.justgoal-evaluation-contracts",
-          "revision": "sha256:97ee2355f329beb2209319bed4e5cdbe02de7b088c16e9ddc68a1233641029a7"
+          "revision": "sha256:6d33dcfa73c0f5354c3723352bc028486760eb31e99623294b7ea7251fe59bef"
         },
         "justgoal-source": {
           "ref": "checkout:inference-benchmark-design.justgoal-source",
-          "revision": "sha256:27fd1d2035f9103b747bfd083d96a265a8b9dfa9ef01de23713aba61434e4edd"
+          "revision": "sha256:b9323889e830d9b4fb6b999e2b08f67b32e645231bb1df1d698d29beb2530a42"
         },
         "ninfer-source": {
           "ref": "checkout:inference-benchmark-design.ninfer-source",
-          "revision": "sha256:5f89ca8c6561b2239e93bdef8e02dc824614d7d3bd35603ed0e51457429028f7"
+          "revision": "sha256:7361fcae4fc2ac54b9119ab311034c745bb9062498669806c378c68616f1699d"
         },
         "ninfer-state-and-completion-contracts": {
           "ref": "checkout:inference-benchmark-design.ninfer-state-and-completion-contracts",
-          "revision": "sha256:42b2c9b03f55480e1daf17d10ede95d0bf3b9f693e9a29be7f7e38cd072e19bc"
+          "revision": "sha256:d32e02ffdd8bbaddd018b5a758481e26470ee09d0ca8c8e652757b2895e016e8"
         },
         "task-benchmark-selection": {
           "ref": "checkout:inference-benchmark-design.task-benchmark-selection",
-          "revision": "sha256:13d4985f8e6671fdb9b8fd4d928b577a69c19b8c61d2950a1eb090664792ced5"
+          "revision": "sha256:d4228cae694670ef1bf8af4ac5847789115732894ccfbd8cae41ce5d912eafc9"
         },
         "xeforge-source": {
           "ref": "checkout:inference-benchmark-design.xeforge-source",
-          "revision": "sha256:49b5de37755cb7a9bcaea5d7be7b577941736395da74898735cdb4df967d1d1d"
+          "revision": "sha256:72a18a1aef569aa25b03365da4a213c87658e25c509225aefc5149039aba9abe"
         },
         "xeforge-trial-evidence": {
           "ref": "checkout:inference-benchmark-design.xeforge-trial-evidence",
-          "revision": "sha256:4a05fddf221a3e752021d644a89d596b977d7498c17493e7d2b000f4e5f7e055"
+          "revision": "sha256:6fb53377da73519a2d646309e3a8deff6de5cd59a8626cf6e4522ef5210a1c45"
         },
         "deepinfer-guide": {
           "ref": "checkout:budget-speculative-verification.original",
-          "revision": "sha256:bd7a4f565fb824b65e244137a15f23ed95e396bda6f8d000acfbf092f66164f9"
+          "revision": "sha256:c2bbc4f5c9b75f7396a024f95b23795be733ea578d47ad47bc215b188e395f85"
         },
         "vllm-rlt-guide": {
           "ref": "checkout:audit-recurrent-kv-finalization.original",
-          "revision": "sha256:980a91c3b4e7fe94cfacc7d475ab034a63d50c500fcb5b1bc4555a01d845356c"
+          "revision": "sha256:c66e64792470f6b2abcc974bf88d941659d3349fadb57dc5408ec4287798d470"
         }
       },
       "routes": {

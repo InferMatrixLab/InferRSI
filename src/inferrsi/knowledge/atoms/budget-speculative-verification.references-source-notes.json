@@ -8,7 +8,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/deepinfer/budget-speculative-verification/references/source-notes.md",
         "sha256": "6fa955022f16cd598f44fd6521901d1cb868b06cec545cabe2b82769a641b5d6"
       },

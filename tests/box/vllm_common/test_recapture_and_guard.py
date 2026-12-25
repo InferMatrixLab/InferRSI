@@ -2013,3 +2013,138 @@ def test_recapture_and_extend_preserve_bounded_rebuild_error_details():
         graphs.extend((desc_2,), (TARGET,), monotonic() + 5)
     assert exc.value.code == "in_doubt"
 
+
+def test_stacked_graph_recapture_and_uninstall_stamp_all_active_managed_targets(
+    tmp_path, monkeypatch
+):
+    import importlib
+    import sys
+    from time import monotonic
+
+    mod_a = "box_stacked_graph_mod_a"
+    mod_b = "box_stacked_graph_mod_b"
+    src_a = "def step_a(value):\n    return value + 1\n"
+    src_b = "def step_b(value):\n    return value + 10\n"
+    (tmp_path / f"{mod_a}.py").write_text(src_a, encoding="utf-8")
+    (tmp_path / f"{mod_b}.py").write_text(src_b, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    m_a = importlib.import_module(mod_a)
+    m_b = importlib.import_module(mod_b)
+    target_a = f"{mod_a}:step_a"
+    target_b = f"{mod_b}:step_b"
+
+    try:
+        class DualModGraphEngine(FakeGraphEngine):
+            def capture(self, desc):
+                # Simulate model forward calling both stacked modules during stream capture.
+                val = m_a.step_a(desc.num_tokens) + m_b.step_b(desc.num_tokens)
+                self.manager.graphs[desc] = Captured(val)
+                self.manager._graphs_captured = True
+
+        worker = SimpleNamespace(
+            rank=0,
+            device=SimpleNamespace(type="cuda", index=0),
+            model_runner=SimpleNamespace(execute_model_state=None),
+            vllm_config=SimpleNamespace(cache_config=SimpleNamespace(enable_prefix_caching=False)),
+            synchronize_device=lambda: None,
+        )
+        backend = FakeCudaBackend()
+        engine = DualModGraphEngine(backend, worker)
+        graphs = Recapture(engine)
+        identity = Identity("inst-stacked", "lease-0", "workers/rank0", 0, "act-0")
+        config = VllmConfig(
+            model="fixture",
+            allowed_modules=None,
+            allowed_targets=None,
+            auto_bind_modules=True,
+            module_prefixes=(mod_a, mod_b),
+            source_roots={mod_a: str(tmp_path), mod_b: str(tmp_path)},
+        )
+        service = WorkerService(
+            worker,
+            backend,
+            config,
+            identity,
+            native_http=True,
+            graphs=graphs,
+            prefix_cache_enabled=False,
+        )
+
+        def cmd(op, op_id, payload, expected):
+            return Command(op, op_id, f"tx-{op_id}", monotonic() + 5, expected, payload)
+
+        # 1. Install p1 on mod_a with release_old=True -> stamps target_a.
+        p1 = {
+            **PatchSpec(
+                patch_id="p1",
+                module=mod_a,
+                instance_id=identity.instance_id,
+                generation=identity.generation,
+                base_hash=source_hash(src_a),
+                targets=(),
+                source=src_a.replace("+ 1", "+ 2"),
+            ).payload(),
+            "rebuild": ["recapture"],
+            "sizes": [1],
+            "release_old": True,
+        }
+        c1 = cmd("install", "op-1", p1, identity)
+        assert "authorized" in service.prepare(c1, grouped=True)
+        r1 = decode(service.group_commit(c1, False))
+        assert r1["code"] == "ok"
+        assert service.group_finalize(c1) is True
+        assert r1["details"]["graphs"]["recorded_capture_calls"][target_a] == 1
+        id1 = Identity.parse(r1["identity"])
+
+        # 2. Stack p2 on mod_b with release_old=True -> MUST stamp BOTH target_a and target_b!
+        p2 = {
+            **PatchSpec(
+                patch_id="p2",
+                module=mod_b,
+                instance_id=id1.instance_id,
+                generation=id1.generation,
+                base_hash=source_hash(src_b),
+                targets=(),
+                source=src_b.replace("+ 10", "+ 20"),
+            ).payload(),
+            "rebuild": ["recapture"],
+            "sizes": [1],
+            "release_old": True,
+        }
+        c2 = cmd("install", "op-2", p2, id1)
+        assert "authorized" in service.prepare(c2, grouped=True)
+        r2 = decode(service.group_commit(c2, False))
+        assert r2["code"] == "ok"
+        assert service.group_finalize(c2) is True
+        assert r2["details"]["graphs"]["recorded_capture_calls"][target_a] == 1
+        assert r2["details"]["graphs"]["recorded_capture_calls"][target_b] == 1
+        desc1 = next(iter(engine.graphs))
+        w2 = WitnessWindow((target_a, target_b), track_graphs=True)
+        assert engine.manager.run_fullgraph(desc1) == 24
+        obs2 = w2.finish()[1]
+        assert obs2[target_a]["replay_calls"] == 1
+        assert obs2[target_b]["replay_calls"] == 1
+        id2 = Identity.parse(r2["identity"])
+
+        # 3. Uninstall p2 with recapture -> MUST keep stamping still-active target_a!
+        c3 = cmd(
+            "uninstall",
+            "op-3",
+            {"patch_id": "p2", "rebuild": ["recapture"], "sizes": [1]},
+            id2,
+        )
+        assert "authorized" in service.prepare(c3, grouped=True)
+        r3 = decode(service.group_commit(c3, False))
+        assert r3["code"] == "ok"
+        assert service.group_finalize(c3) is True
+        assert r3["details"]["graphs"]["recorded_capture_calls"][target_a] == 1
+        assert r3["details"]["graphs"]["recorded_capture_calls"][target_b] == 0
+        w3 = WitnessWindow((target_a,), track_graphs=True)
+        assert engine.manager.run_fullgraph(desc1) == 14
+        obs3 = w3.finish()[1]
+        assert obs3[target_a]["replay_calls"] == 1
+    finally:
+        sys.modules.pop(mod_a, None)
+        sys.modules.pop(mod_b, None)
+        importlib.invalidate_caches()
+

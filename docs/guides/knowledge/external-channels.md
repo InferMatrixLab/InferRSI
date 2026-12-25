@@ -125,7 +125,7 @@ for the next page. A drift rejection requires a new
 search; do not drop the flags to make verification succeed. This verifies the
 delivery path, not the card's technical claims, source-use authorization or
 campaign evidence eligibility. Do not copy the returned body into shared logs
-or `evidence/`.
+or `trace/evidence/`.
 
 Revoke it with `inferrsi cannbot disable`. The grant lives at
 `~/.config/inferrsi/cannbot-projects/<sha256(checkout)>.json` and is bound to the
@@ -150,6 +150,21 @@ The session freezes the Git checkout and grant, and checks them again for both
 search and read. Use `find QUERY --session DIR`, then execute the hit's
 `read_args` with `inferrsi`. The read returns the native response and a session
 receipt. See [external knowledge in a session](../../benchmarks/optimization-benchmarks.md#include-external-knowledge-in-a-session).
+
+### Explicit discovery in the knowledge assistant
+
+`ChannelRegistry` also supports sources that can suggest documents without
+offering a managed Read. An operator can approve GitHub, GitLab and Gitee
+repositories at full commit SHAs and HTTPS documentation pages with pinned
+SHA-256 digests. After checking its local results, the assistant can choose
+one source and reuse one of the local queries. Repository and documentation
+text is searched locally.
+
+Only an explicit `session assist knowledge --search-public` consultation
+registers these sources. Ordinary Find, backend selection and the vendor
+Read commands never select them. A public result is an unverified lead,
+kept separate from citable local results. See [approved public sources](../../../trace/session_assist/README.md#search-approved-public-sources)
+for setup, permissions and limits.
 
 ## Using it
 

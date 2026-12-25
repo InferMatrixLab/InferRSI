@@ -12,7 +12,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/deepinfer/budget-speculative-verification/SKILL.md",
         "sha256": "6e0dfacc7aa59b383761798656fd52e99b66fc7794c65dc3fc4f1c180b73072c"
       },
@@ -93,30 +93,30 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:budget-speculative-verification.sections.navigation",
-          "revision": "sha256:a6baf9b28eac5a4dcadaba1638cb2e04a79910c93732d642c93a50fdb3871e50"
+          "revision": "sha256:00ab74a8ef96767a5237cbbd6d98677b340a3fff302c213644df7bdf0662204d"
         },
         "decision": {
           "ref": "checkout:budget-speculative-verification.sections.decision",
-          "revision": "sha256:75ca541213c558af246fb99c4c1d76538fcaff97b4e84b8d01bc3dde59b4fd8a"
+          "revision": "sha256:92a08cf5680340838d2298a93f7d6cd44ab38e6370e7ec21d1348295706ec322"
         },
         "procedure": {
           "ref": "checkout:budget-speculative-verification.sections.procedure",
-          "revision": "sha256:25786f92eb38cda5e87071963b401b2b258ff0da345e0c088598361c10f148fd",
+          "revision": "sha256:e062f3a46371e62669031b0d480041e4e4d67e62bb3c8c9251c2969e4148fdae",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:budget-speculative-verification.original",
-          "revision": "sha256:bd7a4f565fb824b65e244137a15f23ed95e396bda6f8d000acfbf092f66164f9"
+          "revision": "sha256:c2bbc4f5c9b75f7396a024f95b23795be733ea578d47ad47bc215b188e395f85"
         },
         "references-source-notes": {
           "ref": "checkout:budget-speculative-verification.references-source-notes",
-          "revision": "sha256:a81bc7f4b5d29218cdbb897e9950030990fc797ba4e76eb0cf72ac0d76c7a9f2"
+          "revision": "sha256:9b170a2dbf421bb7b1ecf643bbe07dc5424817e01a74f7483bc806903d15b33b"
         },
         "references-validation": {
           "ref": "checkout:budget-speculative-verification.references-validation",
-          "revision": "sha256:856a2ad02d30129cc0c0930c1313d079ae5982ed05e34278656f5a25134609e2"
+          "revision": "sha256:c8936bec2c33b43a5a218183db85f959c15151323471f0a2c4249cdb7b0c13e6"
         }
       },
       "routes": {

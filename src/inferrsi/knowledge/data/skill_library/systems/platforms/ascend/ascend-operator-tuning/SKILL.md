@@ -1,6 +1,6 @@
 ---
 name: ascend-operator-tuning
-description: 'Run a staged, accuracy-gated tuning campaign on a single Ascend NPU operator: set a numeric target up front, block tuning until an on-device accuracy pass is logged, escalate code-level then scheduling then instruction-level tuning with per-stage stall counters and kill-switches, and route each change by the metric contract (core utilization, bubble rate, load balance). Use after ascend-operator-profiling has measured a baseline and the operator is confirmed as the bottleneck.
+description: 'Run a staged, accuracy-gated tuning campaign on a single Ascend NPU operator: set a numeric target up front, block tuning until an on-device accuracy pass is logged, escalate code-level then scheduling then instruction-level tuning with per-stage stall counters and kill-switches, and route each change by the metric contract (core utilization, bubble rate, load balance). Use after a measured baseline confirms the operator is the bottleneck.
 
   '
 metadata:
@@ -86,15 +86,15 @@ Accelerator row → Optimize cell.
 Second-level targets: operator task granularity, TileShape, scheduling, subgraph
 merge, instruction selection.
 
-Companion skills: `ascend-operator-profiling` (measure the operator and derive the
-bottleneck verdict), `ascendc-tiling-design` (tiling pattern selection per operator
+Companion skills: `ascend-performance-analysis` (interpret profiling evidence and
+derive the bottleneck verdict), `ascendc-tiling-design` (tiling pattern selection per operator
 class), `kernel-writing-guide` (when to rewrite instead of tune).
 
 ## Relationship to profiling
 
-`ascend-operator-profiling` answers *is this operator slow and why*. This skill
-answers *how to run a bounded campaign that makes it faster without breaking it*.
-Do not start here without a measured baseline.
+`ascend-performance-analysis` and an isolated msprof op loop answer *is this
+operator slow and why*. This skill answers *how to run a bounded campaign that
+makes it faster without breaking it*. Do not start here without a measured baseline.
 
 ---
 
@@ -291,7 +291,7 @@ Entry condition: swimlane isolates one specific long-running task.
 ## Verification checklist (before claiming a tuning win)
 
 - [ ] Accuracy pass logged for the final configuration (not just intermediate)
-- [ ] Baseline and final measured with same warmup policy (see ascend-operator-profiling)
+- [ ] Baseline and final measured with the same warmup policy
 - [ ] Execution time = max-over-cores, same shape/dtype, same card
 - [ ] Every kept change has a round log entry; every reverted one too
 - [ ] Stop condition documented (target / ceiling / stall / budget)

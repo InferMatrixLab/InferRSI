@@ -49,8 +49,8 @@ def distribution(tmp_path_factory, request):
     return extracted / "inferrsi"
 
 
-def invoke(distribution, cwd, *args):
-    launcher = distribution / "skills/inferrsi/scripts/inferrsi.py"
+def invoke(distribution, cwd, *args, skill="inferrsi"):
+    launcher = distribution / "skills" / skill / "scripts/inferrsi.py"
     cache_base = distribution.parent / "runtime-cache"
     cache_base.mkdir(exist_ok=True)
     return subprocess.run(
@@ -237,7 +237,8 @@ def test_bundle_contains_all_declared_package_data(distribution):
         if path.is_file()
     }
     assert (
-        "knowledge/data/skill_library/systems/engines/splash/THIRD_PARTY_NOTICES" in expected
+        "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/sm90-sm100-operator-sol.json"
+        in expected
     )
     installed = {
         name.removeprefix("inferrsi/")
@@ -305,6 +306,49 @@ def test_isolated_runtime_and_exact_knowledge_reads(distribution, tmp_path):
 @pytest.mark.parametrize("distribution", ["codex"], indirect=True)
 def test_codex_bundle_includes_managed_round_evidence(distribution):
     assert_packaged_skill_references(distribution / "skills/inferrsi")
+
+
+def test_opt_in_guide_is_packaged_without_changing_task_text(distribution, tmp_path, monkeypatch):
+    def read(*args):
+        result = invoke(distribution, tmp_path, *args)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    task = ("read", "--task", "task-performance")
+    monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE", raising=False)
+    original = read(*task)
+    assert "skill_reference" not in original
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    for enabled, name in (("0", "optimization-components"), ("1", "agent-trace")):
+        monkeypatch.setenv("INFERRSI_AGENT_TRACE", enabled)
+        reference = read("plugin", "capabilities", "--json")["skill_reference"]
+        assert reference == f"references/{name}.md"
+        assert read(*task) == original
+        guide = distribution / "skills/inferrsi" / reference
+        source = PROJECT / "plugins/inferrsi/skills/inferrsi" / reference
+        assert guide.read_bytes() == source.read_bytes()
+
+
+@pytest.mark.parametrize("distribution", ["codex"], indirect=True)
+def test_autonomous_launcher_scopes_mode_to_the_command(distribution, tmp_path, monkeypatch):
+    entry = distribution / "skills/inferrsi-autonomous"
+    assert "自主编排模式" in (entry / "SKILL.md").read_text(encoding="utf-8")
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "0")
+    monkeypatch.delenv("INFERRSI_AGENT_TRACE", raising=False)
+    args = ["plugin", "capabilities", "--json"]
+    result = invoke(distribution, tmp_path, *args, skill="inferrsi-autonomous")
+    assert result.returncode == 0, result.stderr
+    doc = json.loads(result.stdout)
+    assert doc["skill_reference"] == "references/agent-trace.md"
+    assert doc["protocol_minor"] == 1
+    assert [a["id"] for a in doc["cli_actions"] if a["component"] == "Knowledge"] == [
+        "knowledge.directory",
+    ]
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "0")
+    components = invoke(distribution, tmp_path, *args, skill="inferrsi-autonomous")
+    ref = json.loads(components.stdout)["skill_reference"]
+    assert ref == "references/optimization-components.md"
+    assert json.loads(invoke(distribution, tmp_path, *args).stdout)["protocol_minor"] == 0
 
 
 def test_entry_routes_standalone_lookups_and_loads_the_primary_for_tasks(distribution, tmp_path):

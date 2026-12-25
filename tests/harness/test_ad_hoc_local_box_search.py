@@ -469,6 +469,9 @@ def _native_campaign(
     tmp_path,
     *,
     compound=False,
+    pd=False,
+    pd_decode_graph=False,
+    pd_plan=None,
     release_old=False,
     resident=False,
     control_plane=None,
@@ -559,6 +562,14 @@ class RuntimeExtension(CudaExtension):
         self.box_service.group_rollback = rollback_fault
         return reply
 """
+    if pd:
+        package = repo / "vllm_ascend"
+        package.mkdir()
+        (package / "__init__.py").touch()
+        for name in ("shared", "prefill", "decode"):
+            (package / f"{name}.py").write_text(
+                f"def render(value):\n    return value + {int(name == 'shared')}\n"
+            )
     baseline = _commit(repo, "native_fixture.py", fixture_src)
     candidate = tmp_path / "cand-native"
     _git(repo, "worktree", "add", "--quiet", "--detach", str(candidate), baseline)
@@ -574,7 +585,10 @@ class RuntimeExtension(CudaExtension):
         edited_src = fixture_src
     elif not runtime_adapter:
         assert edited_src != fixture_src
-    if runtime_adapter:
+    if pd:
+        cand_rev = _commit(candidate, "vllm_ascend/shared.py",
+                           "def render(value):\n    return value + 6\n")
+    elif runtime_adapter:
         changed_worker = worker_source.replace("return value", "return value + 5")
         cand_rev = _commit(candidate, "native_worker.py", changed_worker)
     else:
@@ -706,6 +720,44 @@ class RuntimeExtension(CudaExtension):
         local.pop("rebuild")
         local.pop("sizes")
         local["native_serve"]["engine_args"].update(tensor_parallel_size=1, enforce_eager=True)
+    if pd:
+        local = configuration["box_local_spec"]
+        for key in ("module", "module_path", "targets"):
+            local.pop(key)
+        if not pd_decode_graph:
+            for key in ("rebuild", "sizes"):
+                local.pop(key)
+        local.update(
+            participant="pd", reset_items=["requests", "prefix_cache", "connector"],
+            modules=[{"module": "vllm_ascend." + name,
+                      "module_path": "vllm_ascend/" + name + ".py", "targets": ["render"]}
+                     for name in ("prefill", "decode", "shared")],
+        )
+        local["workload_input"].update(
+            sampling_params={"max_tokens": 2, "temperature": 0}, witness_policy="all_ranks",
+        )
+        decode_plan = {"devices": [2, 3], "kv_port": 9302, "prefix_caching": False}
+        shared_engine_args = {"enforce_eager": True}
+        if pd_decode_graph:
+            decode_plan.update(
+                enforce_eager=False,
+                compilation_config={"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
+            )
+            shared_engine_args["speculative_config"] = {
+                "method": "mtp",
+                "num_speculative_tokens": 3,
+            }
+        default_pd = {
+            "prefill": {"devices": [0, 1], "kv_port": 9301},
+            "decode": decode_plan,
+            "kv_lease_duration": 20,
+        }
+        local["native_serve"].update(
+            backend="vllm_ascend",
+            engine_args=shared_engine_args,
+            pd=pd_plan if pd_plan is not None else default_pd,
+        )
+        include.append("vllm_ascend")
     if formal_ranks:
         assert not compound
         local = configuration.pop("box_local_spec")
@@ -2141,3 +2193,1114 @@ def test_formal_round_binds_previously_unregistered_modules(
         )
     finally:
         retire_resident_box(root)
+
+
+def _pd_campaign(
+    tmp_path, monkeypatch, *, decode_graph=False, release_old=False, pd_plan=None, visible="0,1,2,3"
+):
+    from inferrsi.harness.executor.serving import pd_search
+
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", visible)
+    monkeypatch.setattr(pd_search, "discover_ascend_container_devices", lambda: None)
+    monkeypatch.setattr(pd_search, "probe_ascend_hbm_mb",
+                        lambda devices, **kw: {str(i): 0 for i in devices})
+    monkeypatch.setattr(pd_search, "_port_free", lambda port: True)
+    return _native_campaign(
+        tmp_path,
+        pd=True,
+        pd_decode_graph=decode_graph,
+        pd_plan=pd_plan,
+        release_old=release_old,
+    )
+
+
+def test_pd_cli_screen(tmp_path, monkeypatch, capsys):
+    root, baseline, (candidate, _), lease = _pd_campaign(tmp_path, monkeypatch)
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease.directory))
+    others = []
+    for name in ("prefill", "decode"):
+        checkout = tmp_path / name
+        _git(candidate, "worktree", "add", "--quiet", "--detach", str(checkout), baseline)
+        _commit(checkout, f"vllm_ascend/{name}.py", "def render(value):\n    return value + 7\n")
+        others.append(checkout)
+    capsys.readouterr()
+    code = cli_main([
+        "session", "screen-candidates", "--session", str(root),
+        *[arg for path in (candidate, *others) for arg in ("--candidate", str(path))],
+        "--box-lease-dir", str(lease.directory),
+    ])
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    result = json.loads(captured.out)
+    assert result["status"] == "completed", json.dumps(result)[:1500]
+    assert result["source"] == "box_hot_search"
+    assert result["qualification"] == "search_only"
+    assert result["cleanup_verified"] and result["pd_cleanup"]["domain_empty"]
+    parent, *trials = [row["execution"]["box"] for row in result["attempts"]]
+    assert len(trials) == 3
+    for trial, changed in zip(trials, ({"prefill", "decode"}, {"prefill"}, {"decode"})):
+        assert parent["pd_processes"] == trial["pd_processes"]
+        assert trial["parent_restored"]
+        install = trial["install"]["details"]
+        ranks = list(install["participants"].values())
+        assert {(r["side"], r["dp_rank"], r["tp_rank"]) for r in ranks} == {
+            (side, 0, rank) for side in ("prefill", "decode") for rank in range(2)
+        }
+        assert {r["side"] for r in ranks if not r["abstain"]} == changed
+        assert all("pd_role" not in r for r in ranks)
+        for key in ("check", "parent_check", "reset_check"):
+            details = trial[key]["details"]
+            assert len(details["kv_handoff_witness"]) == 2
+            assert details["drain"]["prefill"]["clean"]
+            assert details["drain"]["decode"]["clean"]
+            generation = details["pd_group"]["group_generation"]
+            assert generation == details["transfer"]["group_generation"]
+            assert "transfers" not in details
+            assert set(details["transfer"]) == {
+                "ext_id",
+                "group_generation",
+                "p_req_id",
+                "d_prefix",
+                "remote_engine_id",
+                "remote_block_ids",
+                "d_req_id",
+            }
+            for row in details["participants"].values():
+                assert "pd_role" not in row
+                assert set(row) == {
+                    "rank",
+                    "pid",
+                    "role",
+                    "device",
+                    "code",
+                    "phase",
+                    "operation_id",
+                    "transaction_id",
+                    "instance_id",
+                    "generation",
+                    "activation_id",
+                    "witnesses",
+                    "side",
+                    "dp_rank",
+                    "tp_rank",
+                    "abstain",
+                }
+
+
+@pytest.mark.parametrize("fault", [
+    "prepare", "decode_commit", "lost_reply", "recompute", "restore", "startup",
+])
+def test_pd_managed_failure_has_no_score(tmp_path, monkeypatch, fault):
+    from inferrsi.box.protocol import BoxError
+    from inferrsi.box.repos.vllm_ascend.pd import PDHttpSide
+    from inferrsi.box.repos.vllm_common.participants import Participants
+
+    root, _, (candidate, _), lease = _pd_campaign(tmp_path, monkeypatch)
+    events = []
+    prepare, call = Participants.prepare, Participants.call
+    workers, start = PDHttpSide.workers, PDHttpSide.start
+
+    def launch(side, deadline):
+        if fault == "startup" and side.config.pd_role == "kv_consumer":
+            raise BoxError("restart_required", "decode boot rejected")
+        return start(side, deadline)
+
+    def vote(participants, command):
+        result = prepare(participants, command)
+        if (fault == "prepare" and command.operation == "install"
+                and participants.workers.lab.config.pd_role == "kv_consumer"):
+            # The role owner vetoes after worker preparation. Every rank must cancel.
+            return b"role refusal", result[1]
+        return result
+
+    def rpc(participants, action, command, *args, **kwargs):
+        side = participants.workers.lab
+        role, op = side.config.pd_role, command.operation
+        events.append((role, action, op))
+        if role == "kv_consumer" and action == "commit":
+            assert not side.config.prefix_caching_enabled
+            if (fault == "decode_commit" and op == "install") or (
+                fault == "restore" and op == "uninstall"
+            ):
+                raise BoxError("in_doubt", "decode commit failed")
+        frames = call(participants, action, command, *args, **kwargs)
+        if (fault == "lost_reply" and role == "kv_consumer"
+                and action == "commit" and op == "install"):
+            raise TimeoutError("decode committed but the response was lost")
+        return frames
+
+    def transfer(side, deadline, action="status", prefix=None):
+        rows = workers(side, deadline, action, prefix)
+        if fault == "recompute" and action == "finish" and (
+            ("kv_consumer", "finalize", "install") in events
+            and ("kv_consumer", "commit", "uninstall") not in events
+        ):
+            # Preserve the HTTP completion, token IDs and worker code hits.
+            rows[1]["kv_handoff_witness"][0]["bytes_transferred"] = 0
+        return rows
+
+    monkeypatch.setattr(PDHttpSide, "start", launch)
+    monkeypatch.setattr(PDHttpSide, "workers", transfer)
+    monkeypatch.setattr(Participants, "prepare", vote)
+    monkeypatch.setattr(Participants, "call", rpc)
+    result = _op(
+        ScreenServiceCandidates(session=root, candidates=(candidate,)),
+        box_search_profiles=None, box_search_lease=lease,
+    )
+    assert result["status"] == "inconclusive"
+    assert not any(action == "rollback" for _, action, _ in events)
+    if fault == "startup":
+        assert result["pd_cleanup"]["prefill"]["domain_empty"]
+        assert len(result["attempts"]) <= 1
+        return
+    execution = result["attempts"][-1]["execution"]
+    assert execution["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert not execution["assessment"]["eligible"]
+    box = execution["box"]
+    if fault in {"decode_commit", "lost_reply"}:
+        assert box["install"]["code"] == "in_doubt"
+        assert ("kv_producer", "commit", "install") in events
+        assert not any(action == "finalize" and op == "install" for _, action, op in events)
+    elif fault == "restore":
+        assert box["uninstall"]["code"] == "in_doubt"
+        assert not box.get("parent_restored")
+    elif fault == "prepare":
+        assert not any(action == "commit" and op == "install" for _, action, op in events)
+        assert sum(action == "cancel_prepare" for _, action, _ in events) == 2
+        assert box["parent_restored"]
+    else:
+        assert box["check"]["code"] == "workload_error"
+        assert box["check"]["details"]["kv_handoff_witness"] is None
+        assert box["parent_restored"] and box["candidate_rejected"]
+    assert result["pd_cleanup"]["domain_empty"]
+
+
+@pytest.mark.parametrize("release_old", [False, True])
+def test_pd_cli_screen_decode_aclgraph_and_mtp(tmp_path, monkeypatch, capsys, release_old):
+    root, baseline, (candidate, _), lease = _pd_campaign(
+        tmp_path, monkeypatch, decode_graph=True, release_old=release_old
+    )
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease.directory))
+    others = []
+    for name in ("prefill", "decode"):
+        checkout = tmp_path / name
+        _git(candidate, "worktree", "add", "--quiet", "--detach", str(checkout), baseline)
+        _commit(checkout, f"vllm_ascend/{name}.py", "def render(value):\n    return value + 7\n")
+        others.append(checkout)
+    capsys.readouterr()
+    code = cli_main([
+        "session", "screen-candidates", "--session", str(root),
+        *[arg for path in (candidate, *others) for arg in ("--candidate", str(path))],
+        "--box-lease-dir", str(lease.directory),
+    ])
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    result = json.loads(captured.out)
+    assert result["status"] == "completed", json.dumps(result)[:1500]
+    assert result["source"] == "box_hot_search"
+    assert result["cleanup_verified"] and result["pd_cleanup"]["domain_empty"]
+    parent, *trials = [row["execution"]["box"] for row in result["attempts"]]
+    assert len(trials) == 3
+    for trial, changed in zip(trials, ({"prefill", "decode"}, {"prefill"}, {"decode"})):
+        assert parent["pd_processes"] == trial["pd_processes"]
+        assert trial["parent_restored"]
+        install = trial["install"]["details"]
+        uninstall = trial["uninstall"]["details"]
+        ranks = list(install["participants"].values())
+        assert {r["side"] for r in ranks if not r["abstain"]} == changed
+        if "decode" in changed:
+            assert install["graphs"]["captured_sizes"] == [1]
+            assert install["graphs"]["eager_sizes"] == [2]
+            if release_old:
+                assert install["graphs"]["release_old"] is True
+                assert uninstall["graphs"]["captured_sizes"] == [1]
+                assert uninstall["graphs"]["release_old"] is True
+            else:
+                assert uninstall["graphs"]["captured_sizes"] == [1, 2]
+            for r in ranks:
+                if r["side"] == "prefill":
+                    assert "graphs" not in r
+                else:
+                    assert r["graphs"]["captured_sizes"] == [1]
+        else:
+            assert "graphs" not in install
+            assert "graphs" not in uninstall
+        check = trial["check"]["details"]
+        assert len(check["kv_handoff_witness"]) == 2
+        d_participants = [
+            row for row in check["participants"].values() if row["side"] == "decode"
+        ]
+        assert all(row.get("replay_buckets") for row in d_participants)
+        if changed == {"prefill", "decode"}:
+            shared_witness = check["witnesses"]["vllm_ascend.shared:render"]
+            assert shared_witness["policy_satisfied"] is True
+            assert shared_witness["replay_calls"] > 0
+            assert shared_witness["eager_calls"] > 0
+            assert (
+                shared_witness["eager_calls"] + shared_witness["replay_calls"]
+                == shared_witness["calls"]
+            )
+        elif changed == {"decode"}:
+            decode_witness = check["witnesses"]["vllm_ascend.decode:render"]
+            assert decode_witness["policy_satisfied"] is True
+            assert decode_witness["replay_calls"] > 0
+            assert decode_witness["calls"] == decode_witness["replay_calls"]
+
+
+def test_pd_decode_aclgraph_capture_fault_and_silent_eager_fail_closed(tmp_path, monkeypatch):
+    # 1. Decode capture failure during commit isolates the group with verified cleanup.
+    cap_dir = tmp_path / "capture_fault"
+    cap_dir.mkdir()
+    root, _, (candidate, _), lease = _pd_campaign(
+        cap_dir, monkeypatch, decode_graph=True, release_old=True
+    )
+    monkeypatch.setenv("BOX_PD_GRAPH_FAULT", "capture")
+    result = _op(
+        ScreenServiceCandidates(session=root, candidates=(candidate,)),
+        box_search_profiles=None,
+        box_search_lease=lease,
+    )
+    assert result["status"] == "inconclusive"
+    assert result["pd_cleanup"]["domain_empty"]
+    execution = result["attempts"][-1]["execution"]
+    assert execution["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert execution["box"]["install"]["code"] == "in_doubt"
+
+    # 2. Decode worker silently falling back to eager fails closed at startup.
+    eager_dir = tmp_path / "silent_eager"
+    eager_dir.mkdir()
+    root2, _, (cand2, _), lease2 = _pd_campaign(
+        eager_dir, monkeypatch, decode_graph=True, release_old=False
+    )
+    monkeypatch.setenv("BOX_PD_GRAPH_FAULT", "silent_eager")
+    result2 = _op(
+        ScreenServiceCandidates(session=root2, candidates=(cand2,)),
+        box_search_profiles=None,
+        box_search_lease=lease2,
+    )
+    assert result2["status"] == "inconclusive"
+    assert result2["pd_cleanup"]["domain_empty"]
+    assert len(result2["attempts"]) <= 1
+
+
+def test_pd_cli_screen_xpyd_2p1d_and_1p2d_decode_aclgraph(tmp_path, monkeypatch, capsys):
+    # 1. 2P1D eager: prefill-0 (dev 0), prefill-1 (dev 1), decode (dev 2,3).
+    dir_2p1d = tmp_path / "xpyd_2p1d"
+    dir_2p1d.mkdir()
+    plan_2p1d = {
+        "prefill": [
+            {"devices": [0], "kv_port": 9401},
+            {"devices": [1], "kv_port": 9402},
+        ],
+        "decode": {"devices": [2, 3], "kv_port": 9403, "prefix_caching": False},
+        "kv_lease_duration": 20,
+    }
+    root, baseline, (candidate, _), lease = _pd_campaign(
+        dir_2p1d, monkeypatch, pd_plan=plan_2p1d
+    )
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease.directory))
+    others = []
+    for name in ("prefill", "decode"):
+        checkout = dir_2p1d / name
+        _git(candidate, "worktree", "add", "--quiet", "--detach", str(checkout), baseline)
+        _commit(checkout, f"vllm_ascend/{name}.py", "def render(value):\n    return value + 7\n")
+        others.append(checkout)
+    capsys.readouterr()
+    code = cli_main([
+        "session", "screen-candidates", "--session", str(root),
+        *[arg for path in (candidate, *others) for arg in ("--candidate", str(path))],
+        "--box-lease-dir", str(lease.directory),
+    ])
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    res_2p1d = json.loads(captured.out)
+    assert res_2p1d["status"] == "completed", json.dumps(res_2p1d)[:1500]
+    assert res_2p1d["pd_devices"] == {"prefill-0": [0], "prefill-1": [1], "decode": [2, 3]}
+    assert res_2p1d["cleanup_verified"] and res_2p1d["pd_cleanup"]["domain_empty"]
+    parent, *trials = [row["execution"]["box"] for row in res_2p1d["attempts"]]
+    assert set(parent["pd_processes"]) == {"prefill-0", "prefill-1", "decode"}
+    for trial, changed in zip(
+        trials,
+        ({"prefill-0", "prefill-1", "decode"}, {"prefill-0", "prefill-1"}, {"decode"}),
+    ):
+        assert parent["pd_processes"] == trial["pd_processes"]
+        assert trial["parent_restored"]
+        ranks = list(trial["install"]["details"]["participants"].values())
+        assert {r["side"] for r in ranks if not r["abstain"]} == changed
+        assert all(
+            r["pd_role"] == ("prefill" if r["side"].startswith("prefill") else "decode")
+            for r in ranks
+        )
+        for key in ("check", "parent_check", "reset_check"):
+            details = trial[key]["details"]
+            assert len(details["transfers"]) == 2
+            assert {
+                (t["prefill_name"], t["decode_name"]) for t in details["transfers"]
+            } == {("prefill-0", "decode"), ("prefill-1", "decode")}
+            assert {"prefill_name", "decode_name"} <= set(details["transfer"])
+            assert all(
+                row["pd_role"] == ("prefill" if row["side"].startswith("prefill") else "decode")
+                for row in details["participants"].values()
+            )
+            assert len(details["kv_handoff_witness"]) == 4
+
+    # 2. 1P2D Decode ACLGraph + MTP + release_old: prefill (dev 0,1), decode-0 (2), decode-1 (3).
+    dir_1p2d = tmp_path / "xpyd_1p2d"
+    dir_1p2d.mkdir()
+    comp = {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"}
+    plan_1p2d = {
+        "prefill": {"devices": [0, 1], "kv_port": 9411},
+        "decode": [
+            {
+                "devices": [2],
+                "kv_port": 9412,
+                "prefix_caching": False,
+                "enforce_eager": False,
+                "compilation_config": dict(comp),
+            },
+            {
+                "devices": [3],
+                "kv_port": 9413,
+                "prefix_caching": False,
+                "enforce_eager": False,
+                "compilation_config": dict(comp),
+            },
+        ],
+        "kv_lease_duration": 20,
+    }
+    root2, baseline2, (cand2, _), lease2 = _pd_campaign(
+        dir_1p2d, monkeypatch, decode_graph=True, release_old=True, pd_plan=plan_1p2d
+    )
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease2.directory))
+    decode_only = dir_1p2d / "decode_only"
+    _git(cand2, "worktree", "add", "--quiet", "--detach", str(decode_only), baseline2)
+    _commit(decode_only, "vllm_ascend/decode.py", "def render(value):\n    return value + 7\n")
+    capsys.readouterr()
+    code2 = cli_main([
+        "session", "screen-candidates", "--session", str(root2),
+        "--candidate", str(cand2), "--candidate", str(decode_only),
+        "--box-lease-dir", str(lease2.directory),
+    ])
+    captured2 = capsys.readouterr()
+    assert code2 == 0, captured2.err
+    res_1p2d = json.loads(captured2.out)
+    assert res_1p2d["status"] == "completed", json.dumps(res_1p2d)[:1500]
+    assert res_1p2d["pd_devices"] == {"prefill": [0, 1], "decode-0": [2], "decode-1": [3]}
+    assert res_1p2d["cleanup_verified"] and res_1p2d["pd_cleanup"]["domain_empty"]
+    parent2, *trials2 = [row["execution"]["box"] for row in res_1p2d["attempts"]]
+    assert set(parent2["pd_processes"]) == {"prefill", "decode-0", "decode-1"}
+    for trial, changed in zip(
+        trials2, ({"prefill", "decode-0", "decode-1"}, {"decode-0", "decode-1"})
+    ):
+        assert trial["parent_restored"]
+        install = trial["install"]["details"]
+        uninstall = trial["uninstall"]["details"]
+        assert install["graphs"]["captured_sizes"] == [1]
+        assert install["graphs"]["release_old"] is True
+        assert uninstall["graphs"]["captured_sizes"] == [1]
+        assert uninstall["graphs"]["release_old"] is True
+        ranks = list(install["participants"].values())
+        assert {r["side"] for r in ranks if not r["abstain"]} == changed
+        for r in ranks:
+            if r["side"] == "prefill":
+                assert "graphs" not in r
+            else:
+                assert r["graphs"]["captured_sizes"] == [1]
+        check = trial["check"]["details"]
+        assert {
+            (t["prefill_name"], t["decode_name"]) for t in check["transfers"]
+        } == {("prefill", "decode-0"), ("prefill", "decode-1")}
+        assert len(check["kv_handoff_witness"]) == 2
+        d_rows = [r for r in check["participants"].values() if r["side"].startswith("decode-")]
+        assert len(d_rows) == 2 and all(r.get("replay_buckets") for r in d_rows)
+
+
+def _alloc_free_ports(count: int) -> list[int]:
+    sockets = []
+    ports = []
+    try:
+        for _ in range(count):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(("127.0.0.1", 0))
+            ports.append(sock.getsockname()[1])
+            sockets.append(sock)
+    finally:
+        for sock in sockets:
+            sock.close()
+    return ports
+
+
+def _install_fake_npu_smi(tmp_path: Path, monkeypatch, devices=(0, 1, 2, 3)) -> None:
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for dev in devices:
+        lines.append(f"| {dev} NPU | OK |")
+        lines.append("| 0 | 8 / 65536 |")
+    for dev in devices:
+        lines.append(f"| No running processes found in NPU {dev} |")
+    script = fake_bin / "npu-smi"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        f"print({chr(10).join(lines)!r})\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", str(fake_bin) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", ",".join(str(d) for d in devices))
+
+
+def _pd_formal_campaign(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    pd_plan: dict,
+    decode_graph: bool = False,
+    release_old: bool = False,
+):
+    from inferrsi.harness.executor.device_lease import BOX_LEASE_DIR_ENV
+
+    devices = sorted(
+        {
+            dev
+            for role in ("prefill", "decode")
+            for row in (pd_plan[role] if isinstance(pd_plan[role], list) else [pd_plan[role]])
+            for dev in row["devices"]
+        }
+    )
+    _install_fake_npu_smi(tmp_path, monkeypatch, devices=devices)
+    lease = DeviceLease(tmp_path / "leases")
+    monkeypatch.setenv(BOX_LEASE_DIR_ENV, str(lease.directory))
+
+    repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
+    repo.mkdir(parents=True)
+    protocol.mkdir(parents=True)
+    _git(repo, "init", "-q")
+    fixture_src = (NATIVE_FIXTURE_DIR / "native_fixture.py").read_text(encoding="utf-8")
+    (repo / "fake_jit.py").write_text(
+        (NATIVE_FIXTURE_DIR / "fake_jit.py").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    pkg = repo / "vllm_ascend"
+    pkg.mkdir()
+    (pkg / "__init__.py").touch()
+    for name in ("shared", "prefill", "decode"):
+        (pkg / f"{name}.py").write_text(
+            f"def render(value):\n    return value + {int(name == 'shared')}\n",
+            encoding="utf-8",
+        )
+    kv_pkg = pkg / "distributed" / "kv_transfer"
+    kv_pkg.mkdir(parents=True)
+    (pkg / "distributed" / "__init__.py").touch()
+    (kv_pkg / "__init__.py").touch()
+    (kv_pkg / "mooncake.py").write_text("def transfer_hook():\n    return 1\n", encoding="utf-8")
+    baseline = _commit(repo, "native_fixture.py", fixture_src)
+
+    http_cli = tmp_path / "vllm-http-cli"
+    http_cli.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        f"sys.path.append({str(NATIVE_FIXTURE_DIR)!r})\n"
+        "from test_native_http_lab import _serve_public_http\n"
+        "if __name__ == '__main__':\n"
+        "    _serve_public_http(sys.argv[1:])\n",
+        encoding="utf-8",
+    )
+    http_cli.chmod(0o700)
+    (protocol / "protocol.py").write_text(_NATIVE_PROTOCOL_SCRIPT, encoding="utf-8")
+    base_srv = protocol / "independent_srv.py"
+    base_srv.write_text(
+        "import json, os, sys\n"
+        "from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n"
+        "from pathlib import Path\n"
+        "import native_fixture\n"
+        "from inferrsi.harness.records.atomic_json import atomic_write_json\n"
+        "receipt_path = Path(sys.argv[1])\n"
+        "binding = json.loads(Path(os.environ['INFERRSI_ATTEMPT_REQUEST']).read_text())\n"
+        "loaded_root = str(Path(native_fixture.__file__).resolve().parent)\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *a): pass\n"
+        "    def do_GET(self):\n"
+        "        self.send_response(200); self.end_headers()\n"
+        "    def do_POST(self):\n"
+        "        n = int(self.headers.get('Content-Length', '0'))\n"
+        "        self.rfile.read(n)\n"
+        "        toks = [native_fixture.render_token(0), native_fixture.render_token(1)]\n"
+        "        body = json.dumps({'choices': [{'token_ids': toks}]}).encode()\n"
+        "        self.send_response(200); self.send_header('Content-Length', str(len(body)))\n"
+        "        self.end_headers(); self.wfile.write(body)\n"
+        "with ThreadingHTTPServer(('127.0.0.1', 0), H) as s:\n"
+        "    atomic_write_json(receipt_path, {'endpoint': f'http://127.0.0.1:{s.server_port}',\n"
+        "        'owner_pid': os.getpid(), 'loaded_root': loaded_root,\n"
+        "        'loaded_revision': binding['revision']})\n"
+        "    s.serve_forever()\n",
+        encoding="utf-8",
+    )
+
+    configuration = settings()
+    configuration["commands"] = {
+        "precheck": ["{python}", "{protocol}/protocol.py", "precheck",
+                     "{service_receipt}", "{result}"],
+        "service": ["{python}", "{protocol}/independent_srv.py", "{service_receipt}"],
+        "ready": ["{python}", "{protocol}/protocol.py", "ready",
+                  "{service_receipt}", "{result}"],
+        "warmup": ["{python}", "{protocol}/protocol.py", "warmup",
+                   "{service_receipt}", "{result}"],
+        "measure": ["{python}", "{protocol}/protocol.py", "measure",
+                    "{service_receipt}", "{result}"],
+        "quality": ["{python}", "{protocol}/protocol.py", "quality",
+                    "{service_receipt}", "{result}"],
+        "profile": ["{python}", "{protocol}/protocol.py", "profile",
+                    "{service_receipt}", "{result}"],
+        "stop": ["{python}", "{protocol}/protocol.py", "stop",
+                 "{service_receipt}", "{result}"],
+    }
+    configuration["conditions"]["effective_config"] = {"native": True, "pd": True}
+    configuration["reference_guard"] = {"disabled": True, "reason": "CPU PD fixture"}
+    configuration["sampling"]["baseline"]["repetitions"] = 1
+    configuration["sampling"]["candidate"]["repetitions"] = 1
+    configuration["sampling"]["stage_timeout_seconds"] = 20.0
+    configuration["scenarios"] = [
+        {"id": "a", "workload": "synthetic", "requests": 1, "required_successes": 1}
+    ]
+    configuration["quality"]["samples"] = 1
+    configuration["objectives"] = [{**configuration["objectives"][0], "id": "latency"}]
+    configuration["ranking"] = ["latency"]
+
+    shared_engine_args = {"enforce_eager": True}
+    if decode_graph:
+        shared_engine_args["speculative_config"] = {
+            "method": "mtp",
+            "num_speculative_tokens": 3,
+        }
+    adapter = {
+        "id": "cpu-pd-formal-runtime",
+        "qualification": "CPU PD HTTP fixture",
+        "round_qualification": "CPU managed PD rounds",
+        "device": f"npu-{devices[0]}",
+        "workload": "generate",
+        "workload_input": {
+            "prompt": "graph-narrow",
+            "sampling_params": {"max_tokens": 2, "temperature": 0},
+            "witness_policy": "all_ranks",
+        },
+        "reset_items": ["requests", "prefix_cache", "connector"],
+        "warmup_requests": 1,
+        "participant": "pd",
+        **(
+            {"rebuild": ["recapture"], "sizes": [1], "release_old": release_old}
+            if decode_graph
+            else {}
+        ),
+        "native_serve": {
+            "backend": "vllm_ascend",
+            "model": "fixture",
+            "executable": str(http_cli),
+            "drain": "quiesce",
+            "engine_args": shared_engine_args,
+            "env": {
+                "PYTHONPATH": str(SRC_DIR),
+                "BOX_HTTP_FIXTURE_FLAGS": json.dumps({"state_dir": str(tmp_path)}),
+            },
+            "source_roots": {"vllm_ascend": "{candidate}/vllm_ascend"},
+            "pd": pd_plan,
+        },
+    }
+    configuration["box_adapter"] = adapter
+    adapter["qualified_registration"] = runtime_box_round_adapter(
+        adapter,
+        conditions=conditions_digest(configuration["conditions"]),
+        protocol=protocol_digest(protocol, configuration, python=sys.executable, prefix=[]),
+    ).registration
+
+    config_path = tmp_path / "evaluation.json"
+    atomic_write_json(config_path, configuration)
+    instructions = tmp_path / "TASK.md"
+    instructions.write_text("CPU PD formal async Box fixture.\n", encoding="utf-8")
+    review = service_review(
+        root, configuration["conditions"], baseline, configuration, protocol,
+        python=sys.executable, evaluation_prefix=[],
+    )
+    include = ["native_fixture.py", "fake_jit.py", "vllm_ascend"]
+    args = [
+        "session", "start", "project", "--session", str(root), "--repo", str(repo),
+        *[arg for path in include for arg in ("--include", path)],
+        "--protocol", str(protocol),
+        "--instructions", str(instructions), "--evaluation-config", str(config_path),
+        "--target-review", str(review), "--rounds", "4", "--max-minutes", "4",
+        "--evaluation-timeout-seconds", "45", "--final-reserve-seconds", "30",
+        "--python", sys.executable,
+    ]
+    assert cli_main(approved_start(args, overrides={"protocol.hot_reload_box": "on"})) == 0
+    _op(BaselineSession(session=root))
+    _op(DiagnoseSession(
+        session=root, bottleneck="PD decode op", evidence=diagnosis_evidence(root),
+    ))
+    return root, repo, baseline, lease
+
+
+def test_pd_formal_box_round_async_1p1d_decode_aclgraph_and_xpyd_resident_reuse(
+    tmp_path, monkeypatch, capsys
+):
+    from inferrsi.harness.executor.device_lease import LeaseError
+
+    def run_cli(argv):
+        capsys.readouterr()
+        code = cli_main(argv)
+        out = capsys.readouterr()
+        assert code == 0, out.err
+        return json.loads(out.out)
+
+    # Part A: 1P1D Decode ACLGraph + MTP + release_old=True with --async + multi-round reuse.
+    dir_a = tmp_path / "formal_1p1d_graph"
+    dir_a.mkdir()
+    p_port, d_port = _alloc_free_ports(2)
+    plan_1p1d = {
+        "prefill": {"devices": [0, 1], "kv_port": p_port, "prefix_caching": True},
+        "decode": {
+            "devices": [2, 3],
+            "kv_port": d_port,
+            "prefix_caching": False,
+            "enforce_eager": False,
+            "compilation_config": {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
+        },
+        "kv_lease_duration": 20,
+        "idle_hbm_mb": {"0": 100, "1": 100, "2": 100, "3": 100},
+    }
+    root_a, repo_a, base_a, lease_a = _pd_formal_campaign(
+        dir_a, monkeypatch, pd_plan=plan_1p1d, decode_graph=True, release_old=True
+    )
+    try:
+        plan_doc_a = service_io.read(root_a / "plan.json")
+        assert plan_doc_a["box_round"]["pd_ranks"] == {
+            "prefill": {"role": "prefill", "ranks": 2},
+            "decode": {"role": "decode", "ranks": 2},
+        }
+        assert "native_tensor_parallel_size" not in plan_doc_a["box_round"]
+
+        # Round 0: rejected first-bound shared edit (latency 100.0 -> FAIL, selected=False).
+        # Proves clean uninstall of the sole first-bound module preserves empty structure_hashes
+        # and leaves the resident idle_ready for Round 1 reuse.
+        cand0 = dir_a / "cand0"
+        _git(repo_a, "worktree", "add", "--quiet", "--detach", str(cand0), base_a)
+        _commit(cand0, "vllm_ascend/shared.py", "def render(value):\n    return value + 4\n")
+        submit0 = run_cli([
+            "session", "round", "--session", str(root_a), "--candidate", str(cand0),
+            "--hypothesis", "Rejected first-bound shared edit", "--async",
+        ])
+        settled0 = run_cli([
+            "session", "wait", "--session", str(root_a),
+            "--until", "settled", "--attempt", submit0["attempt_id"], "--timeout", "40",
+        ])
+        assert (
+            settled0["authoritative"] is True
+            and settled0["verdict"] == "FAIL"
+            and settled0["observation"]["selected"] is False
+        )
+        r0 = service_io.read(root_a / "state.json")["attempts"][-1]
+        assert evaluation_reason(root_a, plan_doc_a, r0) is None
+        run0 = r0["execution"]
+        assert run0["evaluation_path"] == "box" and run0["cleanup_verified"] is True
+        assert run0["resident"]["reused"] is False
+        assert run0["box"]["uninstall"]["code"] == "ok"
+        assert run0["box"]["uninstall"]["details"]["structure_hashes"] == {}
+        owner0 = read_owner_record(root_a)
+        assert owner0["state"] == "idle_ready" and owner0["patch_stack"] == []
+
+        # Round 1: shared edit (latency 80.0 < 100.0 -> PASS, selected=True, resident reused!).
+        cand1 = dir_a / "cand1"
+        _git(repo_a, "worktree", "add", "--quiet", "--detach", str(cand1), base_a)
+        rev1 = _commit(cand1, "vllm_ascend/shared.py", "def render(value):\n    return value + 6\n")
+        submit1 = run_cli([
+            "session", "round", "--session", str(root_a), "--candidate", str(cand1),
+            "--hypothesis", "Optimize shared op", "--async",
+        ])
+        assert (
+            submit1["status"] == "submitted"
+            and submit1["snapshot_committed"] is True
+            and submit1["attempt_id"]
+        )
+        measured1 = run_cli([
+            "session", "wait", "--session", str(root_a),
+            "--until", "measured", "--attempt", submit1["attempt_id"], "--timeout", "40",
+        ])
+        assert measured1["reached"] in ("measured", "quality", "settling", "settled")
+        settled1 = run_cli([
+            "session", "wait", "--session", str(root_a),
+            "--until", "settled", "--attempt", submit1["attempt_id"], "--timeout", "40",
+        ])
+        assert (
+            settled1["authoritative"] is True
+            and settled1["verdict"] == "PASS"
+            and settled1["observation"]["selected"] is True
+        )
+        state_a = service_io.read(root_a / "state.json")
+        r1 = state_a["attempts"][-1]
+        assert evaluation_reason(root_a, plan_doc_a, r1) is None
+        run1 = r1["execution"]
+        assert run1["evaluation_path"] == "box" and run1["cleanup_verified"] is True
+        assert run1["resident"]["reused"] is True
+        box1 = run1["box"]
+        assert box1["install"]["details"]["graphs"]["captured_sizes"] == [1]
+        assert box1["install"]["details"]["graphs"]["release_old"] is True
+        assert box1["install"]["details"]["first_bindings"] == ["vllm_ascend.shared"]
+        assert len(box1["measurement_instrumentation"]) == 4
+        assert all(s["enabled"] is False for s in box1["measurement_instrumentation"])
+        assert len(box1["check"]["details"]["kv_handoff_witness"]) == 2
+        owner1 = read_owner_record(root_a)
+        assert owner1["state"] == "idle_ready"
+        assert owner1["lease_devices"] == ["npu-0", "npu-1", "npu-2", "npu-3"]
+        assert owner1["pd_devices"] == {"prefill": [0, 1], "decode": [2, 3]}
+        assert owner1["patch_stack"] == [box1["patch_id"]]
+        for dev in ("npu-0", "npu-1", "npu-2", "npu-3"):
+            with pytest.raises(LeaseError, match="busy"):
+                with lease_a.acquire(dev):
+                    pytest.fail(f"expected {dev} to be leased by PD resident supervisor")
+
+        # Round 2: stacked decode-only edit (latency 60.0 < 80.0 -> PASS, selected=True, reused!).
+        cand2 = dir_a / "cand2"
+        _git(repo_a, "worktree", "add", "--quiet", "--detach", str(cand2), rev1)
+        rev2 = _commit(cand2, "vllm_ascend/decode.py", "def render(value):\n    return value + 2\n")
+        submit2 = run_cli([
+            "session", "round", "--session", str(root_a), "--candidate", str(cand2),
+            "--hypothesis", "Optimize decode op", "--async",
+        ])
+        settled2 = run_cli([
+            "session", "wait", "--session", str(root_a),
+            "--until", "settled", "--attempt", submit2["attempt_id"], "--timeout", "40",
+        ])
+        assert (
+            settled2["authoritative"] is True
+            and settled2["verdict"] == "PASS"
+            and settled2["observation"]["selected"] is True
+        )
+        r2 = service_io.read(root_a / "state.json")["attempts"][-1]
+        assert evaluation_reason(root_a, plan_doc_a, r2) is None
+        run2 = r2["execution"]
+        assert run2["evaluation_path"] == "box" and run2["resident"]["reused"] is True
+        box2 = run2["box"]
+        assert box2["pd_processes"] == box1["pd_processes"]
+        assert box2["workers"] == box1["workers"]
+        assert box2["install"]["details"]["first_bindings"] == ["vllm_ascend.decode"]
+        assert box2["install"]["details"]["runtime_targets"] == {"vllm_ascend.decode": ["render"]}
+        # Stacked Decode recapture must stamp both prior shared:render and new decode:render.
+        assert box2["check"]["details"]["witnesses"]["vllm_ascend.shared:render"][
+            "policy_satisfied"
+        ] is True
+        assert box2["check"]["details"]["witnesses"]["vllm_ascend.decode:render"][
+            "policy_satisfied"
+        ] is True
+        assert (
+            box2["check"]["details"]["participants"]["decode/workers/rank0:0"]["graph_witnesses"][
+                "vllm_ascend.shared:render"
+            ]["replay_calls"]
+            > 0
+        )
+        owner2 = read_owner_record(root_a)
+        assert owner2["patch_stack"] == [box1["patch_id"], box2["patch_id"]]
+
+        # Round 3: regressed decode-only edit (latency 100.0 -> FAIL, rolled back with recapture!).
+        cand3 = dir_a / "cand3"
+        _git(repo_a, "worktree", "add", "--quiet", "--detach", str(cand3), rev2)
+        _commit(cand3, "vllm_ascend/decode.py", "def render(value):\n    return value + 1\n")
+        submit3 = run_cli([
+            "session", "round", "--session", str(root_a), "--candidate", str(cand3),
+            "--hypothesis", "Regressed decode tweak", "--async",
+        ])
+        settled3 = run_cli([
+            "session", "wait", "--session", str(root_a),
+            "--until", "settled", "--attempt", submit3["attempt_id"], "--timeout", "40",
+        ])
+        assert (
+            settled3["authoritative"] is True
+            and settled3["verdict"] == "FAIL"
+            and settled3["observation"]["selected"] is False
+        )
+        r3 = service_io.read(root_a / "state.json")["attempts"][-1]
+        run3 = r3["execution"]
+        assert run3["evaluation_path"] == "box" and run3["resident"]["reused"] is True
+        box3 = run3["box"]
+        assert box3["uninstall"]["details"]["graphs"]["captured_sizes"] == [1]
+        assert box3["uninstall"]["details"]["graphs"]["release_old"] is True
+        assert len(box3["rollback_instrumentation"]) == 4
+        assert read_owner_record(root_a)["patch_stack"] == [box1["patch_id"], box2["patch_id"]]
+
+        assert retire_resident_box(root_a) is True
+        assert read_owner_record(root_a) is None
+        for dev in ("npu-0", "npu-1", "npu-2", "npu-3"):
+            with lease_a.acquire(dev):
+                pass
+    finally:
+        retire_resident_box(root_a)
+
+    # Part B: 2P1D xPyD formal box_round + --async + resident reuse + forbidden kv_transfer edit.
+    dir_b = tmp_path / "formal_2p1d_xpyd"
+    dir_b.mkdir()
+    p0_port, p1_port, d_port_b = _alloc_free_ports(3)
+    plan_2p1d = {
+        "prefill": [
+            {"devices": [0], "kv_port": p0_port, "prefix_caching": True},
+            {"devices": [1], "kv_port": p1_port, "prefix_caching": True},
+        ],
+        "decode": {"devices": [2, 3], "kv_port": d_port_b, "prefix_caching": False},
+        "kv_lease_duration": 20,
+    }
+    root_b, repo_b, base_b, lease_b = _pd_formal_campaign(
+        dir_b, monkeypatch, pd_plan=plan_2p1d, decode_graph=False
+    )
+    try:
+        plan_doc_b = service_io.read(root_b / "plan.json")
+        assert plan_doc_b["box_round"]["pd_ranks"] == {
+            "prefill-0": {"role": "prefill", "ranks": 1},
+            "prefill-1": {"role": "prefill", "ranks": 1},
+            "decode": {"role": "decode", "ranks": 2},
+        }
+        cand_b1 = dir_b / "cand_b1"
+        _git(repo_b, "worktree", "add", "--quiet", "--detach", str(cand_b1), base_b)
+        rev_b1 = _commit(
+            cand_b1, "vllm_ascend/shared.py", "def render(value):\n    return value + 6\n"
+        )
+        sub_b1 = run_cli([
+            "session", "round", "--session", str(root_b), "--candidate", str(cand_b1),
+            "--hypothesis", "2P1D shared optimization", "--async",
+        ])
+        set_b1 = run_cli([
+            "session", "wait", "--session", str(root_b),
+            "--until", "settled", "--attempt", sub_b1["attempt_id"], "--timeout", "40",
+        ])
+        assert (
+            set_b1["authoritative"] is True
+            and set_b1["verdict"] == "PASS"
+            and set_b1["observation"]["selected"] is True
+        )
+        rb1 = service_io.read(root_b / "state.json")["attempts"][-1]
+        assert evaluation_reason(root_b, plan_doc_b, rb1) is None
+        box_b1 = rb1["execution"]["box"]
+        assert set(box_b1["pd_processes"]) == {"prefill-0", "prefill-1", "decode"}
+        assert {
+            (t["prefill_name"], t["decode_name"]) for t in box_b1["check"]["details"]["transfers"]
+        } == {("prefill-0", "decode"), ("prefill-1", "decode")}
+        assert len(box_b1["measurement_instrumentation"]) == 4
+
+        # Round 2: prefill-only edit reuses 2P1D resident and updates both prefill-0 and prefill-1.
+        cand_b2 = dir_b / "cand_b2"
+        _git(repo_b, "worktree", "add", "--quiet", "--detach", str(cand_b2), rev_b1)
+        _commit(cand_b2, "vllm_ascend/prefill.py", "def render(value):\n    return value + 2\n")
+        sub_b2 = run_cli([
+            "session", "round", "--session", str(root_b), "--candidate", str(cand_b2),
+            "--hypothesis", "2P1D prefill tweak", "--async",
+        ])
+        set_b2 = run_cli([
+            "session", "wait", "--session", str(root_b),
+            "--until", "settled", "--attempt", sub_b2["attempt_id"], "--timeout", "40",
+        ])
+        assert (
+            set_b2["authoritative"] is True
+            and set_b2["verdict"] == "FAIL"
+            and set_b2["observation"]["selected"] is False
+        )
+        rb2 = service_io.read(root_b / "state.json")["attempts"][-1]
+        assert rb2["execution"]["evaluation_path"] == "box"
+        assert rb2["execution"]["resident"]["reused"] is True
+        assert rb2["execution"]["box"]["pd_processes"] == box_b1["pd_processes"]
+        assert rb2["execution"]["box"]["install"]["details"]["first_bindings"] == [
+            "vllm_ascend.prefill"
+        ]
+
+        # Round 3: editing forbidden vllm_ascend.distributed.kv_transfer retires resident -> cold.
+        cand_b3 = dir_b / "cand_b3"
+        _git(repo_b, "worktree", "add", "--quiet", "--detach", str(cand_b3), rev_b1)
+        _commit(
+            cand_b3,
+            "vllm_ascend/distributed/kv_transfer/mooncake.py",
+            "def transfer_hook():\n    return 2\n",
+        )
+        sub_b3 = run_cli([
+            "session", "round", "--session", str(root_b), "--candidate", str(cand_b3),
+            "--hypothesis", "Forbidden kv_transfer edit", "--async",
+        ])
+        run_cli([
+            "session", "wait", "--session", str(root_b),
+            "--until", "settled", "--attempt", sub_b3["attempt_id"], "--timeout", "40",
+        ])
+        rb3 = service_io.read(root_b / "state.json")["attempts"][-1]
+        assert rb3["execution"]["evaluation_path"] == "cold"
+        assert rb3["execution"]["box_fallback"]["reason"] == (
+            "candidate_delta_outside_box_source_scope"
+        )
+        assert rb3["execution"]["box_fallback"]["retirement"]["domain_empty"] is True
+        assert read_owner_record(root_b) is None
+        for dev in ("npu-0", "npu-1", "npu-2", "npu-3"):
+            with lease_b.acquire(dev):
+                pass
+    finally:
+        retire_resident_box(root_b)
+
+
+def test_pd_resident_screen_candidates_reuses_and_reconciles_multi_device_leases(
+    tmp_path, monkeypatch, capsys
+):
+    from inferrsi.harness.executor.serving.box_resident import (
+        OWNER_RECORD_NAME,
+        RESIDENT_MODE,
+        RESIDENT_SCHEMA_VERSION,
+        reconcile_resident_cleanup,
+        write_owner_record,
+    )
+
+    _install_fake_npu_smi(tmp_path, monkeypatch, devices=(0, 1, 2, 3))
+    p_port, d0_port, d1_port = _alloc_free_ports(3)
+    plan_1p2d = {
+        "prefill": {"devices": [0, 1], "kv_port": p_port},
+        "decode": [
+            {"devices": [2], "kv_port": d0_port, "prefix_caching": False},
+            {"devices": [3], "kv_port": d1_port, "prefix_caching": False},
+        ],
+        "kv_lease_duration": 20,
+    }
+    root, baseline, (candidate, _), lease = _native_campaign(
+        tmp_path, pd=True, pd_plan=plan_1p2d, resident=True
+    )
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease.directory))
+    cand2 = tmp_path / "cand-decode"
+    _git(candidate, "worktree", "add", "--quiet", "--detach", str(cand2), baseline)
+    _commit(cand2, "vllm_ascend/decode.py", "def render(value):\n    return value + 7\n")
+    try:
+        capsys.readouterr()
+        assert cli_main([
+            "session", "screen-candidates", "--session", str(root),
+            "--candidate", str(candidate), "--box-lease-dir", str(lease.directory),
+        ]) == 0
+        batch1 = json.loads(capsys.readouterr().out)
+        assert batch1["status"] == "completed"
+        assert batch1["resident_reused"] is False
+        assert batch1["pd_devices"] == {"prefill": [0, 1], "decode-0": [2], "decode-1": [3]}
+
+        assert cli_main([
+            "session", "screen-candidates", "--session", str(root),
+            "--candidate", str(cand2), "--box-lease-dir", str(lease.directory),
+        ]) == 0
+        batch2 = json.loads(capsys.readouterr().out)
+        assert batch2["status"] == "completed"
+        assert batch2["resident_reused"] is True
+        assert batch2["service_id"] == batch1["service_id"]
+        assert batch2["instance_id"] == batch1["instance_id"]
+        assert (
+            batch2["attempts"][0]["execution"]["box"]["pd_processes"]
+            == batch1["attempts"][0]["execution"]["box"]["pd_processes"]
+        )
+        assert retire_resident_box(root) is True
+        assert read_owner_record(root) is None
+    finally:
+        retire_resident_box(root)
+
+    # Multi-device reconcile_resident_cleanup verifies EVERY PD instance owner receipt fail-closed.
+    from inferrsi.harness.executor.device_lease import LeaseError
+
+    def _dead_pid() -> int:
+        proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+        proc.wait(timeout=5)
+        return proc.pid
+
+    rec_root = tmp_path / "reconcile_pd"
+    rec_root.mkdir()
+    rec_lease = DeviceLease(tmp_path / "reconcile_leases")
+    devs = ["npu-0", "npu-1", "npu-2", "npu-3"]
+    pd_devs = {"prefill": [0, 1], "decode-0": [2], "decode-1": [3]}
+    resident_rel = "search/resident-dead"
+    resident_dir = rec_root / resident_rel
+    for dev in devs:
+        rec_lease.quarantine(dev, "injected PD crash")
+    dead_p = _dead_pid()
+    dead_d0 = _dead_pid()
+    dead_d1 = _dead_pid()
+    (resident_dir / "service").mkdir(parents=True)
+    (resident_dir / "service-decode-0").mkdir(parents=True)
+    atomic_write_json(
+        resident_dir / "service/owner.json",
+        {"service_id": "svc-1", "pid": dead_p, "process_group_id": dead_p},
+    )
+    atomic_write_json(
+        resident_dir / "service-decode-0/owner.json",
+        {"service_id": "svc-1", "pid": dead_d0, "process_group_id": dead_d0},
+    )
+    owner_base = {
+        "schema_version": RESIDENT_SCHEMA_VERSION,
+        "mode": RESIDENT_MODE,
+        "state": "unverified_terminal",
+        "path": resident_rel,
+        "service_id": "svc-1",
+        "lease_id": "lease-1",
+        "instance_id": "inst-1",
+        "lease_dir": str(rec_lease.directory.resolve()),
+        "device": "npu-0",
+        "lease_devices": devs,
+        "pd_devices": pd_devs,
+    }
+    proof_base = {
+        "schema_version": 1,
+        "status": "completed",
+        "domain_empty": True,
+        "lease_id": "lease-1",
+        "service_id": "svc-1",
+        "instance_id": "inst-1",
+        "device": "npu-0",
+        "lease_dir": str(rec_lease.directory.resolve()),
+        "lease_devices": devs,
+        "pd_devices": pd_devs,
+    }
+
+    # 1. Started PD group missing decode-1 owner.json MUST keep owner + all quarantines.
+    write_owner_record(rec_root, {**owner_base, "service_pid": dead_p, "service_pgid": dead_p})
+    missing_proof = tmp_path / "missing-member-proof.json"
+    atomic_write_json(missing_proof, {**proof_base, "unstarted_pd_instances": ["decode-1"]})
+    with pytest.raises(ValueError, match="decode-1.*missing verified owner receipt"):
+        reconcile_resident_cleanup(rec_root, missing_proof)
+    assert (rec_root / OWNER_RECORD_NAME).is_file()
+    for dev in devs:
+        with pytest.raises(LeaseError, match="quarantined"):
+            rec_lease.acquire(dev)
+
+    # 2. Partial-startup crash with decode-1 launch marker but missing owner.json fails closed.
+    write_owner_record(rec_root, owner_base)
+    launch_marker = resident_dir / "pd-launch-decode-1.json"
+    atomic_write_json(
+        launch_marker,
+        {"instance": "decode-1", "service_id": "svc-1", "lease_id": "lease-1"},
+    )
+    with pytest.raises(ValueError, match="decode-1.*missing verified owner receipt"):
+        reconcile_resident_cleanup(rec_root, missing_proof)
+    assert (rec_root / OWNER_RECORD_NAME).is_file()
+    for dev in devs:
+        with pytest.raises(LeaseError, match="quarantined"):
+            rec_lease.acquire(dev)
+    launch_marker.unlink()
+
+    # 3. Partial-startup with unstarted decode-1 requires explicit unstarted_pd_instances proof.
+    plain_proof = tmp_path / "plain-proof.json"
+    atomic_write_json(plain_proof, proof_base)
+    with pytest.raises(ValueError, match="decode-1.*missing verified owner receipt"):
+        reconcile_resident_cleanup(rec_root, plain_proof)
+    partial_ok = reconcile_resident_cleanup(rec_root, missing_proof)
+    assert partial_ok["quarantine_cleared"] is True
+    assert not (rec_root / OWNER_RECORD_NAME).exists()
+
+    # 4. Full started PD group with all 3 instance owner receipts clears all 4 device quarantines.
+    for dev in devs:
+        rec_lease.quarantine(dev, "injected full PD crash")
+    write_owner_record(rec_root, {**owner_base, "service_pid": dead_p, "service_pgid": dead_p})
+    (resident_dir / "service-decode-1").mkdir(parents=True)
+    atomic_write_json(
+        resident_dir / "service-decode-1/owner.json",
+        {"service_id": "svc-1", "pid": dead_d1, "process_group_id": dead_d1},
+    )
+    bad_proof = tmp_path / "bad-proof.json"
+    atomic_write_json(bad_proof, {**proof_base, "lease_devices": ["npu-0"]})
+    with pytest.raises(ValueError, match="lease_devices"):
+        reconcile_resident_cleanup(rec_root, bad_proof)
+    reconciled = reconcile_resident_cleanup(rec_root, plain_proof)
+    assert reconciled["quarantine_cleared"] is True
+    assert reconciled["lease_devices"] == devs
+    assert not (rec_root / OWNER_RECORD_NAME).exists()
+    for dev in devs:
+        with rec_lease.acquire(dev):
+            pass

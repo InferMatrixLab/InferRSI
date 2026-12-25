@@ -47,4 +47,4 @@ measured verdict and does not by itself justify `PASS`.
 Optional. When citing evidence, link only an approved public fixed version.
 If none exists, omit the link.
 
-- Approved public record: `evidence/records/<record-id>/` at `<fixed-revision>`
+- Approved public record: `trace/evidence/records/<record-id>/` at `<fixed-revision>`

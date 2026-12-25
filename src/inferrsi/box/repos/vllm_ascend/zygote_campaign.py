@@ -27,6 +27,7 @@ Addresses the Ascend Zygote campaign ownership and crash-recovery contract:
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import importlib.machinery
 import json
@@ -93,17 +94,19 @@ _DAVINCI_DEVICE_RE = re.compile(r"^davinci(\d+)$")
 def discover_ascend_container_devices(
     dev_dir: Path | str = Path("/dev"),
 ) -> tuple[int, ...] | None:
-    """Return sorted physical NPU IDs mapped as ``/dev/davinci<N>`` char devices.
+    """Return sorted physical NPU IDs accessible as ``/dev/davinci<N>`` char devices.
 
     Returns ``None`` on non-Linux hosts (when inspecting default ``/dev``), when
-    ``dev_dir`` cannot be scanned, or when no ``davinci<N>`` character devices exist.
-    Non-character entries (regular files, directories, symlinks) and control nodes
-    such as ``davinci_manager`` are ignored.
+    ``dev_dir`` cannot be scanned, or when no accessible ``davinci<N>`` character
+    devices exist. Non-character entries (regular files, directories, symlinks),
+    control nodes such as ``davinci_manager``, and character devices denied by
+    cgroup device isolation (for example ``EPERM``/``EACCES``) are ignored.
     """
     dev_path = Path(dev_dir)
     if dev_path == Path("/dev") and sys.platform != "linux":
         return None
     found: set[int] = set()
+    open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         with os.scandir(dev_path) as entries:
             for entry in entries:
@@ -114,8 +117,16 @@ def discover_ascend_container_devices(
                     st = entry.stat(follow_symlinks=False)
                 except OSError:
                     continue
-                if stat.S_ISCHR(st.st_mode):
-                    found.add(int(match.group(1)))
+                if not stat.S_ISCHR(st.st_mode):
+                    continue
+                try:
+                    fd = os.open(dev_path / entry.name, open_flags)
+                except OSError as exc:
+                    if exc.errno != errno.EBUSY:
+                        continue
+                else:
+                    os.close(fd)
+                found.add(int(match.group(1)))
     except OSError:
         return None
     return tuple(sorted(found)) if found else None
@@ -164,7 +175,9 @@ def parse_npu_smi_hbm_mb(output: str) -> dict[int, float]:
     return hbm
 
 
-def query_ascend_hbm_snapshot(*, timeout_seconds: float = 15.0) -> dict[int, float] | None:
+def query_ascend_hbm_snapshot(
+    *, timeout_seconds: float = 15.0, idle_devices: tuple[int, ...] = (),
+) -> dict[int, float] | None:
     """Run ``npu-smi info`` and return ``{npu_id: hbm_used_mb}``, or ``None`` if unavailable."""
     timeout = _validate_finite_float(timeout_seconds, "timeout_seconds", allow_zero=False)
     try:
@@ -179,6 +192,17 @@ def query_ascend_hbm_snapshot(*, timeout_seconds: float = 15.0) -> dict[int, flo
         return None
     if completed.returncode != 0:
         return None
+    if idle_devices:
+        # Never infer idleness from a missing process table. Use the same invocation as HBM.
+        idle = {
+            int(device)
+            for device in re.findall(
+                r"(?im)^\s*\|?\s*no running processes (?:found )?(?:in|on) npu\s*(\d+)\b",
+                completed.stdout,
+            )
+        }
+        if not idle.issuperset(idle_devices):
+            return None
     parsed = parse_npu_smi_hbm_mb(completed.stdout)
     return parsed if parsed else None
 
@@ -187,11 +211,14 @@ def probe_ascend_hbm_mb(
     physical_devices: tuple[int, ...],
     *,
     timeout_seconds: float = 15.0,
+    require_idle: bool = False,
 ) -> dict[str, float] | None:
     """Return finite HBM usage (MB) for every requested physical NPU, or ``None``."""
     if not physical_devices or any(type(d) is not int or d < 0 for d in physical_devices):
         return None
-    snapshot = query_ascend_hbm_snapshot(timeout_seconds=timeout_seconds)
+    snapshot = query_ascend_hbm_snapshot(
+        timeout_seconds=timeout_seconds, idle_devices=physical_devices if require_idle else (),
+    )
     if not snapshot:
         return None
     result: dict[str, float] = {}
@@ -714,6 +741,7 @@ class ZygoteCampaignConfig:
     idle_timeout_seconds: float | None = None
     lease_dir: str | None = None
     container_devices: tuple[int, ...] | None = None
+    _isolation_prefix: tuple[str, ...] = ()
 
     def validate(self) -> None:
         _validate_single_segment(self.device_id, "device_id")
@@ -1492,6 +1520,7 @@ class ZygoteCampaign:
         with log_file.open("wb") as log_fh:
             proc = subprocess.Popen(
                 [
+                    *self.config._isolation_prefix,
                     python_exe,
                     "-m",
                     "inferrsi.box.repos.vllm_ascend.zygote",
@@ -1621,6 +1650,8 @@ class ZygoteCampaign:
                 "device_id": self.config.device_id,
                 "physical_devices": list(self.config.physical_devices),
                 "policy": self.config.policy.to_dict(),
+                **({"_isolation_prefix": list(self.config._isolation_prefix)}
+                   if self.config._isolation_prefix else {}),
                 "parent_root": str(self._parent_root) if self._parent_root is not None else None,
                 "lease_dir": self.config.lease_dir,
                 "idle_timeout_seconds": self.config.idle_timeout_seconds,
@@ -1988,6 +2019,7 @@ class ZygoteCampaign:
                         and rec.get("data_parallel_size", 1) == config.data_parallel_size
                         and tuple(rec.get("physical_devices") or ()) == config.physical_devices
                         and rec.get("policy") == config.policy.to_dict()
+                        and rec.get("_isolation_prefix", []) == list(config._isolation_prefix)
                         and isinstance(sock_raw, str) and bool(sock_raw)
                         and isinstance(zpid, int) and zpid > 0
                         and isinstance(gen, str) and bool(gen)

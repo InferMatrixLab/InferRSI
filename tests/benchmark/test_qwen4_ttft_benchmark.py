@@ -714,7 +714,11 @@ def _write_identity_pair(
 
 @pytest.fixture
 def comparison(tmp_path):
-    plan = _prepare_synthetic(tmp_path)
+    return _comparison(tmp_path)
+
+
+def _comparison(tmp_path, **overrides):
+    plan = _prepare_synthetic(tmp_path, **overrides)
     base, cand = tmp_path / "baseline", tmp_path / "candidate"
     with sse_service() as (url, _):
         port = _url_port(url)
@@ -757,6 +761,44 @@ def comparison(tmp_path):
     qwen4.write(cand / "result.json", doc)
     _scale_trial_timings(cand, ttft_scale=0.5, tpot_scale=1.0)
     return plan, base, cand, bi, ci
+
+
+@pytest.mark.parametrize(
+    "minimum,ttft_ms,tpot_ms,verdict,quality_ok,reason",
+    [
+        (10, 50, 13.799999, "PASS", True, ""),
+        (10, 50, 13.800000, "PASS", True, ""),
+        (10, 50, 13.800001, "FAIL", False, "above the limit by 1e-06 ms"),
+        (10, 89.999999, 12, "PASS", True, ""),
+        (10, 90.000000, 12, "PASS", True, ""),
+        (10, 90.000001, 12, "FAIL", True, "short by 1e-06 percentage points"),
+        # The shortfall exceeds tolerance but both percentages round to 10 at 12 digits.
+        (10.000000000002, 90, 12, "FAIL", True, "10.000000000002% required"),
+        (0.00025, 99.99975, 12, "PASS", True, ""),
+        (0, 100, 12, "FAIL", True, "did not improve"),
+        (0, 99.999999, 12, "PASS", True, ""),
+        (10, 100, 12, "FAIL", True, "minimum 10%"),
+    ],
+)
+def test_ttft_task_limits(tmp_path, minimum, ttft_ms, tpot_ms, verdict, quality_ok, reason):
+    gates = {
+        "min_improvement_pct": minimum,
+        "max_tpot_regression_pct": 15.0,
+        "min_needle_recall": 1.0,
+    }
+    plan, base, cand, bi, ci = _comparison(tmp_path, gates=gates)
+    policy, _, _ = qwen4.load_prepared(plan)
+    _set_trial_timings(base, ttft_ms=100, tpot_ms=12)
+    _set_trial_timings(cand, ttft_ms=ttft_ms, tpot_ms=tpot_ms)
+
+    report = qwen4.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    opt = load_task_module("qwen4-35b-ttft-npu", "optimization")
+    assert report["verdict"] == verdict, report["reasons"]
+    assert qwen4._iterative_quality_passed(report, policy) is quality_ok
+    assert opt._quality_passed(report, policy) is quality_ok
+    if reason:
+        assert len(report["reasons"]) == 1
+        assert reason in report["reasons"][0]
 
 
 def test_offline_assessment_passes_and_recomputes_2x_speedup(comparison, capsys):
@@ -1232,6 +1274,18 @@ def test_launcher_asset_verification_and_dry_run_profiles(tmp_path):
         assert ident["allow_unverified_profile"] is opt_in
         assert ident["vllm_ascend_source"]["file_count"] == 1
         assert not ident_path.exists()
+
+
+@pytest.mark.parametrize("profile", ["a2", "a3", "a5"])
+def test_managed_baseline_rejects_experimental_opt_in_before_launch(tmp_path, monkeypatch, profile):
+    plan = _prepare_synthetic(tmp_path, profile=profile, allow_unverified_profile=True)
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail("An unverified baseline must never start a trial")
+
+    monkeypatch.setattr(qwen4, "_measure_trial", unexpected_launch)
+    with pytest.raises(ValueError, match="Unverified hardware profile"):
+        qwen4.measure_baseline(plan, tmp_path / "repo", tmp_path / "model", tmp_path)
 
 
 @pytest.mark.parametrize(("profile", "vis"), [("a3", "0,1"), ("a5", "2")])

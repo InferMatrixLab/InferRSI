@@ -16,7 +16,7 @@ Manager owns the campaign lock, frozen plan and session state. Apps reads these
 records to present progress and results.
 
 For a model-free, relocatable CPU walkthrough using an installed core wheel, see
-the [external-service example](../../examples/external_service_cpu/README.md). It
+the [external-service example](../../trace/external_service_cpu/README.md). It
 checks actual configurations, measurement boundaries, precheck refusal and owned
 interruption/cleanup without adding another runner.
 
@@ -48,6 +48,7 @@ Supply a JSON file with these fields; every threshold and workload is explicit:
 | `conditions` | `id`, `workload`, `model`, `precision`, `topology`, `runtime`, `timing_scope`, and an `effective_config` object |
 | `commands` | Argv arrays for `precheck`, `service`, `ready`, `warmup`, `measure`, `quality` and `stop`, each using a retained `{protocol}` script. Add `profile` to enable capture |
 | `sampling` | Positive `stage_timeout_seconds` and optional positive `profile_timeout_seconds`. Each of `baseline`, `candidate` and `final` declares positive integer `repetitions` and nonnegative integer `warmups`. Zero warmups require `warmup_reason` |
+| `sampling.s4` | [Request matrix](#s4-request-matrix) for multistage fixed-length greedy generation |
 | `scenarios` | Objects declaring unique string `id`, `workload`, positive integer `requests`, and positive integer `required_successes` no greater than requests |
 | `objectives` | Objects described below; at least one participates in gain assessment |
 | `ranking` | Unique objective IDs in priority order |
@@ -55,6 +56,7 @@ Supply a JSON file with these fields; every threshold and workload is explicit:
 | `stagnation` | `{"disabled": true}`, or positive integer `rounds` and `action` equal to `advisory` or `pause` |
 | `reference_guard` | Positive `max_age_seconds`, positive integer `max_rounds_without_refresh`, or both. Optional `short_check`. Disabling requires Intake approval and a nonempty `reason` |
 | `screening` | Optional argv `command` and positive `estimated_gain`; the estimate never replaces a formal gate |
+| `cold_device_lease` | Optional device identity for a supervised, independent probe and service. Requires explicit `box_resident.enabled: false` and `box_zygote.enabled: false`. See the [compiled operator example](../../trace/stream_pool_operator/README.md). |
 
 An objective declares `id`, `scenario`, dotted JSON `key`, `unit`, finite inclusive
 `domain: {"min": ..., "max": ...}`, `direction` (`minimize`/`maximize`),
@@ -131,7 +133,13 @@ an unowned server behind is unsupported. `--evaluation-prefix`, when supplied,
 wraps this foreground service. Remote resource ownership needs its own project
 adapter; a bare pre-existing endpoint is insufficient.
 
-`precheck` writes `status: completed` and boolean `passed`. All other clients
+`precheck` normally writes `status: completed` and boolean `passed`. A new
+plan can opt into [coverage continuation](../../trace/stream_pool_cpu/kv-precheck.md#coverage-continuation)
+by freezing `--continue-on-coverage` as the last argument of the trusted
+precheck command. Only this plan accepts a coverage receipt without `passed`.
+The service assessment remains independent of the screening result.
+
+All other clients
 write an object with `status: completed` and `binding` equal to the attempt's
 request document. The adapter must derive the binding from the actual service,
 loaded code and configuration, rather than simply echoing supplied paths.
@@ -170,6 +178,276 @@ It applies per service, including each service in a reference refresh. Owned pro
 termination still runs afterward. A successful cleanup does not change a timed-out
 evaluation's INCONCLUSIVE verdict.
 
+### Select the deployment before the run
+
+Service rounds and multistage S4 can use the same task hardware profile.
+At protocol preparation time, select one entry from the task's
+`hardware_profiles` using its `default_profile` or an explicit name.
+The [NPU TTFT task](../../src/inferrsi/benchmark/tasks/qwen4-35b-ttft-npu/task.json)
+declares one service. The [NPU PD task](../../src/inferrsi/benchmark/tasks/qwen4-35b-pd-decode-npu/task.json)
+declares separate prefill and decode services.
+
+```python
+import json
+from pathlib import Path
+from inferrsi.harness.executor.serving.hardware import configure_hardware
+
+task = json.loads(Path("task.json").read_text())
+configure_hardware(settings, task)  # Use profile="a2" to select that entry explicitly.
+```
+
+Run this before writing the evaluation config and preparing the target review.
+The helper sets the model, precision and topology in `conditions` and copies the
+selected entry into `conditions.effective_config.hardware_profile`. Existing
+unrelated effective settings and task commands are preserved. A profile marked
+`reserved_unverified` requires explicit experimental opt-in via
+`allow_unverified_profile=True`. Its qualification status stays in the record.
+
+Each service declares `devices`, `parallelism` (`tp`, `dp`, `pp`, `expert_parallel`),
+`serve_args` and environment overrides. Device counts follow TP × DP × PP
+per service. EP uses the assigned ranks. The launcher reads the selected
+profile from `{effective_config}`, including any scheduler, cache, graph,
+quantization and batching options. Keep the original task's device ownership,
+model checks and ready protocol. A qualified native Box adapter retains its
+own launch path and must agree on parallelism. Selection grants no new Box
+topology support.
+
+### S4 request matrix
+
+Start a service campaign with `--candidate-pre-check=multistage`. S0 and S2
+admit a candidate to S4 once. S4 supplies the formal measurements and quality
+decision for that attempt. The campaign records one observation, compares the
+candidate with its parent and initial reference, and applies the usual
+selection, retry, profiling and final verification policies.
+
+The frozen protocol determines how S4 measures the candidate. Existing tasks
+with their own workload and quality scripts use `execution.s4_mode="task"`.
+They keep their original workload and have no request-level stop signal.
+Declaring `sampling.s4` selects `execution.s4_mode="matrix"` and requires
+multistage screening. Ordinary service rounds and search-only batches cannot
+run this matrix. Baselines, reference refreshes and finals use the same
+measurement contract as the candidate and always run to completion.
+
+The S4 `profile` selects the input workload. The deployment stays fixed across
+the matrix. Set client concurrency or arrival spacing once for the task.
+The counts below are per service endpoint across all replicas. S4 never
+multiplies them by DP, sweeps TP or changes engine arguments between cohorts.
+For a single-stream task or a task with a dedicated PD workload, keep its
+original measurement commands in task mode.
+
+Prepare the matrix in a **new** service protocol. Use a single scenario with
+`requests` and `required_successes` both set to 32 for text or 18 for media.
+Keep the original warmups, repetition counts, deadlines and independent final
+evaluation. The trusted measurement client must support streaming token IDs and
+actual execution evidence. The [local vLLM V1 client](../../trace/s4_vllm/README.md)
+uses streamed completions and engine counters for text. The CPU
+[client fixture](../../tests/fixtures/s4_client.py)
+and [campaign tests](../../tests/harness/test_s4.py) demonstrate the contract
+with synthetic responses.
+
+For a new matrix, use `geomean_e2e_rate` as the primary and sole gain
+objective. Other objectives such as `ttft`, `tpot` or `H2.ttft` can constrain
+regressions with `gain=false`. The following calibration values are illustrative.
+Measure noise in each cohort over independent baseline repetitions. Check
+probability overhead, dispatch lag and false precision alarms in observation
+mode before authorizing precision stops.
+
+```python
+from inferrsi.harness.executor.serving.s4 import configure
+
+settings["scenarios"] = [
+    {"id": "text", "workload": "mixed-16k", "requests": 32, "required_successes": 32}
+]
+settings["objectives"] = [{
+    "id": "balanced", "scenario": "text", "key": "geomean_e2e_rate",
+    "unit": "1/s", "direction": "maximize", "aggregate": "median",
+    "domain": {"min": 0, "max": 10000}, "threshold_type": "relative_percent",
+    "gain": True, "gain_threshold": 3,
+    "parent_regression_limit": 3, "cumulative_regression_limit": 5,
+    "bucket_regression_pct": {"S": 5, "M": 5, "P": 5, "X": 5, "D": 5, "H1": 8, "H2": 8},
+}]
+settings["ranking"] = ["balanced"]
+settings["commands"]["measure"] = [
+    "{python}", "{protocol}/client.py", "{service_receipt}", "{result}"
+]
+configure(settings, {
+    "profile": "mixed", "interval_ms": 375, "burst_gap_ms": 2, "max_lag_ms": 25,
+    "phase": "A", "stop": "observe", "regression_pct": 5, "noise_pct": [2, 2, 2, 2],
+    "slo_ms": {"ttft": 500, "tpot": 40, "e2e": 3000},
+    "top_k": 5, "max_divergences": 0,
+    "max_tv": 0.02, "mean_tv": 0.005, "max_mass_delta": 0.01,
+})
+```
+
+Set every objective's `scenario` to `text` in this example. For fixed concurrency
+set both spacings to zero, remove `max_lag_ms` and set `concurrency`. Text needs
+at least two slots for overlapping decode. Replay checks the in-flight count
+and requires a possible concurrent peer for every D request. Open-loop
+dispatch allows the whole matrix in flight. A late send beyond the configured
+tolerance invalidates the measurement. An empty `slo_ms` omits goodput and
+miss counts from the measurements.
+The measured duration includes the full scheduled period and any drain time.
+`throughput` and `goodput` use requests/s (`req/s`), `tokens_per_second` uses
+committed output tokens/s and `misses` counts requests missing any declared SLO.
+
+| Profile | S, M/P, D, X input tokens | H1, H2 input tokens | Retained / measured |
+| --- | --- | --- | --- |
+| `short` | 128, 512, 256, 1025 | 2048, 2048 | 21 / 32 |
+| `mixed` | 256, 2048, 1024, 4097 | 8192, 16384 | 21 / 32 |
+| `long` | 256, 2048, 1024, 4097 | 8192, 32768 | 21 / 32 |
+| `media` | 64 text tokens plus one attachment | Separate normal and heavy inputs | 9 / 18 |
+
+Prepare actual inputs under the retained protocol. Include output headroom
+in the context limit. Text starts with four groups of `M S P S`. M and P
+share exactly the first half of the input and use distinct suffixes. Each
+group uses a different prefix. Groups B and C both issue `H1 X H2 D D X S S`
+on distinct inputs. C compresses the arrival spacing. S generates 16 tokens,
+M/P and X generate 24, H generates 48 and D generates 64. Use separate warmup
+inputs to preserve the planned cache state.
+
+The media profile sends two `I U V` groups followed by two `I+ U+ V+ I U V`
+groups, each request generating 24 tokens. The last group uses two bursts.
+Image sides are 448 or 896 pixels, mono 16 kHz audio lasts 2 or 6 seconds
+and two-second video uses 4 or 8 square frames of side 336. Freeze
+`noise_pct` as an empty list. This matrix has no three comparable groups.
+
+#### Comparing complete matrices
+
+For each repetition, average end-to-end latency within each request kind.
+Reduce each kind across repetitions using the declared mean or median to
+obtain its latency in milliseconds, recorded in `measurements.s4_e2e_ms`.
+Every kind has equal weight. For text, the twelve S requests and the two
+H2 requests each account for one seventh of the score as groups. For media,
+declare one cap each for `I`, `I+`, `U`, `U+`, `V` and `V+`.
+
+The ranked value is `1000 / geometric_mean(latencies_ms)`, in inverse seconds.
+Its ratio to a reference equals the geometric mean of the per-kind ratios
+`reference_ms / candidate_ms`. The ratio is independent of the number of
+requests per kind. Actual throughput and SLO goodput remain separate metrics.
+Use the same rate and unit when preparing target calibration. An improvement
+of 3% requires at least 1.03 times the reference rate.
+
+The performance assessment reports `parent_speedup`, `initial_speedup` and
+`buckets` for the available references. For each kind, the latency increase
+against each applicable reference must be at most its `bucket_regression_pct`.
+A breach fails the performance gate even when the aggregate gain is sufficient.
+Missing or nonpositive latencies cannot yield a score. A matrix using another
+explicit primary objective retains that objective's units and ranking.
+
+#### Trusted client
+
+Call `measure(result_path, send)` from `inferrsi.harness.executor.serving.s4`
+once per measurement command. The client runs in the retained protocol
+directory. Its thread-safe `send(request, top_k, emit)` function makes one
+physical request and verifies its response identity. Use `request.ordinal`
+(one-based), `group`, `kind`, `input_tokens`, `prefix_tokens`, `output_tokens`
+and `media` to select the frozen input and generation budget. Keep selection
+private. Never transmit the ledger, context or sample membership to the model.
+
+* Call `emit(token_id, top)` for every committed step. Supply the same K (5 or
+  20) on **every** request. Each `top` is a list of K distinct
+  `[token_id, natural_log_probability]` pairs from a full-vocabulary normalized
+  distribution with no rank-changing processors. A task that cannot afford
+  this can freeze `top_k=0` with a nonempty `token_only_reason`, omit all TV
+  and mass options and call `emit(token_id)`.
+  Structure and numerical validity are checked on every request. An unselected
+  request retains only an anomaly marker if needed. The built-in gate treats
+  nonfinite probabilities as violations and malformed projections as invalid
+  evidence. Under a business quality command, missing projections are diagnostic
+  and the business score remains authoritative.
+* Return the verified service `binding`, unique physical `request_id`,
+  measured `input_tokens` and actual `top_k`. Supply `cached_tokens` for M/P,
+  `chunks` for X (at least two), `kv_tokens` for H and `overlap_steps` for D
+  (at least four concurrent decode steps). Media requires the consumed
+  `media` descriptor, positive `media_tokens` and matched `media_owner` ordinal.
+  Return the ordinary `box_request` receipt when the Box protocol requires it.
+  Obtain these facts from trusted telemetry. Planned shapes alone cannot
+  establish execution.
+* Each `.private/s4/<attempt-path>/execution/measure-NNN/s4.json` binds
+  a repetition to the service run,
+  reference and policy. It retains output only for the private stratified set
+  chosen during the initial measurement. Repetitions and candidates reuse that
+  set within the reference epoch. Treat these files as private task evidence.
+  Settlement replays them against the reported summary and metrics. Completed
+  raw measurements remain available when the probability bounds are inconclusive.
+
+Matrix clients run from the retained protocol with a private context. Local
+candidate commands and their descendants, including Box service processes,
+require Linux Landlock ABI 2 or later on x86-64 or AArch64. The kernel and
+container must permit the Landlock calls. A failed isolation setup prevents
+execution. Keep the protocol under task-owner control. The file restriction
+protects the private measurement directory and does not sandbox an entire
+untrusted workload.
+
+#### Decisions and replay
+
+`configure` creates an explicit read-only quality command only when both the
+quality definition and command are absent. Each repetition must meet coverage
+and have zero violations. Existing business quality commands retain their
+authority. Their independent S4 diagnostics run even if the normal performance
+gate skips the business score. The built-in gate issues zero inference requests.
+
+The built-in gate also scores a completed matrix when the performance gate
+fails. This preserves evidence of a separately confirmed quality violation.
+Each sequence contributes at most one first divergence. Compare probabilities
+through that position and keep checking greedy self-consistency thereafter.
+A first difference on the final token preserves full history coverage.
+For each missing ID, bound its probability by the smaller of remaining mass
+and the Kth probability. Sum positive excesses in each direction and take the
+larger sum as the lower bound on total variation. The upper bound is one minus
+the shared visible mass. Test the pointwise lower bound, the difference in
+visible mass and per-bucket means for first and subsequent steps separately.
+Allow four units in the last place at 1.0 for rounding in these comparisons.
+`require_full_tv=true` also requires the upper bound to certify the point cap.
+Unresolved intervals without a confirmed failure yield `INCONCLUSIVE`.
+
+Performance signals are observation-only under both stop settings. The
+first qualifying bound is retained in `s4.performance_observation`. It cannot
+interrupt dispatch, skip a repetition, settle the round or influence ranking.
+Only a complete formal measurement can fail the performance gate. The
+observation remains available if a later precision violation interrupts the run.
+
+Performance checks wait for all planned terminal IDs 1–12 or 1–16, in any arrival order.
+Only `phase="A"` permits three comparable text cohorts. Use B or C for later
+effects. Each of the last three groups must regress strictly beyond its noise
+allowance plus `regression_pct` on mean E2E or fixed-period goodput.
+For the geometric mean rate, unobserved kinds have no positive latency floor.
+Record an observation only when a per-kind latency cap against the parent
+would still be exceeded with all remaining work assigned zero latency.
+For direct E2E or goodput objectives, every gain must be unreachable after
+including previous repetitions, the optimistic bound for this one and ideal
+future repetitions under the declared mean or median. Unsupported bounds
+produce no observation.
+
+For precision, `stop="observe"` records a trigger and continues. With
+`stop="enforce"`, only a confirmed precision violation can stop dispatch
+during generation in standalone candidates and audited hot Box rounds using
+the built-in gate. Mean violations use the largest possible final sample
+denominator. Business quality scripts, reference runs, staged evaluations,
+resident cold enrollment and finals retain their full schedules.
+
+On interruption the client drains dispatched work. Harness checks the stop
+acknowledgement and each measurement client's working directory, result path,
+exit status and cleanup. It records `s4_early_stop` and omits formal
+performance and quality scores. The attempt cannot become a parent or
+advance the stagnation counter. A fully completed last repetition settles
+normally. Deadlines remain infrastructure limits and never count as receipts.
+
+For hot Box rounds the stop applies only to the measurement client. The
+executor closes the stage after draining the requests already sent. Managed
+Box checks their identities. Native HTTP Box requires the admitted and
+completed counts and any available metrics delta to equal the drained count
+exactly, with zero failed or in-flight requests. A mismatch leaves the
+attempt inconclusive. The usual Box handoff restores the parent
+and keeps the service available for the next candidate. Replay checks the
+removed patch, restored stack, service identity and owner PID. The read-only
+quality command needs no Box request window.
+
+When mandatory S0 or S2 evidence is outstanding, a failed performance gate
+alone leaves the logical round open for retry. A confirmed quality violation can
+reject the candidate. See [task checks](candidate-static-check.md#s2-routing)
+for mixed changes.
+
 ## Lifecycle
 
 Use `session start project --help` for shared budget/input arguments. In service mode
@@ -206,6 +484,8 @@ samples enter the aggregates.
 | Failed | Skipped | FAIL | Attempt when configured |
 | Passed | Passed | PASS | Attempt when configured |
 | Passed | Failed | FAIL | Skipped |
+| Failed on the complete S4 matrix | Built-in check completed | FAIL | Subject to quality and profile policy |
+| Interrupted by a verified S4 precision violation | Confirmed violation | FAIL | Skipped |
 | Missing, invalid or interrupted | Skipped | INCONCLUSIVE | Skipped |
 | Passed | Missing, invalid or interrupted | INCONCLUSIVE | Skipped |
 
@@ -292,6 +572,123 @@ pre-campaign baseline (`hbm_baseline_kind == "pre_campaign"`) before running on
 an independent cold service. vLLM-Omni is not part of this Zygote path. Zygote
 cleanup receipts (`zygote/cleanup-receipt.json`) gate `DeviceLease` quarantine
 release on teardown, retirement, and `session recover`.
+
+### Single-node prefill and decode screening
+
+Use this experimental path only for a dedicated pair of Ascend services on
+one host. It runs one prefill (P) and one decode (D) instance, both eager,
+with DP, PP and context parallelism set to one. Each role owns its own
+tensor-parallel workers. The result is **search_only**. Keep formal
+`round` qualification separate and run `final` from a fresh cold start.
+
+The runtime needs the [Mooncake pull receipt interface](https://github.com/vllm-project/vllm-ascend/pull/26592)
+on both roles, including the scheduler cache-manager binding. Check the
+runtime source in the image before starting. A model-compatible image alone
+does not establish this capability. A missing capability, an ambiguous
+worker binding or a failed preflight rejects the pair. The normal single
+service continues to reject KV transfer.
+
+Before freezing the evaluation settings, enroll the **complete** set of
+editable worker modules and explicit Python targets. Replace the illustrative
+module, device IDs, ports, model and prompt below with the authorized values.
+Use a prompt long enough to transfer at least one real block, deterministic
+sampling and a stage timeout that covers both service launches. The local
+profile is part of the existing service configuration.
+
+```json
+{
+  "box_enrollment_mode": "ad_hoc_local_search_only",
+  "box_local_spec": {
+    "device": "local-pair",
+    "participant": "pd",
+    "adapter": "native_vllm_serve",
+    "modules": [
+      {
+        "module": "vllm_ascend.example",
+        "module_path": "vllm_ascend/example.py",
+        "role": "worker",
+        "targets": ["forward"]
+      }
+    ],
+    "reset_items": ["requests", "prefix_cache", "connector"],
+    "workload": "generate",
+    "workload_input": {
+      "prompt": "<fixed-probe-prompt>",
+      "sampling_params": {"temperature": 0, "max_tokens": 2},
+      "witness_policy": "all_ranks"
+    },
+    "warmup_requests": 1,
+    "native_serve": {
+      "backend": "vllm_ascend",
+      "model": "<local-model-directory>",
+      "engine_args": {"enforce_eager": true, "enable_expert_parallel": true},
+      "pd": {
+        "kv_lease_duration": 120,
+        "prefill": {"devices": [0, 1], "kv_port": 33610},
+        "decode": {"devices": [2, 3], "kv_port": 33630, "prefix_caching": false}
+      }
+    }
+  }
+}
+```
+
+The device lists must be disjoint and together match the host allocation
+after mapping runtime indices to physical devices. Set
+`INFERRSI_BOX_LEASE_DIR` to the shared absolute lease directory. The executor
+locks each device before launching either process, derives each role's TP
+from its list and supplies the Mooncake pull configuration. Each role may
+specify its own `env` entries beginning with `HCCL_`, for example separate
+socket port ranges. Leave visibility to the allocator. Disable decode
+prefix caching for repeated prompts that would otherwise skip the READ.
+Do not use graph recapture, speculative decode, persistent services,
+Zygote or a registered round profile for this path.
+
+By default each device must return to its pre-launch HBM reading. If idle
+driver memory fluctuates, sample `npu-smi info` repeatedly on the initialized
+host with no running device processes. Record the observed upper bound per
+device in the acceptance issue before the run. The optional
+`pd.idle_hbm_mb` maps every physical device ID (as a string) to that fixed
+integer bound in MB. In this mode, both before launch and after cleanup,
+each device must be within its bound and the same snapshot must explicitly
+report no running processes on it. A missing process table blocks reuse.
+Keep the bounds fixed across cold and hot runs. Inspect `baseline_hbm_mb`,
+`limit_hbm_mb`, `last_hbm_mb` and `idle_verified` in each role's resource receipt.
+
+After the independent baseline and diagnosis, run the
+`session screen-candidates` command above. Only the loopback proxy receives
+inference traffic. Use one completion or chat completion per request and
+let the proxy assign request IDs and transfer parameters. The private
+service sockets and development routes stay under executor control.
+
+- The full checkout diff and worker bindings determine which roles prepare
+  the edit. Shared bindings require both roles. An unchanged role reattests
+  its original bindings. Check `install.details.participants` for
+  `<side>/workers/rank<dp>:<tp>`, activation and `abstain`.
+- Admission closes before a mutation. An already admitted request retains
+  both legs through the end of its response. The controller waits for D,
+  then P, with `clear_cache=false` and an explicit
+  `/reset_prefix_cache?reset_external=true`. Every reset needs a fresh
+  scheduler receipt, including release of the producer blocks. A successful
+  HTTP response alone cannot authorize a commit.
+- Both commit receipts must arrive before finalization. Inspect
+  `pd_processes`, `pd_group`, `drain`, `phase_seconds` and the probe's
+  `kv_handoff_witness`. A probe needs a matching transfer and positive
+  READ bytes on each decode rank, successful consumption and execution of
+  the changed code. A failed probe gets no score. The parent must recover
+  its original bindings and output before the next candidate.
+- An expired lease, missing commit receipt or uncertain restoration isolates
+  the pair. A failed cleanup leaves the entire device set quarantined.
+  Inspect `pd_cleanup` for both process domains, sockets, port release and
+  HBM recovery. Follow [failure and recovery](#failure-and-recovery)
+  before reusing any device.
+
+For device qualification, record the exact image, driver, connector and
+source revisions, weights, topology, inputs and sampling in the authorized
+acceptance record. Compare each hot P-only, D-only and shared change
+against its own cold pair, and each restored parent against its cold
+parent. Retain token IDs, execution and transfer witnesses, process
+continuity, phase times and failure cleanup. Missing evidence leaves device
+qualification `INCONCLUSIVE`.
 
 ## Native managed rounds
 

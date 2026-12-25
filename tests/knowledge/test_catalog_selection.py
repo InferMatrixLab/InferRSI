@@ -1129,6 +1129,122 @@ def test_linked_procedure_declared_closure_not_optional_navigation(catalog):
     assert context is None and omission["reason"] == "context_limit"
 
 
+@pytest.mark.parametrize("prefix", ["", "dir/"])
+def test_reference_context_root_and_nested_skill_parity(catalog, prefix):
+    from inferrsi.knowledge.knowledge_operations import Bundle
+
+    skill_path = f"{prefix}SKILL.md"
+    in_bundle_ref = "dir/../shared/x.md" if not prefix else "../shared/x.md"
+    in_bundle_root = "dir/../x.md" if not prefix else "../x.md"
+    original = catalog._reader().read("checkout:alpha")
+    content = {
+        skill_path: b"---\nname: target\ndescription: test\n---\nProcedure body\n",
+        f"{prefix}metadata.json": json.dumps(
+            {
+                "references": ["refs/guide.md", in_bundle_ref],
+                "provenance_readsets": [in_bundle_root],
+            }
+        ).encode(),
+        f"{prefix}sibling.md": b"sibling",
+        f"{prefix}refs/guide.md": b"guide",
+        f"{prefix}refs/NOTICE.txt": b"refs notice",
+        "shared/x.md": b"shared",
+        "x.md": b"root x",
+        "NOTICE.txt": b"root notice",
+        "LICENSE": b"root license",
+        "unrelated/secret.md": b"secret",
+        "other_skill/notes.md": b"other",
+        "other_skill/NOTICE.txt": b"other notice",
+    }
+    bundle = Bundle(
+        {**original.metadata, "entrypoint": skill_path, "required_resources": [skill_path]},
+        content,
+        {},
+    )
+
+    class Reader:
+        def read(self, ref, revision):
+            assert revision == bundle.revision
+            return bundle
+
+    context, omission = catalog._reference_context(
+        Reader(), "checkout:alpha", skill_path, bundle.revision, 10000
+    )
+    assert omission is None
+    paths = {resource["path"] for resource in context["resources"]}
+    assert len(context["resources"]) == len(paths)
+    assert paths == {
+        skill_path,
+        f"{prefix}metadata.json",
+        f"{prefix}sibling.md",
+        f"{prefix}refs/guide.md",
+        f"{prefix}refs/NOTICE.txt",
+        "shared/x.md",
+        "x.md",
+        "NOTICE.txt",
+        "LICENSE",
+    }
+    assert "unrelated/secret.md" not in paths
+    assert "other_skill/notes.md" not in paths
+    assert "other_skill/NOTICE.txt" not in paths
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["references", "provenance_readsets", "sources.third_party_notices"],
+)
+@pytest.mark.parametrize(
+    ("prefix", "bad_ref"),
+    [
+        ("", "/refs/guide.md"),
+        ("", "../escape.md"),
+        ("", ".."),
+        ("", r"refs\guide.md"),
+        ("", "missing.md"),
+        ("dir/", "/refs/guide.md"),
+        ("dir/", "../../escape.md"),
+        ("dir/", "../.."),
+        ("dir/", r"refs\guide.md"),
+        ("dir/", "missing.md"),
+    ],
+)
+def test_reference_context_rejects_invalid_declared_paths(catalog, field, prefix, bad_ref):
+    from inferrsi.knowledge.knowledge_operations import Bundle
+
+    skill_path = f"{prefix}SKILL.md"
+    original = catalog._reader().read("checkout:alpha")
+    if field == "sources.third_party_notices":
+        metadata = {"sources": [{"type": "unknown", "third_party_notices": bad_ref}]}
+    else:
+        metadata = {field: [bad_ref]}
+    content = {
+        skill_path: b"---\nname: target\ndescription: test\n---\nProcedure body\n",
+        f"{prefix}metadata.json": json.dumps(metadata).encode(),
+        "refs/guide.md": b"root guide",
+        "dir/refs/guide.md": b"nested guide",
+    }
+    bundle = Bundle(
+        {**original.metadata, "entrypoint": skill_path, "required_resources": [skill_path]},
+        content,
+        {},
+    )
+
+    class Reader:
+        def read(self, ref, revision):
+            assert revision == bundle.revision
+            return bundle
+
+    context, omission = catalog._reference_context(
+        Reader(), "checkout:alpha", skill_path, bundle.revision, 10000
+    )
+    assert context is None
+    assert omission == {
+        "ref": "checkout:alpha",
+        "path": bad_ref,
+        "reason": "required_resource_unavailable",
+    }
+
+
 def test_missing_optional_parser_keeps_visible_unreadable_cards(catalog, monkeypatch):
     from inferrsi.knowledge._knowledge_errors import MissingSkillsExtra
     from inferrsi.knowledge.knowledge_operations import KnowledgeReader

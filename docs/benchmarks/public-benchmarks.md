@@ -3,6 +3,268 @@
 InferRSI can run tasks from a public benchmark suite and score them with that
 suite's own grader. Select [OpenRSI-AI-Infra-Bench](#openrsi-ai-infra-bench)
 with `--suite openrsi` or omit `--suite` for the default, Φ-Bench.
+Use [RSIBench-Infra Lite](#rsibench-infra-lite) for discovery, offline previews,
+saved trials and explicitly authorized Codex runs.
+
+## RSIBench-Infra Lite
+
+Use a trusted checkout of the [supported upstream revision](https://github.com/GenSI-THUAIR/RSIBench-Infra/tree/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f)
+outside the InferRSI source and knowledge directories. Run these commands in a
+private working directory. Listing needs Git and InferRSI only.
+
+```bash
+git -c core.autocrlf=false clone https://github.com/GenSI-THUAIR/RSIBench-Infra.git lite
+git -C lite checkout --detach bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f
+inferrsi benchmarks external list --suite rsibench-infra --root lite
+```
+
+Check `upstream_revision`, `pinned_revision` and `revision_match` alongside the exit code.
+An unknown or mismatched revision, dirty checkout or unexpected task set exits
+nonzero. The five task records separate declared resources from the Modal
+preset's overrides. The Serve allocation alone does not describe the whole job.
+
+### Preview a single task
+
+Prepare the trusted upstream dependencies separately with Python 3.12 or 3.13
+and `(cd lite && uv sync --frozen --extra modal)`. The compiler needs Linux,
+Bash and permission to create user and network namespaces with `unshare`.
+No cloud login, model weights, GPU or API keys are needed. Use a new output
+directory each time.
+
+```bash
+inferrsi benchmarks external run --suite rsibench-infra --root lite \
+  --task infer-qwen3p8-27b --mode oracle --print-config --output preview-oracle
+inferrsi benchmarks external run --suite rsibench-infra --root lite \
+  --task infer-qwen3p8-27b --mode agent --agent codex --model example/placeholder \
+  --print-config --output preview-agent
+```
+
+The placeholder model is for checking command construction. Both previews require
+`--print-config`. The adapter rejects `selfcheck`, executor options and other
+suites' flags. It compiles the upstream preset in a private temporary copy with
+an empty home, a minimal environment and no external network. A failed namespace
+launch stops the preview. Only selected metadata goes into `<output>/preview.json`
+with `formal=false`. The upstream configuration can say `score` even though no
+job ran. Keep snapshots, solutions, trajectories and raw output outside knowledge
+imports and release packages.
+
+### Inspect an existing trial with Python
+
+Use the revision recorded when the trial was produced. The reader checks the
+task in `config.json`, reads the official `verifier/reward.json` and checks the
+compressed OCI layer against `artifacts/patch-metadata.json`. It uses the
+`steps/optimize/` directories together when Harbor has relocated the step.
+
+```python
+from pathlib import Path
+from inferrsi.benchmark.external.rsibench_infra import read_result
+
+report = read_result(
+    Path("retained-trial"), "infer-qwen3p8-27b",
+    upstream_revision="<recorded-suite-revision>", returncode=0,
+)
+```
+
+Pass the actual process exit code when available. Keep the trial intact for
+audit. The reader returns relative file references and retains `diff_id`
+separately from the verified compressed digest. An explicit zero can be
+`graded` even after a veto. An undefined SOL stays null with the upstream
+validity flag and reason. Smoke, calibration or missing compliance evidence
+is `ungraded`. Missing or contradictory artifacts yield `invalid_result`.
+Process and infrastructure failures take precedence as `runner_failed`.
+Offline inspection never authorizes a formal performance claim.
+
+### Authorize one Codex score trial
+
+**Billable**. Follow the [scope and acceptance criteria](https://github.com/InferMatrixLab/InferRSI/issues/1750).
+The first acceptance task is `infer-qwen3p8-27b`. The other four tasks use the
+same offline checks. Each live request selects exactly one task. The official
+source task pins a starting image, a model, frozen data and a baseline. The
+agent submits a filesystem layer containing the engine edits and `launch.sh`.
+The official verifier applies the layer to a fresh service and runs the checks.
+
+The [upstream running guide](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/docs/running.md)
+requires an authenticated Modal workspace with permission to prepare model
+and data volumes and run the task's sandboxes. Use the task's model revision
+and verify the dataset against its `runtimes/open-lite-data.json` manifest.
+Agent runs need separate model provider access. Configure the compliance
+judge endpoint and credentials through `GRM_JUDGE_BASE_URL` and
+`GRM_JUDGE_API_KEY` in the authorized runner. Never pass secrets to the preview.
+Use the supported suite environment above and a trusted, built Codex plugin
+with its published Knowledge generation and support for `read --task task-performance`.
+Preflight exercises that entry in a separate empty home with networking disabled.
+
+1. Record the approver, execution environment, model and judge, permitted egress
+   and service exposure, GPU resources, spending limits, timeout, cleanup and retry
+   policy on the acceptance issue. Include preparation, storage and provider costs.
+   Verify the model and data volumes, baseline and SOL reference. Configure provider
+   limits before issuing approval. The default preset allocates one H200 for each
+   of Agent, Benchmark and Serve. A local accelerator smoke test cannot replace it.
+2. The runner operator supplies a private, one-use approval file via the absolute
+   path in `INFERRSI_RSIBENCH_APPROVAL`. Keep the directory outside the checkout,
+   writable only by the trusted control account. Use the following non-secret
+   fields. Obtain the digest with
+   `inferrsi.apps.workflows.rsibench_live.plugin_digest(Path(plugin))`.
+   The operator attests that the linked decision and provider limits apply.
+   The CLI checks this local record offline. It cannot authorize expenditures,
+   verify a GitHub decision or enforce a monetary cap itself.
+
+   ```json
+   {
+     "decision": "<public-issue-comment-permalink>",
+     "task": "infer-qwen3p8-27b",
+     "model": "<approved-model-id>",
+     "upstream_revision": "<supported-suite-commit>",
+     "plugin_sha256": "<approved-plugin-digest>",
+     "timeout_sec": "<replace with approved positive integer>",
+     "inputs_and_budget_verified": true
+   }
+   ```
+
+3. Inject `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `OPENAI_API_KEY` and the two
+   dedicated judge variables at runtime. Use separate Agent and GRM credentials.
+   Optional settings are `OPENAI_BASE_URL`, `REWARDKIT_JUDGE` and
+   `GRM_JUDGE_MODEL_METADATA`. Run only on the approved Linux controller.
+
+   ```bash
+   inferrsi benchmarks external run --suite rsibench-infra --root lite \
+     --task infer-qwen3p8-27b --mode agent --agent codex --model "$AGENT_MODEL" \
+     --inferrsi-plugin "$BUILT_PLUGIN" --live --output "$NEW_PRIVATE_OUTPUT"
+   ```
+
+`--live` and `--print-config` are mutually exclusive. Omitting both stops before
+dispatch. An exclusive `.claimed` marker next to the approval prevents reusing
+it. A timeout, interruption or unknown outcome consumes the request. Inspect
+`private/job.json`, Harbor logs and the provider console, stop remaining owned
+resources and reconcile actual charges before requesting a new approval.
+Local process cleanup and a Serve terminal record alone cannot establish full
+cloud cleanup. Record cleanup and costs for every attempt on the issue.
+
+### Recheck the evidence
+
+Keep the entire output private. Harbor debug logs may expose environment
+values, so the worker disables debug logging and discards raw console output.
+The controller writes a selected report in
+`result.json`. A zero exit means `trial_checks_passed=true` for one trial.
+The link between the call and the submitted change still needs human review.
+The control directory contains selected request fields in
+`private/request.json`, a compiled suite, the Harbor job, and a separate
+`private/receipt.json` and `private/inferrsi/calls.jsonl`. Preserve a trusted
+copy of the receipt outside the trial at collection time. Hash comparisons
+cannot detect replacement of both the evidence and the trusted receipt.
+
+```python
+from pathlib import Path
+from inferrsi.benchmark.external.rsibench_trial import summarize
+
+rows = summarize([Path("private-output-a"), Path("private-output-b")])
+```
+
+Check `trial_checks_passed` separately from the upstream grade. Before the job
+starts, the controller takes `accuracy_rule` from the compiled scoring
+configuration after applying the Modal overlay. It retains only `center`,
+`tolerance` and `comparison` in the private job record and subsequent receipt.
+Only an omitted comparison [defaults to `two_sided`](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/infer_verifier.py#L323-L328).
+An explicit JSON `null` is invalid. An unusable gate leaves a null rule
+without changing dispatch. [Video calibration](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/harbor_envs/modal/video_calibration.py#L5-L18)
+can change the gate's reference data and source while preserving the rule.
+
+For a graded trial, Benchmark checks that the accuracy in `gate-result.json`,
+`benchmark-summary.json` and `reward.json` agrees and is a number in [0, 1].
+Keep the original JSON precision. The upstream driver [reads the saved summary](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/infer_verifier.py#L1129-L1142)
+for scoring. Rounding a displayed value can change a decision at a limit.
+Benchmark replays the [pinned verifier](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/infer_verifier.py#L239-L245)
+using `accuracy >= center - tolerance` for `lower_bound` and
+`abs(accuracy - center) <= tolerance` for `two_sided`. A genuine veto can
+still yield a verified zero.
+
+On an otherwise complete trial, an older receipt without the rule yields
+`missing_accuracy_rule`, an unusable rule yields `invalid_accuracy_rule`,
+and a contradictory `accuracy_within_tolerance` yields `accuracy_gate_mismatch`.
+Each retains the upstream status, reason and scores with `receipts_verified`
+and `trial_checks_passed` both false. Keep the original receipt unchanged.
+Today's task files cannot establish which rule was in effect for an older run.
+
+For a receipt with `full_window_sec`, keep the original `performance.window`
+inside `verifier/benchmark-summary.json`. The scalar copy in `performance.raw`
+omits the counter validity flag and request counts. The
+[pinned verifier](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/infer_verifier.py#L263-L272)
+requires a positive duration of at most 3,600 seconds. The
+[window checks](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/clean_benchmark.py#L117-L174)
+allow one microsecond of absolute error in elapsed time. A clean deadline
+can include one partially served request. It counts as attempted. A
+completed window must finish every selected request.
+
+The [producer's projection](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/clean_benchmark.py#L175-L202)
+sets `output_throughput` to the exact quotient of received output tokens
+and elapsed seconds. Only the raw `output_tps` comparison uses relative
+and absolute tolerances of 1e-9. Replay checks the six request counts,
+success rate, prompt limit, arrival mode, request rate and protocol for
+internal consistency. The receipt independently pins the duration.
+
+Existing measurement, cleanup and accuracy errors take precedence.
+A missing or null embedded window yields `missing_window_evidence`.
+An invalid duration, malformed counters or a disagreement with the
+projection yields `window_mismatch`. Both leave the grade
+and scores visible with both verification flags false. This applies to
+older full-window trials too. Separate diagnostic files cannot replace
+the embedded record. Trials without a full-duration requirement retain
+their existing checks.
+
+Read the original trial on the same filesystem. If you also supply a restored
+copy, the [A7 rule](https://github.com/InferMatrixLab/InferRSI/issues/1750)
+counts the trial once. The summary checks each distinct resolved directory's
+request, controller result and receipt before opening any trial. A failed
+controller or unreadable control record keeps its own failure row. Otherwise,
+nonblank string `job_id` and `trial_id` values in the receipt identify a trial,
+even if its call log is missing. The first occurrence of each pair of IDs
+determines its row position.
+
+- Different receipts for one pair yield `conflicting_receipts` before any trial
+  files are opened for that pair. JSON key order and whitespace do not matter.
+  Preserve the value types when copying receipts. Changing an integer `1` to
+  `1.0` or `true` in one copy creates a receipt conflict.
+- With matching receipts, the reader checks each copy against its own request
+  and evidence. Identical results retain the original row, including a verified
+  zero or an ungraded result. If both copies lack the call log, they yield
+  one `unreadable_run` row without a score. If one copy passes and the other
+  lacks the log, their results differ and the group yields `conflicting_evidence`.
+  Each directory costs at most one recheck. The first disagreement ends the group.
+
+Both conflicts return one `invalid_result` with only the IDs, reason, status
+and unverified flags. No score survives. Check the original records against
+the separately retained receipt before relying on that trial. Rechecking
+never dispatches a new job or grants a formal score.
+
+The controller sets `receipts_verified=true` after checking the same trial's
+call, submission, deployment and score records. In a later trajectory step,
+Codex must use `apply_patch` to add or update an absolute engine path listed in
+both the collected changes and the applied layer. A successful patch in the
+same step as the read cannot establish ordering. Shell-only edits or an unrelated
+patch leave `trial_checks_passed=false` and the raw grade intact.
+
+Even with a matching edit, `optimization_attribution` remains `pending_review`.
+Open `call_location.trajectory_file`. Use the zero-based `step_index` and
+`tool_index` in `call_location` and `change_location` to compare the guidance
+with the edit. Look up `change_location.changed_file_index` in `changed_files`
+in `metadata_file` and inspect the actual diff in `layer_file`. Record the call ID, the
+recommendation, the bottleneck and the specific change on the acceptance issue.
+A successful read followed by an unrelated edit cannot satisfy A3. An agent's
+explanation alone cannot establish attribution.
+
+An unchanged `launch.sh` supplied by the task does not count as an engine edit.
+The controller hashes the decompressed tar stream without extracting the layer
+and applies the size limits from the upstream collector. The verifier must
+have applied the same compressed and uncompressed
+digests. Only a completed measurement with an explicit accuracy, rollout or
+compliance veto can count as a valid zero for this integration. Both reward
+and computed SOL must be zero. Missing judge evidence, a service deployment
+failure or a shortened run cannot satisfy the acceptance criteria.
+
+Preserve the raw grade even if trial checks fail. The evidence verdict remains
+`INCONCLUSIVE` pending human acceptance. Never import raw outputs into Knowledge,
+wheel inputs or plugins. Publish only reviewed, redacted evidence. No live
+execution is part of default CI.
 
 ## Φ-Bench
 

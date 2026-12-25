@@ -1,33 +1,47 @@
-# Offline optimization dashboard
+# Case Trace Dashboard
 
-For existing Ascend experiments, see [external optimization records](dashboard/dashboard-external-records.md)
-to connect protocol-specific measurements, verdicts and events without fabricating a harness run.
+Choose a **Case** at the top of the page to review its attempts and controls.
+The same selection opens Search Path when decisions are recorded, Task Profile
+when timing data is available, and request details when the profile includes
+request spans. You can review a decision even if no timing was captured.
 
+## Automatic Search Path
 
-The dashboard renders a recorded InferRSI run or an explicitly assembled
-campaign as a single HTML file. It needs no web service or external assets.
-It is a read-only view of recorded data; generating it does not run an
-experiment, capture an agent, validate performance, or accept a campaign.
+After a managed project or benchmark starts, open the local
+`<session>/trace/dashboard.html` printed by the CLI. Reload the file after a
+round to see new decisions. The CLI prints the path again at finalization.
+No server or upload is required.
+
+Use **Search Path** to follow a query to the Skill revision returned by Find.
+Check which material Read delivered, which receipts a submission cited and what
+the evaluator recorded. A hit alone cannot establish use. A selected candidate
+can still fail its independent final evaluation. **Task Profile** shows recorded
+CLI intervals. Gaps between commands remain unknown. Use measured request
+spans to inspect service latency.
+
+The adjacent `trace.json` contains the private review. The separate
+`feedback.json` contains counts only. Review it before sharing. Set
+`INFERRSI_AUTO_TRACE=0` to disable automatic refresh. Existing snapshots and
+the underlying session records remain in place. If a refresh fails, the saved
+view can be stale. See the [trace guide](../trace/README.md) for capture limits.
 
 ## Generate and open
 
-Install InferRSI as described in [quickstart](quickstart.md), then run:
+After [installation](quickstart.md), point the CLI at a run with
+`run.lock.json` or a campaign with `campaign.json`, including a managed
+session. Supply the original directory even if it already has a `trace/`
+subdirectory.
 
 ```sh
 inferrsi dashboard --input <RUN_OR_CAMPAIGN_DIRECTORY> --output <OUTPUT_HTML>
 ```
 
-Omit `--output` to write `dashboard.html` in the input directory. Open the file
-in a browser. Filters and review export work locally. A generated snapshot does
-not update as an experiment runs; regenerate it to show new records.
-
-The overview groups candidate/run records by their recorded performance verdict.
-The ring total includes records without a verdict. Expand the overview statistics
-for gain, target gap and missing evidence. The performance chart has its own
-workload and metric filters. When more than two measurement axes are available
-across all workloads, expand **More measurement axes** to see the rest.
-Select a workflow stage and follow **View matching candidates** to its rows.
-Open a candidate or measurement to inspect its run and source evidence.
+Open the self-contained HTML file locally. Omitting `--output` writes
+`dashboard.html` in the input directory. Regenerate the file to update a static
+snapshot. Both this export and the live view open with the Case Trace Dashboard.
+Follow **实验与原始证据 ↓** to the detailed experiment review below it. For a
+single archived attempt, [`--record-ref`](guides/operations.md#inspect-a-fixed-attempt--status---record-ref)
+retains its own fixed-revision report.
 
 ### Live observation
 
@@ -38,13 +52,12 @@ optional read-only server on that machine:
 inferrsi dashboard --input <RUN_OR_CAMPAIGN_DIRECTORY> --live --port 8765
 ```
 
-Open the printed URL in a browser. The page checks for recorded changes about
-every three seconds without reloading and keeps the language, filters, selected
-candidate, expanded details and review text where possible. The header shows
-the last successful check and warns when refresh fails; the last view remains
-visible while it retries. Press Ctrl-C to stop the server. `--translations`
-also works in live mode. Use the original command without `--live` whenever an
-offline HTML snapshot is needed.
+Open the printed URL in a browser. The page checks for changes about every
+three seconds and keeps the selected case and tab when available. The detailed
+review also preserves filters and expanded sections where possible. If a
+refresh fails, the last view remains visible while the page retries. Press
+Ctrl-C to stop the server. The native review also accepts `--translations`
+in live mode.
 
 The server always binds to `127.0.0.1`, with no non-loopback binding option,
 and serves only the dashboard and its view data, not the experiment directory.
@@ -54,12 +67,76 @@ The server has no authentication: other users on the same host can access its
 loopback port. Review recorded context before exposing a forwarded port or
 sharing a snapshot.
 
-Live mode reads the same files as the offline export; it does not start an
-experiment, capture an agent's reasoning, or create records. A running result
-can be incomplete, and concurrently written files do not form a transactional
-snapshot. Benchmark verdicts and metrics appear only once recorded. Context,
-search space and narrative must be captured and updated by the caller during
-the experiment.
+Live mode reads the same records as the static export. Viewing them does not
+launch an experiment, change a verdict or approve a campaign. Files can change
+between reads. A running result can be incomplete. Record alternatives and
+selection reasons as you work so reviewers can distinguish an actual decision
+from a gap in the record.
+
+## Review several cases
+
+From a [development checkout](contributing.md#development), export the
+[case catalog](../trace/README.md) and optionally include a managed session
+or reviewed campaign. Repeat
+`--search-campaign` for additional cases. Choose a new output directory.
+
+```sh
+python -m tools.evidence.trace_view --search-campaign <SESSION_DIRECTORY> --output runs/case-review
+```
+
+Open `runs/case-review/index.html` and switch cases with the same **Case**
+selector. The adjacent `trace.json` contains the review data. Use
+`--task-profile` to add a standalone timing case. The exporter keeps it
+separate from a search even when both share a label or round number.
+
+Each tracked `trace/<case_id>/case.json` declares `schema_version` 1, the
+matching directory ID in `case_id`, a display `name`, a `kind`, an
+`entrypoint` and a list of `artifacts`. File names are relative to the case
+directory. For example, [Qwen-Image A2](../trace/qwen_image/case.json)
+identifies a protocol with an empty artifact list. Listing the protocol
+does not run it or establish a result. The [inventory](../tools/evidence/evidence_inventory.json)
+continues to identify the original bundles under [evidence](../trace/evidence/).
+
+### Read the review data
+
+The root object has `kind` set to `trace_review` and `schema_version` set to
+`2`. Each entry in `cases` follows the [Case Trace v1 schema](../trace/case_trace.schema.json)
+with `kind` set to `case_trace` and a unique `case_id`. This is the shared
+format for managed sessions, native runs, campaigns and checkout exports.
+
+| Field | What to inspect |
+| --- | --- |
+| `cases[].search_path` | Retrievals, recorded alternatives, hypotheses, decisions and explicit citations. A partial search space can omit unrecorded options. |
+| `cases[].profile` | Measured or simulated spans and timing windows for this case. |
+| `cases[].feedback` | Review counts, including gaps and unresolved citations. |
+| `cases[].attempts` | One entry per recorded occurrence. Use `attempt_id` to distinguish retries of the same round or candidate. `controls` holds comparison records separately. |
+
+If a proposal matches multiple evaluations, a run is shared or its ID is
+missing, the dashboard keeps the recorded results as independent rows with
+`phase=evaluation` and `extensions.binding=ambiguous`. Their metrics and verdicts
+stay on those rows. The proposal keeps its decision and is the only destination
+of the corresponding Search Path link. The attempt count includes both the
+proposal and those evaluation rows. Use `coverage.measured_attempts` to count
+rows with measurements.
+
+Missing search, timing and feedback sections are `null`. Check `coverage`,
+`verification` and `verdict` independently. A missing verdict stays unknown.
+The review is marked `allowed_use=review_only` and
+`eligible_for_evolver=false`. Exporting it does not admit cases for training
+or change the original evidence.
+
+## Inspect the native evidence
+
+For existing Ascend experiments, see [external optimization records](dashboard/dashboard-external-records.md)
+to connect protocol-specific measurements, verdicts and events without fabricating a harness run.
+
+The overview groups candidate/run records by their recorded performance verdict.
+The ring total includes records without a verdict. Expand the overview statistics
+for gain, target gap and missing evidence. The performance chart has its own
+workload and metric filters. When more than two measurement axes are available
+across all workloads, expand **More measurement axes** to see the rest.
+Select a workflow stage and follow **View matching candidates** to its rows.
+Open a candidate or measurement to inspect its run and source evidence.
 
 ### Follow one round
 
@@ -131,8 +208,8 @@ command output and message content stay in the original trace.
 
 ### Language
 
-The header switches the offline interface, chart labels and review export between
-English and Chinese. The language choice is saved in browser storage when
+The native evidence header switches its interface, chart labels and review export
+between English and Chinese. The language choice is saved in browser storage when
 available. Filter and candidate selections stay in place when switching.
 
 Recorded narratives are caller-provided text; the dashboard does not send them
@@ -160,10 +237,8 @@ offers the complete original separately. The overlay is supplied and reviewed
 by the caller, not verified by InferRSI; review it for accuracy and sensitive
 content before exporting or sharing. It is embedded in the resulting HTML.
 
-The input can be one existing run directory containing `run.lock.json`, or a
-campaign containing `campaign.json`. Existing runs need no migration. Missing
-events, validation, trace and other evidence are shown explicitly; no missing
-metric is replaced with zero.
+Existing runs need no migration. Missing events, validation, traces and
+metrics stay unknown. The dashboard never fills a missing metric with zero.
 
 ## Campaign integration
 
@@ -243,9 +318,11 @@ A manual campaign creates each search receipt with `find QUERY --session DIR`.
 On a sealed installation this uses the pinned generation. For a Record decision,
 add `--purpose` and any known `--conditions`. Explicit local sources stay separate
 from the sealed catalog. Follow the hit's scoped `read` to retain the selected
-body. For an inventory or assembly of already
-known IDs, use `collect --archive DIR --capture-id ID`. Captures can be imported with a
-rollout or on their own. Each verified capture supplies the recorded request,
+body. For an inventory, use `knowledge read --archive DIR --capture-id ID`.
+To assemble known items, add `--id REF` for each one. With installed Knowledge,
+captures require a local source. Add `--skill-root PATH` for a skill library or
+`--store PATH` for a local store. Captures can be imported with a rollout or on
+their own. Each verified capture supplies the recorded request,
 returned refs, revisions and resource paths. A tool return with the body
 establishes visibility. A later decision citation identifies declared use.
 
@@ -535,12 +612,12 @@ To review the use of a delivered Indexer passage, use its return line as
 resource. Cite the later assistant decision in the same way as for a file.
 
 To include a round in repository evidence, copy the portable file to
-`evidence/<campaign-id>/search/round-1.json`. Retain the campaign-relative
+`trace/evidence/<campaign-id>/search/round-1.json`. Retain the campaign-relative
 paths to cited `knowledge/`, candidate and run artifacts, or document which
 are unavailable in the published bundle. Review the generated text,
 commands and referenced artifacts under the [privacy rules](privacy-security.md).
 The raw Codex rollout stays local. A missing candidate is expected for a
-decision-only exercise. See the [Qwen round archive](../evidence/search-attribution-qwen-s2-b1-20261110/README.md)
+decision-only exercise. See the [Qwen round archive](../trace/evidence/search-attribution-qwen-s2-b1-20261110/README.md)
 for the generated evidence and its interpretation. To follow one material across
 events and then see its reviewed uses, set `record` to the portable JSON:
 
@@ -560,13 +637,14 @@ Use `evidence init --profile-first` for a new profiled campaign, or set
 `"review_layout": "profile_first"` in an existing `campaign.json`.
 To revisit an optimization, pass its original campaign directory to
 `inferrsi dashboard --input`. In both the live page and the offline export,
+follow **实验与原始证据 ↓** to the campaign details.
 **Profile captures** (`#profiles`) opens the request timeline, **Experiment
 trace** (`#trace`) opens the timestamped steps, and **Knowledge trace**
 (`#knowledge-navigation`) opens the retrieval history. Select a capture to see
 its query, returned items and recorded use. The experiment trace includes model
 calls when their boundaries were recorded.
 
-The review opens with absolute candidate measurements grouped by workload, metric, scope
+The profile review groups absolute candidate measurements by workload, metric, scope
 and statistic. The axis follows the observed candidate values. Baseline and target values
 are available in the point evidence. Select a round beside the chart to open that run’s
 changes and measurements. Each profile has separate disclosures for its prior searches
@@ -782,7 +860,7 @@ unrecorded context or reasoning. The runtime does not intercept an unrelated
 agent or prove that a model received a prepared context.
 
 First save the exact assembled context that was prepared for the agent. For
-example, `inferrsi context ... --output <CONTEXT_FILE>` writes the text
+example, `inferrsi knowledge read --format markdown ... --output <CONTEXT_FILE>` writes the text
 produced by that operation; a host agent that combines other material must save
 its own final assembly. Inspect the complete file and the narrative for
 credentials, private values and unrelated material **before** recording. If a
