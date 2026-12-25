@@ -430,15 +430,17 @@ def test_matching_boots_cannot_replace_the_original_pilot(change):
 
 
 @pytest.mark.parametrize("field,value", [
-    ("conditions", None), ("effective_config", None), ("conditions", {}),
-    ("conditions", "text"), ("effective_config", []), ("revision", 1), ("service_id", " "),
+    ("conditions", ...), ("effective_config", ...), ("revision", ...),
+    ("conditions", None), ("effective_config", None), ("revision", None),
+    ("conditions", {}), ("conditions", "text"), ("effective_config", []),
+    ("revision", 1), ("service_id", " "),
 ])
 def test_missing_or_malformed_launch_evidence(field, value):
     plan = calibrate()
     a, b = ({**PILOT, "service_id": s} for s in ("a", "b"))
     first = activation(a, [100] * 3)
     for binding in (a, b):
-        if value is None:
+        if value is ...:
             del binding[field]
         else:
             binding[field] = value
