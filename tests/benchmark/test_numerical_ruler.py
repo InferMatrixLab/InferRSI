@@ -15,6 +15,7 @@ from inferrsi.benchmark.validators.numerical_ruler import (
     TensorArtifact,
     TensorContract,
     _quantile_abs,
+    _round_to_dtype,
     compare_tensors,
     load_tensor,
     measure_sample,
@@ -571,6 +572,162 @@ def test_large_quantile_subsample_and_even_median_json_safety():
     assert even_rep["verdict"] == "FAIL"
     assert all(math.isfinite(v) for v in even_rep["aggregate"]["median"].values())
     assert json.loads(json.dumps(even_rep, allow_nan=False))["verdict"] == "FAIL"
+
+
+def test_fp8_single_rounding_zero_norm_scaling_and_propagate_precedence(tmp_path):
+    torch = pytest.importorskip("torch")
+    if hasattr(torch, "float8_e4m3fn"):
+        below_mid = 1.0625 - 2.0**-52
+        exact_tie = 1.0625
+        above_mid = 1.0625 + 2.0**-25
+        odd_tie = 1.1875
+        pts = torch.tensor(
+            [below_mid, exact_tie, above_mid, odd_tie, 1000.0, -1000.0], dtype=torch.float64
+        )
+        assert _round_to_dtype(torch, pts, "float8_e4m3fn").tolist() == [
+            1.0,
+            1.0,
+            1.125,
+            1.25,
+            448.0,
+            -448.0,
+        ]
+        fp8_contract = TensorContract(dtype="float8_e4m3fn", shape=(3,), nan_policy="forbid")
+        unit_gate = NumericalRulerGate(
+            matched_controls=GATE.matched_controls,
+            multipliers={name: 1.0 for name in METRICS},
+            bias_sigma=1.0,
+            aggregate_budget_limit=1.0,
+        )
+        r_fp8 = TensorArtifact(
+            torch.tensor([above_mid, 1.0, above_mid], dtype=torch.float64), CONTROL
+        )
+        ref_fp8 = TensorArtifact(
+            torch.tensor([1.125, 1.0, 1.125], dtype=torch.float32).to(torch.float8_e4m3fn),
+            CONTROL,
+        )
+        cand_fp8 = TensorArtifact(
+            torch.tensor([1.0, 1.125, 1.0], dtype=torch.float32).to(torch.float8_e4m3fn),
+            CONTROL,
+        )
+        fp8_res = measure_sample(
+            "fp8_single_round", r_fp8, ref_fp8, cand_fp8, fp8_contract, unit_gate
+        )
+        fp8_rep = summarize(
+            [fp8_res],
+            fp8_contract,
+            unit_gate,
+            dataset=DATASET,
+            retained_evidence=_retained_for([fp8_res]),
+        )
+        assert fp8_rep["verdict"] == "FAIL" and fp8_rep["passed"] is False
+
+    fp64_vec = TensorContract(dtype="float64", shape=(2,), nan_policy="forbid")
+    tight_unit_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={name: 1.0 for name in METRICS},
+        bias_sigma=1.0,
+        aggregate_budget_limit=0.25,
+    )
+    for vec in ([0.0, 0.0], [1e-200, 1e-200]):
+        art = TensorArtifact(torch.tensor(vec, dtype=torch.float64), CONTROL)
+        exact_res = measure_sample("exact_vec", art, art, art, fp64_vec, tight_unit_gate)
+        exact_rep = summarize(
+            [exact_res],
+            fp64_vec,
+            tight_unit_gate,
+            dataset=DATASET,
+            retained_evidence=_retained_for([exact_res]),
+        )
+        assert exact_rep["verdict"] == "PASS" and exact_rep["passed"] is True
+        assert exact_res["metrics"]["norm_ratio"] == 0.0
+
+    z_art = TensorArtifact(torch.tensor([0.0, 0.0], dtype=torch.float64), CONTROL)
+    nz_art = TensorArtifact(torch.tensor([1e-5, 0.0], dtype=torch.float64), CONTROL)
+    tiny_art = TensorArtifact(torch.tensor([1e-200, 1e-200], dtype=torch.float64), CONTROL)
+    nonzero_vs_zero = measure_sample("nz_vs_zero", z_art, z_art, nz_art, fp64_vec, tight_unit_gate)
+    assert nonzero_vs_zero["status"] == "FAIL"
+    tiny_collapse = measure_sample(
+        "tiny_collapse", tiny_art, tiny_art, z_art, fp64_vec, tight_unit_gate
+    )
+    assert (
+        summarize([tiny_collapse], fp64_vec, tight_unit_gate, dataset=DATASET)["verdict"] == "FAIL"
+    )
+
+    prop_1d = TensorContract(dtype="float32", shape=(1,), nan_policy="propagate")
+    r_fin = TensorArtifact(torch.tensor([1.0], dtype=torch.float64), CONTROL)
+    p_bad_ctrl = TensorArtifact(
+        torch.tensor([1.0], dtype=torch.float32), {**CONTROL, "backend": "cuda"}
+    )
+    c_nan = TensorArtifact(torch.tensor([float("nan")], dtype=torch.float32), CONTROL)
+    ms_prop = measure_sample("prop_bad_ref_ctrl", r_fin, p_bad_ctrl, c_nan, prop_1d, GATE)
+    assert ms_prop["status"] == "FAIL"
+    assert ms_prop["reasons"] == [
+        "candidate_nan_contamination: 1 finite active elements became NaN/Inf"
+    ]
+
+    r_pt = tmp_path / "prop_ruler.pt"
+    c_pt = tmp_path / "prop_cand.pt"
+    torch.save(torch.tensor([1.0], dtype=torch.float64), r_pt)
+    torch.save(torch.tensor([float("nan")], dtype=torch.float32), c_pt)
+    r_sha = sha256(r_pt)
+    missing_ref_rep = compare_tensors(
+        [
+            {
+                "id": "missing_ref",
+                "ruler": {"path": r_pt, "control": CONTROL, "sha256": r_sha},
+                "precision_ref": {
+                    "path": tmp_path / "absent_ref.pt",
+                    "control": CONTROL,
+                    "sha256": r_sha,
+                },
+                "candidate": {"path": c_pt, "control": CONTROL},
+            },
+            {
+                "id": "missing_scale",
+                "ruler": {"path": r_pt, "control": CONTROL, "sha256": r_sha},
+                "precision_ref": {
+                    "path": tmp_path / "absent_ref2.pt",
+                    "control": CONTROL,
+                    "sha256": r_sha,
+                },
+                "scale": {
+                    "path": tmp_path / "absent_scale.pt",
+                    "control": CONTROL,
+                    "sha256": r_sha,
+                },
+                "candidate": {"path": c_pt, "control": CONTROL},
+            },
+            {
+                "id": "missing_ruler",
+                "ruler": {
+                    "path": tmp_path / "absent_ruler.pt",
+                    "control": CONTROL,
+                    "sha256": r_sha,
+                },
+                "precision_ref": {
+                    "path": tmp_path / "absent_ref3.pt",
+                    "control": CONTROL,
+                    "sha256": r_sha,
+                },
+                "candidate": {"path": c_pt, "control": CONTROL},
+            },
+        ],
+        prop_1d,
+        GATE,
+        dataset=DATASET,
+    )
+    by_id = {s["id"]: (s["status"], s["reasons"]) for s in missing_ref_rep["samples"]}
+    assert by_id["missing_ref"] == (
+        "FAIL",
+        ["candidate_nan_contamination: 1 finite active elements became NaN/Inf"],
+    )
+    assert by_id["missing_scale"] == (
+        "FAIL",
+        ["candidate_nan_contamination: 1 finite active elements became NaN/Inf"],
+    )
+    assert by_id["missing_ruler"][0] == "INCONCLUSIVE"
+    assert missing_ref_rep["verdict"] == "FAIL"
 
 
 def test_aggregate_limit_and_harness_quality_step_mapping(tmp_path):

@@ -46,6 +46,13 @@ _INF_CAPABLE_DTYPES = frozenset({
     "float16",
     "float8_e5m2",
 })
+_FP8_SATURATE_DTYPES = frozenset({
+    "float8_e4m3fn",
+    "float8_e5m2",
+    "float8_e4m3fnuz",
+    "float8_e5m2fnuz",
+})
+_ROUND_GRIDS: dict[str, tuple] = {}
 _MANTISSA_BITS = {
     "float64": 52,
     "float32": 23,
@@ -419,13 +426,49 @@ def _active_flat64(torch, artifact: TensorArtifact):
     return tensor.to(dtype=torch.float64).reshape(-1)
 
 
-def _round_to_dtype(torch, values64, dtype_name: str):
+def _round_grid(torch, dtype_name: str):
+    cached = _ROUND_GRIDS.get(dtype_name)
+    if cached is not None:
+        return cached
     dt = _torch_dtype(torch, dtype_name)
-    if dt in (torch.float64, torch.float32, torch.float16, torch.bfloat16):
-        return values64.to(dt).to(torch.float64)
-    finfo = torch.finfo(dt)
-    clamped = values64.to(torch.float32).clamp(-finfo.max, finfo.max)
-    return clamped.to(dt).to(torch.float64)
+    if dt.itemsize == 1:
+        codes = torch.arange(256, dtype=torch.uint8)
+        vals = codes.view(dt).to(torch.float64)
+        codes_i = codes.to(torch.int32)
+    else:
+        codes = torch.arange(-32768, 32768, dtype=torch.int16)
+        vals = codes.view(dt).to(torch.float64)
+        codes_i = codes.to(torch.int32) & 0xFFFF
+    keep = torch.isfinite(vals) & ((vals != 0.0) | (codes_i == 0))
+    vals_f = vals[keep]
+    even_f = (codes_i[keep] & 1) == 0
+    order = torch.argsort(vals_f)
+    grid = vals_f[order].contiguous()
+    even = even_f[order].contiguous()
+    overflow = float(grid[-1]) + 0.5 * (float(grid[-1]) - float(grid[-2]))
+    entry = (grid, even, overflow)
+    _ROUND_GRIDS[dtype_name] = entry
+    return entry
+
+
+def _round_to_dtype(torch, values64, dtype_name: str):
+    if dtype_name == "float64":
+        return values64.to(torch.float64)
+    if dtype_name == "float32":
+        return values64.to(torch.float32).to(torch.float64)
+    grid, even, overflow = _round_grid(torch, dtype_name)
+    max_val = float(grid[-1])
+    clipped = values64.clamp(-max_val, max_val)
+    hi = torch.searchsorted(grid, clipped).clamp(0, grid.numel() - 1)
+    lo = (hi - 1).clamp_min(0)
+    a, b = grid[lo], grid[hi]
+    mid = 0.5 * (a + b)
+    tie_pick = torch.where(even[hi], b, a)
+    out = torch.where(clipped < mid, a, torch.where(clipped > mid, b, tie_pick))
+    if dtype_name not in _FP8_SATURATE_DTYPES:
+        out = torch.where(values64 >= overflow, float("inf"), out)
+        out = torch.where(values64 <= -overflow, float("-inf"), out)
+    return torch.where(torch.isnan(values64), values64, out)
 
 
 def _quantile_abs(torch, errors64, q: float) -> float:
@@ -440,18 +483,41 @@ def _quantile_abs(torch, errors64, q: float) -> float:
     return float(torch.quantile(magnitudes, q))
 
 
+def _scaled_l2(torch, vec64) -> float:
+    if vec64.numel() == 0:
+        return 0.0
+    peak = float(vec64.abs().max())
+    if peak == 0.0 or not math.isfinite(peak):
+        return peak
+    return peak * float(torch.linalg.vector_norm(vec64 / peak))
+
+
+def _norm_ratio(torch, y64, ruler64) -> float:
+    if ruler64.numel() == 0:
+        return 0.0
+    peak = max(float(ruler64.abs().max()), float(y64.abs().max()))
+    if peak == 0.0:
+        return 0.0
+    if not math.isfinite(peak):
+        return float("inf")
+    r_norm = float(torch.linalg.vector_norm(ruler64 / peak))
+    y_norm = float(torch.linalg.vector_norm(y64 / peak))
+    if r_norm == 0.0:
+        return 0.0 if y_norm == 0.0 else float("inf")
+    return abs(1.0 - y_norm / r_norm)
+
+
 def _error_metrics(torch, y64, ruler64, scale64) -> dict[str, float]:
     err = y64 - ruler64
     n = max(int(err.numel()), 1)
-    r_norm = float(torch.linalg.vector_norm(ruler64))
-    s_norm = float(torch.linalg.vector_norm(scale64))
-    y_norm = float(torch.linalg.vector_norm(y64))
+    s_norm = _scaled_l2(torch, scale64)
+    e_norm = _scaled_l2(torch, err)
     return {
         "max_abs": float(err.abs().max()) if err.numel() else 0.0,
-        "eta_fro": float(torch.linalg.vector_norm(err)) / max(s_norm, _TINY),
+        "eta_fro": e_norm / max(s_norm, _TINY),
         "p999_abs": _quantile_abs(torch, err, 0.999),
         "signed_bias": float(err.sum().abs()) / n,
-        "norm_ratio": abs(1.0 - y_norm / max(r_norm, _TINY)),
+        "norm_ratio": _norm_ratio(torch, y64, ruler64),
     }
 
 
@@ -460,14 +526,26 @@ def _floor_metrics(torch, ruler64, out_dtype: str, scale64, bias_sigma: float) -
     floor = _error_metrics(torch, rounded64, ruler64, scale64)
     err = rounded64 - ruler64
     n = max(int(err.numel()), 1)
-    std = float(err.std(unbiased=False)) if err.numel() > 1 else 0.0
+    e_peak = float(err.abs().max()) if err.numel() else 0.0
+    if err.numel() > 1 and e_peak > 0.0 and math.isfinite(e_peak):
+        std = e_peak * float((err / e_peak).std(unbiased=False))
+    elif err.numel() > 1:
+        std = float(err.std(unbiased=False))
+    else:
+        std = 0.0
     floor["signed_bias"] = (
         float(err.mean().abs()) + bias_sigma * std / math.sqrt(n) if err.numel() else 0.0
     )
-    rr = float((ruler64 * ruler64).sum())
-    if rr > 0.0 and err.numel():
-        weighted = float(torch.sqrt((ruler64 * ruler64 * err * err).sum()))
-        floor["norm_ratio"] = floor["norm_ratio"] + bias_sigma * weighted / rr
+    r_peak = float(ruler64.abs().max()) if ruler64.numel() else 0.0
+    if r_peak > 0.0 and e_peak > 0.0 and math.isfinite(r_peak) and math.isfinite(e_peak):
+        rn = ruler64 / r_peak
+        en = err / e_peak
+        rr_unit = float((rn * rn).sum())
+        if rr_unit > 0.0:
+            weighted_unit = float(torch.sqrt((rn * rn * en * en).sum()))
+            floor["norm_ratio"] = (
+                floor["norm_ratio"] + bias_sigma * (e_peak / r_peak) * weighted_unit / rr_unit
+            )
     return floor
 
 
@@ -577,6 +655,61 @@ def _check_metamorphic(
     return fail_reasons, inc_reasons, details
 
 
+def _candidate_value_failures(
+    torch,
+    candidate: TensorArtifact,
+    cand64,
+    ruler: TensorArtifact | None,
+    contract: TensorContract,
+    gate: NumericalRulerGate,
+) -> list[str]:
+    cand_fin = torch.isfinite(cand64)
+    if contract.nan_policy == "forbid":
+        if not bool(cand_fin.all()):
+            bad = int((~cand_fin).sum().item())
+            return [f"candidate_nonfinite: {bad} non-finite active elements"]
+        return []
+    if ruler is None:
+        return []
+    cand_slice = (
+        candidate.valid_tokens,
+        candidate.padding_dim if candidate.valid_tokens is not None else 0,
+    )
+    if _reference_contract_errors(ruler, "ruler", candidate.shape_tuple, contract, cand_slice):
+        return []
+    if _check_controls_equal(gate, ruler.control, candidate.control, ""):
+        return []
+    ruler64 = _active_flat64(torch, ruler)
+    if ruler64.numel() == 0:
+        return []
+    ruler_fin = torch.isfinite(ruler64)
+    failures = []
+    extra_nonfin = int((ruler_fin & ~cand_fin).sum().item())
+    if extra_nonfin:
+        failures.append(
+            f"candidate_nan_contamination: {extra_nonfin} finite active elements became NaN/Inf"
+        )
+    ruler_nan = torch.isnan(ruler64)
+    cand_nan = torch.isnan(cand64)
+    swallowed = int((ruler_nan & ~cand_nan).sum().item())
+    if swallowed:
+        failures.append(
+            f"candidate_nan_swallowed: {swallowed} expected NaN active elements were swallowed"
+        )
+    if contract.dtype in _INF_CAPABLE_DTYPES:
+        ruler_pos_inf = ruler64 == float("inf")
+        ruler_neg_inf = ruler64 == float("-inf")
+        inf_mismatch = int(
+            ((ruler_pos_inf & (cand64 != float("inf")))
+             | (ruler_neg_inf & (cand64 != float("-inf")))).sum().item()
+        )
+        if inf_mismatch:
+            failures.append(
+                f"candidate_inf_mismatch: {inf_mismatch} signed infinity elements differed"
+            )
+    return failures
+
+
 def measure_sample(
     sample_id: str,
     ruler: TensorArtifact,
@@ -642,26 +775,19 @@ def measure_sample(
     inc_reasons.extend(ctrl_reasons)
 
     cand64 = _active_flat64(torch, candidate)
-    cand_fin = torch.isfinite(cand64)
-    fail_reasons = []
-    if contract.nan_policy == "forbid" and not bool(cand_fin.all()):
-        bad = int((~cand_fin).sum().item())
-        fail_reasons.append(f"candidate_nonfinite: {bad} non-finite active elements")
-
+    fail_reasons = _candidate_value_failures(torch, candidate, cand64, ruler, contract, gate)
     meta_fails, meta_incs, meta_diag = _check_metamorphic(
         torch, candidate, cand64, metamorphic, contract, gate
     )
     fail_reasons.extend(meta_fails)
+    if fail_reasons:
+        return {**record, "status": "FAIL", "reasons": fail_reasons}
     if inc_reasons:
-        if fail_reasons:
-            return {**record, "status": "FAIL", "reasons": fail_reasons}
         return {**record, "status": "INCONCLUSIVE", "reasons": [*inc_reasons, *meta_incs]}
 
     ruler64 = _active_flat64(torch, ruler)
     ref64 = _active_flat64(torch, precision_ref)
     if ruler64.numel() == 0:
-        if fail_reasons:
-            return {**record, "status": "FAIL", "reasons": fail_reasons}
         return {
             **record,
             "status": "INCONCLUSIVE",
@@ -676,35 +802,8 @@ def measure_sample(
             inc_reasons.append("nonfinite_ruler")
         if not bool(ref_fin.all()):
             inc_reasons.append("nonfinite_precision_ref")
-    else:
-        if not bool(ref_fin[ruler_fin].all()):
-            inc_reasons.append("nonfinite_precision_ref_on_finite_ruler")
-        extra_nonfin = int((ruler_fin & ~cand_fin).sum().item())
-        if extra_nonfin:
-            fail_reasons.append(
-                f"candidate_nan_contamination: {extra_nonfin} finite active elements became NaN/Inf"
-            )
-        ruler_nan = torch.isnan(ruler64)
-        cand_nan = torch.isnan(cand64)
-        swallowed = int((ruler_nan & ~cand_nan).sum().item())
-        if swallowed:
-            fail_reasons.append(
-                f"candidate_nan_swallowed: {swallowed} expected NaN active elements were swallowed"
-            )
-        ruler_pos_inf = ruler64 == float("inf")
-        ruler_neg_inf = ruler64 == float("-inf")
-        if contract.dtype in _INF_CAPABLE_DTYPES:
-            inf_mismatch = int(
-                ((ruler_pos_inf & (cand64 != float("inf")))
-                 | (ruler_neg_inf & (cand64 != float("-inf")))).sum().item()
-            )
-            if inf_mismatch:
-                fail_reasons.append(
-                    f"candidate_inf_mismatch: {inf_mismatch} signed infinity elements differed"
-                )
-
-    if fail_reasons:
-        return {**record, "status": "FAIL", "reasons": fail_reasons}
+    elif not bool(ref_fin[ruler_fin].all()):
+        inc_reasons.append("nonfinite_precision_ref_on_finite_ruler")
 
     finite_count = int(ruler_fin.sum().item())
     if finite_count == 0:
@@ -1205,10 +1304,16 @@ def compare_tensors(
                 import torch
 
                 cand64 = _active_flat64(torch, loaded["candidate"])
-                cand_fin = torch.isfinite(cand64)
-                if contract.nan_policy == "forbid" and not bool(cand_fin.all()):
-                    bad = int((~cand_fin).sum().item())
-                    cand_fails.append(f"candidate_nonfinite: {bad} non-finite active elements")
+                cand_fails.extend(
+                    _candidate_value_failures(
+                        torch,
+                        loaded["candidate"],
+                        cand64,
+                        loaded.get("ruler"),
+                        contract,
+                        gate,
+                    )
+                )
                 meta_fails, _, _ = _check_metamorphic(
                     torch, loaded["candidate"], cand64, loaded_meta, contract, gate
                 )
