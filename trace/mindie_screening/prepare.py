@@ -15,13 +15,12 @@ def predict(case):
     """Bound SDK startup and the complete batch with a single wall-clock timeout."""
     deadline = time.monotonic() + case["budget_seconds"]
     from inferrsi.harness.executor.local_process import execute_command
+    from inferrsi.harness.executor.serving import _mindie_sim
 
-    serving = Path(__file__).resolve().parents[2] / "src/inferrsi/harness/executor/serving"
-    worker = serving / "_mindie_sim.py"
     with tempfile.TemporaryDirectory() as work:
         job = Path(work) / "job.json"
         job.write_text(json.dumps(case), encoding="utf-8")
-        command = (sys.executable, "-I", "-B", str(worker), str(job), "{result}")
+        command = (sys.executable, "-I", "-B", _mindie_sim.__file__, str(job), "{result}")
         env = dict(os.environ, CUDA_VISIBLE_DEVICES="", ASCEND_RT_VISIBLE_DEVICES="")
         run = execute_command(command, Path(work), Path(work) / "simulation", deadline,
                               environment=env, include_cleanup=True)
@@ -46,10 +45,12 @@ def hotspot(report, config, sku):
             or not payload["schema_version"].startswith("mindie-profiler.reconciliation-report/")
             or payload["capture_uri"] != config["trace"]):
         raise ValueError("Profiler report does not match the frozen capture and SKU")
+    occurrence = config.get("occurrence_key")
     rows = [row for row in payload["layer1_ops"] if row["match_status"] == "matched"
-            and config["operator"] in (row["family"], row["obs_kernel_name"])]
+            and config["operator"] in (row["family"], row["obs_kernel_name"])
+            and (occurrence is None or row["occurrence_key"] == occurrence)]
     if len(rows) != 1:
-        raise ValueError("Provide a capture of the single selected operator")
+        raise ValueError("Expected a single selected operator. Specify its occurrence_key.")
     row = rows[0]
     return {"operator": config["operator"], "observed_us": row["obs_duration_us"],
             "predicted_us": row["pred_duration_us"], "trace": config["trace"],
@@ -72,7 +73,7 @@ def prepare(settings, case, *, report=None, cached=None):
             or type(case["reuse"]) is not int or case["reuse"] < 1):
         raise ValueError("Expected an Ascend target, at least one step and positive reuse")
     identity = dict(target, schema=2, conditions=conditions, protocol_id=settings["protocol_id"],
-                    version=version("mindie-agent"))
+                    version=version("mindie-agent"), inferrsi_version=version("inferrsi"))
     shapes = {_key(shape): shape for shape in case["steps"]}
     rows = {}
     if cached and cached["identity"] == identity:

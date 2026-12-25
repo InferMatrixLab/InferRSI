@@ -32,12 +32,15 @@ software stack. Supply a trusted JSON summary with these fields.
 | `visible_device` | Scheduler visibility, defaults to `lease`. Set to `"0"` for a single device remapped to logical zero. |
 | `probe_seconds` | Positive local probe budget within the Harness stage deadline |
 | `hotspots` | List of measured operator configurations with aggregate `duration_us` per configuration |
+| `quantization`, `kv_cache_dtype`, `engram_cpu_offload` | Optional model settings for [MindIE screening](../mindie_screening/README.md) |
 
 The largest measured `duration_us` determines one task. Its row supplies
 an `operator` label, `precision` (`fp16`, `bf16`, `fp32`), calibrated `atol`
 and `rtol`, and an ordered `arguments` array. The label identifies the
 scenario and has no effect on the comparison algorithm. Prepare a separate
 task with its own source and profile for each shape or configuration.
+For a repeated operator, set the row's `occurrence_key` to the selected
+MindIE Profiler occurrence. The key stays bound to the frozen task.
 
 For example, a new two-pointer kernel that updates a tensor in place and
 reads two indices can use this layout.
@@ -53,6 +56,9 @@ Each contiguous tensor has a unique name, positive dimensions, a dtype
 and a mode (`input`, `output`, `inout`). Integer inputs require explicit
 data. Supply either flat `values` for all probes or three entries in
 `samples` for the two precheck probes and the quality probe, respectively.
+Use `int8` for signed activations or captured packed weight bytes. For
+two 4-bit values per byte, specify the packed shape and signed byte values
+in device order. Integer outputs compare exactly.
 Use only inputs approved for retention in the task and its receipts.
 Floating inputs default to deterministic values in [-1, 1]. A floating
 `input` or `inout` sample accepts a flat capture or the string `"boundary"`.

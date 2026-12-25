@@ -2,8 +2,22 @@
 
 import argparse
 import json
+import math
 from collections import Counter
 from pathlib import Path
+
+
+def _compute_change(first, measurement, full):
+    if (measurement.get("status") != "completed"
+            or full.get("attempt_id") != first["attempt_id"]
+            or any(not first.get(key) or measurement.get(key) != first[key]
+                   for key in ("attempt_id", "parent_id", "snapshot_id"))):
+        return None
+    compute, parent = full.get("compute_s"), measurement.get("parent_s")
+    if not all(type(t) in (float, int) and 0 < t < math.inf for t in (compute, parent)):
+        return None
+    change = compute / parent - 1
+    return change if math.isfinite(change) else None
 
 
 def costs(root):
@@ -28,11 +42,18 @@ def costs(root):
             continue
         third = path.with_name("s3.json")
         measurement = json.loads(third.read_bytes()) if third.is_file() else {}
+        reference = path.with_name("reference.json")
+        full = json.loads(reference.read_bytes()) if reference.is_file() else {}
         uses[first["stage_id"], first["protocol_id"]] += 1
         rows.append({
             "stage_id": first["stage_id"], "protocol_id": first["protocol_id"],
             "attempt_id": first["attempt_id"], "startup": first["startup"],
             "s1": first["s1"]["status"], "s3": measurement.get("status", "not_reached"),
+            "s1_advice": first["s1"].get("advice"), "s3_advice": measurement.get("advice"),
+            "s1_reason": first["s1"].get("reason"), "s3_reason": measurement.get("reason"),
+            "s1_relative_change": first["s1"].get("relative_change"),
+            "s3_relative_change": measurement.get("relative_change"),
+            "s4_compute_relative_change": _compute_change(first, measurement, full),
             "s1_seconds": _elapsed(path, first),
             "s3_seconds": _elapsed(third, measurement),
             "preparation_seconds": first["preparation_seconds"],
