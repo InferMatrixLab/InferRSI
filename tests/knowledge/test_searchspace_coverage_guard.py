@@ -98,12 +98,18 @@ def _guard_errors(reviewed, current, *, dead=(), allowed_unknown=()):
     return errors
 
 
-def _skill_link_errors(target, registered, library):
+def _skill_link_relative(target):
     destination = target.split("#", 1)[0]
     prefix = f"../{coverage.LIBRARY.as_posix()}/"
     if not destination.startswith(prefix) or not destination.endswith("/SKILL.md"):
+        return None
+    return destination[len(prefix):].removesuffix("/SKILL.md")
+
+
+def _skill_link_errors(target, registered, library):
+    relative = _skill_link_relative(target)
+    if relative is None:
         return []
-    relative = destination[len(prefix):].removesuffix("/SKILL.md")
     errors = []
     if not any(
         relative == info["path"] or relative.startswith(info["path"] + "/")
@@ -112,6 +118,16 @@ def _skill_link_errors(target, registered, library):
         errors.append(f"matrix links unregistered skill: {relative}")
     if library is not None and not (library / relative / "SKILL.md").is_file():
         errors.append(f"matrix links missing skill file: {relative}")
+    return errors
+
+
+def _matrix_link_errors(matrix, library):
+    """Dead-link check for skill links in both matrices, independent of coordinates."""
+    errors = []
+    for target in SKILL_LINK.findall(Path(matrix).read_text(encoding="utf-8")):
+        relative = _skill_link_relative(target)
+        if relative is not None and not (library / relative / "SKILL.md").is_file():
+            errors.append(f"matrix links missing skill file: {relative}")
     return errors
 
 
@@ -164,6 +180,8 @@ def test_project_matches_reviewed_searchspace_coverage():
     assert _matrix_candidate_errors(
         PROJECT / coverage.SEARCHSPACE, registry, library=LIBRARY,
     ) == []
+    for matrix in (coverage.SEARCHSPACE, coverage.REFERENCE):
+        assert _matrix_link_errors(PROJECT / matrix, LIBRARY) == []
     assert not [name for name, entry in current.items() if entry["state"] == "unknown"]
     for name in EQUALIZATION_SKILLS:
         assert current[name]["state"] == "covered", name
@@ -188,9 +206,10 @@ def test_guard_reads_candidate_column_from_the_lifecycle_header(tmp_path):
     matrix = tmp_path / "searchspace-matrix.md"
     matrix.write_text(
         "## 1 · Graphics Card / Accelerator\n"
-        "| Lifecycle step | Owner | Candidate Skills | Cases | Evidence | Maturity |\n"
-        "|---|---|---|---|---|---|\n"
-        "| **Configure** | host-team | `ghost-skill` | — | — | — |\n",
+        "| Lifecycle step | What it covers | Owner | Candidate Skills | Cases | "
+        "Evidence | Maturity |\n"
+        "|---|---|---|---|---|---|---|\n"
+        "| **Configure** | synthetic | host-team | `ghost-skill` | — | — | — |\n",
         encoding="utf-8",
     )
     registry = {"known-skill": {"path": "systems/platforms/host/known-skill", "backend": "common"}}
@@ -215,6 +234,23 @@ def test_guard_rejects_an_anchored_link_to_a_missing_skill(tmp_path):
     registry = {"known-skill": {"path": "systems/platforms/host/known-skill", "backend": "common"}}
     assert _matrix_candidate_errors(matrix, registry) == [
         "matrix links unregistered skill: systems/platforms/host/ghost-skill",
+    ]
+
+
+@pytest.mark.parametrize("fragment", ["", "#usage"])
+def test_guard_rejects_a_missing_reference_skill_target(tmp_path, fragment):
+    relative = "playbooks/optimization/cuda-vmm-pluggable-allocator-typo"
+    target = f"../{coverage.LIBRARY.as_posix()}/{relative}/SKILL.md{fragment}"
+    matrix = tmp_path / "reference-matrix.md"
+    matrix.write_text(
+        "| Source | Scope |\n"
+        "|---|---|\n"
+        f"| fixture | [owner scope]({target}) |\n",
+        encoding="utf-8",
+    )
+    library = tmp_path / "skill_library"
+    assert _matrix_link_errors(matrix, library) == [
+        f"matrix links missing skill file: {relative}",
     ]
 
 
