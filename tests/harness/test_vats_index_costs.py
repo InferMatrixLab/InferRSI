@@ -3,7 +3,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
-from sys import hash_info
+from sys import getprofile, hash_info, setprofile
 from threading import Barrier
 from unittest.mock import Mock
 
@@ -45,6 +45,26 @@ class _Slots(list):
         return super().__getitem__(key)
 
 
+def _track_copies(update, table, key, value):
+    leaves, pages = [], []
+
+    def record(frame, event, function):
+        if event == "c_call" and function.__name__ == "copy":
+            source = function.__self__
+            if isinstance(source, dict):
+                leaves.append(len(source))
+            elif isinstance(source, list):
+                pages.append(len(source))
+
+    previous = getprofile()
+    try:
+        setprofile(record)
+        result = update(table, key, value)
+    finally:
+        setprofile(previous)
+    return result, leaves, pages
+
+
 @pytest.fixture(autouse=True)
 def _require_indexed_paths(monkeypatch):
     # These fixtures are cacheable. A linear fallback bypasses the table probes
@@ -66,8 +86,10 @@ def _require_indexed_paths(monkeypatch):
     def measured(table, key, value, shift=0):
         if not isinstance(table, _Metered):
             return update(table, key, value, shift)
-        result = update(table.data, key, value)
+        result, leaves, pages = _track_copies(update, table.data, key, value)
         counts = table.counts
+        counts["copies"] += sum(leaves)
+        counts["slots"] += sum(pages)
         counts["writes"] += 1
         if table.name == "depths_by_id":
             counts["depth_writes"] += 1
@@ -76,12 +98,12 @@ def _require_indexed_paths(monkeypatch):
         levels = 0
         while isinstance(old, tree._Branch):
             assert len(old.pages) == len(new.pages) == 32
-            counts["slots"] += len(old.pages)
             changed = [(a, b) for a, b in zip(old.pages, new.pages) if a is not b]
             ((old, new),) = changed
             levels += 1
         assert old is not new and len(old) <= 8
-        counts["copies"] += len(old)
+        assert leaves == [len(old)], "leaf copy budget"
+        assert pages == [32] * levels, "page copy budget"
         while isinstance(new, tree._Branch):
             counts["splits"] += 1
             children = [p for p in new.pages if isinstance(p, tree._Branch)]
@@ -170,6 +192,29 @@ def test_single_locator_rejects_redundant_probe(monkeypatch, method):
     with pytest.raises(AssertionError, match="terminal"):
         getattr(table, method)(1)
     assert (counts["reads"], counts["locators"]) == (2, 1)
+
+
+@pytest.mark.parametrize("extra", ["leaf", "page"])
+def test_rejects_redundant_path_copy(monkeypatch, extra):
+    counts = Counter()
+    branch = tree._partition({32 * i: i for i in range(8)} | {1: 1})
+    table = _Metered(branch, counts, "node_meta")
+    update = tree._with_item
+    assert update(table, 0, 42)[0] == 42
+    assert (counts["copies"], counts["slots"]) == (8, 32)
+    counts.clear()
+
+    def redundant(page, key, value, shift=0):
+        if shift and extra == "leaf":
+            page = page.copy()
+        if shift and extra == "page":
+            branch.pages.copy()
+        return update(page, key, value, shift)
+
+    monkeypatch.setattr(tree, "_with_item", redundant)
+    with pytest.raises(AssertionError, match="copy budget"):
+        tree._with_item(table, 0, 42)
+    assert (counts["copies"], counts["slots"]) == ((16, 32) if extra == "leaf" else (8, 64))
 
 
 def _history(n, mode):
