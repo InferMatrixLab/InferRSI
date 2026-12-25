@@ -13,6 +13,7 @@ from inferrsi.knowledge.atomic._skill_owners import _candidate, discover
 from inferrsi.knowledge.atomic.searchspace_index import (
     HEADING,
     StaleSearchspaceIndex,
+    _candidate_declarations,
     cells,
     load_searchspace_index,
 )
@@ -25,6 +26,7 @@ from tools.knowledge.build_skill_coverage import render_coordinate_index
 PROJECT = Path(__file__).resolve().parents[2]
 LIBRARY = PROJECT / coverage.LIBRARY
 LEDGER = Path(__file__).with_name("searchspace_coverage_reviewed.json")
+SKILL_LINK = re.compile(r"\[[^\[\]\n]+\]\((?P<target>[^()\s]+)\)")
 
 EQUALIZATION_SKILLS = (
     "ep-alltoall-dispatch-combine",
@@ -96,37 +98,58 @@ def _guard_errors(reviewed, current, *, dead=(), allowed_unknown=()):
     return errors
 
 
-def _matrix_candidate_errors(matrix, registered):
-    """Numbered layer rows may not name a candidate absent from the registry."""
-    errors, layer = [], None
+def _skill_link_errors(target, registered, library):
+    destination = target.split("#", 1)[0]
+    prefix = f"../{coverage.LIBRARY.as_posix()}/"
+    if not destination.startswith(prefix) or not destination.endswith("/SKILL.md"):
+        return []
+    relative = destination[len(prefix):].removesuffix("/SKILL.md")
+    errors = []
+    if not any(
+        relative == info["path"] or relative.startswith(info["path"] + "/")
+        for info in registered.values()
+    ):
+        errors.append(f"matrix links unregistered skill: {relative}")
+    if library is not None and not (library / relative / "SKILL.md").is_file():
+        errors.append(f"matrix links missing skill file: {relative}")
+    return errors
+
+
+def _matrix_candidate_errors(matrix, registered, *, library=None):
+    """Numbered layer rows may not name or link a candidate absent from the registry."""
+    errors, layer, column = [], None, None
     for line in Path(matrix).read_text(encoding="utf-8").splitlines():
         if line.startswith("## "):
             match = HEADING.match(line.rstrip())
             layer = match.group(1) if match else None
+            column = None
             continue
         if not layer or not line.lstrip().startswith("|"):
+            column = None
             continue
         parts = cells(line)
-        if not parts or parts[0] == "Lifecycle step" or len(parts) < 3:
+        if not parts:
+            continue
+        if parts[0] == "Lifecycle step":
+            if parts.count("Candidate Skills") != 1:
+                errors.append(f"invalid candidate header in layer {layer}")
+                column = None
+            else:
+                column = parts.index("Candidate Skills")
+            continue
+        if parts[0] == "Resource":
+            column = None
+            continue
+        if column is None or len(parts) <= column:
             continue
         if all(set(part) <= set("-: ") for part in parts):
             continue
-        cell = parts[2]
-        for token in re.findall(r"`([^`]+)`", cell):
-            name = token.split("(")[0].strip()
-            if name and " " not in name and name not in registered:
+        cell = parts[column]
+        for name, target in _candidate_declarations(cell):
+            if target is None and name not in registered:
                 errors.append(f"matrix names unregistered skill: {name}")
-        prefix = f"../{coverage.LIBRARY.as_posix()}/"
-        links = re.findall(r"\[([^\]]+)\]\(([^)]*/skill_library/[^)]*SKILL\.md)\)", cell)
-        for _label, target in links:
-            if not target.startswith(prefix):
-                continue
-            relative = target[len(prefix):].removesuffix("/SKILL.md")
-            if not any(
-                relative == info["path"] or relative.startswith(info["path"] + "/")
-                for info in registered.values()
-            ):
-                errors.append(f"matrix links unregistered skill: {relative}")
+        for target in SKILL_LINK.findall(cell):
+            errors.extend(_skill_link_errors(target, registered, library))
     return errors
 
 
@@ -138,7 +161,9 @@ def test_project_matches_reviewed_searchspace_coverage():
     registry = json.loads((LIBRARY / "skill-index.json").read_text(encoding="utf-8"))["skills"]
     assert len(rows) == len(discover(LIBRARY).entries)
     assert _guard_errors(ledger["skills"], current, dead=dead) == []
-    assert _matrix_candidate_errors(PROJECT / coverage.SEARCHSPACE, registry) == []
+    assert _matrix_candidate_errors(
+        PROJECT / coverage.SEARCHSPACE, registry, library=LIBRARY,
+    ) == []
     assert not [name for name, entry in current.items() if entry["state"] == "unknown"]
     for name in EQUALIZATION_SKILLS:
         assert current[name]["state"] == "covered", name
@@ -157,6 +182,77 @@ def test_guard_rejects_a_matrix_row_naming_an_unregistered_skill(tmp_path):
     assert _matrix_candidate_errors(matrix, registry) == [
         "matrix names unregistered skill: ghost-skill",
     ]
+
+
+def test_guard_reads_candidate_column_from_the_lifecycle_header(tmp_path):
+    matrix = tmp_path / "searchspace-matrix.md"
+    matrix.write_text(
+        "## 1 · Graphics Card / Accelerator\n"
+        "| Lifecycle step | Owner | Candidate Skills | Cases | Evidence | Maturity |\n"
+        "|---|---|---|---|---|---|\n"
+        "| **Configure** | host-team | `ghost-skill` | — | — | — |\n",
+        encoding="utf-8",
+    )
+    registry = {"known-skill": {"path": "systems/platforms/host/known-skill", "backend": "common"}}
+    assert _matrix_candidate_errors(matrix, registry) == [
+        "matrix names unregistered skill: ghost-skill",
+    ]
+
+
+def test_guard_rejects_an_anchored_link_to_a_missing_skill(tmp_path):
+    matrix = tmp_path / "searchspace-matrix.md"
+    missing = (
+        "../src/inferrsi/knowledge/data/skill_library/systems/platforms/host/"
+        "ghost-skill/SKILL.md#usage"
+    )
+    matrix.write_text(
+        "## 5 · OS / System\n"
+        "| Lifecycle step | What it covers | Candidate Skills | Cases | Evidence | Maturity |\n"
+        "|---|---|---|---|---|---|\n"
+        f"| **Configure** | synthetic | [ghost-skill]({missing}) | — | — | — |\n",
+        encoding="utf-8",
+    )
+    registry = {"known-skill": {"path": "systems/platforms/host/known-skill", "backend": "common"}}
+    assert _matrix_candidate_errors(matrix, registry) == [
+        "matrix links unregistered skill: systems/platforms/host/ghost-skill",
+    ]
+
+
+def test_guard_verifies_the_file_behind_an_anchored_skill_link(tmp_path):
+    matrix = tmp_path / "searchspace-matrix.md"
+    relative = "systems/platforms/host/known-skill"
+    target = (
+        f"../src/inferrsi/knowledge/data/skill_library/{relative}/"
+        "SKILL.md#usage"
+    )
+    matrix.write_text(
+        "## 5 · OS / System\n"
+        "| Lifecycle step | What it covers | Candidate Skills | Cases | Evidence | Maturity |\n"
+        "|---|---|---|---|---|---|\n"
+        f"| **Configure** | synthetic | [known-skill]({target}) | — | — | — |\n",
+        encoding="utf-8",
+    )
+    registry = {"known-skill": {"path": relative, "backend": "common"}}
+    library = tmp_path / "skill_library"
+    assert _matrix_candidate_errors(matrix, registry, library=library) == [
+        f"matrix links missing skill file: {relative}",
+    ]
+    (library / relative).mkdir(parents=True)
+    (library / relative / "SKILL.md").write_text("", encoding="utf-8")
+    assert _matrix_candidate_errors(matrix, registry, library=library) == []
+
+
+def test_guard_ignores_explanatory_code_spans_in_candidate_cells(tmp_path):
+    matrix = tmp_path / "searchspace-matrix.md"
+    matrix.write_text(
+        "## 1 · Graphics Card / Accelerator\n"
+        "| Lifecycle step | What it covers | Candidate Skills | Cases | Evidence | Maturity |\n"
+        "|---|---|---|---|---|---|\n"
+        "| **Configure** | synthetic | `known-skill` (see `PYTORCH_ALLOC_CONF`) | — | — | — |\n",
+        encoding="utf-8",
+    )
+    registry = {"known-skill": {"path": "systems/platforms/host/known-skill", "backend": "common"}}
+    assert _matrix_candidate_errors(matrix, registry) == []
 
 
 def test_reviewed_registry_contains_the_20_equalization_candidates():
