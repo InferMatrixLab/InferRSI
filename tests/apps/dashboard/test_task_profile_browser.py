@@ -274,3 +274,35 @@ def test_http_baseline_opens_with_its_own_clock_and_single_control(browser, tmp_
         assert "未评估优化收益" in page.locator(".stats").inner_text()
     finally:
         page.close()
+
+
+def test_comparison_switches_between_retry_final_and_pending(browser, tmp_path):
+    from pathlib import Path
+
+    from inferrsi.apps.views.comparison_report import write_comparison_report
+    from tests.benchmark.test_comparison_report import _attempt, report
+
+    snapshot = report()
+    retry, pending = snapshot["trials"]
+    retry.update(attempts=[_attempt(1, "failed", reverification={
+        "verified": False, "eligible": False, "status": "blocked", "added_gaps": [],
+    }), _attempt(2, "completed")], final={"speedup": 1.75, "assessment": {
+        "verdict": "PASS", "status": "completed"}})
+    pending.update(attempts=[_attempt(1, "pending")], trace=[], final=None,
+                   status="pending", eligible=False)
+    paths = write_comparison_report(snapshot, tmp_path / "out", case_trace=True)
+    page = browser.new_page(offline=True)
+    try:
+        page.goto(Path(paths["dashboard"]).as_uri())
+        history = page.locator(".comparison-history tbody tr")
+        assert history.count() == 2
+        assert "failed" in history.first.inner_text() and "blocked" in history.first.inner_text()
+        page.locator('.rounds button[aria-label*="独立终验"]').click()
+        assert "独立终验 · 尝试 2" in page.locator("#detail").inner_text()
+        assert "/trials/0/final/speedup" in page.locator("#detail").inner_text()
+        page.locator("#caseChoice").select_option(index=1)
+        assert history.count() == 1 and "pending" in history.first.inner_text()
+        assert not page.locator("#detail").count()
+        assert "1.75" not in page.locator("#view").inner_text()
+    finally:
+        page.close()

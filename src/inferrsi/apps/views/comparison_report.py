@@ -652,11 +652,11 @@ def _documents(report, json_digest):
     return "\n".join(md), document
 
 
-def write_comparison_report(report: dict, directory: Path) -> dict:
+def write_comparison_report(report: dict, directory: Path, *, case_trace=False) -> dict:
     """Write JSON and escaped Markdown/HTML projections of the same derived snapshot.
 
-    Regeneration replaces only these three known derived files. Both human
-    documents identify the exact JSON digest; no source experiment is modified.
+    The optional Case Trace and Dashboard require a fresh destination. All
+    views identify the same JSON digest and leave the source experiment intact.
     """
     if (not isinstance(report, dict) or type(report.get("schema_version")) is not int
             or report["schema_version"] != 1
@@ -666,14 +666,32 @@ def write_comparison_report(report: dict, directory: Path) -> dict:
         )
     raw = (json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
            + "\n").encode("utf-8")
-    markdown, html = _documents(report, hashlib.sha256(raw).hexdigest())
+    json_digest = hashlib.sha256(raw).hexdigest()
+    markdown, html = _documents(report, json_digest)
     directory = Path(directory).absolute()
     if any(parent.is_symlink() for parent in (directory, *directory.parents)):
         raise ValueError("Comparison report output cannot traverse symbolic links")
-    directory.mkdir(parents=True, exist_ok=True)
     outputs = {"json": ("comparison-result.json", raw),
                "markdown": ("report.md", markdown.encode("utf-8")),
                "html": ("report.html", html.encode("utf-8"))}
+    if case_trace:
+        from .comparison_trace import comparison_review
+        from .trace_review import render_trace
+
+        trace, dashboard = render_trace(comparison_review(report, json_digest))
+        outputs["trace"] = ("trace.json", (trace + "\n").encode("utf-8"))
+        outputs["dashboard"] = ("dashboard.html", dashboard.encode("utf-8"))
+        # Publish all five files together. A failed export must not advertise
+        # a partial snapshot or replace files belonging to an earlier report.
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        if directory.exists():
+            raise ValueError("Case Trace export requires a new comparison report directory")
+        with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".comparison-") as stage:
+            for name, data in outputs.values():
+                (Path(stage) / name).write_bytes(data)
+            Path(stage).rename(directory)
+        return {key: str(directory / name) for key, (name, _) in outputs.items()}
+    directory.mkdir(parents=True, exist_ok=True)
     for name, _ in outputs.values():
         destination = directory / name
         if destination.is_symlink() or destination.exists() and not destination.is_file():
