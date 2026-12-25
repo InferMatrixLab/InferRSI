@@ -223,13 +223,25 @@ def _compare(reference, wave):
     return {"overlap": mean(scores.values()), "by_request": scores, "compared": lengths}
 
 
-def _prefix(samples):
-    prefix = []
-    for steps in zip(*samples, strict=True):
-        if len({step[0] for step in steps}) != 1:
-            break
-        prefix.append(steps[0][0])
-    return prefix
+def _tokens(sample):
+    return {k: [step[0] for step in steps] for k, steps in sample.items()}
+
+
+def _common_prefixes(reference, differences, count):
+    if not isinstance(differences, dict) or differences.keys() != {
+        k for k, tokens in reference.items() if tokens
+    }:
+        raise ValueError("Missing mixed prefix evidence")
+    prefixes = {}
+    for key, tokens in reference.items():
+        positions = differences.get(key, [])
+        if not isinstance(positions, list) or len(positions) != (count if tokens else 0):
+            raise ValueError("Wrong mixed prefix observation count")
+        offsets = [p for p in positions if p is not None]
+        if any(type(p) is not int or not 1 <= p <= len(tokens) for p in offsets):
+            raise ValueError("Invalid mixed first difference")
+        prefixes[key] = tokens[: min(offsets) - 1] if offsets else tokens
+    return prefixes
 
 
 def calibrate(next_wave, *, workload_sha256, policy=Policy(), accuracy_first=False):
@@ -267,10 +279,13 @@ def calibrate(next_wave, *, workload_sha256, policy=Policy(), accuracy_first=Fal
     average = mean(overlaps)
     if average <= 0:
         raise ValueError("INCONCLUSIVE: no baseline top-5 agreement")
-    prefixes = {key: _prefix([w[key] for w in stable]) for key in reference}
+    anchor = _tokens(reference)
+    evidence = review_prefixes(anchor, [_tokens(w) for w in stable[1:]])["first_difference"]
+    prefixes = _common_prefixes(anchor, evidence, len(overlaps))
     return {
         "schema": policy.schema,
         "pilot_binding": pilot_binding,
+        "pilot_first_difference": evidence,
         "workload": workload,
         "workload_sha256": workload_sha256,
         "accuracy_first": accuracy_first,
@@ -320,8 +335,8 @@ def review_prefixes(prefixes, outputs):
 
 def validate_plan(plan):
     """Check the original stopping point, schedule and retained calibration evidence."""
-    if "pilot_binding" in plan:
-        _baseline_binding(plan["pilot_binding"])
+    if "pilot_binding" in plan or "pilot_first_difference" in plan:
+        _baseline_binding(plan.get("pilot_binding"))
     policy = Policy.from_frozen(plan["policy"])
     rates, overlaps = plan["pilot_rates"], plan["overlaps"]
     qa = plan["accuracy_first"]
@@ -366,6 +381,28 @@ def validate_plan(plan):
         for chosen, ids in base:
             if len(ids) != 5 or len(set(map(_token, ids))) != 5 or _token(chosen) not in ids:
                 raise ValueError("Invalid mixed reference")
+    if "pilot_binding" in plan:
+        expected = _common_prefixes(
+            _tokens(reference), plan.get("pilot_first_difference"), len(overlaps)
+        )
+        if "prefix_confirmation" in plan:
+            confirmation = plan["prefix_confirmation"]
+            service = confirmation.get("service_id")
+            if (
+                not isinstance(service, str) or not service.strip()
+                or service == plan["pilot_binding"]["service_id"]
+                or confirmation["original_steps"] != sum(map(len, expected.values()))
+            ):
+                raise ValueError("Invalid prefix confirmation")
+            if adaptive(plan):
+                median_ci.verify(confirmation["rates"], plan["policy"])
+            elif len(confirmation["rates"]) != plan["sampling"]["repetitions"]:
+                raise ValueError("Wrong prefix confirmation count")
+            expected = _common_prefixes(
+                expected, confirmation["first_difference"], len(confirmation["rates"])
+            )
+        if prefixes != expected:
+            raise ValueError("Stable prefixes differ from calibration evidence")
 
 
 def adaptive(plan):
@@ -405,7 +442,7 @@ def review_window(plan, waves):
     for doc in waves:
         rate, sample, errors = _wave(doc, ids, waves[0]["binding"], plan["workload"])
         comparisons.append(_compare(reference, sample))
-        outputs.append({k: [step[0] for step in steps] for k, steps in sample.items()})
+        outputs.append(_tokens(sample))
         excess.append(errors)
         rates.append(rate)
     prefix = review_prefixes(plan["prefixes"], outputs)
@@ -432,17 +469,13 @@ def confirm_prefixes(plan, waves, *, pilot_binding, workload_sha256):
         raise ValueError("Mixed prefixes already confirmed")
     if _baseline_binding(pilot_binding) != plan.get("pilot_binding"):
         raise ValueError("Mixed pilot identity changed")
+    service = _independent_service(plan, waves[0].get("binding") if waves else None)
     report = review(plan, waves, workload_sha256=workload_sha256)
-    service = _independent_service(plan, waves[0]["binding"])
     if report["top5_alert"] or (
         not adaptive(plan) and report["spread_pct"] > plan["policy"]["spread_pct"]
     ):
         raise ValueError("INCONCLUSIVE: unstable prefix confirmation baseline")
-    prefixes = {}
-    for key, prefix in plan["prefixes"].items():
-        differences = report["prefix"]["first_difference"].get(key, [])
-        length = min((p - 1 for p in differences if p is not None), default=len(prefix))
-        prefixes[key] = prefix[:length]
+    prefixes = _common_prefixes(plan["prefixes"], report["prefix"]["first_difference"], len(waves))
     return {
         **plan,
         "prefixes": prefixes,

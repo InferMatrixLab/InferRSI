@@ -324,6 +324,11 @@ def test_optional_cross_boot_prefixes_keep_the_first_schedule_and_threshold():
     assert len(confirmed["prefixes"]["1"]) == 3
     assert len(initial["prefixes"]["1"]) == 24
     assert confirmed["stable_tokens"] == 907
+    mixed.validate_plan(confirmed)
+    with pytest.raises(ValueError, match="calibration evidence"):
+        mixed.validate_plan({
+            **confirmed, "prefixes": {**confirmed["prefixes"], "1": [0, 0]}, "stable_tokens": 906,
+        })
     with pytest.raises(ValueError, match="independent matching"):
         mixed.summarize_aa(confirmed, [
             (docs[0]["binding"], docs), activation({**binding, "service_id": "b"}, [100] * 3),
@@ -373,6 +378,22 @@ def test_crossing_probability_for_repeated_looks():
         assert 20 * ((1 << n) - sum(alive)) <= 1 << n
 
 
+def test_replay_reconstructs_each_pilot_prefix_even_if_total_coverage_is_unchanged():
+    def pilot(i):
+        doc = wave(i)
+        if i == 2:
+            doc["requests"][0]["sample"][3][0] = 1
+        return doc
+
+    plan = calibrate(pilot)
+    mixed.validate_plan(plan)
+    assert plan["pilot_first_difference"]["1"] == [4, None, None, None, None]
+    assert plan["prefixes"]["1"] == [0, 0, 0]
+    plan["prefixes"]["1"].append(plan["prefixes"]["2"].pop())
+    with pytest.raises(ValueError, match="calibration evidence"):
+        mixed.validate_plan(plan)
+
+
 def test_frozen_pilot_cannot_be_replaced_and_legacy_replay_remains_available(tmp_path):
     plan = calibrate()
     config = configuration(tmp_path, plan)
@@ -382,7 +403,8 @@ def test_frozen_pilot_cannot_be_replaced_and_legacy_replay_remains_available(tmp
     path.write_text(json.dumps(frozen))
     with pytest.raises(ValueError, match="baseline changed"):
         mixed_task.load(config, tmp_path)
-    del frozen["pilot_binding"], config["sampling"]["mixed_review"]["pilot_binding"]
+    del frozen["pilot_binding"], frozen["pilot_first_difference"]
+    del config["sampling"]["mixed_review"]["pilot_binding"]
     path.write_text(json.dumps(frozen))
     legacy = mixed_task.load(config, tmp_path)
     assert mixed.review_window(legacy, [wave(i) for i in range(3)])["median"] == 100

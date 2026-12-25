@@ -344,7 +344,10 @@ probability mass anomalies are reported separately. This set comparison
 does not estimate total variation.
 
 Independently compute each request's longest common generated prefix across
-all retained pilots. `mixed.review_prefixes` takes token IDs alone. It records
+all retained pilots. For each pilot after the anchor, store the one-based
+first mismatch or `null` for agreement. Replay reconstructs each prefix from
+these positions and any confirmation boot before checking the saved tokens.
+`mixed.review_prefixes` takes token IDs alone. It records
 the first mismatch in each wave and flags a request when a strict majority
 diverges inside its prefix. An empty prefix means missing coverage. Without
 a business test, unresolved alerts or missing coverage make the assessment
