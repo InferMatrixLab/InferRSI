@@ -155,15 +155,6 @@ def _completion_menu_with_singletons(
             m ^= lsb
         return cmask
 
-    def mask_job_ids(mask):
-        result = []
-        m = mask
-        while m:
-            lsb = m & -m
-            result.append(job_ids[lsb.bit_length() - 1])
-            m ^= lsb
-        return tuple(result)
-
     raw_seeds = {}
     for node in state.candidates:
         cid = node.candidate_id
@@ -177,14 +168,14 @@ def _completion_menu_with_singletons(
         mask = 0
         for check in missing:
             mask |= closure_masks[bit_of[checks[(cid, check)]]]
-        raw_seeds[cid] = mask
+        raw_seeds[cid] = mask, checks[(cid, missing[0])]
 
     remaining_attempts = state.contract.max_attempts - len(state.attempts)
     feasible = []
     seen_check_bits = 0
     disjoint_seed_checks = True
     for cid in sorted(raw_seeds):
-        smask = raw_seeds[cid]
+        smask, _ = raw_seeds[cid]
         if smask & illegal_mask:
             continue
         job_count = smask.bit_count()
@@ -216,16 +207,39 @@ def _completion_menu_with_singletons(
     plans = []
     singleton_plans = []
 
+    # A completed candidate must include its first missing check. Each such
+    # job belongs to just one candidate, so visit at most one seed per output
+    # job. Check the entire seed: two targets can supply different halves.
+    rank_by_job = {}
+    if not disjoint_seed_checks:
+        for rank, (cid, *_) in enumerate(feasible):
+            _, job_id = raw_seeds[cid]
+            rank_by_job[job_id] = rank
+
+    def make_plan(mask, cost, targets):
+        ids = []
+        m = mask
+        while m:
+            lsb = m & -m
+            ids.append(job_ids[lsb.bit_length() - 1])
+            m ^= lsb
+        if rank_by_job:
+            completed = []
+            for job_id in ids:
+                rank = rank_by_job.get(job_id)
+                if rank is not None:
+                    required = feasible[rank][1]
+                    if (required & mask) == required:
+                        completed.append(rank)
+            # Preserve feasible order independently of the job order.
+            targets = tuple(feasible[i][0] for i in sorted(completed))
+        return Plan(targets, tuple(ids), cost, search_id, revision)
+
     for cid, smask, _, scost, _, _ in feasible:
         if smask in seen_masks:
             continue
         seen_masks.add(smask)
-        completed = (
-            (cid,)
-            if disjoint_seed_checks
-            else tuple(item[0] for item in feasible if (item[1] & smask) == item[1])
-        )
-        plan = Plan(completed, mask_job_ids(smask), scost, search_id, revision)
+        plan = make_plan(smask, scost, (cid,))
         plans.append(plan)
         singleton_plans.append(plan)
 
@@ -257,12 +271,7 @@ def _completion_menu_with_singletons(
                 if union_mask in seen_masks:
                     continue
                 seen_masks.add(union_mask)
-                completed = (
-                    (cid1, cid2)
-                    if disjoint_seed_checks
-                    else tuple(item[0] for item in feasible if (item[1] & union_mask) == item[1])
-                )
-                plans.append(Plan(completed, mask_job_ids(union_mask), cost, search_id, revision))
+                plans.append(make_plan(union_mask, cost, (cid1, cid2)))
 
     if max_size >= 3:
         def _extend(start, slots_left, union_mask, union_cmask, union_cost, targets):
@@ -270,14 +279,7 @@ def _completion_menu_with_singletons(
                 if union_mask in seen_masks:
                     return
                 seen_masks.add(union_mask)
-                completed = (
-                    targets
-                    if disjoint_seed_checks
-                    else tuple(item[0] for item in feasible if (item[1] & union_mask) == item[1])
-                )
-                plans.append(
-                    Plan(completed, mask_job_ids(union_mask), union_cost, search_id, revision)
-                )
+                plans.append(make_plan(union_mask, union_cost, targets))
                 return
             limit = n_seeds - slots_left + 1
             for idx in range(start, limit):
