@@ -230,8 +230,6 @@ def test_interrupt_then_recover_original_attempt_once(
     assert not (tmp_path / "other").exists()
     before = _snapshot(root)
 
-    # Recovery must inspect the original evidence without launching another
-    # service or running a measurement adapter, even for rejected proofs.
     def forbid_launch(*args, **kwargs):
         pytest.fail("Recovery launched a service")
 

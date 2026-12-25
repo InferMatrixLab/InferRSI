@@ -245,7 +245,6 @@ def test_tampered_redacted_and_heldout_evidence_refusals(tmp_path):
 
 
 def _interrupted_round(tmp_path, monkeypatch, total):
-    """Drop the first reply after the CPU worker starts. Observe durable changes by job."""
     from inferrsi.harness.manager.search import indexer_evolution
 
     cap_path, cap_sha = _write_verified_capture(tmp_path / "cap.json", "cap1", "dev evidence")
@@ -294,7 +293,6 @@ def _interrupted_round(tmp_path, monkeypatch, total):
     def submit(job_id, handoff, delivery_receipt):
         submissions.append(job_id)
         assert job_id in active
-        # Only the worker can record a start. A handoff alone is not launch evidence.
         with starts.open("ab") as stream:
             subprocess.run(
                 [sys.executable, "-c", "import sys; print(sys.argv[1])", job_id],
@@ -319,7 +317,6 @@ def _interrupted_round(tmp_path, monkeypatch, total):
         assert launches == started
         assert reservations == started
         assert charges == [(job, 2.0) for job in charged]
-        # Match the full policy to the original job, independently of the gate's verdict.
         assert admissions == [_build_cand(replies[job]["proposal"]) for job in selected]
         state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
         budget = state["budget"]
@@ -369,7 +366,6 @@ def _interrupted_round(tmp_path, monkeypatch, total):
 
     def still_unknown(job_id):
         queries.append(job_id)
-        # While recovery owns this run, a second controller cannot start another round.
         with pytest.raises(BlockingIOError):
             controller.run_round(**inputs)
 
@@ -432,7 +428,6 @@ def test_interrupted_call_budget_reservation_and_recovery_without_resend(tmp_pat
 
 
 def test_next_round_with_exact_budget_while_original_job_is_unknown(tmp_path, monkeypatch):
-    """#1194: observe new-ID dispatch separately from the ban on resending the old ID."""
     restarted, inputs, lost, replies, check_events = _interrupted_round(tmp_path, monkeypatch, 12)
     original = restarted.status()["budget"]
     queries = []
@@ -451,7 +446,6 @@ def test_next_round_with_exact_budget_while_original_job_is_unknown(tmp_path, mo
         if gate["decision"] == "accept_h1":
             selected.append(new)
 
-    # Whether to block a new job is pending. The original reservation must survive either way.
     budget = restarted.status()["budget"]
     assert budget["active_reservations"] == original["active_reservations"]
     assert budget["uncertain_calls"] == original["uncertain_calls"]

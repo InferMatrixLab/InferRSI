@@ -814,11 +814,9 @@ def test_resume_after_receipt_before_state_commit_never_executes_twice(runtime, 
     "delivery", ["normal", "recovery", "overrun", "late-return", "late-recovery"]
 )
 def test_first_quality_receipt_and_replay(runtime, monkeypatch, delivery):
-    """Separate execution overrun from a timely result delivered after its deadline."""
     from inferrsi.harness.manager.search import vats, work_control
 
     control, adapter, snapshot, settings, root = runtime
-    # One draft, then objective and quality for that child. Quality can change the winner.
     settings = replace(settings, max_steps=2)
     search = Search(control, "campaign", root.contract.search_id, snapshot, settings, adapter)
     search.start(root, seed=2, collect=False)
@@ -838,13 +836,11 @@ def test_first_quality_receipt_and_replay(runtime, monkeypatch, delivery):
         assert record["selected"] == root.root_id
         assert tree.evidence(current, child)["objective"].objective == 3
         assert result["verdict"] == "PASS" and result["cleanup_verified"]
-        # Inject usage before persistence so recovery sees exactly the delivered receipt.
         if delivery == "overrun":
             result = result | {"elapsed_ms": ticket["cap_ms"] + 1}
         result = save(operation, binding, result)
         before = doc, current, operation, child, result
         if delivery.startswith("late-"):
-            # Advance only the Manager clock after the adapter saved its real receipt.
             assert time.time() < deadline
             assert deadline + 0.25 < doc["deadline"]
             clock = SimpleNamespace(time=lambda: deadline + 0.25, monotonic=time.monotonic)
@@ -896,7 +892,6 @@ def test_first_quality_receipt_and_replay(runtime, monkeypatch, delivery):
         assert after["blocked"] and evidence == tree.evidence(previous, child)
         assert record["selected"] == root.root_id
     else:
-        # Issue #1194 leaves first admission after timely execution undecided.
         assert ticket["actual_ms"] <= (ticket["deadline"] - ticket["started_at"]) * 1000
         assert ticket["deadline"] < release["at"] < after["deadline"]
         assert record["selected"] == tree.accept(current).candidate_id

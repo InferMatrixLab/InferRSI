@@ -183,7 +183,6 @@ def test_one_launch_and_one_winning_receipt_across_controllers(control, clock):
         assert admissions == ["winner"]
 
     check_counts()
-    # A conflicting response must lose even while the ticket is still valid.
     for offset in (-0.05, 1):
         clock[0] = ticket["deadline"] + offset
         with pytest.raises(ValueError, match="Conflicting duplicate"):
