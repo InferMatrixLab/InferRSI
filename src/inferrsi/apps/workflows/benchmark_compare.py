@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -567,6 +568,7 @@ def _prepare_at(
                     entry["analysis_policy_file_sha256"] = sha256(policy_path)
                 trials.append(entry)
     plan = {"schema_version": 1, "focus": focus, "config": config,
+            "campaign_binding": "attempt-v1:" + uuid.uuid4().hex,
             "metrics_policy": POLICY, "token_coverage_rule": TOKEN_COVERAGE_RULE,
             "diagnosis_required": True, "knowledge_command": "find", "session_entry": "session",
             "parameter_sources": sources, "task_settings": task_settings,
@@ -614,6 +616,31 @@ def _attempts(state, trial):
 
 def _attempt_number(state, trial):
     return len(_attempts(state, trial)) + 1
+
+
+def _attempt_reference(plan, trial, number):
+    return {"comparison": digest(plan), "trial": trial["id"], "attempt": number}
+
+
+def _campaign_condition(plan, trial, number):
+    """Carry dispatch identity through the existing frozen managed-session condition."""
+    if "campaign_binding" not in plan or trial["condition"] == "plain":
+        return trial["id"]
+    return f"{trial['id']}-attempt-{number:03d}-{digest(plan)}"
+
+
+class _AttemptMismatch(ValueError):
+    """The native job was prepared for another comparison attempt."""
+
+
+def _attempt_host(job, plan, trial, number, *, read_only=False):
+    host = manager.agent_session_status(job, read_only=read_only)
+    if "campaign_binding" in plan:
+        reference = host["request"].get("task_reference")
+        if (not isinstance(reference, dict) or type(reference.get("attempt")) is not int
+                or reference != _attempt_reference(plan, trial, number)):
+            raise _AttemptMismatch("Native job does not belong to this comparison attempt")
+    return host
 
 
 def _attempt_paths(trial, number):
@@ -727,6 +754,10 @@ def _load_records(root):
     plan, state = _object(root / "experiment.json"), _object(root / "state.json")
     if plan.get("schema_version") != 1 or state.get("plan_digest") != digest(plan):
         raise ValueError("Frozen comparison plan changed")
+    if "campaign_binding" in plan:
+        binding = plan["campaign_binding"]
+        if not isinstance(binding, str) or not re.fullmatch(r"attempt-v1:[0-9a-f]{32}", binding):
+            raise ValueError("Unsupported comparison campaign binding")
     if not isinstance(state.get("collections"), dict):
         raise ValueError("Malformed comparison collections")
     _validate_attempts(plan, state)
@@ -856,7 +887,7 @@ def _grade(root, plan, progress, trial_id, step, description):
     if plan["focus"] != "inferrsi" or trial["condition"] != "plain":
         raise ValueError("Grade requires a running, bound plain trial")
     number = _attempt_number(progress, trial)
-    reference = {"comparison": digest(plan), "trial": trial_id, "attempt": number}
+    reference = _attempt_reference(plan, trial, number)
     workspace = _workspace(root, trial, number)
     campaign = workspace / "campaign"
     if campaign.is_symlink():
@@ -893,7 +924,7 @@ def _grade(root, plan, progress, trial_id, step, description):
             "final": state["final"]["assessment"] if state["final"] else None}
 
 
-def _prompt(root, plan, trial, workspace):
+def _prompt(root, plan, trial, workspace, *, number=1):
     config = plan["config"]
     runtime = _io_path(workspace / "runtime")
     campaign = workspace / "campaign"
@@ -907,7 +938,7 @@ def _prompt(root, plan, trial, workspace):
              "--max-minutes", str(config["max_minutes"]),
              "--evaluation-timeout-seconds", str(config["evaluation_timeout_seconds"]),
              "--final-reserve-seconds", str(config["final_reserve_seconds"]),
-             "--condition", trial["id"], "--knowledge", knowledge_flag]
+             "--condition", _campaign_condition(plan, trial, number), "--knowledge", knowledge_flag]
     if plan.get("focus") == "indexer":
         arm_policy = plan["ranking_policies"][trial["condition"]]
         if arm_policy["source"] == "configuration":
@@ -1035,7 +1066,8 @@ def _status(root, plan, state, *, host_views=None):
         job = _job(root, trial, number)
         if host_views is None:
             try:
-                view = manager.agent_session_status(job, read_only=True) if job.exists() else None
+                view = (_attempt_host(job, plan, trial, number, read_only=True)
+                        if job.exists() else None)
             except (OSError, ValueError) as error:
                 # As in report: unverifiable job evidence blocks only this trial.
                 view = {"state": "blocked", "native_session": None,
@@ -1115,7 +1147,9 @@ def dispatch(root, trial_id, *, parallel=False):
     trial = _select(plan, trial_id)
     number = _attempt_number(state, trial)
     job, workspace = _job(root, trial, number), _workspace(root, trial, number)
-    if not job.exists():
+    if job.exists():
+        _attempt_host(job, plan, trial, number, read_only=True)
+    else:
         if not parallel:
             current = _status(root, plan, state)["next_action"]
             if current.get("trial") != trial_id or current["operation"] != "dispatch":
@@ -1124,13 +1158,13 @@ def dispatch(root, trial_id, *, parallel=False):
         if trial["condition"] == "plain":
             agent, prompt = _plain_handoff(plan, trial, workspace)
         else:
-            agent, prompt = workspace, _prompt(root, plan, trial, workspace)
+            agent, prompt = workspace, _prompt(root, plan, trial, workspace, number=number)
         manager.prepare_agent_session(
             job, prompt=prompt, workspace=agent,
             title=trial_id if number == 1 else f"{trial_id} attempt {number}",
             max_seconds=plan["config"]["job_max_minutes"] * 60,
             model=plan["config"]["model"], effort=plan["config"]["effort"],
-            task_reference={"comparison": digest(plan), "trial": trial_id, "attempt": number},
+            task_reference=_attempt_reference(plan, trial, number),
             frozen_inputs=(root / "experiment.json",),
         )
     return manager.dispatch_agent_session(job)
@@ -1359,9 +1393,9 @@ def _campaign_runtime(plan, trial):
     return identity
 
 
-def _campaign_settings(plan, trial, job_id):
+def _campaign_settings(plan, trial, job_id, *, number=1):
     settings = plan["task_settings"][trial["task"]]
-    wanted = {"task": trial["task"], "condition": trial["id"],
+    wanted = {"task": trial["task"], "condition": _campaign_condition(plan, trial, number),
               "knowledge_allowed": _knowledge_enabled(plan, trial),
               "round_limit": plan["config"]["rounds"], "round_mode": "exact",
               "max_seconds": plan["config"]["max_minutes"] * 60,
@@ -1385,8 +1419,8 @@ def _campaign_settings(plan, trial, job_id):
     return wanted
 
 
-def _matches_campaign(plan, trial, campaign_plan, host):
-    wanted = _campaign_settings(plan, trial, host["job_id"])
+def _matches_campaign(plan, trial, campaign_plan, host, *, number=1):
+    wanted = _campaign_settings(plan, trial, host["job_id"], number=number)
     return all(campaign_plan.get(key) == value for key, value in wanted.items())
 
 
@@ -1453,16 +1487,22 @@ def _exclude_session_tokens(result, reason):
         update_metrics(result["benchmark_metrics"], {**token_usage(), "missing_reason": reason})
 
 
-def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=None):
+def _trial_result(root, plan, trial, host, payload, *, number, workspace, host_error=None):
     result = {"id": trial["id"], "task": trial["task"], "repeat": trial["repeat"],
               "condition": trial["condition"], "status": "blocked", "eligible": False,
               "gaps": [], "metrics": {"speedup": None, "wall_seconds": None, "tokens": None},
               "trace": [], "final": None, "usage": {}, "knowledge_deliveries": [],
               "observed_settings": None, "metrics_comparable": False,
-              "benchmark_metrics": None, "campaign_window": None, "attempt_tokens": None,
+              "benchmark_metrics": None, "campaign_window": None, "campaign_ownership": None,
+              "attempt_tokens": None,
               "attempt_window": None, "attempt_window_missing": None}
     if host_error is not None:
-        result["gaps"].append(f"Native job evidence could not be verified ({host_error})")
+        if isinstance(host_error, _AttemptMismatch):
+            result["campaign_ownership"] = "request_mismatch"
+            result["gaps"].append(str(host_error))
+        else:
+            result["gaps"].append(
+                f"Native job evidence could not be verified ({type(host_error).__name__})")
         result["attempt_window_missing"] = "native_job_evidence_not_verifiable"
         return result
     campaign = workspace / "campaign"
@@ -1495,10 +1535,25 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
         result["gaps"].append("Campaign evidence was not returned")
         _session_tokens(result, plan, host, payload)
         return result
+    host_only = result
     token_control = None
     try:
         snapshot, delivery, _ = project(campaign, export_id="comparison-read")
         campaign_plan, control, _ = manager.read_session_records(campaign)
+        plain = trial["condition"] == "plain"
+        if "campaign_binding" in plan:
+            projected_plan = decode(snapshot.documents["plan.json"])
+            if (projected_plan != campaign_plan
+                    or campaign_plan.get("condition") != _campaign_condition(plan, trial, number)
+                    or (plain and campaign_plan.get("grading_job") != host["job_id"])):
+                result["campaign_ownership"] = "campaign_mismatch"
+                result["gaps"].append("Returned campaign does not match this comparison attempt")
+                _session_tokens(result, plan, host, payload)
+                return result
+            result = deepcopy(host_only)
+            result["campaign_ownership"] = "grading_job" if plain else "attempt"
+        elif not plain and campaign_plan.get("condition") == trial["id"]:
+            result["campaign_ownership"] = "legacy_trial_only"
         result["campaign_window"] = {"started_at": control.get("started_at"),
                                      "ended_at": control.get("settled_at")}
         window = result["attempt_window"]
@@ -1508,7 +1563,7 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
                 for value in bounds):
             result["attempt_window"] = None
             result["attempt_window_missing"] = "native_session_window_excludes_campaign"
-        matched = _matches_campaign(plan, trial, campaign_plan, host)
+        matched = _matches_campaign(plan, trial, campaign_plan, host, number=number)
         if not matched:
             result["gaps"].append("Campaign task, condition, protocol or budget differs from plan")
         if plan.get("focus") == "indexer":
@@ -1616,13 +1671,17 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
             result["gaps"].append("A completed, verified independent final is required")
         if plan.get("focus") == "inferrsi" and result["gaps"]:
             result["metrics_comparable"] = False
+        result["status"] = "completed" if control["state"] == "completed" else "blocked"
         if not snapshot.stable():
+            if "campaign_binding" in plan:
+                result = host_only
+                result["campaign_ownership"] = "campaign_mismatch"
             result["gaps"].append("Campaign changed while collecting")
             result["metrics_comparable"] = False
         elif matched and supported:
             token_control = control
-        result["status"] = "completed" if control["state"] == "completed" else "blocked"
     except (OSError, ValueError, TypeError, KeyError) as error:
+        result = host_only
         result["metrics_comparable"] = False
         result["gaps"].append(f"Campaign evidence could not be verified: {type(error).__name__}")
     _session_tokens(result, plan, host, payload, token_control)
@@ -1646,11 +1705,11 @@ def collect(root, trial_id):
         return {"trial": _retained(root, reference, trial_id, number), "already_collected": True,
                 "collection": reference, "next": _status(root, plan, state)["next_action"]}
     job = _job(root, trial, number)
-    host = manager.agent_session_status(job) if job.exists() else None
+    host = _attempt_host(job, plan, trial, number) if job.exists() else None
     if host is None or host["state"] not in manager.AGENT_TERMINAL_STATES:
         raise ValueError("Collect only after recording a terminal native host observation")
     result = _trial_result(root, plan, trial, host, _host_payload(job, host),
-                           workspace=_workspace(root, trial, number))
+                           workspace=_workspace(root, trial, number), number=number)
     # The digest-checked record names its own attempt, so it cannot stand for another one.
     result["attempt"] = number
     directory = root / "collections"
@@ -1667,7 +1726,7 @@ def retry(root, trial_id, *, parallel=False):
     """Open a fresh attempt after a collected, unsuccessful one; never automatic.
 
     The collected attempt stays retained evidence. The new attempt gets its own
-    native job and workspace with the same frozen runtime and prompt. An eligible
+    native job, workspace and start command with the same frozen runtime. An eligible
     completed result cannot be retried, so a verdict cannot be re-rolled.
     """
     plan, state = _load(root)
@@ -1675,7 +1734,7 @@ def retry(root, trial_id, *, parallel=False):
     number = _attempt_number(state, trial)
     job = _job(root, trial, number)
     reference = state["collections"].get(trial_id)
-    host = manager.agent_session_status(job) if job.exists() else None
+    host = _attempt_host(job, plan, trial, number) if job.exists() else None
     if reference is None or host is None or host["state"] not in manager.AGENT_TERMINAL_STATES:
         raise ValueError("Retry only after collecting a terminal attempt of this trial")
     retained = _retained(root, reference, trial_id, number)
@@ -1779,14 +1838,14 @@ def _reverify(root, plan, trial, number, *, collected=False, archived=False):
         if collected and not job.is_dir():
             # A collected attempt had a terminal job: losing it is unverifiable, not "not run".
             raise FileNotFoundError("Collected native job is missing")
-        host = manager.agent_session_status(job, read_only=True) if job.exists() else None
+        host = _attempt_host(job, plan, trial, number, read_only=True) if job.exists() else None
         payload = _host_payload(job, host)
     except (OSError, ValueError) as error:
         host = {"state": "blocked", "native_session": None}
         result = _trial_result(root, plan, trial, None, None, workspace=workspace,
-                               host_error=type(error).__name__)
+                               number=number, host_error=error)
     else:
-        result = _trial_result(root, plan, trial, host, payload, workspace=workspace)
+        result = _trial_result(root, plan, trial, host, payload, workspace=workspace, number=number)
     runtime_error = _runtime_error(root, plan, trial, number) if archived else None
     if runtime_error is not None:
         result["gaps"].append(f"Frozen runtime copy could not be verified ({runtime_error})")
@@ -1818,6 +1877,7 @@ def _attempt_row(number, result, host, recorded, device_cost):
     row = {"attempt": number, "status": result["status"], "eligible": result["eligible"],
            "gaps": list(result["gaps"]), "wall_seconds": result["metrics"]["wall_seconds"],
            "campaign_window": result.get("campaign_window"),
+           "campaign_ownership": result["campaign_ownership"],
            "attempt_window": result.get("attempt_window"),
            "attempt_window_missing": result.get("attempt_window_missing"),
            "tokens": total, "observed_tokens": native.get("observed_tokens", total),
@@ -1973,7 +2033,10 @@ def compare_command(args, *, bundled_seal=None):
             return retry(root, args.trial, parallel=args.parallel)
         plan, state = _load(root)
         trial = _select(plan, args.trial)
-        job = _job(root, trial, _attempt_number(state, trial))
+        number = _attempt_number(state, trial)
+        job = _job(root, trial, number)
+        if "campaign_binding" in plan:
+            _attempt_host(job, plan, trial, number, read_only=True)
         if args.action == "bind":
             if not args.host or not args.session_id or args.receipt is None:
                 raise ValueError("bind requires --host, --session-id and --receipt")

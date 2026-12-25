@@ -749,15 +749,19 @@ def test_partial_tokens_do_not_block_a_speedup_only_policy(experiment):
     assert report["final_performance"]["tasks"][0]["value"] == 1.5
 
 
-def _freeze_token_rule(root, marker):
+def _replace_plan_field(root, field, marker):
     plan_path, state_path = root / "experiment.json", root / "state.json"
     plan = json.loads(plan_path.read_bytes())
-    del plan["token_coverage_rule"]
+    del plan[field]
     plan.update(marker)
     state = json.loads(state_path.read_bytes())
     state["plan_digest"] = compare.digest(plan)
     compare.atomic_write_json(plan_path, plan)
     compare.atomic_write_json(state_path, state)
+
+
+def _freeze_token_rule(root, marker):
+    _replace_plan_field(root, "token_coverage_rule", marker)
 
 
 @pytest.mark.parametrize("marker", [{}, {"token_coverage_rule": "future"},
@@ -1559,6 +1563,263 @@ def test_failed_attempt_is_retained_and_counted_after_explicit_retry(experiment)
         assert "Total wall from first attempt start" in text
 
 
+def test_late_campaign_return_cannot_replace_collected_retry(experiment):
+    root, initial, _ = experiment
+    first, other = [trial["id"] for trial in initial["trials"]]
+    earlier, failed = finish(experiment, first, factor=9, host_state="failed")
+    assert failed["metrics"]["speedup"] == 9 and not failed["eligible"]
+    operation(experiment, "retry", first)
+    current, selected = finish(experiment, first, session_id="retry", factor=2, token_coverage=True)
+    finish(experiment, other, factor=3)
+    before = operation(experiment, "report")
+    assert before["assessment"]["counts"]["eligible_pairs"] == 1
+    original = _document(before)["trials"][0]
+    saved = current.rename(root / "saved-return")
+    shutil.copytree(earlier, current)
+
+    report = operation(experiment, "report", None, "--case-trace")
+    trial, peer = _document(report)["trials"]
+    assert not trial["eligible"] and not trial["metrics_comparable"]
+    assert trial["final"] is None and trial["trace"] == []
+    assert trial["benchmark_metrics"] is None and trial["campaign_window"] is None
+    assert trial["metrics"]["speedup"] is trial["metrics"]["wall_seconds"] is None
+    assert trial["knowledge_deliveries"] == []
+    assert trial["observed_settings"] == selected["observed_settings"]
+    assert peer["eligible"] and peer["metrics"]["speedup"] == 3
+    assert report["assessment"]["counts"]["eligible_pairs"] == 0
+    previous, retry = trial["attempts"]
+    assert previous == original["attempts"][0]
+    assert retry["status"] == "completed" and retry["eligible"]
+    assert retry["reverification"]["verified"] is False
+    assert retry["reverification"]["added_gaps"] == trial["gaps"]
+    assert retry["attempt_window"] == original["attempts"][1]["attempt_window"]
+    assert retry["observed_tokens"] == 120 and retry["tokens"] is None
+    assert retry["campaign_ownership"] == "campaign_mismatch"
+    case = _case_review(report)["cases"][0]
+    assert case["attempts"] == [] and case["coverage"]["measured_attempts"] == 0
+    history = case["extensions"]["comparison"]["attempts"]
+    assert history[1]["campaign_ownership"] == "campaign_mismatch"
+    assert history[1]["eligible"] and not history[1]["reverification"]["eligible"]
+    assert operation(experiment, "collect", first)["trial"] == selected
+    with pytest.raises(ValueError, match="eligible completed"):
+        compare.retry(root, first)
+
+    shutil.rmtree(current)
+    shutil.copytree(saved, current)
+    restored = _document(operation(experiment, "report"))["trials"][0]
+    assert restored["attempts"] == original["attempts"]
+    assert restored["eligible"] and restored["final"]["speedup"] == 2
+
+
+def test_campaign_restored_between_delivery_and_control_reads(experiment, monkeypatch):
+    root, initial, _ = experiment
+    first = initial["trials"][0]["id"]
+    earlier, _ = finish(experiment, first, host_state="failed", factor=9)
+    operation(experiment, "retry", first)
+    current, _ = finish(experiment, first, session_id="retry", factor=2)
+    correct = current.rename(root / "correct-return")
+    shutil.copytree(earlier, current)
+    project = compare.project
+
+    def restore_after_projection(campaign, **options):
+        projected = project(campaign, **options)
+        if campaign == current:
+            current.rename(root / "late-return")
+            correct.rename(current)
+        return projected
+
+    with monkeypatch.context() as patch:
+        patch.setattr(compare, "project", restore_after_projection)
+        report = operation(experiment, "report", None, "--case-trace")
+    trial = _document(report)["trials"][0]
+    assert trial["campaign_ownership"] == "campaign_mismatch"
+    assert trial["final"] is None and trial["benchmark_metrics"] is None
+    assert not _case_review(report)["cases"][0]["attempts"]
+    recovered = _document(operation(experiment, "report"))["trials"][0]
+    assert recovered["eligible"] and recovered["final"]["speedup"] == 2
+
+
+def test_return_changes_after_control_read_withholds_campaign_only(experiment, monkeypatch):
+    root, initial, _ = experiment
+    first = initial["trials"][0]["id"]
+    earlier, _ = finish(experiment, first, host_state="failed", factor=9)
+    operation(experiment, "retry", first)
+    current, selected = finish(experiment, first, session_id="retry", token_coverage=True)
+    read = manager.read_session_records
+
+    def replace_after_read(campaign):
+        records = read(campaign)
+        if campaign == current:
+            current.rename(root / "original")
+            shutil.copytree(earlier, current)
+        return records
+
+    monkeypatch.setattr(manager, "read_session_records", replace_after_read)
+    report = operation(experiment, "report", None, "--case-trace")
+    trial = _document(report)["trials"][0]
+    assert "Campaign changed while collecting" in trial["gaps"]
+    assert trial["campaign_ownership"] == "campaign_mismatch"
+    assert trial["final"] is None and trial["trace"] == []
+    assert trial["benchmark_metrics"] is None and trial["campaign_window"] is None
+    assert trial["attempt_window"] == selected["attempt_window"]
+    assert trial["attempts"][1]["observed_tokens"] == 120
+    assert not _case_review(report)["cases"][0]["attempts"]
+
+
+def test_current_return_in_archive_does_not_change_selected_final(experiment):
+    root, initial, _ = experiment
+    first, other = [trial["id"] for trial in initial["trials"]]
+    earlier, failed = finish(experiment, first, final=False, host_state="failed")
+    operation(experiment, "retry", first)
+    current, _ = finish(experiment, first, session_id="second-job")
+    finish(experiment, other, factor=3)
+    earlier.rename(root / "failed-return")
+    shutil.copytree(current, earlier)
+
+    report = operation(experiment, "report", None, "--case-trace")
+    trial = _document(report)["trials"][0]
+    archived, selected = trial["attempts"]
+    assert archived["status"] == failed["status"] and archived["gaps"] == failed["gaps"]
+    assert archived["campaign_ownership"] == "campaign_mismatch"
+    assert not archived["reverification"]["verified"]
+    assert archived["wall_seconds"] is None and archived["campaign_window"] is None
+    assert archived["attempt_window"] == failed["attempt_window"]
+    assert selected["campaign_ownership"] == "attempt" and selected["reverification"]["verified"]
+    assert trial["attempt_accounting"]["failed_attempts"] == 1
+    assert trial["eligible"] and trial["final"]["speedup"] == 2
+    assert report["assessment"]["counts"]["eligible_pairs"] == 1
+    case = _case_review(report)["cases"][0]
+    history = case["extensions"]["comparison"]["attempts"]
+    assert history[0]["campaign_ownership"] == "campaign_mismatch"
+    assert [row["attempt_id"] for row in case["attempts"]] == [
+        "attempt-2:round-1", "attempt-2:final",
+    ]
+
+
+def test_foreign_return_at_first_collection_is_retryable_without_host_window(experiment):
+    root, initial, _ = experiment
+    first = initial["trials"][0]["id"]
+    earlier, _ = finish(experiment, first, host_state="failed", factor=9)
+    operation(experiment, "retry", first)
+    current, _ = finish(experiment, first, session_id="second-job", collect=False, window=False)
+    current.rename(root / "held-back")
+    shutil.copytree(earlier, current)
+
+    result = operation(experiment, "collect", first)["trial"]
+    assert result["attempt"] == 2 and result["status"] == "blocked"
+    assert result["campaign_ownership"] == "campaign_mismatch"
+    assert result["attempt_window"] is None and result["attempt_window_missing"]
+    assert not result["eligible"] and not result["trace"] and result["final"] is None
+    assert result["gaps"] == ["Returned campaign does not match this comparison attempt"]
+    retried = operation(experiment, "retry", first)["trials"][0]
+    assert retried["attempt"] == 3
+    third, success = finish(experiment, first, session_id="third-job", factor=4, window=False)
+    assert success["eligible"] and success["final"]["speedup"] == 4
+    assert success["attempt"] == 3 and success["campaign_ownership"] == "attempt"
+    assert json.loads((third / "plan.json").read_bytes())["condition"] != json.loads(
+        (earlier / "plan.json").read_bytes())["condition"]
+
+
+def test_separately_prepared_comparisons_cannot_exchange_returns(experiment):
+    root, initial, capsys = experiment
+    first = initial["trials"][0]["id"]
+    second = root.parent / "another-comparison"
+    assert main(["benchmarks", "compare", "--config", str(root.parent / "config.json"),
+                 "--output", str(second)]) == 0
+    other = second, json.loads(capsys.readouterr().out), capsys
+    plans = [json.loads((path / "experiment.json").read_bytes()) for path in (root, second)]
+    assert plans[0].pop("campaign_binding") != plans[1].pop("campaign_binding")
+    assert plans[0] == plans[1]
+    original, _ = finish(experiment, first, factor=9)
+    current, _ = finish(other, first, session_id="other-session", collect=False)
+    current.rename(second / "saved")
+    shutil.copytree(original, current)
+    trial = _document(operation(other, "report"))["trials"][0]
+    assert trial["campaign_ownership"] == "campaign_mismatch"
+    assert not trial["eligible"] and trial["final"] is None
+    assert trial["attempts"][0]["reverification"] is None
+    assert operation(other, "collect", first)["trial"]["campaign_ownership"] == "campaign_mismatch"
+
+
+def test_intact_wrong_job_does_not_supply_retry_host_observations(experiment):
+    root, initial, _ = experiment
+    first = initial["trials"][0]["id"]
+    finish(experiment, first, host_state="failed", token_coverage=True)
+    operation(experiment, "retry", first)
+    finish(experiment, first, session_id="retry", token_coverage=True)
+    current = root / "jobs" / f"{first}-attempt-002"
+    current.rename(root / "original-job")
+    shutil.copytree(root / "jobs" / first, current)
+
+    report = operation(experiment, "report", None, "--case-trace")
+    trial = _document(report)["trials"][0]
+    archived, retry = trial["attempts"]
+    assert archived["reverification"]["verified"] and archived["observed_tokens"] == 120
+    assert retry["eligible"] and not retry["reverification"]["verified"]
+    assert retry["campaign_ownership"] == "request_mismatch"
+    assert retry["native_session"] is retry["attempt_window"] is retry["observed_tokens"] is None
+    assert trial["observed_settings"] is None and trial["final"] is None
+    assert not _case_review(report)["cases"][0]["attempts"]
+
+
+@pytest.mark.parametrize("field, value", [
+    ("attempt", True), ("attempt", 2), ("comparison", "other"), ("trial", "other"),
+])
+def test_native_request_must_identify_the_expected_attempt(experiment, field, value):
+    root, initial, _ = experiment
+    first = initial["trials"][0]["id"]
+    operation(experiment, "dispatch", first)
+    job = root / "jobs" / first
+    request = json.loads((job / "request.json").read_bytes())
+    request["task_reference"][field] = value
+    state = json.loads((job / "state.json").read_bytes())
+    state["request_digest"] = compare.digest(request)
+    compare.atomic_write_json(job / "request.json", request)
+    compare.atomic_write_json(job / "state.json", state)
+
+    with pytest.raises(ValueError, match="does not belong"):
+        compare.dispatch(root, first)
+    with pytest.raises(ValueError, match="does not belong"):
+        compare.collect(root, first)
+    assert operation(experiment, "status")["trials"][0]["state"] == "blocked"
+    report = operation(experiment, "report", None, "--case-trace")
+    trial = _document(report)["trials"][0]
+    assert trial["campaign_ownership"] == "request_mismatch"
+    assert trial["attempts"][0]["native_session"] is None
+    assert trial["observed_settings"] is None and trial["attempt_window"] is None
+    case = _case_review(report)["cases"][0]
+    history = case["extensions"]["comparison"]["attempts"]
+    assert history[0]["campaign_ownership"] == "request_mismatch"
+
+
+@pytest.mark.parametrize("binding", [None, False, "", "attempt-v1:", "attempt-v2:" + "a" * 32])
+def test_unknown_binding_cannot_fall_back_to_trial_only(experiment, binding):
+    root, initial, _ = experiment
+    _replace_plan_field(root, "campaign_binding", {"campaign_binding": binding})
+    with pytest.raises(ValueError, match="Unsupported comparison campaign binding"):
+        compare.dispatch(root, initial["trials"][0]["id"])
+    assert not (root / "jobs").exists()
+
+
+def test_historical_comparison_replays_trial_only_condition_on_retry(experiment):
+    root, initial, _ = experiment
+    first = initial["trials"][0]["id"]
+    _replace_plan_field(root, "campaign_binding", {})
+    original = (root / "experiment.json").read_bytes()
+    earlier, _ = finish(experiment, first, host_state="failed")
+    operation(experiment, "retry", first)
+    current, result = finish(experiment, first, session_id="second-job")
+    for campaign in (earlier, current):
+        assert json.loads((campaign / "plan.json").read_bytes())["condition"] == first
+    assert result["eligible"] and result["campaign_ownership"] == "legacy_trial_only"
+    report = operation(experiment, "report", None, "--case-trace")
+    case = _case_review(report)["cases"][0]
+    history = case["extensions"]["comparison"]["attempts"]
+    assert len(history) == 2 and all(row["campaign_ownership"] == "legacy_trial_only"
+                                     for row in history)
+    assert (root / "experiment.json").read_bytes() == original
+
+
 def test_arm_without_retry_has_one_attempt_and_equal_walls(experiment):
     on, _ = [trial["id"] for trial in experiment[1]["trials"]]
     finish(experiment, on, token_coverage=True)
@@ -2006,10 +2267,15 @@ def test_repeated_collect_keeps_first_record_and_refuses_retry(experiment):
     assert state["collections"][on] == pointer
     with pytest.raises(ValueError, match="eligible completed"):
         compare.retry(root, on)
-    report = operation(experiment, "report")
+    report = operation(experiment, "report", None, "--case-trace")
     arm = _document(report)["trials"][0]
     # The verdict reads live evidence, which no longer verifies.
     assert arm["status"] == "blocked" and not arm["eligible"]
+    case = _case_review(report)["cases"][0]
+    assert case["attempts"] == [] and arm["final"] is None
+    assert case["extensions"]["comparison"]["attempts"][0]["campaign_ownership"] is None
+    assert arm["campaign_ownership"] is None
+    assert arm["attempt_window"] == collected["attempt_window"]
     assert "Campaign evidence was not returned" in arm["gaps"]
     assert report["assessment"]["counts"]["eligible_trials"] == 0
     row, accounting = arm["attempts"][0], arm["attempt_accounting"]
@@ -2452,6 +2718,8 @@ def test_inferrsi_pair_uses_plain_grader_and_independent_finals(experiment):
     assert graded["state"] == "completed" and "retrieval_guidance" not in graded
     control = _plain_record(pair, plain)
     assert control["eligible"], control["gaps"]
+    assert control["campaign_ownership"] == "grading_job"
+    assert treatment["campaign_ownership"] == "attempt"
     assert control["final"]["assessment"]["verdict"] == "FAIL"
     assert control["final"]["delivery_accepted"] is False
     assert control["metrics"]["tokens"] == 150
