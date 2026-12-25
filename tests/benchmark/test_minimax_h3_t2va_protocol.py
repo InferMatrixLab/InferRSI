@@ -365,10 +365,14 @@ def test_incomplete_timing_is_not_a_candidate_failure(measured, damage):
     assert_inconclusive(assess(result))
 
 
-@pytest.mark.parametrize("stage", ["warmup", "second_run"])
-def test_observed_terminal_error_still_rejects_candidate(measured, stage):
+@pytest.mark.parametrize("stage,index,code,reason", [
+    ("warmup", 1, 500, "http_error"), ("run", 2, 200, "decode_error"),
+])
+def test_observed_terminal_error_still_rejects_candidate(measured, stage, index, code, reason):
     make, evaluate, assess, _ = measured
-    candidate = make(runs=[run_record(90., "8step"), run_record(90., "8step", valid=False)])
+    failed = run_record(90., "8step", valid=False)
+    failed["http_code"] = code
+    candidate = make(medians=(90., 202.), runs=[run_record(90., "8step"), failed])
     if stage == "warmup":
         output = candidate.parent / "measurement"
         path = output / "raw/8step_measure.json"
@@ -379,6 +383,12 @@ def test_observed_terminal_error_still_rejects_candidate(measured, stage):
         write_json(path, raw)
     result = assess(evaluate(candidate))
     assert result["verdict"] == "FAIL" and result["reason"] == "invalid_output_8step"
+    assert result["violations"] == ["50step"]
+    rejected = result["scenarios"]["8step"]
+    assert "raw_median_s" not in rejected
+    assert rejected["request_failures"] == [
+        {"stage": stage, "index": index, "http_code": code, "reasons": [reason]},
+    ]
 
 
 def test_real_media_replay(engine, bench, monkeypatch):
@@ -508,6 +518,38 @@ def test_either_slow_scenario_rejects_the_patch(measured, medians, failed):
     assert checked["reason"] == "cap_exceeded_" + failed
 
 
+def test_mixed_failure_reports_requests_and_preserves_other_cap_violation(measured, engine):
+    make, evaluate, assess, _ = measured
+    candidate = make(medians=(101., 195.))
+    output = candidate.parent / "measurement"
+    path = output / "raw/50step_measure.json"
+    data = json.loads(path.read_bytes())
+    data["warmups"][0]["mp4"]["audio_sha256"] = "0" * 64
+    data["runs"][1]["mp4"]["layout"]["frames"] -= 1
+    for tag, record in (("warmup1", data["warmups"][0]), ("run2", data["runs"][1])):
+        clip = output / f"mp4/measure_50step_{tag}.mp4"
+        record["mp4_sha256"] = sha(write_json(clip, record["mp4"]))
+    write_json(path, data)
+
+    gate = PROTOCOL.timing_gate(output, PROTOCOL.reference_static(engine[-1]))
+    result = evaluate(candidate)
+    checked = assess(result)
+    assert gate.items() <= checked.items()
+    assert checked["verdict"] == "FAIL" and checked["reason"] == "invalid_output_50step"
+    assert checked["violations"] == ["8step"]
+    assert checked["score"] is checked["speedup"] is checked["gate_ratio"] is None
+    assert not checked["eligible"]
+    rejected = checked["scenarios"]["50step"]
+    assert "median_s" not in rejected and "over_cap" not in rejected
+    assert rejected["raw_median_s"] == 195.
+    assert rejected["request_failures"] == [
+        {"stage": "warmup", "index": 1, "http_code": 200, "reasons": ["audio_mismatch"]},
+        {"stage": "run", "index": 2, "http_code": 200, "reasons": ["layout_mismatch"]},
+    ]
+    result["scenarios"]["50step"]["request_failures"].clear()
+    assert_inconclusive(assess(result))
+
+
 @pytest.mark.parametrize("field,bad", [("frames", 1), ("fps", "12"), ("sample_rate", 8000),
                                        ("valid_decode", False), ("audio_sha256", "0" * 64)])
 def test_invalid_output_rejected_even_in_last_timed_run(measured, field, bad):
@@ -545,7 +587,12 @@ def test_quality_rejection_is_reproducible(measured, reason):
     result = evaluate(make(quality=entry, repeats=[first, second]))
     assert result["status"] == "candidate_failure" and result["score"] is None
     assert result["quality_passed"] is False and result["reason"] == "quality_rejected_50step"
-    assert result["quality"]["scenarios"]["50step"]["reasons"] == [reason]
+    decision = result["quality"]["scenarios"]["50step"]
+    assert decision["reasons"] == [reason]
+    if reason == "audio_mismatch":
+        assert decision["request_failures"] == [
+            {"stage": "quality", "index": 2, "http_code": 200, "reasons": ["audio_mismatch"]},
+        ]
     assert assess(result)["status"] == "candidate_failure"
 
 
