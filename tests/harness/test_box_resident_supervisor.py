@@ -663,24 +663,39 @@ def test_resident_supervisor_independently_retires_on_idle_timeout(tmp_path):
     assert "box_search_cleanup_pending" not in status
 
 
-def test_sync_retire_while_watchdog_races_for_session_lock_completes_cleanly_once(tmp_path):
+def test_sync_retire_while_watchdog_races_for_session_lock_completes_cleanly_once(
+    tmp_path, monkeypatch,
+):
     """Manager-locked sync retire must never deadlock when idle watchdog also fires."""
-    from inferrsi.harness.records.artifact_primitives import file_lock
+    from contextlib import ExitStack, nullcontext
 
-    root, _, candidates, profile, profile_path, lease = _resident_campaign(
-        tmp_path, idle_timeout_seconds=0.3,
+    from inferrsi.harness.manager import _state
+
+    idle_timeout = 0.3
+    root, _, candidates, profile, _, lease = _resident_campaign(
+        tmp_path, idle_timeout_seconds=idle_timeout,
     )
-    first = _run_cli_screen(root, candidates[0][0], profile_path, lease.directory)
-    assert first["status"] == "completed", first
-    owner = read_owner_record(root)
-    assert owner is not None and owner["state"] == "idle_ready"
-    sup_pid = owner["supervisor_pid"]
-    resident_owner_json = root / owner["path"] / "service/owner.json"
 
-    # Hold .session.lock across the idle_timeout window so the supervisor watchdog
-    # repeatedly hits BlockingIOError and yields without crashing or blocking the RPC loop.
-    with file_lock(root / ".session.lock"):
-        time.sleep(0.6)
+    # Keep the Manager's real lock through retirement. Reacquiring it after a CLI
+    # subprocess exits gives the watchdog an unprotected window to retire first.
+    locked = _state._locked
+    with ExitStack() as locks, monkeypatch.context() as patch:
+        def retain_lock(session):
+            return nullcontext(locks.enter_context(locked(session)))
+
+        patch.setattr(_state, "_locked", retain_lock)
+        first = _op(
+            ScreenServiceCandidates(session=root, candidates=(candidates[0][0],)),
+            box_search_profiles={profile.registration: profile}, box_search_lease=lease,
+        )
+        assert first["status"] == "completed", first
+        owner = read_owner_record(root)
+        assert owner is not None and owner["state"] == "idle_ready"
+        sup_pid = owner["supervisor_pid"]
+        resident_owner_json = root / owner["path"] / "service/owner.json"
+
+        # The supervisor must yield on lock contention and still handle the retire RPC.
+        time.sleep(2 * idle_timeout)
         assert read_owner_record(root)["state"] == "idle_ready"
         assert retire_resident_box(root, timeout=10.0) is True
 
