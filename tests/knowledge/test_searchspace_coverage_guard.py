@@ -1,6 +1,7 @@
 """CPU guard for reviewed SearchSpace coverage and the equalization backfill."""
 
 import json
+import re
 import shutil
 import subprocess
 from collections import defaultdict
@@ -10,11 +11,13 @@ import pytest
 
 from inferrsi.knowledge.atomic._skill_owners import _candidate, discover
 from inferrsi.knowledge.atomic.searchspace_index import (
-    INDEX as SEARCHSPACE_INDEX,
+    HEADING,
+    StaleSearchspaceIndex,
+    cells,
+    load_searchspace_index,
 )
 from inferrsi.knowledge.atomic.searchspace_index import (
-    StaleSearchspaceIndex,
-    load_searchspace_index,
+    INDEX as SEARCHSPACE_INDEX,
 )
 from tools.knowledge import build_skill_coverage as coverage
 from tools.knowledge.build_skill_coverage import render_coordinate_index
@@ -93,16 +96,67 @@ def _guard_errors(reviewed, current, *, dead=(), allowed_unknown=()):
     return errors
 
 
+def _matrix_candidate_errors(matrix, registered):
+    """Numbered layer rows may not name a candidate absent from the registry."""
+    errors, layer = [], None
+    for line in Path(matrix).read_text(encoding="utf-8").splitlines():
+        if line.startswith("## "):
+            match = HEADING.match(line.rstrip())
+            layer = match.group(1) if match else None
+            continue
+        if not layer or not line.lstrip().startswith("|"):
+            continue
+        parts = cells(line)
+        if not parts or parts[0] == "Lifecycle step" or len(parts) < 3:
+            continue
+        if all(set(part) <= set("-: ") for part in parts):
+            continue
+        cell = parts[2]
+        for token in re.findall(r"`([^`]+)`", cell):
+            name = token.split("(")[0].strip()
+            if name and " " not in name and name not in registered:
+                errors.append(f"matrix names unregistered skill: {name}")
+        prefix = f"../{coverage.LIBRARY.as_posix()}/"
+        links = re.findall(r"\[([^\]]+)\]\(([^)]*/skill_library/[^)]*SKILL\.md)\)", cell)
+        for _label, target in links:
+            if not target.startswith(prefix):
+                continue
+            relative = target[len(prefix):].removesuffix("/SKILL.md")
+            if not any(
+                relative == info["path"] or relative.startswith(info["path"] + "/")
+                for info in registered.values()
+            ):
+                errors.append(f"matrix links unregistered skill: {relative}")
+    return errors
+
+
 def test_project_matches_reviewed_searchspace_coverage():
     ledger = json.loads(LEDGER.read_text(encoding="utf-8"))
     assert ledger["schema_version"] == 1
     current = _snapshot(PROJECT)
     rows, _, _, dead, _ = coverage.collect(PROJECT)
+    registry = json.loads((LIBRARY / "skill-index.json").read_text(encoding="utf-8"))["skills"]
     assert len(rows) == len(discover(LIBRARY).entries)
     assert _guard_errors(ledger["skills"], current, dead=dead) == []
+    assert _matrix_candidate_errors(PROJECT / coverage.SEARCHSPACE, registry) == []
     assert not [name for name, entry in current.items() if entry["state"] == "unknown"]
     for name in EQUALIZATION_SKILLS:
         assert current[name]["state"] == "covered", name
+
+
+def test_guard_rejects_a_matrix_row_naming_an_unregistered_skill(tmp_path):
+    matrix = tmp_path / "searchspace-matrix.md"
+    matrix.write_text(
+        "## 1 · Graphics Card / Accelerator\n"
+        "| Lifecycle step | What it covers | Candidate Skills | Cases | Evidence | Maturity |\n"
+        "|---|---|---|---|---|---|\n"
+        "| **Configure** | synthetic | `ghost-skill` | — | — | — |\n",
+        encoding="utf-8",
+    )
+    registry = {"known-skill": {"path": "systems/platforms/host/known-skill", "backend": "common"}}
+    assert _matrix_candidate_errors(matrix, registry) == [
+        "matrix names unregistered skill: ghost-skill",
+    ]
 
 
 def test_reviewed_registry_contains_the_20_equalization_candidates():
