@@ -45,6 +45,7 @@ code,.mono,.rounds button,.rev span{font-family:ui-monospace,SFMono-Regular,Cons
 .stack{display:grid;gap:16px;min-width:0}.filters{gap:6px}.filters button{border-color:transparent;background:none;font-size:13px;padding:5px 10px;color:var(--secondary)}
 .filters .on,.filters button:hover{background:var(--pale);color:var(--teal);font-weight:600}
 .tablebox{overflow:auto;margin-top:14px}.attempts{max-height:475px}table{border-collapse:separate;border-spacing:0;width:100%;font-size:13px;text-align:left}
+.comparison-history td{white-space:nowrap}
 td,th{padding:11px 10px;border-bottom:1px solid #eef1f3;vertical-align:middle}
 th{font-weight:500;font-size:12px;background:#f5f7fa;color:var(--secondary);position:sticky;top:0;white-space:nowrap}
 tbody tr.active{background:#eff9f6}tbody tr.active td:first-child{box-shadow:inset 3px 0 var(--teal)}
@@ -226,12 +227,11 @@ const itemName = (r) => {
   return r.candidate_id || r.extensions.selection || r.extensions.candidate_sha256 || r.attempt_id;
 };
 const step = (r) => r.decision || r.status || r.phase;
-const num = (r, i) =>
-  mode === 'controls'
-    ? 'C' + (i + 1)
-    : r.round == null
-      ? '#' + (i + 1)
-      : 'R' + String(r.round).padStart(2, '0');
+const num = (r, i) => {
+  if (mode === 'controls') return 'C' + (i + 1);
+  if (r.phase === 'final' && currentCase().extensions.comparison) return '独立终验';
+  return r.round == null ? '#' + (i + 1) : 'R' + String(r.round).padStart(2, '0');
+};
 const extras = (label, obj) =>
   Object.keys(obj).length
     ? `<details><summary>${esc(label)}</summary>
@@ -271,7 +271,8 @@ function details(r, i) {
     r.decision === 'adopted' && r.performance_verdict === 'FAIL'
       ? '<p class="hint warn">本轮被采纳，但未达到性能目标。</p>'
       : '';
-  return `<div class="line"><h2>${esc(num(r, i))} · ${mode === 'controls' ? '对照' : '尝试'} ${i + 1}</h2>${badge(step(r))}</div>
+  const occurrence = currentCase().extensions.comparison ? r.extensions.attempt : i + 1;
+  return `<div class="line"><h2>${esc(num(r, i))} · ${mode === 'controls' ? '对照' : '尝试'} ${esc(occurrence)}</h2>${badge(step(r))}</div>
     <div class="identity mono">${esc(itemName(r))}</div><div class="line small">${results}</div>
     ${r.extensions.binding === 'ambiguous' ? '<p class="hint warn">独立评测 · 无法唯一绑定提案，结果单独保留。</p>' : ''}
     ${conflict}${note}${block('测量记录', metrics)}
@@ -290,6 +291,32 @@ function baselineStats(t) {
     ['PSNR', psnr === 'inf' ? '∞' : psnr + ' dB', '门槛 ≥ ' + t.extensions.min_psnr_db + ' dB'],
     ['基线精度', control.quality_verdict, '未评估优化收益'],
   ]);
+}
+function comparisonStats(t) {
+  const comparison = t.extensions.comparison;
+  if (t.source !== 'reconstructed' || !comparison) return '';
+  const history = comparison.attempts;
+  const rounds = t.attempts.filter((r) => r.phase === 'search');
+  const final = t.attempts.find((r) => r.phase === 'final');
+  const flag = (v) => v == null ? '未知' : v ? '是' : '否';
+  const summary = stats([
+    ['当前试验', comparison.status, comparison.focus + ' · ' + comparison.condition],
+    ['对照资格', flag(comparison.eligible), '沿用当前试验的报告状态'],
+    ['当前轮次', rounds.length, '仅统计当前尝试的搜索记录'],
+    ['独立终验', final?.verdict || '未记录', '任务判定与对照结论分开'],
+  ]);
+  const entries = history.map((a) => {
+    const check = a.reverification;
+    const current = a.attempt === comparison.current_attempt;
+    return '<tr>' + [
+      a.attempt, check ? a.status : '未收集', check ? check.status : a.status, flag(check?.verified),
+      current ? '当前尝试' : '历史摘要 · 逐轮记录未知', a.ref,
+    ].map((v) => '<td>' + esc(v) + '</td>').join('') + '</tr>';
+  });
+  return summary + '<section class="panel"><h2>对照试验记录</h2>' +
+    table(['尝试', '收集时状态', '当前状态', '核验一致', '范围', '来源'], entries, 'comparison-history') +
+    '<p class="small">comparison-result.json · SHA-256 <code>' + esc(comparison.sha256) +
+    '</code></p></section>';
 }
 function review() {
   const t = currentCase(),
@@ -310,7 +337,7 @@ function review() {
     ${extras('Case 来源字段', t.extensions)}</div>`;
   view.innerHTML = `<div class="headline line"><div><h1>优化回溯</h1>
     <p class="intro">按实际记录顺序展示。轮次可以重复，采纳与最终判定分别记录。</p></div>${badge(t.verification)}</div>
-    ${baselineStats(t) || stats([
+    ${comparisonStats(t) || baselineStats(t) || stats([
       ['候选尝试', c.attempts, c.controls + ' 条对照独立统计'],
       ['有测量的尝试', c.measured_attempts, '仅统计有指标的记录'],
       ['采纳', count(t.attempts, (r) => r.decision === 'adopted'), '按明确决策计数'],

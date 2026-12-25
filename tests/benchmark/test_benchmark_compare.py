@@ -274,6 +274,10 @@ def test_compare_keeps_interrupted_round_in_the_trace(experiment, monkeypatch):
     assert row["assessment_status"] == "interrupted"
     assert row["quality"] == "INCONCLUSIVE"
     assert row["speedup"] is None and row["adopted"] is False
+    review = _case_review(operation(experiment, "report", None, "--case-trace"))
+    step = review["cases"][0]["attempts"][0]
+    assert step["status"] == "interrupted" and step["verdict"] == "INCONCLUSIVE"
+    assert step["decision"] is None and not step["metrics"]
 
 
 def test_metrics_summary_is_first_and_complete_token_ratio_has_explicit_direction(experiment):
@@ -1364,6 +1368,136 @@ def test_round_cannot_cite_undelivered_knowledge(experiment):
 
 def _document(report):
     return json.loads(Path(report["reports"]["json"]).read_text(encoding="utf-8"))
+
+
+def _case_review(result):
+    paths = result["reports"]
+    assert set(paths) == {"json", "markdown", "html", "trace", "dashboard"}
+    assert len({Path(path).parent for path in paths.values()}) == 1
+    trace = json.loads(Path(paths["trace"]).read_bytes())
+    html = Path(paths["dashboard"]).read_text(encoding="utf-8")
+    embedded = html.split('id="trace-data">', 1)[1].split("</script>", 1)[0]
+    assert json.loads(embedded) == trace
+    return trace
+
+
+def test_comparison_case_trace_round_trip(experiment):
+    """Two arms in alternating order. Leave repeat two pending for the progress view."""
+    import jsonschema
+
+    base, _, capsys = experiment
+    root = base.parent / "two-repeats"
+    assert main(["benchmarks", "compare", "--config", str(base.parent / "config.json"),
+                 "--output", str(root), "--repeats", "2"]) == 0
+    pair = root, json.loads(capsys.readouterr().out), capsys
+    on, off, _, _ = [trial["id"] for trial in pair[1]["trials"]]
+    fail_before_campaign(pair, on, session_id="private-first-job")
+    operation(pair, "retry", on)
+    finish(pair, on, session_id="private-retry", factor=2, final_score=1.75)
+    finish(pair, off, factor=1.5)
+
+    basic = operation(pair, "report")
+    assert set(basic["reports"]) == {"json", "markdown", "html"}
+    result = operation(pair, "report", None, "--case-trace")
+    for key, path in basic["reports"].items():
+        assert Path(result["reports"][key]).read_bytes() == Path(path).read_bytes()
+    review = _case_review(result)
+    assert review["kind"] == "trace_review" and review["schema_version"] == 2
+    assert review["allowed_use"] == "review_only" and not review["eligible_for_evolver"]
+    assert "private-" not in json.dumps(review) and "Synthetic strategy" not in json.dumps(review)
+    raw = Path(result["reports"]["json"]).read_bytes()
+    schema = Path(__file__).parents[2] / "trace/case_trace.schema.json"
+    validator = jsonschema.Draft202012Validator(json.loads(schema.read_bytes()))
+    cases = review["cases"]
+    assert len({case["case_id"] for case in cases}) == len(cases) == 4
+    for index, (case, trial) in enumerate(zip(cases, json.loads(raw)["trials"], strict=True)):
+        validator.validate(case)
+        assert case["root"] is None and case["source"] == "reconstructed"
+        assert case["case_id"] == f"comparison:{hashlib.sha256(raw).hexdigest()}:trial:{index + 1}"
+        assert case["verdict"] is None
+        assert case["search_path"] is case["profile"] is None
+        source = case["extensions"]["comparison"]
+        assert source["ref"] == f"/trials/{index}"
+        assert source["sha256"] == hashlib.sha256(raw).hexdigest()
+        for field in ("task", "condition", "repeat", "status", "eligible", "metrics_comparable"):
+            assert source[field] == trial[field]
+    for case in cases[2:]:
+        assert not case["attempts"] and case["coverage"]["measured_attempts"] == 0
+        assert case["extensions"]["comparison"]["status"] == "pending"
+
+    retry = cases[0]["extensions"]["comparison"]
+    assert retry["current_attempt"] == 2
+    for index, entry in enumerate(retry["attempts"]):
+        assert entry["attempt_id"] == f"attempt-{index + 1}"
+        assert entry["ref"] == f"/trials/0/attempts/{index}"
+    assert [entry["status"] for entry in retry["attempts"]] == ["failed", "completed"]
+    step, final = cases[0]["attempts"]
+    assert step["extensions"]["attempt"] == final["extensions"]["attempt"] == 2
+    assert step["round"] == 1 and step["decision"] == "adopted"
+    assert step["metrics"][0]["value"] == 2
+    assert step["attempt_id"] == "attempt-2:round-1" and step["ref"] == "/trials/0/trace/0"
+    assert step["metrics"][0]["ref"] == "/trials/0/trace/0/speedup"
+    assert final["phase"] == "final" and final["round"] is final["decision"] is None
+    assert final["metrics"][0]["value"] == 1.75 and final["verdict"] == "PASS"
+    assert final["attempt_id"] == "attempt-2:final" and final["ref"] == "/trials/0/final"
+    assert final["metrics"][0]["ref"] == "/trials/0/final/speedup"
+
+    shutil.rmtree(root / "jobs" / on)
+    later = _case_review(operation(pair, "report", None, "--case-trace"))
+    history = later["cases"][0]["extensions"]["comparison"]["attempts"]
+    assert history[0]["status"] == "failed"
+    assert history[0]["reverification"]["verified"] is False
+    assert retry["attempts"][0]["reverification"]["verified"] is True
+    assert later["cases"][0]["attempts"] == [step, final]
+    assert _case_review(result) == review
+
+
+@pytest.mark.parametrize("options", [
+    [], ["--action", "prepare"], ["--action", "status"], ["--action", "retry"],
+    ["--action", "grade"], ["--action", "report"],
+])
+def test_case_trace_requires_report_before_touching_the_experiment(tmp_path, capsys, options):
+    root = tmp_path / "comparison"
+    output = [] if "report" in options else ["--output", str(root)]
+    with pytest.raises(SystemExit) as error:
+        main(["benchmarks", "compare", "--case-trace", *options, *output])
+    assert error.value.code == 2
+    assert "--case-trace requires --action report" in capsys.readouterr().err
+    assert not root.exists()
+
+
+@pytest.mark.parametrize("options", [
+    ["--trial", "test"], ["--parallel"], ["--host", "test"], ["--host-id", "test"],
+    ["--session-id", "test"], ["--receipt", "test"], ["--observation", "test"],
+    ["--step", "0"], ["--description", ""], ["--focus", "knowledge"], ["--repeats", "1"],
+])
+def test_comparison_trace_rejects_options_for_other_actions(tmp_path, capsys, options):
+    with pytest.raises(SystemExit) as error:
+        main(["benchmarks", "compare", "--case-trace", "--action", "report",
+              "--output", str(tmp_path), *options])
+    assert error.value.code == 2
+    assert f"--case-trace cannot be combined with {options[0]}" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+def test_case_trace_export_failure_preserves_published_report(experiment, monkeypatch):
+    root, _, capsys = experiment
+    previous = operation(experiment, "report")["reports"]
+    state = (root / "state.json").read_bytes()
+    original = Path.write_bytes
+
+    def fail_dashboard(path, data):
+        if path.name == "dashboard.html":
+            raise OSError("simulated dashboard write failure")
+        return original(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", fail_dashboard)
+    with pytest.raises(SystemExit) as error:
+        operation(experiment, "report", None, "--case-trace")
+    assert error.value.code == 2
+    assert "simulated dashboard write failure" in capsys.readouterr().err
+    assert (root / "state.json").read_bytes() == state
+    assert list((root / "reports").iterdir()) == [Path(previous["json"]).parent]
 
 
 def test_failed_attempt_is_retained_and_counted_after_explicit_retry(experiment):

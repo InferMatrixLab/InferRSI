@@ -354,6 +354,53 @@ The trace labels these as Agent declarations; delivery does not prove use.
 Unrecorded citations remain unknown, rather than treating every previous search
 as knowledge used by every round.
 
+## Review a comparison in the Case Trace Dashboard
+
+For an existing experiment, request the two extra views when generating a
+progress or final report. Use the comparison directory containing
+`experiment.json` and `state.json`.
+
+```bash
+inferrsi benchmarks compare --action report --output "$comparison" --case-trace
+```
+
+Open `reports.dashboard` (`dashboard.html`) offline. The **Case** selector lists
+every planned trial by task, arm and repeat, including pending trials. Compare
+the status at collection with the current recheck. Earlier attempts have only
+summaries. The rounds and separate final belong to the current attempt. A
+missing final remains unknown even when a round was adopted.
+
+`reports.trace` (`trace.json`) holds the same data embedded in the Dashboard.
+Each [Case Trace v1](../../trace/case_trace.schema.json) is reconstructed from
+one trial. Its ID contains the SHA-256 of the exact `comparison-result.json`
+bytes and the one-based trial position. Use the zero-based JSON Pointers in
+`extensions.comparison.ref`, the attempt summaries and the measurement rows
+to inspect that file. Only the comparison report determines eligibility and
+paired conclusions. Keep the views private and use them only for review.
+
+The option requires `--action report` and `--output` alone. The report uses
+the frozen focus and includes all trials. Without `--case-trace`, the usual
+JSON, Markdown and HTML outputs are unchanged.
+
+### Try a two-repeat CPU example
+
+From a development checkout, run the synthetic comparison with a fresh
+temporary directory. It uses local subprocesses and synthetic host receipts.
+
+```bash
+demo=$(mktemp -d)
+python -m pytest --basetemp "$demo" \
+  tests/benchmark/test_benchmark_compare.py::test_comparison_case_trace_round_trip
+find "$demo" -path '*/two-repeats/reports/*/dashboard.html'
+```
+
+Open either page and select **test-work · on · repeat 1**. The first attempt
+failed. The retry recorded a round score of 2 and an independent final of
+1.75×. The test removes the first job's evidence before the second export.
+Only the later page shows that job's failed recheck. Both pages preserve the
+original failure, and repeat 2 has no measurements. The test validates all
+four cases against the schema and checks the embedded JSON and file digest.
+
 ## Read the report
 
 The report leads with [Benchmark metrics](benchmark-metrics.md): each arm's

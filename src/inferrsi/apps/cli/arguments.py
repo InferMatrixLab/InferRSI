@@ -940,7 +940,8 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
 
     compare.add_argument(
-        "--focus", choices=("knowledge", "inferrsi", "indexer", "analyzer"), default="knowledge",
+        "--focus", choices=("knowledge", "inferrsi", "indexer", "analyzer"),
+        default=argparse.SUPPRESS,  # prepare() supplies the default, report uses the frozen focus.
         help=(
             "Comparison focus: knowledge on/off (default), inferrsi vs plain agent "
             "(two rounds per arm by default), indexer candidate vs baseline "
@@ -951,6 +952,9 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                                               "grade", "collect", "retry", "report"),
                          default="prepare",
                          help="Prepare a new experiment; use its --output for later operations")
+    compare.add_argument("--case-trace", action="store_true",
+                         help="With --action report, also export a private Case Trace JSON "
+                         "and offline Dashboard for this comparison")
     compare.add_argument("--step", type=int, help="Next plain submission number for --action grade")
     compare.add_argument("--description", help="Plain agent's change summary for --action grade")
     compare_base = compare.add_mutually_exclusive_group()

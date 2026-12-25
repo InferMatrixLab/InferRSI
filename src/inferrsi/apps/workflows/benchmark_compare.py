@@ -1840,7 +1840,7 @@ def _attempt_row(number, result, host, recorded, device_cost):
     return row
 
 
-def report(root):
+def report(root, *, case_trace=False):
     plan, state = _load(root)
     trials = []
     sessions = {}
@@ -1929,7 +1929,7 @@ def report(root):
     )
     result["final_performance"] = final_performance(result["benchmark_metrics"], result["policy"])
     destination = root / "reports" / uuid.uuid4().hex
-    paths = write_comparison_report(result, destination)
+    paths = write_comparison_report(result, destination, case_trace=case_trace)
     state["report"] = {"collection_digest": _collection_digest(state), "paths": paths}
     atomic_write_json(root / "state.json", state)
     return {"assessment": result["assessment"], "benchmark_metrics": result["benchmark_metrics"],
@@ -1939,6 +1939,14 @@ def report(root):
 
 
 def compare_command(args, *, bundled_seal=None):
+    case_trace = getattr(args, "case_trace", False)
+    if case_trace:
+        if args.action != "report" or args.output is None:
+            raise ValueError("--case-trace requires --action report --output DIR")
+        allowed = {"command", "benchmark_action", "action", "output", "case_trace"}
+        for key, value in vars(args).items():
+            if key not in allowed and value is not None and value is not False:
+                raise ValueError(f"--case-trace cannot be combined with --{key.replace('_', '-')}")
     if args.action != "grade" and any(getattr(args, key, None) is not None
                                       for key in ("step", "description")):
         raise ValueError("--step and --description require --action grade")
@@ -1956,7 +1964,7 @@ def compare_command(args, *, bundled_seal=None):
         return _grade(root, plan, state, args.trial, args.step, args.description)
     with file_lock(root / ".compare.lock"):
         if args.action == "report":
-            return report(root)
+            return report(root, case_trace=case_trace)
         if args.action == "dispatch":
             return dispatch(root, args.trial, parallel=args.parallel)
         if args.action == "collect":
