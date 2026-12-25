@@ -2165,6 +2165,13 @@ def test_multistage_uninstall_withholds_receipt_when_follower_retains_removed_mo
                 svc0_r1.endpoint.log.modules[helper_name] = svc0_r0.endpoint.log.modules[
                     helper_name
                 ]
+            svc0_r1.endpoint.identity = Identity(
+                cmd.expected.instance_id,
+                cmd.expected.lease_id,
+                cmd.expected.participant,
+                cmd.expected.generation + 1,
+                f"act-{cmd.operation_id}",
+            )
             return encode(
                 receipt(
                     cmd,
@@ -2784,6 +2791,11 @@ def test_prepare_refusal_on_another_stage_does_not_inherit_class_witness():
         "commit_isolated_endpoint_non_in_doubt_error",
         "commit_explicit_in_doubt_exception",
         "commit_in_doubt_reply",
+        "commit_incomplete_ok_missing_details",
+        "commit_incomplete_ok_after_apply",
+        "commit_malformed_bytes_reply",
+        "commit_wrong_phase_ok_reply",
+        "commit_foreign_transaction_ok_reply",
         "commit_stuck_cancel_prepare",
         "commit_ordinary_rollback",
     ],
@@ -3001,6 +3013,48 @@ def test_multistage_fail_closed_in_doubt_and_verified_rollback_matrix(
                 )
 
             svc1.group_commit = _in_doubt_reply
+        elif scenario == "commit_incomplete_ok_missing_details":
+
+            def _incomplete_ok(_cmd):
+                return encode({"schema_version": 1, "code": "ok"})
+
+            svc1.group_commit = _incomplete_ok
+        elif scenario == "commit_incomplete_ok_after_apply":
+
+            def _incomplete_ok_after_apply(cmd):
+                reply = decode(orig_svc1_commit(cmd))
+                del reply["details"]
+                return encode(reply)
+
+            svc1.group_commit = _incomplete_ok_after_apply
+        elif scenario == "commit_malformed_bytes_reply":
+
+            def _malformed_reply(_cmd):
+                return b"{not-valid-json"
+
+            svc1.group_commit = _malformed_reply
+        elif scenario == "commit_wrong_phase_ok_reply":
+
+            def _wrong_phase_ok(cmd):
+                return encode(
+                    receipt(
+                        cmd,
+                        cmd.expected,
+                        "ok",
+                        phase="rejected",
+                        details={},
+                    )
+                )
+
+            svc1.group_commit = _wrong_phase_ok
+        elif scenario == "commit_foreign_transaction_ok_reply":
+
+            def _foreign_tx_ok(cmd):
+                reply = decode(orig_svc1_commit(cmd))
+                reply["transaction_id"] = "foreign-tx-id"
+                return encode(reply)
+
+            svc1.group_commit = _foreign_tx_ok
         elif scenario == "commit_stuck_cancel_prepare":
 
             def _ordinary_boom(_cmd):

@@ -1025,25 +1025,31 @@ class MultiStageCoordinator:
         )
 
     def _verify_commit_reply(
-        self, participant: StageParticipant, raw: bytes, default_reason: str
+        self,
+        stage_cmd: Command,
+        participant: StageParticipant,
+        raw: bytes,
+        default_reason: str,
     ) -> dict[str, Any]:
-        reply = decode(raw)
-        if reply.get("code") != "ok" or reply.get("phase") == "in_doubt":
+        try:
+            reply, _ = validate_receipt_header(stage_cmd, raw)
+        except Exception as exc:
+            raise BoxError("in_doubt", f"{default_reason}: {exc}") from exc
+        if reply["code"] != "ok" or reply["phase"] != "committed":
             code = (
                 "in_doubt"
-                if reply.get("phase") == "in_doubt"
-                else reply.get("code", "in_doubt")
+                if reply["phase"] == "in_doubt" or reply["code"] == "in_doubt"
+                else (
+                    reply["code"]
+                    if reply["phase"] in ("rejected", "rolled_back")
+                    else "in_doubt"
+                )
             )
-            details = reply.get("details")
-            reason = (
-                details.get("reason", default_reason)
-                if isinstance(details, Mapping)
-                else default_reason
-            )
-            raise BoxError(code, reason)
+            reason = reply["details"].get("reason") or default_reason
+            raise BoxError(code, str(reason))
         if self._is_endpoint_isolated(participant):
             raise BoxError("in_doubt", "stage endpoint is isolated")
-        return reply
+        return reply["details"]
 
     def _cancel_prepared(
         self,
@@ -1429,9 +1435,11 @@ class MultiStageCoordinator:
             for participant, stage_cmd in prepared:
                 try:
                     raw = participant.service.group_commit(stage_cmd)
-                    reply = self._verify_commit_reply(
-                        participant, raw, "stage commit failed"
+                    details = self._verify_commit_reply(
+                        stage_cmd, participant, raw, "stage commit failed"
                     )
+                    committed.append((participant, stage_cmd))
+                    replies.append((participant, details))
                 except Exception as commit_exc:
                     return self._rollback_committed(
                         command,
@@ -1445,8 +1453,6 @@ class MultiStageCoordinator:
                         created_modules=created_modules,
                         force_isolate=self._is_uncertain_commit_failure(participant, commit_exc),
                     )
-                committed.append((participant, stage_cmd))
-                replies.append((participant, reply["details"]))
 
             # Verify residency and collect module proofs while reversals are still available.
             candidate_manifest: dict[str, str] | None = None
@@ -1650,9 +1656,11 @@ class MultiStageCoordinator:
             for participant, stage_cmd in prepared:
                 try:
                     raw = participant.service.group_commit(stage_cmd)
-                    reply = self._verify_commit_reply(
-                        participant, raw, "stage uninstall failed"
+                    details = self._verify_commit_reply(
+                        stage_cmd, participant, raw, "stage uninstall failed"
                     )
+                    committed.append((participant, stage_cmd))
+                    replies.append((participant, details))
                 except Exception as commit_exc:
                     return self._rollback_committed(
                         command,
@@ -1664,8 +1672,6 @@ class MultiStageCoordinator:
                         started=started,
                         force_isolate=self._is_uncertain_commit_failure(participant, commit_exc),
                     )
-                committed.append((participant, stage_cmd))
-                replies.append((participant, reply["details"]))
 
             restored_manifest: dict[str, str] | None = None
             removed_manifest_keys: set[str] = set()
