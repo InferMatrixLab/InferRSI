@@ -576,6 +576,28 @@ def _check_response(record):
     return valid
 
 
+def _request_failures(records, stage, digest, layout):
+    failures = []
+    for index, record in enumerate(records, 1):
+        code, media = record["http_code"], record["mp4"]
+        if code != 200:
+            reasons = ["http_error"]
+        elif not media["valid_decode"]:
+            reasons = ["decode_error"]
+        else:
+            reasons = []
+            if media.get("layout") != layout:
+                reasons.append("layout_mismatch")
+            observed = audio_digest(media)
+            if observed is None:
+                reasons.append("invalid_audio")
+            elif observed != digest:
+                reasons.append("audio_mismatch")
+        if reasons:
+            failures.append({"stage": stage, "index": index, "http_code": code, "reasons": reasons})
+    return failures
+
+
 def read_measurement(output, name, digest, layout=None, clips=None):
     """Only an explicit terminal bad response can justify a shortened sample."""
     data = json.loads((output / "raw" / f"{name}_measure.json").read_bytes())
@@ -592,12 +614,14 @@ def read_measurement(output, name, digest, layout=None, clips=None):
             valid.append(_check_response(record))
             if clips is not None:
                 clips.check(f"measure_{name}_{group[:-1]}{i}.mp4", record)
-    if data.get("failure") == "candidate_failure" and all(valid[:-1]) and not valid[-1]:
-        return None, layout
-    if len(runs) != policy["runs"] or "failure" in data or not all(valid):
+    terminal = data.get("failure") == "candidate_failure" and all(valid[:-1]) and not valid[-1]
+    if not terminal and (len(runs) != policy["runs"] or "failure" in data or not all(valid)):
         phase = "reference" if layout is None else "candidate"
         raise ValueError(f"Incomplete {phase} measurement for {name}")
-    if layout is None:
+    reference = layout is None
+    if reference:
+        if terminal:
+            return None, layout
         first = runs[0]["mp4"]
         if audio_digest(first) != digest:
             raise ValueError(f"Invalid reference media for {name}")
@@ -608,11 +632,16 @@ def read_measurement(output, name, digest, layout=None, clips=None):
                 or type(layout.get("frames")) is not int or layout["frames"] <= 0
                 or layout["frames"] != SPEC["quality"]["expected_frames"][name]):
             raise ValueError(f"Wrong reference video layout for {name}")
-    for record in warmups + runs:
-        mp4 = record["mp4"]
-        if audio_digest(mp4) != digest or mp4.get("layout") != layout:
-            return None, layout
+    failures = _request_failures(warmups, "warmup", digest, layout)
+    failures.extend(_request_failures(runs, "run", digest, layout))
     samples = [r["e2e_s"] for r in runs]
+    if failures:
+        if reference:
+            return None, layout
+        rejected = {"failure": "candidate_failure", "request_failures": failures}
+        if not terminal:
+            rejected.update(raw_samples_s=samples, raw_median_s=statistics.median(samples))
+        return rejected, layout
     return {"median_s": statistics.median(samples), "samples_s": samples}, layout
 
 
@@ -714,6 +743,11 @@ def _evaluate_quality(output, tier, reference, clips, reference_dir):
         if not decision.items() <= entry.items():
             raise ValueError(f"Quality decision for {name} disagrees with its metrics")
         decision.pop("failure", None)
+        if not decision["passed"]:
+            failures = _request_failures(records, "quality", reference["audio_sha256"][name],
+                                         reference["layouts"][name])
+            if failures:
+                decision["request_failures"] = failures
         results[name] = decision
     passed = all(entry["passed"] for entry in results.values())
     if doc.get("passed") is not passed:
@@ -726,17 +760,18 @@ def timing_gate(output, reference, clips=None):
     for name in SCENARIOS:
         sample, _ = read_measurement(output, name, reference["audio_sha256"][name],
                                      reference["layouts"][name], clips)
-        if not sample:
+        if "failure" in sample:
             failed.append(name)
-            scenarios[name] = {"failure": "candidate_failure"}
+            scenarios[name] = sample
             continue
         ratio = sample["median_s"] / reference["e2e"][name]
         scenarios[name] = {**sample, "ratio": ratio, "over_cap": ratio / SPEC["measurement"]["cap"]}
+    violations = sorted(n for n, entry in scenarios.items()
+                        if "failure" not in entry and entry["over_cap"] > 1)
     if failed:
         return {"scenarios": scenarios, "reason": "invalid_output_" + ",".join(sorted(failed)),
-                "speedup": None, "gate_ratio": None, "violations": []}
+                "speedup": None, "gate_ratio": None, "violations": violations}
     gate = max(s["over_cap"] for s in scenarios.values())
-    violations = sorted(n for n, entry in scenarios.items() if entry["over_cap"] > 1)
     return {"scenarios": scenarios, "gate_ratio": gate, "speedup": 1 / gate,
             "violations": violations,
             "reason": "cap_exceeded_" + ",".join(violations) if violations else None}

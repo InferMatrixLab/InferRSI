@@ -31,6 +31,12 @@ assessment uses FFmpeg and ffprobe to verify their digests, layout, decoded
 PCM and video metrics against the frozen reference. Missing or inconsistent
 evidence is INCONCLUSIVE, not a scored candidate failure.
 
+On invalid output, inspect `request_failures` in the affected timing or quality
+scenario. Each entry names the stage (`warmup`, `run` or `quality`), one-based
+index, HTTP code and reasons. Complete but nonqualifying timings are diagnostic
+only (`raw_samples_s`, `raw_median_s`). `violations` lists latency regressions
+only for scenarios with valid outputs, even if another scenario failed.
+
 ## Submission
 
 Edit only `vllm_omni/` and optionally `.h3-serve.json` at the repository root
