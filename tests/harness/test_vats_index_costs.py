@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import asdict
+from unittest.mock import Mock
 
 import pytest
 
@@ -13,6 +14,16 @@ _TABLES = (
     "node_meta", "depths_by_id", "attempts_by_id", "execution_keys", "latest_attempts",
     "receipts_by_attempt_id", "ev_info", "complete_ids",
 )
+
+
+@pytest.fixture(autouse=True)
+def _require_indexed_paths(monkeypatch):
+    # These fixtures are cacheable. A linear fallback bypasses the table probes
+    # and would look like a reduction in point reads.
+    for name, helper in vars(tree).items():
+        if name.endswith("_linear") and callable(helper):
+            error = AssertionError(f"unexpected linear fallback: {name}")
+            monkeypatch.setattr(tree, name, Mock(side_effect=error))
 
 
 class _Metered:

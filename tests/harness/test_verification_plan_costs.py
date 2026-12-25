@@ -52,11 +52,6 @@ def _count_subsets(monkeypatch):
     """Tag job bits at enumeration, then count (seed & union) == seed, including misses."""
     counts = Counter()
 
-    class Intersection(int):
-        def __eq__(self, other):
-            counts["tests"] += 1
-            return int.__eq__(self, other)
-
     class Mask(int):
         def __or__(self, other):
             return Mask(int(self) | int(other))
@@ -65,6 +60,14 @@ def _count_subsets(monkeypatch):
 
         def __and__(self, other):
             return Intersection(int(self) & int(other))
+
+        __rand__ = __and__
+
+    # A subclass gets comparison priority even on the right of a Mask.
+    class Intersection(Mask):
+        def __eq__(self, other):
+            counts["tests"] += 1
+            return int.__eq__(self, other)
 
     class Position(int):
         def __rlshift__(self, bit):
@@ -77,6 +80,18 @@ def _count_subsets(monkeypatch):
 
     monkeypatch.setattr(menus, "enumerate", positions, raising=False)
     return counts
+
+
+def test_subset_probe_counts_both_equality_orders(monkeypatch):
+    counts = _count_subsets(monkeypatch)
+    jobs = [menus.Job("a", 1), menus.Job("b", 1)]
+    seed, other = (1 << i for i, _ in menus.enumerate(jobs))
+    for union, matches in ((seed | other, True), (other, False)):
+        counts["tests"] = 0
+        assert ((seed & union) == seed) is matches
+        assert counts["tests"] == 1
+        assert (seed == (seed & union)) is matches
+        assert counts["tests"] == 2
 
 
 @pytest.mark.parametrize("n,shape", [
