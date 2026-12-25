@@ -209,18 +209,22 @@ session condition. Keep this value unchanged when running remotely. Copy the
 complete returned tree to that attempt's `campaign/` directory. The public
 `--trial` ID and arm name stay the same across retries.
 
-At collection and on every report, including archived attempts, Apps checks
-the native request and the returned campaign. Read `campaign_ownership` in
+For new plans, Apps checks the native request and returned campaign at
+collection and on every report, including archives. Read `campaign_ownership` in
 each JSON attempt or the Case Trace comparison history for the live check.
 
 | Value | What the evidence supports |
 | --- | --- |
 | `attempt` | The managed campaign matches this dispatch. |
-| `grading_job` | The plain grader ledger matches its native job. |
+| `grading_job` | The plain grader ledger matches its native job in a new plan. |
 | `legacy_trial_only` | An older managed plan identifies the trial. Its original rules still apply and cannot distinguish retries by condition. |
 | `request_mismatch` | The native job belongs to another attempt or lacks its expected reference. Its receipts cannot supply this attempt's observations. |
 | `campaign_mismatch` | The returned campaign does not match the dispatch or changed between reads. Its rounds, final and measurements are withheld. |
-| `null` | No ownership check is available, for example before a campaign returns. |
+| `null` | No ownership label is available, for example before a campaign returns or for an older plain trial. |
+
+Plain trials prepared without `campaign_binding` still check `grading_job`.
+The label stays `null` whether the job matches or differs. Check the trial's
+`gaps` and the attempt's `reverification` for the result of the live check.
 
 If a late return replaces a retry's campaign, the planned pair remains in the
 report with an evidence gap. A verified native session can still supply its own
