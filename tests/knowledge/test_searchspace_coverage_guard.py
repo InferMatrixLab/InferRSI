@@ -10,6 +10,9 @@ import pytest
 
 from inferrsi.knowledge.atomic._skill_owners import _candidate, discover
 from inferrsi.knowledge.atomic.searchspace_index import (
+    INDEX as SEARCHSPACE_INDEX,
+)
+from inferrsi.knowledge.atomic.searchspace_index import (
     StaleSearchspaceIndex,
     load_searchspace_index,
 )
@@ -154,12 +157,13 @@ def test_guard_rejects_stale_generated_inputs(tmp_path):
     registry = json.loads((PROJECT / coverage.INDEX).read_text(encoding="utf-8"))
     name = "ascend-graph-mode"
     registry["skills"] = {name: registry["skills"][name]}
+    (root / coverage.INDEX).parent.mkdir(parents=True, exist_ok=True)
     (root / coverage.INDEX).write_text(json.dumps(registry), encoding="utf-8")
     relative = registry["skills"][name]["path"]
     (root / coverage.LIBRARY / relative).mkdir(parents=True)
     shutil.copyfile(PROJECT / coverage.LIBRARY / relative / "SKILL.md",
                     root / coverage.LIBRARY / relative / "SKILL.md")
-    (root / coverage.INDEX.parent / "searchspace-index.json").write_text(
+    (root / SEARCHSPACE_INDEX).write_text(
         render_coordinate_index(root), encoding="utf-8", newline="\n",
     )
     matrix = root / coverage.SEARCHSPACE
