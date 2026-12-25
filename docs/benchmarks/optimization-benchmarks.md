@@ -29,7 +29,8 @@ retained outputs and manages the lifecycle; it does not invent project acceptanc
 
 Before starting a session, use `inferrsi benchmarks list --iterative` to list
 installed tasks with an `optimization.py` file at the task package root.
-The current list contains `moe-forward-npu`, `qwen21-denoise-npu`,
+The current list contains `minimax-h3-t2va`
+([`run example`](minimax-h3-t2va-benchmark.md)), `moe-forward-npu`, `qwen21-denoise-npu`,
 [`qwen4-35b-pd-decode-npu`](qwen4-35b-pd-decode-benchmark.md),
 [`qwen4-35b-ttft-npu`](qwen4-35b-ttft-benchmark.md),
 [`vllm-omni-minicpmo-duplex-npu`](engineering-benchmarks.md#minicpm-o-45-full-duplex-speech), and

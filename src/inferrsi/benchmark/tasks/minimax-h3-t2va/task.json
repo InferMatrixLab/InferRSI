@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "id": "minimax-h3-t2va-v1",
+  "title": "MiniMax-H3 T2VA end-to-end serving optimization on vLLM-Omni",
+  "backend": "any",
+  "backends": [
+    "cuda",
+    "ascend"
+  ],
+  "devices": 4,
+  "revision": "ddb644a2d157af48fbddad33ca4e112cd8918763",
+  "model": "MiniMaxAI/MiniMax-H3",
+  "model_revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
+  "dtype": "bfloat16",
+  "scope": "vllm_omni/",
+  "serve_override_file": ".h3-serve.json",
+  "max_rounds": 6,
+  "hardware_note": "Run on the vLLM-Omni environment supplied with --repo (CUDA GPU or Ascend NPU), four cards, as the frozen reference records it.",
+  "request": {
+    "prompt": "At night, while their owner sleeps in a bedroom, three cats march in loudly playing tiny brass instruments, then abruptly file out.",
+    "seed": 1101,
+    "width": 1344,
+    "height": 768,
+    "aspect_ratio": "16:9",
+    "flow_shift": 12,
+    "audio_flow_shift": 3.0,
+    "task": "t2va"
+  },
+  "scenarios": [
+    {
+      "id": "8step",
+      "steps": 8,
+      "duration": 8.7,
+      "num_frames": 209,
+      "fps": 24,
+      "quality": null
+    },
+    {
+      "id": "50step",
+      "steps": 50,
+      "duration": 5.0,
+      "num_frames": null,
+      "fps": null,
+      "quality": "lossless"
+    }
+  ],
+  "serve_defaults": {
+    "num-gpus": "4",
+    "usp": "4",
+    "ring": "1",
+    "text-encoder-tp-size": "4",
+    "vae-patch-parallel-size": "4",
+    "vae-parallel-mode": "tile",
+    "vae-use-tiling": "1"
+  },
+  "serve_by_backend": {
+    "ascend": {
+      "diffusion-attention-backend": "FLASH_ATTN",
+      "diffusion-offload-config": "{\"components\":[\"text_encoder\"],\"mode\":\"layer\"}",
+      "cache-config": "{\"minimax_h3_adaln_cache\":true,\"minimax_h3_adaln_cache_mb\":2048,\"minimax_h3_adaln_offload\":true}",
+      "enforce-eager": "1"
+    },
+    "cuda": {
+      "cache-config": "{\"minimax_h3_adaln_cache\":true,\"minimax_h3_adaln_cache_mb\":2048,\"minimax_h3_adaln_offload\":true}"
+    }
+  },
+  "serve_overridable": [
+    "vae-parallel-mode",
+    "vae-use-tiling",
+    "enforce-eager"
+  ],
+  "measurement": {
+    "metric": "gate_ratio",
+    "direction": "minimize",
+    "workload": "HTTP POST /v1/videos/sync, 1344x768 16:9, seed 1101, every scenario in scenarios",
+    "warmups": 1,
+    "runs": 3,
+    "cap": 1.0,
+    "cap_note": "Carried over from the nightly protocol: the reference itself is the limit, anything slower is rejected."
+  },
+  "quality": {
+    "dataset": "minimax-h3-t2va-8step-209f-20261204",
+    "default_tier": "strict",
+    "expected_frames": {"8step": 209, "50step": 124},
+    "tiers": {
+      "strict": {
+        "psnr_db": 40.0,
+        "ssim": 0.99,
+        "require_deterministic": true
+      },
+      "parity": {
+        "psnr_db": 30.0,
+        "ssim": 0.9,
+        "require_deterministic": true
+      }
+    }
+  },
+  "provenance": {
+    "source_protocol": "trace/minimax_h3_nightly (merged as #1054 from examples/minimax_h3_nightly)",
+    "model": "https://huggingface.co/MiniMaxAI/MiniMax-H3",
+    "license": "Apache-2.0",
+    "model_license": "minimax-h3-community-license-agreement",
+    "model_license_url": "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/12253298adb81e36757eabebb81d2ba1c0cc70cc/LICENSE"
+  }
+}
