@@ -1,5 +1,6 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
@@ -125,6 +126,71 @@ def test_receipt_settlement_and_incumbent_are_atomic_and_idempotent(control):
     with pytest.raises(ValueError, match="Conflicting"):
         control.settle("campaign", "work", {}, actual_ms=50, cleanup_verified=True)
     claim(control, "next")
+
+
+def test_one_launch_and_one_winning_receipt_across_controllers(control, clock):
+    claimed = claim(control)
+    other = WorkControl(RunStore(control.store.root, control.store.namespace))
+    owners = (control, other)
+    start = Barrier(2, timeout=10)
+
+    def launch(owner):
+        start.wait()
+        try:
+            return owner.launch("campaign", "work")
+        except ValueError as exc:
+            assert "no longer awaiting launch" in str(exc)
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        launches = list(pool.map(launch, owners))
+    launched = other.read("campaign")
+    ticket = launched["operations"]["work"]
+    assert [op for op in launches if op] == [ticket]
+    assert ticket["deadline"] == claimed["operations"]["work"]["deadline"]
+    assert other.available(launched) == control.available(claimed) == 700
+    clock[0] += 0.05
+    with pytest.raises(ValueError, match="already claimed"):
+        claim(other)
+    assert control.read("campaign") == launched
+
+    admissions = []
+    updates = _track_campaign_updates(control)
+
+    def deliver(owner, candidate):
+        def admit(state):
+            admissions.append(candidate)
+            return state | {"incumbent": candidate}
+
+        return owner.settle(
+            "campaign", "work", {"proof": candidate}, actual_ms=50,
+            cleanup_verified=True, transition=admit,
+        )
+
+    won = deliver(control, "winner")
+    assert won["revision"] == launched["revision"] + 1
+    assert won["operations"]["work"]["receipt"] == {"proof": "winner"}
+    assert won["state"]["incumbent"] == "winner"
+
+    def check_counts():
+        doc = other.read("campaign")
+        assert doc == won
+        assert updates() == 1
+        assert [e["kind"] for e in doc["events"] if e["operation"] == "work"] == [
+            "claimed", "launch_intent", "cleanup_confirmed", "released",
+        ]
+        assert doc["spent_ms"] == 50
+        assert admissions == ["winner"]
+
+    check_counts()
+    # A conflicting response must lose even while the ticket is still valid.
+    for offset in (-0.05, 1):
+        clock[0] = ticket["deadline"] + offset
+        with pytest.raises(ValueError, match="Conflicting duplicate"):
+            deliver(other, "loser")
+        check_counts()
+        assert deliver(other, "winner") == won
+        check_counts()
 
 
 def test_blocked_reconciliation_requires_settlement_and_preserves_accounting(control):

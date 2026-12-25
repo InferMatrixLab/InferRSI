@@ -5,6 +5,7 @@ import shutil
 import tempfile
 from pathlib import Path
 from threading import Event
+from unittest.mock import Mock
 
 import pytest
 
@@ -228,6 +229,19 @@ def test_interrupt_then_recover_original_attempt_once(
             run_service_comparison(tmp_path / "other", plan)
     assert not (tmp_path / "other").exists()
     before = _snapshot(root)
+
+    # Recovery must inspect the original evidence without launching another
+    # service or running a measurement adapter, even for rejected proofs.
+    def forbid_launch(*args, **kwargs):
+        pytest.fail("Recovery launched a service")
+
+    def forbid_trial(*args, **kwargs):
+        pytest.fail("Recovery ran a new adapter trial")
+
+    monkeypatch.setattr(comparison, "supervised_service", forbid_launch)
+    monkeypatch.setattr(comparison, "execute_trial", forbid_trial)
+    writes = Mock(wraps=manager.durable_write_json)
+    monkeypatch.setattr(manager, "durable_write_json", writes)
     assert comparison_status(root) == pending
     with pytest.raises(ComparisonError, match="proof is required"):
         recover_service_comparison(root)
@@ -284,9 +298,11 @@ def test_interrupt_then_recover_original_attempt_once(
         assert "adapters" not in proof
     assert _snapshot(root) == before
 
+    writes.assert_not_called()
     write(proof_path, proof)
     _assert_quarantined(leases, device)
     recovered = recover_service_comparison(root, proof_path)
+    writes.assert_called_once_with(root.resolve() / "state.json", recovered)
     assert recovered["pending"] is None
     assert len(recovered["attempts"]) == 1
     assert recovered["budget"]["attempts_debited"] == 1
@@ -303,6 +319,7 @@ def test_interrupt_then_recover_original_attempt_once(
     with leases.guard(device) as next_owner:
         assert recover_service_comparison(root, proof_path) == recovered
         next_owner.confirm_cleanup()
+    writes.assert_called_once()
     assert _snapshot(root) == after
     with pytest.raises(FileExistsError):
         run_service_comparison(root, plan)

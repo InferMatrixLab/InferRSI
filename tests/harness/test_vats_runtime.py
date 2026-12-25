@@ -4,6 +4,8 @@ import sys
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, replace
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -806,6 +808,112 @@ def test_resume_after_receipt_before_state_commit_never_executes_twice(runtime, 
     search.recover()
     assert search.read()[1]["pending"] is None
     assert len(list((adapter.root / "candidates").iterdir())) == before
+
+
+@pytest.mark.parametrize(
+    "delivery", ["normal", "recovery", "overrun", "late-return", "late-recovery"]
+)
+def test_first_quality_receipt_and_replay(runtime, monkeypatch, delivery):
+    """Separate execution overrun from a timely result delivered after its deadline."""
+    from inferrsi.harness.manager.search import vats, work_control
+
+    control, adapter, snapshot, settings, root = runtime
+    # One draft, then objective and quality for that child. Quality can change the winner.
+    settings = replace(settings, max_steps=2)
+    search = Search(control, "campaign", root.contract.search_id, snapshot, settings, adapter)
+    search.start(root, seed=2, collect=False)
+    verify = Mock(wraps=adapter.verify)
+    save = adapter._save
+    before = None
+
+    def save_and_deliver(operation, binding, result):
+        nonlocal before
+        if binding.get("check") != "quality":
+            return save(operation, binding, result)
+        doc, record, current = search.read()
+        ticket = doc["operations"][operation]
+        child = binding["candidate"]["candidate_id"]
+        deadline = ticket["deadline"]
+        assert ticket["status"] == "launched"
+        assert record["selected"] == root.root_id
+        assert tree.evidence(current, child)["objective"].objective == 3
+        assert result["verdict"] == "PASS" and result["cleanup_verified"]
+        # Inject usage before persistence so recovery sees exactly the delivered receipt.
+        if delivery == "overrun":
+            result = result | {"elapsed_ms": ticket["cap_ms"] + 1}
+        result = save(operation, binding, result)
+        before = doc, current, operation, child, result
+        if delivery.startswith("late-"):
+            # Advance only the Manager clock after the adapter saved its real receipt.
+            assert time.time() < deadline
+            assert deadline + 0.25 < doc["deadline"]
+            clock = SimpleNamespace(time=lambda: deadline + 0.25, monotonic=time.monotonic)
+            monkeypatch.setattr(work_control, "time", clock)
+            monkeypatch.setattr(vats, "time", clock)
+        if delivery.endswith("recovery"):
+            raise ConnectionError("lost quality response")
+        return result
+
+    monkeypatch.setattr(adapter, "verify", verify)
+    monkeypatch.setattr(adapter, "_save", save_and_deliver)
+    if delivery.endswith("recovery"):
+        with pytest.raises(ConnectionError, match="lost quality response"):
+            search.run()
+        control = WorkControl(RunStore(control.store.root, control.store.namespace))
+        search = Search(control, "campaign", root.contract.search_id, snapshot, settings, adapter)
+        assert search.read()[0] == before[0]
+        search.recover()
+    elif delivery == "overrun":
+        with pytest.raises(ValueError, match="cleanup remains unknown"):
+            search.run()
+        search.recover()
+    else:
+        search.run()
+
+    assert before is not None
+    original, previous, operation, child, result = before
+    after, record, current = search.read()
+    ticket = after["operations"][operation]
+    assert ticket["status"] == "settled" and record["pending"] is None
+    assert after["deadline"] == original["deadline"]
+    assert ticket["deadline"] == original["operations"][operation]["deadline"]
+    assert ticket["receipt"] == result
+    assert ticket["actual_ms"] == result["elapsed_ms"] > 0
+    assert after["spent_ms"] - original["spent_ms"] == ticket["actual_ms"]
+    release, = (
+        event for event in after["events"]
+        if event["operation"] == operation and event["kind"] == "released"
+    )
+    assert current.receipts[:len(previous.receipts)] == previous.receipts
+    assert sum(r.attempt.attempt_id == operation for r in current.receipts) <= 1
+    assert tree.evidence(current, root.root_id) == tree.evidence(previous, root.root_id)
+    evidence = tree.evidence(current, child)
+    if delivery in ("normal", "recovery"):
+        assert release["at"] < ticket["deadline"]
+        assert evidence["quality"].attempt.attempt_id == operation
+        assert record["selected"] == child
+    elif delivery == "overrun":
+        assert after["blocked"] and evidence == tree.evidence(previous, child)
+        assert record["selected"] == root.root_id
+    else:
+        # Issue #1194 leaves first admission after timely execution undecided.
+        assert ticket["actual_ms"] <= (ticket["deadline"] - ticket["started_at"]) * 1000
+        assert ticket["deadline"] < release["at"] < after["deadline"]
+        assert record["selected"] == tree.accept(current).candidate_id
+        print(
+            delivery, "receipts", len(previous.receipts), "->", len(current.receipts),
+            "quality admitted", "quality" in evidence,
+            "child selected", record["selected"] == child,
+        )
+
+    usage = dict(actual_ms=result["elapsed_ms"], cleanup_verified=True)
+    assert control.settle("campaign", operation, result, **usage) == after
+    with pytest.raises(ValueError, match="Conflicting duplicate"):
+        control.settle("campaign", operation, result | {"verdict": "FAIL"}, **usage)
+    assert control.read("campaign") == after
+    search.recover()
+    assert search.read()[0] == after
+    assert [call.args[1] for call in verify.call_args_list] == ["objective", "quality"]
 
 
 def test_durable_accept_recovers_without_another_policy_decision(runtime, monkeypatch):
