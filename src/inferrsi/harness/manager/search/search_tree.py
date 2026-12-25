@@ -6,8 +6,11 @@ production version. See docs/guides/speculative-search.md for the adapter bounda
 """
 
 import weakref
+from bisect import bisect_left
 from dataclasses import dataclass, fields, replace
 from math import isfinite
+from sys import hash_info
+from threading import RLock
 
 from inferrsi.contracts.claim import Verdict
 
@@ -182,6 +185,86 @@ class SearchState:
 
 _UNSET = object()
 _INDEX_CACHE: dict[int, tuple[weakref.ref[SearchState], "_SearchIndex"]] = {}
+_DEPTH_LOCK = RLock()
+
+
+# Small tables are plain dicts. Above the leaf limit, route on successive
+# hash digits. Published pages never change, even for the lazy depth cache.
+_BITS = 5
+_WIDTH = 1 << _BITS
+_LEAF_SIZE = 8
+
+
+class _Branch:
+    __slots__ = ("pages",)
+
+    def __init__(self, pages):
+        self.pages = pages
+
+    def _leaf(self, key):
+        code = hash(key)
+        page = self.pages[code & (_WIDTH - 1)]
+        while type(page) is _Branch:
+            code >>= _BITS
+            page = page.pages[code & (_WIDTH - 1)]
+        return page
+
+    def __contains__(self, key):
+        return key in self._leaf(key)
+
+    def __getitem__(self, key):
+        return self._leaf(key)[key]
+
+    def get(self, key):
+        return self._leaf(key).get(key)
+
+
+def _partition(entries, shift=0):
+    if len(entries) <= _LEAF_SIZE or shift >= hash_info.width:
+        # Full-hash collisions still use dict equality, never key ordering.
+        return entries
+    # Empty leaves can share a single dict: all subsequent writes copy first.
+    empty = {}
+    pages = [empty] * _WIDTH
+    for key, value in entries.items():
+        slot = (hash(key) >> shift) & (_WIDTH - 1)
+        if pages[slot] is empty:
+            pages[slot] = {}
+        pages[slot][key] = value
+    for i, page in enumerate(pages):
+        if len(page) > _LEAF_SIZE:
+            pages[i] = _partition(page, shift + _BITS)
+    return _Branch(pages)
+
+
+def _with_item(table, key, value, shift=0):
+    if type(table) is dict:
+        result = table.copy()
+        result[key] = value
+        if len(result) <= _LEAF_SIZE:
+            return result
+        return _partition(result, shift)
+    pages = table.pages.copy()
+    slot = (hash(key) >> shift) & (_WIDTH - 1)
+    pages[slot] = _with_item(pages[slot], key, value, shift + _BITS)
+    return _Branch(pages)
+
+
+@dataclass(frozen=True, slots=True)
+class _CompletionInsert:
+    """One deferred insertion into a materialized tuple, never a chain of edits."""
+
+    previous: tuple[Candidate, ...]
+    node: Candidate
+    position: int
+
+    def materialize(self, state, idx):
+        if self.position == len(state.candidates) - 1:
+            return self.previous + (self.node,)
+        slot = bisect_left(
+            self.previous, self.position, key=lambda item: idx.node_meta[item.candidate_id][2],
+        )
+        return self.previous[:slot] + (self.node,) + self.previous[slot:]
 
 
 class _SearchIndex:
@@ -283,13 +366,16 @@ def _build_index(state):
     checks_set = frozenset(checks)
 
     node_meta = {}
-    for node in state.candidates:
+    for position, node in enumerate(state.candidates):
         cid = node.candidate_id
         if cid not in node_meta:
-            node_meta[cid] = (node, _deps_current(epochs, node.dependencies))
+            node_meta[cid] = (node, _deps_current(epochs, node.dependencies), position)
+    if len(node_meta) != len(state.candidates):
+        # Replayed duplicate IDs need the original full scan, including repeats.
+        node_meta = {cid: (node, valid, -1) for cid, (node, valid, _) in node_meta.items()}
 
     attempts_by_id = {}
-    execution_keys = set()
+    execution_keys = {}
     latest_attempts = {}
     has_dup_attempt_id = False
     for item in state.attempts:
@@ -298,7 +384,7 @@ def _build_index(state):
             has_dup_attempt_id = True
         else:
             attempts_by_id[aid] = item
-        execution_keys.add(item.execution_key)
+        execution_keys[item.execution_key] = True
         latest_attempts[(item.candidate_id, item.check_id)] = item
 
     receipts_by_attempt_id = {}
@@ -315,9 +401,9 @@ def _build_index(state):
             unsettled_count += 1
 
     ev_info = {}
-    complete_ids = set()
+    complete_ids = {}
     n_checks = len(checks)
-    for cid, (_, valid) in node_meta.items():
+    for cid, (_, valid, _) in node_meta.items():
         if not valid:
             continue
         ev = {}
@@ -341,20 +427,20 @@ def _build_index(state):
         if ev:
             ev_info[cid] = (ev, tuple(missing) if missing else (), has_fail)
             if all_pass and len(ev) == n_checks:
-                complete_ids.add(cid)
+                complete_ids[cid] = True
 
     return _SearchIndex(
         epochs,
         checks,
         checks_set,
-        node_meta,
+        _partition(node_meta),
         {},
-        attempts_by_id,
-        execution_keys,
-        latest_attempts,
-        receipts_by_attempt_id,
-        ev_info,
-        complete_ids,
+        _partition(attempts_by_id),
+        _partition(execution_keys),
+        _partition(latest_attempts),
+        _partition(receipts_by_attempt_id),
+        _partition(ev_info),
+        _partition(complete_ids),
         None,
         _UNSET,
         unsettled_count,
@@ -527,10 +613,8 @@ def _depth_of(idx, node):
     cached = depths.get(cid)
     if cached is not None:
         return cached
-    if node.parent_id is None:
-        depths[cid] = 0
-        return 0
-    chain = []
+
+    chain = [cid]
     seen = {cid}
     curr = node
     while curr.parent_id is not None:
@@ -538,11 +622,7 @@ def _depth_of(idx, node):
         pdepth = depths.get(pid)
         if pdepth is not None:
             depth = pdepth + 1
-            for step_cid in reversed(chain):
-                depths[step_cid] = depth
-                depth += 1
-            depths[cid] = depth
-            return depth
+            break
         if pid in seen:
             raise ValueError("Cyclic candidate parent")
         meta = idx.node_meta.get(pid)
@@ -551,12 +631,20 @@ def _depth_of(idx, node):
         seen.add(pid)
         chain.append(pid)
         curr = meta[0]
-    depth = 0
-    for step_cid in reversed(chain):
-        depths[step_cid] = depth
-        depth += 1
-    depths[cid] = depth
-    return depth
+    else:
+        depth = 0
+
+    # A concurrent reader can have cached a different path during the walk.
+    # Merge into this index's current root without mutating any shared page.
+    with _DEPTH_LOCK:
+        depths = idx.depths_by_id
+        if not depths:
+            depths = _partition({key: i for i, key in enumerate(reversed(chain), depth)})
+        else:
+            for i, key in enumerate(reversed(chain), depth):
+                depths = _with_item(depths, key, i)
+        idx.depths_by_id = depths
+    return depth + len(chain) - 1
 
 
 def _candidate_depth(state, candidate_id):
@@ -706,7 +794,10 @@ def complete_candidates(state):
     if idx is None:
         return _complete_candidates_linear(state)
     result = idx.complete_tuple
-    if result is None:
+    if isinstance(result, _CompletionInsert):
+        result = result.materialize(state, idx)
+        idx.complete_tuple = result
+    elif result is None:
         complete_ids = idx.complete_ids
         result = tuple(node for node in state.candidates if node.candidate_id in complete_ids)
         idx.complete_tuple = result
@@ -832,10 +923,8 @@ def add_candidate(state, node, *, expected_revision):
         and not idx.has_dup_receipt_id
         and not any((cid, check) in idx.latest_attempts for check in idx.checks)
     ):
-        new_node_meta = idx.node_meta.copy()
-        new_node_meta[cid] = (node, True)
-        new_depths = idx.depths_by_id.copy()
-        new_depths[cid] = node_depth
+        new_node_meta = _with_item(idx.node_meta, cid, (node, True, len(state.candidates)))
+        new_depths = _with_item(idx.depths_by_id, cid, node_depth)
         _cache_put(
             new_state,
             _SearchIndex(
@@ -901,12 +990,9 @@ def register_attempt(state, attempt, *, expected_revision):
         and not idx.has_dup_receipt_id
         and attempt.attempt_id not in idx.receipts_by_attempt_id
     ):
-        new_attempts_by_id = idx.attempts_by_id.copy()
-        new_attempts_by_id[attempt.attempt_id] = attempt
-        new_execution_keys = idx.execution_keys.copy()
-        new_execution_keys.add(attempt.execution_key)
-        new_latest = idx.latest_attempts.copy()
-        new_latest[pair] = attempt
+        new_attempts_by_id = _with_item(idx.attempts_by_id, attempt.attempt_id, attempt)
+        new_execution_keys = _with_item(idx.execution_keys, attempt.execution_key, True)
+        new_latest = _with_item(idx.latest_attempts, pair, attempt)
         _cache_put(
             new_state,
             _SearchIndex(
@@ -959,8 +1045,7 @@ def record_receipt(state, receipt, *, expected_revision):
         return state
     new_state = replace(state, receipts=(*state.receipts, receipt), revision=state.revision + 1)
     if not idx.has_dup_attempt_id and not idx.has_dup_receipt_id:
-        new_receipts = idx.receipts_by_attempt_id.copy()
-        new_receipts[aid] = receipt
+        new_receipts = _with_item(idx.receipts_by_attempt_id, aid, receipt)
         new_ev_info = idx.ev_info
         new_complete_ids = idx.complete_ids
         new_complete_tuple = idx.complete_tuple
@@ -997,12 +1082,20 @@ def record_receipt(state, receipt, *, expected_revision):
                 else:
                     new_missing.append(item_check)
                     all_pass = False
-            new_ev_info = idx.ev_info.copy()
-            new_ev_info[cid] = (new_ev, tuple(new_missing) if new_missing else (), has_fail)
+            new_info = (new_ev, tuple(new_missing), has_fail)
+            new_ev_info = _with_item(idx.ev_info, cid, new_info)
             if all_pass and len(new_ev) == len(idx.checks):
-                new_complete_ids = idx.complete_ids.copy()
-                new_complete_ids.add(cid)
-                new_complete_tuple = None
+                new_complete_ids = _with_item(idx.complete_ids, cid, True)
+                # This check had no receipt for its latest attempt, so the
+                # candidate was absent from the cached complete tuple. If it
+                # was the last gap, the public tuple is already the result.
+                if type(new_complete_tuple) is tuple and meta[2] >= 0:
+                    if len(new_complete_tuple) + 1 == len(state.candidates):
+                        new_complete_tuple = state.candidates
+                    else:
+                        new_complete_tuple = _CompletionInsert(new_complete_tuple, meta[0], meta[2])
+                else:
+                    new_complete_tuple = None
                 if idx.accepted is _UNSET:
                     new_accepted = _UNSET
                 elif idx.accepted is None:
