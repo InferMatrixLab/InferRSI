@@ -5,7 +5,7 @@ from statistics import median
 from ..records import service_io
 from ..records.atomic_json import atomic_write_json
 from . import mixed
-from ._s4_matrix import GEOMEAN_RATE, validate_rate
+from ._s4_matrix import GEOMEAN_RATE, matrix, validate_bucket_limits, validate_rate
 
 _ROLES = ("baseline", "candidate", "final")
 _FILE = "mixed-baseline.json"
@@ -45,23 +45,34 @@ def _summary(plan):
     return summary
 
 
+def _primary(settings):
+    return next(o for o in settings["objectives"] if o["id"] == settings["ranking"][0])
+
+
 def configure(settings, protocol, plan):
     """Install the same plan for all roles before campaign intake."""
     mixed.validate_plan(plan)
     sampling = settings["sampling"]
     if "mixed_review" in sampling or "s4" in sampling or (protocol / _FILE).exists():
         raise ValueError("S4 task review already configured or incompatible with matrix mode")
+    primary = _primary(settings)
+    payload = {k: v for k, v in plan.items() if k != "workload_sha256"}
+    if primary["key"] == GEOMEAN_RATE:
+        # Expand once at intake. Never infer a limit when replaying a frozen campaign.
+        limit = primary.get("bucket_regression_pct", 5)
+        if not isinstance(limit, dict):
+            primary["bucket_regression_pct"] = {r.kind: limit for r in matrix("mixed")}
+        payload["bucket_regression_pct"] = primary["bucket_regression_pct"]
     sampling["mixed_review"] = _summary(plan)
     for role in _ROLES:
         sampling[role] = plan["sampling"].copy()
-    payload = {k: v for k, v in plan.items() if k != "workload_sha256"}
     service_io.no_fingerprints(payload)
-    validate(settings)
+    validate(settings, new_campaign=True)
     atomic_write_json(protocol / _FILE, payload)
     return settings
 
 
-def validate(settings):
+def validate(settings, *, new_campaign=False):
     sampling = settings["sampling"]
     if "mixed_review" not in sampling:
         if settings["quality"].get("scorer") == SCORER:
@@ -70,8 +81,15 @@ def validate(settings):
     config = sampling["mixed_review"]
     try:
         policy = mixed.Policy.from_frozen(config["policy"])
+        primary = _primary(settings)
+        for obj in settings["objectives"]:
+            if "bucket_regression_pct" in obj and (
+                obj is not primary or obj["key"] != GEOMEAN_RATE
+            ):
+                raise ValueError("Mixed bucket limits require the primary geometric mean rate")
+        if primary["key"] == GEOMEAN_RATE and (new_campaign or "bucket_regression_pct" in primary):
+            validate_bucket_limits(primary, "mixed")
         if mixed.adaptive(config):
-            primary = next(o for o in settings["objectives"] if o["id"] == settings["ranking"][0])
             validate_rate(settings, primary)
             if (
                 primary["key"] != GEOMEAN_RATE
@@ -108,8 +126,12 @@ def validate(settings):
 def load(settings, protocol):
     plan = service_io.read(service_io.safe_path(protocol, _FILE))
     mixed.validate_plan(plan)
-    if _summary(plan) != settings["sampling"]["mixed_review"]:
+    if not service_io.same_json(_summary(plan), settings["sampling"]["mixed_review"]):
         raise ValueError("Frozen mixed baseline changed")
+    if not service_io.same_json(
+        plan.get("bucket_regression_pct"), _primary(settings).get("bucket_regression_pct")
+    ):
+        raise ValueError("Frozen mixed bucket limits changed")
     if settings["quality"]["scorer"] == SCORER and (
         plan["accuracy_first"] or settings["quality"] != quality(plan)
     ):
@@ -140,7 +162,7 @@ def evaluate(settings, protocol, directory, documents):
         evidence = service_io.read(path)
         rows = evidence["requests"]
         if (
-            evidence["binding"] != doc["binding"]
+            not service_io.same_json(evidence["binding"], doc["binding"])
             or evidence["repetition"] != i
             or doc["request_ids"] != [row["request_id"] for row in rows]
         ):

@@ -251,20 +251,40 @@ formal_waves = mixed.collect(plan, collect_wave)
 report = mixed.review(plan, formal_waves, workload_sha256=corpus_sha256)
 if not has_accuracy_test:
     settings["quality"] = mixed_task.quality(plan)
+# Optional before configure. A scalar applies to all seven kinds.
+# primary = next(o for o in settings["objectives"] if o["id"] == settings["ranking"][0])
+# primary["bucket_regression_pct"] = 3.5
 mixed_task.configure(settings, protocol_directory, plan)
 ```
 
 For A/A calibration, retain each independent baseline's launch record and
 formal measurements. Exclude discovery, prefix confirmation and warmup waves.
-Pass at least two pairs to `mixed.summarize_aa(plan, activations)`, where
-each pair is `(launch_binding, formal_waves)`. Read the binding from the
-activation's `request.json`. The helper checks every wave against that binding
-and replays its window before computing the launch median. Calibration
-freezes the pilot's `service_id`, `revision`, `conditions` and `effective_config`.
+Pass at least two triples to `mixed.summarize_aa(plan, activations)`.
+Read each binding from that activation's `request.json` and compute its
+digest from the exact local corpus consumed by that launch. Preserve the
+digest privately alongside the original inputs until A/A review.
+
+```python
+from hashlib import sha256
+
+# Append once per independent launch, using its own immutable input file.
+digest = sha256(launch_corpus_path.read_bytes()).hexdigest()
+activations.append((launch_binding, formal_waves, digest))
+```
+
+The helper requires every digest to match the pilot's local `workload_sha256`,
+checks every wave against its launch binding and replays the window before
+computing the launch median. A missing or changed digest prevents A/A
+summarization. Keep the digest out of service bindings and public receipts.
+Run this check with the private plan. The public copy produced by
+`mixed_task.configure` omits the digest. Calibration freezes the pilot's
+`service_id`, `revision`, `conditions` and `effective_config`.
 Supply nonempty strings for the first two and a nonempty conditions object.
 An explicit empty configuration `{}` is valid if all launches use it.
 Prefix confirmation and every A/A launch must match the pilot's revision,
-conditions and configuration. Each launch needs its own service ID, including
+conditions and configuration. Nested JSON values must preserve their types
+and array order. Object key order is immaterial. Nonfinite numbers and
+non-JSON values are invalid. Each launch needs its own service ID, including
 the pilot and confirmation. Plans without a pilot binding can replay existing
 windows but need fresh calibration for new cross-launch checks. Apply the
 normal quality checks to every launch.
@@ -318,7 +338,25 @@ repeatability across restarts or a performance gain.
 Use one scenario named `mixed` with 32 successes. Maximize the median
 `geomean_e2e_rate` in `1/s` as the sole gain objective, with thresholds in
 relative percent. The scenario contains each kind's mean
-`e2e` in milliseconds. Each complete pilot or review document has the usual
+`e2e` in milliseconds.
+
+For new mixed tasks, `mixed_task.configure` expands the primary objective's
+`bucket_regression_pct` to a complete map. Omission sets a **5%** latency
+limit for each kind. Supply a finite nonnegative percentage for all kinds
+or an explicit map such as
+`{"S": 5, "M": 5, "P": 4, "D": 3, "X": 5, "H1": 3, "H2": 3}`.
+A zero limit permits no increase. Previously frozen tasks without caps keep
+their original replay behavior. Native S4 matrix configuration is unchanged.
+
+For each kind, take the median of its wave means over the same measured
+window. Each latency must be at most `reference_ms * (1 + limit / 100)` for
+every applicable reference (parent, initial and a fresh final baseline when
+present). A violation blocks a gain even if the overall score improves.
+Inspect `measurements.s4_e2e_ms` and the primary metric's `buckets` for the
+latencies, limits and results. Only the median of the per-wave balanced
+rates drives task ranking and adaptive stopping. No extra waves are required.
+
+Each complete pilot or review document has the usual
 `status`, `binding`, `scenarios` and a `requests` list in matrix order.
 Rows include a distinct `request_id`, `ordinal`, `kind`, `input_tokens`,
 `output_tokens`, `top_k=5` and, for retained rows, a `sample` list of

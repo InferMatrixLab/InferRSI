@@ -231,7 +231,7 @@ def _execute_stages(
         )
 
     def binding(document):
-        if document.get("binding") != expected:
+        if not service_io.same_json(document.get("binding"), expected):
             raise ValueError("Service/revision/configuration binding mismatch")
 
     def unverified_client_cleanup():

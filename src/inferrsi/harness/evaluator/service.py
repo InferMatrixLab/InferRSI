@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from decimal import Decimal
+from math import isclose
 from statistics import mean, median
 
 from ..records import service_io
@@ -72,21 +73,27 @@ def aggregate_service_measurements(settings, documents, role, *, screening=False
     if not all(service_io.finite_number(v) for v in aggregates.values()):
         raise ValueError("Nonfinite aggregate")
     result = {"values": aggregates, "samples": samples}
-    if not screening and "s4" in settings["sampling"]:
+    matrix = "s4" in settings["sampling"]
+    if not screening and (matrix or "mixed_review" in settings["sampling"]):
         primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
         reduce_group = median if primary["aggregate"] == "median" else mean
-        if primary["key"] == _s4_matrix.GEOMEAN_RATE:
-            # Reduce repetitions within each workload before assigning equal weight
-            # across workloads. A median of per-repetition rates is not equivalent.
+        if "bucket_regression_pct" in primary:
             bucket_samples = {k: [] for k in primary["bucket_regression_pct"]}
             for doc in documents:
                 scenario = doc["scenarios"][primary["scenario"]]
                 latencies = {k: scenario.get(k, {}).get("e2e") for k in bucket_samples}
-                if _s4_matrix.geomean_rate(latencies) != scenario[primary["key"]]:
+                observed = _s4_matrix.geomean_rate(latencies)
+                rate = scenario[primary["key"]]
+                if observed != rate and (matrix or not isclose(observed, rate)):
                     raise ValueError("Inconsistent S4 bucket measurements")
                 for k, value in latencies.items():
                     bucket_samples[k].append(value)
-            result["s4_e2e_ms"] = {k: reduce_group(v) for k, v in bucket_samples.items()}
+            reduce_bucket = reduce_group if matrix else median
+            result["s4_e2e_ms"] = {k: reduce_bucket(v) for k, v in bucket_samples.items()}
+        # Task mode keeps the median of wave rates used by its stopping rule.
+        if not matrix:
+            return result
+        if primary["key"] == _s4_matrix.GEOMEAN_RATE:
             rate = _s4_matrix.geomean_rate(result["s4_e2e_ms"])
             if not primary["domain"]["min"] <= rate <= primary["domain"]["max"]:
                 raise ValueError("Aggregate S4 rate outside metric domain")
@@ -113,7 +120,7 @@ def service_metric_change(obj, candidate, reference):
     return delta
 
 
-def assess_service_performance(settings, measured, parent, initial, *, screening=False):
+def assess_service_performance(settings, measured, parent, initial, *, screening=False, final=None):
     metrics, limits, gain, actual_gain = {}, True, False, False
     for obj in settings["objectives"]:
         name = obj["id"]
@@ -129,9 +136,9 @@ def assess_service_performance(settings, measured, parent, initial, *, screening
             thresholds["cumulative_regression_limit"] = obj["cumulative_regression_limit"]
             bounded &= change >= -obj["cumulative_regression_limit"]
             cumulative["initial_change"] = change
-        if (not screening and "s4" in settings.get("sampling", {})
-                and obj["key"] == _s4_matrix.GEOMEAN_RATE):
-            report = _s4_matrix.compare_buckets(obj, measured, parent, initial)
+        if (not screening and "bucket_regression_pct" in obj
+                and ("s4" in settings["sampling"] or "mixed_review" in settings["sampling"])):
+            report = _s4_matrix.compare_buckets(obj, measured, parent, initial, final=final)
             bounded &= all(row["limits_passed"] for row in report["buckets"].values())
             cumulative.update(report)
         improved = obj["gain"] and p is not None and p > 0
@@ -165,17 +172,25 @@ def service_trial_gate(plan, attempt, measured, *, final_baseline=None):
     settings = plan["evaluation_settings"]
     parent = attempt.get("parent")
     initial = attempt.get("initial")
+    mixed_limits = "mixed_review" in settings.get("sampling", {}) and any(
+        "bucket_regression_pct" in obj for obj in settings["objectives"]
+    )
+    final = final_baseline["measurements"] if mixed_limits and final_baseline is not None else None
     gate = {"passed": True, "metrics": {}}
     if parent is not None:
         if not plan.get("stage_parent_only") and initial is None:
             raise ValueError("Missing compatible initial reference")
         gate = assess_service_performance(
             settings, measured, parent["measurements"],
-            initial["measurements"] if initial else None,
+            initial["measurements"] if initial else None, final=final,
         )
-    elif (attempt["role"] == "final" and initial is not None
-          and "reference_guard" in plan.get("comparison", {})):
-        gate = assess_service_performance(settings, measured, None, initial["measurements"])
+    elif attempt["role"] == "final" and (
+        final is not None
+        or initial is not None and (mixed_limits or "reference_guard" in plan.get("comparison", {}))
+    ):
+        gate = assess_service_performance(
+            settings, measured, None, initial["measurements"] if initial else None, final=final
+        )
     if not gate["passed"]:
         return gate
 

@@ -6,7 +6,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass
 from statistics import mean, median
 
-from ..records.service_io import finite_number
+from ..records.service_io import finite_number, same_json
 from . import median_ci
 from ._s4_matrix import GEOMEAN_RATE, check_selection, geomean_rate, matrix
 
@@ -57,14 +57,16 @@ def _spread(values):
 
 def _baseline_binding(binding):
     if (
-        not isinstance(binding, dict)
+        not isinstance(binding, dict) or not same_json(binding, binding)
         or any(not isinstance(binding.get(k), str) or not binding[k].strip()
                for k in ("revision", "service_id"))
         or not isinstance(binding.get("conditions"), dict)
         or not binding["conditions"]
         or not isinstance(binding.get("effective_config"), dict)
-        or ("effective_config" in binding["conditions"]
-            and binding["conditions"]["effective_config"] != binding["effective_config"])
+        or not same_json(
+            binding["conditions"].get("effective_config", binding["effective_config"]),
+            binding["effective_config"],
+        )
     ):
         raise ValueError("Incomplete mixed baseline identity")
     return {k: binding[k] for k in ("revision", "service_id", "conditions", "effective_config")}
@@ -77,26 +79,27 @@ def _independent_service(plan, binding):
     if (
         service == pilot["service_id"]
         or service == plan.get("prefix_confirmation", {}).get("service_id")
-        or actual != {**pilot, "service_id": service}
+        or not same_json(actual, {**pilot, "service_id": service})
     ):
         raise ValueError("Expected an independent matching baseline")
     return service
 
 
 def summarize_aa(plan, activations):
-    """Replay each independent activation's formal waves against its launch record."""
+    """Check each launch, its formal waves and the digest of its actual local input."""
     services = set()
     medians, counts, waves = [], [], []
-    for binding, documents in activations:
+    for binding, documents, workload_sha256 in activations:
         service = _independent_service(plan, binding)
         if service in services:
             raise ValueError("Expected independent matching A/A baselines")
         services.add(service)
         if not documents or any(
-            not isinstance(doc, dict) or doc.get("binding") != binding for doc in documents
+            not isinstance(doc, dict) or not same_json(doc.get("binding"), binding)
+            for doc in documents
         ):
             raise ValueError("Unbound A/A measurements")
-        report = review_window(plan, documents)
+        report = review(plan, documents, workload_sha256=workload_sha256)
         medians.append(report["median"])
         counts.append(len(report["rates"]))
         waves.extend(report["rates"])
@@ -170,7 +173,7 @@ def _wave(document, ids, binding, workload):
     if (
         document["status"] != "completed"
         or not binding
-        or document["binding"] != binding
+        or not same_json(document["binding"], binding)
         or scenario["workload"] != workload
         or not workload
         or scenario["requests"] != len(cases)
@@ -427,7 +430,11 @@ def collect(plan, next_wave):
 
 def review(plan, waves, *, workload_sha256):
     """Check an offline calibration against the original workload file."""
-    if workload_sha256 != plan["workload_sha256"]:
+    if (
+        not isinstance(workload_sha256, str)
+        or not re.fullmatch("[a-f0-9]{64}", workload_sha256)
+        or workload_sha256 != plan.get("workload_sha256")
+    ):
         raise ValueError("Mixed workload changed")
     return review_window(plan, waves)
 
@@ -467,7 +474,7 @@ def confirm_prefixes(plan, waves, *, pilot_binding, workload_sha256):
     """Optionally intersect prefixes with a separate baseline boot before freezing."""
     if "prefix_confirmation" in plan:
         raise ValueError("Mixed prefixes already confirmed")
-    if _baseline_binding(pilot_binding) != plan.get("pilot_binding"):
+    if not same_json(_baseline_binding(pilot_binding), plan.get("pilot_binding")):
         raise ValueError("Mixed pilot identity changed")
     service = _independent_service(plan, waves[0].get("binding") if waves else None)
     report = review(plan, waves, workload_sha256=workload_sha256)

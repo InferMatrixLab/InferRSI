@@ -11,6 +11,7 @@ from inferrsi.harness.evaluator import (
     mixed,
     mixed_task,
     s4,
+    service,
     service_evidence,
 )
 from inferrsi.harness.executor.serving._plan import validate_service_settings
@@ -68,8 +69,9 @@ def review(plan, waves):
     return mixed.review(json.loads(json.dumps(plan)), waves, workload_sha256=CORPUS)
 
 
-def activation(binding, rates):
-    return binding.copy(), [wave(i, rate, binding=binding) for i, rate in enumerate(rates, 1)]
+def activation(binding, rates, digest=CORPUS):
+    docs = [wave(i, rate, binding=binding) for i, rate in enumerate(rates, 1)]
+    return binding.copy(), docs, digest
 
 
 @pytest.mark.parametrize("bad", [0, -1, 1.01, True, float("nan"), float("inf"), "96.5"])
@@ -181,7 +183,7 @@ def test_fixed_private_subset_and_incomplete_evidence():
         review(plan, docs)
 
 
-def configuration(protocol, plan):
+def configuration(protocol, plan, **objective):
     config = settings()
     config["scenarios"] = [
         {"id": "mixed", "requests": 32, "required_successes": 32, "workload": "text"}
@@ -193,6 +195,7 @@ def configuration(protocol, plan):
         direction="maximize",
         unit="1/s",
         aggregate="median",
+        **objective,
     )
     config["ranking"] = ["a"]
     if not plan["accuracy_first"]:
@@ -220,6 +223,87 @@ def test_balanced_rate_must_be_a_relative_gain(tmp_path, change):
     config = configuration(tmp_path, mixed.calibrate(wave, workload_sha256=CORPUS))
     config["objectives"][0].update(change)
     with pytest.raises(ValueError, match="primary gain"):
+        mixed_task.validate(config)
+
+
+def bucket_trial(config, *changes):
+    docs = []
+    for i, patch in enumerate(changes, 1):
+        doc = wave(i)
+        scenario = doc["scenarios"]["mixed"]
+        latencies = {case.kind: patch.get(case.kind, 100) for case in CASES}
+        for k, latency in latencies.items():
+            scenario[k]["e2e"] = latency
+        scenario["geomean_e2e_rate"] = _s4_matrix.geomean_rate(latencies)
+        docs.append(doc)
+    return service.aggregate_service_measurements(config, docs, "candidate")
+
+
+def test_task_bucket_medians_do_not_replace_the_rate_or_change_the_stop(tmp_path):
+    config = configuration(tmp_path, calibrate(policy=mixed.Policy()))
+    obj = config["objectives"][0]
+    assert obj["bucket_regression_pct"] == {r.kind: 5 for r in CASES}
+    changes = [{k: 50} for k in ("S", "M", "P", "D", "X", "H1", "H2")]
+    measured = bucket_trial(config, *changes)
+    assert measured["values"]["a"] == pytest.approx(10 * 2 ** (1 / 7))
+    assert measured["s4_e2e_ms"] == {r.kind: 100 for r in CASES}
+    assert "s4_groups" not in measured
+    obj["bucket_regression_pct"]["S"] = 8
+    with pytest.raises(ValueError, match="bucket limits changed"):
+        mixed_task.load(config, tmp_path)
+    del obj["bucket_regression_pct"]
+    with pytest.raises(ValueError, match="every bucket"):
+        validate_service_settings(config, new_campaign=True)
+    validate_service_settings(config)
+    with pytest.raises(ValueError, match="bucket limits changed"):
+        mixed_task.load(config, tmp_path)
+    path = tmp_path / "mixed-baseline.json"
+    legacy = json.loads(path.read_text())
+    del legacy["bucket_regression_pct"]
+    path.write_text(json.dumps(legacy))
+    assert mixed_task.load(config, tmp_path) == legacy
+    assert "s4_e2e_ms" not in bucket_trial(config, *changes)
+
+
+@pytest.mark.parametrize("limit", [5, 0, 3.5])
+def test_mixed_bucket_limit_inclusive_for_all_references(tmp_path, limit):
+    config = configuration(tmp_path, calibrate(), bucket_regression_pct=limit)
+    assert config["objectives"][0]["bucket_regression_pct"] == {r.kind: limit for r in CASES}
+    base = bucket_trial(config, {}, {}, {})
+    parent = bucket_trial(config, *[{"S": 110}] * 3)
+    edge = bucket_trial(config, *[{"S": 100 + limit, "D": 50}] * 3)
+    slow = bucket_trial(config, *[{"S": 101 + limit, "D": 50}] * 3)
+    assess = service.assess_service_performance
+    assert assess(config, edge, base, base)["passed"]
+    assert assess(config, slow, parent, None)["passed"]
+    for a, b in ((base, None), (parent, base)):
+        gate = assess(config, slow, a, b)
+        assert not gate["passed"] and gate["metrics"]["a"]["gain_passed"]
+        assert not gate["metrics"]["a"]["buckets"]["S"]["limits_passed"]
+    plan = {"evaluation_settings": config, "stage_refresh_final_baseline": True}
+    ref = {"measurements": parent}
+    gate = service.service_trial_gate(
+        plan, {"role": "final", "parent": ref, "initial": ref}, slow,
+        final_baseline={"measurements": base},
+    )
+    assert not gate["passed"]
+    assert gate["metrics"]["a"]["buckets"]["S"]["final_baseline_speedup"] < 1
+
+
+def test_task_per_kind_overrides_and_incomplete_limits(tmp_path):
+    caps = {r.kind: 0 if r.kind == "S" else 5 for r in CASES}
+    config = configuration(tmp_path, calibrate(), bucket_regression_pct=caps)
+    base = bucket_trial(config, {}, {}, {})
+    for kind in ("S", "M"):
+        trial = bucket_trial(config, *[{kind: 101, "D": 50}] * 3)
+        gate = service.assess_service_performance(config, trial, base, base)
+        assert gate["passed"] == (kind == "M")
+    for value in (True, -1, float("inf"), "5", None):
+        caps["M"] = value
+        with pytest.raises(ValueError, match="every bucket"):
+            mixed_task.validate(config)
+    del caps["M"]
+    with pytest.raises(ValueError, match="every bucket"):
         mixed_task.validate(config)
 
 
@@ -254,6 +338,12 @@ if phase in ("measure", "quality"):
         scenario["geomean_e2e_rate"] = rate
         for row in rows:
             scenario[row["kind"]]["e2e"] = 1000 / rate
+        if config["a"] == 50:
+            from statistics import geometric_mean
+            scenario["S"]["e2e"] = 11
+            scenario["geomean_e2e_rate"] = 1000 / geometric_mean(
+                scenario[k]["e2e"] for k in ("S", "M", "P", "D", "X", "H1", "H2")
+            )
         doc.update(scenarios=data["scenarios"], request_ids=[r["request_id"] for r in rows])
         write(result_path.with_name("requests.json"),
               dict(binding=request, repetition=i, requests=rows))
@@ -272,6 +362,12 @@ if phase in ("measure", "quality"):
     root = campaign["root"]
     plan = json.loads((root / "plan.json").read_text())
     assert service_evidence.evaluation_reason(root, plan, first) is None
+    if adaptive and not business:
+        blocked = submit(campaign, a=50)["latest_observation"]
+        metric = blocked["assessment"]["performance"]["metrics"]["a"]
+        assert metric["gain_passed"] and not metric["buckets"]["S"]["limits_passed"]
+        assert not blocked["selected"] and blocked["assessment"]["verdict"] == "FAIL"
+        assert service_evidence.evaluation_reason(root, plan, blocked) is None
     drift = submit(campaign, a=70, expected=0 if business else 2)["latest_observation"]
     assert drift["execution"]["mixed_review"]["prefix"]["alerts"] == ["1"]
     if business:
@@ -331,7 +427,8 @@ def test_optional_cross_boot_prefixes_keep_the_first_schedule_and_threshold():
         })
     with pytest.raises(ValueError, match="independent matching"):
         mixed.summarize_aa(confirmed, [
-            (docs[0]["binding"], docs), activation({**binding, "service_id": "b"}, [100] * 3),
+            (docs[0]["binding"], docs, CORPUS),
+            activation({**binding, "service_id": "b"}, [100] * 3),
         ])
     with pytest.raises(ValueError):
         confirm(confirmed, binding)
@@ -463,9 +560,55 @@ def test_explicit_empty_config_and_independent_activation_records():
     assert mixed.summarize_aa(plan, [a, b])["baseline_samples"] == [100, 101]
     mixed.confirm_prefixes(plan, a[1], pilot_binding=pilot, workload_sha256=CORPUS)
     with pytest.raises(ValueError, match="Unbound"):
-        mixed.summarize_aa(plan, [a, (b[0], a[1])])
+        mixed.summarize_aa(plan, [a, (b[0], a[1], CORPUS)])
     with pytest.raises(ValueError, match="Unbound"):
-        mixed.summarize_aa(plan, [a, (b[0], [101] * 3)])
+        mixed.summarize_aa(plan, [a, (b[0], [101] * 3, CORPUS)])
+
+
+def test_aa_checks_each_private_corpus_before_freezing(tmp_path):
+    plan = calibrate()
+    a = activation({**PILOT, "service_id": "a"}, [100] * 3)
+    b = activation({**PILOT, "service_id": "b"}, [101] * 3)
+    assert mixed.summarize_aa(plan, [a, b])["baseline_samples"] == [100, 101]
+    for bad in (b[:2], (*b[:2], None), (*b[:2], "b" * 64)):
+        with pytest.raises(ValueError):
+            mixed.summarize_aa(plan, [a, bad])
+    config = configuration(tmp_path, plan)
+    public = mixed_task.load(config, tmp_path)
+    assert CORPUS not in json.dumps([public, config])
+    with pytest.raises(ValueError, match="workload"):
+        mixed.summarize_aa(public, [a, b])
+
+
+@pytest.mark.parametrize("field", ["conditions", "effective_config"])
+def test_aa_preserves_nested_json_types_across_launches_and_waves(field):
+    pilot = {**PILOT, field: {"nested": [{"flag": True, "tp": 2}]}}
+    plan = calibrate(lambda i: wave(i, binding=pilot))
+    a = activation({**pilot, "service_id": "a"}, [100] * 3)
+    other = {**pilot, "service_id": "b", field: {"nested": [{"tp": 2, "flag": True}]}}
+    b = activation(other, [101] * 3)
+    assert mixed.summarize_aa(plan, [a, b])["baseline_samples"] == [100, 101]
+    changed = {**other, field: {"nested": [{"tp": 2, "flag": 1}]}}
+    with pytest.raises(ValueError, match="independent"):
+        mixed.summarize_aa(plan, [a, activation(changed, [101] * 3)])
+    b[1][-1]["binding"] = changed
+    with pytest.raises(ValueError, match="Unbound"):
+        mixed.summarize_aa(plan, [a, b])
+    with pytest.raises(ValueError, match="incompatible"):
+        review(plan, b[1])
+    with pytest.raises(ValueError, match="pilot identity"):
+        mixed.confirm_prefixes(plan, a[1], pilot_binding={**changed, "service_id": "pilot"},
+                               workload_sha256=CORPUS)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), (1,), {1: "one"}])
+def test_pilot_rejects_non_json_values_and_coerced_config(bad):
+    for binding in (
+        {**PILOT, "conditions": {"nested": [bad]}},
+        {**PILOT, "conditions": {"effective_config": {"a": True}}, "effective_config": {"a": 1}},
+    ):
+        with pytest.raises(ValueError, match="identity"):
+            calibrate(lambda i: wave(i, binding=binding))
 
 
 def test_aa_gives_each_independent_median_one_vote():

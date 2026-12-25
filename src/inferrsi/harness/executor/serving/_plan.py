@@ -393,7 +393,7 @@ def validate_service_settings(
     ):
         raise ValueError("Explicit quality gate required")
     _s4_matrix.validate(settings)
-    mixed_task.validate(settings)
+    mixed_task.validate(settings, new_campaign=new_campaign)
     reminder = settings.get("stagnation", {})
     if reminder != {"disabled": True} and (
         type(reminder.get("rounds")) is not int

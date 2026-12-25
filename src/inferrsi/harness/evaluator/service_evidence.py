@@ -640,12 +640,13 @@ def evaluation_reason(root, plan, record, *, operator=None):
                 return "unverifiable_reference_guard"
         expected = execution["binding"]
         if (
-            any(expected[key] != record[key] for key in ("attempt_id", "revision", "conditions"))
+            any(not service_io.same_json(expected[key], record[key])
+                for key in ("attempt_id", "revision", "conditions"))
             or ("stage_id" in record and any(expected.get(k) != record.get(k) for k in
                 ("stage_id", "stage_protocol", "protocol_id", "reference_epoch")))
             or not expected["service_id"]
             or not expected["run_id"]
-            or service_io.read(directory / "request.json") != expected
+            or not service_io.same_json(service_io.read(directory / "request.json"), expected)
         ):
             return "unverifiable_selected_attempt_binding"
         config = record["conditions"]["effective_config"]
@@ -653,7 +654,8 @@ def evaluation_reason(root, plan, record, *, operator=None):
             actual_config = service_io.read(directory / "effective-config.json")
         except (ValueError, OSError):
             return "unverifiable_selected_configuration"
-        if expected["effective_config"] != config or actual_config != config:
+        if (not service_io.same_json(expected["effective_config"], config)
+                or not service_io.same_json(actual_config, config)):
             return "unverifiable_selected_configuration"
 
         cold = plan["evaluation_settings"].get("verify_cold_operator") is True
@@ -667,7 +669,7 @@ def evaluation_reason(root, plan, record, *, operator=None):
         def receipt(stage):
             path = service_io.safe_path(directory, "execution/" + stage + "/result.json")
             doc = service_io.read(path)
-            if doc.get("binding") != expected:
+            if not service_io.same_json(doc.get("binding"), expected):
                 raise ValueError("Incompatible stage binding")
             if cold:
                 operator.verify_stage(directory, execution, stage, doc)
