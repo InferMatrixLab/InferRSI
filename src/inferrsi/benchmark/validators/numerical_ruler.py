@@ -2,7 +2,6 @@ import ctypes
 import hashlib
 import math
 import pickle
-import statistics
 import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -434,7 +433,9 @@ def _quantile_abs(torch, errors64, q: float) -> float:
     if magnitudes.numel() == 0:
         return 0.0
     if magnitudes.numel() > _QUANTILE_SUBSAMPLE_LIMIT:
-        idx = torch.linspace(0, magnitudes.numel() - 1, _QUANTILE_SUBSAMPLE_LIMIT).long()
+        last = magnitudes.numel() - 1
+        steps = _QUANTILE_SUBSAMPLE_LIMIT - 1
+        idx = (torch.arange(_QUANTILE_SUBSAMPLE_LIMIT, dtype=torch.int64) * last) // steps
         magnitudes = magnitudes.sort().values[idx]
     return float(torch.quantile(magnitudes, q))
 
@@ -474,7 +475,8 @@ def _ulp_distance(torch, actual64, expected64, dtype_name: str):
     dt = _torch_dtype(torch, dtype_name)
     finfo = torch.finfo(dt)
     mant_bits = _MANTISSA_BITS[dtype_name]
-    exp = torch.floor(torch.log2(expected64.abs().clamp_min(float(finfo.tiny))))
+    clamped = expected64.abs().clamp_min(float(finfo.tiny))
+    exp = (torch.frexp(clamped).exponent - 1).to(torch.float64)
     ulp = torch.pow(2.0, exp - mant_bits)
     return (actual64 - expected64).abs() / ulp
 
@@ -801,6 +803,16 @@ def _bar_violations(metrics: Mapping) -> list[str]:
     ]
 
 
+def _safe_median(values) -> float:
+    ordered = sorted(float(v) for v in values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2 == 1:
+        return ordered[mid]
+    lo, hi = ordered[mid - 1], ordered[mid]
+    total = lo + hi
+    return 0.5 * total if math.isfinite(total) else 0.5 * lo + 0.5 * hi
+
+
 def _aggregate_violations(median_metrics: Mapping, limit: float) -> list[str]:
     return [
         f"{name} median budget_ratio {median_metrics[name]:.6g} > {limit:g}"
@@ -934,7 +946,7 @@ def summarize(
     measured = [sample for sample in samples if "metrics" in sample]
     if measured:
         med = {
-            name: float(statistics.median(s["metrics"][name] for s in measured))
+            name: _safe_median(s["metrics"][name] for s in measured)
             for name in METRICS
         }
         aggregate = {

@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from inferrsi.benchmark.validators.numerical_ruler import (
     NumericalRulerGate,
     TensorArtifact,
     TensorContract,
+    _quantile_abs,
     compare_tensors,
     load_tensor,
     measure_sample,
@@ -505,6 +507,71 @@ def test_zero_ulp_power_of_two_metamorphic_rule_catches_double_scaling():
     assert bad["status"] == "FAIL"
     assert bad["reasons"][0].startswith("metamorphic_violation[qk_descale_reciprocal]")
 
+    fp64_contract = TensorContract(dtype="float64", shape=(1, 1), nan_policy="forbid")
+    one_ulp_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers=MULTIPLIERS,
+        bias_sigma=4.0,
+        aggregate_budget_limit=1.0,
+        metamorphic_rules=(MetamorphicRule("unit_pow2", output_factor=1.0, max_ulps=1),),
+    )
+    x = math.nextafter(1024.0, 0.0)
+    one_below = math.nextafter(x, 0.0)
+    two_below = math.nextafter(one_below, 0.0)
+    base_art = TensorArtifact(torch.tensor([[x]], dtype=torch.float64), CONTROL)
+
+    one_step_res = measure_sample(
+        "one_ulp_below_pow2",
+        base_art,
+        base_art,
+        base_art,
+        fp64_contract,
+        one_ulp_gate,
+        metamorphic={
+            "unit_pow2": TensorArtifact(torch.tensor([[one_below]], dtype=torch.float64), CONTROL)
+        },
+    )
+    assert one_step_res["status"] == "MEASURED"
+    assert one_step_res["diagnostics"]["metamorphic"]["unit_pow2"]["worst_ulp"] == 1.0
+
+    two_step_res = measure_sample(
+        "two_ulp_below_pow2",
+        base_art,
+        base_art,
+        base_art,
+        fp64_contract,
+        one_ulp_gate,
+        metamorphic={
+            "unit_pow2": TensorArtifact(torch.tensor([[two_below]], dtype=torch.float64), CONTROL)
+        },
+    )
+    assert two_step_res["status"] == "FAIL"
+    assert "worst 2 ULP" in two_step_res["reasons"][0]
+
+
+def test_large_quantile_subsample_and_even_median_json_safety():
+    torch = pytest.importorskip("torch")
+    large = torch.zeros((1 << 24) + 4, dtype=torch.float64)
+    assert _quantile_abs(torch, large, 0.999) == 0.0
+    large[-1] = 7.5
+    assert _quantile_abs(torch, large, 1.0) == 7.5
+
+    fp32_contract = TensorContract(dtype="float32", shape=(1,), nan_policy="forbid")
+    tiny_mult_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={name: 1e-308 for name in METRICS},
+        bias_sigma=4.0,
+        aggregate_budget_limit=1.0,
+    )
+    r_one = TensorArtifact(torch.tensor([1.0], dtype=torch.float64), CONTROL)
+    c_two = TensorArtifact(torch.tensor([2.0], dtype=torch.float32), CONTROL)
+    s1 = measure_sample("even_m1", r_one, c_two, c_two, fp32_contract, tiny_mult_gate)
+    s2 = measure_sample("even_m2", r_one, c_two, c_two, fp32_contract, tiny_mult_gate)
+    even_rep = summarize([s1, s2], fp32_contract, tiny_mult_gate, dataset=DATASET)
+    assert even_rep["verdict"] == "FAIL"
+    assert all(math.isfinite(v) for v in even_rep["aggregate"]["median"].values())
+    assert json.loads(json.dumps(even_rep, allow_nan=False))["verdict"] == "FAIL"
+
 
 def test_aggregate_limit_and_harness_quality_step_mapping(tmp_path):
     tight_gate = NumericalRulerGate(
@@ -550,6 +617,16 @@ def test_aggregate_limit_and_harness_quality_step_mapping(tmp_path):
         dataset=DATASET,
     )
     assert mixed["verdict"] == "FAIL" and mixed["passed"] is False
+
+    even_huge = summarize(
+        [_measured_record("h1", ratio=1e308), _measured_record("h2", ratio=1e308)],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+    )
+    assert even_huge["verdict"] == "FAIL"
+    assert even_huge["aggregate"]["median"]["max_abs"] == 1e308
+    assert json.loads(json.dumps(even_huge, allow_nan=False))["verdict"] == "FAIL"
 
     step_dir = tmp_path / "execution" / "quality-candidate" / "tensors"
     step_dir.mkdir(parents=True)
