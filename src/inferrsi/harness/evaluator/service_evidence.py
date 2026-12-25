@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from ..records import service_io
-from . import _s4_matrix, _screening_evidence, reference_guard, s4, service
+from . import _s4_matrix, _screening_evidence, mixed_task, reference_guard, s4, service
 
 _COVERAGE_FLAG = "--continue-on-coverage"
 
@@ -640,12 +640,13 @@ def evaluation_reason(root, plan, record, *, operator=None):
                 return "unverifiable_reference_guard"
         expected = execution["binding"]
         if (
-            any(expected[key] != record[key] for key in ("attempt_id", "revision", "conditions"))
+            any(not service_io.same_json(expected[key], record[key])
+                for key in ("attempt_id", "revision", "conditions"))
             or ("stage_id" in record and any(expected.get(k) != record.get(k) for k in
                 ("stage_id", "stage_protocol", "protocol_id", "reference_epoch")))
             or not expected["service_id"]
             or not expected["run_id"]
-            or service_io.read(directory / "request.json") != expected
+            or not service_io.same_json(service_io.read(directory / "request.json"), expected)
         ):
             return "unverifiable_selected_attempt_binding"
         config = record["conditions"]["effective_config"]
@@ -653,7 +654,8 @@ def evaluation_reason(root, plan, record, *, operator=None):
             actual_config = service_io.read(directory / "effective-config.json")
         except (ValueError, OSError):
             return "unverifiable_selected_configuration"
-        if expected["effective_config"] != config or actual_config != config:
+        if (not service_io.same_json(expected["effective_config"], config)
+                or not service_io.same_json(actual_config, config)):
             return "unverifiable_selected_configuration"
 
         cold = plan["evaluation_settings"].get("verify_cold_operator") is True
@@ -667,7 +669,7 @@ def evaluation_reason(root, plan, record, *, operator=None):
         def receipt(stage):
             path = service_io.safe_path(directory, "execution/" + stage + "/result.json")
             doc = service_io.read(path)
-            if doc.get("binding") != expected:
+            if not service_io.same_json(doc.get("binding"), expected):
                 raise ValueError("Incompatible stage binding")
             if cold:
                 operator.verify_stage(directory, execution, stage, doc)
@@ -790,12 +792,19 @@ def evaluation_reason(root, plan, record, *, operator=None):
                 if _stop_verified(execution, record, receipt, owner, ready):
                     return None
                 return "unverifiable_evaluation_evidence"
+        elif mixed_task.adaptive(settings["sampling"]):
+            docs = mixed_task.replay(directory, execution, receipt)
         else:
             docs = [receipt(f"measure-{i + 1:03d}") for i in range(sampling["repetitions"])]
         if "s4_stop" in execution or assessed["reason"] == "s4_early_stop":
             return "unverifiable_evaluation_evidence"
         if any(doc.get("status") != "completed" for doc in docs):
             return "unverifiable_evaluation_evidence"
+        if "mixed_review" in settings["sampling"]:
+            protocol = service_io.safe_path(root, record.get("protocol_path", "frozen/protocol"))
+            review = mixed_task.evaluate(settings, protocol, directory, docs)
+            if execution.get("mixed_review") != review:
+                return "unverifiable_evaluation_evidence"
         measured = service.aggregate_service_measurements(settings, docs, role)
         if measured != execution["measurements"]:
             return "unverifiable_evaluation_evidence"
@@ -833,6 +842,8 @@ def evaluation_reason(root, plan, record, *, operator=None):
                 score, passed = None, False
             elif reference_path or quality.get("status") == "completed":
                 score = service.service_quality_score(settings, quality)
+                if "mixed_review" in settings["sampling"]:
+                    mixed_task.check(settings, review, score)
                 reference = record.get("initial") or record.get("parent")
                 passed = service.service_quality_passed(
                     settings, score, reference["quality_score"] if reference else score

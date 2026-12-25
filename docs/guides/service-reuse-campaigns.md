@@ -48,6 +48,7 @@ Supply a JSON file with these fields; every threshold and workload is explicit:
 | `conditions` | `id`, `workload`, `model`, `precision`, `topology`, `runtime`, `timing_scope`, and an `effective_config` object |
 | `commands` | Argv arrays for `precheck`, `service`, `ready`, `warmup`, `measure`, `quality` and `stop`, each using a retained `{protocol}` script. Add `profile` to enable capture |
 | `sampling` | Positive `stage_timeout_seconds` and optional positive `profile_timeout_seconds`. Each of `baseline`, `candidate` and `final` declares positive integer `repetitions` and nonnegative integer `warmups`. Zero warmups require `warmup_reason` |
+| `sampling.mixed_review` | [Adaptive calibration and prefix review](#adaptive-mixed-baseline-for-s4-tasks) for a task-owned mixed client |
 | `sampling.s4` | [Request matrix](#s4-request-matrix) for multistage fixed-length greedy generation |
 | `scenarios` | Objects declaring unique string `id`, `workload`, positive integer `requests`, and positive integer `required_successes` no greater than requests |
 | `objectives` | Objects described below; at least one participates in gain assessment |
@@ -211,6 +212,187 @@ quantization and batching options. Keep the original task's device ownership,
 model checks and ready protocol. A qualified native Box adapter retains its
 own launch path and must agree on parallelism. Selection grants no new Box
 topology support.
+
+### Adaptive mixed baseline for S4 tasks
+
+For a task-owned mixed client, calibrate once before preparing intake. Use
+`--candidate-pre-check=multistage` and leave `sampling.s4` unset. The task
+retains its workload, service checks, quality command and cleanup. Tasks
+without `sampling.mixed_review` keep their existing behavior.
+
+1. Launch the unchanged baseline. Run one unscored mixed wave on separate
+   prompts. If the task supplies an accuracy test, run it once now and retain
+   its score bound to this activation.
+2. Run `mixed.calibrate` below. The callback receives a one-based pilot number.
+   Each call issues one complete wave of the formal prompts with fresh cache
+   isolation. Archive all pilot responses. Keep pilot data out of the formal
+   performance score.
+3. Check the frozen schedule on independently restarted baseline services.
+   Reuse the first unscored wave and optional accuracy step on each launch.
+   Sample until the first qualifying confidence interval on each service.
+   Keep every observation, including any unusually fast or slow waves.
+4. Configure all roles before intake. Preserve the user's quality contract
+   when one exists. Keep the plan and workload fixed across candidates,
+   reference refreshes and independent finals. Recalibrate if the model,
+   inputs, concurrency, decoding or accuracy protocol changes.
+
+```python
+from inferrsi.harness.evaluator import mixed, mixed_task
+
+# collect_pilot(i) returns one complete measurement including its request rows.
+plan = mixed.calibrate(
+    collect_pilot,
+    workload_sha256=corpus_sha256,
+    policy=mixed.Policy(top5_coefficient=0.965, ci_half_width_pct=4.0, max_pilots=16),
+    accuracy_first=has_accuracy_test,
+)
+# On a fresh activation after priming, collect_wave(i) includes request rows.
+formal_waves = mixed.collect(plan, collect_wave)
+report = mixed.review(plan, formal_waves, workload_sha256=corpus_sha256)
+if not has_accuracy_test:
+    settings["quality"] = mixed_task.quality(plan)
+# Optional before configure. A scalar applies to all seven kinds.
+# primary = next(o for o in settings["objectives"] if o["id"] == settings["ranking"][0])
+# primary["bucket_regression_pct"] = 3.5
+mixed_task.configure(settings, protocol_directory, plan)
+```
+
+For A/A calibration, retain each independent baseline's launch record and
+formal measurements. Exclude discovery, prefix confirmation and warmup waves.
+Pass at least two triples to `mixed.summarize_aa(plan, activations)`.
+Read each binding from that activation's `request.json` and compute its
+digest from the exact local corpus consumed by that launch. Preserve the
+digest privately alongside the original inputs until A/A review.
+
+```python
+from hashlib import sha256
+
+# Append once per independent launch, using its own immutable input file.
+digest = sha256(launch_corpus_path.read_bytes()).hexdigest()
+activations.append((launch_binding, formal_waves, digest))
+```
+
+The helper requires every digest to match the pilot's local `workload_sha256`,
+checks every wave against its launch binding and replays the window before
+computing the launch median. A missing or changed digest prevents A/A
+summarization. Keep the digest out of service bindings and public receipts.
+Run this check with the private plan. The public copy produced by
+`mixed_task.configure` omits the digest. Calibration freezes the pilot's
+`service_id`, `revision`, `conditions` and `effective_config`.
+Supply nonempty strings for the first two and a nonempty conditions object.
+An explicit empty configuration `{}` is valid if all launches use it.
+Prefix confirmation and every A/A launch must match the pilot's revision,
+conditions and configuration. Nested JSON values must preserve their types
+and array order. Object key order is immaterial. Nonfinite numbers and
+non-JSON values are invalid. Each launch needs its own service ID, including
+the pilot and confirmation. Plans without a pilot binding can replay existing
+windows but need fresh calibration for new cross-launch checks. Apply the
+normal quality checks to every launch.
+
+Use the returned `baseline_samples` for the balanced objective in target
+review. Each launch contributes its own median once, regardless of its wave
+count. For those medians M, the reference is `median(M)` and the A/A noise
+in percent is `median_spread_pct = 100 * (max(M) - min(M)) / median(M)`.
+Compare that value to the proposed relative gain. Preserve the pooled
+`wave_spread_pct` and `wave_counts` for diagnosis only. Neither changes
+the cross-launch decision or the per-launch confidence sequence.
+
+For an optional second calibration boot, decide before measuring to use
+`mixed.confirm_prefixes(plan, waves, pilot_binding=first_binding,
+workload_sha256=corpus_sha256)`. Run this extra baseline with the selected
+schedule. Use the returned plan for the independent checks and configuration.
+The function checks service identity and baseline revision, requires a complete
+window and rejects a Top-5 alert, and intersects the original prefixes with all outputs
+of that boot. This can reduce false alarms at a cost in prefix coverage.
+It leaves the sampling policy, reference, coefficient and threshold intact.
+Keep these additional observations out of formal measurements. Never use
+candidate or held-out results to shorten the reference.
+
+Each new `mixed-baseline/v2` plan freezes a stopping rule. After one
+unscored priming wave and any user accuracy test, recompute the median of
+**all** complete waves after each observation. Stop at the first two-sided
+95% confidence sequence interval whose lower and upper bounds both lie within
+±4% of the current median. Set `ci_half_width_pct` in percentage points.
+Calibration, baseline, candidate and final each sample independently.
+The role's `repetitions` field is the per-activation cap (`max_pilots`, default
+16). The actual count is `median_ci.n`. The Stream Pool index reports this
+count for completed windows and checks the corresponding steps and samples.
+Settlement independently replays the stopping point. The report contains the median,
+bounds, target and observed maximum relative distance. At the cap, an
+unconverged estimate is diagnostic only and the result is `INCONCLUSIVE`.
+The execution retains all completed measurement receipts and records the
+failed convergence check separately in `median_ci`.
+Previously frozen v1 plans retain their fixed sampling counts.
+
+The interval inverts a two-sided sign test with a Beta(1/2, 1/2) mixture.
+At the hypothesized median, fair signs make the mixture likelihood ratio a
+nonnegative martingale. The chance it ever reaches 20 is at most 5%.
+For n observations, find the largest k below n/2 with likelihood ratio at
+least 20. Use the (k+1)th smallest and (k+1)th largest rates, including ties.
+Before the seventh wave no finite interval is available. This gives
+[time-uniform quantile coverage](https://arxiv.org/abs/1906.09712) under
+independent, identically distributed observations. Drift or autocorrelation
+may invalidate that assumption. Precision on one service does not certify
+repeatability across restarts or a performance gain.
+
+Use one scenario named `mixed` with 32 successes. Maximize the median
+`geomean_e2e_rate` in `1/s` as the sole gain objective, with thresholds in
+relative percent. The scenario contains each kind's mean
+`e2e` in milliseconds.
+
+For new mixed tasks, `mixed_task.configure` expands the primary objective's
+`bucket_regression_pct` to a complete map. Omission sets a **5%** latency
+limit for each kind. Supply a finite nonnegative percentage for all kinds
+or an explicit map such as
+`{"S": 5, "M": 5, "P": 4, "D": 3, "X": 5, "H1": 3, "H2": 3}`.
+A zero limit permits no increase. Previously frozen tasks without caps keep
+their original replay behavior. Native S4 matrix configuration is unchanged.
+
+For each kind, take the median of its wave means over the same measured
+window. Each latency must be at most `reference_ms * (1 + limit / 100)` for
+every applicable reference (parent, initial and a fresh final baseline when
+present). A violation blocks a gain even if the overall score improves.
+Inspect `measurements.s4_e2e_ms` and the primary metric's `buckets` for the
+latencies, limits and results. Only the median of the per-wave balanced
+rates drives task ranking and adaptive stopping. No extra waves are required.
+
+Each complete pilot or review document has the usual
+`status`, `binding`, `scenarios` and a `requests` list in matrix order.
+Rows include a distinct `request_id`, `ordinal`, `kind`, `input_tokens`,
+`output_tokens`, `top_k=5` and, for retained rows, a `sample` list of
+`[chosen_id, [[token_id, logprob], ...]]` pairs. Retain all 32 rows' samples
+or the same valid 21-request stratified subset on every wave.
+
+For each campaign measurement, write the request rows to `requests.json`
+beside its result, with the same `binding` and one-based `repetition`.
+Include the ordered `request_ids` in the compact result. The Harness replays
+these records against the retained `mixed-baseline.json` and checks
+`execution.mixed_review` at settlement. The task quality command can use
+`mixed.review_window(plan, waves)` and `mixed_task.score(report)` for the
+consistency-only score in percent. Retain the dataset, scorer, samples and
+unit from `mixed_task.quality(plan)`.
+
+The first scored pilot is the anchor for v2. At equal histories, including the
+first differing step, score the fraction of the five token IDs in common.
+Average steps within each request, requests within each wave, then the other
+retained pilots. Multiply this mean by `top5_coefficient` in `(0, 1]`. If at
+least half the formal waves fall below the frozen threshold, raise an alert.
+This includes a tie such as six of twelve waves. Raw
+probability mass anomalies are reported separately. This set comparison
+does not estimate total variation.
+
+Independently compute each request's longest common generated prefix across
+all retained pilots. For each pilot after the anchor, store the one-based
+first mismatch or `null` for agreement. Replay reconstructs each prefix from
+these positions and any confirmation boot before checking the saved tokens.
+`mixed.review_prefixes` takes token IDs alone. It records
+the first mismatch in each wave and flags a request when a strict majority
+diverges inside its prefix. An empty prefix means missing coverage. Without
+a business test, unresolved alerts or missing coverage make the assessment
+`INCONCLUSIVE`. With a business test, the frozen business score governs
+quality regardless of when the test runs. The `accuracy_first` flag describes
+test order only. Keep the diagnostics available for investigation. Agreement
+on these prefixes gives no assurance about later tokens or semantic accuracy.
 
 ### S4 request matrix
 

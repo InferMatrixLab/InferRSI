@@ -155,24 +155,40 @@ def geomean_rate(latencies):
     return 1000 / geometric_mean(latencies.values())
 
 
-def compare_buckets(obj, measured, parent, initial):
+def compare_buckets(obj, measured, parent, initial, *, final=None):
     """Apply the latency cap independently to each reference before admitting a gain."""
     name = obj["id"]
     report = {"buckets": {}}
+    references = (("parent", parent), ("initial", initial), ("final_baseline", final))
     for kind, limit in obj["bucket_regression_pct"].items():
         value = measured["s4_e2e_ms"][kind]
         row = {"e2e_ms": value, "regression_limit_pct": limit, "limits_passed": True}
-        for label, ref in (("parent", parent), ("initial", initial)):
+        for label, ref in references:
             if ref is None:
                 continue
             base = ref["s4_e2e_ms"][kind]
             row[f"{label}_speedup"] = base / value
             row["limits_passed"] &= 100 * (value - base) <= limit * base
         report["buckets"][kind] = row
-    for label, ref in (("parent", parent), ("initial", initial)):
+    for label, ref in references:
         if ref is not None:
             report[f"{label}_speedup"] = measured["values"][name] / ref["values"][name]
     return report
+
+
+def validate_rate(settings, obj):
+    if (settings["ranking"][0] != obj["id"] or not obj["gain"]
+            or any(other["gain"] for other in settings["objectives"] if other is not obj)
+            or obj["threshold_type"] != "relative_percent"
+            or obj["unit"] != "1/s" or obj["direction"] != "maximize"):
+        raise ValueError("Use the S4 geometric mean rate as the sole primary gain")
+
+
+def validate_bucket_limits(obj, profile):
+    caps = obj.get("bucket_regression_pct")
+    if (not isinstance(caps, dict) or set(caps) != {r.kind for r in matrix(profile)}
+            or any(not finite_number(v) or v < 0 for v in caps.values())):
+        raise ValueError("Declare a nonnegative S4 regression limit for every bucket")
 
 
 def validate(settings):
@@ -269,15 +285,8 @@ def validate(settings):
         raise ValueError("Invalid S4 latency objectives")
     for obj in settings["objectives"]:
         if obj["key"] == GEOMEAN_RATE:
-            caps = obj.get("bucket_regression_pct")
-            if (settings["ranking"][0] != obj["id"] or not obj["gain"]
-                    or any(other["gain"] for other in settings["objectives"] if other is not obj)
-                    or obj["threshold_type"] != "relative_percent"
-                    or obj["unit"] != "1/s" or obj["direction"] != "maximize"):
-                raise ValueError("Use the S4 geometric mean rate as the sole primary gain")
-            if (not isinstance(caps, dict) or set(caps) != {r.kind for r in matrix(profile)}
-                    or any(not finite_number(v) or v < 0 for v in caps.values())):
-                raise ValueError("Declare a nonnegative S4 regression limit for every bucket")
+            validate_rate(settings, obj)
+            validate_bucket_limits(obj, profile)
             continue
         if "bucket_regression_pct" in obj:
             raise ValueError("S4 bucket limits require the geometric mean rate")

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ...evaluator import _s4_matrix, s4
+from ...evaluator import _s4_matrix, mixed_task, s4
 from ...evaluator.reference_guard import validate_reference_guard
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
@@ -393,6 +393,7 @@ def validate_service_settings(
     ):
         raise ValueError("Explicit quality gate required")
     _s4_matrix.validate(settings)
+    mixed_task.validate(settings, new_campaign=new_campaign)
     reminder = settings.get("stagnation", {})
     if reminder != {"disabled": True} and (
         type(reminder.get("rounds")) is not int
@@ -610,6 +611,8 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
         raise ValueError("A stage cannot change the frozen reference guard")
     commit = service_revision(source, args.include)
     members(protocol)
+    if "mixed_review" in settings["sampling"]:
+        mixed_task.load(settings, protocol)
     if not args.instructions.is_file() or args.instructions.is_symlink():
         raise ValueError("Regular task instructions required")
     with stage_frozen_inputs(root) as frozen:
