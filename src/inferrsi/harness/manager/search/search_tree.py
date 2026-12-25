@@ -188,8 +188,6 @@ _INDEX_CACHE: dict[int, tuple[weakref.ref[SearchState], "_SearchIndex"]] = {}
 _DEPTH_LOCK = RLock()
 
 
-# Small tables are plain dicts. Above the leaf limit, route on successive
-# hash digits. Published pages never change, even for the lazy depth cache.
 _BITS = 5
 _WIDTH = 1 << _BITS
 _LEAF_SIZE = 8
@@ -221,9 +219,7 @@ class _Branch:
 
 def _partition(entries, shift=0):
     if len(entries) <= _LEAF_SIZE or shift >= hash_info.width:
-        # Full-hash collisions still use dict equality, never key ordering.
         return entries
-    # Empty leaves can share a single dict: all subsequent writes copy first.
     empty = {}
     pages = [empty] * _WIDTH
     for key, value in entries.items():
@@ -252,7 +248,6 @@ def _with_item(table, key, value, shift=0):
 
 @dataclass(frozen=True, slots=True)
 class _CompletionInsert:
-    """One deferred insertion into a materialized tuple, never a chain of edits."""
 
     previous: tuple[Candidate, ...]
     node: Candidate
@@ -371,7 +366,6 @@ def _build_index(state):
         if cid not in node_meta:
             node_meta[cid] = (node, _deps_current(epochs, node.dependencies), position)
     if len(node_meta) != len(state.candidates):
-        # Replayed duplicate IDs need the original full scan, including repeats.
         node_meta = {cid: (node, valid, -1) for cid, (node, valid, _) in node_meta.items()}
 
     attempts_by_id = {}
@@ -634,8 +628,6 @@ def _depth_of(idx, node):
     else:
         depth = 0
 
-    # A concurrent reader can have cached a different path during the walk.
-    # Merge into this index's current root without mutating any shared page.
     with _DEPTH_LOCK:
         depths = idx.depths_by_id
         if not depths:
@@ -1086,9 +1078,6 @@ def record_receipt(state, receipt, *, expected_revision):
             new_ev_info = _with_item(idx.ev_info, cid, new_info)
             if all_pass and len(new_ev) == len(idx.checks):
                 new_complete_ids = _with_item(idx.complete_ids, cid, True)
-                # This check had no receipt for its latest attempt, so the
-                # candidate was absent from the cached complete tuple. If it
-                # was the last gap, the public tuple is already the result.
                 if type(new_complete_tuple) is tuple and meta[2] >= 0:
                     if len(new_complete_tuple) + 1 == len(state.candidates):
                         new_complete_tuple = state.candidates

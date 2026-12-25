@@ -20,9 +20,24 @@ _TABLES = (
 )
 
 
-class _Slots(list):
-    """Record actual array lookups between entry and exit of one point read."""
+class _ProbeKey:
+    def __init__(self, value):
+        self.value = value
+        self.probes = 0
 
+    def __hash__(self):
+        self.probes += 1
+        return hash(self.value)
+
+    def __eq__(self, other):
+        return self.value == other
+
+
+def _routing_hash(key):
+    return hash(key.value if isinstance(key, _ProbeKey) else key)
+
+
+class _Slots(list):
     visits = 0
 
     def __getitem__(self, key):
@@ -39,6 +54,7 @@ def _require_indexed_paths(monkeypatch):
             error = AssertionError(f"unexpected linear fallback: {name}")
             monkeypatch.setattr(tree, name, Mock(side_effect=error))
 
+    monkeypatch.setattr(tree, "hash", _routing_hash, raising=False)
     init = tree._Branch.__init__
 
     def traced_init(branch, pages):
@@ -56,8 +72,6 @@ def _require_indexed_paths(monkeypatch):
         if table.name == "depths_by_id":
             counts["depth_writes"] += 1
 
-        # Every off-path page must be shared by identity. Count the historical
-        # leaf separately from the copied pointer arrays and any split work.
         old, new = table.data, result
         levels = 0
         while isinstance(old, tree._Branch):
@@ -70,7 +84,6 @@ def _require_indexed_paths(monkeypatch):
         counts["copies"] += len(old)
         while isinstance(new, tree._Branch):
             counts["splits"] += 1
-            # Only one bucket can still overflow after a 9-key split.
             children = [p for p in new.pages if isinstance(p, tree._Branch)]
             assert len(children) <= 1
             levels += 1
@@ -86,7 +99,6 @@ def _require_indexed_paths(monkeypatch):
         depth = depth_of(index, node)
         after = index.depths_by_id
         if isinstance(before, _Metered) and not isinstance(after, _Metered):
-            # A completely cold chain is built in bulk, without copying a prefix.
             assert not before.data
             assert sum(1 for _ in _items(after)) == depth + 1
             before.counts["depth_writes"] += depth + 1
@@ -106,8 +118,6 @@ def _items(page):
 
 
 class _Metered:
-    """Count logical point reads without replacing the production lookup."""
-
     def __init__(self, data, counts, name):
         self.data = data
         self.counts = counts
@@ -118,11 +128,13 @@ class _Metered:
 
     def _read(self, operation, key):
         before = _Slots.visits
-        result = operation(key)
+        probe = _ProbeKey(key)
+        result = operation(probe)
         locators = _Slots.visits - before
         assert int(isinstance(self.data, tree._Branch)) <= locators <= _MAX_LEVELS
-        self.counts["reads"] += 1
+        self.counts["reads"] += probe.probes
         self.counts["locators"] += locators
+        assert probe.probes == 1, "expected one terminal dictionary probe"
         return result
 
     def __contains__(self, key):
@@ -138,6 +150,26 @@ class _Metered:
 def _instrument(index, counts):
     for name in _TABLES:
         setattr(index, name, _Metered(getattr(index, name), counts, name))
+
+
+@pytest.mark.parametrize("method", ["get", "__contains__", "__getitem__"])
+def test_single_locator_rejects_redundant_probe(monkeypatch, method):
+    counts = Counter()
+    table = _Metered(tree._partition({i: i + 10 for i in range(9)}), counts, "node_meta")
+    assert getattr(table, method)(1) == (True if method == "__contains__" else 11)
+    assert (counts["reads"], counts["locators"]) == (1, 1)
+    counts.clear()
+
+    def redundant(branch, key):
+        leaf = branch._leaf(key)
+        lookup = getattr(dict, method)
+        lookup(leaf, key)
+        return lookup(leaf, key)
+
+    monkeypatch.setattr(tree._Branch, method, redundant)
+    with pytest.raises(AssertionError, match="terminal"):
+        getattr(table, method)(1)
+    assert (counts["reads"], counts["locators"]) == (2, 1)
 
 
 def _history(n, mode):
@@ -161,7 +193,7 @@ def _history(n, mode):
     return state
 
 
-def _check_transition(counts, before, after, field, writes, read_limit):
+def _check_transition(counts, before, after, field, writes, expected_reads):
     old, new = getattr(before, field), getattr(after, field)
     assert len(new) == len(old) + 1 and new[:-1] == old
     # Do not silently lose the probes on a cache rebuild or a replacement container.
@@ -173,14 +205,12 @@ def _check_transition(counts, before, after, field, writes, read_limit):
     assert counts["writes"] == writes
     assert counts["copies"] <= 8 * writes
     assert counts["slots"] + 32 * counts["splits"] <= 32 * _MAX_LEVELS * writes
-    assert 0 < counts["reads"] <= read_limit
+    assert counts["reads"] == expected_reads
     counts.clear()
 
 
 def _read_back(counts, state, settled):
     # Eight point reads: candidate (1), depth (2), missing (2), evidence (2), latest (1).
-    # The added candidate is last. Neither full completion nor a partial
-    # append to a cached tuple needs a scan on first read.
     for _ in range(2):
         counts.clear()
         assert tree.candidate(state, "extra") == state.candidates[-1]
@@ -195,7 +225,7 @@ def _read_back(counts, state, settled):
         assert tree.accept(state).candidate_id == ("extra" if settled else "root")
         assert ("extra" in {c.candidate_id for c in tree.complete_candidates(state)}) == settled
         print("read_back", counts["reads"], "locators", counts["locators"])
-        assert 0 < counts["reads"] <= 8
+        assert counts["reads"] == 8
         assert counts["copies"] == counts["writes"] == 0
     counts.clear()
 
@@ -245,8 +275,6 @@ def test_one_completion_preserves_order_without_rescanning_candidates(position):
     done = observe(state, f"m{position}", "objective", objective=2)
     expected = tuple(node for node in state.candidates
                      if node.candidate_id == "root" or int(node.candidate_id[1:]) % 4 != 3)
-    # Appending a candidate between the receipt and the first list read
-    # must not move the completion or replace it with the new last node.
     sibling = add(done, "later")
     for branch in (sibling, done):
         counts = Counter()
@@ -258,7 +286,6 @@ def test_one_completion_preserves_order_without_rescanning_candidates(position):
         assert tree.complete_candidates(branch) == expected
         assert counts["reads"] == 0
     assert tree.complete_candidates(state) is previous
-    # A second receipt before the list is read cannot lose the first one.
     first = observe(state, f"m{position}", "objective", objective=2)
     next_state = observe(first, "m3", "objective", objective=3)
     assert tree.complete_candidates(next_state) == tuple(
@@ -300,13 +327,10 @@ def test_invalidation_bulk_build_allocates_each_branch_once(mode, monkeypatch):
     monkeypatch.setattr(tree, "_partition", track_partition)
     index = tree._index(cold)
     live = [page for name in _TABLES for page in branches(getattr(index, name))]
-    # No intermediate versions or multiply allocated paths in the bulk build.
     assert len(allocated) == len(live) == len(set(live)) > 0
     assert set(allocated) == set(live)
     assert all(len(page.pages) == 32 for page in live)
     assert 9 * len(live) <= counts["routed"] <= _MAX_LEVELS * counts["entries"]
-    # Initialize 32 references, fill each occupied slot once, replace each
-    # overflowing bucket with its final child branch once.
     populated = sum(bool(child) for page in live for child in page.pages)
     promoted = sum(isinstance(child, tree._Branch) for page in live for child in page.pages)
     slots = 32 * len(live)
@@ -319,7 +343,6 @@ def test_invalidation_bulk_build_allocates_each_branch_once(mode, monkeypatch):
 def test_replayed_duplicate_candidate_keeps_every_occurrence_in_order():
     state = _history(9, "complete")
     state = add(state, "extra")
-    # Imported, malformed state. The old scan includes both occurrences.
     replay = replace(state, candidates=(*state.candidates, state.candidates[-1]))
     assert tree.complete_candidates(replay) == state.candidates[:-1]
     done = observe(replay, "extra", "objective", objective=2)
@@ -365,9 +388,9 @@ def test_cold_depth_after_invalidation_then_warm_extension(depth, monkeypatch):
         # One write for the new candidate, plus at most the chain through root.
         assert counts["depth_writes"] <= (depth + 2 if i == 0 else 1)
         # Cold: scan for completed nodes, walk parents, probe cached depths.
-        read_limit = 3 * depth + 7 if i == 0 else 4
+        expected_reads = 3 * depth + 7 if i == 0 else 4
         assert counts["cold_entries"] == (depth + 1 if i == 0 else 0)
-        _check_transition(counts, state, child, "candidates", 2, read_limit)
+        _check_transition(counts, state, child, "candidates", 2, expected_reads)
         assert tree._candidate_depth(child, f"new{i}") == depth + 1
         counts.clear()
         state = child
@@ -469,7 +492,6 @@ def test_concurrent_cold_reads_merge_both_paths():
                 both_cold.wait()
             return super().get(key)
 
-    # Both walkers start with the same empty snapshot, on different paths.
     index.depths_by_id = Cold()
     with ThreadPoolExecutor(max_workers=2) as pool:
         depths = pool.map(lambda cid: tree._candidate_depth(state, cid), (leaf, "other"))
