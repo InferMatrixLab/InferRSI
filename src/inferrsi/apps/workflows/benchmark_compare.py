@@ -24,6 +24,7 @@ from inferrsi.benchmark.comparison import (
     DEFAULT_POLICY,
     DEFAULT_TASKS,
     STATUSES,
+    TOKEN_COVERAGE_RULE,
     allocation_seconds,
     attempt_accounting,
     final_performance,
@@ -31,7 +32,7 @@ from inferrsi.benchmark.comparison import (
     validate_policy,
 )
 from inferrsi.benchmark.registry import has_iterative_protocol, protocol_resources, task_resources
-from inferrsi.benchmark.summary import POLICY, supported_policy
+from inferrsi.benchmark.summary import POLICY, supported_policy, token_usage
 from inferrsi.benchmark.summary import comparison as metrics_comparison
 from inferrsi.harness import manager
 from inferrsi.harness.executor import run_task_protocol
@@ -566,7 +567,7 @@ def _prepare_at(
                     entry["analysis_policy_file_sha256"] = sha256(policy_path)
                 trials.append(entry)
     plan = {"schema_version": 1, "focus": focus, "config": config,
-            "metrics_policy": POLICY,
+            "metrics_policy": POLICY, "token_coverage_rule": TOKEN_COVERAGE_RULE,
             "diagnosis_required": True, "knowledge_command": "find", "session_entry": "session",
             "parameter_sources": sources, "task_settings": task_settings,
             "runtime_files": {key: value for key, value in runtime_files.items()
@@ -1412,6 +1413,40 @@ def _linked_read(snapshot, campaign_id, references):
     return None
 
 
+def _session_tokens(result, plan, host, payload, control=None):
+    """Project the terminal receipt once, including attempts without a campaign."""
+    counts = host["usage"]
+    if counts is None:
+        return
+    legacy = "token_coverage_rule" not in plan
+    if legacy:
+        # Older plans used session_total directly for the verdict and attempt ledger.
+        result["attempt_tokens"] = counts["input_tokens"] + counts["output_tokens"]
+        if host["state"] == "completed":
+            result["metrics"]["tokens"] = result["attempt_tokens"]
+            result["usage"]["host_session_tokens"] = {
+                "value": counts, "coverage": "complete",
+                "source": "caller_exported_terminal_native_receipt"}
+    if payload is None:
+        return
+    supported = legacy or plan["token_coverage_rule"] == TOKEN_COVERAGE_RULE
+    usage = terminal_token_usage(
+        host, payload, trial_id=result["id"], control=control if supported and control else {},
+        source=host["last_observation"]["sha256"])
+    if not supported:
+        usage["missing_reason"] = "unsupported_token_coverage_rule"
+    if result["benchmark_metrics"] is not None and control is not None:
+        update_metrics(result["benchmark_metrics"], usage)
+    if legacy:
+        return
+    result["attempt_tokens"] = result["metrics"]["tokens"] = usage["total_tokens"]
+    result["attempt_tokens_missing"] = usage["missing_reason"]
+    result["usage"]["host_session_tokens"] = {
+        "value": counts if usage["observed_tokens"] is not None else None,
+        "source": usage["source"], "coverage": usage["coverage"], "scope": usage["scope"],
+        "observed_tokens": usage["observed_tokens"]}
+
+
 def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=None):
     result = {"id": trial["id"], "task": trial["task"], "repeat": trial["repeat"],
               "condition": trial["condition"], "status": "blocked", "eligible": False,
@@ -1430,13 +1465,9 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
         result["gaps"].append("Native execution has not terminated")
         result["attempt_window_missing"] = "native_execution_not_terminated"
         return result
-    # A failed or blocked attempt still consumed its exported session total.
-    if host["usage"] is not None:
-        result["attempt_tokens"] = host["usage"]["input_tokens"] + host["usage"]["output_tokens"]
     # A failure before campaign creation still has its native session interval.
     result["attempt_window"], result["attempt_window_missing"] = _native_window(host, payload)
     result["status"] = "failed" if host["state"] != "completed" else "blocked"
-    receipt = host["last_observation"]
     if payload is not None:
         observed = payload.get("benchmark_observation")
         if isinstance(observed, dict):
@@ -1454,13 +1485,11 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
         result["gaps"].append("Observed optimizer is missing or differs from the frozen arm")
     if observed.get("knowledge_policy_violation") is not False:
         result["gaps"].append("Knowledge-policy observation is missing or reports a violation")
-    if host["usage"] is not None and host["state"] == "completed":
-        result["usage"]["host_session_tokens"] = {"value": host["usage"],
-            "coverage": "complete", "source": "caller_exported_terminal_native_receipt"}
-        result["metrics"]["tokens"] = host["usage"]["input_tokens"] + host["usage"]["output_tokens"]
     if not campaign.is_dir():
         result["gaps"].append("Campaign evidence was not returned")
+        _session_tokens(result, plan, host, payload)
         return result
+    token_control = None
     try:
         snapshot, delivery, _ = project(campaign, export_id="comparison-read")
         campaign_plan, control, _ = manager.read_session_records(campaign)
@@ -1473,7 +1502,8 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
                 for value in bounds):
             result["attempt_window"] = None
             result["attempt_window_missing"] = "native_session_window_excludes_campaign"
-        if not _matches_campaign(plan, trial, campaign_plan, host):
+        matched = _matches_campaign(plan, trial, campaign_plan, host)
+        if not matched:
             result["gaps"].append("Campaign task, condition, protocol or budget differs from plan")
         if plan.get("focus") == "indexer":
             arm_policy = plan["ranking_policies"][trial["condition"]]
@@ -1532,15 +1562,9 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
         result["usage"].update(delivery["usage"])
         result["benchmark_metrics"] = delivery.get("benchmark_metrics")
         child_metrics_policy = campaign_plan.get("report_metadata", {}).get("benchmark_metrics")
-        result["metrics_comparable"] = (not result["gaps"]
-                                        and supported_policy(plan.get("metrics_policy"))
-                                        and supported_policy(child_metrics_policy))
-        if (result["benchmark_metrics"] is not None and host["usage"] is not None
-                and payload is not None
-                and supported_policy(plan.get("metrics_policy"))
-                and supported_policy(child_metrics_policy)):
-            update_metrics(result["benchmark_metrics"], terminal_token_usage(
-                host, payload, trial_id=trial["id"], control=control, source=receipt["sha256"]))
+        supported = (supported_policy(plan.get("metrics_policy"))
+                     and supported_policy(child_metrics_policy))
+        result["metrics_comparable"] = not result["gaps"] and supported
         valid_final = delivery["acceptance"]["delivery_accepted"]
         if plan.get("focus") == "inferrsi":
             # Task targets and measurement validity are separate. Projection verifies
@@ -1589,10 +1613,13 @@ def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=Non
         if not snapshot.stable():
             result["gaps"].append("Campaign changed while collecting")
             result["metrics_comparable"] = False
+        elif matched and supported:
+            token_control = control
         result["status"] = "completed" if control["state"] == "completed" else "blocked"
     except (OSError, ValueError, TypeError, KeyError) as error:
         result["metrics_comparable"] = False
         result["gaps"].append(f"Campaign evidence could not be verified: {type(error).__name__}")
+    _session_tokens(result, plan, host, payload, token_control)
     result["eligible"] = not result["gaps"]
     return result
 
@@ -1762,6 +1789,7 @@ def _reverify(root, plan, trial, number, *, collected=False, archived=False):
         result.update(eligible=False, metrics_comparable=False, attempt_tokens=None,
                       attempt_window=None, campaign_window=None,
                       metrics=dict.fromkeys(result["metrics"]))
+        result["usage"].pop("host_session_tokens", None)
     return host, result, _device_cost(host, payload, trial["id"], result)
 
 
@@ -1779,12 +1807,15 @@ def _attempt_row(number, result, host, recorded, device_cost):
     # A later duplicate-session exclusion also invalidates the allocation export.
     seconds, missing = device_cost if result["attempt_window"] is not None else (
         None, result["attempt_window_missing"])
+    native = result["usage"].get("host_session_tokens", {})
+    total = result["attempt_tokens"]
     row = {"attempt": number, "status": result["status"], "eligible": result["eligible"],
            "gaps": list(result["gaps"]), "wall_seconds": result["metrics"]["wall_seconds"],
            "campaign_window": result.get("campaign_window"),
            "attempt_window": result.get("attempt_window"),
            "attempt_window_missing": result.get("attempt_window_missing"),
-           "tokens": result.get("attempt_tokens"),
+           "tokens": total, "observed_tokens": native.get("observed_tokens", total),
+           "token_coverage": "complete" if total is not None else native.get("coverage", "unknown"),
            "tokens_missing": result.get("attempt_tokens_missing"),
            "device_seconds": seconds, "device_seconds_missing": missing,
            "native_session": (host or {}).get("native_session"), "reverification": None}
@@ -1840,6 +1871,10 @@ def report(root):
                 # A shared session's usage and interval belong to no single attempt.
                 attempt.update(attempt_tokens=None, attempt_tokens_missing=SHARED_SESSION,
                                attempt_window=None, attempt_window_missing=SHARED_SESSION)
+                attempt["metrics"]["tokens"] = None
+                native = attempt["usage"].pop("host_session_tokens", None)
+                if native and attempt["benchmark_metrics"] is not None:
+                    update_metrics(attempt["benchmark_metrics"], token_usage())
                 if "Native session is bound to multiple comparison trials" not in attempt["gaps"]:
                     attempt["gaps"].append("Native session is bound to multiple comparison trials")
     for trial in trials:

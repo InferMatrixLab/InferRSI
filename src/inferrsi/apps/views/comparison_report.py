@@ -150,6 +150,7 @@ def _attempt_rows(trials):
                      accounting.get("attempts"), accounting.get("failed_attempts"), statuses,
                      _metric_value("wall_seconds", accounting.get("success_wall_seconds")),
                      _metric_value("wall_seconds", accounting.get("total_wall_seconds")),
+                     _metric_value("tokens", accounting.get("observed_tokens")),
                      _metric_value("tokens", accounting.get("tokens")),
                      accounting.get("token_coverage"), (unknown or "None") if accounting else None))
     return rows
@@ -194,7 +195,9 @@ def _current_evidence(row):
 def _trial_attempt_rows(trial):
     return [(row.get("attempt"), row.get("status"), row.get("eligible"), _attempt_wall(row),
              _metric_value("wall_seconds", row.get("wall_seconds")),
+             _metric_value("tokens", row.get("observed_tokens")),
              _metric_value("tokens", row.get("tokens")),
+             row.get("token_coverage"),
              "\n".join(row.get("gaps") or []) or "None", _current_evidence(row))
             for row in trial.get("attempts") or []]
 
@@ -512,7 +515,7 @@ def _documents(report, json_digest):
     heading("Attempts and wall time", 3)
     table(("Task", "Arm", "Repeat", "Attempts", "Failed attempts", "Attempt statuses",
            "Successful campaign wall (s)", "Total wall from first attempt start (s)",
-           "Tokens across attempts", "Token coverage", "Unknown reasons"),
+           "Observed tokens", "Tokens across attempts", "Token coverage", "Unknown reasons"),
           _attempt_rows(report["trials"]))
     paragraph("Every attempt of an arm is retained. Total wall runs from the first attempt's "
               "native session start to the last attempt's native session end, as exported "
@@ -525,7 +528,8 @@ def _documents(report, json_digest):
               "successful wall. "
               "The frozen verdict above still uses the selected attempt's campaign wall and "
               "is unchanged. Tokens across attempts are known only when every attempt has a "
-              "complete session export; unknown tokens stay unknown.")
+              "complete session export. Observed tokens include attributed partial counts. "
+              "They are a subtotal only and unknown tokens stay unknown.")
 
     devices = _device_rows(report["trials"])
     if devices:
@@ -553,7 +557,8 @@ def _documents(report, json_digest):
         if len(trial.get("attempts") or []) > 1:
             heading("Attempts", 4)
             table(("Attempt", "Status", "Eligible", "Attempt wall (s)", "Campaign wall (s)",
-                   "Session tokens", "Gaps", "Current evidence"),
+                   "Observed tokens", "Session tokens", "Token coverage", "Gaps",
+                   "Current evidence"),
                   _trial_attempt_rows(trial))
         rows = _trace_rows(trial)
         if rows:
