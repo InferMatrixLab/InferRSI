@@ -1,0 +1,2119 @@
+{
+  "schema_version": 1,
+  "skills": {
+    "ascend-aclgraph-capture-replay": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Optimize"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "ascend-device-health": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Diagnose"
+        ],
+        [
+          "OS",
+          "Observe"
+        ],
+        [
+          "OS",
+          "Profile"
+        ],
+        [
+          "OS",
+          "Verify"
+        ]
+      ]
+    },
+    "ascend-distributed-parallel": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Optimize"
+        ],
+        [
+          "Network",
+          "Verify"
+        ]
+      ]
+    },
+    "ascend-graph-mode": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ],
+        [
+          "SSD",
+          "Diagnose"
+        ]
+      ]
+    },
+    "ascend-model-adaptation": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "SSD",
+          "Configure"
+        ],
+        [
+          "SSD",
+          "Diagnose"
+        ]
+      ]
+    },
+    "ascend-operator-tuning": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Optimize"
+        ]
+      ]
+    },
+    "ascend-optimization-casebook": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Optimize"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "ascend-performance-analysis": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Observe"
+        ],
+        [
+          "Accelerator",
+          "Profile"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Observe"
+        ],
+        [
+          "Network",
+          "Profile"
+        ],
+        [
+          "Network",
+          "Verify"
+        ],
+        [
+          "OS",
+          "Diagnose"
+        ]
+      ]
+    },
+    "ascend-video-diffusion-optimization": {
+      "state": "supplementary",
+      "coordinates": []
+    },
+    "ascendc-tiling-design": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Optimize"
+        ]
+      ]
+    },
+    "assess-serving-preemption": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Optimize"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ],
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Optimize"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ]
+      ]
+    },
+    "audit-afd-p2p-exchanges": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "audit-fixed-workload-claim": {
+      "state": "not-applicable",
+      "coordinates": []
+    },
+    "audit-flare-session-lifecycle": {
+      "state": "supplementary",
+      "coordinates": []
+    },
+    "audit-h3-metal-fasth3-semantics": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Observe"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "audit-h3-runtime-residency": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Observe"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Observe"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ],
+        [
+          "SSD",
+          "Configure"
+        ],
+        [
+          "SSD",
+          "Diagnose"
+        ],
+        [
+          "SSD",
+          "Verify"
+        ]
+      ]
+    },
+    "audit-llama-runtime-state": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ]
+      ]
+    },
+    "audit-recurrent-kv-finalization": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "audit-sd-cpp-residency": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Observe"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Observe"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ],
+        [
+          "SSD",
+          "Diagnose"
+        ],
+        [
+          "SSD",
+          "Verify"
+        ]
+      ]
+    },
+    "audit-sglang-diffusion-lifetimes": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ]
+      ]
+    },
+    "audit-vllm-kv-lifetimes": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Observe"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "bound-windowed-attention-replay": {
+      "state": "supplementary",
+      "coordinates": []
+    },
+    "budget-speculative-verification": {
+      "state": "supplementary",
+      "coordinates": []
+    },
+    "calibrate-serving-simulation": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "cann-attribution-overlap": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Observe"
+        ],
+        [
+          "Accelerator",
+          "Optimize"
+        ],
+        [
+          "Accelerator",
+          "Profile"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Optimize"
+        ],
+        [
+          "Network",
+          "Verify"
+        ]
+      ]
+    },
+    "cgroup-resource-controls": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Diagnose"
+        ],
+        [
+          "OS",
+          "Observe"
+        ],
+        [
+          "OS",
+          "Optimize"
+        ],
+        [
+          "OS",
+          "Profile"
+        ],
+        [
+          "OS",
+          "Verify"
+        ],
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Observe"
+        ],
+        [
+          "RAM/Host",
+          "Profile"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ]
+      ]
+    },
+    "checkpoint-recovery-consistency": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Network",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Verify"
+        ],
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ],
+        [
+          "SSD",
+          "Configure"
+        ],
+        [
+          "SSD",
+          "Verify"
+        ]
+      ]
+    },
+    "choose-parallel-training-plan": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Optimize"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ],
+        [
+          "Network",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Optimize"
+        ],
+        [
+          "Network",
+          "Verify"
+        ]
+      ]
+    },
+    "cite-check-downstream-pr": {
+      "state": "not-applicable",
+      "coordinates": []
+    },
+    "claim-contract": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "comfy-ui": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ],
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ]
+      ]
+    },
+    "cuda-cudagraph-pool-lifecycle": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Optimize"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "cuda-green-contexts-mps-mig": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ],
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Diagnose"
+        ],
+        [
+          "OS",
+          "Verify"
+        ]
+      ]
+    },
+    "cuda-kernel-system-profiling": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Observe"
+        ],
+        [
+          "Accelerator",
+          "Profile"
+        ],
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Observe"
+        ],
+        [
+          "OS",
+          "Profile"
+        ]
+      ]
+    },
+    "cuda-uvm-hmm-cxl-memory": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ],
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Diagnose"
+        ],
+        [
+          "OS",
+          "Verify"
+        ],
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ]
+      ]
+    },
+    "cuda-vmm-pluggable-allocator": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "dcp-async-save-performance": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Optimize"
+        ],
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Observe"
+        ],
+        [
+          "RAM/Host",
+          "Optimize"
+        ],
+        [
+          "RAM/Host",
+          "Profile"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ],
+        [
+          "SSD",
+          "Configure"
+        ],
+        [
+          "SSD",
+          "Observe"
+        ],
+        [
+          "SSD",
+          "Optimize"
+        ],
+        [
+          "SSD",
+          "Profile"
+        ],
+        [
+          "SSD",
+          "Verify"
+        ]
+      ]
+    },
+    "dense-performance-evidence": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Observe"
+        ],
+        [
+          "Accelerator",
+          "Profile"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ],
+        [
+          "Network",
+          "Verify"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ]
+      ]
+    },
+    "diagnose-attention-bottlenecks": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Optimize"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "diagnose-inference-bottleneck": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "diagnose-vllm-admission-pressure": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Observe"
+        ],
+        [
+          "Accelerator",
+          "Optimize"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "diffusers-invocation-state": {
+      "state": "supplementary",
+      "coordinates": []
+    },
+    "distributed-fs-3fs": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Network",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Observe"
+        ],
+        [
+          "Network",
+          "Verify"
+        ],
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Observe"
+        ],
+        [
+          "OS",
+          "Verify"
+        ],
+        [
+          "SSD",
+          "Configure"
+        ],
+        [
+          "SSD",
+          "Observe"
+        ],
+        [
+          "SSD",
+          "Verify"
+        ]
+      ]
+    },
+    "draft-acceptance-issue": {
+      "state": "not-applicable",
+      "coordinates": []
+    },
+    "ep-alltoall-dispatch-combine": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Network",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Observe"
+        ],
+        [
+          "Network",
+          "Optimize"
+        ],
+        [
+          "Network",
+          "Profile"
+        ],
+        [
+          "Network",
+          "Verify"
+        ]
+      ]
+    },
+    "evaluate-elastic-serving-placement": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Optimize"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ],
+        [
+          "Network",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Optimize"
+        ],
+        [
+          "Network",
+          "Verify"
+        ],
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Optimize"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ]
+      ]
+    },
+    "generation-cache-lifecycle": {
+      "state": "supplementary",
+      "coordinates": []
+    },
+    "gpudirect-storage-cufile": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Diagnose"
+        ],
+        [
+          "OS",
+          "Observe"
+        ],
+        [
+          "OS",
+          "Optimize"
+        ],
+        [
+          "OS",
+          "Verify"
+        ],
+        [
+          "SSD",
+          "Configure"
+        ],
+        [
+          "SSD",
+          "Diagnose"
+        ],
+        [
+          "SSD",
+          "Observe"
+        ],
+        [
+          "SSD",
+          "Optimize"
+        ],
+        [
+          "SSD",
+          "Verify"
+        ]
+      ]
+    },
+    "host-memory-management": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ]
+      ]
+    },
+    "host-overhead-optimization": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Optimize"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ]
+      ]
+    },
+    "host-overhead-profiling": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Observe"
+        ],
+        [
+          "RAM/Host",
+          "Profile"
+        ]
+      ]
+    },
+    "inference-benchmark-design": {
+      "state": "not-applicable",
+      "coordinates": []
+    },
+    "inference-optimization-casebook": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Optimize"
+        ]
+      ]
+    },
+    "inference-task-router": {
+      "state": "not-applicable",
+      "coordinates": []
+    },
+    "kernel-writing-guide": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Optimize"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "kv-offload-storage-tiers": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Observe"
+        ],
+        [
+          "RAM/Host",
+          "Optimize"
+        ],
+        [
+          "RAM/Host",
+          "Profile"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ],
+        [
+          "SSD",
+          "Configure"
+        ],
+        [
+          "SSD",
+          "Diagnose"
+        ],
+        [
+          "SSD",
+          "Observe"
+        ],
+        [
+          "SSD",
+          "Optimize"
+        ],
+        [
+          "SSD",
+          "Profile"
+        ],
+        [
+          "SSD",
+          "Verify"
+        ]
+      ]
+    },
+    "kv-tier-management": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Optimize"
+        ],
+        [
+          "SSD",
+          "Optimize"
+        ]
+      ]
+    },
+    "lazy-evaluation-stream-lifetimes": {
+      "state": "supplementary",
+      "coordinates": []
+    },
+    "linux-host-system-profiling": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "OS",
+          "Diagnose"
+        ],
+        [
+          "OS",
+          "Observe"
+        ],
+        [
+          "OS",
+          "Profile"
+        ],
+        [
+          "OS",
+          "Verify"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Observe"
+        ],
+        [
+          "RAM/Host",
+          "Profile"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ]
+      ]
+    },
+    "linux-memory-allocator-tuning": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Diagnose"
+        ],
+        [
+          "OS",
+          "Observe"
+        ],
+        [
+          "OS",
+          "Optimize"
+        ],
+        [
+          "OS",
+          "Profile"
+        ],
+        [
+          "OS",
+          "Verify"
+        ],
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Observe"
+        ],
+        [
+          "RAM/Host",
+          "Optimize"
+        ],
+        [
+          "RAM/Host",
+          "Profile"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ]
+      ]
+    },
+    "linux-scheduler-irq-dvfs-tuning": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Optimize"
+        ],
+        [
+          "OS",
+          "Verify"
+        ]
+      ]
+    },
+    "linux-tcp-container-network-tuning": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Network",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Verify"
+        ],
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Diagnose"
+        ],
+        [
+          "OS",
+          "Verify"
+        ]
+      ]
+    },
+    "lithos-metal": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Optimize"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "model-sol-analysis": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Verify"
+        ]
+      ]
+    },
+    "nccl-collective-transport": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Network",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Observe"
+        ],
+        [
+          "Network",
+          "Optimize"
+        ],
+        [
+          "Network",
+          "Profile"
+        ],
+        [
+          "Network",
+          "Verify"
+        ],
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Diagnose"
+        ],
+        [
+          "OS",
+          "Observe"
+        ],
+        [
+          "OS",
+          "Optimize"
+        ],
+        [
+          "OS",
+          "Profile"
+        ],
+        [
+          "OS",
+          "Verify"
+        ]
+      ]
+    },
+    "nvme-filesystem-io-tuning": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Diagnose"
+        ],
+        [
+          "OS",
+          "Observe"
+        ],
+        [
+          "OS",
+          "Optimize"
+        ],
+        [
+          "OS",
+          "Profile"
+        ],
+        [
+          "OS",
+          "Verify"
+        ],
+        [
+          "SSD",
+          "Configure"
+        ],
+        [
+          "SSD",
+          "Diagnose"
+        ],
+        [
+          "SSD",
+          "Observe"
+        ],
+        [
+          "SSD",
+          "Optimize"
+        ],
+        [
+          "SSD",
+          "Profile"
+        ],
+        [
+          "SSD",
+          "Verify"
+        ]
+      ]
+    },
+    "nvme-of-spdk-storage-tuning": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Network",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Verify"
+        ],
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Diagnose"
+        ],
+        [
+          "OS",
+          "Verify"
+        ],
+        [
+          "SSD",
+          "Configure"
+        ],
+        [
+          "SSD",
+          "Diagnose"
+        ],
+        [
+          "SSD",
+          "Verify"
+        ]
+      ]
+    },
+    "optimization-search-policy": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Optimize"
+        ]
+      ]
+    },
+    "os-process-placement": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "OS",
+          "Optimize"
+        ]
+      ]
+    },
+    "pcie-iommu-hardware-topology": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Network",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Observe"
+        ],
+        [
+          "Network",
+          "Profile"
+        ],
+        [
+          "Network",
+          "Verify"
+        ],
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Diagnose"
+        ],
+        [
+          "OS",
+          "Observe"
+        ],
+        [
+          "OS",
+          "Profile"
+        ],
+        [
+          "OS",
+          "Verify"
+        ],
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Observe"
+        ],
+        [
+          "RAM/Host",
+          "Profile"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ]
+      ]
+    },
+    "pd-disaggregated-kv-transfer": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Network",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Observe"
+        ],
+        [
+          "Network",
+          "Optimize"
+        ],
+        [
+          "Network",
+          "Profile"
+        ],
+        [
+          "Network",
+          "Verify"
+        ],
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Observe"
+        ],
+        [
+          "RAM/Host",
+          "Optimize"
+        ],
+        [
+          "RAM/Host",
+          "Profile"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ],
+        [
+          "SSD",
+          "Configure"
+        ],
+        [
+          "SSD",
+          "Diagnose"
+        ],
+        [
+          "SSD",
+          "Observe"
+        ],
+        [
+          "SSD",
+          "Optimize"
+        ],
+        [
+          "SSD",
+          "Profile"
+        ],
+        [
+          "SSD",
+          "Verify"
+        ]
+      ]
+    },
+    "performance-ceiling-analysis": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ],
+        [
+          "OS",
+          "Configure"
+        ]
+      ]
+    },
+    "pytorch": {
+      "state": "supplementary",
+      "coordinates": []
+    },
+    "rdma-roce-ib-fabric-tuning": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Network",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Observe"
+        ],
+        [
+          "Network",
+          "Optimize"
+        ],
+        [
+          "Network",
+          "Verify"
+        ]
+      ]
+    },
+    "reason-blackwell-kernels": {
+      "state": "supplementary",
+      "coordinates": []
+    },
+    "reason-hopper-kernels": {
+      "state": "supplementary",
+      "coordinates": []
+    },
+    "reason-mla-kernels": {
+      "state": "supplementary",
+      "coordinates": []
+    },
+    "reason-moe-kernels": {
+      "state": "supplementary",
+      "coordinates": []
+    },
+    "repository-evolution-analysis": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Diagnose"
+        ],
+        [
+          "OS",
+          "Verify"
+        ]
+      ]
+    },
+    "rsi-evidence": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "skill-evolution-playbook": {
+      "state": "not-applicable",
+      "coordinates": []
+    },
+    "storage-io-measurement": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "SSD",
+          "Diagnose"
+        ],
+        [
+          "SSD",
+          "Observe"
+        ],
+        [
+          "SSD",
+          "Profile"
+        ],
+        [
+          "SSD",
+          "Verify"
+        ]
+      ]
+    },
+    "task-accuracy": {
+      "state": "not-applicable",
+      "coordinates": []
+    },
+    "task-day-0": {
+      "state": "not-applicable",
+      "coordinates": []
+    },
+    "task-debug": {
+      "state": "not-applicable",
+      "coordinates": []
+    },
+    "task-derived-engine": {
+      "state": "not-applicable",
+      "coordinates": []
+    },
+    "task-independent-engine": {
+      "state": "not-applicable",
+      "coordinates": []
+    },
+    "task-performance": {
+      "state": "not-applicable",
+      "coordinates": []
+    },
+    "task-version-alignment": {
+      "state": "not-applicable",
+      "coordinates": []
+    },
+    "torch-npu": {
+      "state": "supplementary",
+      "coordinates": []
+    },
+    "torchnpu-device-memory-lifecycle": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Optimize"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
+    "torchnpu-pinned-host-memory-lifecycle": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Optimize"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ]
+      ]
+    },
+    "training-input-pipeline": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Observe"
+        ],
+        [
+          "Accelerator",
+          "Optimize"
+        ],
+        [
+          "Network",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Optimize"
+        ],
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Optimize"
+        ],
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Observe"
+        ],
+        [
+          "RAM/Host",
+          "Optimize"
+        ],
+        [
+          "SSD",
+          "Configure"
+        ],
+        [
+          "SSD",
+          "Diagnose"
+        ],
+        [
+          "SSD",
+          "Optimize"
+        ]
+      ]
+    },
+    "training-resource-budget": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Optimize"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Observe"
+        ],
+        [
+          "Network",
+          "Verify"
+        ],
+        [
+          "OS",
+          "Configure"
+        ],
+        [
+          "OS",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Configure"
+        ],
+        [
+          "RAM/Host",
+          "Diagnose"
+        ],
+        [
+          "RAM/Host",
+          "Observe"
+        ],
+        [
+          "RAM/Host",
+          "Optimize"
+        ],
+        [
+          "RAM/Host",
+          "Verify"
+        ],
+        [
+          "SSD",
+          "Configure"
+        ],
+        [
+          "SSD",
+          "Optimize"
+        ]
+      ]
+    },
+    "ucx-transport-tuning": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Network",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Diagnose"
+        ],
+        [
+          "Network",
+          "Observe"
+        ],
+        [
+          "Network",
+          "Verify"
+        ]
+      ]
+    },
+    "video-diffusion-optimization": {
+      "state": "supplementary",
+      "coordinates": []
+    },
+    "vllm-ascend": {
+      "state": "supplementary",
+      "coordinates": []
+    },
+    "weight-loading-optimization": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Network",
+          "Configure"
+        ],
+        [
+          "Network",
+          "Optimize"
+        ],
+        [
+          "Network",
+          "Verify"
+        ],
+        [
+          "SSD",
+          "Diagnose"
+        ],
+        [
+          "SSD",
+          "Observe"
+        ],
+        [
+          "SSD",
+          "Optimize"
+        ],
+        [
+          "SSD",
+          "Profile"
+        ],
+        [
+          "SSD",
+          "Verify"
+        ]
+      ]
+    }
+  }
+}

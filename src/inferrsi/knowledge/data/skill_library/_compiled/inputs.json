@@ -347,6 +347,61 @@
       "references/validation-boundaries.md": "1913dedbeb558d872d6a0e015cc11d822910c3cb259a236db29fb60ad8a64263"
     }
   },
+  "cuda-cudagraph-pool-lifecycle": {
+    "header": {
+      "name": "cuda-cudagraph-pool-lifecycle",
+      "description": "Diagnose, configure, optimize, and verify PyTorch CUDACachingAllocator PrivatePool sharing/reclamation and vLLM CUDAGraphWrapper pool/stream lifecycle for NVIDIA serving engines: beginAllocateToPool/endAllocateToPool/releasePool vs cudaMallocAsync, cuBLAS workspace cleanup, weak_ref_tensors output retention, CuMemAllocator sleep-mode cudagraph pools, offloader stream join/sync, and BatchDescriptor replay pointer validation. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "0183d15ff938c8f9f080d2460883ceccb9d4ac04f3e824347be607e7632e3e97",
+      "references/cuda-graph-pool-contracts.md": "58da00876aa265ef642029d8a34cb0270425d21753cce23f2b956498e1a04839",
+      "references/sources.md": "ad87793ec893442e7ed5277fc3d47c287999536b2cb47350c4eb80f47c2c2369"
+    }
+  },
+  "cuda-green-contexts-mps-mig": {
+    "header": {
+      "name": "cuda-green-contexts-mps-mig",
+      "description": "Configure, diagnose, and verify CUDA Green Context SM partitioning (PyTorch SMPartition and GreenContext APIs, workqueue scope, locality domains) alongside Kubernetes NVIDIA GPU sharing boundaries (MIG strategies, CUDA MPS space partitioning, and time-slicing). Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "9f5c0a5278765565829484609397349edd8cd3a4ccd3b09ff0ef33654a4432dd",
+      "references/green-contexts-mps-mig-contracts.md": "2f7bbabe2b0ee25cd868d9dca8f3541dabf913595c60d18b5ec1e5ec057db6cb",
+      "references/sources.md": "858bd6e6a12e694037d9c4730c3f5c16817d903603c0d87fe671fc1595c5d8a0"
+    }
+  },
+  "cuda-kernel-system-profiling": {
+    "header": {
+      "name": "cuda-kernel-system-profiling",
+      "description": "Configure and run scoped GPU kernel and serving profiler collection across Nsight Systems (nsys), PyTorch Kineto (torch.profiler), Triton Proton, and NVTX / cudaProfilerApi hooks in vLLM and TensorRT-LLM: ProfilerConfig (torch/cuda/proton) wait/warmup/active schedules and delay/max iteration windows, ignore_frontend overhead guard, Proton CUPTI shadow/python context and node attribution (Triton >= 3.7), TLLM_PROFILE_START_STOP / TLLM_TORCH_PROFILE_TRACE / TLLM_PROFILE_CUSTOM_REGIONS, and NVTX start/end handle contracts. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "d2df34f576a5ca5346ddbbc7386523b78ab094c3a04c42c46b62d51081590c47",
+      "references/cuda-profiling-contracts.md": "dddb6bb4fb6ffe1d11eb0c4a7b8db51210680fcbd64141f8f9de159d21d681db",
+      "references/sources.md": "a0825d6bec6945a270e373b38827c0cf2842bb6cf760b34515755cf8d4bd8598"
+    }
+  },
+  "cuda-uvm-hmm-cxl-memory": {
+    "header": {
+      "name": "cuda-uvm-hmm-cxl-memory",
+      "description": "Configure, diagnose, and verify NVIDIA UVM/HMM kernel module parameters (uvm_disable_hmm, thrashing detection/pinning/nap/epoch tunables) and Linux CXL.mem HDM decoder topology and interleaving (cxl list, SPA-to-DPA decode). Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "353f86bd9abc1193573103c801caf6e172e98dbcb2ff5290ff7cd805406a2aa2",
+      "references/sources.md": "d39b7e55cebfe72af14f29e872bbf88e2c67ae083465cc512e3ea719a33bec1e",
+      "references/uvm-hmm-cxl-contracts.md": "55216cc8e86c210a130db52c63036fbbdc3e5a668e2114969dc8cdcc9ac90930"
+    }
+  },
+  "cuda-vmm-pluggable-allocator": {
+    "header": {
+      "name": "cuda-vmm-pluggable-allocator",
+      "description": "Configure, diagnose, and verify CUDA Virtual Memory Management (cuMemAddressReserve/cuMemCreate/cuMemMap/cuMemSetAccess), PyTorch CUDAPluggableAllocator and MemPool lifecycles, PYTORCH_ALLOC_CONF whole-string mutation rules, and vLLM CuMemAllocator sleep/wake/discard offload contracts. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "65d92950207f5770ded9bc2a64516062899688a230728964def7a2056fd01bce",
+      "references/cuda-vmm-contracts.md": "96e016ad7f288d841cbdd6c728ce55a150676620348382eef63faaf57b19500f",
+      "references/sources.md": "233269e117104893c7277d8f4f389921bdbfded91f3084e3ef579a57f795ae5e"
+    }
+  },
   "dcp-async-save-performance": {
     "header": {
       "name": "dcp-async-save-performance",
@@ -429,6 +484,17 @@
       "references/validation.md": "5a0b854b87d091d7d505b0bdd5c03330052507a851ab6edf35b93a6675f2d4f7"
     }
   },
+  "distributed-fs-3fs": {
+    "header": {
+      "name": "distributed-fs-3fs",
+      "description": "Observe, configure, and verify DeepSeek Fire-Flyer File System (3FS) FUSE and USRBIO (user-space ring I/O) clients for AI training, checkpointing, and KVCache storage: hf3fs_fuse_main.toml cache/readahead/RDMA defaults, register_fd/deregister_fd, make_owner_iovec vs make_iovec /dev/shm symlinks, make_ioring io_depth semantics (0, >0, <0), and storage/test io_uring prerequisites. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "106367105fa453a94a63e2909161db629a4e80bdc1dcbe46dc6950ac8f820c99",
+      "references/3fs-contracts.md": "fb75a1b932ead1f3e5574c9c9be5db45f95df2f47f1f0047f92bfdda89b4cd58",
+      "references/sources.md": "ed83c74b9026f104e501d54890f74d73bf5cb18343157ccc3d7d62a19eb29ae8"
+    }
+  },
   "draft-acceptance-issue": {
     "header": {
       "name": "draft-acceptance-issue",
@@ -436,6 +502,17 @@
     },
     "files": {
       "SKILL.md": "2c14533c067c51b9763f80a9df0bf5eb5acd398f4265790c57039fed96d4c497"
+    }
+  },
+  "ep-alltoall-dispatch-combine": {
+    "header": {
+      "name": "ep-alltoall-dispatch-combine",
+      "description": "Diagnose, configure, optimize, and verify MoE Expert Parallelism (EP) All-to-All dispatch and combine transport on CUDA NVLink and RDMA fabrics using DeepEP V2.6 (NCCL Gin device API): physical/logical scale-out and scale-up domains, direct vs hybrid NVLink/RDMA forwarding kernels, split strict-ordering signal and data NCCL windows, QP-to-warp allocation, RDMA SL traffic isolation, and EventOverlap/PDL compute overlap. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "f9373354ca0a33a670943b97b6a97ce042712e58eb51dd0cfc40079cfafdc55a",
+      "references/sources.md": "2d890e1eefc38e11071b45d2342ec8f1a80d15a7f7b4ee993fbd7cca5fdcce3c",
+      "references/transport-and-hybrid-forwarding.md": "ab1fc50c9c0a395e68adc92bc6236a05caa9b24a3470bdfe085d77b94b23a8c0"
     }
   },
   "evaluate-elastic-serving-placement": {
@@ -459,6 +536,17 @@
       "references/generation-batch.md": "f16d3c57d45e63bcaffd3871aa41c76972ee11f7dbf1e12b45d9b170303cad9b",
       "references/source-map.md": "91d26181f246307f2113f94b12ac9587d689b654dcd216e9f14b11cf5ebb650c",
       "references/validation.md": "73b5dd347017baba519ecc85415aead9993c1751d116b9ba4f07689f58c5f783"
+    }
+  },
+  "gpudirect-storage-cufile": {
+    "header": {
+      "name": "gpudirect-storage-cufile",
+      "description": "Observe, diagnose, configure, optimize, and verify NVIDIA GPUDirect Storage (GDS), cuFile, KvikIO, and the nvidia-fs kernel driver for direct NVMe/RDMA storage-to-GPU I/O: KVIKIO_COMPAT_MODE (AUTO/ON/OFF), KVIKIO_NTHREADS, KVIKIO_TASK_SIZE, KVIKIO_GDS_THRESHOLD, KVIKIO_BOUNCE_BUFFER_SIZE, O_DIRECT dual-fd registration, sync_default_stream ordering, fsync/O_SYNC metadata durability, and /proc/driver/nvidia-fs/{version,modules,bridges,peer_affinity,peer_distance,stats} BAR1 and cross-root-port telemetry. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "090995096c39c3f4483eac450e00d27b23aecdf9cb9c9d3f98e3a77583243030",
+      "references/gds-cufile-contracts.md": "5d45d060f6966a83ca117f56a0a3cfac3462d43795e1f39800feb1e0c68fa880",
+      "references/sources.md": "7d0da3a883c78babd22bef8a16e715dddac654811f2d270d77ac000416c4c393"
     }
   },
   "host-memory-management": {
@@ -587,6 +675,17 @@
       "references/vllm-gdn-causal-conv-contract.md": "eec09a6e95983c46b67d5f066d34419c17819899f5d8e3c65f2f163f2ada0fde"
     }
   },
+  "kv-offload-storage-tiers": {
+    "header": {
+      "name": "kv-offload-storage-tiers",
+      "description": "Observe, profile, diagnose, configure, optimize, and verify multi-tier KV-cache offload across HBM, host DRAM, and NVMe/SSD using Mooncake Store, LMCache (raw_block, storage controllers, kv_load_policy, lazy offload), and FlexGen: read-vs-recompute crossover framing, bucket/offset-allocator/raw-block persistence and eviction contracts, prefetch/store admission budgets, fragmentation margins, and overlap schedules. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "c7df013761077da835cc0812d257d2ea067dc9fe20a2006c95d79bf98332b4b5",
+      "references/sources.md": "edc40496bef815387f57669c493da32774f860625b00722e3bf4db07072c1eef",
+      "references/tier-mechanics-and-boundaries.md": "849102f24f67e055956b27feb66360cdb3e19455cf0677d1dec01b85d4bc12ee"
+    }
+  },
   "kv-tier-management": {
     "header": {
       "name": "kv-tier-management",
@@ -606,6 +705,50 @@
       "references/execution-lifetime.md": "c4bc41e08aca68f661325f61e6f0db1760a079dc362f295c847bdc374fee3bf6",
       "references/source-map.md": "798b9cb89ed6b885eb47464ca9f137d2802a54571b9327e631d7742d3e5abd5d",
       "references/validation.md": "ebfc00bf7d6ab0a1dc415953ae84d56ccdc713d5614aff85e433c4a843793bff"
+    }
+  },
+  "linux-host-system-profiling": {
+    "header": {
+      "name": "linux-host-system-profiling",
+      "description": "Observe, profile, diagnose, and verify Linux host CPU, scheduler, syscall, lock, and cacheline bottlenecks in inference servers using bpftrace and Linux v6.12 perf: perf stat/record/report/sched/c2c/lock/trace/mem, bpftrace runqlat/runqlen/cpuwalk/syscount/biolatency/biosnoop/biostacks/threadsnoop, call-graph unwinding (fp vs dwarf vs lbr), permission controls (CAP_PERFMON, CAP_BPF, perf_event_paranoid, unprivileged_bpf_disabled), and tracing-overhead guards. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "2ac19cd236e91e14a3da579afd64ee19a1a72503d5a14d280c22957ba3f80c9f",
+      "references/bpftrace-and-perf-contracts.md": "083c661d4e13718a641de4a30c5a98a1f8533d632e069191d4ad432c05b68106",
+      "references/sources.md": "17a41a3aaf4f6016ff15bc66573313c108122f0158ca945350a5da0eb11f6e20"
+    }
+  },
+  "linux-memory-allocator-tuning": {
+    "header": {
+      "name": "linux-memory-allocator-tuning",
+      "description": "Observe, profile, diagnose, configure, optimize, and verify Linux host memory allocators and virtual memory controls for inference servers using jemalloc and Linux v6.12: MALLOC_CONF (narenas, dirty_decay_ms, muzzy_decay_ms, background_thread, metadata_thp, percpu_arena, oversize_threshold, tcache_max, retain, thp, experimental HPA), THP enabled/defrag/khugepaged controls, vm.* sysctls, RLIMIT_MEMLOCK for pinned RDMA/GPU buffers, and NUMA balancing. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "4f44ce6d9ad38e37fedd8820ab0ef80fc74a09e8bea27a8558070c5e4b2ebccc",
+      "references/allocator-and-vm-contracts.md": "e09ebf220226a8db517bfd3649427a0482cb2297ca75d6649ba3198d30bb2b83",
+      "references/sources.md": "c7ea994bd56ed5588f830df270b1012834b05efec3967d0f29cc26c648637efa"
+    }
+  },
+  "linux-scheduler-irq-dvfs-tuning": {
+    "header": {
+      "name": "linux-scheduler-irq-dvfs-tuning",
+      "description": "Configure, optimize, and verify Linux CPU core/IRQ isolation, real-time and I/O scheduling priorities, and CPU DVFS/C-state latency controls for inference servers: cgroup v2 isolated cpuset partitions vs isolcpus/nohz_full/rcu_nocbs, SCHED_FIFO/SCHED_RR and sched_rt_runtime_us starvation guards (chrt), ionice classes, SMP IRQ affinity and irqbalance IRQBALANCE_BANNED_CPULIST, cpufreq/intel_pstate/amd-pstate governors and boost, and cpuidle /dev/cpu_dma_latency PM QoS. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "b1c3d996e37cb66d9185462f9319408d4403f7131b1fec5e2c5e9cf82e00c0a4",
+      "references/scheduler-irq-dvfs-contracts.md": "b38d7e55fd1291fd21efd7ce66ec9dfe24221569d67ff99f47690d310850ef83",
+      "references/sources.md": "f0c0abcc04b2c68776cbc390a285497c74ff751f29b97b8c2c1c2b1fa65f8011"
+    }
+  },
+  "linux-tcp-container-network-tuning": {
+    "header": {
+      "name": "linux-tcp-container-network-tuning",
+      "description": "Configure, diagnose, and verify Linux TCP socket buffer autotuning (tcp_rmem/tcp_wmem), congestion control, listen backlog (somaxconn), TIME-WAIT reuse, TCP Fast Open, and NIC Receive Side Scaling (RSS) for inference serving and container networking. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "70c6a4610ed1bd99cd19734238109c59b6d4b72cd3f3bdc7c6e11eaf27cccef9",
+      "references/linux-tcp-contracts.md": "731e1c72e2c739822c5dd43bfc0e3ed910fe4bb117a0d7387e522a21f9018910",
+      "references/sources.md": "ecd103c20a667fd0d655dcee1632d9dfb94f513241689583daeba158a896f5dc"
     }
   },
   "lithos-metal": {
@@ -653,6 +796,39 @@
       "scripts/qwen38_h200_tp4.py": "0265ee13d9ca354745af261b35682b674b8c3f68538a3bf8ceead34b70724f84"
     }
   },
+  "nccl-collective-transport": {
+    "header": {
+      "name": "nccl-collective-transport",
+      "description": "Observe, profile, diagnose, configure, optimize, and verify CUDA NCCL collective transport on NVLink, PCIe, InfiniBand, and RoCE fabrics using NVIDIA/nccl v2.32.7 and NVIDIA/nccl-tests: selectTransport fallback ordering (p2p -> shm -> net -> collNet), topology path levels, GDR/PXN/NVLS/IB/RoCE env controls, Ring/Tree/NVLS tuning cost model, and busbw vs algbw normalization. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "ed503d0b54ef629f4c8909f1f4a62391be757673063c99d6435809e1c78a5239",
+      "references/nccl-transport-reference.md": "b29fdb73c163f50b02eddc6428c2ba6e3cbc8c3938680de66fb9e28e85c3f017",
+      "references/sources.md": "7ba8d995d2463e0ca11d7a93484f7d6970d10b755f81d83371fd5ee668476764"
+    }
+  },
+  "nvme-filesystem-io-tuning": {
+    "header": {
+      "name": "nvme-filesystem-io-tuning",
+      "description": "Configure, optimize, and verify Linux NVMe, blk-mq, and io_uring kernel paths for model-weight loading and KV-offload SSD spills: IORING_SETUP_IOPOLL/SQPOLL/SINGLE_ISSUER/DEFER_TASKRUN preconditions, IORING_REGISTER_BUFFERS/FILES limits, Linux v6.12 queue/io_poll vs nvme.poll_queues conflict, blk-mq scheduler and queue sysfs controls, and O_DIRECT alignment contracts. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "389cc0b7281184153b6aed4f8d5e41b833d45e2a7d23a1124f1eb78e4ac263db",
+      "references/io-uring-and-blk-mq-contracts.md": "14b2de0a5ae311d3244317b3f48faed2e2644d832490b274730ff508755e1139",
+      "references/sources.md": "eee5539548a1201faee7f2970a8e723fbe7d84c35e7ef4e08a73abc451ac4328"
+    }
+  },
+  "nvme-of-spdk-storage-tuning": {
+    "header": {
+      "name": "nvme-of-spdk-storage-tuning",
+      "description": "Configure, diagnose, and verify SPDK user-space NVMe and NVMe over Fabrics (NVMe-oF) storage paths, including IOMMU/VFIO non-root setup, RLIMIT_MEMLOCK hugepage pinning, lockless per-thread NVMe queue pairs, RDMA MR limits, and Linux nvme-rdma/nvme-tcp host connections. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "bfc57d3d4511cfa705b19c84fcd43ce1e2d6e30e5cb55e19484b9ffb4641dac9",
+      "references/sources.md": "d576ecae1c0cbb45e520a700a902b289912485587464d18e2df3a678009ff446",
+      "references/spdk-nvmf-contracts.md": "591c0e5a73eb86d98e3b261ce0b39be14c2356aabf2c3bd1fe86188f6be34146"
+    }
+  },
   "optimization-search-policy": {
     "header": {
       "name": "optimization-search-policy",
@@ -680,6 +856,28 @@
     "files": {
       "SKILL.md": "1978f4eb9117b8c97225eeec1809e3b693eec9c0186847929bc1a71f86b023b8",
       "references/llama-numa-thread-readset.md": "748b254b3b043a5ddb0f480eb4a566854d27eedd7b111499863e9bf0a5a6951e"
+    }
+  },
+  "pcie-iommu-hardware-topology": {
+    "header": {
+      "name": "pcie-iommu-hardware-topology",
+      "description": "Observe, profile, diagnose, configure, and verify Linux PCIe and IOMMU hardware topology for GPU/NIC/NVMe co-location using hwloc (lstopo) and Linux v6.12: HostBridge/PCIBridge discovery, current vs max PCIe link speed/width, P2PDMA distance and ACS redirect rules, host-bridge allowlist and AMD Zen+ bypass, IOMMU passthrough/strict/group-type semantics (including invalid amd_iommu=on), and MPS/MRRS bus policies. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "cee006e603d69a8ed9b0c92699874f891e7b933c249a0241bbd22a5e34b7f59e",
+      "references/hwloc-p2pdma-iommu-contracts.md": "436aea016071b343a3ec3d76bc19fc76755e17d99ff6b3b8caad59d71a55d660",
+      "references/sources.md": "081bc0b5e1e26b6e5b59dd47f49cc4ff16c2653e81610279b9720bc30a7d3fac"
+    }
+  },
+  "pd-disaggregated-kv-transfer": {
+    "header": {
+      "name": "pd-disaggregated-kv-transfer",
+      "description": "Diagnose, configure, optimize, and verify Prefill-Decode (PD) disaggregated KV-cache transport over RDMA, NVLink/IPC, TCP, and GPUDirect Storage using Mooncake Transfer Engine and NIXL: routing and silent TCP fallback detection, NIC-GPU NUMA affinity and fail-closed local registration, MR reuse and max_mr_size chunking, terminal drain visibility, and L0/L1/L4 verification contracts. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "aa28da973e84dc48c8e33d135dacd7f9496aec0d0745ae4d4243f08ea47f0147",
+      "references/sources.md": "cd6f3029cdfbca054c9b163988d570511197ef21730d68dccaa6bf85f0f59117",
+      "references/transport-and-backend-contracts.md": "050c7da1106f48468aa8f4c98d6183126f8d0ce4a5578580fef79cc3e82e6ae8"
     }
   },
   "performance-ceiling-analysis": {
@@ -766,6 +964,17 @@
       "sub-skills/training-and-data/references/troubleshooting.md": "4e5c687a20e8066a9673625fc780667f490f9558a343d4d7d47d7ad278180824",
       "sub-skills/training-and-data/references/workflows.md": "791c86dc3c13c3c87da3c4144cafb082e84f9ba2978bb71dea99f0cf649fe727",
       "sub-skills/training-and-data/scripts/tiny_training.py": "46af58f6ba0c7d69373efc416fcc2ae8dcada717ed29336ac84f84857b1240bb"
+    }
+  },
+  "rdma-roce-ib-fabric-tuning": {
+    "header": {
+      "name": "rdma-roce-ib-fabric-tuning",
+      "description": "Observe, diagnose, configure, optimize, and verify Linux RDMA, RoCEv2, and InfiniBand fabric paths for distributed inference and training hosts: verbs/RDMA-CM QP state transitions and MR ordering semantics (IBV_ACCESS_RELAXED_ORDERING, IBV_ACCESS_UNORDERED, ODP, ibv_reg_dmabuf_mr, mlx5dv_reg_dmabuf_mr Data Direct), GPUDirect RDMA dma-buf vs legacy nvidia-peermem kernel contracts, perftest (ib_write_bw/ib_read_bw/ib_write_lat) microbenchmarking with CUDA VMM/dma-buf flags, and mlx5/IB sysfs hardware congestion, PFC, ECN/CNP, and retransmission counters. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "b74f21938e5a9d027c3fe2cc52289c300aafcbd71a302be31fe0447bc54560a2",
+      "references/rdma-fabric-contracts.md": "e4e0d04b40b988305c1ea51357a3f04b32f7cb410f85958b9dd686843ea32a37",
+      "references/sources.md": "a95322dd5d1605f7893cc3488c6c3ed4f885f713c155b729efad8eddeea2b0f7"
     }
   },
   "reason-blackwell-kernels": {
@@ -1054,6 +1263,17 @@
       "references/papers-20261015/references/source-readset.md": "2a5c166767f56fa47e7eba7386f1f36da8cb73702e5b5bbe14d6a456ca9ebfae",
       "references/sources.md": "53d70671a183de4aaa3369f9caf2383a23b6f8a0a7b04464a8d8a639150afc6a",
       "references/stas-decision-notes.md": "f1a993e6c4ca9a035a2effcaf5500081f227b0cc56cc885a6b22fda0041fc744"
+    }
+  },
+  "ucx-transport-tuning": {
+    "header": {
+      "name": "ucx-transport-tuning",
+      "description": "Observe, diagnose, configure, and verify Unified Communication X (UCX) transports, devices, multi-rail rendezvous, RoCE/InfiniBand QoS, GPU memory/dmabuf zero-copy, and container prerequisites: UCX_NET_DEVICES, UCX_TLS (bootstrap UD and GPU transport rules), UCX_MAX_RNDV_RAILS, UCX_IB_AR_ENABLE, UCX_IB_SL, UCX_IB_TRAFFIC_CLASS, UCX_IB_GID_INDEX, UCX_MEMTYPE_CACHE, UCX_LOG_LEVEL/UCX_PROTO_INFO, and OpenMPI btl/uct conflict avoidance. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "852f47de7ab3156f865d9f4af7f1c0f8dd6e6f9b9c124dd9465fc088ea8866e0",
+      "references/sources.md": "ee8d97fe40466359d88b64de1ae57eb178e5406cec41e5be019191b39b5cf6f8",
+      "references/ucx-contracts.md": "a63fa373a54039509f75ccb446ffbcd8e2c96a0085bd7ef62e6316d5e14950f4"
     }
   },
   "video-diffusion-optimization": {
