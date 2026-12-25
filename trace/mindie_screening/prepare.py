@@ -73,7 +73,7 @@ def prepare(settings, case, *, report=None, cached=None):
             or type(case["reuse"]) is not int or case["reuse"] < 1):
         raise ValueError("Expected an Ascend target, at least one step and positive reuse")
     identity = dict(target, schema=2, conditions=conditions, protocol_id=settings["protocol_id"],
-                    version=version("mindie-agent"))
+                    version=version("mindie-agent"), inferrsi_version=version("inferrsi"))
     shapes = {_key(shape): shape for shape in case["steps"]}
     rows = {}
     if cached and cached["identity"] == identity:

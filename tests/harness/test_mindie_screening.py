@@ -54,7 +54,8 @@ def read(root, name):
     return json.loads((root / f".private/mindie/first/{name}.json").read_bytes())
 
 
-def test_reuse_only_matching_costs(task, monkeypatch):
+@pytest.mark.parametrize("changed", ["mindie-agent", "inferrsi"])
+def test_reuse_only_matching_costs(task, monkeypatch, changed):
     plan, _, policy, case = task
     settings = plan["evaluation_settings"]
     seen = []
@@ -71,7 +72,14 @@ def test_reuse_only_matching_costs(task, monkeypatch):
     assert seen == [[extra]] and len(full["table"]) == 3
     assert prepare.prepare(settings, case, cached=full)["table"] == full["table"]
     assert seen == [[extra]]
-    monkeypatch.setattr(prepare, "version", lambda package: "changed")
+
+    def version(package):
+        return "changed" if package == changed else "fixture"
+
+    monkeypatch.setattr(prepare, "version", version)
+    monkeypatch.setattr(_mindie_sim, "version", version)
+    with pytest.raises(ValueError, match="changed"):
+        list(_mindie_sim.predict(full))
     case["estimate_seconds"] = 101
     with pytest.raises(ValueError, match="budget"):
         prepare.prepare(settings, case, cached=full)
@@ -234,6 +242,29 @@ def test_early_exit_reports_actual_preparation_cost(task, tmp_path):
     assert all(row["actual_share_seconds"] == 7.5 for row in account.costs(tmp_path))
 
 
+@pytest.mark.parametrize("name,field,value", [
+    ("reference", "attempt_id", None), ("reference", "compute_s", -1),
+    ("s3", "parent_id", None), ("s3", "snapshot_id", "other"),
+    ("s3", "parent_s", None), ("s3", "parent_s", 0), ("s3", "parent_s", "unknown"),
+])
+def test_incomplete_comparison_preserves_report(task, tmp_path, name, field, value):
+    plan, pending, _, _ = task
+    screening.begin(tmp_path, plan, pending, ["R1_kernel"])
+    screening.record_full_run(tmp_path, pending, "cold", 20, 10, compute_s=0.4)
+    directory = tmp_path / ".private/mindie/first"
+    measurement = dict(status="completed", attempt_id="first", parent_id="base",
+                       snapshot_id="snapshot", parent_s=0.5)
+    (directory / "s3.json").write_text(json.dumps(measurement))
+    record = read(tmp_path, name)
+    if value is None:
+        del record[field]
+    else:
+        record[field] = value
+    (directory / f"{name}.json").write_text(json.dumps(record))
+    row, = account.costs(tmp_path)
+    assert row["s3"] == "completed" and row["s4_compute_relative_change"] is None
+
+
 def test_full_history_includes_unselected_and_separates_deployments(task, tmp_path):
     _, pending, policy, _ = task
     policy.update(history={}, preparation_seconds=0)
@@ -341,6 +372,7 @@ def test_quantized_deployment(task, recipe, method, weight, kv):
     scenario.model_spec.name = identity["model"]
     scenario.parallel = SimpleNamespace(tp=1, world_size=1, dp=1, pp=1)
     scenario.spec.env.cann_version = "9.2.1"
+    scenario.spec.opt.engram_cpu_offload = True
     scenario.quant = SimpleNamespace(quant_method=method, weight_dtype=weight,
                                      expert_weight_dtype=weight, activation_dtype="bf16",
                                      quant_activation_dtype="int8", kv_cache_dtype=kv)
@@ -352,6 +384,9 @@ def test_quantized_deployment(task, recipe, method, weight, kv):
         with pytest.raises(ValueError, match="different deployment"):
             _mindie_sim.resolve(sim, identity)
         setattr(scenario.quant, field, value)
+    conditions["effective_config"]["engram_cpu_offload"] = False
+    with pytest.raises(ValueError, match="different deployment"):
+        _mindie_sim.resolve(sim, identity)
 
 
 def test_quantized_identity_and_cache(task):
@@ -370,7 +405,11 @@ def test_quantized_identity_and_cache(task):
     conditions["precision"] = "bf16"
     config.update(quantization="w4a8c8", kv_cache_dtype="bf16")
     assert not _mindie_sim.compatible(conditions, policy["identity"])
-    config.update(quantization="w4a8", kv_cache_dtype="auto")
+    conditions["model"] = "example-w4a8"
+    config["kv_cache_dtype"] = "auto"
+    assert not _mindie_sim.compatible(conditions, policy["identity"])
+    config.update(quantization="w4a8", kv_cache_dtype="int8")
+    assert _mindie_sim.compatible(conditions, policy["identity"])
     conditions["model"] = "example-w8a8"
     assert not _mindie_sim.compatible(conditions, policy["identity"])
 

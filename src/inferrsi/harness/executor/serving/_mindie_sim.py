@@ -89,17 +89,21 @@ def resolve(sim, identity):
             or quant.activation_dtype != dtype or quant.kv_cache_dtype != kv
             or (method in _A8_WEIGHTS and (quant.quant_activation_dtype != "int8"
                                           or quant.expert_weight_dtype != weight))
+            or ("engram_cpu_offload" in config
+                and scenario.spec.opt.engram_cpu_offload is not config["engram_cpu_offload"])
             or (config.get("cann") and scenario.spec.env.cann_version != config["cann"])):
         raise ValueError("MindIE resolved a different deployment")
     return scenario
 
 
 def predict(case):
-    from mindie_agent import sim
-
     identity = case["identity"]
     if version("mindie-agent") != identity["version"]:
         raise ValueError("MindIE SDK changed")
+    if "inferrsi_version" in identity and version("inferrsi") != identity["inferrsi_version"]:
+        raise ValueError("InferRSI build changed")
+    from mindie_agent import sim
+
     scenario = resolve(sim, identity)
     for shape in case["steps"]:
         lengths = tuple(shape["lengths"])

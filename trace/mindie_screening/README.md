@@ -10,7 +10,9 @@ Only the S4 precision rule can trigger an early stop.
 
 Use the [MindIE environment](../../docs/examples/mindie-diagnosis.md) with
 the full simulator installed. Use the same InferRSI revision for the installed
-package and the preparation scripts. Choose the deployment first. The example
+package and the preparation scripts. The prepared identity records the installed
+InferRSI build version and MindIE-Agent version. Changing either invalidates
+cached step costs. Choose the deployment first. The example
 `window.json` describes one decode window and its retained baseline decisions.
 Use actual workload shapes in descending order of expected use. Replace the
 illustrative counts and noise fraction with values for the task.
@@ -51,8 +53,10 @@ and KV cache dtype. An unsupported configuration yields no prediction.
 For a W4A8 deployment with BF16 residuals, set `conditions.precision` to
 `bf16` and `conditions.effective_config.quantization` to `w4a8`. Include
 `engram_cpu_offload` in the effective config when the deployment sets it.
-Use the SDK catalog name in the case. A matching checkpoint suffix such as
-`-w4a8` is allowed. Integer recipes include `w4a8`, `w8a8`, their `_dynamic`
+Use the SDK catalog name in the case. An optional checkpoint suffix must match
+the declared recipe, including `c8` in `-w4a8c8`. For a checkpoint ending in
+`-w4a8` with an INT8 cache, set `quantization` to `w4a8` and `kv_cache_dtype`
+to `int8`. Integer recipes include `w4a8`, `w8a8`, their `_dynamic`
 variants and `w8a8_static`. A recipe in `precision` alone
 implies a BF16 residual stream. KV defaults to the residual dtype. Set
 `kv_cache_dtype` to `int8` for an 8-bit cache, or use `w4a8c8` or `w8a8c8`.
