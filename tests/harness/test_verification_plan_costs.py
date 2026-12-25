@@ -124,6 +124,31 @@ def test_completion_work_by_phase(n, shape, monkeypatch):
         unions = len(plans) - last_unions
         print(shape, n, "targets", limit, "subset_tests", visits,
               "unique_unions", unions, "completed", output - last_output)
-        ceiling = 0 if shape in ("independent", "shared") else n * unions
+        # Every check in these fixtures completes its own candidate. Even a
+        # dependency may cost at most one subset test per emitted check.
+        ceiling = 0 if shape in ("independent", "shared") else output - last_output
         assert 0 <= visits <= ceiling
         last_checks, last_unions, last_output = counts["tests"], len(plans), output
+
+
+def test_pair_can_complete_a_third_candidate_in_two_halves(monkeypatch):
+    state = start()
+    jobs = []
+    needs = {
+        ("a", "quality"): ("z-quality",),
+        ("b", "objective"): ("z-objective",),
+    }
+    for cid in ("z", "b", "a"):
+        state = add(state, cid)
+        for check in ("objective", "quality"):
+            jobs.append(menus.Job(f"{cid}-{check}", 1, cid, check, needs.get((cid, check), ())))
+
+    counts = _count_subsets(monkeypatch)
+    plans, singles = menus._completion_menu_with_singletons(
+        state, jobs, max_targets=2, max_jobs=6, available_jobs=6, available_budget=6,
+    )
+    assert [p.candidate_ids for p in plans] == [
+        ("z",), ("a",), ("b",), ("a", "z"), ("b", "z"), ("a", "b", "z"),
+    ]
+    assert singles == plans[:3]
+    assert counts["tests"] <= sum(len(p.job_ids) for p in plans)
