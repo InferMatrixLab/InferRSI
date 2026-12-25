@@ -1451,8 +1451,9 @@ def _exclude_session_tokens(result, reason):
     """An unassignable session contributes neither a total nor an observation."""
     result.update(attempt_tokens=None, attempt_tokens_missing=reason)
     result["metrics"]["tokens"] = None
-    native = result["usage"].pop("host_session_tokens", None)
-    if native and result["benchmark_metrics"] is not None:
+    result["usage"].pop("host_session_tokens", None)
+    # Failed legacy hosts can have a versioned observation without a host row.
+    if result["benchmark_metrics"] is not None:
         update_metrics(result["benchmark_metrics"], {**token_usage(), "missing_reason": reason})
 
 

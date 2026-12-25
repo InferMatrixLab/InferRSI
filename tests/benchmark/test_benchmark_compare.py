@@ -745,11 +745,7 @@ def test_partial_tokens_do_not_block_a_speedup_only_policy(experiment):
     assert report["final_performance"]["tasks"][0]["value"] == 1.5
 
 
-@pytest.mark.parametrize("marker", [{}, {"token_coverage_rule": "future"},
-                                    {"token_coverage_rule": None}, {"token_coverage_rule": True}])
-def test_only_absent_marker_replays_the_historical_token_verdict(experiment, marker):
-    pair = _token_comparison(experiment)
-    root, initial, _ = pair
+def _freeze_token_rule(root, marker):
     # Build the alternate frozen plan before dispatch, including its own digest.
     plan_path, state_path = root / "experiment.json", root / "state.json"
     plan = json.loads(plan_path.read_bytes())
@@ -759,6 +755,14 @@ def test_only_absent_marker_replays_the_historical_token_verdict(experiment, mar
     state["plan_digest"] = compare.digest(plan)
     compare.atomic_write_json(plan_path, plan)
     compare.atomic_write_json(state_path, state)
+
+
+@pytest.mark.parametrize("marker", [{}, {"token_coverage_rule": "future"},
+                                    {"token_coverage_rule": None}, {"token_coverage_rule": True}])
+def test_only_absent_marker_replays_the_historical_token_verdict(experiment, marker):
+    pair = _token_comparison(experiment)
+    root, initial, _ = pair
+    _freeze_token_rule(root, marker)
     for trial, count in zip(initial["trials"], (10, 100)):
         # Even a fully declared receipt cannot opt into a rule the reader doesn't know.
         finish(pair, trial["id"], token_coverage=bool(marker),
@@ -1096,6 +1100,32 @@ def test_report_excludes_legacy_duplicate_bindings(experiment):
             "attempt 1: native_session_bound_to_multiple_attempts"]
         assert accounting["missing_reasons"]["total_wall_seconds"] == [
             "attempt 1: native_session_bound_to_multiple_attempts"]
+
+
+def test_shared_failed_hosts_clear_versioned_observations_on_unmarked_plans(experiment):
+    root, initial, _ = experiment
+    _freeze_token_rule(root, {})
+    first, second = [trial["id"] for trial in initial["trials"]]
+    for trial in (first, second):
+        _, collected = finish(experiment, trial, final=False, host_state="failed",
+                              legacy_session_id=first if trial == second else None)
+        assert "host_session_tokens" not in collected["usage"]
+        assert collected["benchmark_metrics"]["token_usage"]["observed_tokens"] == 120
+
+    report = operation(experiment, "report")
+    assert report["assessment"]["conclusion"]["kind"] == "insufficient_evidence"
+    for trial in _document(report)["trials"]:
+        assert trial["attempt_accounting"]["observed_tokens"] is None
+        metrics = trial["benchmark_metrics"]
+        usage = metrics["token_usage"]
+        assert usage["observed_tokens"] is usage["total_tokens"] is None
+        assert usage["coverage"] == "unknown"
+        assert usage["missing_reason"] == compare.SHARED_SESSION
+        assert metrics["missing_reasons"]["token_usage"] == [compare.SHARED_SESSION]
+    for kind in ("markdown", "html"):
+        text = Path(report["reports"][kind]).read_text(encoding="utf-8")
+        assert "tokens: partial" not in text
+        assert text.count("tokens: unknown") == 2
 
 
 def test_report_does_not_double_count_a_session_shared_by_one_arms_attempts(experiment):
@@ -1661,13 +1691,21 @@ def test_unreadable_retained_attempt_keeps_recorded_failure(experiment, damage):
 
 @pytest.mark.parametrize(("damage", "reason"), [("missing", "missing"),
                                                 ("changed", "changed")])
-def test_unverifiable_archived_runtime_is_that_attempts_gap(experiment, damage, reason):
+@pytest.mark.parametrize("legacy", [False, True], ids=["marked", "unmarked"])
+def test_unverifiable_archived_runtime_is_that_attempts_gap(experiment, damage, reason, legacy):
     root, initial, _ = experiment
+    if legacy:
+        _freeze_token_rule(root, {})
     on, off = [trial["id"] for trial in initial["trials"]]
     finish(experiment, on, final=False, host_state="failed", collect=False)
     failed = operation(experiment, "collect", on)["trial"]
-    assert failed["status"] == "blocked" and failed["attempt_tokens"] is None
-    assert failed["usage"]["host_session_tokens"]["observed_tokens"] == 120
+    assert failed["status"] == "blocked"
+    assert failed["benchmark_metrics"]["token_usage"]["observed_tokens"] == 120
+    if legacy:
+        assert failed["attempt_tokens"] == 120 and "host_session_tokens" not in failed["usage"]
+    else:
+        assert failed["attempt_tokens"] is None
+        assert failed["usage"]["host_session_tokens"]["observed_tokens"] == 120
     operation(experiment, "retry", on)
     finish(experiment, on, session_id=on + "-attempt-2", token_coverage=True)
     finish(experiment, off, factor=1.5)
