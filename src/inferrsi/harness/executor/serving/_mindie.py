@@ -81,13 +81,17 @@ def _prepare_missing(root, pending, policy, seconds, deadline):
     return io.read(trial / "result.json")
 
 
-def record_full_run(root, pending, mode, seconds, steady, *, policy=None, deadline=None):
+def record_full_run(root, pending, mode, seconds, steady, *, policy=None, deadline=None,
+                    compute_s=None):
     if not (io.positive_number(steady) and steady <= seconds and mode in ("cold", "warm")):
         return
     path, groups, group = _series(root, pending)
     if pending["attempt_id"] in group["attempts"]:
         return
-    _write(root, pending, "reference", {"startup": mode, "seconds": seconds, "steady": steady})
+    reference = {"startup": mode, "seconds": seconds, "steady": steady}
+    if io.positive_number(compute_s):
+        reference["compute_s"] = compute_s
+    _write(root, pending, "reference", reference)
     if policy and "preparation_seconds" not in group:
         group["protocol_id"] = policy["identity"]["protocol_id"]
         group["preparation_seconds"] = policy["preparation_seconds"]
@@ -335,9 +339,14 @@ class Attempt:
                     begin(self.root, self.plan, self.pending, [], hot=True)
             elif self.cleaned and self.ready and record["measurements"]:
                 finished = self.cleaned - record.get("capture", {}).get("elapsed_seconds", 0)
+                settings = self.plan["evaluation_settings"]
+                compute = None
+                if (settings["protocol_id"] == "ascend-hotspot-cold-v2"
+                        and "failed_stage" not in record):
+                    compute = record["measurements"]["values"].get("compute")
                 record_full_run(self.root, self.pending, self.mode, finished - self.service,
                                 finished - self.ready, deadline=deadline,
-                                policy=self.plan["evaluation_settings"]["mindie_screening"])
+                                policy=settings["mindie_screening"], compute_s=compute)
 
 
 def _dispatch(root, plan, pending, job, deadline, environment, cancellation):

@@ -226,6 +226,8 @@ def validate_mindie(settings):
                     or not settings.get("verify_cold_operator") or identity["tp"] != 1
                     or settings["cold_device_lease"] != config["lease"]
                     or hotspot["sku"] != identity["sku"] or not hotspot["occurrence"]
+                    or ("occurrence_key" in config
+                        and hotspot["occurrence"] != config["occurrence_key"])
                     or hotspot["driver"] != config["driver"] or hotspot["cann"] != config["cann"]
                     or hotspot["trace"] != config["trace"]
                     or hotspot["operator"] != config["operator"]

@@ -100,6 +100,19 @@ def test_profiler_requires_a_unique_compatible_capture(task):
     report["payload"]["layer1_ops"].append(row)
     with pytest.raises(ValueError, match="single selected"):
         prepare.prepare(settings, case, report=report)
+    key = [0, 0, 0, "s0.l5.norm"]
+    report["payload"]["layer1_ops"][1] = dict(row, occurrence_key=key, obs_duration_us=12)
+    settings["conditions"]["effective_config"]["occurrence_key"] = key
+    selected = prepare.prepare(settings, case, report=report)
+    assert selected["hotspot"]["observed_us"] == 12
+    settings["mindie_screening"] = dict(selected, short_measurement=True)
+    _plan.validate_mindie(settings)
+    selected["hotspot"]["occurrence"] = row["occurrence_key"]
+    with pytest.raises(ValueError, match="Incompatible"):
+        _plan.validate_mindie(settings)
+    report["payload"]["layer1_ops"].append(report["payload"]["layer1_ops"][1])
+    with pytest.raises(ValueError, match="single selected"):
+        prepare.prepare(settings, case, report=report)
     report["payload"]["capture_uri"] = "another"
     with pytest.raises(ValueError, match="Profiler"):
         prepare.prepare(settings, case, report=report)
@@ -274,6 +287,7 @@ def test_offline_preparation_requires_verified_cleanup(monkeypatch, cleanup):
     case = {"identity": {}, "steps": [], "budget_seconds": 1}
     if cleanup:
         assert prepare.predict(case) == [] and case["unavailable"] == "preparation_timeout"
+        assert worker.call_args.args[0][3] == _mindie_sim.__file__
     else:
         with pytest.raises(RuntimeError, match="cleanup"):
             prepare.predict(case)
@@ -303,6 +317,62 @@ def test_unverified_cpu_cleanup_preserves_baseline(task, tmp_path, monkeypatch, 
     group, = history["groups"]
     assert group["cold"] == [20] and group["steady"] == [10]
     assert group["prepared"] == {"unavailable": "preparation_cleanup_unverified"}
+
+
+@pytest.mark.parametrize("recipe,method,weight,kv", [
+    ("W4A8", "w4a8", "int4", "bf16"),
+    ("w8a8", "w8a8", "int8", "bf16"),
+    ("w4a8c8", "w4a8", "int4", "int8"),
+    ("W8A8C8", "w8a8", "int8", "int8"),
+    ("w4a8_dynamic", "w4a8_dynamic", "int4", "bf16"),
+    ("w8a8_static", "w8a8_static", "int8", "bf16"),
+    ("w8a8_dynamic", "w8a8_dynamic", "int8", "bf16"),
+])
+def test_quantized_deployment(task, recipe, method, weight, kv):
+    _, _, policy, _ = task
+    identity = policy["identity"]
+    conditions = identity["conditions"]
+    conditions.update(model=f"models/Example-{recipe}", precision="bfloat16")
+    conditions["effective_config"].update(quantization=recipe, kv_cache_dtype="auto",
+                                           engram_cpu_offload=True)
+    sim = Mock()
+    scenario = sim.resolve_scenario.return_value
+    scenario.hardware = SimpleNamespace(sku=identity["sku"], num_devices=1)
+    scenario.model_spec.name = identity["model"]
+    scenario.parallel = SimpleNamespace(tp=1, world_size=1, dp=1, pp=1)
+    scenario.spec.env.cann_version = "9.2.1"
+    scenario.quant = SimpleNamespace(quant_method=method, weight_dtype=weight,
+                                     expert_weight_dtype=weight, activation_dtype="bf16",
+                                     quant_activation_dtype="int8", kv_cache_dtype=kv)
+    assert _mindie_sim.resolve(sim, identity) is scenario
+    sim.OptimizationSpec.assert_called_once_with(quant=method, kv_cache_dtype=kv,
+                                                  engram_cpu_offload=True)
+    for field, value in vars(scenario.quant).copy().items():
+        setattr(scenario.quant, field, "other")
+        with pytest.raises(ValueError, match="different deployment"):
+            _mindie_sim.resolve(sim, identity)
+        setattr(scenario.quant, field, value)
+
+
+def test_quantized_identity_and_cache(task):
+    plan, _, policy, case = task
+    settings = json.loads(json.dumps(plan["evaluation_settings"]))
+    conditions = settings["conditions"]
+    config = conditions["effective_config"]
+    conditions["precision"] = "W4A8"
+    config["kv_cache_dtype"] = "int8"
+    assert _mindie_sim.compatible(conditions, policy["identity"])
+    case.pop("history")
+    assert prepare.prepare(settings, case, cached=policy)["table"] == []
+    for recipe, kv in [("w8a8", "auto"), ("none", "auto"), ("w4a8", "fp8")]:
+        config.update(quantization=recipe, kv_cache_dtype=kv)
+        assert not _mindie_sim.compatible(conditions, policy["identity"])
+    conditions["precision"] = "bf16"
+    config.update(quantization="w4a8c8", kv_cache_dtype="bf16")
+    assert not _mindie_sim.compatible(conditions, policy["identity"])
+    config.update(quantization="w4a8", kv_cache_dtype="auto")
+    conditions["model"] = "example-w8a8"
+    assert not _mindie_sim.compatible(conditions, policy["identity"])
 
 
 def test_resolved_precision_must_match_the_requested_deployment(task):

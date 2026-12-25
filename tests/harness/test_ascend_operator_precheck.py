@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+from mindie_screening import account
 from stream_pool_operator import ascend, cann, prepare_ascend
 
 from inferrsi.apps.cli.campaign_intake import _stage_box_state
@@ -69,6 +70,31 @@ def test_remapped_visibility_preserves_physical_lease():
     assert config["visible_device"] == "0" and config["lease"] == "7"
     with pytest.raises(ValueError):
         prepare_ascend.select(profile() | {"visible_device": "1"})
+
+
+def test_quantized_hotspot_uses_captured_bytes_in_short_measurement(tmp_path):
+    data = profile() | {"quantization": "w4a8", "kv_cache_dtype": "bf16",
+                        "engram_cpu_offload": True}
+    row = data["hotspots"][1]
+    row.update(precision="bf16", occurrence_key=[0, 0, 0, "s0.l2.proj"], arguments=[
+        dict(name="packed", mode="input", shape=[2], dtype="int8", values=[-128, 127]),
+        dict(name="out", mode="output", shape=[2], dtype="int8"),
+    ])
+    config = prepare_ascend.select(data)
+    assert config["quantization"] == "w4a8" and config["kv_cache_dtype"] == "bf16"
+    assert config["engram_cpu_offload"] and config["occurrence_key"] == row["occurrence_key"]
+
+    def invoke(initial, offset):
+        assert initial[0][offset:-offset] == b"\x80\x7f"
+        return 1.0, [initial[0], initial[0]]
+
+    ascend.probe((config, invoke, tmp_path, "reference"))
+    job = dict(parent_s=2, noise=0.01, deadline=time.monotonic() + 30, hotspot={})
+    result = ascend._short_measurement((config, invoke, tmp_path, "short"), job)
+    assert result["samples_s"] == [1, 1, 1] and result["advice"] == "improvement"
+    row["arguments"][0]["values"][1] = 128
+    with pytest.raises(ValueError, match="outside declared dtype"):
+        prepare_ascend.select(data)
 
 
 def test_device_code_requires_the_complete_unique_executable_section():
@@ -749,12 +775,16 @@ def test_private_mindie_short_measurement(cold, request):
     assert not (baseline / "s1.json").exists() and not (baseline / "s3.json").exists()
     third = json.loads((private / "s3.json").read_bytes())
     mode = request.node.callspec.params["cold"]
+    comparison, = account.costs(cold["root"])
     if mode == "mindie":
         assert third["samples_s"] == [1, 1, 1]
         assert third["parent_s"] == 2 and third["relative_change"] == -0.5
         assert third["advice"] == "improvement"
+        assert comparison["s3_relative_change"] == comparison["s4_compute_relative_change"] == -0.5
+        assert comparison["s1_advice"] == "unknown" and comparison["s3_advice"] == "improvement"
     else:
         assert third["status"] == "skipped"
+        assert comparison["s4_compute_relative_change"] is None
         assert third["reason"] == (
             "short_measurement_not_authorized" if mode == "cpu_only" else "unverified_software"
         )

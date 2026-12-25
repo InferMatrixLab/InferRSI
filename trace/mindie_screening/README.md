@@ -9,7 +9,8 @@ Only the S4 precision rule can trigger an early stop.
 ## Before the baseline
 
 Use the [MindIE environment](../../docs/examples/mindie-diagnosis.md) with
-the full simulator installed. Choose the deployment first. The example
+the full simulator installed. Use the same InferRSI revision for the installed
+package and the preparation scripts. Choose the deployment first. The example
 `window.json` describes one decode window and its retained baseline decisions.
 Use actual workload shapes in descending order of expected use. Replace the
 illustrative counts and noise fraction with values for the task.
@@ -46,6 +47,19 @@ candidate sources. Use an explicit Ascend runtime and set
 `conditions.effective_config.soc` to the selected SKU. The simulator checks
 the resolved hardware, model, tensor parallelism, precision, quantization
 and KV cache dtype. An unsupported configuration yields no prediction.
+
+For a W4A8 deployment with BF16 residuals, set `conditions.precision` to
+`bf16` and `conditions.effective_config.quantization` to `w4a8`. Include
+`engram_cpu_offload` in the effective config when the deployment sets it.
+Use the SDK catalog name in the case. A matching checkpoint suffix such as
+`-w4a8` is allowed. Integer recipes include `w4a8`, `w8a8`, their `_dynamic`
+variants and `w8a8_static`. A recipe in `precision` alone
+implies a BF16 residual stream. KV defaults to the residual dtype. Set
+`kv_cache_dtype` to `int8` for an 8-bit cache, or use `w4a8c8` or `w8a8c8`.
+Conflicting declarations or a different resolved recipe yield no prediction.
+The SDK must support the model and the complete step on the selected SKU.
+The step cost is an estimate for the declared recipe. It cannot establish
+per-layer quantization or accuracy of a mixed-precision checkpoint.
 
 * Set `reuse` to the expected number of cold and warm consumers. Optionally
   supply `history` with `cold` and `warm` arrays of previous complete S4 wall
@@ -94,6 +108,9 @@ For `ascend-hotspot-cold-v2`, use the existing operator evaluation file and
 a previously authorized MindIE Profiler reconciliation JSON from
 `mindie sim reconcile`. The frozen trace URI, SKU, driver and selected operator must
 identify one matched occurrence. Keep capture and calibration offline.
+For repeated kernels, copy the exact `occurrence_key` from the chosen
+`layer1_ops` row into the corresponding [hotspot profile](../stream_pool_operator/ascend.md)
+before preparation. Missing or duplicate matches cannot authorize S3.
 
 ```sh
 python -I trace/mindie_screening/prepare.py evaluation.json window.json prepared.json \
@@ -140,6 +157,10 @@ campaign earlier than planned, run
 python -I trace/mindie_screening/account.py SESSION_DIRECTORY
 ```
 
+The report includes the S1 and S3 advice, reasons and relative changes.
+For a completed S3 with a matching, quality-checked operator measurement,
+`s4_compute_relative_change` uses the same parent compute time as S3.
+Negative changes mean less time. A missing comparison is `null`.
 The report divides preparation time by actual consumers of each stage and
 protocol, excluding hot and skipped attempts. It shows measured stage costs
 and flags budget overruns. A stage with no consumers retains a separate
