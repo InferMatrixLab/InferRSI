@@ -2,6 +2,7 @@
 
 import math
 import re
+from copy import deepcopy
 from dataclasses import asdict, dataclass
 from statistics import mean, median
 
@@ -54,34 +55,53 @@ def _spread(values):
     return 100 * (max(values) - min(values)) / median(values)
 
 
+def _baseline_binding(binding):
+    if (
+        not isinstance(binding, dict)
+        or any(not isinstance(binding.get(k), str) or not binding[k].strip()
+               for k in ("revision", "service_id"))
+        or not isinstance(binding.get("conditions"), dict)
+        or not binding["conditions"]
+        or not isinstance(binding.get("effective_config"), dict)
+        or ("effective_config" in binding["conditions"]
+            and binding["conditions"]["effective_config"] != binding["effective_config"])
+    ):
+        raise ValueError("Incomplete mixed baseline identity")
+    return {k: binding[k] for k in ("revision", "service_id", "conditions", "effective_config")}
+
+
+def _independent_service(plan, binding):
+    pilot = _baseline_binding(plan.get("pilot_binding"))
+    actual = _baseline_binding(binding)
+    service = actual["service_id"]
+    if (
+        service == pilot["service_id"]
+        or service == plan.get("prefix_confirmation", {}).get("service_id")
+        or actual != {**pilot, "service_id": service}
+    ):
+        raise ValueError("Expected an independent matching baseline")
+    return service
+
+
 def summarize_aa(plan, activations):
-    """Summarize (service binding, reviewed rates) pairs from independent A/A starts."""
-    validate_plan(plan)
+    """Replay each independent activation's formal waves against its launch record."""
     services = set()
-    reference = None
     medians, counts, waves = [], [], []
-    for binding, rates in activations:
-        service = binding.get("service_id")
-        identity = tuple(binding.get(k) for k in ("revision", "conditions", "effective_config"))
-        if reference is None:
-            reference = identity
-        if not service or service in services or not identity[0] or identity != reference:
+    for binding, documents in activations:
+        service = _independent_service(plan, binding)
+        if service in services:
             raise ValueError("Expected independent matching A/A baselines")
         services.add(service)
-        if adaptive(plan):
-            center = median_ci.verify(rates, plan["policy"])["median"]
-        else:
-            if len(rates) != plan["sampling"]["repetitions"] or not all(
-                finite_number(x) and x > 0 for x in rates
-            ):
-                raise ValueError("Invalid fixed A/A window")
-            center = median(rates)
-        medians.append(center)
-        counts.append(len(rates))
-        waves.extend(rates)
+        if not documents or any(
+            not isinstance(doc, dict) or doc.get("binding") != binding for doc in documents
+        ):
+            raise ValueError("Unbound A/A measurements")
+        report = review_window(plan, documents)
+        medians.append(report["median"])
+        counts.append(len(report["rates"]))
+        waves.extend(report["rates"])
     if len(medians) < 2:
         raise ValueError("A/A calibration requires at least two independent starts")
-    # Give every launch one vote, even when a noisier launch needed more waves.
     return {
         "baseline_samples": medians,
         "median": median(medians),
@@ -100,19 +120,15 @@ def _schedule(rates, policy, accuracy_first):
             "sampling": {"warmups": 1, "repetitions": policy.max_pilots},
             "median_ci": ci,
         }
-    # Keep the longest contiguous stable suffix. Never drop an interior outlier.
     for start in range(len(rates) - 5):
         tail = rates[start:]
         if _spread(tail) > policy.spread_pct:
             continue
-        # Include all overlapping windows and require two disjoint windows as well.
         for n in (3, 5, 7):
             if len(tail) < 2 * n:
                 break
             medians = [median(tail[i : i + n]) for i in range(len(tail) - n + 1)]
             if _spread(medians) <= policy.median_spread_pct:
-                # One separate priming wave. In the absence of an accuracy suite
-                # also leave one complete stable window for settling.
                 return {
                     "sampling": {
                         "warmups": 1 + start + (0 if accuracy_first else n),
@@ -143,8 +159,6 @@ def _prediction(step):
         or scores.get(_token(chosen)) != max(scores.values())
     ):
         raise ValueError("Invalid or non-greedy mixed top-5")
-    # This is a set comparison. Surface mass anomalies without using or
-    # renormalizing the projection as a probability distribution.
     excess = math.fsum(math.exp(x) for x in scores.values()) > 1 + 1e-6
     return [chosen, sorted(scores)], excess
 
@@ -230,7 +244,8 @@ def calibrate(next_wave, *, workload_sha256, policy=Policy(), accuracy_first=Fal
     for i in range(1, policy.max_pilots + 1):
         doc = next_wave(i)
         if i == 1:
-            binding = doc["binding"]
+            binding = deepcopy(doc["binding"])
+            pilot_binding = _baseline_binding(binding)
             workload = doc["scenarios"]["mixed"]["workload"]
         rate, sample, errors = _wave(doc, ids, binding, workload)
         if waves and sample.keys() != waves[0].keys():
@@ -255,6 +270,7 @@ def calibrate(next_wave, *, workload_sha256, policy=Policy(), accuracy_first=Fal
     prefixes = {key: _prefix([w[key] for w in stable]) for key in reference}
     return {
         "schema": policy.schema,
+        "pilot_binding": pilot_binding,
         "workload": workload,
         "workload_sha256": workload_sha256,
         "accuracy_first": accuracy_first,
@@ -304,6 +320,8 @@ def review_prefixes(prefixes, outputs):
 
 def validate_plan(plan):
     """Check the original stopping point, schedule and retained calibration evidence."""
+    if "pilot_binding" in plan:
+        _baseline_binding(plan["pilot_binding"])
     policy = Policy.from_frozen(plan["policy"])
     rates, overlaps = plan["pilot_rates"], plan["overlaps"]
     qa = plan["accuracy_first"]
@@ -392,7 +410,7 @@ def review_window(plan, waves):
         rates.append(rate)
     prefix = review_prefixes(plan["prefixes"], outputs)
     below = [i for i, c in enumerate(comparisons, 1) if c["overlap"] < plan["threshold"]]
-    alert = len(below) > len(waves) // 2
+    alert = 2 * len(below) >= len(waves)
     return {
         "rates": rates,
         "median": median(rates),
@@ -412,19 +430,10 @@ def confirm_prefixes(plan, waves, *, pilot_binding, workload_sha256):
     """Optionally intersect prefixes with a separate baseline boot before freezing."""
     if "prefix_confirmation" in plan:
         raise ValueError("Mixed prefixes already confirmed")
+    if _baseline_binding(pilot_binding) != plan.get("pilot_binding"):
+        raise ValueError("Mixed pilot identity changed")
     report = review(plan, waves, workload_sha256=workload_sha256)
-    binding = waves[0]["binding"]
-    if (
-        not binding.get("service_id")
-        or not pilot_binding.get("service_id")
-        or binding["service_id"] == pilot_binding["service_id"]
-        or not pilot_binding.get("revision")
-        or any(
-            binding.get(k) != pilot_binding.get(k)
-            for k in ("revision", "conditions", "effective_config")
-        )
-    ):
-        raise ValueError("Expected an independent matching baseline for prefix confirmation")
+    service = _independent_service(plan, waves[0]["binding"])
     if report["top5_alert"] or (
         not adaptive(plan) and report["spread_pct"] > plan["policy"]["spread_pct"]
     ):
@@ -439,6 +448,7 @@ def confirm_prefixes(plan, waves, *, pilot_binding, workload_sha256):
         "prefixes": prefixes,
         "stable_tokens": sum(map(len, prefixes.values())),
         "prefix_confirmation": {
+            "service_id": service,
             "original_steps": plan["stable_tokens"],
             "rates": report["rates"],
             "first_difference": report["prefix"]["first_difference"],

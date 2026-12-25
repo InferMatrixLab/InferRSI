@@ -5,7 +5,7 @@ from statistics import median
 from ..records import service_io
 from ..records.atomic_json import atomic_write_json
 from . import mixed
-from ._s4_matrix import GEOMEAN_RATE
+from ._s4_matrix import GEOMEAN_RATE, validate_rate
 
 _ROLES = ("baseline", "candidate", "final")
 _FILE = "mixed-baseline.json"
@@ -27,7 +27,7 @@ def quality(plan):
 
 
 def _summary(plan):
-    return {
+    summary = {
         k: plan[k]
         for k in (
             "policy",
@@ -40,6 +40,9 @@ def _summary(plan):
             "retained_tokens",
         )
     }
+    if "pilot_binding" in plan:
+        summary["pilot_binding"] = plan["pilot_binding"]
+    return summary
 
 
 def configure(settings, protocol, plan):
@@ -51,8 +54,6 @@ def configure(settings, protocol, plan):
     sampling["mixed_review"] = _summary(plan)
     for role in _ROLES:
         sampling[role] = plan["sampling"].copy()
-    # Offline corpus verification belongs to the task. Service records bind the
-    # retained protocol, scenario and attempt, without file fingerprints.
     payload = {k: v for k, v in plan.items() if k != "workload_sha256"}
     service_io.no_fingerprints(payload)
     validate(settings)
@@ -71,6 +72,7 @@ def validate(settings):
         policy = mixed.Policy.from_frozen(config["policy"])
         if mixed.adaptive(config):
             primary = next(o for o in settings["objectives"] if o["id"] == settings["ranking"][0])
+            validate_rate(settings, primary)
             if (
                 primary["key"] != GEOMEAN_RATE
                 or primary["scenario"] != "mixed"
@@ -153,7 +155,9 @@ def score(report):
 
 def check(settings, report, value):
     """A business score is authoritative. Unresolved consistency alerts block promotion."""
-    if settings["quality"]["scorer"] == SCORER and value != score(report):
+    if settings["quality"]["scorer"] != SCORER:
+        return
+    if value != score(report):
         raise ValueError("Mixed quality score differs from the measured window")
-    if report["review_required"] and not settings["sampling"]["mixed_review"]["accuracy_first"]:
+    if report["review_required"]:
         raise ValueError("Mixed output needs accuracy review")

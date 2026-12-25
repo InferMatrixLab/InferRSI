@@ -676,8 +676,6 @@ def test_sync_retire_while_watchdog_races_for_session_lock_completes_cleanly_onc
         tmp_path, idle_timeout_seconds=idle_timeout,
     )
 
-    # Keep the Manager's real lock through retirement. Reacquiring it after a CLI
-    # subprocess exits gives the watchdog an unprotected window to retire first.
     locked = _state._locked
     with ExitStack() as locks, monkeypatch.context() as patch:
         def retain_lock(session):
@@ -694,7 +692,6 @@ def test_sync_retire_while_watchdog_races_for_session_lock_completes_cleanly_onc
         sup_pid = owner["supervisor_pid"]
         resident_owner_json = root / owner["path"] / "service/owner.json"
 
-        # The supervisor must yield on lock contention and still handle the retire RPC.
         time.sleep(2 * idle_timeout)
         assert read_owner_record(root)["state"] == "idle_ready"
         assert retire_resident_box(root, timeout=10.0) is True

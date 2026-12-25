@@ -175,6 +175,14 @@ def compare_buckets(obj, measured, parent, initial):
     return report
 
 
+def validate_rate(settings, obj):
+    if (settings["ranking"][0] != obj["id"] or not obj["gain"]
+            or any(other["gain"] for other in settings["objectives"] if other is not obj)
+            or obj["threshold_type"] != "relative_percent"
+            or obj["unit"] != "1/s" or obj["direction"] != "maximize"):
+        raise ValueError("Use the S4 geometric mean rate as the sole primary gain")
+
+
 def validate(settings):
     config = settings["sampling"].get("s4")
     if "s4" not in settings["sampling"]:
@@ -270,11 +278,7 @@ def validate(settings):
     for obj in settings["objectives"]:
         if obj["key"] == GEOMEAN_RATE:
             caps = obj.get("bucket_regression_pct")
-            if (settings["ranking"][0] != obj["id"] or not obj["gain"]
-                    or any(other["gain"] for other in settings["objectives"] if other is not obj)
-                    or obj["threshold_type"] != "relative_percent"
-                    or obj["unit"] != "1/s" or obj["direction"] != "maximize"):
-                raise ValueError("Use the S4 geometric mean rate as the sole primary gain")
+            validate_rate(settings, obj)
             if (not isinstance(caps, dict) or set(caps) != {r.kind for r in matrix(profile)}
                     or any(not finite_number(v) or v < 0 for v in caps.values())):
                 raise ValueError("Declare a nonnegative S4 regression limit for every bucket")

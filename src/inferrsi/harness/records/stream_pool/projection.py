@@ -245,6 +245,18 @@ def project(root: Path, plan: dict, state: dict, row: dict, *, unrun: bool) -> d
             check_measurements = kind == "round" and (
                 row["assessment"].get("verdict") == "PASS" or bool(execution.get("measurements"))
             )
+            review = sampling.get("mixed_review")
+            if review and review["policy"].get("ci_half_width_pct") is not None and (
+                check_measurements or execution.get("measurements")
+            ):
+                ci = execution.get("mixed_review", {}).get("median_ci", {})
+                count = ci.get("n")
+                if (ci.get("converged") is not True or type(count) is not int
+                        or not 0 < count <= result["sampling"]["repetitions"]):
+                    gaps.append(gap("mixed_review.median_ci", "invalid", "invalid_window",
+                                    row["path"]))
+                else:
+                    result["sampling"] = {**result["sampling"], "repetitions": count}
             _check_steps(root, row, result["sampling"], gaps, check_measurements=check_measurements)
             if check_measurements:
                 measurements = dict(execution.get("measurements") or {})

@@ -477,7 +477,7 @@ def _execute_stages(
             try:
                 return mixed.collect(sampling["mixed_review"], lambda i: stage(f"measure-{i:03d}"))
             except median_ci.Unconverged as error:
-                record["median_ci"] = error.result
+                record.update(failed_stage="median_ci", median_ci=error.result)
                 save()
                 raise
         docs = []

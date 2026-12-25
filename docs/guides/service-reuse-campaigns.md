@@ -254,12 +254,20 @@ if not has_accuracy_test:
 mixed_task.configure(settings, protocol_directory, plan)
 ```
 
-For A/A calibration, retain each independent baseline's binding and reviewed
-rates together. Exclude discovery, prefix confirmation and warmup waves.
+For A/A calibration, retain each independent baseline's launch record and
+formal measurements. Exclude discovery, prefix confirmation and warmup waves.
 Pass at least two pairs to `mixed.summarize_aa(plan, activations)`, where
-each pair is `(formal_waves[0]["binding"], report["rates"])`. The helper
-checks that the launches are distinct and comparable and verifies each
-stopping point. Apply the normal quality checks to every launch.
+each pair is `(launch_binding, formal_waves)`. Read the binding from the
+activation's `request.json`. The helper checks every wave against that binding
+and replays its window before computing the launch median. Calibration
+freezes the pilot's `service_id`, `revision`, `conditions` and `effective_config`.
+Supply nonempty strings for the first two and a nonempty conditions object.
+An explicit empty configuration `{}` is valid if all launches use it.
+Prefix confirmation and every A/A launch must match the pilot's revision,
+conditions and configuration. Each launch needs its own service ID, including
+the pilot and confirmation. Plans without a pilot binding can replay existing
+windows but need fresh calibration for new cross-launch checks. Apply the
+normal quality checks to every launch.
 
 Use the returned `baseline_samples` for the balanced objective in target
 review. Each launch contributes its own median once, regardless of its wave
@@ -287,9 +295,13 @@ unscored priming wave and any user accuracy test, recompute the median of
 ±4% of the current median. Set `ci_half_width_pct` in percentage points.
 Calibration, baseline, candidate and final each sample independently.
 The role's `repetitions` field is the per-activation cap (`max_pilots`, default
-16). The actual count is `median_ci.n`. The report also contains the median,
+16). The actual count is `median_ci.n`. The Stream Pool index reports this
+count for completed windows and checks the corresponding steps and samples.
+Settlement independently replays the stopping point. The report contains the median,
 bounds, target and observed maximum relative distance. At the cap, an
 unconverged estimate is diagnostic only and the result is `INCONCLUSIVE`.
+The execution retains all completed measurement receipts and records the
+failed convergence check separately in `median_ci`.
 Previously frozen v1 plans retain their fixed sampling counts.
 
 The interval inverts a two-sided sign test with a Beta(1/2, 1/2) mixture.
@@ -303,8 +315,9 @@ independent, identically distributed observations. Drift or autocorrelation
 may invalidate that assumption. Precision on one service does not certify
 repeatability across restarts or a performance gain.
 
-Use one scenario named `mixed` with 32 successes and the median
-`geomean_e2e_rate` in `1/s`. The scenario contains each kind's mean
+Use one scenario named `mixed` with 32 successes. Maximize the median
+`geomean_e2e_rate` in `1/s` as the sole gain objective, with thresholds in
+relative percent. The scenario contains each kind's mean
 `e2e` in milliseconds. Each complete pilot or review document has the usual
 `status`, `binding`, `scenarios` and a `requests` list in matrix order.
 Rows include a distinct `request_id`, `ordinal`, `kind`, `input_tokens`,
@@ -324,8 +337,9 @@ unit from `mixed_task.quality(plan)`.
 The first scored pilot is the anchor for v2. At equal histories, including the
 first differing step, score the fraction of the five token IDs in common.
 Average steps within each request, requests within each wave, then the other
-retained pilots. Multiply this mean by `top5_coefficient` in `(0, 1]`. A strict
-majority of formal waves below the frozen threshold raises an alert. Raw
+retained pilots. Multiply this mean by `top5_coefficient` in `(0, 1]`. If at
+least half the formal waves fall below the frozen threshold, raise an alert.
+This includes a tie such as six of twelve waves. Raw
 probability mass anomalies are reported separately. This set comparison
 does not estimate total variation.
 
@@ -335,7 +349,8 @@ the first mismatch in each wave and flags a request when a strict majority
 diverges inside its prefix. An empty prefix means missing coverage. Without
 a business test, unresolved alerts or missing coverage make the assessment
 `INCONCLUSIVE`. With a business test, the frozen business score governs
-quality and the diagnostics remain available for investigation. Agreement
+quality regardless of when the test runs. The `accuracy_first` flag describes
+test order only. Keep the diagnostics available for investigation. Agreement
 on these prefixes gives no assurance about later tokens or semantic accuracy.
 
 ### S4 request matrix
