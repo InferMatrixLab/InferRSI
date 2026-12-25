@@ -1447,6 +1447,15 @@ def _session_tokens(result, plan, host, payload, control=None):
         "observed_tokens": usage["observed_tokens"]}
 
 
+def _exclude_session_tokens(result, reason):
+    """An unassignable session contributes neither a total nor an observation."""
+    result.update(attempt_tokens=None, attempt_tokens_missing=reason)
+    result["metrics"]["tokens"] = None
+    native = result["usage"].pop("host_session_tokens", None)
+    if native and result["benchmark_metrics"] is not None:
+        update_metrics(result["benchmark_metrics"], {**token_usage(), "missing_reason": reason})
+
+
 def _trial_result(root, plan, trial, host, payload, *, workspace, host_error=None):
     result = {"id": trial["id"], "task": trial["task"], "repeat": trial["repeat"],
               "condition": trial["condition"], "status": "blocked", "eligible": False,
@@ -1786,10 +1795,10 @@ def _reverify(root, plan, trial, number, *, collected=False, archived=False):
         result["gaps"].append(f"Frozen runtime copy could not be verified ({runtime_error})")
         if result["attempt_window"] is not None:
             result["attempt_window_missing"] = "frozen_runtime_not_verifiable"
-        result.update(eligible=False, metrics_comparable=False, attempt_tokens=None,
+        result.update(eligible=False, metrics_comparable=False,
                       attempt_window=None, campaign_window=None,
                       metrics=dict.fromkeys(result["metrics"]))
-        result["usage"].pop("host_session_tokens", None)
+        _exclude_session_tokens(result, "frozen_runtime_not_verifiable")
     return host, result, _device_cost(host, payload, trial["id"], result)
 
 
@@ -1869,12 +1878,8 @@ def report(root):
                 attempt["eligible"] = False
                 attempt["metrics_comparable"] = False
                 # A shared session's usage and interval belong to no single attempt.
-                attempt.update(attempt_tokens=None, attempt_tokens_missing=SHARED_SESSION,
-                               attempt_window=None, attempt_window_missing=SHARED_SESSION)
-                attempt["metrics"]["tokens"] = None
-                native = attempt["usage"].pop("host_session_tokens", None)
-                if native and attempt["benchmark_metrics"] is not None:
-                    update_metrics(attempt["benchmark_metrics"], token_usage())
+                attempt.update(attempt_window=None, attempt_window_missing=SHARED_SESSION)
+                _exclude_session_tokens(attempt, SHARED_SESSION)
                 if "Native session is bound to multiple comparison trials" not in attempt["gaps"]:
                     attempt["gaps"].append("Native session is bound to multiple comparison trials")
     for trial in trials:

@@ -1696,6 +1696,16 @@ def test_unverifiable_archived_runtime_is_that_attempts_gap(experiment, damage, 
     # Its cost is unknown with a reason, never the recorded value.
     assert first["tokens"] is None and first["wall_seconds"] is None
     assert first["observed_tokens"] is None and first["token_coverage"] == "unknown"
+    assert first["tokens_missing"] == "frozen_runtime_not_verifiable"
+    assert accounting["missing_reasons"]["tokens"] == [
+        "attempt 1: frozen_runtime_not_verifiable"]
+    plan, _ = compare._load(root)
+    _, reread, _ = compare._reverify(root, plan, compare._select(plan, on), 1,
+                                      collected=True, archived=True)
+    assert "host_session_tokens" not in reread["usage"]
+    usage = reread["benchmark_metrics"]["token_usage"]
+    assert usage["observed_tokens"] is usage["total_tokens"] is None
+    assert usage["missing_reason"] == first["tokens_missing"]
     assert first["attempt_window"] is None and first["campaign_window"] is None
     assert first["device_seconds"] is None
     assert first["device_seconds_missing"] == "frozen_runtime_not_verifiable"

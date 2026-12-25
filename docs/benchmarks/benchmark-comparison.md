@@ -372,6 +372,10 @@ efficiency factor stay unknown. A policy selecting tokens reports
 With complete declarations the ratios are 0.1 and 10 respectively. Two
 verified zeros give a neutral efficiency factor and an undefined consumption ratio.
 
+On a historical plan without the rule, the attempt table can show `complete`
+for a host export while the versioned metric shows `partial`. The table replays
+the original counting rule. The versioned metric requires a coverage declaration.
+
 **Final performance** describes how each task's independently retested speedups
 compare. Read `final_performance.tasks[]` in the command output or JSON report.
 Its `value` is the task's complete `performance_benefit_ratio.value` from
