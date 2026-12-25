@@ -20,7 +20,7 @@ def mode(settings, level):
     """Select the terminal service stage from the frozen screening level."""
     configured = "s4" in settings["sampling"]
     if level != "multistage":
-        if configured:
+        if configured or "mixed_review" in settings["sampling"]:
             raise ValueError("S4 requires --candidate-pre-check=multistage")
         return None
     return "matrix" if configured else "task"

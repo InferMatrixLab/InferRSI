@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from ..records import service_io
-from . import _s4_matrix, _screening_evidence, reference_guard, s4, service
+from . import _s4_matrix, _screening_evidence, mixed_task, reference_guard, s4, service
 
 _COVERAGE_FLAG = "--continue-on-coverage"
 
@@ -790,12 +790,19 @@ def evaluation_reason(root, plan, record, *, operator=None):
                 if _stop_verified(execution, record, receipt, owner, ready):
                     return None
                 return "unverifiable_evaluation_evidence"
+        elif mixed_task.adaptive(settings["sampling"]):
+            docs = mixed_task.replay(directory, execution, receipt)
         else:
             docs = [receipt(f"measure-{i + 1:03d}") for i in range(sampling["repetitions"])]
         if "s4_stop" in execution or assessed["reason"] == "s4_early_stop":
             return "unverifiable_evaluation_evidence"
         if any(doc.get("status") != "completed" for doc in docs):
             return "unverifiable_evaluation_evidence"
+        if "mixed_review" in settings["sampling"]:
+            protocol = service_io.safe_path(root, record.get("protocol_path", "frozen/protocol"))
+            review = mixed_task.evaluate(settings, protocol, directory, docs)
+            if execution.get("mixed_review") != review:
+                return "unverifiable_evaluation_evidence"
         measured = service.aggregate_service_measurements(settings, docs, role)
         if measured != execution["measurements"]:
             return "unverifiable_evaluation_evidence"
@@ -833,6 +840,8 @@ def evaluation_reason(root, plan, record, *, operator=None):
                 score, passed = None, False
             elif reference_path or quality.get("status") == "completed":
                 score = service.service_quality_score(settings, quality)
+                if "mixed_review" in settings["sampling"]:
+                    mixed_task.check(settings, review, score)
                 reference = record.get("initial") or record.get("parent")
                 passed = service.service_quality_passed(
                     settings, score, reference["quality_score"] if reference else score

@@ -5,7 +5,7 @@ from decimal import Decimal
 from statistics import mean, median
 
 from ..records import service_io
-from . import _s4_matrix
+from . import _s4_matrix, median_ci, mixed_task
 from .project import meets_target, quality_score_in_unit
 
 
@@ -43,7 +43,8 @@ def service_measurement_metric(obj, result, *, optimistic=False):
 
 
 def aggregate_service_measurements(settings, documents, role, *, screening=False):
-    if len(documents) != settings["sampling"][role]["repetitions"]:
+    adaptive = not screening and mixed_task.adaptive(settings["sampling"])
+    if not adaptive and len(documents) != settings["sampling"][role]["repetitions"]:
         raise ValueError("Incomplete performance repetitions")
     samples = {obj["id"]: [] for obj in settings["objectives"]}
     for document in documents:
@@ -60,6 +61,10 @@ def aggregate_service_measurements(settings, documents, role, *, screening=False
         for obj in settings["objectives"]:
             result = document["scenarios"][obj["scenario"]]
             samples[obj["id"]].append(service_measurement_metric(obj, result))
+    if adaptive:
+        median_ci.verify(
+            samples[settings["ranking"][0]], settings["sampling"]["mixed_review"]["policy"]
+        )
     aggregates = {
         obj["id"]: (median if obj["aggregate"] == "median" else mean)(samples[obj["id"]])
         for obj in settings["objectives"]

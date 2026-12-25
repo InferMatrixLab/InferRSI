@@ -12,7 +12,7 @@ from pathlib import Path
 from subprocess import SubprocessError
 
 from ... import evaluator
-from ...evaluator import _s4_matrix, s4, service_evidence
+from ...evaluator import _s4_matrix, median_ci, mixed, mixed_task, s4, service_evidence
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json, durable_write_json
 from ..candidates import members, private_git_environment, retain
@@ -473,6 +473,13 @@ def _execute_stages(
     profile_ready_deadline = None
 
     def task_measurements():
+        if mixed_task.adaptive(sampling):
+            try:
+                return mixed.collect(sampling["mixed_review"], lambda i: stage(f"measure-{i:03d}"))
+            except median_ci.Unconverged as error:
+                record["median_ci"] = error.result
+                save()
+                raise
         docs = []
         first_failure = None
         for i in range(sampling[pending["role"]]["repetitions"]):
@@ -545,6 +552,10 @@ def _execute_stages(
                 return
         measured = evaluator.aggregate_service_measurements(settings, docs, role)
         measure_ended = time.time()
+        if "mixed_review" in sampling:
+            record["mixed_review"] = mixed_task.evaluate(
+                settings, Path(values["protocol"]), directory, docs,
+            )
         gate = evaluator.service_trial_gate(plan, pending, measured, final_baseline=final_baseline)
         decision = evaluator.service_measurement_decision(
             role, pending.get("reference_kind"), gate, settings["quality"],
@@ -558,7 +569,7 @@ def _execute_stages(
                 measured=measured,
                 measure_status="passed" if gate.get("passed") is True else "failed",
                 quality_state="not_performed" if decision.assessment is None else "skipped",
-                repeats=sampling[role]["repetitions"],
+                repeats=len(docs),
                 warmups=sampling[role]["warmups"],
                 conditions=conditions,
                 settings=settings,
@@ -610,6 +621,8 @@ def _execute_stages(
                 quality_ok = False
             else:
                 score = evaluator.service_quality_score(settings, quality)
+                if "mixed_review" in sampling:
+                    mixed_task.check(settings, record["mixed_review"], score)
                 quality_ok = evaluator.service_quality_passed(
                     settings,
                     score,
