@@ -1414,13 +1414,11 @@ def _linked_read(snapshot, campaign_id, references):
 
 
 def _session_tokens(result, plan, host, payload, control=None):
-    """Project the terminal receipt once, including attempts without a campaign."""
     counts = host["usage"]
     if counts is None:
         return
     legacy = "token_coverage_rule" not in plan
     if legacy:
-        # Older plans used session_total directly for the verdict and attempt ledger.
         result["attempt_tokens"] = counts["input_tokens"] + counts["output_tokens"]
         if host["state"] == "completed":
             result["metrics"]["tokens"] = result["attempt_tokens"]
@@ -1448,11 +1446,9 @@ def _session_tokens(result, plan, host, payload, control=None):
 
 
 def _exclude_session_tokens(result, reason):
-    """An unassignable session contributes neither a total nor an observation."""
     result.update(attempt_tokens=None, attempt_tokens_missing=reason)
     result["metrics"]["tokens"] = None
     result["usage"].pop("host_session_tokens", None)
-    # Failed legacy hosts can have a versioned observation without a host row.
     if result["benchmark_metrics"] is not None:
         update_metrics(result["benchmark_metrics"], {**token_usage(), "missing_reason": reason})
 

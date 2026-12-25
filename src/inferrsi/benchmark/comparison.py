@@ -436,8 +436,6 @@ def attempt_accounting(attempts: list[dict]) -> dict:
             reasons["total_wall_seconds"] = ["attempt_window_span_nonfinite"]
     tokens = [attempt.get("tokens") if type(attempt.get("tokens")) is int
               and attempt["tokens"] >= 0 else None for attempt in attempts]
-    # A complete count already includes its observed subtotal. Older attempt
-    # rows carry only that count. A partial observation never fills a gap.
     observed = [total if total is not None else attempt.get("observed_tokens")
                 for attempt, total in zip(attempts, tokens)]
     known = [value for value in observed if type(value) is int and value >= 0]

@@ -746,7 +746,6 @@ def test_partial_tokens_do_not_block_a_speedup_only_policy(experiment):
 
 
 def _freeze_token_rule(root, marker):
-    # Build the alternate frozen plan before dispatch, including its own digest.
     plan_path, state_path = root / "experiment.json", root / "state.json"
     plan = json.loads(plan_path.read_bytes())
     del plan["token_coverage_rule"]
@@ -764,7 +763,6 @@ def test_only_absent_marker_replays_the_historical_token_verdict(experiment, mar
     root, initial, _ = pair
     _freeze_token_rule(root, marker)
     for trial, count in zip(initial["trials"], (10, 100)):
-        # Even a fully declared receipt cannot opt into a rule the reader doesn't know.
         finish(pair, trial["id"], token_coverage=bool(marker),
                usage_counts={"input_tokens": count, "output_tokens": 0})
     report = _document(operation(pair, "report"))
