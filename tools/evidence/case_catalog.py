@@ -109,15 +109,24 @@ def inkling(repo, entry):
             "attempts": attempts, "controls": []}
 
 
-def http_snapshot(repo, entry):
-    """Allow only the reviewed, path-free example. Do not trust arbitrary result files."""
-    if entry["case_id"] != "qwen_image_http" or entry["artifacts"] != ["case_trace.json"]:
-        raise ValueError("Expected the Qwen HTTP snapshot")
-    with _file(repo, "trace/qwen_image_http/case_trace.json").open("rb") as stream:
+def _snapshot(repo, entry, case_id, artifacts, approved):
+    """Read only a reviewed case and its pinned snapshot, never arbitrary result files."""
+    if entry["case_id"] != case_id or entry["artifacts"] != artifacts:
+        raise ValueError(f"Expected the {case_id} snapshot")
+    with _file(repo, f"trace/{case_id}/case_trace.json").open("rb") as stream:
         raw = stream.read(65537)
     # Normalize checkout line endings without changing JSON content on Windows.
     raw = raw.replace(b"\r\n", b"\n")
-    approved = "64462f693bfab3f2a9f65117e6fcc5c3a86e7bd5e34105f73982b34aac77abee"
     if hashlib.sha256(raw).hexdigest() != approved:
-        raise ValueError("Unreviewed Qwen HTTP snapshot")
+        raise ValueError(f"Unreviewed {case_id} snapshot")
     return parse_json(raw)
+
+
+def http_snapshot(repo, entry):
+    return _snapshot(repo, entry, "qwen_image_http", ["case_trace.json"],
+                     "64462f693bfab3f2a9f65117e6fcc5c3a86e7bd5e34105f73982b34aac77abee")
+
+
+def qwen3_snapshot(repo, entry):
+    return _snapshot(repo, entry, "qwen3_32b_a2", ["case_trace.json", "latency.svg"],
+                     "6d85dc25435fc0d9047d6607c724491eda625549c578d9ff74a2eb8c478ac96e")

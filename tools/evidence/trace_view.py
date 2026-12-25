@@ -374,6 +374,8 @@ def build(repo, *, record=None, trials=None, result=None, profiles=(), searches=
             if qwen_http is not None:
                 continue
             case = case_catalog.http_snapshot(repo, entry)
+        elif key == "qwen3_32b_a2":
+            case = case_catalog.qwen3_snapshot(repo, entry)
         elif key == "inkling2_mini_mlx":
             case = _record_case(case_catalog.inkling(repo, entry), key)
         else:
