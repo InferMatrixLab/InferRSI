@@ -29,7 +29,12 @@ from tests.knowledge.test_atomic_casebooks import (
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, file_bytes, make_author_root
 from tests.knowledge.test_atomic_reader import allow
 
-RETIRED = frozenset({"assess-split-backward-schedule", "plan-activation-residency"})
+RETIRED = frozenset({
+    "assess-split-backward-schedule",
+    "checkpoint-recovery-consistency",
+    "choose-parallel-training-plan",
+    "plan-activation-residency",
+})
 RELEASED = {
     name: row for name, row in json.loads(
         (FIXTURES / "planning-playbooks-v0.3.4.json").read_bytes()
@@ -146,7 +151,7 @@ def test_planning_layers_preserve_decisions_and_require_complete_delivery(instal
 
 def test_public_composition_navigation_reads_exact_installed_resources(installed_plans):
     installed, _ = installed_plans
-    name = "checkpoint-recovery-consistency"
+    name = "assess-serving-preemption"
     ref = "checkout:" + name
     revision = installed.catalog[ref]["revision"]
     _, bundle = installed.read_resolved(ref, revision=revision)
