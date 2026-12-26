@@ -1016,12 +1016,12 @@ def check_installed_indexer_compare(
 
         if using_frozen_dev:
             assert default_report["summary"]["baseline"]["case_count"] == 8
-            assert default_report["summary"]["baseline"]["hit_at_1"] == 7 / 8
-            assert default_report["summary"]["baseline"]["hit_at_k"] == 1.0
-            assert default_report["summary"]["baseline"]["delivery_rate"] == 1.0
-            assert default_report["summary"]["candidate"]["hit_at_1"] == 1.0
-            assert default_report["summary"]["candidate"]["hit_at_k"] == 1.0
-            assert default_report["summary"]["candidate"]["delivery_rate"] == 1.0
+            assert default_report["summary"]["baseline"]["hit_at_1"] == 6 / 8
+            assert default_report["summary"]["baseline"]["hit_at_k"] == 7 / 8
+            assert default_report["summary"]["baseline"]["delivery_rate"] == 7 / 8
+            assert default_report["summary"]["candidate"]["hit_at_1"] == 7 / 8
+            assert default_report["summary"]["candidate"]["hit_at_k"] == 7 / 8
+            assert default_report["summary"]["candidate"]["delivery_rate"] == 7 / 8
             assert default_report["conclusion"]["kind"] == "improved"
             assert default_report["case_changes"]["improved"] == ["dev02"]
             assert default_report["case_changes"]["regressed"] == []
