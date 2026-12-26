@@ -369,14 +369,6 @@
       "path": "systems/platforms/ascend/torchnpu-pinned-host-memory-lifecycle",
       "backend": "ascend"
     },
-    "training-input-pipeline": {
-      "path": "playbooks/optimization/training-input-pipeline",
-      "backend": "common"
-    },
-    "training-resource-budget": {
-      "path": "playbooks/planning/training-resource-budget",
-      "backend": "common"
-    },
     "ucx-transport-tuning": {
       "path": "systems/platforms/host/ucx-transport-tuning",
       "backend": "common"
