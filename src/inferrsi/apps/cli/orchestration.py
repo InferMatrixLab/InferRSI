@@ -156,9 +156,54 @@ def _guidance(root: Path, action: str, receipt: dict, plan: dict,
     return view if suggestions or "before_wait" in view else None
 
 
+def _performance_options(hint: dict, receipt: dict, analysis: dict) -> None:
+    """Suggest questions only while there is room for another candidate."""
+    if not analysis["remaining_gap_ms"]:
+        return
+    if analysis["phase"] == "provisional":
+        if (receipt.get("round_limit", 0) <= receipt["completed_rounds"] + 1
+                or receipt.get("remaining_search_seconds", 0) <= 0):
+            return
+    elif not search_available(receipt):
+        return
+    budget = analysis["target_budget"]
+    options = hint["suggestions"]
+    options.append("estimate_net_candidate_impact")
+    if budget.get("residual_only_sufficient") is False:
+        options.append("investigate_engine_critical_path")
+    if "engine_ms" not in analysis["history"][-1] or budget["change_pattern"] in (
+            "engine_down_residual_up", "residual_down_engine_up"):
+        options.append("check_attribution_before_editing")
+
+
 def guidance(root: Path, action: str, receipt: dict, plan: dict,
              expected: str | None = None) -> dict | None:
     hint = _guidance(root, action, receipt, plan, expected)
+    if hint and agent_trace.autonomous() and action in {"round", "status"}:
+        try:
+            from .performance_feedback import feedback
+
+            analysis = feedback(root, plan, receipt, expected)
+        except Exception:
+            analysis = None
+        if analysis:
+            hint["performance_analysis"] = analysis
+            if analysis["phase"] == "provisional":
+                before = _before_wait(plan)
+                choices = ["analyze_locally", "wait_for_original_round"]
+                if "delegation" in before:
+                    choices.append("consider_hosted_research")
+                if "candidate_draft" in before and receipt.get("round_limit", 0) > (
+                        receipt["completed_rounds"] + 1):
+                    choices.append("consider_private_draft")
+                before["suggestions"] = choices
+                hint.update(attempt_id=expected, progress="provisional", authoritative=False,
+                            verdict=None, before_wait=before)
+                hint["suggestions"].append("await_quality_before_adoption")
+            else:
+                hint["suggestions"].append("compare_latency_changes")
+            _performance_options(hint, receipt, analysis)
+            hint["sources"].append("measurement")
     if hint and "before_wait" in hint:
         try:
             evaluation_window.add_estimate(root, plan, receipt, hint)
@@ -201,9 +246,19 @@ def present(args, receipt: dict) -> dict:
             return receipt
         hint = guidance(root, args.session_action, receipt, json.loads(data),
                         getattr(args, "attempt", None))
+        impact = getattr(args, "candidate_impact_ms", None)
+        if impact is not None and hint and "performance_analysis" in hint:
+            from ...harness.analyzer.performance import candidate_impact
+
+            try:
+                hint["candidate_impact"] = candidate_impact(hint["performance_analysis"], *impact)
+            except ValueError:
+                hint["candidate_impact"] = {"unavailable": "invalid_scenario"}
     except Exception:
         return receipt
     if not hint:
         return receipt
-    agent_trace.observe_guidance(root, args.session_action, hint)
+    # Do not turn a what-if query into a second preview timing sample.
+    action = "candidate_impact" if impact is not None else args.session_action
+    agent_trace.observe_guidance(root, action, hint)
     return {"receipt": receipt, "agent_guidance": hint}

@@ -218,16 +218,16 @@ diagnostic details. Only files in `items` can be cited.
 ## Autonomous orchestration and Trace
 
 The [inferrsi-autonomous Skill](../../../plugins/inferrsi/skills/inferrsi-autonomous/SKILL.md)
-selects both `INFERRSI_AGENT_GUIDANCE=1` and `INFERRSI_AGENT_TRACE=1` for
-each call. Set the latter to `0` on that launcher for just the component view.
-Source and wheel hosts must explicitly set both to `1` to opt in. Trace alone
-does not enable guidance or automatic writes. Existing guidance-only callers
-keep the original component catalog and read-only status behavior.
+selects `INFERRSI_AUTONOMOUS=1` for each call. Source and wheel hosts can
+set the same variable for one assignment. The legacy pair
+`INFERRSI_AGENT_GUIDANCE=1` and `INFERRSI_AGENT_TRACE=1` still enables
+guidance and recording without automatic capability discovery at session
+start. Existing guidance-only callers retain the original component catalog.
 
 Look for `trace.report` in `cli_actions` and load the
 [companion guide](../../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md)
 named by `skill_reference` relative to `skills/inferrsi/`. The primary task
-instructions stay unchanged. With both flags, Trace adds five commands and
+instructions stay unchanged. With automatic recording, Trace adds five commands and
 best-effort writes to `agent_trace.jsonl` alongside the listed command effects.
 These include a summary when status or wait returns guidance. The summary
 alone contributes no work time. Use short, non-sensitive codes for manual
@@ -237,7 +237,7 @@ The report excludes work spans when clock IDs disagree. Matching IDs alone
 cannot prove clock synchronization. Use the regular CLI for observation without automatic writes.
 Never treat observations as managed evidence or a result.
 
-With both flags enabled, `plugin invoke session_bound` records the validated
+With automatic recording, `plugin invoke session_bound` records the validated
 inner `find` or `read` once, under the same name as the direct CLI command.
 Discovery, rejected mode or runtime checks and `standalone_local` do not
 start a session call. A dispatched operation that fails retains its error
@@ -324,11 +324,11 @@ In an ordinary project, the host can attest explicit assignment permission with
 These are advisory inputs only. They do not grant access, start processes or
 relax managed knowledge checks.
 
-Packaged benchmarks default to a single execution agent. An explicitly
-authorized, isolated host can freeze a narrower assignment using
-`session start benchmark --research-subagents` with both attestations and
-the two autonomous flags. Missing prerequisites reject that option before
-creation. The optional `research_subagents: true` is part of the digested plan.
+For packaged benchmarks, autonomous start freezes the host's authorized
+scopes in the plan. The host supplies both attestations above only for
+explicitly permitted, isolated research. Without them the owner works
+locally. Legacy start options remain accepted for older launchers and
+preserve their explicit scope. The optional `research_subagents: true` is part of the digested plan.
 Existing sessions cannot opt in later. Dropping either host attestation
 withdraws the offer. Host isolation and authorization must still hold at use.
 
@@ -342,10 +342,10 @@ edit the owner's candidate, contact devices, retrieve new material or delegate.
 The CLI does not launch a provider. The host must enforce these restrictions
 and retain usage and dispatch receipts. See the [handoff guide](../../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md#benchmark-research).
 
-For an ordinary file benchmark, the independent `--candidate-subagents`
-start flag freezes `candidate_subagents: true`. With both autonomous flags,
-both delegation attestations and `INFERRSI_AGENT_DRAFT_ISOLATED=1`, discovery
-also lists four Candidate commands. The host must actually isolate writes.
+For an ordinary file benchmark the host additionally supplies
+`INFERRSI_AGENT_DRAFT_ISOLATED=1` only for authorized, isolated writes.
+Autonomous start then freezes `candidate_subagents: true` and discovery
+lists four Candidate commands. The host must actually isolate writes.
 Check the session's `before_wait.candidate_draft` offer separately from
 read-only research. Neither grant implies the other. An absent grant, expired
 assignment or missing host capability cannot authorize applying a draft.
@@ -373,9 +373,79 @@ groups delegation decisions with unique work IDs under `delegations`.
 Ambiguous work IDs remain in the raw events only. No activity is inferred
 from a delegation decision.
 
-Unset `INFERRSI_AGENT_GUIDANCE` or set it to `0` to return to the default
+Use the regular launcher without autonomous or legacy guidance variables for the default
 procedure, responses and Dashboard without Agent activity. The ordinary
 Case Trace still follows `INFERRSI_AUTO_TRACE`. Neither a
 previous trace nor `INFERRSI_TRACE_WORK_ID` enables this mode. Explicit trace
 events and read-only `trace report` remain available in either mode. Never parse
 `agent_trace.jsonl` as a result, proof of permission, or publication criterion.
+
+### Performance feedback
+
+In an autonomous Qwen Image NPU session, discover `session.feedback` and
+bind one `session wait --session DIR --until feedback --attempt ID`
+call to the active synchronous round's `evaluation_start`. Run it alongside
+the original handle. On a matching provisional response, interrupt the
+owner's wait once and forward only `agent_guidance`. Prefer the original
+result if both are ready. A subsequent wait uses the original handle.
+An optional `--timeout SECONDS` limits observation (exit 124), leaving
+the evaluator alone. A host with an existing performance notification
+can instead call `session status --session DIR --attempt ID` once.
+This optional observation does not release
+the lock, grant access to the measurement directory or launch a second
+evaluation. If notification or evidence is missing, wait for the original
+round. A provisional hint has no verdict or selection authority.
+
+At the first preview, `before_wait.evaluation_window` estimates remaining
+seconds from unique, same-clock preview and round-response pairs among
+the five most recent comparable successful evaluations. It reports
+the median, sample count and observed range. Without pairs it falls back
+to typical runtime minus elapsed evaluation time when available. A missing
+estimate is unknown. The estimate excludes later transfer and queueing
+and is never a deadline or a promise of available work.
+
+The `performance_analysis` field compares the HTTP median with the frozen
+goal and prior quality-qualified rounds. Round zero is the frozen baseline.
+Changes are current minus previous in milliseconds. Engine medians are
+optional estimates from the timed server log entries after warmups. The
+HTTP minus engine difference includes multiple unmeasured costs. Neither
+it nor a provisional improvement is a prediction of achievable gain.
+Settled feedback accompanies round and status when evidence is comparable.
+Use the original receipt for all quality, selection and final decisions.
+
+The optional `performance_analysis.target_budget` expresses the remaining
+reduction relative to the current HTTP latency. When the engine estimate
+is available it also reports whether removing the entire residual would
+cover the gap and the engine reduction needed if the residual were fixed.
+A requirement over 100% is infeasible under that assumption. The change
+pattern compares consecutive comparable samples, without inferring lineage
+or statistical significance. Missing timings omit the corresponding fields.
+
+An autonomous host advertising `candidate.impact` accepts
+`session status --session DIR --attempt ID --candidate-impact-ms SAVING COST`
+with two finite nonnegative millisecond estimates. This advisory calculation
+subtracts exposed savings and adds serial costs to the matched HTTP median.
+It is separate from measured history. Missing or mismatched evidence gives
+no estimate. No new measurements, ranking, approvals or scoring are implied.
+
+### Reusing a private knowledge delivery
+
+The optional Python host adapter `inferrsi.apps.host.knowledge_transfer`
+works with immutable, private snapshots of one authorized benchmark session.
+The host owns the transport and access controls. Acknowledgements convey
+no access rights. Never use a shared or agent-writable cache.
+
+1. Deliver the complete initial snapshot. Use the directory ID from
+   `knowledge directory`. On the receiver, store
+   `acknowledge(previous, identifier)` with this session's verified copy.
+2. Before sending a later settled snapshot, check
+   `can_omit(current, identifier, token)` on the sender. Only a true result
+   allows omitting exactly the named top-level directory. Preserve plan,
+   state, receipt, citations and all other evidence. Bind the omission and
+   token to the transport record. For a cache miss or a fresh directory,
+   send a complete snapshot through the normal validated path.
+3. After validating the transfer in private staging, call
+   `restore_directory(staged, previous, identifier, token)` on the receiver.
+   Verify the completed snapshot before publication. On any error, reject
+   the incomplete snapshot and retrieve the same frozen evidence in full.
+   Never rerun the evaluation to recover a transfer or write into a live session.

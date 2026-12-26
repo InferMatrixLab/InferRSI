@@ -110,7 +110,7 @@ def _valid(event: object) -> bool:
                 and isinstance(event["suggestions"], list)
                 and all(valid_code(v) for v in event["suggestions"])
                 and isinstance(event["sources"], list)
-                and all(v in ("plan", "receipt", "state.json", "agent_trace.jsonl",
+                and all(v in ("plan", "receipt", "state.json", "agent_trace.jsonl", "measurement",
                               "profile-evidence/comparison.json",
                               "profile-evidence/receipt", "profile-evidence/receipt+raw",
                               "env:INFERRSI_PROFILE_BINDINGS_SHA256", "receipt.retrieval_guidance")
@@ -146,10 +146,15 @@ def _path(root: Path) -> Path:
     return path
 
 
+def autonomous() -> bool:
+    """One invocation-local entry point. This does not authorize a helper."""
+    return os.getenv("INFERRSI_AUTONOMOUS") == "1"
+
+
 def enabled() -> bool:
     """A prior trace is data, never permission to observe a later invocation."""
-    return (os.getenv("INFERRSI_AGENT_GUIDANCE") == "1"
-            and os.getenv("INFERRSI_AGENT_TRACE") == "1")
+    return autonomous() or (os.getenv("INFERRSI_AGENT_GUIDANCE") == "1"
+                            and os.getenv("INFERRSI_AGENT_TRACE") == "1")
 
 
 def clock_id() -> str:

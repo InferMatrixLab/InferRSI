@@ -332,16 +332,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
         _optimization_start(sources.add_parser("project"), project=True)
         benchmark = sources.add_parser("benchmark")
         _optimization_start(benchmark, project=False)
-        benchmark.add_argument(
-            "--research-subagents", action="store_true",
-            help="Freeze permission for isolated read-only research in an autonomous benchmark. "
-                 "Requires separate host authorization and isolation. No automatic dispatch.",
-        )
-        benchmark.add_argument(
-            "--candidate-subagents", action="store_true",
-            help="Allow isolated candidate drafts. Requires host-enforced write isolation "
-                 "and owner review. Does not grant research or submit permission.",
-        )
+        benchmark.add_argument("--research-subagents", action="store_true", help=argparse.SUPPRESS)
+        benchmark.add_argument("--candidate-subagents", action="store_true", help=argparse.SUPPRESS)
     else:
         _optimization_start(start, project=project)
     actions = ("status", "diagnose", "round", "final", "recover")
@@ -368,6 +360,12 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
         if name == "status":
             if agent_trace.enabled():
                 stage.add_argument("--attempt", help="Bind optional progress hints to this attempt")
+            if agent_trace.autonomous() and project:
+                stage.add_argument(
+                    "--candidate-impact-ms", type=float, nargs=2, metavar=("SAVING", "COST"),
+                    help="Estimate a candidate against --attempt using exposed time removed and "
+                         "new serial cost in ms. Requires comparable performance feedback.",
+                )
             stage.add_argument("--round-receipt", type=int, metavar="N",
                                help="Read the verified submission receipt for completed round N")
         if name == "profile":
@@ -429,9 +427,15 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                          "immediately (non-authoritative submission receipt)",
                 )
         if name == "wait":
+            targets = ("measured", "settled")
+            description = ("Wait target: non-authoritative measured hint or "
+                           "authoritative settled result")
+            if agent_trace.autonomous():
+                targets += ("feedback",)
+                description += ("; feedback observes a synchronous Qwen Image NPU round "
+                                "(requires --attempt; keep the original handle)")
             stage.add_argument(
-                "--until", choices=("measured", "settled"), default="settled",
-                help="Wait target: non-authoritative measured hint or authoritative settled result",
+                "--until", choices=targets, default="settled", help=description,
             )
             stage.add_argument(
                 "--attempt", metavar="ATTEMPT_ID",
@@ -750,8 +754,7 @@ def _trace_arguments(commands) -> None:
     trace = commands.add_parser(
         "trace", help="Inspect a RecordRef or trace managed session work",
         description="Record decisions, work and outcomes in an existing managed session. "
-                    "Automatic observation requires INFERRSI_AGENT_GUIDANCE=1 and "
-                    "INFERRSI_AGENT_TRACE=1. Set "
+                    "Automatic observation is included in INFERRSI_AUTONOMOUS=1. Set "
                     "INFERRSI_TRACE_WORK_ID to link calls to a work item. "
                     "Use --record-ref with --storage-config to inspect a fixed attempt.",
     )

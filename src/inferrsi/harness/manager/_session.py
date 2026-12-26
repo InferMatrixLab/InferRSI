@@ -401,10 +401,16 @@ def run_session(
                 "runtime_identity": session_runtime_identity(), **candidate, **settings,
                 **static_settings}
         plan["comparison"] = {"protocol": comparison}
-        if not project and request.research_subagents:
-            plan["research_subagents"] = True
-        if not project and request.candidate_subagents:
-            plan["candidate_subagents"] = True
+        if not project:
+            discover = (agent_trace.autonomous() and not request.research_subagents
+                        and not request.candidate_subagents and not plan.get("grading_job")
+                        and not service_io.is_service_record(plan))
+            if request.research_subagents or (
+                discover and delegation_host_available(benchmark=True)
+            ):
+                plan["research_subagents"] = True
+            if request.candidate_subagents or (discover and draft_host_available()):
+                plan["candidate_subagents"] = True
         if guard is not None:
             plan["comparison"]["reference_guard"] = guard
         elif project:
@@ -425,10 +431,19 @@ def run_session(
         result = initialize(root, plan)
         if project:
             result["target_review"] = plan["target_review"]
+        knowledge_help = (
+            "When knowledge is permitted, use find with --session, "
+            "then execute a selected hit's read_args to read and retain its body. "
+        )
+        if not project and agent_trace.autonomous():
+            knowledge_help = (
+                "When useful, inspect the delivered knowledge directory "
+                "and cite the files that informed the candidate. "
+                if plan["knowledge_allowed"] else ""
+            )
         result["instructions"] = (
             "Read the frozen TASK.md. Record the measured bottleneck with session "
-            "diagnose first. When knowledge is permitted, use find with --session, "
-            "then execute a selected hit's read_args to read and retain its body. "
+            f"diagnose first. {knowledge_help}"
             "Edit the returned working_candidate within its declared input scope. "
             "Before each session round, declare its hypothesis. "
             "Record other options you considered with --alternative and why you chose the "
