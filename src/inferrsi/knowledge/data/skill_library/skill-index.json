@@ -59,11 +59,11 @@
     },
     "audit-h3-metal-fasth3-semantics": {
       "path": "systems/engines/h3-metal/audit-h3-metal-fasth3-semantics",
-      "backend": "common"
+      "backend": "mlx"
     },
     "audit-h3-runtime-residency": {
       "path": "systems/engines/h3-c/audit-h3-runtime-residency",
-      "backend": "common"
+      "backend": "mlx"
     },
     "audit-llama-runtime-state": {
       "path": "systems/engines/llama-cpp/audit-llama-runtime-state",
@@ -187,7 +187,7 @@
     },
     "generation-cache-lifecycle": {
       "path": "systems/engines/mlx-lm/generation-cache-lifecycle",
-      "backend": "common"
+      "backend": "mlx"
     },
     "gpudirect-storage-cufile": {
       "path": "systems/platforms/host/gpudirect-storage-cufile",
@@ -231,7 +231,7 @@
     },
     "lazy-evaluation-stream-lifetimes": {
       "path": "systems/frameworks/mlx/lazy-evaluation-stream-lifetimes",
-      "backend": "common"
+      "backend": "mlx"
     },
     "linux-host-system-profiling": {
       "path": "systems/platforms/host/linux-host-system-profiling",
@@ -251,7 +251,7 @@
     },
     "lithos-metal": {
       "path": "systems/engines/lithos-metal",
-      "backend": "common"
+      "backend": "mlx"
     },
     "model-sol-analysis": {
       "path": "playbooks/measurement/model-sol-analysis",

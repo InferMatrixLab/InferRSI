@@ -171,6 +171,6 @@ def test_mlx_cards_are_source_scoped_and_readable(capsys, legacy_records):
         ) == expected
     for name in ("lazy_evaluation_stream_lifetimes", "generation_cache_lifecycle"):
         old = get_knowledge("inferrsi.common.skills." + name)
-        assert old["backend"] == "common" and old["repo"] == "inferrsi"
+        assert old["backend"] == "mlx" and old["repo"] == "inferrsi"
         assert old["skill_metadata"]["status"] == "candidate"
         assert old["skill_metadata"]["empirical_validation"] == "not_run"
