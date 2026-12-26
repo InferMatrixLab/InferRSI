@@ -96,11 +96,18 @@ def sha_file(path):
     return digest.hexdigest()
 
 
-def workload_sha256():
-    """Fingerprint the measured contract; a reference is only valid for the same workload."""
+def fixed_serve_env(backend):
+    # TP reduction order can change BF16 text embeddings even with a fixed seed.
+    return {"HCCL_DETERMINISTIC": "true"} if backend == "ascend" else {}
+
+
+def workload_sha256(backend):
+    """Fingerprint the measured contract; preserve the original CUDA fingerprint."""
     measured = {key: SPEC[key]
                 for key in ("request", "scenarios", "serve_defaults", "serve_by_backend")
                 if key in SPEC}
+    if env := fixed_serve_env(backend):
+        measured["serve_env"] = env
     canonical = json.dumps(measured, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -301,9 +308,12 @@ def reference_static(reference):
             raise ValueError(f"reference.json lacks provenance field {key}")
     if doc["model_revision"] != SPEC["model_revision"]:
         raise ValueError("reference.json was produced for another model revision")
-    if doc["workload_sha256"] != workload_sha256():
+    backend = validate_devices(doc.get("devices"))
+    if doc.get("serve_env", {}) != fixed_serve_env(backend):
+        raise ValueError("Incompatible serve_env; regenerate the reference with this task")
+    if doc["workload_sha256"] != workload_sha256(backend):
         raise ValueError("reference.json was produced for another workload")
-    if doc.get("serve_args") != serve_defaults(validate_devices(doc.get("devices"))):
+    if doc.get("serve_args") != serve_defaults(backend):
         raise ValueError("reference.json serve_args disagree with the frozen defaults")
     build = doc.get("build")
     if (not isinstance(build, dict) or build.get("commit") != SPEC["revision"]
