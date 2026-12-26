@@ -5,7 +5,7 @@ retained bytes are intact; it still passes when an undelivered corpus entry
 changes. Exact replay, here, reproduces the returned, delivered and omitted
 order, which requires the same query, backend filter, limit, byte budget, frozen
 rule receipt (with ``config_sha256``), scoring version and identical corpus. A
-changed corpus, upgraded scoring version, unverified delivery or missing binding
+changed corpus, unsupported scoring version, unverified delivery or missing binding
 is never reported as a reproduced ranking.
 """
 
@@ -17,7 +17,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 
 from .knowledge_find import Corpus, find
-from .ranking_policy import RANKING_VERSION, RankingPolicy
+from .ranking_policy import SUPPORTED_RANKING_VERSIONS, RankingPolicy
 
 BINDING_FIELDS = (
     "query", "limit", "backend", "context_bytes", "ranking_policy", "scoring_version",
@@ -86,7 +86,7 @@ def replay_binding(*, query: str, limit: int, ranking_policy: Mapping, corpus: C
     return {
         "query": query, "limit": limit, "backend": backend, "context_bytes": context_bytes,
         "collect_unreadable": collect_unreadable,
-        "ranking_policy": policy.receipt(), "scoring_version": RANKING_VERSION,
+        "ranking_policy": policy.receipt(), "scoring_version": policy.version,
         "corpus_sha256": corpus_digest(corpus),
     }
 
@@ -134,7 +134,7 @@ def replay_find(binding: Mapping, corpus: Corpus, *,
     under ``unreadable`` so ``pack`` receives only readable pinned hits. When
     false (default for ordinary ranking-only Find bindings), unreadable hits stay
     in ``items`` just as ordinary ``find(..., pin_material=True)`` returns them.
-    When ``binding`` was produced under a different scoring version, its receipt
+    When ``binding`` was produced under an unsupported scoring version, its receipt
     integrity is still verified and ``scoring_matches`` is returned as ``False``
     without attempting to rebuild the rule under the newer runtime version.
     """
@@ -159,7 +159,7 @@ def replay_find(binding: Mapping, corpus: Corpus, *,
         raise ValueError("Delivery replay requires collect_unreadable=True")
 
     corpus_matches = binding["corpus_sha256"] == corpus_digest(corpus)
-    if scoring_version != RANKING_VERSION:
+    if scoring_version not in SUPPORTED_RANKING_VERSIONS:
         replayed: dict = {
             "scoring_matches": False,
             "corpus_matches": corpus_matches,

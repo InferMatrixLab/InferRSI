@@ -39,7 +39,7 @@ flowchart LR
   `scope: "cpu_retrieval_only"` and `inference: "descriptive_only"`. Offline
   CPU retrieval metrics never establish end-to-end optimization task gain or
   service-level `PASS`.
-- The evolution loop edits **only the six declared `RankingPolicy` weights**.
+- The evolution loop edits **only the weights in the frozen ranking space**.
   It never modifies code, knowledge document bodies, scorers, tie-breaks, or
   evaluators.
 - Formal pilot runs, live held-out claims, and public numbers remain **open**
@@ -76,8 +76,9 @@ inferrsi benchmarks compare --help
 
 ### Ranking policy JSON (`RankingPolicy`)
 
-Lexical ranking uses **six finite, nonnegative float field weights**
-(`RANKING_VERSION = 1`), validated by `RankingPolicy.from_configuration` in
+The registered names and existing constructors keep scoring version 1.
+Both supported versions use **six finite, nonnegative float field weights**,
+validated by `RankingPolicy.from_configuration` in
 [`src/inferrsi/knowledge/atomic/ranking_policy.py`](../../src/inferrsi/knowledge/atomic/ranking_policy.py)
 and `_resolve_policy` in
 [`src/inferrsi/apps/workflows/indexer_comparison.py`](../../src/inferrsi/apps/workflows/indexer_comparison.py):
@@ -91,7 +92,7 @@ and `_resolve_policy` in
 | `applicability` | `2.0` | `3.0` |
 | `body` | `1.0` | `1.0` |
 
-Example candidate file `my-candidate.json` (**all six weight fields are
+Example v1 candidate file `my-candidate.json` (**all six weight fields are
 required; no extra keys or hooks are allowed**):
 
 ```json
@@ -112,8 +113,8 @@ required; no extra keys or hooks are allowed**):
 Validation rules:
 
 - `id` must match `[a-zA-Z0-9][a-zA-Z0-9_.-]*`.
-- `version` must be an integer equal to `RANKING_VERSION` (`1`; booleans and
-  other versions are rejected by `RankingPolicy.from_configuration`).
+- `version` must be the integer `1` or `2`. `RANKING_VERSION` names the latest
+  supported scorer. A version change also requires the matching weight fields.
 - A **candidate** policy loaded from a file **cannot reuse a registered policy
   ID** (`default` or `applicability`).
 - A **baseline** policy loaded from a file may use a registered policy ID only
@@ -122,6 +123,68 @@ Validation rules:
 - `config_sha256` is optional on input; when present (as produced by
   `RankingPolicy.receipt()`), it must match the SHA-256 of the canonical JSON
   configuration.
+
+#### Opt-in v2
+
+Use a complete candidate file with a distinct ID. The three additional
+weights below are examples. Each must be finite and in `[0, 1]`.
+
+```json
+{
+  "id": "scope-probe-v2",
+  "version": 2,
+  "weights": {
+    "title": 5.0,
+    "summary": 4.0,
+    "tags": 4.0,
+    "findings": 4.0,
+    "applicability": 2.0,
+    "body": 1.0,
+    "repo_mismatch_weight": 0.5,
+    "scenario_mismatch_weight": 0.5,
+    "backend_mismatch_weight": 1.0
+  }
+}
+```
+
+V2 normalizes `applicability` independently of `body`. For each field,
+divide its contribution by `sqrt(max(1, length / median))` using token
+counts and the median of nonempty lengths in the eligible corpus. An
+all-empty field contributes zero. V1 retains raw applicability scores.
+
+Each explicit conflict multiplies the score by `1 / (1 + weight)`. A
+zero weight disables that factor. A weight of one halves the score, as
+v1 does for conflicting named backends. Repository and scenario cues
+come from the original query and the indexed identity without its source
+prefix. Tags, bodies, synonym expansion and ambient session state cannot
+declare scope. A scenario conflict in modality or in training versus
+inference counts only once. A missing or ambiguous cue is neutral on its
+axis.
+
+A repository cue names vLLM, SGLang, vLLM-Omni, SGLang-Omni, TensorRT-LLM,
+LMDeploy, Diffusers, ComfyUI, llama.cpp or stable-diffusion.cpp (sd.cpp).
+Matching ignores case and accepts hyphen, underscore and space boundaries
+in compound names such as `vllm_omni`. The `.cpp` suffix also accepts a
+hyphen or underscore. An engine name is consumed as a unit, so TensorRT-LLM
+alone supplies no modality. A model family like Llama alone supplies no
+repository. Modalities are the explicit tokens `llm`, `vlm`, `diffusion`
+and `audio`. The regime is `training` or `inference` (including `serving`).
+Multiple different cues on one axis disable that axis. This limited
+vocabulary can miss implicit conflicts. It leaves a portable guide that
+only mentions an engine in its tags unpenalized.
+
+The backend factor uses the query's single named backend, before expansion,
+and an explicit different backend on the document. A common backend never
+triggers this factor. Hard eligibility still comes from the request. For
+example, a CUDA request excludes an Ascend-only entry even when the backend
+mismatch weight is zero. After scoring, results retain the same state and
+identity tie-breaks as v1.
+
+In `indexer-compare`, a v1 control can be compared with a v2 candidate.
+Mixed reports record `metadata.scoring_versions` by arm. Same-version
+reports keep `metadata.scoring_version`. Replay uses the version in each
+arm's own verified receipt. To evolve a v2 rule, freeze a v2 base in the
+space and supply a v2 baseline. The loop can vary declared weights only.
 
 ### Search space JSON (`RankingSpace`)
 
@@ -153,6 +216,8 @@ Example `space.json`:
   optional `base` (full policy configuration; defaults to `default`), optional
   `fixed` (checked against `base` and `bounds`), and optional `space_sha256`
   (checked against the canonical digest).
+- The version must equal the base policy version. The v2 mismatch bounds
+  also require `max <= 1`.
 - Each bound requires `0 <= min <= max` and `step > 0`. Grid membership is
   verified by exact rational divisibility over canonical decimal values, so
   values like `0.3` fall cleanly on a `0.1` grid without binary float rounding
@@ -655,7 +720,7 @@ print(check["state"], check["mismatches"], diff)
 | `reproduced` | Scoring version and corpus match, and every checked rank, delivery, and omission is identical |
 | `differs` | Scoring version and corpus match, but ranked/delivered/omitted entries differ (`mismatches`) |
 | `corpus_changed` | Current `corpus_sha256` differs from `binding` (unreadable hits are surfaced in `replayed["unreadable"]`) |
-| `scoring_changed` | Runtime `RANKING_VERSION` differs from `binding["scoring_version"]` |
+| `scoring_changed` | Runtime no longer supports the scoring version in the verified binding |
 
 ## End-to-end quickstart
 
@@ -708,7 +773,7 @@ if decision != "accept_h1":
 | Error or symptom | Cause | Resolution |
 | --- | --- | --- |
 | `Candidate ranking policy cannot reuse a registered policy id` | Candidate policy file uses `default` or `applicability` | Use an unregistered `id` (for example `cand-v1`) |
-| `Ranking configuration must list every weight field` | Fewer than six weight fields supplied | Include `title`, `summary`, `tags`, `findings`, `applicability`, and `body` |
+| `Ranking configuration must list every weight field` | Weight keys differ from the scoring version | Supply all six v1 fields and, for v2, all three mismatch weights |
 | `Ranking weight for <f> must lie on [low, high] in steps of step` | Weight falls outside bounds or off the rational grid | Align the value to `min + k * step` from `space.json` |
 | `supply one Find question (either query or relevance)` | Both `query` and `relevance` are nonempty | Populate one and leave the other empty (`""`) |
 | Disjoint query-suite error | Overlap between `--dev-queries` and `--heldout-queries` after normalizing default `kinds` and aliases | Ensure the two suites are strictly disjoint |

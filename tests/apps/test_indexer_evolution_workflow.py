@@ -617,6 +617,37 @@ def _ranking_corpus_suite(split: str = "development") -> dict:
     }
 
 
+def test_v2_evolution_searches_mismatch_coordinates_and_keeps_h0_version(tmp_path):
+    corpus = _copy_ranking_corpus(tmp_path)
+    h0 = RankingPolicy("trial-v2", {"summary": 2.5}, version=2)
+    space = RankingSpace(
+        bounds={"repo_mismatch_weight": (0.0, 1.0, 0.5)},
+        base=h0,
+    )
+    output = tmp_path / "v2-evolution"
+    options = {
+        "output_dir": output,
+        "dev_query_suite": _ranking_corpus_suite(),
+        "space": space,
+        "evolution_config": {
+            "max_rounds": 1, "total_budget_units": 2.0,
+            "call_reservation_units": 1.0, "context_bytes": 65536,
+        },
+        "evolver_mode": "deterministic",
+        "skill_root": corpus,
+    }
+    with pytest.raises(ValueError, match="Baseline ranking version"):
+        run_indexer_evolution(baseline_name="default", **options)
+    assert not output.exists()
+
+    report = run_indexer_evolution(baseline_policy=h0, **options)
+    receipt = report["rounds"][0]["candidate_receipt"]
+    candidate = RankingPolicy.from_configuration(receipt)
+    assert candidate.version == 2
+    assert dict(candidate.weights) == {**h0.weights, "repo_mismatch_weight": 0.5}
+    assert candidate.receipt() == receipt
+
+
 def test_workflow_applies_proposal_on_frozen_h0_weights_not_space_base(tmp_path):
     """Proposal overrides apply on top of frozen H0 weights rather than RankingSpace.base."""
     corpus = _copy_ranking_corpus(tmp_path)

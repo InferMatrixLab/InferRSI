@@ -374,6 +374,9 @@ def run_indexer_evolution(
             raise ValueError("space must be a RankingSpace")
         resolved_space = space
 
+    if h0_policy.version != resolved_space.base.version:
+        raise ValueError("Baseline ranking version differs from ranking space base")
+
     if dev_sessions:
         validate_dev_session_dirs(dev_sessions, heldout_split=config["heldout_split"])
 
@@ -524,7 +527,9 @@ def run_indexer_evolution(
         # resulting weight vector lies inside the declared RankingSpace.
         merged_weights = {**h0_policy.weights, **overrides}
         cand = resolved_space.check(
-            RankingPolicy(validated_proposal["candidate_id"], merged_weights)
+            RankingPolicy(
+                validated_proposal["candidate_id"], merged_weights, version=h0_policy.version,
+            )
         )
         tried_vectors.add(canonical_weight_key(cand.weights))
         return cand.receipt()

@@ -31,7 +31,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from importlib.resources import files
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -693,6 +693,60 @@ def _record_documents(records: Iterable[dict], *, capture_sources: bool) -> list
     return documents
 
 
+class _Scope(NamedTuple):
+    repo: str | None = None
+    modality: str | None = None
+    regime: str | None = None
+
+
+def _single(values: set[str]) -> str | None:
+    return next(iter(values)) if len(values) == 1 else None
+
+
+# Consume compound names as a unit so TensorRT-LLM does not imply a workload.
+_SCOPE_TOKEN = re.compile(
+    r"(?:(?:vllm|sglang)[- _]omni|tensorrt[- _]llm|comfy[- _]?ui|"
+    r"(?:llama|sd|stable[- _]diffusion)[._-]cpp)(?![a-z0-9])|[a-z0-9]+"
+)
+_ENGINES = {
+    "vllm", "sglang", "vllmomni", "sglangomni", "tensorrtllm", "lmdeploy",
+    "diffusers", "comfyui", "llamacpp", "sdcpp",
+}
+
+
+def _scope(text: str) -> _Scope:
+    """Conservative v2 cues. Never use alias expansion, bodies or ambient session state."""
+    terms = set(_SCOPE_TOKEN.findall(text.casefold()))
+    engines = {re.sub("[._ -]", "", term) for term in terms}
+    if "stablediffusioncpp" in engines:
+        engines.add("sdcpp")
+    repo = _single(engines & _ENGINES)
+    modality = _single(terms & {"llm", "diffusion", "audio", "vlm"})
+    regimes = terms & {"training", "inference"}
+    if "serving" in terms:
+        regimes.add("inference")
+    return _Scope(repo, modality, _single(regimes))
+
+
+def _mismatch(left: str | None, right: str | None) -> bool:
+    return left is not None and right is not None and left != right
+
+
+def _v2_weight(
+    query: _Scope, document: _Scope, backend_mismatch: bool, weights: Mapping[str, float],
+) -> float:
+    # A conflict is soft, never a filter. Charge a scenario conflict at most once.
+    penalty = 1.0
+    if backend_mismatch:
+        penalty *= 1 + weights["backend_mismatch_weight"]
+    if _mismatch(query.repo, document.repo):
+        penalty *= 1 + weights["repo_mismatch_weight"]
+    if (_mismatch(query.modality, document.modality)
+            or _mismatch(query.regime, document.regime)):
+        penalty *= 1 + weights["scenario_mismatch_weight"]
+    return 1 / penalty
+
+
 class Corpus:
     """Documents plus their inverse document frequencies, read once."""
 
@@ -710,10 +764,7 @@ class Corpus:
             {name: _term_counts(text) for name, text in document.fields.items()}
             for document in documents
         ]
-        lengths = [fields["body"].total() if "body" in fields else 0 for fields in self._counts]
-        nonempty_lengths = [length for length in lengths if length]
-        typical_length = median(nonempty_lengths) if nonempty_lengths else 1
-        self._body_normalizers = [math.sqrt(max(1, length / typical_length)) for length in lengths]
+        self._body_normalizers = self._normalizers("body")
         for fields in self._counts:
             appearances.update({token for counts in fields.values() for token in counts})
         self._idf = {
@@ -722,31 +773,62 @@ class Corpus:
         }
         self._unseen = math.log(total + 1) + 1.0
 
+    def _normalizers(self, name: str) -> list[float]:
+        lengths = [fields[name].total() if name in fields else 0 for fields in self._counts]
+        nonempty = [length for length in lengths if length]
+        typical = median(nonempty) if nonempty else 1
+        return [math.sqrt(max(1, length / typical)) for length in lengths]
+
+    @cached_property
+    def _applicability_normalizers(self) -> list[float]:
+        return self._normalizers("applicability")
+
+    @cached_property
+    def _scopes(self) -> list[_Scope]:
+        # Only the ranked identity declares a topic. Tags and prose can describe
+        # transferable techniques, related engines or even negative examples.
+        return [
+            _scope((doc.qualified or doc.identity).split(":", 1)[-1])
+            for doc in self.documents
+        ]
+
     def idf(self, token: str) -> float:
         return self._idf.get(token, self._unseen)
 
     def score(
         self, index: int, query_tokens: list[str], *, query_backend: str | None = None,
-        ranking_policy: RankingPolicy = DEFAULT_RANKING_POLICY,
+        query_scope: _Scope = _Scope(), ranking_policy: RankingPolicy = DEFAULT_RANKING_POLICY,
     ) -> tuple[float, dict]:
         """Sum of idf x field weight x sqrt(occurrences).
 
         The square root damps repetition. Bodies longer than the corpus median
         get a lower weight so broad manuals compete with much shorter cases
-        through their specific matches. With one named backend, an entry
-        registered for a different backend receives half its lexical score.
+        through their specific matches. V1 halves the score for conflicting
+        named backends. V2 normalizes applicability separately and uses
+        explicit, bounded penalties for conflicting scope cues.
         """
         total = 0.0
         detail: dict[str, float] = {}
         weights = ranking_policy.weights
         body_weight = weights["body"] / self._body_normalizers[index]
-        backend_weight = _backend_weight(self.documents[index].backend, query_backend)
+        conflict = _backend_mismatch(self.documents[index].backend, query_backend)
+        applicability_weight = weights["applicability"]
+        if ranking_policy.version == 2:
+            scope_weight = _v2_weight(query_scope, self._scopes[index], conflict, weights)
+            applicability_weight /= self._applicability_normalizers[index]
+        else:
+            scope_weight = 0.5 if conflict else 1.0
         for token in query_tokens:
-            weight = self.idf(token) * backend_weight
+            weight = self.idf(token) * scope_weight
             for name, counts in self._counts[index].items():
                 hits = counts[token]
                 if hits:
-                    field_weight = body_weight if name == "body" else weights[name]
+                    if name == "body":
+                        field_weight = body_weight
+                    elif name == "applicability":
+                        field_weight = applicability_weight
+                    else:
+                        field_weight = weights[name]
                     gain = weight * field_weight * math.sqrt(hits)
                     total += gain
                     detail[token] = round(detail.get(token, 0.0) + gain, 2)
@@ -1018,8 +1100,8 @@ def _query_backend(query: str) -> str | None:
     return next(iter(backends)) if len(backends) == 1 else None
 
 
-def _backend_weight(backend: str | None, query_backend: str | None) -> float:
-    return 0.5 if query_backend and backend in BACKENDS and backend != query_backend else 1.0
+def _backend_mismatch(backend: str | None, query_backend: str | None) -> bool:
+    return bool(query_backend and backend in BACKENDS and backend != query_backend)
 
 
 @dataclass
@@ -1157,8 +1239,8 @@ def _decision_links(
                 backend = source.record["backend"]
             else:
                 _, backend = _skill_header(preview.bundle.content[source.body].decode("utf-8"))
-        ranked_weight = _backend_weight(document.backend, query_backend)
-        if _backend_weight(backend, query_backend) != ranked_weight:
+        ranked_conflict = _backend_mismatch(document.backend, query_backend)
+        if _backend_mismatch(backend, query_backend) != ranked_conflict:
             return "Skill registration changed after ranking; repeat Find"
 
     def link(selector: str | None = None) -> dict:
@@ -1198,11 +1280,13 @@ def rank(
 ) -> RankedMatches:
     """Score matches without opening a Bundle or formatting a delivery."""
     query_backend = _query_backend(query)
+    query_scope = _scope(query) if ranking_policy.version == 2 else _Scope()
     query_tokens, applied = expand(query)
     scored = []
     for index, document in enumerate(corpus.documents):
         value, detail = corpus.score(
-            index, query_tokens, query_backend=query_backend, ranking_policy=ranking_policy,
+            index, query_tokens, query_backend=query_backend, query_scope=query_scope,
+            ranking_policy=ranking_policy,
         )
         if value > 0:
             scored.append((value, STATE_RANK.get(document.state, 0), index, detail))

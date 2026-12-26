@@ -15,10 +15,11 @@ ATTEMPT_PLAN_SCHEMA = 5
 _LEGACY_MODE = "service_reuse"
 
 # Schema 5 reads a versioned ranking document without loading the Knowledge registry.
-_ATTEMPT_RANKING_VERSION = 1
-_ATTEMPT_RANKING_WEIGHT_KEYS = frozenset({
-    "title", "summary", "tags", "findings", "applicability", "body",
+_FIELD_WEIGHTS = frozenset({"title", "summary", "tags", "findings", "applicability", "body"})
+_MISMATCH_WEIGHTS = frozenset({
+    "repo_mismatch_weight", "scenario_mismatch_weight", "backend_mismatch_weight",
 })
+_ATTEMPT_RANKING_WEIGHT_KEYS = {1: _FIELD_WEIGHTS, 2: _FIELD_WEIGHTS | _MISMATCH_WEIGHTS}
 
 
 def execution_plan_view(record):
@@ -214,14 +215,14 @@ def require_frozen_ranking_configuration(plan, manifest):
             or not isinstance(policy["id"], str)
             or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", policy["id"])
             or type(policy["version"]) is not int
-            or policy["version"] != _ATTEMPT_RANKING_VERSION
+            or policy["version"] not in _ATTEMPT_RANKING_WEIGHT_KEYS
             or not isinstance(policy["weights"], dict)
-            or policy["weights"].keys() != _ATTEMPT_RANKING_WEIGHT_KEYS
+            or policy["weights"].keys() != _ATTEMPT_RANKING_WEIGHT_KEYS[policy["version"]]
             or not all(
                 type(weight) in (int, float)
-                and 0 <= weight <= sys.float_info.max
+                and 0 <= weight <= (1 if key in _MISMATCH_WEIGHTS else sys.float_info.max)
                 and float(weight) == weight
-                for weight in policy["weights"].values()
+                for key, weight in policy["weights"].items()
             )
         ):
             raise ValueError(
