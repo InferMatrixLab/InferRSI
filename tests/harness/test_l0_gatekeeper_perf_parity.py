@@ -184,17 +184,21 @@ def test_second_fresh_managed_worker_hits_persisted_l0_cache_with_identical_hand
 
     _clear_mem_caches()
     hit_repo = tmp_path / "verify_disk_hit_repo"
+    parsed_paths: list[str] = []
+    real_py_refs = gate._python_refs
+
+    def spy_py_refs(rel_path, content):
+        parsed_paths.append(rel_path)
+        return real_py_refs(rel_path, content)
+
     with monkeypatch.context() as patch:
-        patch.setattr(
-            snap,
-            "python_source_oids",
-            lambda *args, **kwargs: pytest.fail("Warm disk pydeps hit must not walk baseline tree"),
-        )
+        patch.setattr(gate, "_python_refs", spy_py_refs)
         warm_handoff = static_check.inspect_snapshot(
             base, cand2, base_id, cid2,
             repo=hit_repo, handoff=True,
             attempt_id="a2", workload_id="wl-1", version=ver, deadline=999.0, cache_dir=cache_path,
         )
+    assert parsed_paths == ["utils/helpers.py"]
     assert _normalize_handoff(warm_handoff) == _normalize_handoff(ref2)
 
 
@@ -364,22 +368,22 @@ def test_pydeps_disk_cache_symlink_readonly_unsearchable_dir_and_exdev_fallbacks
     sentinel.write_text("untouched", encoding="utf-8")
     sym_dir = tmp_path / "sym_cache_dir"
     sym_dir.symlink_to(real_dir, target_is_directory=True)
-    oid_scans: list[str] = []
-    real_oids = snap.python_source_oids
+    parsed_on_sym: list[str] = []
+    real_py_refs = gate._python_refs
 
-    def spy_oids(repo_arg, commit_arg, skip_dirs):
-        oid_scans.append(commit_arg)
-        return real_oids(repo_arg, commit_arg, skip_dirs)
+    def spy_py_refs(rel_path, content):
+        parsed_on_sym.append(rel_path)
+        return real_py_refs(rel_path, content)
 
     with monkeypatch.context() as patch:
-        patch.setattr(snap, "python_source_oids", spy_oids)
+        patch.setattr(gate, "_python_refs", spy_py_refs)
         _clear_mem_caches()
         assert asdict(
             gate.run_gatekeeper(
                 repo, base_sha, None, {}, 12, True, candidate_ref=cand_sha, cache_dir=sym_dir,
             )
         ) == expected
-    assert oid_scans
+    assert "scheduler/s.py" in parsed_on_sym
     assert sentinel.read_text(encoding="utf-8") == "untouched"
 
     sym_file_cache = tmp_path / "sym_file_cache"
@@ -771,6 +775,10 @@ def test_cpp_lexer_brace_index_and_audits_parity() -> None:
     )
     assert cached_sys_refs is not None and "tests.helpers.util" in cached_sys_refs
 
+    degenerate_q = "int x = a " + ("? " * 200) + "b; int y = (n == 1) ? 2 : 3;"
+    conds = list(gate._cpp_conditions(degenerate_q))
+    assert len(conds) == 1 and "n == 1" in conds[0][0]
+
 
 def test_real_repo_head_commit_parity_with_and_without_cache(tmp_path: Path) -> None:
     repo_root = Path(__file__).resolve().parents[2]
@@ -843,3 +851,223 @@ def test_cli_cache_dir_and_l0_snapshot_batch_resolution_parity(tmp_path: Path) -
     assert json.loads(cold_out) == json.loads(direct_out)
     assert json.loads(warm_out) == json.loads(direct_out)
     assert len(_pydeps_files(cache)) == 1
+
+
+def test_cross_python_version_cache_isolation_and_except_star(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = tmp_path / "pyver_repo"
+    base_sha = _init_git_repo(repo, {
+        "utils/lib.py": "def f():\n    return 1\n",
+        "models/caller.py": "try:\n    from utils.lib import f\nexcept* ValueError:\n    pass\n",
+    }, message="base with except*")
+    cand_sha = _commit_files(repo, {
+        "utils/lib.py": "def f():\n    return 2\n",
+    }, message="edit utils.lib")
+    cache = tmp_path / "pyver_cache"
+
+    _clear_mem_caches()
+    direct = gate.run_gatekeeper(
+        repo, base_sha, None, {}, 12, True, candidate_ref=cand_sha, cache_dir=None,
+    )
+    _clear_mem_caches()
+    warm_native = gate.run_gatekeeper(
+        repo, base_sha, None, {}, 12, True, candidate_ref=cand_sha, cache_dir=cache,
+    )
+    assert asdict(warm_native) == asdict(direct)
+    assert len(_pydeps_files(cache)) == 1
+    native_file = _pydeps_files(cache)[0]
+    native_doc = json.loads(native_file.read_bytes())
+    assert native_doc["interpreter"] == gate._interpreter_key()
+
+    other_interp = "cpython-3.99-ts0-m0"
+    with monkeypatch.context() as patch:
+        patch.setattr(gate, "_interpreter_key", lambda: other_interp)
+        other_run = gate.run_gatekeeper(
+            repo, base_sha, None, {}, 12, True, candidate_ref=cand_sha, cache_dir=cache,
+        )
+    assert asdict(other_run) == asdict(direct)
+    all_files = _pydeps_files(cache)
+    assert len(all_files) == 2
+
+    tampered_interp = dict(native_doc, interpreter=other_interp)
+    native_file.write_text(json.dumps(tampered_interp), encoding="utf-8")
+    _clear_mem_caches()
+    rebuilt = gate.run_gatekeeper(
+        repo, base_sha, None, {}, 12, True, candidate_ref=cand_sha, cache_dir=cache,
+    )
+    assert asdict(rebuilt) == asdict(direct)
+    assert rebuilt.coverage_errors == []
+    assert json.loads(native_file.read_bytes())["interpreter"] == gate._interpreter_key()
+
+    py310 = shutil.which("python3.10")
+    py311 = shutil.which("python3.11")
+    if py310 and py311:
+        shared_cross = tmp_path / "cross_py_shared"
+        src_root = str(Path(gate.__file__).resolve().parents[4])
+        env = {**private_git_environment(), "PYTHONPATH": src_root}
+        cmd_tail = [
+            "-B", "-m", "inferrsi.harness.evaluator._act_base.l0_gatekeeper",
+            "--repo", str(repo), "--base", base_sha, "--candidate", cand_sha,
+        ]
+        direct_310 = json.loads(subprocess.check_output([py310, *cmd_tail], env=env).decode())
+        direct_311 = json.loads(subprocess.check_output([py311, *cmd_tail], env=env).decode())
+        for first_py, second_py, first_dir, second_dir, tag in (
+            (py310, py311, direct_310, direct_311, "310_to_311"),
+            (py311, py310, direct_311, direct_310, "311_to_310"),
+        ):
+            cdir = shared_cross / tag
+            r_first = json.loads(
+                subprocess.check_output(
+                    [first_py, *cmd_tail, "--cache-dir", str(cdir)], env=env,
+                ).decode()
+            )
+            r_second = json.loads(
+                subprocess.check_output(
+                    [second_py, *cmd_tail, "--cache-dir", str(cdir)], env=env,
+                ).decode()
+            )
+            assert r_first == first_dir
+            assert r_second == second_dir
+            assert len(_pydeps_files(cdir)) == 2
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "altered_file_list",
+        "altered_blob_oid",
+        "altered_refs",
+        "altered_null_to_empty",
+        "forged_digest_file_list",
+        "forged_digest_blob_oid",
+    ],
+)
+def test_schema_valid_content_corruption_evicts_and_rebuilds(
+    tmp_path: Path, mutation: str,
+) -> None:
+    repo = tmp_path / "content_corrupt_repo"
+    base_sha = _init_git_repo(repo, {
+        "utils/lib.py": "def f():\n    return 1\n",
+        "models/caller.py": "from utils.lib import f\n\ndef g():\n    return f()\n",
+        "core/broken.py": "def bad(:\n    pass\n",
+    }, message="base")
+    cand_sha = _commit_files(repo, {
+        "utils/lib.py": "def f():\n    return 2\n",
+    }, message="edit lib")
+    cache = tmp_path / "cache"
+
+    _clear_mem_caches()
+    direct = gate.run_gatekeeper(
+        repo, base_sha, None, {}, 12, True, candidate_ref=cand_sha, cache_dir=None,
+    )
+    _clear_mem_caches()
+    gate.run_gatekeeper(
+        repo, base_sha, None, {}, 12, True, candidate_ref=cand_sha, cache_dir=cache,
+    )
+    cache_file = _pydeps_files(cache)[0]
+    original_doc = json.loads(cache_file.read_bytes())
+    mutated = json.loads(cache_file.read_bytes())
+
+    if mutation in ("altered_file_list", "forged_digest_file_list"):
+        mutated["entries"].pop("models/caller.py")
+    elif mutation in ("altered_blob_oid", "forged_digest_blob_oid"):
+        mutated["entries"]["models/caller.py"][0] = "a" * 40
+    elif mutation == "altered_refs":
+        mutated["entries"]["models/caller.py"][1] = []
+    elif mutation == "altered_null_to_empty":
+        mutated["entries"]["core/broken.py"][1] = []
+
+    if mutation.startswith("forged_digest_"):
+        items = [
+            (rel, (pair[0], None if pair[1] is None else tuple(pair[1])))
+            for rel, pair in mutated["entries"].items()
+        ]
+        mutated["entries_sha256"] = gate._pydeps_entries_digest(
+            mutated["version"],
+            mutated["interpreter"],
+            mutated["tool_digest"],
+            mutated["tree_oid"],
+            items,
+        )
+
+    pinned_fd = os.open(cache_file, os.O_RDONLY) if os.name == "posix" else None
+    ino_before = cache_file.stat().st_ino
+    try:
+        cache_file.write_text(json.dumps(mutated), encoding="utf-8")
+        _clear_mem_caches()
+        healed = gate.run_gatekeeper(
+            repo, base_sha, None, {}, 12, True, candidate_ref=cand_sha, cache_dir=cache,
+        )
+        assert asdict(healed) == asdict(direct)
+        assert healed.coverage_errors == []
+        assert healed.dependency_parse_errors == direct.dependency_parse_errors
+        assert json.loads(cache_file.read_bytes()) == original_doc
+        if pinned_fd is not None:
+            assert cache_file.stat().st_ino != ino_before
+    finally:
+        if pinned_fd is not None:
+            os.close(pinned_fd)
+
+
+def test_same_process_direct_call_never_inherits_disk_cache_provenance(
+    tmp_path: Path,
+) -> None:
+    base_dir = tmp_path / "base_snap"
+    cand_dir = tmp_path / "cand_snap"
+    for target, val in ((base_dir, 1), (cand_dir, 2)):
+        (target / "utils").mkdir(parents=True)
+        (target / "scheduler").mkdir(parents=True)
+        (target / "utils" / "lib.py").write_text(f"def f():\n    return {val}\n", encoding="utf-8")
+        (target / "scheduler" / "top.py").write_text(
+            "from utils.lib import f\n\ndef run():\n    return f()\n", encoding="utf-8",
+        )
+    base_id, cand_id = identity(base_dir), identity(cand_dir)
+    ver = static_check.rules_version()
+    cache = tmp_path / "forged_cache"
+
+    _clear_mem_caches()
+    ref_handoff = static_check.inspect_snapshot(
+        base_dir, cand_dir, base_id, cand_id,
+        repo=tmp_path / "ref_repo", handoff=True,
+        attempt_id="a1", workload_id="wl-1", version=ver, deadline=999.0, cache_dir=None,
+    )
+    assert "R2_scheduler" in ref_handoff["route"]["matched_buckets"]
+
+    _clear_mem_caches()
+    static_check.inspect_snapshot(
+        base_dir, cand_dir, base_id, cand_id,
+        repo=tmp_path / "seed_repo", handoff=True,
+        attempt_id="a1", workload_id="wl-1", version=ver, deadline=999.0, cache_dir=cache,
+    )
+    cache_file = _pydeps_files(cache)[0]
+    forged = json.loads(cache_file.read_bytes())
+    forged["entries"]["scheduler/top.py"][1] = []
+    forged_items = [
+        (rel, (pair[0], None if pair[1] is None else tuple(pair[1])))
+        for rel, pair in forged["entries"].items()
+    ]
+    forged["entries_sha256"] = gate._pydeps_entries_digest(
+        forged["version"],
+        forged["interpreter"],
+        forged["tool_digest"],
+        forged["tree_oid"],
+        forged_items,
+    )
+    cache_file.write_text(json.dumps(forged), encoding="utf-8")
+
+    _clear_mem_caches()
+    tainted_disk_handoff = static_check.inspect_snapshot(
+        base_dir, cand_dir, base_id, cand_id,
+        repo=tmp_path / "disk_repo", handoff=True,
+        attempt_id="a1", workload_id="wl-1", version=ver, deadline=999.0, cache_dir=cache,
+    )
+    assert "R2_scheduler" not in tainted_disk_handoff["route"]["matched_buckets"]
+
+    direct_after_disk = static_check.inspect_snapshot(
+        base_dir, cand_dir, base_id, cand_id,
+        repo=tmp_path / "direct_repo", handoff=True,
+        attempt_id="a1", workload_id="wl-1", version=ver, deadline=999.0, cache_dir=None,
+    )
+    assert "R2_scheduler" in direct_after_disk["route"]["matched_buckets"]
+    assert _normalize_handoff(direct_after_disk) == _normalize_handoff(ref_handoff)

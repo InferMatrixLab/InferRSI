@@ -2722,8 +2722,8 @@ def _cpp_conditions(clean: str):
                          clean.rfind("}", last_end, qpos) + 1)
         for m in CPP_TERNARY_RE.finditer(clean, stmt_start, qpos + 1):
             yield m.group()[:-1], m.start(), m.end() - 1
-            last_end = m.end()
-        qpos = clean.find("?", max(qpos + 1, last_end))
+        last_end = qpos + 1
+        qpos = clean.find("?", last_end)
 
 
 CPP_CONTAINER = r"(?:std::)?(?:unordered_map|map|unordered_set|vector)"
@@ -3372,10 +3372,18 @@ def _dependency_graph(targets):
 _PYDEPS_CACHE_VERSION = 1
 _PYDEPS_DISK_LIMIT = 64 * 1024 * 1024
 _PYDEPS_OID_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+_PYDEPS_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _BLOB_REFS_CACHE_MAX = 32768
 _TREE_SNAPSHOT_CACHE_MAX = 8
-_BLOB_REFS_CACHE: OrderedDict[Tuple[str, str, str], Optional[Tuple[str, ...]]] = OrderedDict()
-_TREE_SNAPSHOT_CACHE: OrderedDict[Tuple[str, str], "_TreeDepSnapshot"] = OrderedDict()
+_BLOB_REFS_CACHE: OrderedDict[Tuple[str, str, str, str], Optional[Tuple[str, ...]]] = OrderedDict()
+_TREE_SNAPSHOT_CACHE: OrderedDict[Tuple[object, str, str, str], "_TreeDepSnapshot"] = OrderedDict()
+
+
+def _interpreter_key() -> str:
+    return (
+        f"{sys.implementation.name}-{sys.version_info[0]}.{sys.version_info[1]}"
+        f"-ts{int(hasattr(ast, 'TryStar'))}-m{int(hasattr(ast, 'Match'))}"
+    )
 
 
 @dataclass(frozen=True)
@@ -3403,8 +3411,16 @@ def _lru_put(cache: OrderedDict, key, value, limit: int) -> None:
         cache.popitem(last=False)
 
 
-def _cached_python_refs(tool_digest: str, path: str, blob_oid: str, content: bytes) -> Optional[Tuple[str, ...]]:
-    key = (tool_digest, path, blob_oid)
+def _cached_python_refs(
+    tool_digest: str,
+    path: str,
+    blob_oid: str,
+    content: bytes,
+    *,
+    interpreter: Optional[str] = None,
+) -> Optional[Tuple[str, ...]]:
+    interp = interpreter or _interpreter_key()
+    key = (interp, tool_digest, path, blob_oid)
     found, val = _lru_get(_BLOB_REFS_CACHE, key)
     if found:
         return val
@@ -3435,14 +3451,53 @@ def _build_tree_snapshot(
     return _TreeDepSnapshot(tree_oid, entries, modules, by_name, reverse, frozenset(unparsed_set))
 
 
-def _tree_cache_file(cache_dir: Path, tool_digest: str, tree_oid: str) -> Path:
-    return cache_dir / f"pydeps-v{_PYDEPS_CACHE_VERSION}-{tool_digest[:16]}-{tree_oid}.json"
+def _tree_cache_file(cache_dir: Path, interpreter: str, tool_digest: str, tree_oid: str) -> Path:
+    digest = hashlib.sha256(
+        f"{_PYDEPS_CACHE_VERSION}\0{interpreter}\0{tool_digest}\0{tree_oid}".encode("utf-8")
+    ).hexdigest()
+    return cache_dir / f"pydeps-v{_PYDEPS_CACHE_VERSION}-{digest}.json"
 
 
-def _load_disk_tree_snapshot(cache_dir: Path, tool_digest: str, tree_oid: str) -> Optional[_TreeDepSnapshot]:
+def _pydeps_entries_digest(
+    version: int,
+    interpreter: str,
+    tool_digest: str,
+    tree_oid: str,
+    entries_items,
+) -> str:
+    canonical = json.dumps(
+        [
+            version,
+            interpreter,
+            tool_digest,
+            tree_oid,
+            [
+                [rel, oid, None if refs is None else list(refs)]
+                for rel, (oid, refs) in sorted(entries_items)
+            ],
+        ],
+        ensure_ascii=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def _evict_corrupt_disk_cache(cache_dir: Path, path: Path) -> None:
+    with suppress(OSError):
+        if not cache_dir.is_symlink() and not path.is_symlink() and path.is_file():
+            path.unlink()
+
+
+def _load_disk_tree_snapshot(
+    cache_dir: Path,
+    interpreter: str,
+    tool_digest: str,
+    tree_oid: str,
+    live_oids: List[Tuple[str, str]],
+) -> Optional[_TreeDepSnapshot]:
     if not _PYDEPS_OID_RE.match(tree_oid):
         return None
-    path = _tree_cache_file(cache_dir, tool_digest, tree_oid)
+    path = _tree_cache_file(cache_dir, interpreter, tool_digest, tree_oid)
     try:
         if cache_dir.is_symlink() or path.is_symlink():
             return None
@@ -3462,19 +3517,28 @@ def _load_disk_tree_snapshot(cache_dir: Path, tool_digest: str, tree_oid: str) -
             if before is not None and not os.path.samestat(before, info):
                 return None
             raw = stream.read(_PYDEPS_DISK_LIMIT + 1)
-        if len(raw) > _PYDEPS_DISK_LIMIT:
-            return None
+    except OSError:
+        return None
+    if len(raw) > _PYDEPS_DISK_LIMIT:
+        _evict_corrupt_disk_cache(cache_dir, path)
+        return None
+    try:
         doc = json.loads(raw)
-    except (OSError, ValueError, RecursionError):
+    except (ValueError, RecursionError):
+        _evict_corrupt_disk_cache(cache_dir, path)
         return None
     if (
         not isinstance(doc, dict)
         or type(doc.get("version")) is not int
         or doc.get("version") != _PYDEPS_CACHE_VERSION
+        or doc.get("interpreter") != interpreter
         or doc.get("tool_digest") != tool_digest
         or doc.get("tree_oid") != tree_oid
+        or type(doc.get("entries_sha256")) is not str
+        or not _PYDEPS_SHA256_RE.match(doc["entries_sha256"])
         or not isinstance(doc.get("entries"), dict)
     ):
+        _evict_corrupt_disk_cache(cache_dir, path)
         return None
     entries: Dict[str, Tuple[str, Optional[Tuple[str, ...]]]] = {}
     for rel, pair in doc["entries"].items():
@@ -3487,12 +3551,30 @@ def _load_disk_tree_snapshot(cache_dir: Path, tool_digest: str, tree_oid: str) -
             or not _PYDEPS_OID_RE.match(pair[0])
             or (pair[1] is not None and (not isinstance(pair[1], list) or not all(isinstance(x, str) for x in pair[1])))
         ):
+            _evict_corrupt_disk_cache(cache_dir, path)
             return None
         entries[rel] = (pair[0], None if pair[1] is None else tuple(pair[1]))
+    expected_digest = _pydeps_entries_digest(
+        _PYDEPS_CACHE_VERSION, interpreter, tool_digest, tree_oid, entries.items(),
+    )
+    if doc["entries_sha256"] != expected_digest:
+        _evict_corrupt_disk_cache(cache_dir, path)
+        return None
+    live_map = dict(live_oids)
+    if len(entries) != len(live_map) or any(
+        live_map.get(rel) != oid for rel, (oid, _) in entries.items()
+    ):
+        _evict_corrupt_disk_cache(cache_dir, path)
+        return None
     return _build_tree_snapshot(tree_oid, entries)
 
 
-def _save_disk_tree_snapshot(cache_dir: Path, tool_digest: str, snap: _TreeDepSnapshot) -> None:
+def _save_disk_tree_snapshot(
+    cache_dir: Path,
+    interpreter: str,
+    tool_digest: str,
+    snap: _TreeDepSnapshot,
+) -> None:
     if not _PYDEPS_OID_RE.match(snap.tree_oid):
         return
     try:
@@ -3501,16 +3583,21 @@ def _save_disk_tree_snapshot(cache_dir: Path, tool_digest: str, snap: _TreeDepSn
         if cache_dir.exists() and not cache_dir.is_dir():
             return
         cache_dir.mkdir(parents=True, exist_ok=True)
-        target = _tree_cache_file(cache_dir, tool_digest, snap.tree_oid)
+        target = _tree_cache_file(cache_dir, interpreter, tool_digest, snap.tree_oid)
         if cache_dir.is_symlink() or target.is_symlink():
             return
+        entries_sha256 = _pydeps_entries_digest(
+            _PYDEPS_CACHE_VERSION, interpreter, tool_digest, snap.tree_oid, snap.entries.items(),
+        )
         payload = {
             "version": _PYDEPS_CACHE_VERSION,
+            "interpreter": interpreter,
             "tool_digest": tool_digest,
             "tree_oid": snap.tree_oid,
+            "entries_sha256": entries_sha256,
             "entries": {
                 rel: [oid, None if refs is None else list(refs)]
-                for rel, (oid, refs) in snap.entries.items()
+                for rel, (oid, refs) in sorted(snap.entries.items())
             },
         }
         raw = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
@@ -3532,27 +3619,47 @@ def _save_disk_tree_snapshot(cache_dir: Path, tool_digest: str, snap: _TreeDepSn
         return
 
 
+def _disk_cache_scope(cache_dir: Path) -> Optional[str]:
+    try:
+        if cache_dir.is_symlink():
+            return None
+        return str(cache_dir.resolve())
+    except OSError:
+        return None
+
+
 def _load_or_build_tree_snapshot(
     repo: Path,
     commit: str,
     tree_oid: str,
+    interpreter: str,
     tool_digest: str,
     cache_dir: Optional[Path],
-) -> _TreeDepSnapshot:
-    key = (tool_digest, tree_oid)
-    found, cached = _lru_get(_TREE_SNAPSHOT_CACHE, key)
+) -> Tuple[_TreeDepSnapshot, object]:
+    direct_key = ("direct", interpreter, tool_digest, tree_oid)
+    found, cached = _lru_get(_TREE_SNAPSHOT_CACHE, direct_key)
     if found and cached is not None:
-        return cached
+        return cached, "direct"
+    path_oids: Optional[List[Tuple[str, str]]] = None
     if cache_dir is not None:
-        disk = _load_disk_tree_snapshot(cache_dir, tool_digest, tree_oid)
-        if disk is not None:
-            _lru_put(_TREE_SNAPSHOT_CACHE, key, disk, _TREE_SNAPSHOT_CACHE_MAX)
-            return disk
-    path_oids = snapshot.python_source_oids(repo, commit, set())
+        scope = _disk_cache_scope(cache_dir)
+        if scope is not None:
+            provenance = ("disk", scope)
+            disk_key = (provenance, interpreter, tool_digest, tree_oid)
+            d_found, d_cached = _lru_get(_TREE_SNAPSHOT_CACHE, disk_key)
+            if d_found and d_cached is not None:
+                return d_cached, provenance
+            path_oids = snapshot.python_source_oids(repo, commit, set())
+            disk = _load_disk_tree_snapshot(cache_dir, interpreter, tool_digest, tree_oid, path_oids)
+            if disk is not None:
+                _lru_put(_TREE_SNAPSHOT_CACHE, disk_key, disk, _TREE_SNAPSHOT_CACHE_MAX)
+                return disk, provenance
+    if path_oids is None:
+        path_oids = snapshot.python_source_oids(repo, commit, set())
     entries: Dict[str, Tuple[str, Optional[Tuple[str, ...]]]] = {}
     missing_by_oid: Dict[str, List[str]] = {}
     for path, oid in path_oids:
-        b_found, b_refs = _lru_get(_BLOB_REFS_CACHE, (tool_digest, path, oid))
+        b_found, b_refs = _lru_get(_BLOB_REFS_CACHE, (interpreter, tool_digest, path, oid))
         if b_found:
             entries[path] = (oid, b_refs)
         else:
@@ -3560,12 +3667,14 @@ def _load_or_build_tree_snapshot(
     if missing_by_oid:
         for oid, content in snapshot.blobs(repo, missing_by_oid):
             for path in missing_by_oid[oid]:
-                entries[path] = (oid, _cached_python_refs(tool_digest, path, oid, content))
+                entries[path] = (
+                    oid, _cached_python_refs(tool_digest, path, oid, content, interpreter=interpreter),
+                )
     built = _build_tree_snapshot(tree_oid, entries)
-    _lru_put(_TREE_SNAPSHOT_CACHE, key, built, _TREE_SNAPSHOT_CACHE_MAX)
+    _lru_put(_TREE_SNAPSHOT_CACHE, direct_key, built, _TREE_SNAPSHOT_CACHE_MAX)
     if cache_dir is not None:
-        _save_disk_tree_snapshot(cache_dir, tool_digest, built)
-    return built
+        _save_disk_tree_snapshot(cache_dir, interpreter, tool_digest, built)
+    return built, "direct"
 
 
 def _derive_delta_snapshot(
@@ -3667,19 +3776,29 @@ def _dependency_trees(
         targets = {path: _python_refs(path, content) for path, content in _offline_python_sources(repo)}
         return [(candidate, new_py, *_dependency_graph(targets))]
 
+    interpreter = _interpreter_key()
     t_digest = tool_digest or _tool_digest()
     c_tree = candidate_tree or snapshot.tree_id(repo, candidate)
     if not base:
-        cand_snap = _load_or_build_tree_snapshot(repo, candidate, c_tree, t_digest, cache_dir)
+        cand_snap, _ = _load_or_build_tree_snapshot(
+            repo, candidate, c_tree, interpreter, t_digest, cache_dir,
+        )
         return [(candidate, new_py, cand_snap.modules, cand_snap.reverse, cand_snap.unparsed)]
 
     b_tree = base_tree or snapshot.tree_id(repo, base)
-    base_snap = _load_or_build_tree_snapshot(repo, base, b_tree, t_digest, cache_dir)
+    base_snap, base_prov = _load_or_build_tree_snapshot(
+        repo, base, b_tree, interpreter, t_digest, cache_dir,
+    )
     if c_tree == b_tree:
         cand_snap = base_snap
     else:
-        c_key = (t_digest, c_tree)
-        c_found, cached_cand = _lru_get(_TREE_SNAPSHOT_CACHE, c_key)
+        direct_cand_key = ("direct", interpreter, t_digest, c_tree)
+        c_found, cached_cand = _lru_get(_TREE_SNAPSHOT_CACHE, direct_cand_key)
+        if not c_found and base_prov != "direct":
+            c_key = (base_prov, interpreter, t_digest, c_tree)
+            c_found, cached_cand = _lru_get(_TREE_SNAPSHOT_CACHE, c_key)
+        else:
+            c_key = direct_cand_key
         if c_found and cached_cand is not None:
             cand_snap = cached_cand
         else:
@@ -3691,7 +3810,10 @@ def _dependency_trees(
             for c in manifest:
                 if c.new_path and c.new_path.endswith(".py") and c.new_mode.startswith("100"):
                     removed_paths.discard(c.new_path)
-                    refs = _cached_python_refs(t_digest, c.new_path, c.new_oid, contents[c.new_oid])
+                    refs = _cached_python_refs(
+                        t_digest, c.new_path, c.new_oid, contents[c.new_oid],
+                        interpreter=interpreter,
+                    )
                     updated_entries[c.new_path] = (c.new_oid, refs)
             cand_snap = _derive_delta_snapshot(base_snap, c_tree, removed_paths, updated_entries)
             _lru_put(_TREE_SNAPSHOT_CACHE, c_key, cand_snap, _TREE_SNAPSHOT_CACHE_MAX)
