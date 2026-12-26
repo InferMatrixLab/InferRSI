@@ -376,6 +376,8 @@ def run_indexer_evolution(
 
     if h0_policy.version != resolved_space.base.version:
         raise ValueError("Baseline ranking version differs from ranking space base")
+    if h0_policy.weights.keys() != resolved_space.base.weights.keys():
+        raise ValueError("Baseline ranking fields differ from ranking space base")
 
     if dev_sessions:
         validate_dev_session_dirs(dev_sessions, heldout_split=config["heldout_split"])

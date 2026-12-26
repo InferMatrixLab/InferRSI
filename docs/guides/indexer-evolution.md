@@ -180,6 +180,39 @@ example, a CUDA request excludes an Ascend-only entry even when the backend
 mismatch weight is zero. After scoring, results retain the same state and
 identity tie-breaks as v1.
 
+#### Optional v2 controls for explicit conflicts
+
+For a narrower experiment, add **both** entries below inside the v2
+`weights` object. Each value must be finite and in `[0, 1]`. Omitting both
+keeps the nine-weight v2 calculation and its receipt unchanged. A partial
+pair is invalid. A frozen search space can vary values within its base
+vector but cannot add or remove the pair.
+
+| Control | Example | Effect |
+| --- | ---: | --- |
+| `neutral_normalization_weight` | 0 | Scales applicability length normalization on unpenalized entries |
+| `architecture_mismatch_weight` | 1 | Halves the score for an explicit disjoint CUDA device family |
+
+Let `d` be the applicability divisor above. A penalized entry always uses
+`d`. For other entries, use `1 + neutral_normalization_weight * (d - 1)`.
+Zero preserves their v1 scores when the six field weights are unchanged.
+Body normalization and tie-breaks stay fixed.
+
+The device rule reads the raw query and the indexed `applicability` field
+covered by the corpus digest. A CUDA skill must declare a nonempty JSON
+`architectures` array of recognized SM codes. A single recognized query
+family outside that list can trigger one factor. Backend conflicts take
+precedence. Common documents, malformed or incomplete lists, multiple
+query families and conflicting named backends get no architecture factor.
+The rule groups `a` suffixes with their base family to avoid declaring a
+conflict within the same compute capability.
+
+The [finite model list](../../src/inferrsi/knowledge/atomic/ranking_scope.py)
+uses [NVIDIA's compute capability table](https://developer.nvidia.com/cuda/gpus).
+For example, `H100` matches `sm90a` and `RTX 4090` signals SM89.
+This lexical signal cannot certify hardware compatibility or interpret the
+intent of a comparison. It never changes the eligible set.
+
 In `indexer-compare`, a v1 control can be compared with a v2 candidate.
 Mixed reports record `metadata.scoring_versions` by arm. Same-version
 reports keep `metadata.scoring_version`. Replay uses the version in each
@@ -216,8 +249,8 @@ Example `space.json`:
   optional `base` (full policy configuration; defaults to `default`), optional
   `fixed` (checked against `base` and `bounds`), and optional `space_sha256`
   (checked against the canonical digest).
-- The version must equal the base policy version. The v2 mismatch bounds
-  also require `max <= 1`.
+- The version and weight fields must match the base policy. The v2 mismatch
+  and neutral normalization bounds also require `max <= 1`.
 - Each bound requires `0 <= min <= max` and `step > 0`. Grid membership is
   verified by exact rational divisibility over canonical decimal values, so
   values like `0.3` fall cleanly on a `0.1` grid without binary float rounding

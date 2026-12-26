@@ -203,3 +203,128 @@ def test_replay_binds_each_policy_to_its_own_scorer(version):
     actual = replay_find(binding, corpus)
     assert actual["scoring_matches"] and actual["corpus_matches"]
     assert actual["ranking_policy"] == rule.receipt()
+
+
+def _explicit(**overrides):
+    return _rule(**{
+        "neutral_normalization_weight": 0, "architecture_mismatch_weight": 1, **overrides,
+    })
+
+
+def test_v2_conflict_only_leaves_neutral_scores_and_evidence_identical_to_v1():
+    docs = [_doc("a", applicability="probe " * 8), _doc("b", applicability="probe"),
+            _doc("c", applicability="probe probe")]
+    corpus = Corpus(docs)
+    control = rank("probe", corpus)
+    assert control == rank("probe", corpus, _explicit())
+    global_v2 = rank("probe", corpus, _rule())
+    assert control != global_v2
+    assert global_v2 == rank("probe", corpus, _explicit(neutral_normalization_weight=1))
+    value = corpus.score(0, ["probe"], ranking_policy=_explicit(neutral_normalization_weight=0.5))
+    assert value[0] == pytest.approx(5 + 2 * math.sqrt(8) / 1.5)
+    docs[0].qualified = "checkout:sglang"
+    conflict = Corpus(docs)
+    policy = _explicit(repo_mismatch_weight=1)
+    assert rank("vllm probe", conflict, policy) == rank(
+        "vllm probe", conflict, _rule(repo_mismatch_weight=1),
+    )
+    assert rank("sglang probe", conflict, policy) == rank("sglang probe", conflict)
+
+
+@pytest.mark.parametrize(("device", "indices"), [
+    ("SM_90a", [1, 2, 0]), ("H100", [1, 2, 0]), ("GH200", [1, 2, 0]),
+    ("B200", [0, 2, 1]), ("GB300", [2, 0, 1]), ("RTX 4090", [2, 0, 1]),
+    ("A100", [2, 0, 1]), ("RTX5090", [2, 0, 1]),
+    ("4090", [0, 1, 2]), ("H100 B200", [0, 1, 2]), ("SM80, sm90", [0, 1, 2]),
+    ("GPU", [0, 1, 2]), ("H100 SM999", [0, 1, 2]), ("CUDA Ascend H100", [0, 1, 2]),
+    ("H1000", [0, 1, 2]), ("virtual-h100x", [0, 1, 2]),
+])
+def test_cuda_device_cues_only_discount_explicit_disjoint_architectures(device, indices):
+    corpus = Corpus([
+        _doc("a", backend="cuda", applicability='{"architectures":["sm100","sm100a"]}'),
+        _doc("b", backend="cuda", applicability='{"architectures":["sm90a"]}'),
+        _doc("c", applicability='{"architectures":["sm80"]}'),
+    ])
+    query = device + " probe"
+    rule = _explicit(applicability=0)
+    _, _, rows = rank(query, corpus, rule)
+    assert [i for _, _, i, _ in rows] == indices
+    assert all(v == (5 if i == 2 or indices.index(i) < indices.index(2) else 2.5)
+               for v, _, i, _ in rows)
+    assert rank(query, corpus, _rule(applicability=0)) == rank(
+        query, corpus, RankingPolicy("control", {"applicability": 0}),
+    )
+
+
+@pytest.mark.parametrize("bad", [
+    "sm80", '{"architectures":', '{"architectures":[]}', '{"architectures":"sm80"}',
+    '{"architectures":["sm80","any"]}', '{"architectures":["sm80",90]}', '{}',
+])
+def test_no_penalty_from_partial_lists_prose_or_unbound_metadata(bad):
+    doc = _doc("a", backend="cuda", applicability=bad)
+    doc.applicability = {"architectures": ["sm80"]}
+    corpus = Corpus([doc])
+    assert rank("H100 probe", corpus, _explicit()) == rank("H100 probe", corpus)
+
+
+def test_precomputed_device_scope_cannot_change_a_nine_weight_receipt():
+    from inferrsi.knowledge.atomic.ranking_scope import cues
+
+    corpus = Corpus([_doc("cuda", backend="cuda", applicability='{"architectures":["sm80"]}')])
+    scope = cues("H100 probe", device=True)
+    for policy in (DEFAULT_RANKING_POLICY, _rule(), _explicit(architecture_mismatch_weight=0)):
+        value = corpus.score(0, ["probe"], ranking_policy=policy, query_scope=scope)
+        assert value == corpus.score(0, ["probe"], ranking_policy=policy)
+
+
+def test_explicit_penalties_are_soft_and_stable_under_corpus_reordering():
+    from itertools import permutations
+
+    docs = [_doc("vllm", backend="cuda", applicability='{"architectures":["sm90"]}'),
+            _doc("vllm-text", backend="cuda", applicability='{"architectures":["sm80"]}'),
+            _doc("sglang-diffusion", backend="cuda", applicability='{"architectures":["sm80"]}'),
+            _doc("common")]
+    rule = _explicit(repo_mismatch_weight=1, scenario_mismatch_weight=1)
+    query = "probe H100 cuda vllm llm"
+    for ordering in permutations(docs):
+        corpus = Corpus(list(ordering))
+        control = {i: s for s, _, i, _ in rank(query, corpus)[2]}
+        rows = rank(query, corpus, rule)[2]
+        assert len(control) == len(rows) == len(docs)
+        assert [(ordering[i].identity, s / control[i]) for s, _, i, _ in rows] == [
+            ("common", 1), ("vllm", 1), ("vllm-text", 0.5), ("sglang-diffusion", 0.125),
+        ]
+
+
+def test_device_evidence_charged_once_and_covered_by_corpus_digest():
+    rule = _explicit(backend_mismatch_weight=0.25, architecture_mismatch_weight=0.5)
+    doc = _doc("a", backend="cuda", applicability='{"architectures":["sm80"]}')
+    corpus = Corpus([doc])
+    assert rank("H100 probe", corpus, rule)[2][0][0] == pytest.approx(5 / 1.5)
+    assert rank("Ascend H100 probe", corpus, rule)[2][0][0] == pytest.approx(5 / 1.25)
+    args = dict(query="H100 probe", limit=5, ranking_policy=rule.receipt())
+    binding = replay_binding(corpus=corpus, **args)
+    doc.fields["applicability"] = '{"architectures":["sm90"]}'
+    assert replay_binding(corpus=Corpus([doc]), **args)["corpus_sha256"] != binding["corpus_sha256"]
+
+
+@pytest.mark.parametrize("field", ["neutral_normalization_weight", "architecture_mismatch_weight"])
+def test_scope_controls_are_a_complete_bounded_extension_of_v2(field):
+    rule = _explicit()
+    assert RankingPolicy.from_configuration(rule.receipt()) == rule
+    partial = rule.configuration()
+    del partial["weights"][field]
+    with pytest.raises(ValueError):
+        RankingPolicy.from_configuration(partial)
+    with pytest.raises(ValueError):
+        _rule(**{field: 0.5})
+    for bad in (True, -1, 1.1, math.nan, math.inf):
+        with pytest.raises(ValueError):
+            _explicit(**{field: bad})
+    with pytest.raises(ValueError):
+        RankingSpace({field: (0, 2, 0.5)}, base=rule)
+    for left, right in ((_rule(), rule), (rule, _rule())):
+        with pytest.raises(ValueError, match="fields"):
+            RankingSpace({"title": (0, 6, 1)}, base=left).check(right)
+    space = RankingSpace({field: (0, 1, 0.25)}, base=rule)
+    assert space.apply("trial", {field: 0.5}).weights[field] == 0.5

@@ -22,9 +22,11 @@ from .indexer_comparison import (
 SCHEMA_VERSION = 1
 WEIGHT_FIELDS = ("title", "summary", "tags", "findings", "applicability", "body")
 _MISMATCH_FIELDS = ("repo_mismatch_weight", "scenario_mismatch_weight", "backend_mismatch_weight")
+_SCOPE_FIELDS = ("architecture_mismatch_weight", "neutral_normalization_weight")
+_V2_FIELDS = frozenset(WEIGHT_FIELDS + _MISMATCH_FIELDS)
 _VERSION_FIELDS = {
-    1: frozenset(WEIGHT_FIELDS),
-    2: frozenset(WEIGHT_FIELDS + _MISMATCH_FIELDS),
+    1: (frozenset(WEIGHT_FIELDS),),
+    2: (_V2_FIELDS, _V2_FIELDS.union(_SCOPE_FIELDS)),
 }
 DEFAULT_REGISTERED_IDS = ("default", "applicability")
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -55,7 +57,7 @@ def _nonempty_str(value: object, *, limit: int = 4096) -> bool:
 
 def canonical_weight_key(weights: Mapping[str, float]) -> tuple[tuple[str, float], ...]:
     """Include every coordinate so a structural edit is not treated as a duplicate."""
-    if weights.keys() not in _VERSION_FIELDS.values():
+    if not any(weights.keys() in variants for variants in _VERSION_FIELDS.values()):
         raise ValueError("Expected a complete ranking weight vector")
     return tuple((field, float(weights[field]) + 0.0) for field in sorted(weights))
 
@@ -259,11 +261,10 @@ def validate_proposal_envelope(
     version = parent_receipt.get("version")
     if type(version) is not int or version not in _VERSION_FIELDS:
         raise ValueError("Unsupported parent ranking version")
-    allowed = _VERSION_FIELDS[version]
     weights = parent_receipt.get("weights")
-    if not isinstance(weights, Mapping) or weights.keys() != allowed:
+    if not isinstance(weights, Mapping) or weights.keys() not in _VERSION_FIELDS[version]:
         raise ValueError("Weight fields do not match parent ranking version")
-    unknown_weights = sorted(set(overrides) - allowed)
+    unknown_weights = sorted(set(overrides) - weights.keys())
     if unknown_weights:
         raise ValueError(
             f"Proposal edits unsupported weight field(s): {', '.join(unknown_weights)}"
@@ -272,7 +273,7 @@ def validate_proposal_envelope(
     for field, value in overrides.items():
         if not _finite_number(value) or value < 0:
             raise ValueError(f"Proposal weight for {field} must be a finite nonnegative number")
-        if field in _MISMATCH_FIELDS and value > 1:
+        if field in _MISMATCH_FIELDS + _SCOPE_FIELDS and value > 1:
             raise ValueError(f"Proposal weight for {field} must be within [0, 1]")
         normalized_overrides[field] = float(value) + 0.0
 

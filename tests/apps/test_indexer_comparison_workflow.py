@@ -104,11 +104,15 @@ def test_cli_indexer_compare_runs_on_dev_fixture_and_replays_cleanly(tmp_path, c
         assert replayed["replayed"]["scoring_matches"] is True
 
 
-def test_compare_v1_with_v2_records_exact_versions_and_replays_both(tmp_path):
+@pytest.mark.parametrize("scoped", [False, True])
+def test_compare_v1_with_v2_records_exact_versions_and_replays_both(tmp_path, scoped):
+    controls = {
+        "architecture_mismatch_weight": 1, "neutral_normalization_weight": 0,
+    } if scoped else {}
     root = REPO_ROOT / "tests/fixtures/indexer/ranking-corpus"
     space = RankingSpace(
         bounds={"scenario_mismatch_weight": (0.0, 1.0, 0.5)},
-        base=RankingPolicy("v2-base", version=2),
+        base=RankingPolicy("v2-base", controls, version=2),
     )
     candidate = space.apply("v2-probe", {"scenario_mismatch_weight": 0.5})
     suite = {

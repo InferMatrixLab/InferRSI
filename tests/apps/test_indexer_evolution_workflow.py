@@ -617,11 +617,15 @@ def _ranking_corpus_suite(split: str = "development") -> dict:
     }
 
 
-def test_v2_evolution_searches_mismatch_coordinates_and_keeps_h0_version(tmp_path):
+@pytest.mark.parametrize("field", ["repo_mismatch_weight", "architecture_mismatch_weight"])
+def test_v2_evolution_searches_mismatch_coordinates_and_keeps_h0_version(tmp_path, field):
     corpus = _copy_ranking_corpus(tmp_path)
-    h0 = RankingPolicy("trial-v2", {"summary": 2.5}, version=2)
+    overrides = {"summary": 2.5}
+    if field == "architecture_mismatch_weight":
+        overrides.update(architecture_mismatch_weight=0, neutral_normalization_weight=0)
+    h0 = RankingPolicy("trial-v2", overrides, version=2)
     space = RankingSpace(
-        bounds={"repo_mismatch_weight": (0.0, 1.0, 0.5)},
+        bounds={field: (0.0, 1.0, 0.5)},
         base=h0,
     )
     output = tmp_path / "v2-evolution"
@@ -638,13 +642,16 @@ def test_v2_evolution_searches_mismatch_coordinates_and_keeps_h0_version(tmp_pat
     }
     with pytest.raises(ValueError, match="Baseline ranking version"):
         run_indexer_evolution(baseline_name="default", **options)
+    if field == "architecture_mismatch_weight":
+        with pytest.raises(ValueError, match="fields"):
+            run_indexer_evolution(baseline_policy=RankingPolicy("plain", version=2), **options)
     assert not output.exists()
 
     report = run_indexer_evolution(baseline_policy=h0, **options)
     receipt = report["rounds"][0]["candidate_receipt"]
     candidate = RankingPolicy.from_configuration(receipt)
     assert candidate.version == 2
-    assert dict(candidate.weights) == {**h0.weights, "repo_mismatch_weight": 0.5}
+    assert dict(candidate.weights) == {**h0.weights, field: 0.5}
     assert candidate.receipt() == receipt
 
 

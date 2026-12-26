@@ -144,12 +144,16 @@ def test_incomplete_vectors_do_not_get_a_key():
         canonical_weight_key(partial)
 
 
-def test_structural_edits_require_v2_and_have_distinct_vector_keys():
+@pytest.mark.parametrize("field", [
+    "repo_mismatch_weight", "architecture_mismatch_weight", "neutral_normalization_weight",
+])
+def test_structural_edits_require_v2_and_have_distinct_vector_keys(field):
     proposal = _valid_proposal()
-    field = "repo_mismatch_weight"
     proposal["weight_overrides"] = {field: 0.5}
     weights = dict(PARENT["weights"], repo_mismatch_weight=0.0, scenario_mismatch_weight=0.0,
                    backend_mismatch_weight=1.0)
+    if field not in weights:
+        weights.update(architecture_mismatch_weight=0, neutral_normalization_weight=0)
     parent = dict(PARENT, version=2, weights=weights)
     with pytest.raises(ValueError, match="unsupported weight"):
         validate_proposal_envelope(proposal, parent_receipt=PARENT, delivery_receipt=DELIVERY)

@@ -23,7 +23,10 @@ CANDIDATE = ranking_policy.RankingPolicy("trial-applicability-4", {"applicabilit
 def test_frozen_configuration_validates_the_complete_versioned_vector():
     v1 = CANDIDATE.configuration()
     v2 = ranking_policy.RankingPolicy("trial", {}, version=2).configuration()
-    for valid in (v1, v2):
+    scoped = ranking_policy.RankingPolicy("scoped", {
+        "architecture_mismatch_weight": 1, "neutral_normalization_weight": 0,
+    }, version=2).configuration()
+    for valid in (v1, v2, scoped):
         plan = {"ranking_policy": valid}
         require_frozen_ranking_configuration(plan, plan)
     with pytest.raises(ValueError, match="differs"):
@@ -31,6 +34,9 @@ def test_frozen_configuration_validates_the_complete_versioned_vector():
     invalid = [dict(v1, version=2), dict(v2, version=1), dict(v1, version=True)]
     for weight in (-0.1, 1.01, True, float("inf"), 10**400):
         invalid.append(dict(v2, weights=dict(v2["weights"], backend_mismatch_weight=weight)))
+        invalid.append(dict(scoped, weights=dict(scoped["weights"],
+                                                  neutral_normalization_weight=weight)))
+    invalid.append(dict(v2, weights=dict(v2["weights"], architecture_mismatch_weight=1)))
     for policy in invalid:
         plan = {"ranking_policy": policy}
         with pytest.raises(ValueError, match="incomplete"):
@@ -60,7 +66,10 @@ def start_benchmark(task, root, *options):
 @pytest.mark.parametrize("candidate", [
     CANDIDATE,
     ranking_policy.RankingPolicy("trial-v2", {"repo_mismatch_weight": 0.75}, version=2),
-], ids=["v1", "v2"])
+    ranking_policy.RankingPolicy("scoped", {
+        "architecture_mismatch_weight": 1, "neutral_normalization_weight": 0,
+    }, version=2),
+], ids=["v1", "v2", "scoped"])
 @pytest.mark.parametrize("lane", ["abba", "benchmark", "service_reuse"])
 def test_candidate_rule_is_frozen_delivered_and_resumed_without_registry(
     candidate, lane, request, tmp_path, capsys, monkeypatch,

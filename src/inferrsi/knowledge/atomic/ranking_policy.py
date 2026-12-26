@@ -27,16 +27,23 @@ _MISMATCH_WEIGHTS = MappingProxyType({
 })
 
 
-def _defaults(version: int) -> dict[str, float]:
+# Opt in together. Older v2 receipts have neither key and retain global normalization.
+_SCOPE_CONTROLS = frozenset({"architecture_mismatch_weight", "neutral_normalization_weight"})
+_BOUNDED = _MISMATCH_WEIGHTS.keys() | _SCOPE_CONTROLS
+
+
+def _defaults(version: int, weights: Mapping[str, float]) -> dict[str, float]:
     if type(version) is not int or version not in SUPPORTED_RANKING_VERSIONS:
         raise ValueError(
             f"Ranking configuration version {version!r} differs from supported versions "
             f"{SUPPORTED_RANKING_VERSIONS}"
         )
-    weights = dict(_DEFAULT_WEIGHTS)
+    effective = dict(_DEFAULT_WEIGHTS)
     if version == 2:
-        weights.update(_MISMATCH_WEIGHTS)
-    return weights
+        effective.update(_MISMATCH_WEIGHTS)
+        if _SCOPE_CONTROLS <= weights.keys():
+            effective.update(dict.fromkeys(sorted(_SCOPE_CONTROLS), 0.0))
+    return effective
 
 
 @dataclass(frozen=True)
@@ -52,13 +59,15 @@ class RankingPolicy:
             r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", self.policy_id
         ):
             raise ValueError("Ranking policy requires a nonempty identifier")
-        effective = _defaults(self.version)
-        if not isinstance(self.weights, Mapping) or self.weights.keys() - effective.keys():
+        if not isinstance(self.weights, Mapping):
+            raise ValueError("Ranking weights must be a mapping")
+        effective = _defaults(self.version, self.weights)
+        if self.weights.keys() - effective.keys():
             raise ValueError("Unknown ranking weight field")
         for name, value in self.weights.items():
             if type(value) not in (float, int) or not 0 <= value <= sys.float_info.max:
                 raise ValueError(f"Ranking weight for {name} must be finite and nonnegative")
-            if name in _MISMATCH_WEIGHTS and value > 1:
+            if name in _BOUNDED and value > 1:
                 raise ValueError(f"Ranking weight for {name} must be in [0, 1]")
             effective[name] = float(value) if value else 0.0
         object.__setattr__(self, "weights", MappingProxyType(effective))
@@ -86,9 +95,8 @@ class RankingPolicy:
         if keys - {"config_sha256"} != {"id", "version", "weights"}:
             raise ValueError("Ranking configuration requires id, version and weights only")
         version = configuration["version"]
-        expected = _defaults(version)
         weights = configuration["weights"]
-        if not isinstance(weights, Mapping) or set(weights) != set(expected):
+        if not isinstance(weights, Mapping) or weights.keys() != _defaults(version, weights).keys():
             raise ValueError(
                 f"Ranking configuration must list every weight field for version {version}"
             )
@@ -141,7 +149,7 @@ class RankingSpace:
                 raise ValueError(
                     f"Ranking space for {name} needs 0 <= minimum <= maximum, step > 0"
                 )
-            if name in _MISMATCH_WEIGHTS and high > 1:
+            if name in _BOUNDED and high > 1:
                 raise ValueError(f"Ranking space for {name} must be within [0, 1]")
             canonical[name] = (low + 0.0, high + 0.0, step)
         object.__setattr__(self, "bounds", MappingProxyType(dict(sorted(canonical.items()))))
@@ -164,6 +172,8 @@ class RankingSpace:
             raise ValueError("Ranking space checks a RankingPolicy")
         if policy.version != self.base.version:
             raise ValueError("Ranking policy version differs from ranking space base")
+        if policy.weights.keys() != self.base.weights.keys():
+            raise ValueError("Ranking policy fields differ from ranking space base")
         for name, value in policy.weights.items():
             if name not in self.bounds:
                 if value != self.base.weights[name]:

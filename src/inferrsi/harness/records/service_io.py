@@ -19,7 +19,12 @@ _FIELD_WEIGHTS = frozenset({"title", "summary", "tags", "findings", "applicabili
 _MISMATCH_WEIGHTS = frozenset({
     "repo_mismatch_weight", "scenario_mismatch_weight", "backend_mismatch_weight",
 })
-_ATTEMPT_RANKING_WEIGHT_KEYS = {1: _FIELD_WEIGHTS, 2: _FIELD_WEIGHTS | _MISMATCH_WEIGHTS}
+_SCOPE_WEIGHTS = frozenset({"architecture_mismatch_weight", "neutral_normalization_weight"})
+_V2_WEIGHTS = _FIELD_WEIGHTS | _MISMATCH_WEIGHTS
+_ATTEMPT_RANKING_WEIGHT_KEYS = {
+    1: (_FIELD_WEIGHTS,),
+    2: (_V2_WEIGHTS, _V2_WEIGHTS | _SCOPE_WEIGHTS),
+}
 
 
 def execution_plan_view(record):
@@ -217,10 +222,10 @@ def require_frozen_ranking_configuration(plan, manifest):
             or type(policy["version"]) is not int
             or policy["version"] not in _ATTEMPT_RANKING_WEIGHT_KEYS
             or not isinstance(policy["weights"], dict)
-            or policy["weights"].keys() != _ATTEMPT_RANKING_WEIGHT_KEYS[policy["version"]]
+            or policy["weights"].keys() not in _ATTEMPT_RANKING_WEIGHT_KEYS[policy["version"]]
             or not all(
                 type(weight) in (int, float)
-                and 0 <= weight <= (1 if key in _MISMATCH_WEIGHTS else sys.float_info.max)
+                and 0 <= weight <= (sys.float_info.max if key in _FIELD_WEIGHTS else 1)
                 and float(weight) == weight
                 for key, weight in policy["weights"].items()
             )

@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from .knowledge_store import KnowledgeStore
     from .searchspace_index import SearchspaceCoordinate, SearchspaceEntry, SearchspaceIndex
 
+from . import ranking_scope
 from ._skill_selection import (
     INLINE_PAGE_BYTES,
     TASK_STOP_WORDS,
@@ -693,60 +694,6 @@ def _record_documents(records: Iterable[dict], *, capture_sources: bool) -> list
     return documents
 
 
-class _Scope(NamedTuple):
-    repo: str | None = None
-    modality: str | None = None
-    regime: str | None = None
-
-
-def _single(values: set[str]) -> str | None:
-    return next(iter(values)) if len(values) == 1 else None
-
-
-# Consume compound names as a unit so TensorRT-LLM does not imply a workload.
-_SCOPE_TOKEN = re.compile(
-    r"(?:(?:vllm|sglang)[- _]omni|tensorrt[- _]llm|comfy[- _]?ui|"
-    r"(?:llama|sd|stable[- _]diffusion)[._-]cpp)(?![a-z0-9])|[a-z0-9]+"
-)
-_ENGINES = {
-    "vllm", "sglang", "vllmomni", "sglangomni", "tensorrtllm", "lmdeploy",
-    "diffusers", "comfyui", "llamacpp", "sdcpp",
-}
-
-
-def _scope(text: str) -> _Scope:
-    """Conservative v2 cues. Never use alias expansion, bodies or ambient session state."""
-    terms = set(_SCOPE_TOKEN.findall(text.casefold()))
-    engines = {re.sub("[._ -]", "", term) for term in terms}
-    if "stablediffusioncpp" in engines:
-        engines.add("sdcpp")
-    repo = _single(engines & _ENGINES)
-    modality = _single(terms & {"llm", "diffusion", "audio", "vlm"})
-    regimes = terms & {"training", "inference"}
-    if "serving" in terms:
-        regimes.add("inference")
-    return _Scope(repo, modality, _single(regimes))
-
-
-def _mismatch(left: str | None, right: str | None) -> bool:
-    return left is not None and right is not None and left != right
-
-
-def _v2_weight(
-    query: _Scope, document: _Scope, backend_mismatch: bool, weights: Mapping[str, float],
-) -> float:
-    # A conflict is soft, never a filter. Charge a scenario conflict at most once.
-    penalty = 1.0
-    if backend_mismatch:
-        penalty *= 1 + weights["backend_mismatch_weight"]
-    if _mismatch(query.repo, document.repo):
-        penalty *= 1 + weights["repo_mismatch_weight"]
-    if (_mismatch(query.modality, document.modality)
-            or _mismatch(query.regime, document.regime)):
-        penalty *= 1 + weights["scenario_mismatch_weight"]
-    return 1 / penalty
-
-
 class Corpus:
     """Documents plus their inverse document frequencies, read once."""
 
@@ -784,11 +731,19 @@ class Corpus:
         return self._normalizers("applicability")
 
     @cached_property
-    def _scopes(self) -> list[_Scope]:
+    def _scopes(self) -> list[ranking_scope.Scope]:
         # Only the ranked identity declares a topic. Tags and prose can describe
         # transferable techniques, related engines or even negative examples.
         return [
-            _scope((doc.qualified or doc.identity).split(":", 1)[-1])
+            ranking_scope.cues((doc.qualified or doc.identity).split(":", 1)[-1])
+            for doc in self.documents
+        ]
+
+    @cached_property
+    def _architectures(self) -> list[frozenset[str]]:
+        return [
+            ranking_scope.declared_architectures(doc.fields.get("applicability", ""))
+            if doc.kind == "skill" and doc.backend == "cuda" else frozenset()
             for doc in self.documents
         ]
 
@@ -797,7 +752,8 @@ class Corpus:
 
     def score(
         self, index: int, query_tokens: list[str], *, query_backend: str | None = None,
-        query_scope: _Scope = _Scope(), ranking_policy: RankingPolicy = DEFAULT_RANKING_POLICY,
+        query_scope: ranking_scope.Scope = ranking_scope.Scope(),
+        ranking_policy: RankingPolicy = DEFAULT_RANKING_POLICY,
     ) -> tuple[float, dict]:
         """Sum of idf x field weight x sqrt(occurrences).
 
@@ -814,8 +770,16 @@ class Corpus:
         conflict = _backend_mismatch(self.documents[index].backend, query_backend)
         applicability_weight = weights["applicability"]
         if ranking_policy.version == 2:
-            scope_weight = _v2_weight(query_scope, self._scopes[index], conflict, weights)
-            applicability_weight /= self._applicability_normalizers[index]
+            device = query_scope.architecture
+            supported = self._architectures[index] if device else None
+            scope_weight = ranking_scope.multiplier(
+                query_scope, self._scopes[index], conflict,
+                bool(supported and device not in supported), weights,
+            )
+            strength = weights.get("neutral_normalization_weight", 1) if scope_weight == 1 else 1
+            if strength:
+                length = self._applicability_normalizers[index]
+                applicability_weight /= length if strength == 1 else 1 + strength * (length - 1)
         else:
             scope_weight = 0.5 if conflict else 1.0
         for token in query_tokens:
@@ -1093,10 +1057,14 @@ def expand(query: str) -> tuple[list[str], dict[str, tuple[str, ...]]]:
     return [token for token in dict.fromkeys(found) if token not in _QUERY_STOP_WORDS], applied
 
 
-def _query_backend(query: str) -> str | None:
+def _query_backends(query: str) -> set[str]:
     # A topic alias can add backend terms for matching, as 图模式 adds cuda graph.
     explicit_terms = {_BACKEND_NAME_ALIASES.get(term, term) for term in tokens(query)}
-    backends = named_backends(explicit_terms)
+    return named_backends(explicit_terms)
+
+
+def _query_backend(query: str) -> str | None:
+    backends = _query_backends(query)
     return next(iter(backends)) if len(backends) == 1 else None
 
 
@@ -1279,8 +1247,15 @@ def rank(
     query: str, corpus: Corpus, ranking_policy: RankingPolicy = DEFAULT_RANKING_POLICY,
 ) -> RankedMatches:
     """Score matches without opening a Bundle or formatting a delivery."""
-    query_backend = _query_backend(query)
-    query_scope = _scope(query) if ranking_policy.version == 2 else _Scope()
+    backends = _query_backends(query)
+    query_backend = next(iter(backends)) if len(backends) == 1 else None
+    query_scope = ranking_scope.Scope()
+    if ranking_policy.version == 2:
+        query_scope = ranking_scope.cues(
+            query,
+            device=bool(ranking_policy.weights.get("architecture_mismatch_weight"))
+            and backends <= {"cuda"},
+        )
     query_tokens, applied = expand(query)
     scored = []
     for index, document in enumerate(corpus.documents):
