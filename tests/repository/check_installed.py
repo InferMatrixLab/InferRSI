@@ -336,6 +336,7 @@ def check_legacy_knowledge(checkout):
     )
     mlx_ref = "package:inferrsi.common.skills.lazy_evaluation_stream_lifetimes"
     bundle = reader.read(mlx_ref)
+    assert reader.read(mlx_ref, revision=bundle.revision).metadata["backend"] == "mlx"
     assert reader.resource(
         mlx_ref, mlx_document, revision=bundle.revision,
     ) == resource(mlx_document).read_bytes()

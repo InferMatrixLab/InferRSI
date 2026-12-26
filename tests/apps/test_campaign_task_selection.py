@@ -131,17 +131,26 @@ def test_unscoped_campaign_routes_to_methods_without_exposing_whole_records(tmp_
     assert other["items"][0]["material_ref"].endswith(".skills.ascend_video_diffusion_optimization")
 
 
-def test_campaign_scopes_mlx_skills_by_default_and_explicit_backend(tmp_path):
-    create_campaign(tmp_path, "target", backend="cuda")
+@pytest.mark.parametrize(("default", "override", "expected"), [
+    ("cuda", None, "cuda"), ("ascend", None, "ascend"),
+    ("mlx", None, "mlx"), (None, None, None),
+    ("cuda", "mlx", "mlx"), ("mlx", "cuda", "cuda"),
+])
+def test_campaign_scopes_mlx_skills_by_default_and_explicit_backend(
+    tmp_path, default, override, expected,
+):
+    create_campaign(tmp_path, "target", backend=default)
     query = "vllm LLM decode kv cache lifecycle generation"
     published = "package:inferrsi.common.skills.generation_cache_lifecycle"
-    cuda, captured = _scoped(tmp_path, query, "--limit", "10")
-    assert captured["request"]["backend"] == "cuda"
-    assert cuda["items"] and all(hit["material_ref"] != published for hit in cuda["items"])
-    mlx, override = _scoped(tmp_path, query, "--backend", "mlx", "--limit", "10")
-    assert override["request"]["backend"] == "mlx"
-    hit = next(item for item in mlx["items"] if item["material_ref"] == published)
-    assert KnowledgeReader().read(published, revision=hit["revision"]).metadata["backend"] == "mlx"
+    scope = ["--backend", override] if override else []
+    found, captured = _scoped(tmp_path, query, "--limit", "10", *scope)
+    assert captured["request"].get("backend") == expected
+    assert found["items"]
+    hits = {hit["material_ref"]: hit for hit in found["items"]}
+    assert (published in hits) == (expected in (None, "mlx"))
+    if published in hits:
+        bundle = KnowledgeReader().read(published, revision=hits[published]["revision"])
+        assert bundle.metadata["backend"] == "mlx"
 
 
 def test_campaign_backend_routes_to_repository_evidence_and_can_be_overridden(tmp_path, legacy_cli):
