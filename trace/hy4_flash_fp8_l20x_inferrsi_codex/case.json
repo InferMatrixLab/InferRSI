@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "case_id": "hy4_flash_fp8_l20x_inferrsi_codex",
+  "name": "Hy4-Flash-FP8 · 4×L20X · InferRSI + Codex (Arm C)",
+  "kind": "exploratory",
+  "entrypoint": "README.md",
+  "artifacts": [
+    "case_trace.json"
+  ]
+}
