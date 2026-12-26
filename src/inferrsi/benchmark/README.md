@@ -22,6 +22,9 @@ delivers Knowledge context where the workflow calls for it.
   of native tools and optional knowledge lookup. It accepts recorded observations only.
 - [`metrics.py`](metrics.py) reads and validates trial metrics. Task packages
   supply their own workload semantics and correctness rules.
+- [`validators/numerical_ruler.py`](validators/numerical_ruler.py) checks candidate
+  operator or layer tensors against a high-precision ruler, a same-class reference,
+  and the output-dtype rounding floor under frozen multipliers.
 - [`validators/ranking.py`](validators/ranking.py) compares top-K recommendation lists
   on fully run test splits with a frozen reference. The campaign plan gives each split
   one gating metric and a relative loss bound, and no split may lose more than its bound.

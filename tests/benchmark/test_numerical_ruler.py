@@ -1,0 +1,1205 @@
+import json
+import math
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from inferrsi.benchmark.artifacts import atomic_write_json, sha256
+from inferrsi.benchmark.validators.numerical_ruler import (
+    METRICS,
+    MetamorphicRule,
+    NumericalRulerGate,
+    TensorArtifact,
+    TensorContract,
+    _quantile_abs,
+    _round_to_dtype,
+    compare_tensors,
+    load_tensor,
+    measure_sample,
+    summarize,
+)
+from inferrsi.harness.evaluator import inspect_project_step
+
+CONTRACT = TensorContract(dtype="bfloat16", ndim=2, nan_policy="forbid")
+CONTROL = {"core_precision": "bf16", "shape_case": "m65_n128_k256", "backend": "cpu"}
+MULTIPLIERS = {name: 2.0 for name in METRICS}
+GATE = NumericalRulerGate(
+    matched_controls=("core_precision", "shape_case", "backend"),
+    multipliers=MULTIPLIERS,
+    bias_sigma=4.0,
+    aggregate_budget_limit=1.0,
+)
+DATASET = "numerical-ruler-fixture-v1"
+
+HARNESS_SETTINGS = {
+    "quality key only": {"quality_key": "passed", "metric_key": "unused"},
+    "frozen benchmark": {
+        "quality_key": "passed",
+        "metric_key": "unused",
+        "quality_benchmark": DATASET,
+    },
+    "frozen benchmark and bound": {
+        "quality_key": "passed",
+        "metric_key": "unused",
+        "quality_benchmark": DATASET,
+        "quality_bound": {
+            "metric": "passed",
+            "comparator": "equal",
+            "limit": 1,
+            "unit": "boolean",
+        },
+    },
+}
+
+
+def _measured_record(sample_id: str, ratio: float = 0.5, **overrides) -> dict:
+    metrics = {name: ratio for name in METRICS}
+    metrics.update(overrides)
+    return {
+        "id": sample_id,
+        "status": "MEASURED",
+        "reasons": [],
+        "metrics": metrics,
+        "artifacts": {
+            "ruler": {"dtype": "float64", "shape": [4, 8], "sha256": "a" * 64},
+            "precision_ref": {"dtype": "bfloat16", "shape": [4, 8], "sha256": "b" * 64},
+            "candidate": {"dtype": "bfloat16", "shape": [4, 8], "sha256": "c" * 64},
+        },
+    }
+
+
+def _missing_record(sample_id: str) -> dict:
+    return {"id": sample_id, "status": "INCONCLUSIVE", "reasons": ["ruler_missing"]}
+
+
+def _retained_for(records: list[dict]) -> dict[str, str]:
+    retained: dict[str, str] = {}
+    for rec in records:
+        sid = rec["id"]
+        for role, meta in (rec.get("artifacts") or {}).items():
+            if role == "metamorphic":
+                for rule_name, rule_meta in meta.items():
+                    rel = rule_meta.get("retained_path") or f"tensors/{sid}_meta_{rule_name}.pt"
+                    rule_meta["retained_path"] = rel
+                    retained[rel] = rule_meta["sha256"]
+            else:
+                rel = meta.get("retained_path") or f"tensors/{sid}_{role}.pt"
+                meta["retained_path"] = rel
+                retained[rel] = meta["sha256"]
+    return retained
+
+
+def _inspect_harness(tmp_path, report: dict, settings: dict) -> dict:
+    result = tmp_path / "execution" / "quality-candidate" / "result.json"
+    result.parent.mkdir(parents=True, exist_ok=True)
+    result.write_text(json.dumps(report, allow_nan=False), encoding="utf-8")
+    return inspect_project_step(
+        tmp_path,
+        settings,
+        {"id": "quality-candidate", "phase": "quality", "side": "candidate"},
+        {"status": "completed"},
+    )
+
+
+def test_module_imports_without_loading_torch():
+    root = Path(__file__).resolve().parents[2]
+    env = {**os.environ, "PYTHONPATH": str(root / "src")}
+    code = (
+        "import sys; "
+        "import inferrsi.benchmark.validators; "
+        "import inferrsi.benchmark.validators.numerical_ruler; "
+        "assert 'torch' not in sys.modules; "
+        "assert 'numpy' not in sys.modules"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert completed.returncode == 0
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"matched_controls": ()},
+        {"matched_controls": ["core_precision"]},
+        {"matched_controls": ({"bad": 1},)},
+        {"matched_controls": ("core_precision", "core_precision")},
+        {"multipliers": {"max_abs": 2.0}},
+        {"multipliers": {**MULTIPLIERS, "max_abs": 0.0}},
+        {"multipliers": {**MULTIPLIERS, "eta_fro": -1.0}},
+        {"multipliers": {**MULTIPLIERS, "p999_abs": float("inf")}},
+        {"multipliers": {**MULTIPLIERS, "signed_bias": True}},
+        {"bias_sigma": 0.0},
+        {"bias_sigma": False},
+        {"aggregate_budget_limit": -0.5},
+        {"aggregate_budget_limit": float("nan")},
+        {
+            "metamorphic_rules": (
+                MetamorphicRule("dup", 2.0, 0),
+                MetamorphicRule("dup", 0.5, 0),
+            )
+        },
+    ],
+)
+def test_gate_requires_explicit_positive_finite_parameters(change):
+    fields = {
+        "matched_controls": GATE.matched_controls,
+        "multipliers": MULTIPLIERS,
+        "bias_sigma": 4.0,
+        "aggregate_budget_limit": 1.0,
+        **change,
+    }
+    with pytest.raises(ValueError):
+        NumericalRulerGate(**fields)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"dtype": "int8", "ndim": 2},
+        {"dtype": "bfloat16"},
+        {"dtype": "bfloat16", "shape": ()},
+        {"dtype": "bfloat16", "shape": (0, 8)},
+        {"dtype": "bfloat16", "shape": (True, 8)},
+        {"dtype": "bfloat16", "shape": (4, 8), "ndim": 3},
+        {"dtype": "bfloat16", "ndim": 2, "nan_policy": "ignore"},
+    ],
+)
+def test_tensor_contract_rejects_invalid_declarations(fields):
+    with pytest.raises(ValueError):
+        TensorContract(**fields)
+
+
+@pytest.mark.parametrize(
+    "name, factor, ulps",
+    [
+        ("", 2.0, 0),
+        ("non_pow2", 3.0, 0),
+        ("zero", 0.0, 0),
+        ("neg", -2.0, 0),
+        ("bool_ulp", 2.0, True),
+        ("neg_ulp", 2.0, -1),
+    ],
+)
+def test_metamorphic_rule_requires_power_of_two_factor_and_nonnegative_int_ulps(
+    name, factor, ulps
+):
+    with pytest.raises(ValueError):
+        MetamorphicRule(name, factor, ulps)
+
+
+def test_gate_and_artifact_snapshot_inputs_against_later_mutation():
+    torch = pytest.importorskip("torch")
+    mult = dict(MULTIPLIERS)
+    rules = [MetamorphicRule("scale2", 2.0, 0)]
+    gate = NumericalRulerGate(("core_precision",), mult, 4.0, 0.9, rules)
+    before = summarize([_measured_record("a", ratio=0.95)], CONTRACT, gate, dataset=DATASET)
+    mult["max_abs"] = 100.0
+    rules.clear()
+    after = summarize([_measured_record("a", ratio=0.95)], CONTRACT, gate, dataset=DATASET)
+    assert before == after and after["verdict"] == "FAIL"
+    assert len(gate.metamorphic_rules) == 1
+    with pytest.raises(TypeError):
+        gate.multipliers["max_abs"] = 10.0
+
+    ctrl = dict(CONTROL)
+    art = TensorArtifact(torch.ones((4, 8), dtype=torch.bfloat16), ctrl)
+    ctrl["core_precision"] = "fp8"
+    assert art.control["core_precision"] == "bf16"
+    with pytest.raises(TypeError):
+        art.control["core_precision"] = "fp8"
+
+
+def test_legal_tiled_accumulation_order_passes_while_core_downgrade_fails():
+    torch = pytest.importorskip("torch")
+    gen = torch.Generator().manual_seed(2026)
+    a = torch.randn((65, 256), generator=gen, dtype=torch.bfloat16)
+    b = torch.randn((256, 128), generator=gen, dtype=torch.bfloat16)
+
+    ruler_t = a.double() @ b.double()
+    ref_t = (a.float() @ b.float()).to(torch.bfloat16)
+
+    acc = torch.zeros((65, 128), dtype=torch.float32)
+    for k0 in range(0, 256, 64):
+        acc = acc + a[:, k0 : k0 + 64].float() @ b[k0 : k0 + 64, :].float()
+    tiled_cand = acc.to(torch.bfloat16)
+
+    ruler = TensorArtifact(ruler_t, CONTROL)
+    ref = TensorArtifact(ref_t, CONTROL)
+    good = TensorArtifact(tiled_cand, CONTROL)
+
+    res_good = measure_sample("tiled_bf16", ruler, ref, good, CONTRACT, GATE)
+    report_good = summarize(
+        [res_good],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+        retained_evidence=_retained_for([res_good]),
+    )
+    assert report_good["verdict"] == "PASS" and report_good["passed"] is True
+    assert json.loads(json.dumps(report_good, allow_nan=False))["verdict"] == "PASS"
+
+    def fake_fp8_quant(x):
+        xf = x.float()
+        exp = torch.floor(torch.log2(xf.abs().clamp_min(1e-12)))
+        step = torch.pow(2.0, exp - 3)
+        return (torch.round(xf / step) * step).to(torch.bfloat16)
+
+    downgraded = (fake_fp8_quant(a).float() @ fake_fp8_quant(b).float()).to(torch.bfloat16)
+    bad = TensorArtifact(downgraded, CONTROL)
+    res_bad = measure_sample("downgraded_fp8", ruler, ref, bad, CONTRACT, GATE)
+    report_bad = summarize([res_bad], CONTRACT, GATE, dataset=DATASET)
+    assert report_bad["verdict"] == "FAIL" and report_bad["passed"] is False
+    assert any("budget_ratio" in r for r in report_bad["reasons"])
+
+
+def test_round_toward_zero_truncation_is_caught_by_signed_bias():
+    torch = pytest.importorskip("torch")
+    gen = torch.Generator().manual_seed(7)
+    ruler_t = (torch.rand((128, 256), generator=gen, dtype=torch.float64) + 2.0)
+    ref_t = ruler_t.to(torch.float32).to(torch.bfloat16)
+    bits = ruler_t.to(torch.float32).view(torch.int32) & (-65536)
+    rz_cand_t = bits.view(torch.float32).to(torch.bfloat16)
+
+    res = measure_sample(
+        "rz_trunc",
+        TensorArtifact(ruler_t, CONTROL),
+        TensorArtifact(ref_t, CONTROL),
+        TensorArtifact(rz_cand_t, CONTROL),
+        CONTRACT,
+        GATE,
+    )
+    report = summarize([res], CONTRACT, GATE, dataset=DATASET)
+    assert report["verdict"] == "FAIL"
+    assert any("signed_bias" in r for r in report["reasons"])
+
+
+def test_missing_prescale_underflow_is_caught_by_norm_ratio():
+    torch = pytest.importorskip("torch")
+    ruler_t = torch.full((64, 512), 2.0**-11, dtype=torch.float64)
+    ruler_t[:, 0] = 0.02
+    ref_t = ruler_t.to(torch.bfloat16)
+    collapsed_t = ref_t.clone()
+    collapsed_t[:, 1:] = 0.0
+
+    res = measure_sample(
+        "norm_collapse",
+        TensorArtifact(ruler_t, CONTROL),
+        TensorArtifact(ref_t, CONTROL),
+        TensorArtifact(collapsed_t, CONTROL),
+        CONTRACT,
+        GATE,
+    )
+    report = summarize([res], CONTRACT, GATE, dataset=DATASET)
+    assert report["verdict"] == "FAIL"
+    assert any("norm_ratio" in r for r in report["reasons"])
+
+
+def test_overflowing_bar_is_inconclusive_and_strict_json_safe():
+    torch = pytest.importorskip("torch")
+    fp64_contract = TensorContract(dtype="float64", ndim=2, nan_policy="forbid")
+    wide_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={name: 1e200 for name in METRICS},
+        bias_sigma=4.0,
+        aggregate_budget_limit=1.0,
+    )
+    ruler = TensorArtifact(torch.tensor([[0.0, 1.0]], dtype=torch.float64), CONTROL)
+    ref = TensorArtifact(torch.tensor([[1e200, 1.0]], dtype=torch.float64), CONTROL)
+    cand = TensorArtifact(torch.tensor([[5e199, 1.0]], dtype=torch.float64), CONTROL)
+
+    res = measure_sample("bar_overflow", ruler, ref, cand, fp64_contract, wide_gate)
+    assert res["status"] == "INCONCLUSIVE"
+    assert all(r.startswith("nonfinite_tolerance_bar:") for r in res["reasons"])
+    rep = summarize([res], fp64_contract, wide_gate, dataset=DATASET)
+    assert rep["verdict"] == "INCONCLUSIVE" and rep["passed"] is None
+    assert json.loads(json.dumps(rep, allow_nan=False))["verdict"] == "INCONCLUSIVE"
+
+    cand_blowup = TensorArtifact(torch.tensor([[1e200, -1e200]], dtype=torch.float64), CONTROL)
+    res_fail = measure_sample("cand_overflow", ruler, ruler, cand_blowup, fp64_contract, GATE)
+    assert res_fail["status"] == "FAIL"
+    rep_fail = summarize([res_fail], fp64_contract, GATE, dataset=DATASET)
+    assert json.loads(json.dumps(rep_fail, allow_nan=False))["verdict"] == "FAIL"
+
+
+def test_dual_mode_nan_and_padded_tail_isolation():
+    torch = pytest.importorskip("torch")
+    prop_contract = TensorContract(dtype="float32", ndim=2, nan_policy="propagate")
+    ruler_t = torch.ones((16, 8), dtype=torch.float64)
+    ruler_t[2, 3] = float("nan")
+    ref_t = ruler_t.to(torch.float32)
+    cand_ok = ref_t.clone()
+    cand_ok[12:, :] = float("nan")
+
+    r_art = TensorArtifact(ruler_t, CONTROL, valid_tokens=12, padding_dim=0)
+    p_art = TensorArtifact(ref_t, CONTROL, valid_tokens=12, padding_dim=0)
+    c_ok = TensorArtifact(cand_ok, CONTROL, valid_tokens=12, padding_dim=0)
+    res_isolated = measure_sample("isolated", r_art, p_art, c_ok, prop_contract, GATE)
+    rep_ok = summarize(
+        [res_isolated],
+        prop_contract,
+        GATE,
+        dataset=DATASET,
+        retained_evidence=_retained_for([res_isolated]),
+    )
+    assert rep_ok["verdict"] == "PASS"
+
+    cand_swallow = cand_ok.clone()
+    cand_swallow[2, 3] = 0.0
+    res_swallow = measure_sample(
+        "swallowed",
+        r_art,
+        p_art,
+        TensorArtifact(cand_swallow, CONTROL, valid_tokens=12, padding_dim=0),
+        prop_contract,
+        GATE,
+    )
+    assert res_swallow["status"] == "FAIL"
+    assert res_swallow["reasons"][0].startswith("candidate_nan_swallowed")
+
+    cand_leak = cand_ok.clone()
+    cand_leak[11, 0] = float("nan")
+    res_leak = measure_sample(
+        "leaked",
+        r_art,
+        p_art,
+        TensorArtifact(cand_leak, CONTROL, valid_tokens=12, padding_dim=0),
+        prop_contract,
+        GATE,
+    )
+    assert res_leak["status"] == "FAIL"
+    assert res_leak["reasons"][0].startswith("candidate_nan_contamination")
+
+    forbid_contract = TensorContract(dtype="float32", ndim=2, nan_policy="forbid")
+    both_bad = measure_sample(
+        "forbid_both_nonfinite",
+        r_art,
+        p_art,
+        TensorArtifact(cand_leak, CONTROL, valid_tokens=12, padding_dim=0),
+        forbid_contract,
+        GATE,
+    )
+    assert both_bad["status"] == "FAIL"
+    assert both_bad["reasons"] == ["candidate_nonfinite: 2 non-finite active elements"]
+
+    bad_ctrl = {**CONTROL, "backend": "cuda"}
+    cand_vs_bad_ref = measure_sample(
+        "forbid_cand_nan_with_bad_ref_control",
+        TensorArtifact(ruler_t, bad_ctrl, valid_tokens=12, padding_dim=0),
+        p_art,
+        TensorArtifact(cand_leak, CONTROL, valid_tokens=12, padding_dim=0),
+        forbid_contract,
+        GATE,
+    )
+    assert cand_vs_bad_ref["status"] == "FAIL"
+    assert cand_vs_bad_ref["reasons"] == ["candidate_nonfinite: 2 non-finite active elements"]
+
+    finite_cand = torch.ones((16, 8), dtype=torch.float32)
+    finite_cand[12:, :] = float("nan")
+    ref_only_bad = measure_sample(
+        "forbid_ref_only_nonfinite",
+        r_art,
+        p_art,
+        TensorArtifact(finite_cand, CONTROL, valid_tokens=12, padding_dim=0),
+        forbid_contract,
+        GATE,
+    )
+    assert ref_only_bad["status"] == "INCONCLUSIVE"
+    assert ref_only_bad["reasons"] == ["nonfinite_ruler", "nonfinite_precision_ref"]
+
+
+def test_propagate_infinity_respects_format_infinity_capability():
+    torch = pytest.importorskip("torch")
+    if not hasattr(torch, "float8_e5m2fnuz") or not hasattr(torch, "float8_e5m2"):
+        pytest.skip("PyTorch build lacks float8_e5m2 / float8_e5m2fnuz")
+
+    ruler = torch.tensor([[1.0, float("inf"), -2.0, float("-inf")]], dtype=torch.float32)
+
+    fnuz_contract = TensorContract(dtype="float8_e5m2fnuz", ndim=2, nan_policy="propagate")
+    ref_fnuz = ruler.to(torch.float8_e5m2fnuz)
+    cand_fnuz = ref_fnuz.clone()
+    fnuz_res = measure_sample(
+        "fnuz_inf",
+        TensorArtifact(ruler, CONTROL),
+        TensorArtifact(ref_fnuz, CONTROL),
+        TensorArtifact(cand_fnuz, CONTROL),
+        fnuz_contract,
+        GATE,
+    )
+    assert (
+        summarize(
+            [fnuz_res],
+            fnuz_contract,
+            GATE,
+            dataset=DATASET,
+            retained_evidence=_retained_for([fnuz_res]),
+        )["verdict"]
+        == "PASS"
+    )
+
+    e5m2_contract = TensorContract(dtype="float8_e5m2", ndim=2, nan_policy="propagate")
+    ref_e5m2 = ruler.to(torch.float8_e5m2)
+    cand_flipped = torch.tensor(
+        [[1.0, float("-inf"), -2.0, float("-inf")]], dtype=torch.float32
+    ).to(torch.float8_e5m2)
+    e5m2_bad = measure_sample(
+        "e5m2_flipped_inf",
+        TensorArtifact(ruler, CONTROL),
+        TensorArtifact(ref_e5m2, CONTROL),
+        TensorArtifact(cand_flipped, CONTROL),
+        e5m2_contract,
+        GATE,
+    )
+    assert e5m2_bad["status"] == "FAIL"
+    assert e5m2_bad["reasons"][0].startswith("candidate_inf_mismatch")
+
+
+def test_zero_ulp_power_of_two_metamorphic_rule_catches_double_scaling():
+    torch = pytest.importorskip("torch")
+    rule = MetamorphicRule("qk_descale_reciprocal", output_factor=1.0, max_ulps=0)
+    meta_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers=MULTIPLIERS,
+        bias_sigma=4.0,
+        aggregate_budget_limit=1.0,
+        metamorphic_rules=(rule,),
+    )
+    ruler_t = torch.linspace(-1.5, 1.5, 64, dtype=torch.float64).reshape(8, 8)
+    ref_t = ruler_t.to(torch.bfloat16)
+    cand_t = ref_t.clone()
+
+    ok = measure_sample(
+        "invariant_ok",
+        TensorArtifact(ruler_t, CONTROL),
+        TensorArtifact(ref_t, CONTROL),
+        TensorArtifact(cand_t, CONTROL),
+        CONTRACT,
+        meta_gate,
+        metamorphic={"qk_descale_reciprocal": TensorArtifact(cand_t.clone(), CONTROL)},
+    )
+    assert (
+        summarize(
+            [ok],
+            CONTRACT,
+            meta_gate,
+            dataset=DATASET,
+            retained_evidence=_retained_for([ok]),
+        )["verdict"]
+        == "PASS"
+    )
+
+    broken_scaled = (cand_t.float() * 1.015625).to(torch.bfloat16)
+    bad = measure_sample(
+        "double_scaled",
+        TensorArtifact(ruler_t, CONTROL),
+        TensorArtifact(ref_t, CONTROL),
+        TensorArtifact(cand_t, CONTROL),
+        CONTRACT,
+        meta_gate,
+        metamorphic={"qk_descale_reciprocal": TensorArtifact(broken_scaled, CONTROL)},
+    )
+    assert bad["status"] == "FAIL"
+    assert bad["reasons"][0].startswith("metamorphic_violation[qk_descale_reciprocal]")
+
+    fp64_contract = TensorContract(dtype="float64", shape=(1, 1), nan_policy="forbid")
+    one_ulp_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers=MULTIPLIERS,
+        bias_sigma=4.0,
+        aggregate_budget_limit=1.0,
+        metamorphic_rules=(MetamorphicRule("unit_pow2", output_factor=1.0, max_ulps=1),),
+    )
+    x = math.nextafter(1024.0, 0.0)
+    one_below = math.nextafter(x, 0.0)
+    two_below = math.nextafter(one_below, 0.0)
+    base_art = TensorArtifact(torch.tensor([[x]], dtype=torch.float64), CONTROL)
+
+    one_step_res = measure_sample(
+        "one_ulp_below_pow2",
+        base_art,
+        base_art,
+        base_art,
+        fp64_contract,
+        one_ulp_gate,
+        metamorphic={
+            "unit_pow2": TensorArtifact(torch.tensor([[one_below]], dtype=torch.float64), CONTROL)
+        },
+    )
+    assert one_step_res["status"] == "MEASURED"
+    assert one_step_res["diagnostics"]["metamorphic"]["unit_pow2"]["worst_ulp"] == 1.0
+
+    two_step_res = measure_sample(
+        "two_ulp_below_pow2",
+        base_art,
+        base_art,
+        base_art,
+        fp64_contract,
+        one_ulp_gate,
+        metamorphic={
+            "unit_pow2": TensorArtifact(torch.tensor([[two_below]], dtype=torch.float64), CONTROL)
+        },
+    )
+    assert two_step_res["status"] == "FAIL"
+    assert "worst 2 ULP" in two_step_res["reasons"][0]
+
+
+def test_large_quantile_subsample_and_even_median_json_safety():
+    torch = pytest.importorskip("torch")
+    large = torch.zeros((1 << 24) + 4, dtype=torch.float64)
+    assert _quantile_abs(torch, large, 0.999) == 0.0
+    large[-1] = 7.5
+    assert _quantile_abs(torch, large, 1.0) == 7.5
+
+    fp32_contract = TensorContract(dtype="float32", shape=(1,), nan_policy="forbid")
+    tiny_mult_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={name: 1e-308 for name in METRICS},
+        bias_sigma=4.0,
+        aggregate_budget_limit=1.0,
+    )
+    r_one = TensorArtifact(torch.tensor([1.0], dtype=torch.float64), CONTROL)
+    c_two = TensorArtifact(torch.tensor([2.0], dtype=torch.float32), CONTROL)
+    s1 = measure_sample("even_m1", r_one, c_two, c_two, fp32_contract, tiny_mult_gate)
+    s2 = measure_sample("even_m2", r_one, c_two, c_two, fp32_contract, tiny_mult_gate)
+    even_rep = summarize([s1, s2], fp32_contract, tiny_mult_gate, dataset=DATASET)
+    assert even_rep["verdict"] == "FAIL"
+    assert all(math.isfinite(v) for v in even_rep["aggregate"]["median"].values())
+    assert json.loads(json.dumps(even_rep, allow_nan=False))["verdict"] == "FAIL"
+
+
+def test_fp8_single_rounding_zero_norm_scaling_and_propagate_precedence(tmp_path):
+    torch = pytest.importorskip("torch")
+    if hasattr(torch, "float8_e4m3fn"):
+        below_mid = 1.0625 - 2.0**-52
+        exact_tie = 1.0625
+        above_mid = 1.0625 + 2.0**-25
+        odd_tie = 1.1875
+        pts = torch.tensor(
+            [below_mid, exact_tie, above_mid, odd_tie, 1000.0, -1000.0], dtype=torch.float64
+        )
+        assert _round_to_dtype(torch, pts, "float8_e4m3fn").tolist() == [
+            1.0,
+            1.0,
+            1.125,
+            1.25,
+            448.0,
+            -448.0,
+        ]
+        fp8_contract = TensorContract(dtype="float8_e4m3fn", shape=(3,), nan_policy="forbid")
+        unit_gate = NumericalRulerGate(
+            matched_controls=GATE.matched_controls,
+            multipliers={name: 1.0 for name in METRICS},
+            bias_sigma=1.0,
+            aggregate_budget_limit=1.0,
+        )
+        r_fp8 = TensorArtifact(
+            torch.tensor([above_mid, 1.0, above_mid], dtype=torch.float64), CONTROL
+        )
+        ref_fp8 = TensorArtifact(
+            torch.tensor([1.125, 1.0, 1.125], dtype=torch.float32).to(torch.float8_e4m3fn),
+            CONTROL,
+        )
+        cand_fp8 = TensorArtifact(
+            torch.tensor([1.0, 1.125, 1.0], dtype=torch.float32).to(torch.float8_e4m3fn),
+            CONTROL,
+        )
+        fp8_res = measure_sample(
+            "fp8_single_round", r_fp8, ref_fp8, cand_fp8, fp8_contract, unit_gate
+        )
+        fp8_rep = summarize(
+            [fp8_res],
+            fp8_contract,
+            unit_gate,
+            dataset=DATASET,
+            retained_evidence=_retained_for([fp8_res]),
+        )
+        assert fp8_rep["verdict"] == "FAIL" and fp8_rep["passed"] is False
+
+    fp64_vec = TensorContract(dtype="float64", shape=(2,), nan_policy="forbid")
+    tight_unit_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={name: 1.0 for name in METRICS},
+        bias_sigma=1.0,
+        aggregate_budget_limit=0.25,
+    )
+    for vec in ([0.0, 0.0], [1e-200, 1e-200]):
+        art = TensorArtifact(torch.tensor(vec, dtype=torch.float64), CONTROL)
+        exact_res = measure_sample("exact_vec", art, art, art, fp64_vec, tight_unit_gate)
+        exact_rep = summarize(
+            [exact_res],
+            fp64_vec,
+            tight_unit_gate,
+            dataset=DATASET,
+            retained_evidence=_retained_for([exact_res]),
+        )
+        assert exact_rep["verdict"] == "PASS" and exact_rep["passed"] is True
+        assert exact_res["metrics"]["norm_ratio"] == 0.0
+
+    z_art = TensorArtifact(torch.tensor([0.0, 0.0], dtype=torch.float64), CONTROL)
+    nz_art = TensorArtifact(torch.tensor([1e-5, 0.0], dtype=torch.float64), CONTROL)
+    tiny_art = TensorArtifact(torch.tensor([1e-200, 1e-200], dtype=torch.float64), CONTROL)
+    nonzero_vs_zero = measure_sample("nz_vs_zero", z_art, z_art, nz_art, fp64_vec, tight_unit_gate)
+    assert nonzero_vs_zero["status"] == "FAIL"
+    tiny_collapse = measure_sample(
+        "tiny_collapse", tiny_art, tiny_art, z_art, fp64_vec, tight_unit_gate
+    )
+    assert (
+        summarize([tiny_collapse], fp64_vec, tight_unit_gate, dataset=DATASET)["verdict"] == "FAIL"
+    )
+
+    prop_1d = TensorContract(dtype="float32", shape=(1,), nan_policy="propagate")
+    r_fin = TensorArtifact(torch.tensor([1.0], dtype=torch.float64), CONTROL)
+    p_bad_ctrl = TensorArtifact(
+        torch.tensor([1.0], dtype=torch.float32), {**CONTROL, "backend": "cuda"}
+    )
+    c_nan = TensorArtifact(torch.tensor([float("nan")], dtype=torch.float32), CONTROL)
+    ms_prop = measure_sample("prop_bad_ref_ctrl", r_fin, p_bad_ctrl, c_nan, prop_1d, GATE)
+    assert ms_prop["status"] == "FAIL"
+    assert ms_prop["reasons"] == [
+        "candidate_nan_contamination: 1 finite active elements became NaN/Inf"
+    ]
+
+    r_pt = tmp_path / "prop_ruler.pt"
+    c_pt = tmp_path / "prop_cand.pt"
+    torch.save(torch.tensor([1.0], dtype=torch.float64), r_pt)
+    torch.save(torch.tensor([float("nan")], dtype=torch.float32), c_pt)
+    r_sha = sha256(r_pt)
+    missing_ref_rep = compare_tensors(
+        [
+            {
+                "id": "missing_ref",
+                "ruler": {"path": r_pt, "control": CONTROL, "sha256": r_sha},
+                "precision_ref": {
+                    "path": tmp_path / "absent_ref.pt",
+                    "control": CONTROL,
+                    "sha256": r_sha,
+                },
+                "candidate": {"path": c_pt, "control": CONTROL},
+            },
+            {
+                "id": "missing_scale",
+                "ruler": {"path": r_pt, "control": CONTROL, "sha256": r_sha},
+                "precision_ref": {
+                    "path": tmp_path / "absent_ref2.pt",
+                    "control": CONTROL,
+                    "sha256": r_sha,
+                },
+                "scale": {
+                    "path": tmp_path / "absent_scale.pt",
+                    "control": CONTROL,
+                    "sha256": r_sha,
+                },
+                "candidate": {"path": c_pt, "control": CONTROL},
+            },
+            {
+                "id": "missing_ruler",
+                "ruler": {
+                    "path": tmp_path / "absent_ruler.pt",
+                    "control": CONTROL,
+                    "sha256": r_sha,
+                },
+                "precision_ref": {
+                    "path": tmp_path / "absent_ref3.pt",
+                    "control": CONTROL,
+                    "sha256": r_sha,
+                },
+                "candidate": {"path": c_pt, "control": CONTROL},
+            },
+        ],
+        prop_1d,
+        GATE,
+        dataset=DATASET,
+    )
+    by_id = {s["id"]: (s["status"], s["reasons"]) for s in missing_ref_rep["samples"]}
+    assert by_id["missing_ref"] == (
+        "FAIL",
+        ["candidate_nan_contamination: 1 finite active elements became NaN/Inf"],
+    )
+    assert by_id["missing_scale"] == (
+        "FAIL",
+        ["candidate_nan_contamination: 1 finite active elements became NaN/Inf"],
+    )
+    assert by_id["missing_ruler"][0] == "INCONCLUSIVE"
+    assert missing_ref_rep["verdict"] == "FAIL"
+
+
+def test_aggregate_limit_and_harness_quality_step_mapping(tmp_path):
+    tight_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers=MULTIPLIERS,
+        bias_sigma=4.0,
+        aggregate_budget_limit=0.85,
+    )
+    agg_fail = summarize(
+        [_measured_record(name, ratio=0.95) for name in ("s1", "s2", "s3")],
+        CONTRACT,
+        tight_gate,
+        dataset=DATASET,
+    )
+    assert [s["status"] for s in agg_fail["samples"]] == ["PASS", "PASS", "PASS"]
+    assert agg_fail["verdict"] == "FAIL" and agg_fail["passed"] is False
+    assert agg_fail["reasons"][0].startswith("aggregate: ")
+
+    mixed_agg_fail = summarize(
+        [_measured_record("s1", ratio=0.95), _missing_record("missing")],
+        CONTRACT,
+        tight_gate,
+        dataset=DATASET,
+    )
+    assert [s["status"] for s in mixed_agg_fail["samples"]] == ["PASS", "INCONCLUSIVE"]
+    assert mixed_agg_fail["aggregate"]["median"]["max_abs"] == 0.95
+    assert mixed_agg_fail["verdict"] == "FAIL" and mixed_agg_fail["passed"] is False
+    assert any(r.startswith("aggregate: ") for r in mixed_agg_fail["reasons"])
+
+    mixed_agg_inc = summarize(
+        [_measured_record("s1", ratio=0.5), _missing_record("missing")],
+        CONTRACT,
+        tight_gate,
+        dataset=DATASET,
+    )
+    assert mixed_agg_inc["aggregate"]["violations"] == []
+    assert mixed_agg_inc["verdict"] == "INCONCLUSIVE" and mixed_agg_inc["passed"] is None
+
+    mixed = summarize(
+        [_measured_record("bad", max_abs=1.4), _missing_record("missing")],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+    )
+    assert mixed["verdict"] == "FAIL" and mixed["passed"] is False
+
+    even_huge = summarize(
+        [_measured_record("h1", ratio=1e308), _measured_record("h2", ratio=1e308)],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+    )
+    assert even_huge["verdict"] == "FAIL"
+    assert even_huge["aggregate"]["median"]["max_abs"] == 1e308
+    assert json.loads(json.dumps(even_huge, allow_nan=False))["verdict"] == "FAIL"
+
+    step_dir = tmp_path / "execution" / "quality-candidate" / "tensors"
+    step_dir.mkdir(parents=True)
+    ok_files = {}
+    for role, payload in (
+        ("ruler", b"ok-ruler"),
+        ("precision_ref", b"ok-ref"),
+        ("candidate", b"ok-cand"),
+    ):
+        fpath = step_dir / f"ok_{role}.pt"
+        fpath.write_bytes(payload)
+        ok_files[role] = sha256(fpath)
+    ok_rec = {
+        **_measured_record("ok", 0.4),
+        "artifacts": {
+            "ruler": {"dtype": "float64", "shape": [4, 8], "sha256": ok_files["ruler"]},
+            "precision_ref": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": ok_files["precision_ref"],
+            },
+            "candidate": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": ok_files["candidate"],
+            },
+        },
+    }
+
+    for settings in HARNESS_SETTINGS.values():
+        pass_rep = summarize(
+            [ok_rec],
+            CONTRACT,
+            GATE,
+            dataset=DATASET,
+            retained_evidence=_retained_for([ok_rec]),
+        )
+        unretained_rep = summarize([ok_rec], CONTRACT, GATE, dataset=DATASET)
+        assert unretained_rep["verdict"] == "INCONCLUSIVE" and unretained_rep["passed"] is None
+        assert unretained_rep["reasons"] == ["missing_or_incomplete_retained_evidence"]
+        fail_rep = summarize([_measured_record("bad", 1.3)], CONTRACT, GATE, dataset=DATASET)
+        inc_rep = summarize([_missing_record("gap")], CONTRACT, GATE, dataset=DATASET)
+        assert _inspect_harness(tmp_path, pass_rep, settings)["status"] == "completed"
+        unretained_harness = _inspect_harness(tmp_path, unretained_rep, settings)
+        assert unretained_harness["status"] == "infrastructure_failure"
+        assert unretained_harness["reason"] == "missing_boolean_quality_evidence"
+        rejected = _inspect_harness(tmp_path, fail_rep, settings)
+        assert rejected["status"] == "candidate_failure"
+        assert rejected["reason"] == "candidate_check_rejected"
+        missing_ev = _inspect_harness(tmp_path, inc_rep, settings)
+        assert missing_ev["status"] == "infrastructure_failure"
+        assert missing_ev["reason"] == "missing_boolean_quality_evidence"
+
+
+def test_retained_evidence_validation_and_step_tamper_detection_without_torch(tmp_path):
+    step_dir = tmp_path / "execution" / "quality-candidate"
+    tensors_dir = step_dir / "tensors"
+    tensors_dir.mkdir(parents=True)
+    ruler_pt = tensors_dir / "ruler.pt"
+    ref_pt = tensors_dir / "ref.pt"
+    cand_pt = tensors_dir / "cand.pt"
+    ruler_pt.write_bytes(b"frozen-ruler-bytes")
+    ref_pt.write_bytes(b"frozen-ref-bytes")
+    cand_pt.write_bytes(b"candidate-bytes")
+
+    r_sha, p_sha, c_sha = sha256(ruler_pt), sha256(ref_pt), sha256(cand_pt)
+    rec = {
+        **_measured_record("s0", ratio=0.4),
+        "artifacts": {
+            "ruler": {
+                "dtype": "float64",
+                "shape": [4, 8],
+                "sha256": r_sha,
+                "retained_path": "tensors/ruler.pt",
+            },
+            "precision_ref": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": p_sha,
+                "retained_path": "tensors/ref.pt",
+            },
+            "candidate": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": c_sha,
+                "retained_path": "tensors/cand.pt",
+            },
+        },
+    }
+    retained = {
+        "tensors/ruler.pt": r_sha,
+        "tensors/ref.pt": p_sha,
+        "tensors/cand.pt": c_sha,
+    }
+    report = summarize([rec], CONTRACT, GATE, dataset=DATASET, retained_evidence=retained)
+    assert report["verdict"] == "PASS" and report["passed"] is True
+    assert report["retained_evidence"] == retained
+
+    partial_rep = summarize(
+        [rec],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+        retained_evidence={"tensors/ruler.pt": r_sha, "tensors/ref.pt": p_sha},
+    )
+    assert partial_rep["verdict"] == "INCONCLUSIVE" and partial_rep["passed"] is None
+    assert partial_rep["reasons"] == ["missing_or_incomplete_retained_evidence"]
+
+    with pytest.raises(ValueError, match="step-relative"):
+        summarize(
+            [rec],
+            CONTRACT,
+            GATE,
+            dataset=DATASET,
+            retained_evidence={"../escape.pt": c_sha},
+        )
+    with pytest.raises(ValueError, match="does not match"):
+        summarize(
+            [rec],
+            CONTRACT,
+            GATE,
+            dataset=DATASET,
+            retained_evidence={"tensors/cand.pt": "0" * 64},
+        )
+    with pytest.raises(ValueError, match="ruler, precision_ref, and candidate"):
+        summarize(
+            [{k: v for k, v in rec.items() if k != "artifacts"}],
+            CONTRACT,
+            GATE,
+            dataset=DATASET,
+        )
+
+    settings = HARNESS_SETTINGS["frozen benchmark and bound"]
+    ok = _inspect_harness(tmp_path, report, settings)
+    assert ok["status"] == "completed"
+    assert ok["evidence_files"]["execution/quality-candidate/tensors/cand.pt"] == c_sha
+
+    cand_pt.write_bytes(b"tampered-candidate-bytes")
+    tampered = inspect_project_step(
+        tmp_path,
+        settings,
+        {"id": "quality-candidate", "phase": "quality", "side": "candidate"},
+        {"status": "completed"},
+    )
+    assert tampered["status"] == "infrastructure_failure"
+    assert tampered["reason"] == "retained_quality_evidence_changed"
+
+
+def test_identical_digest_roles_still_require_distinct_retained_files_without_torch():
+    r_sha = "1" * 64
+    same_sha = "2" * 64
+    rec = {
+        **_measured_record("identical_ref_cand", ratio=0.0),
+        "artifacts": {
+            "ruler": {
+                "dtype": "float64",
+                "shape": [4, 8],
+                "sha256": r_sha,
+                "retained_path": "tensors/ruler.pt",
+            },
+            "precision_ref": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": same_sha,
+                "retained_path": "tensors/ref.pt",
+            },
+            "candidate": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": same_sha,
+                "retained_path": "tensors/cand.pt",
+            },
+        },
+    }
+
+    missing_cand = summarize(
+        [rec],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+        retained_evidence={"tensors/ruler.pt": r_sha, "tensors/ref.pt": same_sha},
+    )
+    assert missing_cand["verdict"] == "INCONCLUSIVE" and missing_cand["passed"] is None
+    assert missing_cand["reasons"] == ["missing_or_incomplete_retained_evidence"]
+
+    full_rep = summarize(
+        [rec],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+        retained_evidence={
+            "tensors/ruler.pt": r_sha,
+            "tensors/ref.pt": same_sha,
+            "tensors/cand.pt": same_sha,
+        },
+    )
+    assert full_rep["verdict"] == "PASS" and full_rep["passed"] is True
+
+    aliased_rec = {
+        **rec,
+        "artifacts": {
+            **rec["artifacts"],
+            "candidate": {**rec["artifacts"]["candidate"], "retained_path": "tensors/ref.pt"},
+        },
+    }
+    with pytest.raises(ValueError, match="distinct \\(retained_path, key\\)"):
+        summarize(
+            [aliased_rec],
+            CONTRACT,
+            GATE,
+            dataset=DATASET,
+            retained_evidence={"tensors/ruler.pt": r_sha, "tensors/ref.pt": same_sha},
+        )
+
+    packed_sha = "3" * 64
+    cand_sha = "4" * 64
+    packed_rec = {
+        **_measured_record("packed_refs", ratio=0.1),
+        "artifacts": {
+            "ruler": {
+                "dtype": "float64",
+                "shape": [4, 8],
+                "sha256": packed_sha,
+                "retained_path": "tensors/refs.pt",
+                "key": "ruler",
+            },
+            "precision_ref": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": packed_sha,
+                "retained_path": "tensors/refs.pt",
+                "key": "precision_ref",
+            },
+            "candidate": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": cand_sha,
+                "retained_path": "tensors/cand.pt",
+            },
+        },
+    }
+    packed_rep = summarize(
+        [packed_rec],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+        retained_evidence={"tensors/refs.pt": packed_sha, "tensors/cand.pt": cand_sha},
+    )
+    assert packed_rep["verdict"] == "PASS" and packed_rep["passed"] is True
+
+
+def test_compare_tensors_verifies_file_hashes_and_weights_only_loading(tmp_path):
+    torch = pytest.importorskip("torch")
+    ruler_t = torch.linspace(0.25, 2.0, 32, dtype=torch.float64).reshape(4, 8)
+    ref_t = ruler_t.to(torch.bfloat16)
+    cand_t = ref_t.clone()
+    wrong_dtype_t = ruler_t.to(torch.float32)
+
+    paths = {
+        "ruler": tmp_path / "ruler.pt",
+        "ref": tmp_path / "ref.pt",
+        "cand": tmp_path / "cand.pt",
+        "wrong_dtype": tmp_path / "wrong_dtype.pt",
+    }
+    torch.save({"out": ruler_t}, paths["ruler"])
+    torch.save(ref_t, paths["ref"])
+    torch.save(cand_t, paths["cand"])
+    torch.save(wrong_dtype_t, paths["wrong_dtype"])
+
+    ruler_art = load_tensor(paths["ruler"], CONTROL, key="out")
+    ref_art = load_tensor(paths["ref"], CONTROL)
+
+    def make_entry(sample_id, cand_path, ruler_sha=ruler_art.sha256):
+        return {
+            "id": sample_id,
+            "ruler": {
+                "path": str(paths["ruler"]),
+                "key": "out",
+                "control": CONTROL,
+                "sha256": ruler_sha,
+            },
+            "precision_ref": {
+                "path": str(paths["ref"]),
+                "control": CONTROL,
+                "sha256": ref_art.sha256,
+            },
+            "candidate": {"path": str(cand_path), "control": CONTROL},
+        }
+
+    unretained_report = compare_tensors(
+        [make_entry("clean", paths["cand"])], CONTRACT, GATE, dataset=DATASET
+    )
+    assert unretained_report["samples"][0]["status"] == "PASS"
+    assert unretained_report["verdict"] == "INCONCLUSIVE"
+    assert unretained_report["passed"] is None
+    assert unretained_report["reasons"] == ["missing_or_incomplete_retained_evidence"]
+
+    mixed_report = compare_tensors(
+        [
+            make_entry("clean", paths["cand"]),
+            make_entry("tampered_ruler", paths["cand"], ruler_sha="0" * 64),
+            make_entry("missing_cand", tmp_path / "absent.pt"),
+            make_entry("bad_contract", paths["wrong_dtype"], ruler_sha="0" * 64),
+        ],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+    )
+    statuses = {s["id"]: (s["status"], s["reasons"][:1]) for s in mixed_report["samples"]}
+    assert statuses["clean"] == ("PASS", [])
+    assert statuses["tampered_ruler"] == ("INCONCLUSIVE", ["ruler_hash_mismatch"])
+    assert statuses["missing_cand"] == ("INCONCLUSIVE", ["candidate_missing"])
+    assert statuses["bad_contract"][0] == "FAIL"
+    assert statuses["bad_contract"][1][0].startswith("candidate_tensor_contract: dtype")
+    assert mixed_report["verdict"] == "FAIL"
+
+    nan_cand_pt = tmp_path / "nan_cand.pt"
+    nan_cand_t = cand_t.clone()
+    nan_cand_t[0, 0] = float("nan")
+    torch.save(nan_cand_t, nan_cand_pt)
+    nan_with_bad_ruler = compare_tensors(
+        [make_entry("nan_cand_bad_ruler", nan_cand_pt, ruler_sha="0" * 64)],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+    )
+    assert nan_with_bad_ruler["samples"][0]["status"] == "FAIL"
+    assert nan_with_bad_ruler["samples"][0]["reasons"] == [
+        "candidate_nonfinite: 1 non-finite active elements"
+    ]
+    assert nan_with_bad_ruler["verdict"] == "FAIL"
+
+    step_dir = tmp_path / "execution" / "quality-candidate"
+    step_tensors = step_dir / "tensors"
+    step_tensors.mkdir(parents=True)
+    step_paths = {
+        "ruler": step_tensors / "ruler.pt",
+        "ref": step_tensors / "ref.pt",
+        "cand": step_tensors / "cand.pt",
+    }
+    torch.save({"out": ruler_t}, step_paths["ruler"])
+    torch.save(ref_t, step_paths["ref"])
+    torch.save(cand_t, step_paths["cand"])
+    step_entry = {
+        "id": "step_s0",
+        "ruler": {
+            "path": step_paths["ruler"],
+            "key": "out",
+            "control": CONTROL,
+            "sha256": sha256(step_paths["ruler"]),
+        },
+        "precision_ref": {
+            "path": step_paths["ref"],
+            "control": CONTROL,
+            "sha256": sha256(step_paths["ref"]),
+        },
+        "candidate": {"path": step_paths["cand"], "control": CONTROL},
+    }
+    step_report = compare_tensors(
+        [step_entry], CONTRACT, GATE, dataset=DATASET, step_dir=step_dir
+    )
+    assert step_report["verdict"] == "PASS" and step_report["passed"] is True
+    assert set(step_report["retained_evidence"]) == {
+        "tensors/ruler.pt",
+        "tensors/ref.pt",
+        "tensors/cand.pt",
+    }
+    sample_arts = step_report["samples"][0]["artifacts"]
+    assert step_report["retained_evidence"]["tensors/ruler.pt"] == sample_arts["ruler"]["sha256"]
+    assert step_report["retained_evidence"]["tensors/cand.pt"] == sample_arts["candidate"]["sha256"]
+
+    atomic_write_json(step_dir / "result.json", step_report)
+    settings = HARNESS_SETTINGS["frozen benchmark and bound"]
+    step_def = {"id": "quality-candidate", "phase": "quality", "side": "candidate"}
+    assert inspect_project_step(tmp_path, settings, step_def, {"status": "completed"})[
+        "status"
+    ] == "completed"
+
+    torch.save(cand_t + 1.0, step_paths["cand"])
+    after_tamper = inspect_project_step(tmp_path, settings, step_def, {"status": "completed"})
+    assert after_tamper["status"] == "infrastructure_failure"
+    assert after_tamper["reason"] == "retained_quality_evidence_changed"
+
+    corrupt_pt = tmp_path / "corrupt.pt"
+    corrupt_pt.write_bytes(b"PK\x03\x04truncated-archive")
+    corrupt_report = compare_tensors(
+        [make_entry("corrupt_cand", corrupt_pt)], CONTRACT, GATE, dataset=DATASET
+    )
+    assert corrupt_report["verdict"] == "INCONCLUSIVE"
+    assert corrupt_report["samples"][0]["reasons"][0].startswith("candidate_undecodable:")
+
+    oversized_report = compare_tensors(
+        [step_entry], CONTRACT, GATE, dataset=DATASET, step_dir=step_dir, max_bytes=16
+    )
+    assert oversized_report["verdict"] == "INCONCLUSIVE"
+    assert oversized_report["samples"][0]["reasons"] == [
+        "ruler_too_large",
+        "precision_ref_too_large",
+        "candidate_too_large",
+    ]
+
+    aliased_step_entry = {
+        **step_entry,
+        "candidate": {"path": step_paths["ref"], "control": CONTROL},
+    }
+    aliased_report = compare_tensors(
+        [aliased_step_entry], CONTRACT, GATE, dataset=DATASET, step_dir=step_dir
+    )
+    assert aliased_report["verdict"] == "INCONCLUSIVE"
+    assert aliased_report["samples"][0]["reasons"] == ["duplicate_role_locator: candidate"]
+
+    with pytest.raises(ValueError, match="inside step_dir"):
+        compare_tensors(
+            [make_entry("outside", paths["cand"])],
+            CONTRACT,
+            GATE,
+            dataset=DATASET,
+            step_dir=step_dir,
+        )
