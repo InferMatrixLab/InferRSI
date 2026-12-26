@@ -878,6 +878,15 @@ def read_window(trace: Path, lines: tuple[int, int], corpus: Path, *, archive=Fa
     commands, seen = [], set()
     with trace.open("rb") as stream:
         meta = json.loads(stream.readline())
+        from .antigravity_search import is_antigravity_row
+        from .antigravity_search import read_window as read_antigravity_window
+
+        if is_antigravity_row(meta):
+            return read_antigravity_window(
+                trace, lines, corpus, archive=archive, selections=selections,
+                excerpts=excerpts, capture_outputs=capture_outputs,
+                exec_returns=exec_returns, collect_returns=collect_returns,
+            )
         if not isinstance(meta, dict) or meta.get("type") != "session_meta":
             raise ValueError("expected Codex session_meta in the first trace line")
         meta_payload = meta.get("payload", {})
