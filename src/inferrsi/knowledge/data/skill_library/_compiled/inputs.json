@@ -294,27 +294,6 @@
       "SKILL.md": "3603cbef2516b00b6079f8b773b4a8aca28659475982c695d3eb36230ae6daef"
     }
   },
-  "checkpoint-recovery-consistency": {
-    "header": {
-      "name": "checkpoint-recovery-consistency",
-      "description": "Assess distributed checkpoint recovery using DLRover memory agreement, persistence completion and replica transport, and NVIDIA Resiliency Extension complete-iteration selection. Distinguish worker, host and replica loss; separate queued saves, publication, application-state validity and durable recovery.\n"
-    },
-    "files": {
-      "SKILL.md": "cc53f838da409daff0f85c3d4d3867307c00b4f7822cdc042274bd1aea8a95c1",
-      "references/dlrover-persistence-replicas.md": "055f4357f79026fcbcc766bbe77db610376ec353623f8898f5d14a30ee69e7bc",
-      "references/sources.md": "9425b1aab963a2c8d35f3db897bd15ee69699bf5b0d0c8425c3c8bba3e9a0233"
-    }
-  },
-  "choose-parallel-training-plan": {
-    "header": {
-      "name": "choose-parallel-training-plan",
-      "description": "Compare stage, device-mesh and operator-sharding candidates for static distributed training while accounting for memory, topology, resharding and planning cost."
-    },
-    "files": {
-      "SKILL.md": "0e56b44e712af224252fdd8061cc9c0dfc2b22c54f010664644ca61c93f4b27f",
-      "references/source-notes.md": "9f9184d46b19312138a6e805e439e43dc0594a0cc6b46675255a582dc946ca5b"
-    }
-  },
   "cite-check-downstream-pr": {
     "header": {
       "name": "cite-check-downstream-pr",
@@ -400,16 +379,6 @@
       "SKILL.md": "65d92950207f5770ded9bc2a64516062899688a230728964def7a2056fd01bce",
       "references/cuda-vmm-contracts.md": "96e016ad7f288d841cbdd6c728ce55a150676620348382eef63faaf57b19500f",
       "references/sources.md": "233269e117104893c7277d8f4f389921bdbfded91f3084e3ef579a57f795ae5e"
-    }
-  },
-  "dcp-async-save-performance": {
-    "header": {
-      "name": "dcp-async-save-performance",
-      "description": "Diagnose training-visible checkpoint pauses using PyTorch Distributed Checkpoint asynchronous saving and staging. Separate snapshot capture, staging completion, upload completion and backend durability; bound in-flight requests and cached CPU buffers before proposing overlap. Use for DCP save performance, not distributed recovery validation.\n"
-    },
-    "files": {
-      "SKILL.md": "ed761a1e7efcb7350e9436eab86e708053ba4ba28dd038c135d63f7540e46101",
-      "references/sources.md": "22afe4f4d77f441096cc657d55d763473bfcbea8fb531c8e493fe49ab84955f7"
     }
   },
   "dense-performance-evidence": {
@@ -922,7 +891,7 @@
     },
     "files": {
       "LICENSE": "bd018feef8825e88181c84eb7e3aa4eafb8f08a20d9fd6ef948569610c4a3e43",
-      "SKILL.md": "cd04f507c7e3ea6212d47c1a68cc517fcd98205de355f412bb0b64acba39084d",
+      "SKILL.md": "d35bc01ee833477b8ad04986a0dba047b000c14cddff95fa4bb0978ee7613ae2",
       "references/notices.md": "c7b57d1226e749a396db4598510bf60afe1fefa1a3517fc4d90a0143ac783f20",
       "references/repo-provenance.md": "e443eb08718412b59f60b6c9702b6408826bc2cf946e71aa8d2da474916a62d4",
       "references/repo-routing-metadata.json": "908bed12129dabd490b58d958a208e720f93379ada7e70a52b78a1393457a310",
@@ -1282,10 +1251,10 @@
   "weight-loading-optimization": {
     "header": {
       "name": "weight-loading-optimization",
-      "description": "Optimize the serving-level weight load path from storage to device: judge the load path on four dimensions (source, format, placement, duplication), account startup fixed overhead separately from per-request cost with bytes-and-counts lines and hit-criteria warmup validation, verify sharded weight downloads against the safetensors index, apply device-side weight prefetch only on profiled memory-bound hot spots, and order CPU-tier offload candidates by change surface. Includes source-scoped disk-loading modes, pinned staging, synchronous checkpoint save semantics and fastsafetensors broadcast/scatter/coalesced delivery; also audit streamed expert-cache byte correctness and begin/end overlap contracts. Use when startup/loading latency dominates or a streamed expert-cache change needs correctness verification; route DCP asynchronous save performance and distributed recovery validity to their separate skills.\n"
+      "description": "Optimize the serving-level weight load path from storage to device: judge the load path on four dimensions (source, format, placement, duplication), account startup fixed overhead separately from per-request cost with bytes-and-counts lines and hit-criteria warmup validation, verify sharded weight downloads against the safetensors index, apply device-side weight prefetch only on profiled memory-bound hot spots, and order CPU-tier offload candidates by change surface. Includes source-scoped disk-loading modes, pinned staging, synchronous checkpoint save semantics and fastsafetensors broadcast/scatter/coalesced delivery; also audit streamed expert-cache byte correctness and begin/end overlap contracts. Use when startup/loading latency dominates or a streamed expert-cache change needs correctness verification.\n"
     },
     "files": {
-      "SKILL.md": "e5be547a1ddac312be09a5d8a8d61645f4de1c8e3f23e432cd297bcef677cc8e",
+      "SKILL.md": "5530e293df00903cc92212937e9f6a5648cf7c916449477cf4194df1e61ce00f",
       "references/deepseek-expert-cache-oracles.md": "5e42c4a01f9ac810663979dee0658c4cbe87060594c16622ae6ec0b854e44b29",
       "references/deepseek-expert-cache-source.json": "65bf0623616b4f633d8f51b30134798cbf71176716c8a8613209e2fc48ff84bd",
       "references/fastsafetensors-transfer-readset.md": "5a39f14b102b0cee304541e011aa31e44e6b13527d1bee9987c3f3b66c064d3d",
