@@ -1,0 +1,96 @@
+{
+  "archive": {
+    "bytes": 1549192,
+    "file": "hunyuan-image3-ar-a2-48f7d3fc-v1.tar.gz",
+    "files": 183,
+    "format": "tar+gzip",
+    "id": "hunyuan-image3-ar-a2-48f7d3fc-v1",
+    "key_files": {
+      "admission": "hunyuan-image3-ar-a2/plan/fixed_admission.py",
+      "configuration": "hunyuan-image3-ar-a2/plan/runs.json",
+      "control": "hunyuan-image3-ar-a2/control/attempts.jsonl",
+      "deployment": "hunyuan-image3-ar-a2/plan/ar-tp4.yaml",
+      "gate": "hunyuan-image3-ar-a2/validator/stage_gate.py",
+      "receipts": "hunyuan-image3-ar-a2/index.json",
+      "validator": "hunyuan-image3-ar-a2/validator/validate_stage.py",
+      "workload": "hunyuan-image3-ar-a2/plan/stage_fixed_admission.py"
+    },
+    "retention_owner": "BLANKETusers",
+    "root": "hunyuan-image3-ar-a2",
+    "sha256": "31dbb3275fc8549d3131d4feaf2d7d0f48dd11c2f3fdd17f7934f26be9bc04f8",
+    "source_revision": "5169099855a9ba10db42d7c542c77e2e0929be2e",
+    "uncompressed_bytes": 3118558,
+    "url": "https://github.com/BLANKETusers/InferRSI/releases/download/hunyuan-image3-ar-a2-48f7d3fc-v1/hunyuan-image3-ar-a2-48f7d3fc-v1.tar.gz"
+  },
+  "availability_limits": [
+    "Controlled offline copy only at submission. The URL is a proposed Release location pending authorization. Obtain the matching archive from the retention owner for offline verification.",
+    "R19 timing lines retain four decimal places. The archive excludes full process logs, absolute paths and host details.",
+    "Earlier rounds are historical records. Only the two R19 comparisons have token and timing replay here."
+  ],
+  "history_source_revision": "48f7d3fcf12889b3601d9f733fe6c7194fa34a24",
+  "provenance": {
+    "history": "The archive ID labels the 132-file historical source tree. Two scheduling scripts have redacted paths.",
+    "observations": "The controller export and R19 observations come from the recorded runs. Their content identities are in index.json.",
+    "replay": "archive.source_revision pins all four plan inputs and both offline validator files. The archive bytes and SHA-256 are unchanged."
+  },
+  "publication_status": "controlled_offline",
+  "retention_policy": "The owner retains the controlled copy while referenced. Corrections require a new version.",
+  "schema_version": 2,
+  "verification": {
+    "absolute_tolerance": 1e-09,
+    "command": [
+      "python",
+      "trace/evidence/hunyuan-image3-ar-a2/validator/validate_stage.py",
+      "--archive",
+      "<verified-archive>",
+      "--output",
+      "<new-output-directory>"
+    ],
+    "inputs": [
+      {
+        "path": "hunyuan-image3-ar-a2/control/attempts.jsonl",
+        "role": "control",
+        "sha256": "bbaf2b3aff30a1ef8778838189b15076472320981ffdea54335ab10dacb77144"
+      },
+      {
+        "path": "hunyuan-image3-ar-a2/plan/runs.json",
+        "role": "configuration",
+        "sha256": "c3bc8951b3e6d37e3b3b53789301eea8be69d181d52001cafac6133a73d44394"
+      },
+      {
+        "path": "hunyuan-image3-ar-a2/validator/validate_stage.py",
+        "role": "validator",
+        "sha256": "9bd50c83f0c987902aab0e4a1d218f39ac1f0bc9d2bafae8991813ddabf18de9"
+      },
+      {
+        "path": "hunyuan-image3-ar-a2/validator/stage_gate.py",
+        "role": "gate",
+        "sha256": "b13ea2ec08ca3244ab098ee107bd58e009385db5a342ff712368a76ec7f1ca3c"
+      },
+      {
+        "path": "hunyuan-image3-ar-a2/plan/stage_fixed_admission.py",
+        "role": "workload",
+        "sha256": "80d5d6aa9aca47c134fa93cdadf7ee05901e5081182581e82ca4e07e0c6c362b"
+      },
+      {
+        "path": "hunyuan-image3-ar-a2/plan/fixed_admission.py",
+        "role": "admission",
+        "sha256": "8433bf5b1cbc7ca65b50c445a533c01e0046898d532c39d305fe31192aab6ce0"
+      },
+      {
+        "path": "hunyuan-image3-ar-a2/plan/ar-tp4.yaml",
+        "role": "deployment",
+        "sha256": "9c8edfda957650303ce6a80b38271d4e8c36a015632a2d1b00f814770b3d24c4"
+      },
+      {
+        "path": "hunyuan-image3-ar-a2/index.json",
+        "role": "receipts",
+        "sha256": "8da16ba2834f37736740ca56459e14335e8109f684c54bc8c3b8850db1c22226"
+      }
+    ],
+    "receipt_index": "index.json",
+    "relative_tolerance": 0,
+    "summary": "results/summary.json",
+    "trials": "results/trials.jsonl"
+  }
+}

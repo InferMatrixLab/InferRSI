@@ -1,0 +1,15 @@
+{
+  "README.md": "d8850ca8096dfb2d4d997a1887b6652ed88741147dee379d02c8d70808abfe9f",
+  "patch/README.md": "03e5e8a8601fd0b357380bd3b373e0f3526c852d476e50f80a6145e9cf38eba1",
+  "plan/README.md": "6819a420ae287b5f79c4ba16a5ba92b2b09bf48e782f39b5d65fdb0747187a66",
+  "plan/ar-tp4.yaml": "9c8edfda957650303ce6a80b38271d4e8c36a015632a2d1b00f814770b3d24c4",
+  "plan/fixed_admission.py": "8433bf5b1cbc7ca65b50c445a533c01e0046898d532c39d305fe31192aab6ce0",
+  "plan/runs.json": "c3bc8951b3e6d37e3b3b53789301eea8be69d181d52001cafac6133a73d44394",
+  "plan/stage_fixed_admission.py": "80d5d6aa9aca47c134fa93cdadf7ee05901e5081182581e82ca4e07e0c6c362b",
+  "results/README.md": "7789ba95c534d9f888fb0754109c9f35d58acd86dbfd6e3a315aa83c46b2efbf",
+  "results/artifacts.json": "cda5fdd1a4d6efc7dc3ebb1282e6d701212202f5972d244fce1a5cf4ab289fa9",
+  "results/summary.json": "7ed1d63132f86e8ee1569058dedbf046ba4f44e646f1b6939331715f67a4fbd2",
+  "results/trials.jsonl": "f37bc056d6382a05210b2f21ff82ff8983d791db980c0ca7a9b19096b1241788",
+  "validator/stage_gate.py": "b13ea2ec08ca3244ab098ee107bd58e009385db5a342ff712368a76ec7f1ca3c",
+  "validator/validate_stage.py": "9bd50c83f0c987902aab0e4a1d218f39ac1f0bc9d2bafae8991813ddabf18de9"
+}

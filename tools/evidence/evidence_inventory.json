@@ -351,6 +351,21 @@
         "Raw images and execution records described by the bundle README are not committed."
       ]
     },
+    "hunyuan-image3-ar-a2": {
+      "kind": "campaign",
+      "manifests": [
+        {
+          "path": "plan/retained-sha256.json",
+          "schema": "bundle-sha256"
+        },
+        {
+          "path": "results/artifacts.json",
+          "schema": "archive-sha256",
+          "field": "archive",
+          "artifact": "results/hunyuan-image3-ar-a2-48f7d3fc-v1.tar.gz"
+        }
+      ]
+    },
     "qwen21-turbo-b300-20261010": {
       "kind": "archive",
       "manifests": [
