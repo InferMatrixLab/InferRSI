@@ -1071,3 +1071,103 @@ def test_same_process_direct_call_never_inherits_disk_cache_provenance(
     )
     assert "R2_scheduler" in direct_after_disk["route"]["matched_buckets"]
     assert _normalize_handoff(direct_after_disk) == _normalize_handoff(ref_handoff)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX circular directory symlinks")
+def test_circular_symlink_parent_cache_dir_degrades_silently(tmp_path: Path) -> None:
+    repo = tmp_path / "loop_repo"
+    base_sha = _init_git_repo(repo, {
+        "utils/lib.py": "def f():\n    return 1\n",
+        "models/layer.py": "from utils.lib import f\n\ndef run():\n    return f()\n",
+    }, message="base")
+    cand_sha = _commit_files(repo, {"utils/lib.py": "def f():\n    return 2\n"}, message="cand")
+
+    _clear_mem_caches()
+    direct = gate.run_gatekeeper(
+        repo, base_sha, None, {}, 12, True, candidate_ref=cand_sha, cache_dir=None,
+    )
+
+    loop_a = tmp_path / "loop_a"
+    loop_b = tmp_path / "loop_b"
+    loop_a.symlink_to(loop_b)
+    loop_b.symlink_to(loop_a)
+    self_loop = tmp_path / "self_loop"
+    self_loop.symlink_to(self_loop)
+
+    for bad_cache in (loop_a / "cache", self_loop / "cache"):
+        _clear_mem_caches()
+        rep = gate.run_gatekeeper(
+            repo, base_sha, None, {}, 12, True, candidate_ref=cand_sha, cache_dir=bad_cache,
+        )
+        assert asdict(rep) == asdict(direct)
+        assert rep.coverage_errors == []
+
+    b_dir = tmp_path / "snap_base"
+    c_dir = tmp_path / "snap_cand"
+    for target, val in ((b_dir, 1), (c_dir, 2)):
+        (target / "models").mkdir(parents=True)
+        (target / "models" / "layer.py").write_text(f"VAL = {val}\n", encoding="utf-8")
+    b_id, c_id = identity(b_dir), identity(c_dir)
+    for idx_i, bad_cache in enumerate((loop_a / "cache", self_loop / "cache")):
+        verdict = static_check.inspect_snapshot(
+            b_dir, c_dir, b_id, c_id,
+            repo=tmp_path / f"loop_inspect_{idx_i}", cache_dir=bad_cache,
+        )
+        assert verdict["status"] == "clear"
+        assert verdict["coverage_gaps"] == 0
+
+
+def test_dotfile_py_path_added_in_candidate_matches_without_keyerror(tmp_path: Path) -> None:
+    repo = tmp_path / "dotpy_repo"
+    base_sha = _init_git_repo(repo, {
+        "utils/lib.py": "def f():\n    return 1\n",
+    }, message="base")
+    cand_sha = _commit_files(repo, {
+        "utils/lib.py": "def f():\n    return 2\n",
+        "models/.py": "from utils.lib import f\n\ndef run():\n    return f()\n",
+    }, message="add models/.py")
+    cache = tmp_path / "dotpy_cache"
+
+    _clear_mem_caches()
+    direct = gate.run_gatekeeper(
+        repo, base_sha, None, {}, 12, True, candidate_ref=cand_sha, cache_dir=None,
+    )
+    _clear_mem_caches()
+    cold = gate.run_gatekeeper(
+        repo, base_sha, None, {}, 12, True, candidate_ref=cand_sha, cache_dir=cache,
+    )
+    _clear_mem_caches()
+    warm = gate.run_gatekeeper(
+        repo, base_sha, None, {}, 12, True, candidate_ref=cand_sha, cache_dir=cache,
+    )
+    assert direct.coverage_errors == []
+    assert "R3_model_graph" in direct.route.matched_buckets
+    assert asdict(cold) == asdict(direct)
+    assert asdict(warm) == asdict(direct)
+
+    b_dir = tmp_path / "dot_base"
+    c_dir = tmp_path / "dot_cand"
+    (b_dir / "utils").mkdir(parents=True)
+    (b_dir / "utils" / "lib.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    (c_dir / "utils").mkdir(parents=True)
+    (c_dir / "models").mkdir(parents=True)
+    (c_dir / "utils" / "lib.py").write_text("def f():\n    return 2\n", encoding="utf-8")
+    (c_dir / "models" / ".py").write_text(
+        "from utils.lib import f\n\ndef run():\n    return f()\n", encoding="utf-8",
+    )
+    b_id, c_id = identity(b_dir), identity(c_dir)
+    ver = static_check.rules_version()
+    attempt = tmp_path / "dot_attempt"
+    attempt.mkdir()
+    cancel = attempt / "cancel.json"
+    inputs = (b_dir, c_dir, b_id, c_id, ver)
+
+    sub_direct = _static_round._run_scan(
+        inputs, time.time() + 20.0, cancel, options={"mode": "l0"},
+    )
+    sub_cached = _static_round._run_scan(
+        inputs, time.time() + 20.0, cancel,
+        options={"mode": "l0", "cache_dir": str(tmp_path / "sub_dot_cache")},
+    )
+    assert sub_direct["status"] == "clear"
+    assert sub_cached == sub_direct

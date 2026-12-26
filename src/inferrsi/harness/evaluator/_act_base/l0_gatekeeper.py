@@ -3483,7 +3483,7 @@ def _pydeps_entries_digest(
 
 
 def _evict_corrupt_disk_cache(cache_dir: Path, path: Path) -> None:
-    with suppress(OSError):
+    with suppress(OSError, RuntimeError):
         if not cache_dir.is_symlink() and not path.is_symlink() and path.is_file():
             path.unlink()
 
@@ -3517,7 +3517,7 @@ def _load_disk_tree_snapshot(
             if before is not None and not os.path.samestat(before, info):
                 return None
             raw = stream.read(_PYDEPS_DISK_LIMIT + 1)
-    except OSError:
+    except (OSError, RuntimeError):
         return None
     if len(raw) > _PYDEPS_DISK_LIMIT:
         _evict_corrupt_disk_cache(cache_dir, path)
@@ -3615,7 +3615,7 @@ def _save_disk_tree_snapshot(
             with suppress(OSError):
                 if tmp.exists():
                     tmp.unlink()
-    except OSError:
+    except (OSError, RuntimeError):
         return
 
 
@@ -3624,7 +3624,7 @@ def _disk_cache_scope(cache_dir: Path) -> Optional[str]:
         if cache_dir.is_symlink():
             return None
         return str(cache_dir.resolve())
-    except OSError:
+    except (OSError, RuntimeError):
         return None
 
 
@@ -4191,7 +4191,7 @@ def run_gatekeeper(repo_dir: Path, base_ref: Optional[str], files: Optional[List
             for path, mode, oid in ((c.old_path, c.old_mode, c.old_oid), (c.new_path, c.new_mode, c.new_oid)):
                 if path and mode in {"120000", "160000"}:
                     coverage_errors.append(f"变更涉及符号链接或子模块，源码覆盖不完整 {path}")
-                if supported(path, mode):
+                if supported(path, mode) or (path and mode.startswith("100") and path.endswith(".py")):
                     wanted.add(oid)
         contents = dict(snapshot.blobs(repo, wanted))
         for c in manifest:
