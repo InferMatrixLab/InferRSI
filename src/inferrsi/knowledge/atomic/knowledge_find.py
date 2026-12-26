@@ -1057,15 +1057,21 @@ def expand(query: str) -> tuple[list[str], dict[str, tuple[str, ...]]]:
     return [token for token in dict.fromkeys(found) if token not in _QUERY_STOP_WORDS], applied
 
 
-def _query_backends(query: str) -> set[str]:
+class _BackendCues(NamedTuple):
+    preference: str | None
+    allow_cuda_device: bool
+
+
+def _backend_cues(query: str) -> _BackendCues:
     # A topic alias can add backend terms for matching, as 图模式 adds cuda graph.
     explicit_terms = {_BACKEND_NAME_ALIASES.get(term, term) for term in tokens(query)}
-    return named_backends(explicit_terms)
+    backends = named_backends(explicit_terms)
+    preference = next(iter(backends)) if len(backends) == 1 else None
+    return _BackendCues(preference, backends <= {"cuda"})
 
 
 def _query_backend(query: str) -> str | None:
-    backends = _query_backends(query)
-    return next(iter(backends)) if len(backends) == 1 else None
+    return _backend_cues(query).preference
 
 
 def _backend_mismatch(backend: str | None, query_backend: str | None) -> bool:
@@ -1247,20 +1253,22 @@ def rank(
     query: str, corpus: Corpus, ranking_policy: RankingPolicy = DEFAULT_RANKING_POLICY,
 ) -> RankedMatches:
     """Score matches without opening a Bundle or formatting a delivery."""
-    backends = _query_backends(query)
-    query_backend = next(iter(backends)) if len(backends) == 1 else None
+    backend = _backend_cues(query)
     query_scope = ranking_scope.Scope()
     if ranking_policy.version == 2:
         query_scope = ranking_scope.cues(
             query,
             device=bool(ranking_policy.weights.get("architecture_mismatch_weight"))
-            and backends <= {"cuda"},
+            and backend.allow_cuda_device,
         )
     query_tokens, applied = expand(query)
     scored = []
     for index, document in enumerate(corpus.documents):
         value, detail = corpus.score(
-            index, query_tokens, query_backend=query_backend, query_scope=query_scope,
+            index,
+            query_tokens,
+            query_backend=backend.preference,
+            query_scope=query_scope,
             ranking_policy=ranking_policy,
         )
         if value > 0:

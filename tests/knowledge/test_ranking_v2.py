@@ -5,7 +5,14 @@ import math
 
 import pytest
 
-from inferrsi.knowledge.atomic.knowledge_find import Corpus, Document, load_corpus, rank
+from inferrsi.knowledge.atomic.knowledge_find import (
+    _BACKEND_NAME_ALIASES,
+    Corpus,
+    Document,
+    _query_backend,
+    load_corpus,
+    rank,
+)
 from inferrsi.knowledge.atomic.ranking_policy import (
     DEFAULT_RANKING_POLICY,
     RANKING_VERSION,
@@ -209,6 +216,23 @@ def _explicit(**overrides):
     return _rule(**{
         "neutral_normalization_weight": 0, "architecture_mismatch_weight": 1, **overrides,
     })
+
+
+@pytest.mark.parametrize(("vendor", "backend"), sorted(_BACKEND_NAME_ALIASES.items()))
+def test_vendor_names_reach_both_backend_preference_and_device_scoring(vendor, backend):
+    corpus = Corpus(
+        [
+            _doc("a", backend="cuda", applicability='{"architectures":["sm100"]}'),
+            _doc("b", backend=backend),
+            _doc("c"),
+        ]
+    )
+    # A second backend removes the preference and blocks CUDA device discounts.
+    for suffix in ("H100 probe", "CUDA H100 probe"):
+        query, control = f"{vendor} {suffix}", f"{backend} {suffix}"
+        assert _query_backend(query) == _query_backend(control)
+        for policy in (DEFAULT_RANKING_POLICY, _explicit(applicability=0)):
+            assert rank(query, corpus, policy)[2] == rank(control, corpus, policy)[2]
 
 
 def test_v2_conflict_only_leaves_neutral_scores_and_evidence_identical_to_v1():
