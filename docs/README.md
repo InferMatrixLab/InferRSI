@@ -8,7 +8,8 @@ Open the entry for the task at hand and follow its links when you need a procedu
 - **Find or contribute knowledge.** Start with [Find and Collect](knowledge-operations.md) or the [contribution guide](guides/knowledge/knowledge-contribution-workflow.md). The [Knowledge module](../src/inferrsi/knowledge/README.md) links to the library and its contracts.
 - **Change the repository.** Read the [contributor guide](contributing.md) and [collaboration rules](agent-collaboration.md). [Architecture](architecture.md) records shared boundaries, and [module layout](guides/module-layout.md#module-documentation) links to the four module guides. [Versioned contracts](contracts/) and the [engine template](template/) support implementation.
 - **Trace a result.** [Field notes](field-notes/) describe specific workloads, including
-  [DeepSeek V4.1 Flash on Ascend](field-notes/deepseek-v41-flash-service-reuse.md).
+  [DeepSeek V4.1 Flash on Ascend](field-notes/deepseek-v41-flash-service-reuse.md) and
+  [Drama-3 on two Ascend 910B1](field-notes/drama3-ascend-910b1.md).
   [Source audits](reviews/) and [campaign evidence](../trace/evidence/) retain their scope and provenance.
   When a Knowledge guide or matrix cites `evidence/<campaign-id>/`, look under
   `trace/evidence/<campaign-id>/` in this checkout. Keep pinned links at their original revision.
