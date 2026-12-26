@@ -23,7 +23,7 @@ def test_qwen3_search_and_review_distinguish_adoption_from_acceptance(browser, t
             note = page.locator(selector)
             assert note.is_visible()
             text = note.inner_text()
-            assert "All seven local latency evaluations returned FAIL" in text
+            assert "All eight local latency evaluations returned FAIL" in text
             assert "Independent acceptance remains INCONCLUSIVE" in text
             assert "Adopted means retained for further testing only" in text
 
@@ -32,8 +32,8 @@ def test_qwen3_search_and_review_distinguish_adoption_from_acceptance(browser, t
         for mode in ("attempts", "controls"):
             page.locator(f'[data-mode="{mode}"]').click()
             rows = page.locator(".rounds button")
-            assert rows.count() == 7
-            for i in range(7):
+            assert rows.count() == 8
+            for i in range(8):
                 rows.nth(i).click()
                 check_scope("#detail")
     finally:

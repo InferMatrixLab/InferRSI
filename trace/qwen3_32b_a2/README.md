@@ -1,14 +1,14 @@
 # Qwen3-32B paired serving replays on Ascend A2
 
 **Exploratory, review only.** The latency objectives remained unmet. This
-[Case Trace](case_trace.json) reconstructs seven selected comparisons from
+[Case Trace](case_trace.json) reconstructs eight selected comparisons from
 separate reservations. [Issue #1905](https://github.com/InferMatrixLab/InferRSI/issues/1905)
 records the runtime revisions and the limits of this retrospective review.
 Each local InferRSI evaluation returned **FAIL**. Independent acceptance
 remains **INCONCLUSIVE** because the public record lacks the private inputs,
 local code overlays and target thresholds.
 
-![Controls and candidates for three latency metrics over seven comparisons](latency.svg)
+![Controls and candidates for three latency metrics over eight comparisons](latency.svg)
 
 ## How to read the curve
 
@@ -27,10 +27,13 @@ within each row. Each segment joins only the two arms of one reservation.
 | 5 | bands → joint | 607.791 → 579.217 | 53.927 → 51.135 | 14,678.561 → 13,925.508 |
 | 6 | joint → light | 581.157 → 558.394 | 50.991 → 50.025 | 13,887.313 → 13,613.868 |
 | 7 | joint → blend | 578.509 → 540.527 | 51.049 → 48.212 | 13,902.191 → 13,123.892 |
+| 8 | blend → edge | 545.186 → 541.589 | 47.867 → 44.412 | 13,031.742 → 12,131.065 |
 
 Pairs 6 and 7 each reran **joint**. The E2E change in pair 6 fell short
 of the local selection criterion, so **light** did not become the control
-for **blend**. Do not multiply the ratios across reservations.
+for **blend**. Pair 8 reran **blend** on the same devices as **edge**.
+TTFT, TPOT and E2E still missed their targets. Compare each candidate
+with its own control only.
 
 The largest change in first-token time occurred in pair 2. In pair 3 the
 first-token times were close while the intervals between output tokens
@@ -55,8 +58,11 @@ changes, so these observations cannot isolate a single operator's effect.
 7. **blend** combined the feedback policy with a shorter draft of up to
    three positions. Both feedback candidates kept their running batch
    statistics across the three replays of one service instance.
+8. **edge** grouped up to four verification queries, kept page boundaries
+   separate and used measured graph costs to budget draft positions.
+   Both arms retained batch statistics across the three replays.
 
-All seven pairs changed a local overlay and serving settings. The InferRSI
+All eight pairs changed a local overlay and serving settings. The InferRSI
 revisions in the issue identify the measurement framework. No control or
 candidate result can be attributed to a change of framework revision alone.
 
@@ -69,6 +75,7 @@ candidate result can be attributed to a change of framework revision alone.
 | 5 | 72 | 3,072 | Ranked proposals by request and split projections at 512 and 1,792 rows | 71–72 → 66–67 |
 | 6 | 72 | 3,072 → 5,376 | Used batch feedback and up to five draft positions | 66–67 → 64–65 |
 | 7 | 72 | 3,072 → 5,376 | Combined batch feedback with a three-position cap | 66–67 → 60–62 |
+| 8 | 72 | 5,376 | Grouped queries within pages and updated the verification budget | 57–60 → 54–58 |
 
 Peak ranges span the three replays. The client counted open streams from
 send time to completion, including requests queued outside the execution

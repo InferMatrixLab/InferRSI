@@ -24,8 +24,8 @@ def test_paired_curve_is_review_only():
     path = case["search_path"]
     assert path["source"] == "reconstructed" and path["search_space"]["state"] == "partial"
     assert path["retrievals"] == []
-    assert len(case["attempts"]) == len(case["controls"]) == len(path["iterations"]) == 7
-    assert case["coverage"]["measured_attempts"] == 7
+    assert len(case["attempts"]) == len(case["controls"]) == len(path["iterations"]) == 8
+    assert case["coverage"]["measured_attempts"] == 8
     retained = "initial"
     for n, (control, candidate, step) in enumerate(
         zip(case["controls"], case["attempts"], path["iterations"], strict=True), 1
@@ -71,7 +71,7 @@ def test_each_segment_matches_its_metric_and_paired_table_row():
             assert key == base["name"] == candidate["name"]
             assert panel.find(f"{SVG}text").text == key.upper()
             segments = panel.findall(f"{SVG}g")
-            assert len(segments) == 7
+            assert len(segments) == 8
             segment = segments[i]
             assert segment.get("data-control") == control["attempt_id"]
             assert segment.get("data-candidate") == trial["attempt_id"]
