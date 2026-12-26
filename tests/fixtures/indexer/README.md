@@ -14,3 +14,7 @@ Known label qualifications are retained rather than silently repaired after seei
 For the separate pre-packing Harness ranking replay, see
 [fixed inference queries](inference/README.md). These development examples do not enter
 either split above.
+
+The [scoped inference study](inference/scoped/README.md) records a separate
+paired comparison, including the failed candidate and both blind judgments.
+Its released splits are spent.
