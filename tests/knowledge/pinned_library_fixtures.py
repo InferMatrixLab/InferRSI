@@ -7,6 +7,8 @@ from hashlib import sha256
 from pathlib import Path
 from zipfile import ZipFile
 
+import yaml
+
 from inferrsi.knowledge.atomic.atom_parts import atom_material
 from inferrsi.knowledge.atomic.build import _authored_inputs
 from inferrsi.knowledge.atomic.json import member_spans
@@ -16,7 +18,14 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures/atomic-reader"
 REPO = FIXTURES.parents[2]
 HISTORY_COMMIT = "e2f3be102c66c358803ed2186ed67bf627ebcbdf"
 REPIN_COMMIT = "d608a8bce3e7192e7da53528336a4b3d27533ddb"
-HISTORY_DESCRIPTORS = "r3-v0.3.4-descriptors.zip"
+R4C_COMMIT = "1e58d1c3f0279c5e9d5fb7e472d67db9c5b108f8"
+HISTORY_DESCRIPTORS = ("r3-v0.3.4-descriptors.zip", "r4c-v0.3.4-descriptors.zip")
+HISTORICAL_SKILL_SOURCES = {
+    "weight-loading-optimization": (
+        "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/"
+        "weight-loading-optimization/SKILL.md"
+    ),
+}
 
 
 def read_v034_library_original(path: str) -> bytes:
@@ -73,9 +82,30 @@ def historical_source_bytes(source_path: str, commit: str = HISTORY_COMMIT) -> b
 
 
 def _historical_commit(source: dict) -> str:
-    """Map the R3 re-pinned commit back to the v0.3.4 source commit."""
+    """Map a re-pinned source commit back to the v0.3.4 source commit."""
     commit = source["commit"]
-    return HISTORY_COMMIT if commit == REPIN_COMMIT else commit
+    return HISTORY_COMMIT if commit in {REPIN_COMMIT, R4C_COMMIT} else commit
+
+
+@lru_cache(maxsize=None)
+def _historical_skill_metadata(skill_id: str) -> tuple[str, str]:
+    raw = historical_source_bytes(HISTORICAL_SKILL_SOURCES[skill_id], HISTORY_COMMIT)
+    frontmatter = raw.decode("utf-8").split("---\n", 2)[1]
+    fields = yaml.safe_load(frontmatter)
+    metadata = json.loads(fields["metadata"]["inferrsi"])
+    return fields["description"], metadata["applicability"]["scope"]
+
+
+def _restore_historical_metadata(descriptor: dict) -> None:
+    metadata = descriptor["metadata"]
+    skill_id = metadata["id"].split(".", 1)[0]
+    if skill_id not in HISTORICAL_SKILL_SOURCES:
+        return
+    description, scope = _historical_skill_metadata(skill_id)
+    if metadata["id"] in {skill_id, f"{skill_id}.original"}:
+        metadata["title"] = description
+    if "applicability" in metadata:
+        metadata["applicability"]["scope"] = scope
 
 
 def _historical_parts(parts: dict, raw: bytes, source_path: str) -> None:
@@ -99,6 +129,8 @@ def historical_atom(descriptor: dict, raw: bytes) -> dict:
     result = copy.deepcopy(descriptor)
     span = result["metadata"]["atom"]["source_span"]
     source = result["metadata"]["sources"][span["source_index"]]
+    if source["commit"] in {REPIN_COMMIT, R4C_COMMIT}:
+        _restore_historical_metadata(result)
     digest = sha256(raw).hexdigest()
     source["commit"] = _historical_commit(source)
     if span["sha256"] == digest:
@@ -117,6 +149,8 @@ def historical_composition(descriptor: dict) -> dict:
     """Rebuild a v0.3.4 composition declaration around its old source bytes."""
     result = copy.deepcopy(descriptor)
     source = result["metadata"]["sources"][0]
+    if source["commit"] in {REPIN_COMMIT, R4C_COMMIT}:
+        _restore_historical_metadata(result)
     source["commit"] = _historical_commit(source)
     raw = historical_source_bytes(source["path"], source["commit"])
     if "sha256" in source:
@@ -127,10 +161,11 @@ def historical_composition(descriptor: dict) -> dict:
 def historical_descriptor(path: Path) -> dict:
     """Return the v0.3.4 descriptor for a live or retired atom/composition path."""
     family = path.parent.name
-    archived = _archive_members(HISTORY_DESCRIPTORS)
     member = f"{family}/{path.name}"
-    if member in archived:
-        return json.loads(archived[member])
+    for archive_name in HISTORY_DESCRIPTORS:
+        archived = _archive_members(archive_name)
+        if member in archived:
+            return json.loads(archived[member])
     current = json.loads(path.read_bytes())
     if family == "atoms":
         span = current["metadata"]["atom"]["source_span"]

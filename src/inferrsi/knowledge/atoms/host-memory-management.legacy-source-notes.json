@@ -77,7 +77,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "1e58d1c3f0279c5e9d5fb7e472d67db9c5b108f8",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/host/host-memory-management/references/legacy-source-notes.md",
         "sha256": "bb1c0fb7a4d1a0301ca9e699e733224f3dcf0ded3cfe13e612e5c04d48a8cab5"
       },

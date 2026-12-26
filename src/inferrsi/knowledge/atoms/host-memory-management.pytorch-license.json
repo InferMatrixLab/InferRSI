@@ -49,7 +49,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "1e58d1c3f0279c5e9d5fb7e472d67db9c5b108f8",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/host/host-memory-management/references/pytorch-LICENSE.md",
         "sha256": "a8a2c6b67cf8a597ffaa5c82380a6bd1b82629c0417e00673d8013d662eb500a"
       },
