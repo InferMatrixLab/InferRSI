@@ -575,3 +575,46 @@ def test_staged_replay_uses_the_protocol_at_admission(campaign):
     (root / early["path"] / "execution/measure-001/result.json").unlink()
     assert replay(root, early["path"])["status"] == "refused"
     assert replay(root, formal["path"])["status"] == "verified"
+
+
+def test_appended_matrix_replays_with_its_retained_protocol(campaign):
+    from tests.apps.test_staged_evaluation import configure as configure_stages
+
+    configure_stages(campaign, limit=3, boundaries=(1,))
+    stages = json.loads(campaign["config"].read_text())["staged_evaluation"]
+    protocol = campaign["config"].parent / "protocol"
+    formal = {**configuration(), "protocol_id": "formal"}
+    for role in ("baseline", "candidate", "final"):
+        formal["sampling"][role]["repetitions"] = 9
+    formal["sampling"]["s4"]["ci_half_width_pct"] = 10000
+    (protocol / "formal.json").write_text(json.dumps(formal))
+    guard = {**configuration(balanced=False)["objectives"][0], "id": "guard", "gain": False}
+    extra = {**formal, "protocol_id": "extra", "objectives": [*formal["objectives"], guard]}
+    (protocol / "extra.json").write_text(json.dumps(extra))
+    descriptor = campaign["config"].parent / "append.json"
+    descriptor.write_text(json.dumps({
+        "stage_id": "extra", "evaluation_config": "extra.json",
+        "switch_timeout_seconds": 30, "first_round_timeout_seconds": 15,
+    }))
+
+    root = campaign["root"]
+    start(campaign, {**configuration(), "staged_evaluation": stages})
+    frozen = (root / "plan.json").read_bytes()
+    submit(campaign, a=100)
+    call(campaign, "refresh-references", "--next-stage", "--reason", "Enter formal stage")
+    diagnose(campaign)
+    selected = submit(campaign, a=80)["latest_observation"]
+    assert selected["selected"]
+    call(campaign, "refresh-references", "--stage-config", descriptor, "--reason", "Add guard")
+    diagnose(campaign)
+    record = submit(campaign, a=75)["latest_observation"]
+    assert record["stage_id"] == "extra"
+    measured = record["execution"]["measurements"]
+    assert "guard" in measured["values"]
+    assert measured["median_ci"]["target_pct"] == 10000 and measured["median_ci"]["n"] == 7
+    assert (root / "plan.json").read_bytes() == frozen
+    state = (root / "state.json").read_bytes()
+    assert json.loads(state)["stage_transitions"][-1]["settings"] == extra
+    assert replay(root, selected["path"])["status"] == "verified"
+    assert replay(root, record["path"])["status"] == "verified"
+    assert (root / "state.json").read_bytes() == state

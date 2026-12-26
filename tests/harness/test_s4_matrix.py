@@ -421,6 +421,29 @@ def test_fixed_matrix_explains_unsupported_metric_or_short_final_budget():
     }
 
 
+@pytest.mark.parametrize("transitions", [None, [], [{"stage_id": "formal"}]],
+                         ids=["absent", "empty", "planned"])
+def test_appended_matrix_uses_its_bound_settings(transitions):
+    config = configuration()
+    for role, count in (("baseline", 7), ("candidate", 9), ("final", 8)):
+        config["sampling"][role]["repetitions"] = count
+    config["sampling"]["s4"]["ci_half_width_pct"] = 3
+    plan = {"evaluation_settings": config}
+    assert s4.sampling_policy(plan, "candidate", "extra") is None
+
+    prior = "formal" if transitions else "initial"
+    plan["s4_policy"] = {prior: {"sampling": "adaptive", "ci_half_width_pct": 8}}
+    if transitions is not None:
+        plan["stage_transitions"] = transitions
+    assert s4.sampling_policy(plan, "candidate", "extra") == {
+        "ci_half_width_pct": 3, "max_pilots": 9,
+    }
+    assert s4.sampling_policy(plan, "candidate", prior)["ci_half_width_pct"] == 8
+    fixed = {**plan, "evaluation_settings": configuration()}
+    assert matrix.frozen_policy(fixed, "extra")["reason"] == "insufficient_wave_budget"
+    assert s4.sampling_policy(fixed, "candidate", "extra") is None
+
+
 def test_adaptive_matrix_uses_the_first_converged_median_and_keeps_bucket_limits():
     config = configuration()
     for role in ("baseline", "candidate", "final"):
