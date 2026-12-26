@@ -90,9 +90,10 @@ RUN --mount=type=cache,id=inferrsi-pip-omni,target=/root/.cache/pip \
 RUN --mount=type=bind,source=install-git.sh,target=/tmp/install-git.sh \
     sh /tmp/install-git.sh
 
-RUN --mount=type=secret,id=pipconf,target=/etc/pip.conf <<'SH'
+RUN --mount=type=cache,id=inferrsi-pip-omni,target=/root/.cache/pip \
+    --mount=type=secret,id=pipconf,target=/etc/pip.conf <<'SH'
 set -eu
-python3 -m pip install --no-cache-dir --only-binary=:all: --no-deps \
+python3 -m pip install --cache-dir /root/.cache/pip --only-binary=:all: --no-deps \
     'cann-shmem==1.9.0.post20261214' 'mindiesd==3.3.4'
 export TORCH_DEVICE_BACKEND_AUTOLOAD=0 VLLM_PLUGINS="" OMP_NUM_THREADS=1
 export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/usr/local/Ascend/cann/aarch64-linux/devlib"
