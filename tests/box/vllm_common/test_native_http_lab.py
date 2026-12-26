@@ -2947,3 +2947,105 @@ def test_inference_proxy_upstream_drop_before_vs_after_headers():
         upstream.server_close()
         upstream_thread.join(timeout=2.0)
         sock_dir.cleanup()
+
+
+@pytest.mark.parametrize(
+    ("config_cls", "engine_args"),
+    [
+        pytest.param(VllmConfig, {}, id="vllm-default-absent"),
+        pytest.param(VllmConfig, {"worker_extension_cls": None}, id="vllm-none"),
+        pytest.param(VllmConfig, {"worker_extension_cls": ""}, id="vllm-empty"),
+        pytest.param(VllmConfig, {"worker_extension_cls": "   "}, id="vllm-spaces"),
+        pytest.param(VllmConfig, {"worker_extension_cls": "\t\n"}, id="vllm-whitespace"),
+        pytest.param(VllmConfig, {"worker_extension_cls": 123}, id="vllm-int"),
+        pytest.param(VllmConfig, {"worker_extension_cls": True}, id="vllm-bool"),
+        pytest.param(
+            VllmConfig,
+            {"worker_extension_cls": ["native_fixture.AscendExtension"]},
+            id="vllm-list",
+        ),
+        pytest.param(VllmAscendConfig, {"worker_extension_cls": ""}, id="ascend-empty"),
+        pytest.param(VllmAscendConfig, {"worker_extension_cls": "  "}, id="ascend-spaces"),
+        pytest.param(VllmAscendConfig, {"worker_extension_cls": 42}, id="ascend-int"),
+    ],
+)
+def test_native_http_lab_rejects_missing_or_invalid_worker_extension_cls(
+    config_cls, engine_args, tmp_path: Path, monkeypatch
+):
+    """Fail closed with ValueError before any launch side effect on bad worker_extension_cls."""
+    import inferrsi.box.repos.vllm_common.http_lab as http_lab_mod
+
+    config = config_cls(model="fixture", engine_args=engine_args)
+    launch_calls: list[tuple[list[str], int]] = []
+    dir_calls: list[tuple[tuple, dict]] = []
+    write_calls: list[tuple[Path, str]] = []
+
+    def fake_launch(argv, launch_number):
+        launch_calls.append((list(argv), launch_number))
+        raise AssertionError("launch must not run when worker_extension_cls is invalid")
+
+    def fake_tempdir(*args, **kwargs):
+        dir_calls.append((args, kwargs))
+        raise AssertionError("TemporaryDirectory must not run when worker_extension_cls is invalid")
+
+    orig_write_text = Path.write_text
+
+    def spy_write_text(self: Path, data: str, *args, **kwargs):
+        write_calls.append((self, data))
+        return orig_write_text(self, data, *args, **kwargs)
+
+    lab = NativeHttpVllmLab(config, "lease-invalid-ext", fake_launch)
+    with pytest.raises(ValueError, match="worker_extension_cls"):
+        lab._argv(tmp_path / "env.json", tmp_path / "v.sock")
+
+    monkeypatch.setattr(http_lab_mod, "TemporaryDirectory", fake_tempdir)
+    monkeypatch.setattr(Path, "write_text", spy_write_text)
+    with pytest.raises(ValueError, match="worker_extension_cls"):
+        lab.start(monotonic() + 5.0)
+
+    assert lab.launches == 0
+    assert lab._temporary is None
+    assert lab._uds_path is None
+    assert dir_calls == []
+    assert write_calls == []
+    assert launch_calls == []
+
+
+def test_native_http_lab_valid_worker_extension_cls_and_default_ascend_argv(tmp_path: Path):
+    """Preserve argv generation for valid VllmConfig extensions and default VllmAscendConfig."""
+    from inferrsi.box.repos.vllm_ascend.config import WORKER_EXTENSION_CLS
+
+    env_path = tmp_path / "env.json"
+    uds_path = tmp_path / "v.sock"
+
+    default_vllm = VllmConfig(model="fixture")
+    assert "worker_extension_cls" not in default_vllm.effective_engine_args()
+
+    valid_vllm = VllmConfig(
+        model="fixture",
+        engine_args={"worker_extension_cls": "native_fixture.CudaExtension"},
+    )
+    vllm_argv = NativeHttpVllmLab(valid_vllm, "lease-vllm-ok", None)._argv(env_path, uds_path)
+    assert vllm_argv[:6] == [
+        sys.executable,
+        "-m",
+        "inferrsi.box.repos.vllm_common.http_lab",
+        str(env_path),
+        "vllm",
+        "serve",
+    ]
+    assert vllm_argv[vllm_argv.index("--uds") + 1] == str(uds_path)
+    assert vllm_argv[vllm_argv.index("--distributed-executor-backend") + 1] == "mp"
+    assert (
+        vllm_argv[vllm_argv.index("--worker-extension-cls") + 1]
+        == "native_fixture.CudaExtension"
+    )
+    assert "--enable-prefix-caching" in vllm_argv
+
+    default_ascend = VllmAscendConfig(model="fixture")
+    ascend_argv = NativeHttpVllmLab(default_ascend, "lease-ascend-ok", None)._argv(
+        env_path, uds_path
+    )
+    assert ascend_argv[ascend_argv.index("--worker-extension-cls") + 1] == WORKER_EXTENSION_CLS
+    assert ascend_argv[ascend_argv.index("--uds") + 1] == str(uds_path)
+    assert "--enable-prefix-caching" in ascend_argv

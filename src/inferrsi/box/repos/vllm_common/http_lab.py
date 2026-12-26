@@ -1235,9 +1235,22 @@ class NativeHttpVllmLab(OwnedLab):
             )
         return world_size
 
+    def _require_worker_extension_cls(
+        self, engine_args: dict[str, Any] | None = None
+    ) -> str:
+        args = self.config.effective_engine_args() if engine_args is None else engine_args
+        extension = args.get("worker_extension_cls")
+        if not isinstance(extension, str) or not extension.strip():
+            raise ValueError(
+                "NativeHttpVllmLab requires engine_args['worker_extension_cls'] "
+                "to be a non-empty string"
+            )
+        return extension
+
     def _argv(self, env_path: Path, uds_path: Path) -> list[str]:
         engine_args = self.config.effective_engine_args()
-        extension = engine_args.pop("worker_extension_cls")
+        extension = self._require_worker_extension_cls(engine_args)
+        engine_args.pop("worker_extension_cls")
         for key in ("model", "distributed_executor_backend", "enable_prefix_caching"):
             engine_args.pop(key)
         cache = (
@@ -1668,6 +1681,7 @@ class NativeHttpVllmLab(OwnedLab):
         ):
             raise BoxError("in_doubt", "old frontend process domain has not been proven empty")
         world_size = self._validate_topology_before_launch()
+        self._require_worker_extension_cls()
 
         expected = Identity(uuid4().hex, self.lease_id, "worker-0", 0, uuid4().hex)
         self.launches += 1
