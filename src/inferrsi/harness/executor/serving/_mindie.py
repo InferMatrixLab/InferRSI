@@ -39,7 +39,8 @@ def _series(root, pending):
     """The session serializes formal service runs. Keep one index per frozen deployment."""
     path = io.safe_path(root, ".private/mindie/history.json")
     groups = io.read(path)["groups"] if path.exists() else []
-    scope = {k: pending.get(k) for k in ("stage_id", "protocol_id", "conditions")}
+    scope = {k: pending.get(k)
+             for k in ("stage_id", "protocol_id", "conditions", "reference_epoch")}
     for group in groups:
         if group["scope"] == scope:
             return path, groups, group
@@ -49,7 +50,7 @@ def _series(root, pending):
 
 
 def _prepare_missing(root, pending, policy, seconds, deadline):
-    """One bounded CPU worker after the original baseline, outside the device lease."""
+    """One bounded CPU worker after this epoch's baseline, outside the device lease."""
     import os
 
     from ..launch_records import LaunchRecord
@@ -81,6 +82,13 @@ def _prepare_missing(root, pending, policy, seconds, deadline):
     return io.read(trial / "result.json")
 
 
+def is_baseline(pending):
+    return pending["kind"] == "baseline" or (
+        pending["kind"] == "refresh"
+        and pending.get("reference_kind") in ("initial", "stage_baseline")
+    )
+
+
 def record_full_run(root, pending, mode, seconds, steady, *, policy=None, deadline=None,
                     compute_s=None):
     if not (io.positive_number(steady) and steady <= seconds and mode in ("cold", "warm")):
@@ -96,7 +104,7 @@ def record_full_run(root, pending, mode, seconds, steady, *, policy=None, deadli
         group["protocol_id"] = policy["identity"]["protocol_id"]
         group["preparation_seconds"] = policy["preparation_seconds"]
         group["cpu_seconds"] = policy.get("cpu_seconds", 0)
-        if (pending["kind"] == "baseline" and policy.get("deferred")
+        if (is_baseline(pending) and policy.get("deferred")
                 and _compatible(pending["conditions"], policy["identity"])):
             start = time.monotonic()
             try:
@@ -247,6 +255,7 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False):
         _write(root, pending, "s1", {
             "startup": mode, "snapshot_id": pending["pre_check"]["snapshot_id"],
             "stage_id": pending.get("stage_id"), "protocol_id": settings["protocol_id"],
+            "reference_epoch": pending.get("reference_epoch"),
             "parent_id": parent["attempt_id"], "budget_seconds": budget,
             "preparation_seconds": policy["preparation_seconds"],
             "charge_seconds": policy["preparation_seconds"] / policy["reuse"],
@@ -287,6 +296,7 @@ def short_measurement(root, plan, pending, *, leased, deadline):
           and settings.get("verify_cold_operator") is True and s1.get("hotspot")
           and s1["hotspot"] == policy["hotspot"]
           and info["attempt_id"] == pending["attempt_id"]
+          and info.get("reference_epoch") == pending.get("reference_epoch")
           and info["snapshot_id"] == pending["pre_check"]["snapshot_id"]
           and info["parent_id"] == parent["attempt_id"]):
         remaining = info["budget_seconds"] - io.read(path.with_suffix(".time.json"))["seconds"]

@@ -64,7 +64,7 @@ class Unconverged(ValueError):
     def __init__(self, result):
         self.result = result
         super().__init__(
-            f"INCONCLUSIVE: mixed median interval did not converge after {result['n']} waves"
+            f"INCONCLUSIVE: median interval did not converge after {result['n']} waves"
         )
 
 
@@ -72,9 +72,9 @@ def verify(rates, policy):
     """Require the first qualifying prefix, including on offline replay."""
     target = policy["ci_half_width_pct"]
     if len(rates) > policy["max_pilots"]:
-        raise ValueError("Mixed measurement budget exceeded")
+        raise ValueError("Measurement budget exceeded")
     if any(interval(rates[:n], target)["converged"] for n in range(MIN_WAVES, len(rates))):
-        raise ValueError("Extra mixed measurements after convergence")
+        raise ValueError("Extra measurements after convergence")
     result = interval(rates, target)
     if not result["converged"]:
         raise Unconverged(result)

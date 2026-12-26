@@ -1,6 +1,7 @@
 """Stage boundaries inside the existing service campaign lock and round ledger."""
 
 from .. import evaluator, executor
+from ..evaluator import _screening
 from ..evaluator.reference_guard import REFERENCE_CHECK_UNAVAILABLE
 from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
 from ..records import service_io
@@ -20,12 +21,24 @@ def execute_attempt(root, directory, plan, pending, deadline, **options):
     if "cold_device_lease" in plan["evaluation_settings"]:
         options["device_lease"] = DeviceLease(resolve_box_lease_dir())
     if (plan.get("candidate_pre_check") == "multistage"
-            and "mindie_screening" in plan["evaluation_settings"]
-            and pending["kind"] in ("round", "baseline")):
+            and "mindie_screening" in plan["evaluation_settings"]):
         from ..executor.serving import _mindie
 
-        options["advisory"] = _mindie.Attempt(root, plan, pending, options.get("managed_search"))
+        if pending["kind"] == "round" or _mindie.is_baseline(pending):
+            options["advisory"] = _mindie.Attempt(
+                root, plan, pending, options.get("managed_search"),
+            )
     return executor.execute_service_attempt(root, directory, plan, pending, deadline, **options)
+
+
+def preparation_pending(root, attempt):
+    from ..executor.serving._attempt import COMMAND_DOMAIN_CLEAR, command_domain
+
+    if attempt.get("kind") not in ("baseline", "refresh"):
+        return False
+    suffix = "-baseline" if attempt["kind"] == "refresh" else ""
+    domain = command_domain(root, f".private/mindie/{attempt['attempt_id']}{suffix}", "simulation")
+    return domain is not None and domain not in COMMAND_DOMAIN_CLEAR
 
 
 def _check_reference_guard(plan, settings):
@@ -114,6 +127,8 @@ def append(root, plan, state, path):
         parent_only=plan.get("stage_parent_only", False),
     )
     _check_reference_guard(plan, row["settings"])
+    if plan.get("candidate_pre_check") == _screening.LEVEL:
+        _screening.validate_stage(plan["evaluation_settings"], row["settings"])
     ids = {r["stage_id"] for r in state["stage_transitions"]}
     ids.update(a["stage_id"] for a in state["attempts"])
     if row["stage_id"] in ids:
@@ -238,6 +253,9 @@ def references(root, plan, state, pending, *, deadline=None):
             verified, valid = evaluator.service_reference_result(
                 root, directory, plan, job, result, operator=operator_verifier(plan),
             )
+            if (label == "baseline" and plan.get("candidate_pre_check") == "multistage"
+                    and preparation_pending(root, attempt)):
+                verified = valid = False
             if valid:
                 references.append(evaluator.service_choice(job, result))
                 runs.append(result)

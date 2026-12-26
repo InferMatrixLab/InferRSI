@@ -10,6 +10,7 @@ import threading
 import time
 from contextlib import nullcontext
 from dataclasses import replace
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -48,7 +49,8 @@ def load(path):
 
 
 def service(workspace, receipt_path, binding, mode):
-    if (workspace / "scheduler.py").is_file():
+    matrix = (workspace / "scheduler.py").is_file()
+    if matrix:
         import scheduler as engine
     else:
         import engine
@@ -175,6 +177,10 @@ def service(workspace, receipt_path, binding, mode):
         private_server = ControlServer(bootstrap["socket"], Control)
 
     class Handler(BaseHTTPRequestHandler):
+        if matrix:
+            protocol_version = "HTTP/1.1"
+            disable_nagle_algorithm = True
+
         def log_message(self, *args):
             pass
 
@@ -274,15 +280,26 @@ def client(phase, receipt_path, result_path, binding, mode):
         from inferrsi.harness.executor.serving.s4 import measure
 
         pair = threading.Barrier(2, timeout=3)
+        # Reuse one connection per sender across the 32 requests of a wave.
+        clients = threading.local()
+        stage = os.environ.get("INFERRSI_BOX_STAGE")
+        headers = {"X-Box-Stage": stage} if stage else {}
 
         def infer(request, top_k, emit):
-            with send("/infer", sampled=True) as response:
+            if not hasattr(clients, "http"):
+                clients.http = HTTPConnection(urlsplit(url).netloc, timeout=5)
+            clients.http.request("GET", "/infer", headers=headers)
+            with clients.http.getresponse() as response:
+                if response.status != 200:
+                    raise ValueError(f"Box inference failed with HTTP {response.status}")
                 item = json.load(response)
             token = item["value"]
             if item["latency"] == 100:
                 time.sleep(0.02)
             elif item["latency"] == 500:
                 time.sleep(0.12)
+            elif item["latency"] == 71 and "measure-004" in os.environ["INFERRSI_S4_CONTEXT"]:
+                time.sleep(0.095)
             top = [[token + i, math.log(p)] for i, p in enumerate((0.6, 0.2, 0.1, 0.06, 0.04))]
             for step in range(request.output_tokens):
                 if request.kind == "D" and step < 4:

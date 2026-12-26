@@ -392,7 +392,7 @@ def test_full_run_preserves_all_output_work_but_only_selected_predictions():
     assert reduced["s4_groups"] == [{"e2e": 100}] * 4
 
 
-def _balanced_trial(config, *repetitions):
+def _balanced_trial(config, *repetitions, policy=None):
     profile = config["sampling"]["s4"]["profile"]
     documents = []
     for latencies in repetitions:
@@ -404,8 +404,57 @@ def _balanced_trial(config, *repetitions):
             row = terminal(run, request.ordinal, latencies.get(request.kind, 100))
             run.finish(row, starts)
         documents.append(run.result())
-    config["sampling"]["candidate"]["repetitions"] = len(documents)
-    return aggregate_service_measurements(config, documents, "candidate")
+    if policy is None:
+        config["sampling"]["candidate"]["repetitions"] = len(documents)
+    return aggregate_service_measurements(config, documents, "candidate", matrix_policy=policy)
+
+
+def test_fixed_matrix_explains_unsupported_metric_or_short_final_budget():
+    assert matrix.freeze_policy(configuration(balanced=False)) == {
+        "sampling": "fixed", "reason": "requires_median_geomean_e2e_rate",
+    }
+    config = configuration()
+    for role, count in (("baseline", 16), ("candidate", 16), ("final", 6)):
+        config["sampling"][role]["repetitions"] = count
+    assert matrix.freeze_policy(config) == {
+        "sampling": "fixed", "reason": "insufficient_wave_budget", "minimum_per_role": 7,
+    }
+
+
+def test_adaptive_matrix_uses_the_first_converged_median_and_keeps_bucket_limits():
+    config = configuration()
+    for role in ("baseline", "candidate", "final"):
+        config["sampling"][role]["repetitions"] = 8
+    legacy = {"evaluation_settings": config}
+    assert s4.sampling_policy(legacy, "candidate") is None
+    plan = {**legacy, "s4_policy": {"initial": matrix.freeze_policy(config)}}
+    policy = s4.sampling_policy(plan, "candidate")
+    assert policy == {"ci_half_width_pct": 4, "max_pilots": 8}
+    waves = [{k: 50} for k in ("S", "M", "P", "D", "X", "H1", "H2")]
+    trial = _balanced_trial(config, *waves, policy=policy)
+    assert trial["values"]["a"] == trial["median_ci"]["median"] > 10
+    assert set(trial["s4_e2e_ms"].values()) == {100}
+    with pytest.raises(ValueError, match="after convergence"):
+        _balanced_trial(config, *waves, {}, policy=policy)
+    with pytest.raises(ValueError, match="did not converge"):
+        _balanced_trial(config, *waves[:6], policy=policy)
+    with pytest.raises(ValueError, match="did not converge"):
+        _balanced_trial(config, *([{}, {"D": 400}] * 4), policy=policy)
+    with pytest.raises(ValueError, match="budget exceeded"):
+        _balanced_trial(config, *waves, {}, {}, policy=policy)
+
+
+def test_explicit_matrix_precision_requires_a_compatible_budget_and_metric():
+    config = configuration()
+    config["sampling"]["s4"]["ci_half_width_pct"] = 3
+    with pytest.raises(ValueError, match="seven waves"):
+        matrix.validate(config)
+    for role in ("baseline", "candidate", "final"):
+        config["sampling"][role]["repetitions"] = 7
+    matrix.validate(config)
+    config["objectives"][0]["aggregate"] = "mean"
+    with pytest.raises(ValueError, match="median"):
+        matrix.validate(config)
 
 
 @pytest.mark.parametrize("profile", ["short", "mixed", "long", "media"])

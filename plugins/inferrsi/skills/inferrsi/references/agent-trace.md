@@ -184,7 +184,12 @@ means the owner reused it, without changing the evaluator's verdict.
   while it runs. Keep the working candidate and trial inputs unchanged. Do not
   add `--async` or use `session wait` on this path.
 - When an eligible resident Box session advertises asynchronous submission,
-  use `session round --async`. Check `snapshot_committed` and keep the attempt ID.
+  use `session round --async`. For `--multistage`, this guidance supersedes
+  the Phase 1 restriction in older task instructions. The internal
+  `candidate_static_check` record coexists with asynchronous S4. L0/L1 remain
+  synchronous. Multistage rounds wait for S0–S3 first. Handle an
+  early rejection or block directly. On `submitted`, check `snapshot_committed`
+  and keep the attempt ID.
   Use `session wait --attempt ID --until settled` with the same session.
   A measured hint cannot establish selection. Confirm cleanup, actual parent
   and budget before applying a draft. Never submit a second round on timeout.

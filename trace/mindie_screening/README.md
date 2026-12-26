@@ -42,7 +42,9 @@ python -I trace/mindie_screening/prepare.py evaluation.json window.json prepared
 ```
 
 Use `prepared.json` as the evaluation config with
-`--candidate-pre-check=multistage`. The task freezes the resulting
+`--multistage`. For a dedicated measurement client without a matrix,
+set `sampling.s4_mode="task"` before intake. Verified cold operators already
+use their task client. The task freezes the resulting
 `mindie_screening` settings. The harness imports no MindIE package and makes
 no SDK or profiler calls during a candidate round. Keep the inputs outside
 candidate sources. Use an explicit Ascend runtime and set
@@ -74,10 +76,12 @@ per-layer quantization or accuracy of a mixed-precision checkpoint.
   stops before writing a configuration. Check cleanup before trying again.
   Without history, preparation freezes the missing shapes and the absolute
   path of the trusted SDK interpreter in the reviewed configuration. Make
-  that environment available on the campaign host. After the original
+  that environment available on the campaign host. After each reference epoch's
   baseline releases its lease, one CPU worker may fill the missing rows
   within the allowance derived from that baseline. The worker runs before
-  the first candidate and never retries during search. A failed simulation
+  the first candidate and never retries during search. A reference refresh
+  starts a separate history and preparation budget. Only rebuilding the
+  initial baseline can prepare new rows. A failed simulation
   with verified cleanup leaves the existing rows available for prediction.
   If cleanup is uncertain, the harness discards the new output, retains
   the completed baseline receipt and holds the baseline attempt pending.

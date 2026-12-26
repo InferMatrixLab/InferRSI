@@ -284,12 +284,15 @@ def _optimization_start(start, *, project):
     start.add_argument("--rounds", type=int, required=True)
     start.add_argument("--max-minutes", type=float, required=True)
     start.add_argument("--evaluation-timeout-seconds", type=float, required=True)
-    start.add_argument("--candidate-pre-check", choices=("l0", "l1", "multistage"), default=None,
-                       help="Choose static, legacy runtime or multistage candidate screening")
+    screening = start.add_mutually_exclusive_group()
+    screening.add_argument("--multistage", action="store_true",
+                           help="Use multistage rounds for this session (S0–S4 for services)")
+    screening.add_argument("--candidate-pre-check", choices=("l0", "l1"),
+                           help="Choose static or legacy runtime candidate screening")
     start.add_argument("--l1-probe-timeout-seconds", type=float,
-                       help="L1 or S2 runtime probe wall-clock budget per candidate (default 120)")
+                       help="L1 or --multistage S2 probe budget per candidate (default 120s)")
     start.add_argument("--l1-probe-manifest", type=Path, metavar="PATH",
-                       help="Freeze a private device probe manifest for l1 or multistage")
+                       help="Freeze a private device probe manifest for l1 or --multistage")
     start.add_argument("--candidate-static-check", action=argparse.BooleanOptionalAction,
                        default=False,
                        help="Check retained candidate snapshots before runtime evaluation")
@@ -425,8 +428,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                                    help="Why search should continue after the failed final")
                 stage.add_argument(
                     "--async", dest="async_round", action="store_true",
-                    help="Seal candidate, launch resident Box round in background, and return "
-                         "immediately (non-authoritative submission receipt)",
+                    help="Run a formal Box round in the background. Multistage waits for "
+                         "S0–S3 before returning an S4 submission receipt.",
                 )
         if name == "wait":
             stage.add_argument(

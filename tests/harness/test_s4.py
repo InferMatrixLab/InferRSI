@@ -5,9 +5,11 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from inferrsi.harness import executor
 from inferrsi.harness.evaluator import s4
 from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence as replay
 from inferrsi.harness.evaluator.service_evidence import evaluation_reason
@@ -77,7 +79,7 @@ def start(campaign, config, *, module="scheduler.py", mixed=False):
     campaign["module"] = path
     args = campaign["start"]
     args[args.index("engine.py")] = included
-    args.extend(["--candidate-pre-check", "multistage"])
+    args.append("--multistage")
     protocol = repo.parent / "protocol/protocol.py"
     protocol.write_text(protocol.read_text().replace("engine.py", module))
     shutil.copy(
@@ -97,6 +99,13 @@ def submit(campaign, *, a, quality=1, expected=0):
 def test_s4_is_owned_by_multistage_and_pinned_with_the_executor():
     assert s4.mode(settings(), None) is None
     assert s4.mode(settings(), "multistage") == "task"
+    with pytest.raises(ValueError, match="sampling.s4 matrix"):
+        s4.mode(settings(), "multistage", new_campaign=True)
+    assert s4.mode(configuration(), "multistage", new_campaign=True) == "matrix"
+    conflict = configuration()
+    conflict["sampling"]["s4_mode"] = "task"
+    with pytest.raises(ValueError, match="Incompatible"):
+        s4.mode(conflict, "multistage", new_campaign=True)
     for level in (None, "l0", "l1"):
         with pytest.raises(ValueError, match="multistage"):
             s4.mode(configuration(), level)
@@ -104,8 +113,62 @@ def test_s4_is_owned_by_multistage_and_pinned_with_the_executor():
     assert "harness/executor/serving/s4.py" in sources
 
 
+def test_ordinary_managed_preserves_legacy_sampling_extension(campaign):
+    from tests.fixtures.service_reuse import submit as managed_submit
+
+    config = settings()
+    config["sampling"]["s4_mode"] = "task"
+    campaign["config"].write_text(json.dumps(config))
+    assert "s4_policy" not in begin(campaign)
+    record = managed_submit(campaign, version="old", a=80)["latest_observation"]
+    assert record["selected"] and "s4_mode" not in record["execution"]
+    root = campaign["root"]
+    plan = json.loads((root / "plan.json").read_text())
+    for attempt in json.loads((root / "state.json").read_text())["attempts"]:
+        assert evaluation_reason(root, plan, attempt) is None
+
+
+def test_prepare_service_defaults_to_ordinary_and_rejects_retired_selector(campaign):
+    repo = campaign["repo"]
+    args = SimpleNamespace(
+        evaluation_config=campaign["config"], repo=repo, protocol=repo.parent / "protocol",
+        instructions=repo.parent / "TASK.md", include=["engine.py"], rounds=4,
+    )
+    with pytest.raises(ValueError, match="multistage=True"):
+        executor.prepare_service(campaign["root"], SimpleNamespace(
+            **vars(args), candidate_pre_check="multistage",
+        ))
+    assert "s4_policy" not in executor.prepare_service(campaign["root"], args)
+
+
+@pytest.mark.parametrize("cold", ["initial", "formal", "changed_protocol", "dropped_lease"])
+def test_stage_cannot_change_cold_operator_verification(campaign, cold):
+    from tests.apps.test_staged_evaluation import configure as configure_stages
+
+    configure_stages(campaign, limit=2, boundaries=(1,))
+    campaign["start"].append("--multistage")
+    for stage, path in [("initial", campaign["config"]),
+                        ("formal", campaign["config"].parent / "protocol/formal.json")]:
+        config = json.loads(path.read_text())
+        config["sampling"]["s4_mode"] = "task"
+        if cold in (stage, "changed_protocol", "dropped_lease"):
+            config["verify_cold_operator"] = True
+            if cold != "changed_protocol" or stage == "initial":
+                config["protocol_id"] = "ascend-hotspot-cold-v2"
+            if cold == "dropped_lease" and stage == "initial":
+                config.update(cold_device_lease="0", box_zygote={"enabled": False},
+                              box_resident={"enabled": False})
+        path.write_text(json.dumps(config))
+    with pytest.raises(SystemExit):
+        call(campaign, "start")
+    assert "cold operator S2" in campaign["capsys"].readouterr().err
+    assert not campaign["root"].exists()
+
+
 def test_multistage_reuses_the_task_contract_and_only_measures_once(campaign):
-    start(campaign, settings())
+    config = settings()
+    config["sampling"]["s4_mode"] = "task"
+    start(campaign, config)
     record = submit(campaign, a=80)["latest_observation"]
     execution = record["execution"]
     assert execution["s4_mode"] == "task"
@@ -114,6 +177,111 @@ def test_multistage_reuses_the_task_contract_and_only_measures_once(campaign):
         "measure-001", "measure-002",
     ]
     assert replay(campaign["root"], record["path"])["status"] == "verified"
+
+
+def test_adaptive_matrix_replays_first_complete_prefix_and_retests_independently(campaign):
+    config = configuration()
+    # Wall-clock timings from this CPU fixture are noisy. Admit the first finite interval.
+    config["sampling"]["s4"]["ci_half_width_pct"] = 10000
+    for role in ("baseline", "candidate", "final"):
+        config["sampling"][role]["repetitions"] = 9
+    status = start(campaign, config)
+    assert status["s4_policy"] == {"initial": {"sampling": "adaptive", "ci_half_width_pct": 10000}}
+    root = campaign["root"]
+    record = submit(campaign, a=80)["latest_observation"]
+    assert record["selected"]
+    assert replay(root, record["path"])["status"] == "verified"
+    call(campaign, "final", "--reason", "Repeat independent matrix")
+    plan = json.loads((root / "plan.json").read_text())
+    summary = json.loads((root / "summary.json").read_text())
+    assert summary["s4_policy"] == plan["s4_policy"] == status["s4_policy"]
+    attempts = json.loads((root / "state.json").read_text())["attempts"]
+    assert [a["role"] for a in attempts] == ["baseline", "candidate", "final"]
+    for attempt in attempts:
+        execution = attempt["execution"]
+        measured = execution["measurements"]
+        assert measured["median_ci"]["converged"] and measured["median_ci"]["n"] == 7
+        assert measured["values"]["a"] == measured["median_ci"]["median"]
+        waves = [s for s in execution["steps"] if s["id"].startswith("measure-")]
+        assert len(waves) == 7 and all(w["result"]["s4"]["requests"] == 32 for w in waves)
+        assert evaluation_reason(root, plan, attempt) is None
+        measured["median_ci"]["n"] -= 1
+        assert evaluation_reason(root, plan, attempt) is not None
+
+
+def test_missing_isolation_stops_before_baseline_dispatch(campaign, monkeypatch):
+    from inferrsi.harness.executor import _private
+
+    campaign["start"].append("--multistage")
+    campaign["config"].write_text(json.dumps(configuration()))
+    monkeypatch.setattr(_private, "command_prefix", lambda env: ())
+    call(campaign, "start")
+    view = call(campaign, "baseline", expected=2)
+    record = view["latest_observation"]
+    assert record["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert record["execution"]["failed_stage"] == "s4_isolation"
+    assert all(step["status"] == "skipped" for step in record["execution"]["steps"])
+    assert not (campaign["root"] / record["path"] / "service").exists()
+
+
+def test_exhausted_matrix_budget_cannot_establish_a_reference(campaign):
+    if sys.platform != "linux":
+        pytest.skip("S4 service isolation requires Linux")
+    config = configuration()
+    config["sampling"]["s4"]["ci_half_width_pct"] = 1e-12
+    for role in ("baseline", "candidate", "final"):
+        config["sampling"][role]["repetitions"] = 7
+    campaign["start"].append("--multistage")
+    shutil.copy(Path(__file__).parents[1] / "fixtures/s4_client.py",
+                campaign["repo"].parent / "protocol")
+    campaign["config"].write_text(json.dumps(config))
+    call(campaign, "start")
+    view = call(campaign, "baseline", expected=2)
+    record = view["latest_observation"]
+    assert record["assessment"]["verdict"] == "INCONCLUSIVE"
+    execution = record["execution"]
+    assert execution["failed_stage"] == "median_ci"
+    assert execution["median_ci"]["n"] == 7 and not execution["median_ci"]["converged"]
+    assert execution["measurements"] is None and view["best"] is None
+
+
+@pytest.mark.parametrize("builtin,latency,verdict", [
+    (True, 70, "FAIL"), (True, 71, "INCONCLUSIVE"), (False, 70, "INCONCLUSIVE"),
+])
+def test_exhausted_matrix_verifies_every_wave_and_respects_quality_authority(
+    campaign, builtin, latency, verdict,
+):
+    config = configuration(builtin=builtin)
+    config["sampling"]["s4"].update(ci_half_width_pct=75, stop="observe")
+    for role in ("baseline", "candidate", "final"):
+        config["sampling"][role]["repetitions"] = 7
+    start(campaign, config)
+    root = campaign["root"]
+    view = submit(campaign, a=latency, expected=0 if verdict == "FAIL" else 2)
+    record = view["latest_observation"]
+    execution = record["execution"]
+    assert record["assessment"]["verdict"] == verdict
+    assert not record["selected"] and execution["measurements"] is None
+    assert execution["failed_stage"] == "median_ci" and not execution["median_ci"]["converged"]
+    if verdict == "FAIL":
+        assert view["completed_rounds"] == 1
+        assert record["assessment"]["reason"] == "quality_gate_not_met"
+        assert execution["quality_score"] > 0
+    else:
+        assert view["completed_rounds"] == 0 and execution["quality_score"] is None
+    assert replay(root, record["path"])["status"] == "verified"
+    plan = json.loads((root / "plan.json").read_text())
+    assert evaluation_reason(root, plan, record) is None
+    steps = execution["steps"]
+    last = next(s for s in steps if s["id"] == "measure-007")
+    execution["steps"] = [s for s in steps if s is not last]
+    assert evaluation_reason(root, plan, record) is not None
+    execution["steps"] = steps
+    execution["median_ci"]["n"] -= 1
+    assert evaluation_reason(root, plan, record) is not None
+    ledger = root / ".private/s4" / record["path"] / "execution/measure-004/s4.json"
+    ledger.unlink()
+    assert replay(root, record["path"])["status"] == "refused"
 
 
 def test_s0_rejection_never_enters_s4(campaign):
@@ -389,8 +557,13 @@ def test_staged_replay_uses_the_protocol_at_admission(campaign):
     from tests.apps.test_staged_evaluation import configure as configure_stages
 
     configure_stages(campaign, limit=2, boundaries=(1,))
+    formal_path = campaign["config"].parent / "protocol/formal.json"
+    formal = json.loads(formal_path.read_text())
+    formal["sampling"]["s4_mode"] = "task"
+    formal_path.write_text(json.dumps(formal))
     stages = json.loads(campaign["config"].read_text())["staged_evaluation"]
-    start(campaign, {**configuration(), "staged_evaluation": stages})
+    status = start(campaign, {**configuration(), "staged_evaluation": stages})
+    assert status["s4_policy"]["quick"]["reason"] == "insufficient_wave_budget"
     early = submit(campaign, a=80)["latest_observation"]
     call(campaign, "refresh-references", "--next-stage", "--reason", "Start formal stage")
     diagnose(campaign)

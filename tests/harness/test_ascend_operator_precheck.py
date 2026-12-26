@@ -530,7 +530,7 @@ def cold(campaign, tmp_path, monkeypatch, request):
         operator = "cpu_only" if operator == "contended_on" else "multistage"
     advisory = operator in ("mindie", "cpu_only", "stale_stack", "deferred")
     if operator == "multistage" or advisory:
-        campaign["start"].extend(["--candidate-pre-check", "multistage"])
+        campaign["start"].append("--multistage")
         operator = "rmsnorm"
     if advisory:
         data["soc"] = "Ascend910_9362"
@@ -828,7 +828,7 @@ def test_cold_round(cold, fault, verdict):
     steps = [s["id"] for s in row["execution"]["steps"]]
     assert steps[0] == "precheck" and steps.count("precheck") == 1
     attempt = cold["root"] / row["path"]
-    if "multistage" in cold["start"]:
+    if "--multistage" in cold["start"]:
         if fault == "candidate":
             _check_classification(cold["root"], row)
         assert row["pre_check"]["candidate_pre_check"] == "multistage"

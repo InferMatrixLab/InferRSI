@@ -293,8 +293,29 @@ def test_no_history_defers_missing_costs_and_keeps_zero_use_bill(task, tmp_path,
     assert row["over_budget"]
 
 
+@pytest.mark.parametrize("level", [None, "l0", "l1", "multistage"])
+def test_baseline_only_creates_advisory_in_multistage(task, tmp_path, monkeypatch, level):
+    from inferrsi.harness.manager import _service_stages as stages
+
+    plan, pending, _, _ = task
+    plan["candidate_pre_check"] = level
+    execute = Mock()
+    monkeypatch.setattr(stages.executor, "execute_service_attempt", execute)
+    monkeypatch.setattr(stages, "resolve_box_lease_dir", lambda: tmp_path)
+    for kind, ref in (("baseline", None), ("final", "final_baseline"), ("refresh", "initial"),
+                      ("refresh", "stage_baseline"), ("refresh", "parent"),
+                      ("refresh", "stage_parent")):
+        job = dict(pending, kind=kind, reference_kind=ref)
+        stages.execute_attempt(tmp_path, tmp_path, plan, job, time.time() + 5)
+        expected = level == "multistage" and (
+            kind == "baseline" or ref in ("initial", "stage_baseline")
+        )
+        assert ("advisory" in execute.call_args.kwargs) == expected
+
+
 def test_only_baseline_prepares_deferred_table(task, tmp_path, monkeypatch):
     plan, pending, policy, case = task
+    pending["reference_epoch"] = pending["parent"]["reference_epoch"] = 0
     settings = plan["evaluation_settings"]
     case.pop("history")
     settings["mindie_screening"] = deferred = prepare.prepare(settings, case)
@@ -307,6 +328,17 @@ def test_only_baseline_prepares_deferred_table(task, tmp_path, monkeypatch):
     worker.assert_called_once()
     screening.begin(tmp_path, plan, pending, ["R1_kernel"])
     assert read(tmp_path, "s1")["s1"]["step"] == policy["table"][0]
+    refreshed = dict(pending, attempt_id="next", reference_epoch=1)
+    assert screening._budget(tmp_path, refreshed, deferred, "cold") == 0
+    baseline = dict(pending["parent"], attempt_id="refresh-baseline", reference_epoch=1,
+                    kind="refresh", reference_kind="initial")
+    screening.record_full_run(tmp_path, baseline, "cold", 20, 10,
+                              policy=deferred, deadline=time.time() + 30)
+    assert worker.call_count == 2
+    screening.begin(tmp_path, plan, dict(refreshed, parent=baseline), ["R1_kernel"])
+    bills = account.costs(tmp_path)
+    assert {row["reference_epoch"] for row in bills} == {0, 1}
+    assert all(row["consumers"] == 1 for row in bills)
 
 
 @pytest.mark.parametrize("cleanup", [False, None, True])
@@ -325,9 +357,10 @@ def test_offline_preparation_requires_verified_cleanup(monkeypatch, cleanup):
 
 
 @pytest.mark.parametrize("cleanup", [False, None])
-def test_unverified_cpu_cleanup_preserves_baseline(task, tmp_path, monkeypatch, cleanup):
+@pytest.mark.parametrize("refresh", [False, True])
+def test_unverified_cpu_cleanup_preserves_baseline(task, tmp_path, monkeypatch, cleanup, refresh):
     from inferrsi.harness.executor import local_process
-    from inferrsi.harness.manager import _state
+    from inferrsi.harness.manager import _service_stages
 
     plan, pending, _, case = task
     settings = plan["evaluation_settings"]
@@ -335,13 +368,18 @@ def test_unverified_cpu_cleanup_preserves_baseline(task, tmp_path, monkeypatch, 
     settings["mindie_screening"] = prepare.prepare(settings, case)
     worker = Mock(return_value={"status": "completed", "cleanup_verified": cleanup})
     monkeypatch.setattr(local_process, "execute_command", worker)
-    baseline = screening.Attempt(tmp_path, plan, pending["parent"], None)
+    owner = job = pending["parent"]
+    if refresh:
+        owner = {"kind": "refresh", "attempt_id": "refresh"}
+        job = dict(owner, reference_kind="initial", attempt_id="refresh-baseline",
+                   conditions=pending["conditions"])
+    baseline = screening.Attempt(tmp_path, plan, job, None)
     baseline.service, baseline.ready, baseline.cleaned = 10, 20, 30
     record = {"cleanup_verified": True, "measurements": pending["parent"]["measurements"]}
     deadline = time.time() + 30
     baseline.finish(record, deadline)
     baseline.finish(record, deadline)
-    assert _state._service_preparation_pending(tmp_path, pending["parent"])
+    assert _service_stages.preparation_pending(tmp_path, owner)
     worker.assert_called_once()
     assert record["cleanup_verified"] is True
     history = json.loads((tmp_path / ".private/mindie/history.json").read_bytes())
@@ -502,7 +540,7 @@ def test_s3_advisory_storage_fault_preserves_s2(task, tmp_path, monkeypatch):
     assert record == {"steps": [{"id": "precheck", "status": "completed"}]}
 
 
-@pytest.mark.parametrize("missing", ["lease", "parent", "time", "scope"])
+@pytest.mark.parametrize("missing", ["lease", "parent", "time", "scope", "epoch"])
 def test_s3_requires_live_device_parent_and_budget(task, tmp_path, missing):
     plan, pending, policy, _ = task
     policy.update(short_measurement=True, hotspot={"operator": "rmsnorm"})
@@ -511,6 +549,8 @@ def test_s3_requires_live_device_parent_and_budget(task, tmp_path, missing):
         pending["parent"]["measurements"]["values"].clear()
     if missing == "scope":
         pending["pre_check"]["snapshot_id"] = "different"
+    if missing == "epoch":
+        pending["reference_epoch"] = 1
     assert not screening.short_measurement(
         tmp_path, plan, pending, leased=missing != "lease",
         deadline=time.monotonic() + (1 if missing == "time" else 10),

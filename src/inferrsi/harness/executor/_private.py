@@ -21,12 +21,34 @@ def command_prefix(environment):
     return sys.executable, "-I", "-S", str(Path(__file__).resolve())
 
 
+def _landlock():
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    abi = libc.syscall(_CREATE_RULESET, 0, 0, 1)
+    if abi < 0:
+        code = ctypes.get_errno()
+        raise OSError(code, f"Landlock failed: {os.strerror(code)}")
+    if abi < 2:
+        raise OSError("Private S4 measurements require Landlock ABI 2")
+    return libc, abi
+
+
+def require_isolation(environment, private):
+    """Fail before dispatch if the mandatory matrix launcher would be bypassed."""
+    if (not environment or environment.get("INFERRSI_S4_PRIVATE") != str(private)
+            or not private.is_dir() or private.resolve() != private
+            or not command_prefix(environment)):
+        raise ValueError("Unverified S4 private measurement isolation")
+    _landlock()
+
+
 def _restrict(private):
     """Grant reads on sibling subtrees, never on an ancestor of the excluded directory."""
     import ctypes
     import tempfile
 
-    libc = ctypes.CDLL(None, use_errno=True)
+    libc, abi = _landlock()
 
     def checked(result):
         if result < 0:
@@ -34,9 +56,6 @@ def _restrict(private):
             raise OSError(code, f"Landlock failed: {os.strerror(code)}")
         return result
 
-    abi = checked(libc.syscall(_CREATE_RULESET, 0, 0, 1))
-    if abi < 2:
-        raise OSError("Private S4 measurements require Landlock ABI 2")
     if not private.is_dir() or private.resolve() != private or private == private.parent:
         raise ValueError("Invalid private measurement directory")
     # An ancestor such as /tmp cannot grant reads of future children. Keep temporary

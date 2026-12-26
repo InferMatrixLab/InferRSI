@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from ..records import service_io
-from . import _s4_matrix, _screening_evidence, mixed_task, reference_guard, s4, service
+from . import _s4_matrix, _screening_evidence, median_ci, mixed_task, reference_guard, s4, service
 
 _COVERAGE_FLAG = "--continue-on-coverage"
 
@@ -201,6 +201,7 @@ def service_reference_result(root, directory, plan, job, result, *, operator=Non
     valid = (
         cleaned
         and result.get("status") == "completed"
+        and result.get("measurements") is not None
         and (performance_only or service_io.finite_number(result.get("quality_score")))
         and isinstance(assessment, dict)
         and assessment.get("verdict") in ("PASS", "FAIL")
@@ -581,9 +582,29 @@ def cold_operator_matches(settings, ready):
     return match
 
 
-def _stop_verified(execution, record, receipt, owner, ready):
+def _stop_verified(root, execution, record, receipt, owner, ready):
     if execution.get("cleanup_verified") is not True:
         return False
+    resident = execution.get("resident", {})
+    if (execution.get("failed_stage") == "median_ci" and "s4_stop" not in execution
+            and resident.get("state") == "absent"):
+        # Box retires an inconclusive service instead of handing it back to the parent.
+        box = execution["box"]
+        if execution.get("evaluation_path") == "box":
+            if record["assessment"]["verdict"] != "INCONCLUSIVE":
+                return False
+            active = box["activation"]["identity"]
+            if any(resident[k] != active[k] for k in ("instance_id", "lease_id")):
+                return False
+        elif not box.get("cold_loaded"):
+            return False
+        launch, = (s for s in execution["steps"] if s["id"] == "service")
+        owner = service_io.read(service_io.safe_path(root, launch["owner_path"]))
+        return (
+            "handoff" not in box and owner["domain_empty"] is True
+            and resident["service_pid"] == owner["pid"] == ready["owner_pid"]
+            and resident["service_id"] == owner["service_id"] == execution["binding"]["service_id"]
+        )
     if execution.get("evaluation_path") == "box":
         # A hot round relinquishes the candidate while the service remains resident.
         box, resident = execution["box"], execution["resident"]
@@ -786,10 +807,11 @@ def evaluation_reason(root, plan, record, *, operator=None):
             mode == "task" and "s4_mode" not in execution
         ):
             return "unverifiable_evaluation_evidence"
+        policy = s4.sampling_policy(plan, role, record.get("stage_id"))
         if mode == "matrix":
-            docs = s4.replay_measurements(root, directory, settings, record, receipt)
+            docs = s4.replay_measurements(root, directory, settings, record, receipt, policy=policy)
             if docs is None:
-                if _stop_verified(execution, record, receipt, owner, ready):
+                if _stop_verified(root, execution, record, receipt, owner, ready):
                     return None
                 return "unverifiable_evaluation_evidence"
         elif mixed_task.adaptive(settings["sampling"]):
@@ -805,7 +827,34 @@ def evaluation_reason(root, plan, record, *, operator=None):
             review = mixed_task.evaluate(settings, protocol, directory, docs)
             if execution.get("mixed_review") != review:
                 return "unverifiable_evaluation_evidence"
-        measured = service.aggregate_service_measurements(settings, docs, role)
+        try:
+            measured = service.aggregate_service_measurements(
+                settings, docs, role, matrix_policy=policy,
+            )
+        except median_ci.Unconverged as error:
+            if not policy:
+                raise
+            assessment, quality = s4.exhausted(settings, expected, docs, policy)
+            step, = (s for s in execution["steps"] if s["id"] == "quality")
+            if (execution.get("failed_stage") != "median_ci"
+                    or not service_io.same_json(execution["median_ci"], error.result)
+                    or not service_io.same_json(assessed, assessment)
+                    or execution["assessment"] != assessed or execution["measurements"] is not None
+                    or record.get("selected")
+                    or not _stop_verified(root, execution, record, receipt, owner, ready)):
+                return "unverifiable_evaluation_evidence"
+            if quality:
+                score = service.service_quality_score(settings, quality)
+                if (step["status"] != "completed"
+                        or not service_io.same_json(step["result"], quality)
+                        or not service_io.same_json(receipt("quality"), quality)
+                        or not service_io.same_json(execution["quality_score"], score)):
+                    return "unverifiable_evaluation_evidence"
+            elif step["status"] != "skipped" or execution["quality_score"] is not None:
+                return "unverifiable_evaluation_evidence"
+            return None
+        if policy and ("median_ci" in execution or execution.get("failed_stage") == "median_ci"):
+            return "unverifiable_evaluation_evidence"
         if measured != execution["measurements"]:
             return "unverifiable_evaluation_evidence"
         gate = service.service_trial_gate(
@@ -959,10 +1008,21 @@ def service_references_reason(root, plan, state, *references, operator=None):
     return None
 
 
+def matrix_exhausted(plan, record):
+    if "s4_policy" not in plan or "s4" not in plan["evaluation_settings"]["sampling"]:
+        return False
+    execution = record["execution"]
+    return (record["assessment"]["reason"] == "median_ci" or "median_ci" in execution
+            or execution.get("failed_stage") == "median_ci")
+
+
 def service_settlement_reason(root, plan, state, record, *, operator=None, task_checks=None):
     """Recheck the evidence needed to settle this attempt's verdict."""
     kind = record["kind"]
     assessed = record["assessment"]
+    if (kind in ("baseline", "round", "final") and assessed["verdict"] == "INCONCLUSIVE"
+            and matrix_exhausted(plan, record)):
+        return evaluation_reason(root, plan, record, operator=operator)
     coverage_rejection = (kind in ("baseline", "round")
                           and assessed["reason"] == "functional_check_rejected"
                           and coverage_enabled(plan.get("evaluation_settings", {})))
