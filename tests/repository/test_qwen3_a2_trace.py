@@ -24,18 +24,21 @@ def test_paired_curve_is_review_only():
     path = case["search_path"]
     assert path["source"] == "reconstructed" and path["search_space"]["state"] == "partial"
     assert path["retrievals"] == []
-    assert len(case["attempts"]) == len(case["controls"]) == len(path["iterations"]) == 4
-    assert case["coverage"]["measured_attempts"] == 4
-    previous = "initial"
+    assert len(case["attempts"]) == len(case["controls"]) == len(path["iterations"]) == 7
+    assert case["coverage"]["measured_attempts"] == 7
+    retained = "initial"
     for n, (control, candidate, step) in enumerate(
         zip(case["controls"], case["attempts"], path["iterations"], strict=True), 1
     ):
         assert candidate["extensions"]["control_id"] == control["attempt_id"]
         assert candidate["extensions"]["local_evaluation"] == "FAIL"
         assert control["round"] == candidate["round"] == step["round"] == n
-        assert control["candidate_id"] == previous
-        previous = candidate["candidate_id"]
-        assert previous == step["decision"]["candidate_id"]
+        assert control["candidate_id"] == retained
+        assert candidate["candidate_id"] == step["decision"]["candidate_id"]
+        expected = "rejected" if n == 6 else "adopted"
+        assert candidate["decision"] == step["decision"]["outcome"] == expected
+        if expected == "adopted":
+            retained = candidate["candidate_id"]
         assert candidate["option_ids"] == step["candidates"][0]["option_ids"]
         for arm in (control, candidate):
             ext = arm["extensions"]
@@ -68,7 +71,7 @@ def test_each_segment_matches_its_metric_and_paired_table_row():
             assert key == base["name"] == candidate["name"]
             assert panel.find(f"{SVG}text").text == key.upper()
             segments = panel.findall(f"{SVG}g")
-            assert len(segments) == 4
+            assert len(segments) == 7
             segment = segments[i]
             assert segment.get("data-control") == control["attempt_id"]
             assert segment.get("data-candidate") == trial["attempt_id"]

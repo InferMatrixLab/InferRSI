@@ -1,21 +1,21 @@
 # Qwen3-32B paired serving replays on Ascend A2
 
 **Exploratory, review only.** The latency objectives remained unmet. This
-[Case Trace](case_trace.json) reconstructs four selected comparisons from
+[Case Trace](case_trace.json) reconstructs seven selected comparisons from
 separate reservations. [Issue #1905](https://github.com/InferMatrixLab/InferRSI/issues/1905)
 records the runtime revisions and the limits of this retrospective review.
 Each local InferRSI evaluation returned **FAIL**. Independent acceptance
 remains **INCONCLUSIVE** because the public record lacks the private inputs,
 local code overlays and target thresholds.
 
-![Controls and candidates for three latency metrics over four comparisons](latency.svg)
+![Controls and candidates for three latency metrics over seven comparisons](latency.svg)
 
 ## How to read the curve
 
 Each cell gives the paired control → candidate in milliseconds. For each
 metric, take the median of the three replay means. The means are available
-in each metric's `extensions.run_means_ms`. A control reruns the previous
-recipe on the devices assigned to the new comparison. Compare observations
+in each metric's `extensions.run_means_ms`. Each comparison reruns its own
+control on the same devices as its candidate. Compare observations
 within each row. Each segment joins only the two arms of one reservation.
 
 | Pair | Control → candidate | TTFT | TPOT | E2E |
@@ -24,6 +24,13 @@ within each row. Each segment joins only the two arms of one reservation.
 | 2 | packprior → causal | 1,683.437 → 847.312 | 111.454 → 82.726 | 30,773.204 → 22,440.196 |
 | 3 | causal → swift | 854.081 → 846.633 | 83.150 → 61.811 | 22,555.202 → 16,978.979 |
 | 4 | swift → bands | 838.358 → 612.271 | 61.562 → 53.704 | 16,906.097 → 14,621.043 |
+| 5 | bands → joint | 607.791 → 579.217 | 53.927 → 51.135 | 14,678.561 → 13,925.508 |
+| 6 | joint → light | 581.157 → 558.394 | 50.991 → 50.025 | 13,887.313 → 13,613.868 |
+| 7 | joint → blend | 578.509 → 540.527 | 51.049 → 48.212 | 13,902.191 → 13,123.892 |
+
+Pairs 6 and 7 each reran **joint**. The E2E change in pair 6 fell short
+of the local selection criterion, so **light** did not become the control
+for **blend**. Do not multiply the ratios across reservations.
 
 The largest change in first-token time occurred in pair 2. In pair 3 the
 first-token times were close while the intervals between output tokens
@@ -41,8 +48,15 @@ changes, so these observations cannot isolate a single operator's effect.
    The target verified each position against its own causal prefix.
 4. **bands** combined batch-dependent draft widths, local draft argmax,
    staged feed-forward work and earlier return of completed prefill batches.
+5. **joint** allocated draft positions using recent acceptance per request
+   and changed the prefill projection segments.
+6. **light** used recent batch progress to decide how many draft positions
+   to verify, with room for up to five proposals per request.
+7. **blend** combined the feedback policy with a shorter draft of up to
+   three positions. Both feedback candidates kept their running batch
+   statistics across the three replays of one service instance.
 
-All four pairs changed a local overlay and serving settings. The InferRSI
+All seven pairs changed a local overlay and serving settings. The InferRSI
 revisions in the issue identify the measurement framework. No control or
 candidate result can be attributed to a change of framework revision alone.
 
@@ -52,6 +66,9 @@ candidate result can be attributed to a change of framework revision alone.
 | 2 | 80 → 76 | 4,096 | Added 1,536-row overlap, single-query masking changes, 22 GiB KV budget and explicit graph sizes | 97–98 → 85 |
 | 3 | 76 → 72 | 4,096 | Added the draft model, per-position verification and phase-specific projections | 85 → 79–80 |
 | 4 | 72 | 4,096 → 3,072 | Set split points at 896 and 1,920 rows, proposed 3/2/1 positions at batch boundaries 24/44, expanded decode graph sizes and set a 128 MiB communication buffer | 79 → 71 |
+| 5 | 72 | 3,072 | Ranked proposals by request and split projections at 512 and 1,792 rows | 71–72 → 66–67 |
+| 6 | 72 | 3,072 → 5,376 | Used batch feedback and up to five draft positions | 66–67 → 64–65 |
+| 7 | 72 | 3,072 → 5,376 | Combined batch feedback with a three-position cap | 66–67 → 60–62 |
 
 Peak ranges span the three replays. The client counted open streams from
 send time to completion, including requests queued outside the execution
@@ -59,7 +76,7 @@ batch. These counts cannot establish device saturation.
 
 ## Screening decisions outside the curve
 
-The following single-replay screens informed selection. The table keeps
+The following screens cover the original four selections. The table keeps
 their equality failures visible. Only the subsequent paired replays enter
 the chart. Names are local recipe labels.
 
