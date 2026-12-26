@@ -226,18 +226,22 @@ def _wave(document, ids, binding, workload, *, allow_extra):
     return rate, samples, excess
 
 
-def _compare(reference, wave):
+def _compare(reference, wave, *, track_divergence=False):
     if wave.keys() != reference.keys():
         raise ValueError("Mixed request selection changed")
-    scores, lengths = {}, {}
+    scores, lengths, diverged = {}, {}, []
     for key, base in reference.items():
         hits = []
         for left, right in zip(base, wave[key], strict=True):
             hits.append(len(set(left[1]).intersection(right[1])) / 5)
             if left[0] != right[0]:
+                diverged.append(key)
                 break
         scores[key], lengths[key] = mean(hits), len(hits)
-    return {"overlap": mean(scores.values()), "by_request": scores, "compared": lengths}
+    result = {"overlap": mean(scores.values()), "by_request": scores, "compared": lengths}
+    if track_divergence:
+        result["diverged"] = diverged
+    return result
 
 
 def _truncated_kl(base, actual):
@@ -566,7 +570,7 @@ def review_window(plan, waves):
         rate, sample, errors = _wave(
             doc, ids, waves[0]["binding"], plan["workload"], allow_extra=kl
         )
-        comparisons.append(_compare(reference, sample))
+        comparisons.append(_compare(reference, sample, track_divergence=kl))
         samples.append(sample)
         excess.append(errors)
         rates.append(rate)
@@ -584,8 +588,11 @@ def review_window(plan, waves):
         "mass_excess_steps": excess,
     }
     if kl:
-        result = _review_kl(reference, samples, comparisons, plan["kl_limits"]) if alert else None
-        report.update(kl=result, review_required=alert and not result["passed"])
+        # The greedy choice can change even when all five IDs still match.
+        result = None
+        if alert or any(c["diverged"] for c in comparisons):
+            result = _review_kl(reference, samples, comparisons, plan["kl_limits"])
+        report.update(kl=result, review_required=result is not None and not result["passed"])
     else:
         prefix = review_prefixes(plan["prefixes"], [_tokens(s) for s in samples])
         report.update(prefix=prefix,

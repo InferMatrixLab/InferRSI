@@ -162,24 +162,54 @@ def test_first_divergence_counts_once_and_each_request_has_equal_weight():
     docs = [pilot(i) for i in range(2, 5)]
     result = review(plan, docs)
     assert result["comparisons"][0]["compared"]["1"] == 1
-    assert result["kl"] is None and not result["review_required"]
+    assert not result["top5_alert"] and result["review_required"]
+    assert result["kl"]["missing"] == 3 and result["kl"]["mean"] is None
     for doc in docs:
         lower_overlap(doc)
     result = review(plan, docs)
     assert result["kl"]["missing"] == 3 and result["review_required"]
 
 
-def test_top5_pass_skips_kl_review(monkeypatch):
+def test_top5_pass_without_token_divergence_skips_kl_review(monkeypatch):
     monkeypatch.setattr(mixed, "review_prefixes", lambda *_: pytest.fail("unexpected prefix"))
     plan = calibrate()
     docs = [wave(i) for i in range(3)]
     lower_overlap(docs[0], supplement=False)
-    for doc in docs:
-        doc["requests"][0]["sample"][2][0] = 1
     monkeypatch.setattr(mixed, "_truncated_kl", lambda *_: pytest.fail("unexpected KL"))
     report = review(plan, docs)
     assert not report["top5_alert"] and not report["review_required"]
     assert report["kl"] is None and "prefix" not in report
+
+
+@pytest.mark.parametrize("anchor,repeat,near_tie", [
+    ((0.441, 0.439), (0.439, 0.441), True),
+    ((0.84, 0.04), (0.839, 0.041), False),
+])
+def test_same_top5_token_divergence_requires_calibrated_kl(tmp_path, anchor, repeat, near_tie):
+    def sample(i, pair):
+        doc = wave(i)
+        top = [[t, math.log(p)] for t, p in enumerate((*pair, 0.03, 0.02, 0.01))]
+        doc["requests"][0]["sample"][-1] = [int(pair[1] > pair[0]), top]
+        return doc
+
+    plan = calibrate(lambda i: sample(i, anchor if i == 1 else repeat))
+    config = configuration(tmp_path, plan)
+    # One changed choice on the very last step leaves both length and membership intact.
+    docs = [sample(0, anchor), sample(1, anchor[::-1]), sample(2, anchor)]
+    report = mixed.review_window(mixed_task.load(config, tmp_path), docs)
+    assert not report["top5_alert"] and mixed_task.score(report) == 100
+    assert report["review_required"] is not near_tie
+    assert [c["diverged"] for c in report["comparisons"]] == [[], ["1"], []]
+    expected = (anchor[0] - anchor[1]) * math.log(anchor[0] / anchor[1])
+    assert report["kl"]["max"] == pytest.approx(expected)
+    positions = CASES[0].output_tokens * len(CASES) * len(docs)
+    assert report["kl"]["mean"] == pytest.approx(expected / positions)
+    assert report["kl"]["passed"] is near_tie
+    if near_tie:
+        assert service.service_quality_passed(config, 100, mixed_review=report)
+    else:
+        with pytest.raises(ValueError, match="needs accuracy review"):
+            service.service_quality_passed(config, 100, mixed_review=report)
 
 
 def test_truncated_kl_includes_first_divergence_but_not_different_histories():
@@ -327,6 +357,7 @@ def test_frozen_mixed_rule_preserves_legacy_parallel_review(tmp_path, adaptive):
         doc["requests"][0]["sample"][2][0] = 1
     report = mixed.review_window(frozen, docs)
     assert not report["top5_alert"] and report["prefix"]["alerts"] == ["1"]
+    assert "diverged" not in report["comparisons"][0]
     assert report["review_required"]
     for doc in docs:
         doc["requests"][0]["sample"][2][0] = 0
@@ -572,12 +603,14 @@ if phase in ("measure", "quality"):
         rows = data["requests"]
         for row in rows:
             row["request_id"] += f"-{i}"
-            if config["a"] in (80, 70):
+            if config["a"] == 80:
                 for step in row["sample"]:
-                    step.append([[4, -2.0 if config["a"] == 80 else -3.0]])
+                    step.append([[4, -2.0]])
                     step[1][-1][0] = 99
         if config["a"] in (100, 70):
             rows[0]["sample"][0][0] = 1
+        if config["a"] == 70:
+            rows[0]["sample"][0][1][:2] = [[1, -0.6], [0, -10.0]]
         scenario = data["scenarios"]["mixed"]
         rate = 200 - config["a"]
         if config["a"] == 60 and i % 2:
@@ -596,7 +629,7 @@ if phase in ("measure", "quality"):
               dict(binding=request, repetition=i, requests=rows))
     elif not business:
         doc.update(dataset="text", scorer="mixed-top5-overlap/v1",
-                   samples=32, unit="%", quality=80 if config["a"] in (80, 70) else 100)
+                   samples=32, unit="%", quality=80 if config["a"] == 80 else 100)
     write(result_path, doc)
 """)
     start(campaign, config)
@@ -607,8 +640,9 @@ if phase in ("measure", "quality"):
         assert "absolute threshold" in description
     else:
         assert "Top-5 overlap >= 96.5%" in description and "truncated KL" in description
+        assert "chosen tokens match the baseline" in description
     baseline = json.loads((root / "state.json").read_text())["attempts"][0]
-    assert baseline["execution"]["mixed_review"]["kl"] is None
+    assert baseline["execution"]["mixed_review"]["kl"]["passed"]
     first = submit(campaign, a=80)["latest_observation"]
     assert first["selected"] and not first["execution"]["mixed_review"]["review_required"]
     assert first["execution"]["mixed_review"]["top5_alert"]
@@ -619,6 +653,7 @@ if phase in ("measure", "quality"):
         assert ci["n"] == 7 and ci["converged"]
         assert first["execution"]["measurements"]["values"]["a"] == ci["median"]
     plan = json.loads((root / "plan.json").read_text())
+    assert service_evidence.evaluation_reason(root, plan, baseline) is None
     assert service_evidence.evaluation_reason(root, plan, first) is None
     if adaptive and not business:
         blocked = submit(campaign, a=50)["latest_observation"]
@@ -628,7 +663,9 @@ if phase in ("measure", "quality"):
         assert service_evidence.evaluation_reason(root, plan, blocked) is None
     if adaptive:
         drift = submit(campaign, a=70, expected=0 if business else 2)["latest_observation"]
-        assert not drift["execution"]["mixed_review"]["kl"]["passed"]
+        report = drift["execution"]["mixed_review"]
+        assert mixed_task.score(report) == 100 and not report["top5_alert"]
+        assert not report["kl"]["passed"] and report["review_required"]
         if business:
             assert drift["selected"] and drift["assessment"]["verdict"] == "PASS"
             assert service_evidence.evaluation_reason(root, plan, drift) is None
@@ -639,8 +676,10 @@ if phase in ("measure", "quality"):
         assert final["assessment"]["verdict"] == "PASS"
         assert final["execution"]["quality_score"] == 80
         assert service_evidence.evaluation_reason(root, plan, final) is None
-    record = next(r for r in collect_settlement(root)["records"]
-                  if r["attempt_id"] == first["attempt_id"])
+    records = {r["attempt_id"]: r for r in collect_settlement(root)["records"]}
+    if adaptive:
+        assert records[drift["attempt_id"]]["current_eligible"] is business
+    record = records[first["attempt_id"]]
     assert not record["gaps"] and record["current_eligible"]
     assert record["sampling"]["repetitions"] == (7 if adaptive else 3)
     if business:

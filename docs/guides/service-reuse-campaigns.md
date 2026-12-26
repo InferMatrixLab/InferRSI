@@ -399,11 +399,13 @@ This includes a tie such as six of twelve waves. Raw
 probability mass anomalies are reported separately. This set comparison
 does not estimate total variation.
 
-For baseline, candidate and final measurements, a complete window without
-a Top-5 alert passes consistency immediately and records `kl: null`. An alert
-triggers KL review over the same waves. For each request, include the first
-step with different chosen IDs because the input histories still match at
-that step. Ignore subsequent steps, whose histories differ.
+For baseline, candidate and final measurements, either a Top-5 alert or a
+different chosen token in any retained request triggers KL review over the
+whole window. Even identical Top-5 sets can hide a change in the most likely
+token. Each wave's `diverged` list identifies the affected requests. Include
+the first differing step because the input histories still match there.
+Ignore subsequent steps for that request. A complete window with neither
+trigger passes consistency immediately and records `kl: null`.
 
 At each compared step, use the full-vocabulary raw log probabilities for
 the same five baseline IDs on both sides. For each distribution, group

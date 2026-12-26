@@ -619,7 +619,8 @@ def _service_quality_line(settings: dict, unit: str) -> str:
         limit = str(quality["threshold"]).removesuffix(".0")
         if mixed_task.uses_kl_fallback(settings):
             kl = settings["sampling"]["mixed_review"]["kl_limits"]
-            return (f"Top-5 overlap >= {limit}% in more than half of the waves. Otherwise, "
+            return (f"Top-5 overlap >= {limit}% in more than half of the waves and all "
+                    "chosen tokens match the baseline. Otherwise, "
                     f"require complete truncated KL (Top-5 + Other) with mean <= {kl['mean']} "
                     f"and maximum <= {kl['max']} nats.")
         return f"{metric} {operator} {limit} {unit} (absolute threshold; {direction})"
