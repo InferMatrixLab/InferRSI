@@ -195,15 +195,21 @@ vector but cannot add or remove the pair.
 
 Let `d` be the applicability divisor above. A penalized entry always uses
 `d`. For other entries, use `1 + neutral_normalization_weight * (d - 1)`.
-Zero preserves their v1 scores when the six field weights are unchanged.
+At zero, an unpenalized entry keeps its raw applicability contribution.
+It also keeps its v1 score if the six field weights are unchanged and v1
+applied no backend discount. For example, setting `backend_mismatch_weight`
+to zero removes the v1 half-score for an eligible entry with a conflicting
+named backend. With no other conflicts, a score of 2.5 then becomes 5.
 Body normalization and tie-breaks stay fixed.
 
 The device rule reads the raw query and the indexed `applicability` field
 covered by the corpus digest. A CUDA skill must declare a nonempty JSON
 `architectures` array of recognized SM codes. A single recognized query
-family outside that list can trigger one factor. Backend conflicts take
-precedence. Common documents, malformed or incomplete lists, multiple
-query families and conflicting named backends get no architecture factor.
+family outside that list can trigger one factor even without the word
+`CUDA`. A recognized non-CUDA backend name in the query disables the
+device cue. Backend conflicts take precedence. Common documents,
+malformed or incomplete lists, multiple query families and conflicting
+named backends get no architecture factor.
 The rule groups `a` suffixes with their base family to avoid declaring a
 conflict within the same compute capability.
 
@@ -806,7 +812,7 @@ if decision != "accept_h1":
 | Error or symptom | Cause | Resolution |
 | --- | --- | --- |
 | `Candidate ranking policy cannot reuse a registered policy id` | Candidate policy file uses `default` or `applicability` | Use an unregistered `id` (for example `cand-v1`) |
-| `Ranking configuration must list every weight field` | Weight keys differ from the scoring version | Supply all six v1 fields and, for v2, all three mismatch weights |
+| `Ranking configuration must list every weight field` | Incomplete or unexpected weight set | Supply six fields for v1. For v2 add the three required mismatch weights and either both [optional controls](#optional-v2-controls-for-explicit-conflicts) or neither. |
 | `Ranking weight for <f> must lie on [low, high] in steps of step` | Weight falls outside bounds or off the rational grid | Align the value to `min + k * step` from `space.json` |
 | `supply one Find question (either query or relevance)` | Both `query` and `relevance` are nonempty | Populate one and leave the other empty (`""`) |
 | Disjoint query-suite error | Overlap between `--dev-queries` and `--heldout-queries` after normalizing default `kinds` and aliases | Ensure the two suites are strictly disjoint |
