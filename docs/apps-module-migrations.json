@@ -398,6 +398,7 @@
     ],
     "consumers": [
       "src/inferrsi/apps/cli/__init__.py",
+      "src/inferrsi/apps/cli/arguments.py",
       "src/inferrsi/apps/integrations/cannbot/round_knowledge.py",
       "src/inferrsi/apps/integrations/external_channels.py",
       "src/inferrsi/apps/workflows/session.py",
