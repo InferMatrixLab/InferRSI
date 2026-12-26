@@ -2324,6 +2324,24 @@ def test_managed_knowledge_rejects_unverified_capture(
         assert reads == [MAX_CONTEXT_CAPTURE_BYTES + 1] * 2
 
 
+@pytest.mark.parametrize("options,reason", [
+    (["--external-source", "cannbot"], "--cannbot-platform is required"),
+    (["--external-source", "mindie-agent", "--cannbot-platform", "a3"],
+     "only applies to CANNBot"),
+    (["--external-source", "cannbot-knowledge", "--cannbot-platform", "a3"],
+     "Approve cannbot-knowledge"),
+])
+def test_session_rejects_unbound_external_source(task, tmp_path, capsys, monkeypatch,
+                                                options, reason):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "no-grant"
+    with pytest.raises(SystemExit) as failed:
+        main(["session", "start", "benchmark", *start_args(task, root)[3:], *options])
+    assert failed.value.code == 2
+    assert reason in capsys.readouterr().err
+    assert not root.exists()
+
+
 def test_cannbot_query_and_read_trace_to_candidate(tmp_path, task, capsys, monkeypatch):
     from inferrsi.apps.integrations.cannbot import project
     from inferrsi.apps.integrations.project_binding import checkout_identity
@@ -2390,10 +2408,10 @@ def test_cannbot_query_and_read_trace_to_candidate(tmp_path, task, capsys, monke
     root = tmp_path / "with-cannbot"
     operation = ["benchmarks", "session"]
     session_args = ["--session", str(root)]
-    start_args = [*operation, "start", task.name, *session_args, "--rounds", "3",
+    start_args = ["session", "start", "benchmark", task.name, *session_args, "--rounds", "3",
                   "--max-minutes", "5", "--evaluation-timeout-seconds", "15",
                   "--condition", "synthetic-combined", "--evaluation-args", "",
-                  "--cannbot-platform", "a3"]
+                  "--external-source", "cannbot-knowledge", "--cannbot-platform", "a3"]
     with pytest.raises(SystemExit):
         main([*start_args, "--knowledge", "off"])
     assert "requires --knowledge on" in capsys.readouterr().err
