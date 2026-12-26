@@ -258,7 +258,6 @@ def test_async_multistage_waits_for_s4_and_settles_the_sealed_attempt(tmp_path, 
         assert rejected["execution"]["status"] == "not_started"
         assert not (root / rejected["path"] / "runtime-accepted.json").exists()
 
-        # Recovery after a failed handoff must use the original snapshot and S2 decision.
         def interrupt(*args):
             raise OSError("interrupted before acceptance")
 

@@ -37,11 +37,13 @@ def task(tmp_path, monkeypatch):
     policy = settings["mindie_screening"] = prepare.prepare(settings, case)
     _plan.validate_mindie(settings)
     parent = {"kind": "baseline", "attempt_id": "base", "conditions": conditions,
+              "reference_epoch": 0,
               "measurements": {"values": {"compute": 0.5}}}
-    pending = {"attempt_id": "first", "path": "attempt", "parent": parent,
+    pending = {"attempt_id": "first", "path": "attempt", "parent": parent, "reference_epoch": 0,
                "pre_check": {"snapshot_id": "snapshot"}, "conditions": conditions,
                "evaluation_deadline": time.time() + 30}
-    plan = {"candidate_name": "candidate", "evaluation_settings": settings}
+    plan = {"candidate_name": "candidate", "evaluation_settings": settings,
+            "mindie_history_by_epoch": True}
     candidate = tmp_path / "attempt/candidate"
     candidate.mkdir(parents=True)
     (candidate / "scheduler.py").write_text(
@@ -222,13 +224,14 @@ def test_reference_without_parent_skips_prediction(task, tmp_path):
 
 
 def test_startup_budget_uses_only_comparable_time(task, tmp_path):
-    _, pending, policy, _ = task
+    plan, pending, policy, _ = task
     policy.update(history={}, preparation_seconds=10)
-    screening.record_full_run(tmp_path, pending["parent"], "cold", 100, 20)
-    assert screening._budget(tmp_path, pending, policy, "cold") == 9
-    assert screening._budget(tmp_path, pending, policy, "warm") == 1
+    screening.record_full_run(tmp_path, plan, pending["parent"], "cold", 100, 20)
+    _, _, group = screening._series(tmp_path, plan, pending)
+    assert screening._budget(group, policy, "cold") == 9
+    assert screening._budget(group, policy, "warm") == 1
     policy["history"]["warm"] = [30]
-    assert screening._budget(tmp_path, pending, policy, "warm") == 2
+    assert screening._budget(group, policy, "warm") == 2
 
 
 def test_early_exit_reports_actual_preparation_cost(task, tmp_path):
@@ -250,7 +253,7 @@ def test_early_exit_reports_actual_preparation_cost(task, tmp_path):
 def test_incomplete_comparison_preserves_report(task, tmp_path, name, field, value):
     plan, pending, _, _ = task
     screening.begin(tmp_path, plan, pending, ["R1_kernel"])
-    screening.record_full_run(tmp_path, pending, "cold", 20, 10, compute_s=0.4)
+    screening.record_full_run(tmp_path, plan, pending, "cold", 20, 10, compute_s=0.4)
     directory = tmp_path / ".private/mindie/first"
     measurement = dict(status="completed", attempt_id="first", parent_id="base",
                        snapshot_id="snapshot", parent_s=0.5)
@@ -266,17 +269,19 @@ def test_incomplete_comparison_preserves_report(task, tmp_path, name, field, val
 
 
 def test_full_history_includes_unselected_and_separates_deployments(task, tmp_path):
-    _, pending, policy, _ = task
+    plan, pending, policy, _ = task
     policy.update(history={}, preparation_seconds=0)
-    screening.record_full_run(tmp_path, pending["parent"], "cold", 100, 40)
+    screening.record_full_run(tmp_path, plan, pending["parent"], "cold", 100, 40)
     for i in range(3):
         run = dict(pending, attempt_id=str(i))
-        screening.record_full_run(tmp_path, run, "cold", 20, 10)
-    screening.record_full_run(tmp_path, dict(pending, attempt_id="warm"), "warm", 5, 2)
-    assert screening._budget(tmp_path, pending, policy, "cold") == 2
-    assert screening._budget(tmp_path, pending, policy, "warm") == 0.5
+        screening.record_full_run(tmp_path, plan, run, "cold", 20, 10)
+    screening.record_full_run(tmp_path, plan, dict(pending, attempt_id="warm"), "warm", 5, 2)
+    _, _, group = screening._series(tmp_path, plan, pending)
+    assert screening._budget(group, policy, "cold") == 2
+    assert screening._budget(group, policy, "warm") == 0.5
     changed = dict(pending, conditions=dict(pending["conditions"], model="other"))
-    assert screening._budget(tmp_path, changed, policy, "cold") == 0
+    _, _, group = screening._series(tmp_path, plan, changed)
+    assert screening._budget(group, policy, "cold") == 0
 
 
 def test_no_history_defers_missing_costs_and_keeps_zero_use_bill(task, tmp_path, monkeypatch):
@@ -293,12 +298,15 @@ def test_no_history_defers_missing_costs_and_keeps_zero_use_bill(task, tmp_path,
     assert row["over_budget"]
 
 
-@pytest.mark.parametrize("level", [None, "l0", "l1", "multistage"])
+@pytest.mark.parametrize("level", [None, "l0", "l1", "multistage", "legacy"])
 def test_baseline_only_creates_advisory_in_multistage(task, tmp_path, monkeypatch, level):
     from inferrsi.harness.manager import _service_stages as stages
 
     plan, pending, _, _ = task
     plan["candidate_pre_check"] = level
+    if level == "legacy":
+        plan["candidate_pre_check"] = "multistage"
+        del plan["mindie_history_by_epoch"]
     execute = Mock()
     monkeypatch.setattr(stages.executor, "execute_service_attempt", execute)
     monkeypatch.setattr(stages, "resolve_box_lease_dir", lambda: tmp_path)
@@ -307,15 +315,15 @@ def test_baseline_only_creates_advisory_in_multistage(task, tmp_path, monkeypatc
                       ("refresh", "stage_parent")):
         job = dict(pending, kind=kind, reference_kind=ref)
         stages.execute_attempt(tmp_path, tmp_path, plan, job, time.time() + 5)
-        expected = level == "multistage" and (
-            kind == "baseline" or ref in ("initial", "stage_baseline")
+        expected = (
+            kind == "baseline" and level in ("multistage", "legacy")
+            or level == "multistage" and ref in ("initial", "stage_baseline")
         )
         assert ("advisory" in execute.call_args.kwargs) == expected
 
 
 def test_only_baseline_prepares_deferred_table(task, tmp_path, monkeypatch):
     plan, pending, policy, case = task
-    pending["reference_epoch"] = pending["parent"]["reference_epoch"] = 0
     settings = plan["evaluation_settings"]
     case.pop("history")
     settings["mindie_screening"] = deferred = prepare.prepare(settings, case)
@@ -323,17 +331,18 @@ def test_only_baseline_prepares_deferred_table(task, tmp_path, monkeypatch):
     worker = Mock(return_value={"table": policy["table"]})
     monkeypatch.setattr(screening, "_prepare_missing", worker)
     for attempt in (pending["parent"], pending["parent"], dict(pending, kind="round")):
-        screening.record_full_run(tmp_path, attempt, "cold", 20, 10,
-                                  policy=deferred, deadline=time.time() + 30)
+        screening.record_full_run(tmp_path, plan, attempt, "cold", 20, 10,
+                                  deadline=time.time() + 30)
     worker.assert_called_once()
     screening.begin(tmp_path, plan, pending, ["R1_kernel"])
     assert read(tmp_path, "s1")["s1"]["step"] == policy["table"][0]
     refreshed = dict(pending, attempt_id="next", reference_epoch=1)
-    assert screening._budget(tmp_path, refreshed, deferred, "cold") == 0
+    _, _, group = screening._series(tmp_path, plan, refreshed)
+    assert screening._budget(group, deferred, "cold") == 0
     baseline = dict(pending["parent"], attempt_id="refresh-baseline", reference_epoch=1,
                     kind="refresh", reference_kind="initial")
-    screening.record_full_run(tmp_path, baseline, "cold", 20, 10,
-                              policy=deferred, deadline=time.time() + 30)
+    screening.record_full_run(tmp_path, plan, baseline, "cold", 20, 10,
+                              deadline=time.time() + 30)
     assert worker.call_count == 2
     screening.begin(tmp_path, plan, dict(refreshed, parent=baseline), ["R1_kernel"])
     bills = account.costs(tmp_path)
@@ -370,7 +379,7 @@ def test_unverified_cpu_cleanup_preserves_baseline(task, tmp_path, monkeypatch, 
     monkeypatch.setattr(local_process, "execute_command", worker)
     owner = job = pending["parent"]
     if refresh:
-        owner = {"kind": "refresh", "attempt_id": "refresh"}
+        owner = {"kind": "refresh", "attempt_id": "refresh", "reference_epoch": 1}
         job = dict(owner, reference_kind="initial", attempt_id="refresh-baseline",
                    conditions=pending["conditions"])
     baseline = screening.Attempt(tmp_path, plan, job, None)
@@ -540,7 +549,7 @@ def test_s3_advisory_storage_fault_preserves_s2(task, tmp_path, monkeypatch):
     assert record == {"steps": [{"id": "precheck", "status": "completed"}]}
 
 
-@pytest.mark.parametrize("missing", ["lease", "parent", "time", "scope", "epoch"])
+@pytest.mark.parametrize("missing", ["lease", "parent", "time", "scope", "epoch", "old_s1"])
 def test_s3_requires_live_device_parent_and_budget(task, tmp_path, missing):
     plan, pending, policy, _ = task
     policy.update(short_measurement=True, hotspot={"operator": "rmsnorm"})
@@ -551,6 +560,10 @@ def test_s3_requires_live_device_parent_and_budget(task, tmp_path, missing):
         pending["pre_check"]["snapshot_id"] = "different"
     if missing == "epoch":
         pending["reference_epoch"] = 1
+    if missing == "old_s1":
+        info = read(tmp_path, "s1")
+        del info["reference_epoch"]
+        (tmp_path / ".private/mindie/first/s1.json").write_text(json.dumps(info))
     assert not screening.short_measurement(
         tmp_path, plan, pending, leased=missing != "lease",
         deadline=time.monotonic() + (1 if missing == "time" else 10),

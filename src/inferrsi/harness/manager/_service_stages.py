@@ -1,7 +1,7 @@
 """Stage boundaries inside the existing service campaign lock and round ledger."""
 
 from .. import evaluator, executor
-from ..evaluator import _screening
+from ..evaluator import _screening_evidence
 from ..evaluator.reference_guard import REFERENCE_CHECK_UNAVAILABLE
 from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
 from ..records import service_io
@@ -24,7 +24,7 @@ def execute_attempt(root, directory, plan, pending, deadline, **options):
             and "mindie_screening" in plan["evaluation_settings"]):
         from ..executor.serving import _mindie
 
-        if pending["kind"] == "round" or _mindie.is_baseline(pending):
+        if pending["kind"] == "round" or _mindie.is_baseline(plan, pending):
             options["advisory"] = _mindie.Attempt(
                 root, plan, pending, options.get("managed_search"),
             )
@@ -127,8 +127,8 @@ def append(root, plan, state, path):
         parent_only=plan.get("stage_parent_only", False),
     )
     _check_reference_guard(plan, row["settings"])
-    if plan.get("candidate_pre_check") == _screening.LEVEL:
-        _screening.validate_stage(plan["evaluation_settings"], row["settings"])
+    if plan.get("candidate_pre_check") == _screening_evidence.LEVEL:
+        _screening_evidence.validate_stage(plan["evaluation_settings"], row["settings"])
     ids = {r["stage_id"] for r in state["stage_transitions"]}
     ids.update(a["stage_id"] for a in state["attempts"])
     if row["stage_id"] in ids:

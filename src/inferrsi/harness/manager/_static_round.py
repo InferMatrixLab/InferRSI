@@ -5,7 +5,7 @@ import math
 import time
 from pathlib import Path
 
-from ..evaluator import _diagnostics, _screening
+from ..evaluator import _diagnostics, _screening, _screening_evidence
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import _static_check as checker
 from ..executor import _git_worker, candidates
@@ -172,7 +172,7 @@ def committed_probe_plan(root: Path, pending: dict) -> dict | None:
 
 
 def configuration(enabled, timeout, *, pre_check=None, l1_timeout=None, multistage=False):
-    level = _screening.level(enabled, pre_check, multistage)
+    level = _screening_evidence.level(enabled, pre_check, multistage)
     if timeout is not None and (level is None or not service_io.positive_number(timeout)):
         raise ValueError(
             "A positive static-check timeout requires --candidate-pre-check "

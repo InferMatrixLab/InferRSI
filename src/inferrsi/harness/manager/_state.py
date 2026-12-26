@@ -88,6 +88,7 @@ def initialize(root: Path, plan: dict) -> dict:
             plan["evaluation_settings"]["multistage"] = True
         if service_io.is_service_record(plan):
             settings = plan["evaluation_settings"]
+            plan["mindie_history_by_epoch"] = True
             if (settings.get("verify_cold_operator") is True
                     and settings["protocol_id"] == "ascend-hotspot-cold-v2"):
                 config["s2"] = "cold_operator"
@@ -1999,7 +2000,6 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
 
                 _mindie.predict(root, plan, pending)
 
-        # Keep the async scan lock across probe startup and the handoff to the S4 worker.
         if not observed.get("async_round"):
             scanner.close()
         if dispatch_args is not None:
@@ -2036,7 +2036,6 @@ def continue_static_round(root, view, assess=None, *, cancel=None):
     if has_l1:
         result = _continue_l1_round(root, view, assess, cancel=cancel)
         if result.get("status") == "submitted":
-            # Release the session and scan locks before waiting for the service's S2/S3.
             return async_round.wait_service_round(
                 root, attempt_id=result["attempt_id"], submission=result,
             )

@@ -210,7 +210,6 @@ def frozen_policy(plan, stage_id):
     policies = plan.get("s4_policy")
     if not policies or "s4" not in plan["evaluation_settings"]["sampling"]:
         return None
-    # Appended stages preserve the formal workload, ranking and sampling contract.
     if stage_id is not None and stage_id not in policies:
         stage_id = plan["stage_transitions"][-1]["stage_id"]
     return policies[stage_id or "initial"]

@@ -96,7 +96,6 @@ def aggregate_service_measurements(
         if not matrix:
             return result
         if policy:
-            # Rank the same median of complete wave rates that determined when to stop.
             result["median_ci"] = interval
         elif primary["key"] == _s4_matrix.GEOMEAN_RATE:
             rate = _s4_matrix.geomean_rate(result["s4_e2e_ms"])

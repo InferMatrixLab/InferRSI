@@ -588,7 +588,6 @@ def _stop_verified(root, execution, record, receipt, owner, ready):
     resident = execution.get("resident", {})
     if (execution.get("failed_stage") == "median_ci" and "s4_stop" not in execution
             and resident.get("state") == "absent"):
-        # Box retires an inconclusive service instead of handing it back to the parent.
         box = execution["box"]
         if execution.get("evaluation_path") == "box":
             if record["assessment"]["verdict"] != "INCONCLUSIVE":

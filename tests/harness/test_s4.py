@@ -181,7 +181,6 @@ def test_multistage_reuses_the_task_contract_and_only_measures_once(campaign):
 
 def test_adaptive_matrix_replays_first_complete_prefix_and_retests_independently(campaign):
     config = configuration()
-    # Wall-clock timings from this CPU fixture are noisy. Admit the first finite interval.
     config["sampling"]["s4"]["ci_half_width_pct"] = 10000
     for role in ("baseline", "candidate", "final"):
         config["sampling"][role]["repetitions"] = 9

@@ -7,6 +7,32 @@ from ..records import service_io
 LEVEL = "multistage"
 
 
+def level(enabled, pre_check, multistage):
+    if type(enabled) is not bool:
+        raise ValueError("Candidate static check must be explicitly enabled")
+    if type(multistage) is not bool:
+        raise ValueError("Expected a boolean multistage setting")
+    if multistage and (enabled or pre_check is not None):
+        raise ValueError("--multistage cannot be combined with a candidate pre-check")
+    if pre_check == LEVEL:
+        raise ValueError("Use multistage=True instead of candidate_pre_check='multistage'")
+    if pre_check is not None and (type(pre_check) is not str or pre_check not in ("l0", "l1")):
+        raise ValueError("Candidate pre-check level must be 'l0' or 'l1'")
+    if enabled and pre_check is not None:
+        raise ValueError("Use either --candidate-pre-check or --candidate-static-check, not both")
+    return LEVEL if multistage else ("l0" if enabled else pre_check)
+
+
+def validate_stage(previous, settings):
+    def cold_protocol(config):
+        if config.get("verify_cold_operator") is True:
+            return config["protocol_id"], "cold_device_lease" in config
+        return None
+
+    if cold_protocol(previous) != cold_protocol(settings):
+        raise ValueError("A stage cannot change the cold operator S2 protocol")
+
+
 def outstanding(record):
     check = record.get("pre_check") or {}
     return (check.get("candidate_pre_check") == LEVEL

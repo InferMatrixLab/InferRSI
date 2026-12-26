@@ -280,7 +280,6 @@ def client(phase, receipt_path, result_path, binding, mode):
         from inferrsi.harness.executor.serving.s4 import measure
 
         pair = threading.Barrier(2, timeout=3)
-        # Reuse one connection per sender across the 32 requests of a wave.
         clients = threading.local()
         stage = os.environ.get("INFERRSI_BOX_STAGE")
         headers = {"X-Box-Stage": stage} if stage else {}

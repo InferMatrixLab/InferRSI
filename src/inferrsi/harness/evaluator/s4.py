@@ -26,7 +26,6 @@ def mode(settings, level, *, new_campaign=False):
             raise ValueError("S4 requires --multistage")
         return None
     if new_campaign:
-        # A reviewed custom workload (including mixed and cold operators) owns its client.
         task = "mixed_review" in sampling or settings.get("verify_cold_operator") is True
         selected = sampling.get("s4_mode", "task" if task else "matrix")
         if selected == "matrix" and not configured:
@@ -38,7 +37,6 @@ def mode(settings, level, *, new_campaign=False):
 
 
 def sampling_policy(plan, role, stage_id=None):
-    """Older plans always ran the declared number of complete matrices."""
     policy = matrix.frozen_policy(plan, stage_id)
     if not policy or policy["sampling"] == "fixed":
         return None
@@ -68,7 +66,6 @@ def stop_assessment(summary):
 
 
 def exhausted(settings, binding, docs, policy):
-    """Uncertain performance cannot overrule a confirmed built-in quality failure."""
     if len(docs) != policy["max_pilots"]:
         raise ValueError("Adaptive matrix stopped before exhausting its budget")
     if matrix.builtin(settings):
@@ -570,7 +567,6 @@ def verify(scope, doc, request_ids):
 
 
 def converged(scope, document, rates, policy):
-    """Count only whole matrices after verifying request coverage and private selection."""
     if policy is None:
         return False
     rates.append(document["scenarios"][scope["scenario"]["id"]][matrix.GEOMEAN_RATE])
@@ -605,7 +601,6 @@ def replay_measurements(root, directory, settings, record, receipt, *, policy=No
         )
         summary = verify(scope, doc, request_ids)
         if summary["interrupted"]:
-            # Complete runs check all prefixes during aggregation.
             rates = []
             if policy and any(converged(scope, prior, rates, policy) for prior in docs):
                 raise ValueError("Extra S4 measurements after convergence")

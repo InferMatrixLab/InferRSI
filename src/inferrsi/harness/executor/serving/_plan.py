@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ...evaluator import _s4_matrix, _screening, mixed_task, s4
+from ...evaluator import _s4_matrix, _screening_evidence, mixed_task, s4
 from ...evaluator.reference_guard import validate_reference_guard
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
@@ -590,7 +590,7 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     from inferrsi import __version__
 
     settings = service_io.read(args.evaluation_config)
-    level = _screening.level(
+    level = _screening_evidence.level(
         getattr(args, "candidate_static_check", False), getattr(args, "candidate_pre_check", None),
         getattr(args, "multistage", False),
     )
@@ -611,8 +611,8 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
         initial = settings["staged_evaluation"]["initial_stage_id"] if transitions else "initial"
         policies[initial] = _s4_matrix.freeze_policy(settings)
     for row in transitions:
-        if level == _screening.LEVEL:
-            _screening.validate_stage(settings, row["settings"])
+        if level == _screening_evidence.LEVEL:
+            _screening_evidence.validate_stage(settings, row["settings"])
         if s4.mode(row["settings"], level, new_campaign=True) == "matrix":
             policies[row["stage_id"]] = _s4_matrix.freeze_policy(row["settings"])
     if any("reference_guard" in row["settings"]

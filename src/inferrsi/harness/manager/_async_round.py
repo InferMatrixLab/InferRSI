@@ -322,7 +322,6 @@ def _probe_lock_held_readonly(path: Path) -> bool:
 
 
 def worker_state(root: Path, pending: dict | None) -> str | None:
-    """Observe precheck ownership until the runtime worker accepts the attempt."""
     if not isinstance(pending, dict):
         return None
     relative = pending.get("path")
@@ -355,7 +354,6 @@ def worker_state(root: Path, pending: dict | None) -> str | None:
 
 
 def live_async_pending(root: Path, state: dict | None = None) -> dict | None:
-    """Return the attempt while precheck or the detached worker owns it."""
     if state is None:
         state_path = root / "state.json"
         if not state_path.is_file():

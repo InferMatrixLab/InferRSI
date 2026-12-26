@@ -35,7 +35,6 @@ def _landlock():
 
 
 def require_isolation(environment, private):
-    """Fail before dispatch if the mandatory matrix launcher would be bypassed."""
     if (not environment or environment.get("INFERRSI_S4_PRIVATE") != str(private)
             or not private.is_dir() or private.resolve() != private
             or not command_prefix(environment)):

@@ -79,9 +79,11 @@ per-layer quantization or accuracy of a mixed-precision checkpoint.
   that environment available on the campaign host. After each reference epoch's
   baseline releases its lease, one CPU worker may fill the missing rows
   within the allowance derived from that baseline. The worker runs before
-  the first candidate and never retries during search. A reference refresh
-  starts a separate history and preparation budget. Only rebuilding the
-  initial baseline can prepare new rows. A failed simulation
+  the first candidate and never retries during search. In new sessions a
+  reference refresh starts a separate history and preparation budget.
+  Only rebuilding the initial baseline can prepare new rows. Older frozen
+  plans keep the same prepared table and budget history for each stage,
+  protocol and deployment across refreshes. A failed simulation
   with verified cleanup leaves the existing rows available for prediction.
   If cleanup is uncertain, the harness discards the new output, retains
   the completed baseline receipt and holds the baseline attempt pending.
