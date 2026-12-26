@@ -472,6 +472,145 @@ def test_static_errors_retry_before_measurement(tmp_path, monkeypatch, patch_rep
     assert "'_cache'" in ast.literal_eval(result["source"])
 
 
+@pytest.mark.parametrize(("previous", "source", "error"), [
+    (
+        "def old():\n    return missing\ndef live():\n    return 0\n",
+        "def old():\n    return 0\ndef live():\n    return missing\n",
+        "4 F821",
+    ),
+    (
+        "value = 0\ndef old():\n    print(value)\n    value = 1\n"
+        "def live():\n    print(0)\n    value = 1\n",
+        "value = 0\ndef old():\n    print(0)\n    value = 1\n"
+        "def live():\n    print(value)\n    value = 1\n",
+        "6 F823",
+    ),
+    (
+        "def f(x):\n    if x:\n        return missing\n    else:\n        return 0\n",
+        "def f(x):\n    if x:\n        return 0\n    else:\n        return missing\n",
+        "5 F821",
+    ),
+    (
+        "def f():\n    return missing\ndef f():\n    return 0\n",
+        "def f():\n    return 0\ndef f():\n    return missing\n",
+        "4 F821",
+    ),
+    (
+        "try:\n    pass\nexcept ValueError:\n    x = missing\nexcept TypeError:\n    x = 0\n",
+        "try:\n    pass\nexcept ValueError:\n    x = 0\nexcept TypeError:\n    x = missing\n",
+        "6 F821",
+    ),
+    (
+        "match 0:\n    case 0:\n        x = missing\n    case 1:\n        x = 0\n",
+        "match 0:\n    case 0:\n        x = 0\n    case 1:\n        x = missing\n",
+        "5 F821",
+    ),
+    ("a = missing; b = 0\n", "a = 0; b = missing\n", "1 F821"),
+    (
+        "def old():\n    return 0\n\ndef live():\n    return missing\n",
+        "def old():\n    return missing\n\ndef live():\n    return missing\n",
+        "2 F821",
+    ),
+    (
+        "value = 0\n\ndef old():\n    print(0)\n    value = 1\n\n"
+        "def live():\n    print(value)\n    value = 1\n",
+        "value = 0\n\ndef old():\n    print(value)\n    value = 1\n\n"
+        "def live():\n    print(value)\n    value = 1\n",
+        "4 F823",
+    ),
+    (
+        "if True:\n    x = missing\nif False:\n    y = 0\n",
+        "if None:\n    z = 0\nif True:\n    x = missing\nif False:\n    y = 0\n",
+        None,
+    ),
+    (
+        "def f():\n    for k in (1,):\n        x = missing\n",
+        "def f():\n    for j in (2,):\n        z = 0\n    for k in (1,):\n        x = missing\n",
+        None,
+    ),
+    (
+        "try:\n    x = missing\nexcept ValueError:\n    pass\n",
+        "try:\n    z = 0\nexcept TypeError:\n    pass\n"
+        "try:\n    x = missing\nexcept ValueError:\n    pass\n",
+        None,
+    ),
+    (
+        "if True:\n    x = missing\n",
+        "if True:\n    x = 0\nif True:\n    x = missing\n",
+        None,
+    ),
+    ("if True:\n    x = missing\n", "if False:\n    x = missing\nif True:\n    x = 0\n", "2 F821"),
+    ("if True:\n    x = missing\n", "if None:\n    x = 0\nif True:\n    x = (missing)\n", None),
+    (
+        "def f(x):\n    return missing\n",
+        "def f(y):\n    return missing\ndef f(x):\n    return 0\n",
+        "2 F821",
+    ),
+    ("x = missing\n", "x = missing + 1\n", None),
+    ("x = missing\n", "x = 0\ny = missing\n", "2 F821"),
+    ("x = (\n", "x = missing\n", "1 F821"),
+    ("x = missing\n", "# shifted\nx = missing\n", None),
+    ("x = missing\n", "x = (missing)\n", None),
+    ("x = missing\n", "# shifted\nx = 'μ' + missing\n", None),
+    ("x = missing, missing\n", "x = 0, missing\n", None),
+    ("x = missing, missing\n", "x = missing, missing, missing\n", "1 F821"),
+    ("x = missing\n", "x = missing, missing\n", "1 F821"),
+    ("x = missing\n", "x = another\n", "1 F821"),
+])
+def test_python_preflight_matches_diagnostic_sites(tmp_path, monkeypatch, patch_repo,
+                                                   previous, source, error):
+    name = "engine/test.py"
+    (patch_repo / name).write_text(previous, encoding="utf-8")
+    subprocess.run(["git", "add", name], cwd=patch_repo, check=True)
+    retained = subprocess.check_output(["git", "diff", "--cached", "HEAD"], cwd=patch_repo)
+    work = tmp_path / "work"
+    (work / "engine").mkdir(parents=True)
+    (work / name).write_text(source, encoding="utf-8")
+    monkeypatch.setattr(manager, "read_session_records", lambda _: (
+        {"candidate_includes": ["engine"]}, {"comparison_parent": {"path": patch_repo.name}}, {},
+    ))
+    deadline = time.monotonic() + 60
+    project_error = agent_measurement._check_project_changes(tmp_path, work, deadline)
+    prompts = []
+    real_run = subprocess.run
+
+    def run(argv, **kwargs):
+        if argv[0] != "codex":
+            return real_run(argv, **kwargs)
+        prompts.append(kwargs["input"])
+        edit = source if len(prompts) == 1 else "x = 1\n"
+        (kwargs["cwd"] / name).write_text(edit, encoding="utf-8")
+        Path(argv[-2]).write_text('{"strategy":"retry"}')
+
+    monkeypatch.setattr(subprocess, "run", run)
+    result = ask(tmp_path, patch_repo, "edit", ["strategy"], ["codex"], {}, deadline,
+                 retained=retained, scope="engine/")
+    if error:
+        assert project_error is not None and f"{name}:{error}" in project_error
+        assert project_error.count(f"{name}:") == 1
+        assert len(prompts) == 2 and project_error.encode() in prompts[1]
+        assert "+x = 1" in ast.literal_eval(result["source"])
+    else:
+        assert project_error is None and len(prompts) == 1
+
+
+def test_python_preflight_checks_deadline_after_matching(monkeypatch):
+    deadline = time.monotonic() + 60
+    previous = b"x = missing\n"
+    source = b"# shifted\n" + previous
+    real_lint = agent_measurement._python_issues
+
+    def lint(name, data, deadline):
+        issues = real_lint(name, data, deadline)
+        if data == previous:
+            monkeypatch.setattr(time, "monotonic", lambda: deadline)
+        return issues
+
+    monkeypatch.setattr(agent_measurement, "_python_issues", lint)
+    with pytest.raises(subprocess.TimeoutExpired):
+        agent_measurement.check_python_change("engine/test.py", source, previous, deadline)
+
+
 def test_check_new_vllm_imports_without_loading_engine(tmp_path, monkeypatch):
     vllm = tmp_path / "vllm"
     vllm.mkdir()
