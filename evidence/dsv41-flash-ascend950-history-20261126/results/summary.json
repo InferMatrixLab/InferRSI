@@ -1,0 +1,108 @@
+{
+  "campaign_verdict": "INCONCLUSIVE",
+  "context": {
+    "E022": {
+      "completion_tokens": 176,
+      "dspark": 0,
+      "finish_reason": "length",
+      "prompt_tokens": 1048400,
+      "total_tokens": 1048576
+    },
+    "E029": {
+      "completion_tokens": 176,
+      "dspark": 0,
+      "finish_reason": "length",
+      "prompt_tokens": 1048400,
+      "total_tokens": 1048576
+    },
+    "I073": {
+      "completion_tokens": 9,
+      "dspark": 5,
+      "finish_reason": "stop",
+      "prompt_tokens": 231216,
+      "total_tokens": 231225
+    },
+    "I074": {
+      "completion_tokens": null,
+      "dspark": 5,
+      "finish_reason": null,
+      "prompt_tokens": null,
+      "total_tokens": null
+    }
+  },
+  "evaluations": {
+    "failed": 5725,
+    "invalid_credits": 568,
+    "predictions": 12243,
+    "runs_with_invalid_credits": 17,
+    "scored": 11550
+  },
+  "indexed_rows": 361,
+  "launch_states": {
+    "error_before_ready": 15,
+    "ready_observed": 7,
+    "ready_then_error": 8
+  },
+  "notes": 710,
+  "reconstructed_sources": 22,
+  "record_types": {
+    "diagnostics": 7,
+    "early": 48,
+    "eval": 57,
+    "history": 60,
+    "launch": 30,
+    "load": 1,
+    "perf": 46,
+    "retry": 1,
+    "stream": 2,
+    "timeout": 1,
+    "topic": 108
+  },
+  "reported_medians": {
+    "perf-F099.1": {
+      "tpot_p50_ms": 309.4731,
+      "ttft_p50_s": 3.0252
+    },
+    "perf-F099.2": {
+      "tpot_p50_ms": 195.8931,
+      "ttft_p50_s": 4.2753
+    },
+    "perf-F099.3": {
+      "tpot_p50_ms": 264.6174,
+      "ttft_p50_s": 1.829
+    },
+    "perf-F099.4": {
+      "tpot_p50_ms": 339.694,
+      "ttft_p50_s": 2.9399
+    },
+    "perf-F099.5": {
+      "tpot_p50_ms": 321.81,
+      "ttft_p50_s": 3.0193
+    },
+    "perf-F099.6": {
+      "tpot_p50_ms": 244.6417,
+      "ttft_p50_s": 4.2711
+    }
+  },
+  "separate_load": {
+    "at_peak": 920,
+    "peak": 128,
+    "requests": 128,
+    "samples": 1577
+  },
+  "short_load_requests": 1280,
+  "topics_by_decision": {
+    "adopted": 39,
+    "observed": 28,
+    "rejected": 8,
+    "rolled_back": 3,
+    "unresolved": 30
+  },
+  "v21_gpqa_single_pass": {
+    "accuracy": 0.9040404040404041,
+    "correct": 179,
+    "items": 198,
+    "output_tokens": 1732928,
+    "wrong": 19
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "README.md": "fdf08fef815abc8cbec18af538ac39bf9b8c4f7157e66933bf75f630cf7c5f9c",
+  "patch/lineage.json": "9f55f835214dc1cf04bf7cba1891ad64770b3db1d109b34ab85e0d488083a2ba",
+  "plan/effective.json": "559290ede9f4a9988d9101472bfdecdf04ca554dbd90b2fb987046d6e04a27aa",
+  "results/redactions.json": "9e693ecfb02430609a7fb924f8b33225bc72065d5d8b30dafc98d1a9cf18e84b",
+  "results/summary.json": "aaaa6073cf24136d258bef17cbcf9deac25a0383cc27e862d5925b259f756b74",
+  "results/trials.jsonl": "798e869603330b135ec21dd385320a56b510d95f524990a7481f1b2d4dffe8f1",
+  "validator/check_controls.py": "e6909dbd2939db1dc57d97001f9d5adb62d2ec7641618b5bb66dc0ae6e878b48",
+  "validator/recompute.py": "2a505593cbf77c1fee126e7058349770940d8df85a48c63a2d27bbee30238534"
+}
