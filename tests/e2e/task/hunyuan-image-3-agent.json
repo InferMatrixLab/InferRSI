@@ -3,6 +3,7 @@
   "final_accuracy": "hunyuan-dit-it2i",
   "profiling": {
     "warmup_before_profile": true,
+    "retry_without_record_shapes": true,
     "offline_workers": 4,
     "requests": 2
   },

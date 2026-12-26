@@ -259,6 +259,7 @@ def test_profile_runner_retries_only_collection_failures(tmp_path, monkeypatch, 
         case = Path(env["INFERRSI_OMNI_RECEIPTS"])
         args = json.loads((case / "case.json").read_bytes())[0]["server_params"]["extra_cli_args"]
         assert args[0] == "--profiler-config" and "--stage-overrides" not in args
+        assert json.loads(args[1])["torch_profiler_record_shapes"] is True
         calls.append(case.name)
         first = len(calls) == 1
         if first and failure == "programming":
@@ -701,6 +702,43 @@ def test_diagnostic_profile_brackets_upstream_benchmark(monkeypatch, stop_fails)
     assert events == ["start_profile", "benchmark", "stop_profile"]
     finalizers[0]()
     assert module.run_benchmark is measure
+
+
+def test_hunyuan_profile_retry_disables_only_shape_recording(tmp_path, monkeypatch, capsys):
+    task = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
+    frozen = tmp_path / "upstream-omni"
+    (frozen / "tests").mkdir(parents=True)
+    (frozen / "pyproject.toml").touch()
+    (name,) = task["omni_bench"]["upstream_cases"]
+    case = {"test_name": name, "server_params": {},
+            "benchmark_params": [{"num_prompts": [16], "max_concurrency": [1]}]}
+    (frozen / "cases.json").write_text(json.dumps([case]))
+    config = tmp_path / "diagnostic-profiling.json"
+    config.write_text(json.dumps(task["profiling"]))
+    monkeypatch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", "fixture")
+    if sys.platform == "win32":
+        monkeypatch.setattr(Path, "symlink_to", lambda self, *a, **kw: self.mkdir())
+    attempts = []
+
+    def fail_capture(command, *, env, **kwargs):
+        directory = Path(env["INFERRSI_OMNI_RECEIPTS"])
+        (replay,) = json.loads((directory / "case.json").read_bytes())
+        args = replay["server_params"]["extra_cli_args"]
+        settings = json.loads(args[args.index("--profiler-config") + 1])
+        attempts.append(settings["torch_profiler_record_shapes"])
+        assert "--inferrsi-warmup-before-profile" in command
+        assert "--inferrsi-offline-profile" in command
+        assert replay["benchmark_params"][0]["num_prompts"] == [2]
+        raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(upstream_omni.subprocess, "run", fail_capture)
+    with pytest.raises(ValueError, match="after retry"):
+        trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
+    assert attempts == [True, False]
+    assert json.loads(config.read_bytes()) == task["profiling"]
+    log = capsys.readouterr().out
+    assert "attempt=1 record_shapes=True requests=2" in log
+    assert "attempt=2 record_shapes=False requests=2" in log
 
 
 def test_hunyuan_freezes_c1_and_accuracy_helpers(tmp_path):

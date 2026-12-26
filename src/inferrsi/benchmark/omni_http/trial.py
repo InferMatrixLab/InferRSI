@@ -276,12 +276,17 @@ def profile_snapshot(snapshot, directory, protocol, deadline):
     scenarios = {}
     for attempt in range(2):
         output = directory if not attempt else directory / "retry"
+        replay = profile
+        if profile.get("retry_without_record_shapes") is True:
+            replay = {**profile, "record_shapes": attempt == 0}
+            print(f"[omni-profile] attempt={attempt + 1} record_shapes={replay['record_shapes']} "
+                  f"requests={profile['requests']}", flush=True)
         failed = []
         for name in pending:
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError("Profiling deadline expired before the next scenario")
             try:
-                run_upstream(snapshot, output, frozen, profile=profile,
+                run_upstream(snapshot, output, frozen, profile=replay,
                              deadline=deadline, profile_case=name)
                 scenarios[name] = read_kernels(output / name, profile, deadline)
             except (

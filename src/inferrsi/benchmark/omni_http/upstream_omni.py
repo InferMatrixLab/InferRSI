@@ -124,7 +124,7 @@ class UpstreamReportError(ValueError):
 def _profiler_args(profile, traces):
     def config(directory):
         return {"profiler": "torch", "torch_profiler_dir": str(directory),
-                "torch_profiler_record_shapes": True}
+                "torch_profiler_record_shapes": profile.get("record_shapes", True)}
 
     if "stages" not in profile:
         return ["--profiler-config", json.dumps(config(traces))]

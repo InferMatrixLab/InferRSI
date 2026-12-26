@@ -370,6 +370,9 @@ Each run measures its own baseline on the allocated 910B2 devices.
 The independent retest requires at least 5% lower mean HTTP E2E latency
 and no throughput regression. Each diagnostic replay warms up one request before starting the profiler,
 then captures two requests. The warmup report is kept outside the measured reports.
+The first capture records tensor shapes. If collection fails, the existing retry
+disables shape recording to help diagnose crashes during SHMEM communication.
+Both attempts log the setting and require the same four workers and kernel timings.
 After the server exits, the runner parses the four workers' raw Ascend traces
 one at a time. Each worker must provide positive kernel timings.
 
