@@ -26,6 +26,8 @@ from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_roo
 from tests.knowledge.test_atomic_reader import allow
 
 RELEASE = json.loads((FIXTURES / "dcp-host-memory-v0.3.4.json").read_bytes())
+RETIRED = frozenset({"checkout:dcp-async-save-performance"})
+REFS = {ref: row for ref, row in RELEASE["refs"].items() if ref not in RETIRED}
 LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
 
 
@@ -35,7 +37,7 @@ def installed_skills(tmp_path_factory):
     author = make_author_root(root)
     pinned = root / "release"
     shutil.copytree(RELEASE_ROOT, pinned)
-    for ref, old in RELEASE["refs"].items():
+    for ref, old in REFS.items():
         name = ref.removeprefix("checkout:") + ".json"
         spec = ATOMS.parent / "compositions" / name
         shutil.copyfile(spec, author / "compositions" / name)
@@ -54,7 +56,7 @@ def installed_skills(tmp_path_factory):
     return filesystem_root(target), InstalledGeneration(target, expected=seal)
 
 
-@pytest.mark.parametrize("ref", sorted(RELEASE["refs"]))
+@pytest.mark.parametrize("ref", sorted(REFS))
 def test_released_checkout_layers_and_receipts(installed_skills, ref):
     _, installed = installed_skills
     old = RELEASE["refs"][ref]
@@ -119,7 +121,7 @@ def test_released_checkout_layers_and_receipts(installed_skills, ref):
     assert layers["L3"] == tuple(files[path] for path in bundle.metadata["required_resources"])
 
 
-@pytest.mark.parametrize("ref", sorted(RELEASE["refs"]))
+@pytest.mark.parametrize("ref", sorted(REFS))
 def test_host_export_keeps_relative_navigation_and_licenses(installed_skills, ref):
     target, installed = installed_skills
     old = RELEASE["refs"][ref]

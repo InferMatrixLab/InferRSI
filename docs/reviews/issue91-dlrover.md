@@ -10,8 +10,9 @@ Refs [#91](https://github.com/InferMatrixLab/InferRSI/issues/91) and its
 - Capabilities `Q`: distinguish queued save, serializer return, done-file
   publication, tracker update and durable recovery; trace full/sharded replica
   transport through its consumer; select bounded follow-up checks by failure domain.
-- Evidence `X`: seven immutable files, read ranges and Apache-2.0 attribution in
-  the [canonical source inventory](../../src/inferrsi/knowledge/data/skill_library/playbooks/planning/checkpoint-recovery-consistency/references/sources.md).
+- Evidence `X`: seven immutable files, read ranges and Apache-2.0 attribution
+  were recorded in the canonical source inventory at construction time; the
+  skill and its readsets were retired in #1519 R4 Phase C.
   Source text was fetched through the GitHub connector. No source package was
   installed or imported; documentation intent is kept separate from implementation.
 - Construction strategy: `reuse-existing`, single `extend-repo-skill` workflow
