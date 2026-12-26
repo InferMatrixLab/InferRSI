@@ -106,16 +106,16 @@ def _read_primary_task(
     skill_root, atomic = _skill_library(root, bundled_seal)
     result: dict[str, object] = {"name": name}
     if native is not None:
-        from .native_operator import native_operator_preflight
+        from .native_operator import READY_STATUSES, native_operator_preflight
 
         if name != "task-performance" or root is not None or not target_revision:
             raise ValueError("--native requires installed task-performance and --target-revision")
         preflight = native_operator_preflight(
-            atomic, target=native, revision=target_revision,
+            atomic, skill_root=skill_root, target=native, revision=target_revision,
             context=target_context or "", target_checkout=target_checkout,
         )
         result["native_preflight"] = preflight
-        if preflight["status"] != "guide_ready":
+        if preflight["status"] not in READY_STATUSES:
             result["next_action"] = (
                 "Report the failed preflight and stay in read-only preparation. "
                 "Keep the requested target revision. Confirm the intended checkout "

@@ -623,7 +623,7 @@
       "description": "Decision guide for writing custom inference kernels: when to write one, which framework to choose (Triton, CuTe DSL, CUDA C++, AscendC/TileIR), universal correctness rules that apply regardless of framework, and the verify-before-benchmark workflow. Use before starting any kernel implementation to avoid common correctness and performance pitfalls.\n"
     },
     "files": {
-      "SKILL.md": "3007f738f9c32c64b49d4c2b86aab2ad3dd6ca327f07467f55de413ba7ac7d1c",
+      "SKILL.md": "499736411e49f9331568c03c65fe877d8fc159988b2214111fef4a264363eab8",
       "cases/causal-conv1d-dispatch-state.md": "2eb67dd522021bb2234616d7f660e6ba99acb43676f48cb23141bc69bf3e0029",
       "cases/hf-qwen35-gdn-binding.md": "b3a55af3f45f01c48e1cb18c8b029e5949a494c3e51dc444a5cccbad9acbba0a",
       "cases/sglang-gdn-source-contract.json": "5237ac437eb76e910bb1d08bfcc364b87dea1b947de5e67eebce511ea1ef1d23",
@@ -641,7 +641,9 @@
       "references/sglang-gdn-causal-conv-contract.md": "c9f27b0231ddec3d14d6fa0831d1494ffd8e11bd8ad704e04be3bc4a4ffc0e58",
       "references/sglang-gdn-source-files.json": "4c7ec2cfd2c29297e185ce09b4d9b2040fbe3635943c112f9ebb71dca8ab381b",
       "references/vllm-ascend-custom-operator-development.md": "fd2d189f37b4e6c887a525b2e74b9f8e761748f5b5b963722019d5f59db674f0",
-      "references/vllm-gdn-causal-conv-contract.md": "eec09a6e95983c46b67d5f066d34419c17819899f5d8e3c65f2f163f2ada0fde"
+      "references/vllm-gdn-causal-conv-contract.md": "eec09a6e95983c46b67d5f066d34419c17819899f5d8e3c65f2f163f2ada0fde",
+      "scripts/triton_tail.py": "0475301380b074022736bb88b0dea3933d76749690786a83615de8f3915a2499",
+      "scripts/verify_kernel.py": "d6c5f09d9345a0e5cecca01c2b3386a87d5f418d582b53099a2e0743e71ea622"
     }
   },
   "kv-offload-storage-tiers": {
@@ -1115,7 +1117,7 @@
       "description": "Improve a measured inference metric on a working baseline, or implement an explicitly requested native CANN or vLLM-Ascend operator. Select the workflow by the requested acceptance result."
     },
     "files": {
-      "SKILL.md": "d7908dd903d897a843cd8703249f429b4d3d2648ffa92251ba7ac013b69e14bc",
+      "SKILL.md": "16e7d446e6ff8750ec2908ef520b5eefe4cbdffd47343efa85b951584fd6eb42",
       "intake.json": "b39a68bc2605953f6928344948762fda59a99933958ebb563f465c489e1849fb"
     }
   },

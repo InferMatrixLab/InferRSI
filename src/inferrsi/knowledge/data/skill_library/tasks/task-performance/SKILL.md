@@ -54,6 +54,19 @@ permits investigation and a verification plan within the requested scope.
 
 ### Run the native operator preflight
 
+For standalone work with retrieval enabled, if no preflight was supplied,
+run the following through the same launcher from the confirmed target root.
+Choose `cann` or `vllm-ascend` for the package that will ship the operator.
+
+```text
+read --task task-performance --native <package> --target-checkout <root> --target-revision <tag-or-full-commit> --target-context "<caller, operator, SoC>"
+```
+
+On failure, report the missing evidence and stay read-only. On success, use
+the returned guide and pin without rerunning this command. In managed work,
+keep the session's own retrieval scope. CUDA and Triton alone do not select
+an Ascend package.
+
 1. Inspect the target checkout and pin its repository and revision, the caller,
    the target SoC, CANN and compiler versions, and the engine and PyTorch-NPU
    versions for vLLM-Ascend. Check the nearest operator for the same package and
@@ -160,7 +173,7 @@ symptom, then verify any result against the actual model, engine, OS and device.
 | --- | --- | --- |
 | The supplied benchmark lacks an agreed workload boundary or modality quality oracle. | `inference-benchmark-design` | Obtain a workload and parity protocol. Resolve the missing gate and measure the baseline before comparing candidates. |
 | A profile hotspot or queue is visible, but which dependency delays the target is unclear. | `diagnose-inference-bottleneck` | Trace the metric to an event or capacity limit, retain the replayable evidence and choose one falsifiable control. |
-| Replayable evidence puts an Ascend device operator on the target metric's critical path, and the approved brief permits native edits. | `kernel-writing-guide` | Apply the native operator preflight to the diagnosed caller. Use the target's integration guide and retain the approved comparison and quality checks. |
+| Replayable evidence puts an Ascend or CUDA device operator (including Triton) or its dispatch on the critical path and the brief permits edits there. | `kernel-writing-guide` | Trace the actual caller. Follow “Choose the next action from the caller” for authorized CANNBot or MindIE-Agent help on Ascend, or the matching CUDA specialist. Apply native preflight for CANN or vLLM-Ascend integration. Replay dispatch, parity and the approved comparison. |
 | The candidate dependency is known and its achievable end-to-end contribution needs a bound. | `performance-ceiling-analysis` | Estimate stage share and achievable headroom. Investigate the next limiting stage if even eliminating this one cannot meet the target. |
 | Several legal changes could address the profiled limit. | `optimization-search-policy` | Obtain a ranked shortlist with mechanisms, expected signals and cost. Test one bounded candidate, then retain or revert it using the paired evidence. |
 | A prior trial appears to match the bottleneck or an earlier candidate failed. | `inference-optimization-casebook` | Retrieve the prior workload, decision and retry condition. Reuse its hypothesis only after comparing target conditions and retest on this run. |
