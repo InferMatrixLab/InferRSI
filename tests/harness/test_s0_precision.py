@@ -472,7 +472,7 @@ def test_container_identity_verdict_survives_replay(tmp_path, names, values, exp
     c = _make_harness(tmp_path, sequential=True)
     path = "scheduler/services.json"
     c.write(path, config(names, ("1", "0")))
-    c.start(candidate_pre_check="multistage")
+    c.start(multistage=True)
     c.run(manager.BaselineSession)
     c.diagnose()
     c.write(path, config(reversed(names), values))
@@ -490,7 +490,7 @@ def test_matmul_precision_requires_evidence_before_rejection(tmp_path, old, expe
     path = "scheduler/policy.py"
     if old:
         c.write(path, f"torch.set_float32_matmul_precision('{old}')\n")
-    c.start(candidate_pre_check="multistage")
+    c.start(multistage=True)
     c.run(manager.BaselineSession)
     c.diagnose()
     c.write(path, "torch.set_float32_matmul_precision('high')\n")
@@ -507,7 +507,7 @@ def test_inherited_controls_use_the_original_baseline(tmp_path):
     c = _make_harness(tmp_path, sequential=True)
     path = "scheduler/policy.py"
     c.write(path, "num_experts = 8\nquantization = 'awq'\n")
-    c.start(candidate_pre_check="multistage")
+    c.start(multistage=True)
     c.run(manager.BaselineSession)
     c.diagnose()
     c.write(path, "num_experts = 16\nquantization = 'awq'\n")
@@ -536,7 +536,7 @@ def test_authorization_is_frozen_before_round_and_replayed(tmp_path, value, verd
     source = c.base / "protocol/s0-precision.json"
     policy = {"version": 1, "allow": [{"path": path, "setting": "quantization", "value": "awq"}]}
     source.write_text(json.dumps(policy))
-    c.start(candidate_pre_check="multistage")
+    c.start(multistage=True)
     config = json.loads((c.root / "plan.json").read_bytes())["candidate_static_check"]
     assert config["rules_version"] == _s0_precision.rules_version()
     assert config["precision_policy"] == policy
@@ -593,7 +593,7 @@ def test_precision_gap_never_overrides_unverified_execution_conditions(tmp_path,
 @pytest.mark.parametrize("returncode", [1, -9])
 def test_scanner_exit_preserves_precision_gap_and_replays(tmp_path, monkeypatch, returncode):
     c = _make_harness(tmp_path, sequential=True)
-    c.start(candidate_pre_check="multistage")
+    c.start(multistage=True)
     c.run(manager.BaselineSession)
     c.diagnose()
     c.write("scheduler/policy.py", "quantization = choose()\n")
@@ -625,7 +625,7 @@ def test_candidate_cannot_grant_itself_permission(tmp_path):
     c = _make_harness(tmp_path, sequential=False)
     path = "scheduler/serve.sh"
     c.write(path, "vllm serve m --kv-cache-dtype bf16\n")
-    c.start(candidate_pre_check="multistage")
+    c.start(multistage=True)
     c.diagnose()
     c.write(path, "vllm serve m --kv-cache-dtype fp8\n")
     c.write("scheduler/s0-precision.json", json.dumps({
@@ -641,8 +641,7 @@ def test_service_block_precedes_launch_and_preserves_parent(tmp_path, capsys):
     from tests.fixtures.service_reuse import begin, call
     from tests.harness.test_screening_replay import _make_service_campaign
 
-    campaign = _make_service_campaign(tmp_path, capsys, "svc")
-    campaign["start"] += ["--candidate-pre-check", "multistage"]
+    campaign = _make_service_campaign(tmp_path, capsys, "svc", multistage=True)
     begin(campaign)
     root = campaign["root"]
     before = json.loads((root / "state.json").read_bytes())
@@ -667,7 +666,8 @@ def test_service_block_precedes_launch_and_preserves_parent(tmp_path, capsys):
 
 @pytest.mark.parametrize("level", ["l0", "l1", "multistage"])
 def test_plans_without_precision_extension_retain_legacy_scanner(level):
-    config = _static_round.configuration(False, None, pre_check=level)
+    options = {"multistage": True} if level == "multistage" else {"pre_check": level}
+    config = _static_round.configuration(False, None, **options)
     plan = {"candidate_pre_check": level, "candidate_static_check": config}
     assert config["rules_version"] == _static_check.rules_version()
     _static_round.require_version(plan)
@@ -679,7 +679,7 @@ def test_invalid_policy_rejected_only_for_new_multistage_plan(tmp_path):
     c = _make_harness(tmp_path, sequential=True)
     (c.base / "protocol/s0-precision.json").write_text('{"version":2,"allow":[]}')
     with pytest.raises(ValueError, match="s0-precision"):
-        c.start(candidate_pre_check="multistage")
+        c.start(multistage=True)
     assert not (c.root / "plan.json").exists()
     c = _make_harness(tmp_path, sequential=False)
     (c.base / "protocol/s0-precision.json").write_text('{"version":2,"allow":[]}')

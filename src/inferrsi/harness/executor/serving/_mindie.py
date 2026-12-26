@@ -35,11 +35,17 @@ def startup(root, box):
     return "cold"
 
 
-def _series(root, pending):
+def _epoch(plan, pending):
+    return pending["reference_epoch"] if plan.get("mindie_history_by_epoch") else None
+
+
+def _series(root, plan, pending):
     """The session serializes formal service runs. Keep one index per frozen deployment."""
     path = io.safe_path(root, ".private/mindie/history.json")
     groups = io.read(path)["groups"] if path.exists() else []
     scope = {k: pending.get(k) for k in ("stage_id", "protocol_id", "conditions")}
+    if (epoch := _epoch(plan, pending)) is not None:
+        scope["reference_epoch"] = epoch
     for group in groups:
         if group["scope"] == scope:
             return path, groups, group
@@ -49,7 +55,6 @@ def _series(root, pending):
 
 
 def _prepare_missing(root, pending, policy, seconds, deadline):
-    """One bounded CPU worker after the original baseline, outside the device lease."""
     import os
 
     from ..launch_records import LaunchRecord
@@ -81,22 +86,30 @@ def _prepare_missing(root, pending, policy, seconds, deadline):
     return io.read(trial / "result.json")
 
 
-def record_full_run(root, pending, mode, seconds, steady, *, policy=None, deadline=None,
+def is_baseline(plan, pending):
+    return pending["kind"] == "baseline" or (
+        pending["kind"] == "refresh" and plan.get("mindie_history_by_epoch", False)
+        and pending.get("reference_kind") in ("initial", "stage_baseline")
+    )
+
+
+def record_full_run(root, plan, pending, mode, seconds, steady, *, deadline=None,
                     compute_s=None):
     if not (io.positive_number(steady) and steady <= seconds and mode in ("cold", "warm")):
         return
-    path, groups, group = _series(root, pending)
+    path, groups, group = _series(root, plan, pending)
     if pending["attempt_id"] in group["attempts"]:
         return
     reference = {"startup": mode, "seconds": seconds, "steady": steady}
     if io.positive_number(compute_s):
         reference["compute_s"] = compute_s
     _write(root, pending, "reference", reference)
-    if policy and "preparation_seconds" not in group:
+    if "preparation_seconds" not in group:
+        policy = plan["evaluation_settings"]["mindie_screening"]
         group["protocol_id"] = policy["identity"]["protocol_id"]
         group["preparation_seconds"] = policy["preparation_seconds"]
         group["cpu_seconds"] = policy.get("cpu_seconds", 0)
-        if (pending["kind"] == "baseline" and policy.get("deferred")
+        if (policy.get("deferred") and is_baseline(plan, pending)
                 and _compatible(pending["conditions"], policy["identity"])):
             start = time.monotonic()
             try:
@@ -112,9 +125,7 @@ def record_full_run(root, pending, mode, seconds, steady, *, policy=None, deadli
     durable_write_json(path, {"groups": groups})
 
 
-def _budget(root, pending, policy, mode, group=None):
-    if group is None:
-        _, _, group = _series(root, pending)
+def _budget(group, policy, mode):
     samples = group[mode] + policy["history"].get(mode, [])
     costs = samples or group["steady"]
     if not costs or not all(map(io.positive_number, costs)):
@@ -225,12 +236,12 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False):
                 or not _compatible(conditions, policy["identity"])):
             result = _skip("deployment_changed")
         else:
-            _, _, group = _series(root, pending)
+            _, _, group = _series(root, plan, pending)
             prepared = group.get("prepared", {})
             policy = dict(policy, table=policy["table"] + prepared.get("table", []),
                           preparation_seconds=group.get("preparation_seconds",
                                                         policy["preparation_seconds"]))
-            budget = _budget(root, pending, policy, mode, group)
+            budget = _budget(group, policy, mode)
             available = min(budget, pending["evaluation_deadline"] - time.time())
             deadline = start + available - min(0.05, available * 0.1)
             if not policy["table"]:
@@ -244,9 +255,11 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False):
     except (KeyError, ValueError, TypeError, OSError, ArithmeticError, IndexError, AttributeError):
         result = {"status": "inconclusive", "reason": "unavailable_input", "advice": "unknown"}
     with suppress(OSError):
+        epoch = _epoch(plan, pending)
         _write(root, pending, "s1", {
             "startup": mode, "snapshot_id": pending["pre_check"]["snapshot_id"],
             "stage_id": pending.get("stage_id"), "protocol_id": settings["protocol_id"],
+            **({"reference_epoch": epoch} if epoch is not None else {}),
             "parent_id": parent["attempt_id"], "budget_seconds": budget,
             "preparation_seconds": policy["preparation_seconds"],
             "charge_seconds": policy["preparation_seconds"] / policy["reuse"],
@@ -287,6 +300,7 @@ def short_measurement(root, plan, pending, *, leased, deadline):
           and settings.get("verify_cold_operator") is True and s1.get("hotspot")
           and s1["hotspot"] == policy["hotspot"]
           and info["attempt_id"] == pending["attempt_id"]
+          and info.get("reference_epoch") == _epoch(plan, pending)
           and info["snapshot_id"] == pending["pre_check"]["snapshot_id"]
           and info["parent_id"] == parent["attempt_id"]):
         remaining = info["budget_seconds"] - io.read(path.with_suffix(".time.json"))["seconds"]
@@ -344,9 +358,9 @@ class Attempt:
                 if (settings["protocol_id"] == "ascend-hotspot-cold-v2"
                         and "failed_stage" not in record):
                     compute = record["measurements"]["values"].get("compute")
-                record_full_run(self.root, self.pending, self.mode, finished - self.service,
-                                finished - self.ready, deadline=deadline,
-                                policy=settings["mindie_screening"], compute_s=compute)
+                record_full_run(self.root, self.plan, self.pending, self.mode,
+                                finished - self.service, finished - self.ready,
+                                deadline=deadline, compute_s=compute)
 
 
 def _dispatch(root, plan, pending, job, deadline, environment, cancellation):

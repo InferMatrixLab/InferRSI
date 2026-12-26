@@ -26,11 +26,14 @@ def configure(settings, policy):
     return settings
 
 
-def evaluate(root, directory, settings, attempt, execution, stage, task_measurements):
+def evaluate(
+    root, directory, settings, attempt, execution, stage, task_measurements, *, policy=None,
+):
     """Run the sole formal measurement for an admitted multistage attempt."""
     if execution["s4_mode"] == "task":
         return task_measurements(), None
     documents = []
+    rates = []
     request_ids = set()
     for i in range(settings["sampling"][attempt["role"]]["repetitions"]):
         scope = s4.context(
@@ -44,6 +47,8 @@ def evaluate(root, directory, settings, attempt, execution, stage, task_measurem
         if summary["interrupted"]:
             return None, summary
         documents.append(document)
+        if s4.converged(scope, document, rates, policy):
+            break
     return documents, None
 
 

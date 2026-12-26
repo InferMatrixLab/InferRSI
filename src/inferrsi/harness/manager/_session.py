@@ -170,6 +170,7 @@ def run_session(
             request.candidate_static_check,
             request.static_check_timeout_seconds,
             pre_check=request.candidate_pre_check,
+            multistage=request.multistage,
             l1_timeout=request.l1_probe_timeout_seconds,
         )
         static_settings = (
@@ -187,9 +188,9 @@ def run_session(
         if request.l1_probe_manifest is not None:
             from . import _l1_manifest
 
-            if request.candidate_pre_check not in ("l1", "multistage"):
+            if static_settings.get(LEVEL_KEY) not in ("l1", "multistage"):
                 raise ValueError(
-                    "A device probe manifest requires --candidate-pre-check=l1 or multistage"
+                    "A device probe manifest requires --candidate-pre-check=l1 or --multistage"
                 )
             if project:
                 public_inputs = (request.repo.resolve(), request.protocol.resolve(),
@@ -284,7 +285,7 @@ def run_session(
                         python=request.python, evaluation_prefix=evaluation_prefix,
                     ),
                 )
-                if (request.candidate_pre_check == "multistage" and request.l1_probe_manifest
+                if (request.multistage and request.l1_probe_manifest
                         and settings["evaluation_settings"].get("verify_cold_operator")):
                     raise ValueError("Cold operator S2 runs inside commands.precheck")
                 plan = {
@@ -498,11 +499,13 @@ def run_session(
                 and request.action != "round"):
             raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
         result = state.service_command(root, request, ranking_policy_for=ranking_policy_for)
-        if request.action in ("round", "recover") and not getattr(request, "async_round", False):
+        if request.action in ("round", "recover"):
             return state.continue_static_round(
                 root, result, cancel=getattr(request, "cancel_static_check", None),
             )
         return result
+    if plan.get(LEVEL_KEY) == "multistage" and getattr(request, "async_round", False):
+        raise ValueError("--async requires a Box-enabled service_reuse round")
     if plan.get("schema_version") == 4:
         from . import _sequential_project as sequential
 

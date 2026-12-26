@@ -30,23 +30,25 @@ def costs(root):
     if history.is_file():
         for group in json.loads(history.read_bytes())["groups"]:
             if "preparation_seconds" in group:
-                totals[group["scope"]["stage_id"], group["protocol_id"]] = (
+                scope = group["scope"]
+                totals[scope["stage_id"], group["protocol_id"], scope.get("reference_epoch")] = (
                     group["preparation_seconds"]
                 )
     for path in sorted(directory.glob("*/s1.json")):
         first = json.loads(path.read_bytes())
+        scope = first.get("stage_id"), first.get("protocol_id"), first.get("reference_epoch")
         if "preparation_seconds" in first:
-            totals.setdefault((first["stage_id"], first["protocol_id"]),
-                              first["preparation_seconds"])
+            totals.setdefault(scope, first["preparation_seconds"])
         if first["s1"]["status"] == "skipped":
             continue
         third = path.with_name("s3.json")
         measurement = json.loads(third.read_bytes()) if third.is_file() else {}
         reference = path.with_name("reference.json")
         full = json.loads(reference.read_bytes()) if reference.is_file() else {}
-        uses[first["stage_id"], first["protocol_id"]] += 1
+        uses[scope] += 1
         rows.append({
             "stage_id": first["stage_id"], "protocol_id": first["protocol_id"],
+            "reference_epoch": first.get("reference_epoch"),
             "attempt_id": first["attempt_id"], "startup": first["startup"],
             "s1": first["s1"]["status"], "s3": measurement.get("status", "not_reached"),
             "s1_advice": first["s1"].get("advice"), "s3_advice": measurement.get("advice"),
@@ -60,15 +62,16 @@ def costs(root):
             "limit_seconds": first["budget_seconds"] + first["charge_seconds"],
         })
     for row in rows:
-        count = uses[row["stage_id"], row["protocol_id"]]
+        count = uses[row["stage_id"], row["protocol_id"], row["reference_epoch"]]
         share = row["preparation_seconds"] / count
         total = share + row["s1_seconds"] + row["s3_seconds"]
         row.update(consumers=count, actual_share_seconds=share, total_seconds=total,
                    over_budget=total > row["limit_seconds"])
-    for (stage, protocol), seconds in totals.items():
-        if not uses[stage, protocol] and seconds:
-            rows.append(dict(stage_id=stage, protocol_id=protocol, consumers=0,
-                             unamortized_seconds=seconds, total_seconds=seconds, over_budget=True))
+    for (stage, protocol, epoch), seconds in totals.items():
+        if not uses[stage, protocol, epoch] and seconds:
+            rows.append(dict(stage_id=stage, protocol_id=protocol, reference_epoch=epoch,
+                             consumers=0, unamortized_seconds=seconds, total_seconds=seconds,
+                             over_budget=True))
     return rows
 
 

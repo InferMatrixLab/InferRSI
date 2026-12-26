@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from inferrsi.harness.executor._private import command_prefix
+from inferrsi.harness.executor._private import command_prefix, require_isolation
 from inferrsi.harness.executor.local_process import execute_command, supervised_service
 
 _LINUX = sys.platform == "linux" and os.uname().machine in {"x86_64", "aarch64"}
@@ -19,6 +19,17 @@ def test_ordinary_launch_has_no_prefix_and_unsupported_host_fails_closed(monkeyp
     monkeypatch.setattr(sys, "platform", "unsupported")
     with pytest.raises(OSError, match="Landlock"):
         command_prefix({"INFERRSI_S4_PRIVATE": "private"})
+
+
+def test_matrix_requires_the_private_directory_and_launcher(tmp_path, monkeypatch):
+    private = tmp_path / "private"
+    private.mkdir()
+    for env in ({}, {"INFERRSI_S4_PRIVATE": str(tmp_path)}):
+        with pytest.raises(ValueError, match="isolation"):
+            require_isolation(env, private)
+    monkeypatch.setattr("inferrsi.harness.executor._private.command_prefix", lambda env: ())
+    with pytest.raises(ValueError, match="isolation"):
+        require_isolation({"INFERRSI_S4_PRIVATE": str(private)}, private)
 
 
 @pytest.mark.skipif(not _LINUX, reason="Linux Landlock")

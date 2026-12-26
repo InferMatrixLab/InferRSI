@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import sys
 import time
 from http.client import HTTPConnection
@@ -31,6 +32,8 @@ def send(request, top_k, emit):
         time.sleep(0.008)
     if latency == 500:
         time.sleep(0.060)
+    if latency in (70, 71) and "measure-004" in os.environ["INFERRSI_S4_CONTEXT"]:
+        time.sleep(0.095)
     top = [[i, math.log(v)] for i, v in enumerate([0.6, 0.2, 0.1, 0.06, 0.04])]
     if latency == 70:
         top[0][1] = math.log(0.45)

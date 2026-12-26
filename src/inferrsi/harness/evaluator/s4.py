@@ -8,6 +8,7 @@ from statistics import mean, median
 from ..records import service_io
 from . import _s4_matrix as matrix
 from . import _s4_precision as precision
+from . import median_ci
 from .service import (
     service_assessment,
     service_client_completed,
@@ -16,14 +17,33 @@ from .service import (
 )
 
 
-def mode(settings, level):
+def mode(settings, level, *, new_campaign=False):
     """Select the terminal service stage from the frozen screening level."""
-    configured = "s4" in settings["sampling"]
+    sampling = settings["sampling"]
+    configured = "s4" in sampling
     if level != "multistage":
-        if configured or "mixed_review" in settings["sampling"]:
-            raise ValueError("S4 requires --candidate-pre-check=multistage")
+        if configured or "mixed_review" in sampling:
+            raise ValueError("S4 requires --multistage")
         return None
+    if new_campaign:
+        task = "mixed_review" in sampling or settings.get("verify_cold_operator") is True
+        selected = sampling.get("s4_mode", "task" if task else "matrix")
+        if selected == "matrix" and not configured:
+            raise ValueError("Multistage requires a sampling.s4 matrix or explicit "
+                             "sampling.s4_mode='task' for a task-owned workload")
+        if selected not in ("matrix", "task") or (selected == "task" and configured):
+            raise ValueError("Incompatible sampling.s4_mode and S4 matrix")
     return "matrix" if configured else "task"
+
+
+def sampling_policy(plan, role, stage_id=None):
+    policy = matrix.frozen_policy(plan, stage_id)
+    if not policy or policy["sampling"] == "fixed":
+        return None
+    return {
+        "ci_half_width_pct": policy["ci_half_width_pct"],
+        "max_pilots": plan["evaluation_settings"]["sampling"][role]["repetitions"],
+    }
 
 
 def controlled(attempt, execution):
@@ -43,6 +63,20 @@ def stop_assessment(summary):
     if not summary["violations"] or (summary.get("trigger") or {}).get("reason") != "precision":
         raise ValueError("Missing S4 precision violation for early stop")
     return service_assessment("FAIL", "s4_early_stop", quality_passed=False)
+
+
+def exhausted(settings, binding, docs, policy):
+    if len(docs) != policy["max_pilots"]:
+        raise ValueError("Adaptive matrix stopped before exhausting its budget")
+    if matrix.builtin(settings):
+        quality = quality_result(settings, binding, docs)
+        if quality["violations"]:
+            return service_assessment(
+                "FAIL", "quality_gate_not_met", performance=None, quality_passed=False,
+            ), quality
+    return service_assessment(
+        "INCONCLUSIVE", "median_ci", performance=None, quality_passed=None,
+    ), None
 
 
 def context(
@@ -532,12 +566,19 @@ def verify(scope, doc, request_ids):
     return expected["s4"]
 
 
-def replay_measurements(root, directory, settings, record, receipt):
+def converged(scope, document, rates, policy):
+    if policy is None:
+        return False
+    rates.append(document["scenarios"][scope["scenario"]["id"]][matrix.GEOMEAN_RATE])
+    return median_ci.interval(rates, policy["ci_half_width_pct"])["converged"]
+
+
+def replay_measurements(root, directory, settings, record, receipt, *, policy=None):
     """Return full repetitions or a verified stop pending service cleanup verification."""
     execution = record["execution"]
     repetitions = settings["sampling"][record["role"]]["repetitions"]
-    count = execution.get("s4_stop", {}).get("repetition", repetitions)
     measured = [s for s in execution["steps"] if s["id"].startswith("measure-")]
+    count = execution.get("s4_stop", {}).get("repetition", len(measured) if policy else repetitions)
     if (execution.get("client_cleanup_verified") is not True
             or type(count) is not int or not 1 <= count <= repetitions or len(measured) != count):
         raise ValueError("Unverified S4 client or repetition count")
@@ -560,6 +601,9 @@ def replay_measurements(root, directory, settings, record, receipt):
         )
         summary = verify(scope, doc, request_ids)
         if summary["interrupted"]:
+            rates = []
+            if policy and any(converged(scope, prior, rates, policy) for prior in docs):
+                raise ValueError("Extra S4 measurements after convergence")
             skipped = [s for s in execution["steps"]
                        if s["id"] in ("quality", "profile", "screening_checks")]
             if (i != count or record.get("selected")

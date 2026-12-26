@@ -29,7 +29,15 @@ from inferrsi.harness.executor.serving.box_search import (
     conditions_digest,
     protocol_digest,
 )
-from inferrsi.harness.manager import BaselineSession, DiagnoseSession, ScreenServiceCandidates
+from inferrsi.harness.manager import (
+    BaselineSession,
+    DiagnoseSession,
+    EvaluateSessionRound,
+    RecoverSession,
+    ScreenServiceCandidates,
+    SessionStatus,
+    WaitSession,
+)
 from inferrsi.harness.records import service_io
 from inferrsi.harness.records.atomic_json import atomic_write_json
 from tests.fixtures.campaign_intake import approved_start
@@ -88,7 +96,7 @@ raise SystemExit(f"unknown screening mode: {mode}")
 """
 
 
-def _formal_box_screening_campaign(tmp_path: Path, screen_mode: str):
+def _formal_box_screening_campaign(tmp_path: Path, screen_mode: str, *, adaptive=False):
     repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
     repo.mkdir(parents=True)
     protocol.mkdir(parents=True)
@@ -126,6 +134,10 @@ def _formal_box_screening_campaign(tmp_path: Path, screen_mode: str):
     configuration["sampling"]["stage_timeout_seconds"] = 10.0
     configuration["sampling"]["candidate"]["repetitions"] = 1
     configuration["sampling"]["baseline"]["repetitions"] = 1
+    if adaptive:
+        configuration["sampling"]["s4"].update(ci_half_width_pct=75, stop="observe")
+        for role in ("baseline", "candidate", "final"):
+            configuration["sampling"][role]["repetitions"] = 7
     configuration["box_resident"] = {"enabled": True, "idle_timeout_seconds": 60.0}
     shutil.copyfile(REPO_ROOT / "tests/fixtures/box_serving_protocol.py", protocol / "protocol.py")
 
@@ -170,7 +182,7 @@ def _formal_box_screening_campaign(tmp_path: Path, screen_mode: str):
         "--python", sys.executable, "--box-profile", str(profile_path),
     ]
     if matrix:
-        args.extend(["--candidate-pre-check", "multistage"])
+        args.append("--multistage")
     assert cli_main(approved_start(args, overrides={"protocol.hot_reload_box": "on"})) == 0
     run_session_op(BaselineSession(session=root), project=None)
     run_session_op(
@@ -198,6 +210,147 @@ def _run_round_cli(root: Path, candidate: Path, lease_dir: Path):
         check=False,
     )
     return completed, json.loads(completed.stdout)
+
+
+def test_async_probe_ownership_ends_at_worker_acceptance(tmp_path):
+    from inferrsi.harness.manager import _async_round, _l1_worker, _round_worker
+    from inferrsi.harness.records.artifact_primitives import file_lock
+
+    pending = {"attempt_id": "attempt", "path": "round", "async_round": True,
+               "pre_check": {"phase": "l1_running"}}
+    directory = tmp_path / "round"
+    directory.mkdir()
+    with file_lock(directory / _l1_worker.LOCK):
+        assert _async_round.worker_state(tmp_path, pending) == "running"
+    assert _async_round.worker_state(tmp_path, pending) is None
+    atomic_write_json(directory / _round_worker.ACCEPTED, {"attempt_id": "attempt"})
+    assert _async_round.worker_state(tmp_path, pending) == "recover"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="S4 service isolation requires Linux")
+def test_async_multistage_waits_for_s4_and_settles_the_sealed_attempt(tmp_path, monkeypatch):
+    from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
+    from inferrsi.harness.manager import _async_round, _static_round
+
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "leases"))
+    root, candidate = _formal_box_screening_campaign(tmp_path, "s4")
+    request = EvaluateSessionRound(
+        session=root, candidate=candidate, hypothesis="Test sealed S4", async_round=True,
+    )
+    scan = _static_round.scan_handoff
+
+    def observe_scan(*args, **kwargs):
+        status = run_session_op(SessionStatus(session=root), project=None)
+        assert status["next_action"] == "wait_for_pending_round"
+        assert status["progress"]["stage"] == "precheck"
+        wait = WaitSession(session=root, attempt=status["pending"]["attempt_id"], timeout=0)
+        result = run_session_op(wait, project=None)
+        assert result["exit_code"] == 124 and result["worker_running"]
+        assert result["progress"]["stage"] == "precheck"
+        return scan(*args, **kwargs)
+
+    try:
+        (candidate / "scheduler.py").write_text("def broken(:\n")
+        with monkeypatch.context() as patch:
+            patch.setattr(_static_round, "scan_handoff", observe_scan)
+            rejected = run_session_op(request, project=None)["latest_observation"]
+        assert rejected["pre_check"]["verdict"] == "FAIL"
+        assert rejected["execution"]["status"] == "not_started"
+        assert not (root / rejected["path"] / "runtime-accepted.json").exists()
+
+        def interrupt(*args):
+            raise OSError("interrupted before acceptance")
+
+        _commit_engine(candidate, "1 + value, 500", "scheduler")
+        with monkeypatch.context() as patch:
+            patch.setattr(_async_round, "spawn_async_worker", interrupt)
+            with pytest.raises(OSError, match="before acceptance"):
+                run_session_op(request, project=None)
+        pending = service_io.read(root / "state.json")["pending"]
+        assert run_session_op(SessionStatus(session=root), project=None)[
+            "next_action"
+        ] == "recover_pending_round"
+        assert pending["pre_check"]["phase"] == "settled"
+        assert pending["pre_check"]["snapshot_id"] == pending["snapshot_id"]
+        (candidate / "scheduler.py").write_text("def broken(:\n")
+        receipt = run_session_op(RecoverSession(session=root), project=None)
+        assert receipt["status"] == "submitted" and not receipt["authoritative"]
+        attempt = receipt["attempt_id"]
+        assert attempt == pending["attempt_id"]
+        progress = json.loads((root / receipt["progress_path"]).read_text())
+        assert progress["attempt_id"] == attempt and progress["stage"] == "measuring"
+        _commit_engine(candidate, "1 + value, 70", "scheduler")
+        with pytest.raises(ValueError, match="pending|running|busy"):
+            run_session_op(request, project=None)
+        wait = WaitSession(session=root, attempt=attempt, timeout=40)
+        settled = run_session_op(wait, project=None)
+        assert settled["authoritative"] and settled["verdict"] == "FAIL"
+        record = settled["latest_observation"]
+        assert record["assessment"]["reason"] == "performance_gate_not_met"
+        assert record["revision"] == receipt["sealed_revision"]
+        assert [s["id"] for s in record["execution"]["steps"]].count("precheck") == 1
+        plan = service_io.read(root / "plan.json")
+        assert service_evidence.evaluation_reason(root, plan, record) is None
+
+        receipt = run_session_op(request, project=None)
+        assert receipt["status"] == "submitted"
+        progress = json.loads((root / receipt["progress_path"]).read_text())
+        assert progress["measure"]["window_started_at"] is not None
+        wait = WaitSession(session=root, attempt=receipt["attempt_id"], timeout=40)
+        settled = run_session_op(wait, project=None)
+        record = settled["latest_observation"]
+        assert settled["verdict"] == "PASS" and record["selected"]
+        assert record["revision"] == receipt["sealed_revision"]
+        assert record["execution"]["resident"]["reused"]
+        assert [s["id"] for s in record["execution"]["steps"]].count("measure-001") == 1
+        assert replay_screening_attempt_evidence(root, record["path"])["status"] == "verified"
+    finally:
+        retire_resident_box(root)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="S4 service isolation requires Linux")
+def test_async_box_replays_exhausted_matrix_without_promoting_it(tmp_path, monkeypatch):
+    from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
+
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "leases"))
+    root, candidate = _formal_box_screening_campaign(tmp_path, "s4", adaptive=True)
+    try:
+        for cold, verdict, reason in ((False, "FAIL", "quality_gate_not_met"),
+                                      (True, "FAIL", "quality_gate_not_met"),
+                                      (False, "INCONCLUSIVE", "median_ci")):
+            if cold:
+                (candidate / "scheduler.py").write_text(
+                    "def wrap(fn):\n    return fn\n\n"
+                    "@wrap\ndef predict(value):\n    return value + 9, 71\n"
+                )
+                _git(candidate, "commit", "-qam", "Require a cold Box restart")
+            else:
+                body = "value + 9" if verdict == "FAIL" else "1 + value"
+                _commit_engine(candidate, f"{body}, 71", "scheduler")
+            receipt = run_session_op(EvaluateSessionRound(
+                session=root, candidate=candidate, hypothesis="Vary wave timing", async_round=True,
+            ), project=None)
+            wait = WaitSession(session=root, attempt=receipt["attempt_id"], timeout=40)
+            record = run_session_op(wait, project=None)["latest_observation"]
+            assert record["assessment"]["verdict"] == verdict
+            assert record["assessment"]["reason"] == reason
+            execution = record["execution"]
+            if cold:
+                assert execution["box"]["cold_loaded"]
+            else:
+                assert execution["evaluation_path"] == "box"
+            assert not record["selected"] and execution["measurements"] is None
+            assert replay_screening_attempt_evidence(root, record["path"])["status"] == "verified"
+            launch, = (s for s in execution["steps"] if s["id"] == "service")
+            assert launch["status"] == "completed"
+            if verdict == "INCONCLUSIVE":
+                assert execution["resident"]["state"] == "absent"
+                owner = root / launch["owner_path"]
+                atomic_write_json(owner, {**service_io.read(owner), "domain_empty": False})
+                replay = replay_screening_attempt_evidence(root, record["path"])
+                assert replay["status"] == "refused"
+    finally:
+        retire_resident_box(root)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="S4 service isolation requires Linux")

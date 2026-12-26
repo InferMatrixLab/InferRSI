@@ -144,6 +144,8 @@ def _execute_stages(
     environment.pop("INFERRSI_S4_CONTEXT", None)
     environment.pop("INFERRSI_S4_PRIVATE", None)
     if s4_mode == "matrix":
+        from .._private import require_isolation
+
         private = service_io.safe_path(root, ".private/s4")
         private.mkdir(mode=0o700, parents=True, exist_ok=True)
         environment["INFERRSI_S4_PRIVATE"] = str(private)
@@ -276,6 +278,8 @@ def _execute_stages(
             else:
                 capture_end = capture_started + profile_timeout
                 stage_end = capture_end if name == "profile" else min(stage_end, capture_end)
+        if s4_context is not None:
+            require_isolation(environment, private)
         read_only = name == "quality" and s4_context is not None
         if managed_search and bound and not read_only:
             try:
@@ -474,12 +478,7 @@ def _execute_stages(
 
     def task_measurements():
         if mixed_task.adaptive(sampling):
-            try:
-                return mixed.collect(sampling["mixed_review"], lambda i: stage(f"measure-{i:03d}"))
-            except median_ci.Unconverged as error:
-                record.update(failed_stage="median_ci", median_ci=error.result)
-                save()
-                raise
+            return mixed.collect(sampling["mixed_review"], lambda i: stage(f"measure-{i:03d}"))
         docs = []
         first_failure = None
         for i in range(sampling[pending["role"]]["repetitions"]):
@@ -502,6 +501,14 @@ def _execute_stages(
             record["failed_stage"], error = first_failure
             raise error
         return docs
+
+    def builtin_quality(repetitions, expected_result):
+        quality = stage("quality", s4_context={
+            "binding": expected, "quality": settings["quality"], "repetitions": repetitions,
+        })
+        if not service_io.same_json(quality, expected_result):
+            raise ValueError("Incompatible S4 quality evidence")
+        return quality
 
     def evaluate(role):
         nonlocal measured, gate, score, quality_ok, screening_unsettled
@@ -534,6 +541,7 @@ def _execute_stages(
                 record["steps"][-1].update(status="failed", reason=str(error))
                 save()
         measure_started = time.time()
+        policy = s4.sampling_policy(plan, role, pending.get("stage_id"))
         if progress is not None:
             progress.enter("measuring", window_started_at=measure_started)
         if s4_mode is None:
@@ -541,7 +549,7 @@ def _execute_stages(
         else:
             record["s4_mode"] = s4_mode
             docs, stop = s4_driver.evaluate(
-                root, directory, settings, pending, record, stage, task_measurements,
+                root, directory, settings, pending, record, stage, task_measurements, policy=policy,
             )
             if stop is not None:
                 if progress is not None:
@@ -550,7 +558,25 @@ def _execute_stages(
                 record["assessment"] = s4.stop_assessment(stop)
                 skipped(("quality", "profile"), "s4_early_stop")
                 return
-        measured = evaluator.aggregate_service_measurements(settings, docs, role)
+        try:
+            measured = evaluator.aggregate_service_measurements(
+                settings, docs, role, matrix_policy=policy,
+            )
+        except median_ci.Unconverged as error:
+            if not policy:
+                raise
+            assessment, quality = s4.exhausted(settings, expected, docs, policy)
+            if quality:
+                if progress is not None:
+                    progress.enter_quality()
+                quality = builtin_quality(len(docs), quality)
+                score = evaluator.service_quality_score(settings, quality)
+                quality_ok = False
+            record.update(assessment=assessment, failed_stage="median_ci", median_ci=error.result)
+            skipped(("profile",) if quality else ("quality", "profile"), assessment["reason"])
+            if progress is not None:
+                progress.fail_early(quality_state="completed" if quality else "skipped")
+            return
         measure_ended = time.time()
         if "mixed_review" in sampling:
             record["mixed_review"] = mixed_task.evaluate(
@@ -605,11 +631,7 @@ def _execute_stages(
                 )
                 save()
             elif s4_mode == "matrix" and _s4_matrix.builtin(settings):
-                quality = stage("quality", s4_context={
-                    "binding": expected, "quality": settings["quality"], "repetitions": len(docs)
-                })
-                if quality != s4.quality_result(settings, expected, docs):
-                    raise ValueError("Incompatible S4 quality evidence")
+                quality = builtin_quality(len(docs), s4.quality_result(settings, expected, docs))
                 if (not quality["violations"]
                         and (pending.get("pre_check") or {}).get("task_checks")
                         and "screening_checks" in settings["commands"]):
@@ -961,6 +983,12 @@ def _execute_stages(
         }
 
     try:
+        if s4_mode == "matrix":
+            try:
+                require_isolation(environment, private)
+            except (OSError, ValueError):
+                record.update(failed_stage="s4_isolation", cleanup_verified=True)
+                raise
         if standalone:
             begin_capture()
         protocol = service_io.safe_path(root, pending.get("protocol_path", "frozen/protocol"))
@@ -1103,7 +1131,7 @@ def _execute_stages(
                         evaluate(role)
                         if searching:
                             record["assessment"]["eligible"] = False
-                        if role == "candidate" and "s4_stop" not in record:
+                        if role == "candidate" and measured is not None:
                             checkpoint_candidate()
                             search_profile = (
                                 searching
@@ -1180,6 +1208,9 @@ def _execute_stages(
                 except (Exception, KeyboardInterrupt) as error:
                     profile_error("profile", error)
     except (Exception, KeyboardInterrupt) as error:
+        if isinstance(error, median_ci.Unconverged):
+            record.update(failed_stage="median_ci", median_ci=error.result)
+            save()
         box_state = record.get("box") if isinstance(record.get("box"), dict) else {}
         recoverable_box_fallback = bool(
             managed_search
@@ -1230,7 +1261,9 @@ def _execute_stages(
     if capture_started is not None:
         finish_capture()
     if owner is not None and managed_search:
-        if "failed_stage" not in record:
+        if "failed_stage" not in record or (
+            s4_mode == "matrix" and record["failed_stage"] == "median_ci"
+        ):
             service_step.update(status="completed", ended_at=time.time())
     elif owner is not None:
         service_step.update(

@@ -243,7 +243,7 @@ def test_multistage_benchmark_gap_consumes_one_round_without_adoption(
     task = _make_benchmark_task(tmp_path, monkeypatch)
     root = tmp_path / "session"
     _start_benchmark_cli(task, root, capsys, [
-        "--candidate-pre-check", "multistage", "--candidate-target-path", "kernels/op.py",
+        "--multistage", "--candidate-target-path", "kernels/op.py",
     ])
     candidate = root / "work/candidate.py"
     candidate.write_text("FACTOR = 2\n")

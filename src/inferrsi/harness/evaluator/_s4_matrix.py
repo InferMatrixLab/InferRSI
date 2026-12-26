@@ -6,6 +6,7 @@ from random import SystemRandom
 from statistics import geometric_mean
 
 from ..records.service_io import finite_number
+from . import median_ci
 
 _LENGTHS = {
     "short": (128, 512, 256, 1025, 2048, 2048),
@@ -191,6 +192,30 @@ def validate_bucket_limits(obj, profile):
         raise ValueError("Declare a nonnegative S4 regression limit for every bucket")
 
 
+def freeze_policy(settings):
+    primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
+    if primary["key"] != GEOMEAN_RATE or primary["aggregate"] != "median":
+        return {"sampling": "fixed", "reason": "requires_median_geomean_e2e_rate"}
+    sampling = settings["sampling"]
+    if any(sampling[role]["repetitions"] < median_ci.MIN_WAVES
+           for role in ("baseline", "candidate", "final")):
+        return {"sampling": "fixed", "reason": "insufficient_wave_budget",
+                "minimum_per_role": median_ci.MIN_WAVES}
+    return {"sampling": "adaptive", "ci_half_width_pct": sampling["s4"].get(
+        "ci_half_width_pct", median_ci.DEFAULT_HALF_WIDTH_PCT,
+    )}
+
+
+def frozen_policy(plan, stage_id):
+    policies = plan.get("s4_policy")
+    if not policies or "s4" not in plan["evaluation_settings"]["sampling"]:
+        return None
+    if stage_id is not None and stage_id not in policies:
+        # Execution and replay bind evaluation_settings to the appended stage's frozen protocol.
+        return freeze_policy(plan["evaluation_settings"])
+    return policies[stage_id or "initial"]
+
+
 def validate(settings):
     config = settings["sampling"].get("s4")
     if "s4" not in settings["sampling"]:
@@ -227,7 +252,14 @@ def validate(settings):
         "max_divergences",
         "slo_ms",
         "max_lag_ms",
+        "ci_half_width_pct",
     }
+    if "ci_half_width_pct" in config:
+        width = config["ci_half_width_pct"]
+        if (not finite_number(width) or width <= 0
+                or freeze_policy(settings)["sampling"] != "adaptive"):
+            raise ValueError("Adaptive S4 needs a positive ci_half_width_pct, the median "
+                             "balanced rate and at least seven waves per role")
     if top_k:
         fields.update(("max_tv", "mean_tv", "max_mass_delta", "require_full_tv"))
         if type(config.get("require_full_tv", False)) is not bool:

@@ -1,4 +1,4 @@
-# Candidate pre-checks (L0, L1 and multistage screening)
+# Candidate pre-checks and multistage rounds
 
 Add `--candidate-pre-check=l0` or `--candidate-pre-check=l1` (or legacy
 `--candidate-static-check`, mapped to `l0`) to `session start project` or
@@ -16,18 +16,26 @@ Git locally for immutable diff objects, with no external act-base checkout or sc
 
 ## Multistage screening for new sessions
 
-Use `--candidate-pre-check=multistage` on a new session to evaluate the
-[issue 1797](https://github.com/InferMatrixLab/InferRSI/issues/1797) path.
-Choose one mode at session start. The default stays off. Multistage runs the
-anti-cheating checks in S0 and S2. In service campaigns S4 performs the
-formal evaluation for admitted candidates. The legacy L0 → L1 pipeline stays
-off. Existing plans retain their original screening rules, report repair
-and replay. To change modes, start another session in a new directory.
+Choose `--multistage` at `session start project` or `session start benchmark`.
+Python callers set `multistage=True` on the corresponding start request.
+This mode defaults to off and excludes the L0/L1 and legacy static selectors.
+The experimental `--candidate-pre-check=multistage` and its Python equivalent
+are no longer accepted. Existing plans and observations keep their frozen
+`candidate_pre_check` value, obligations and replay rules.
 
-Ascend service tasks can optionally [prepare MindIE S1 and S3](../../trace/mindie_screening/README.md)
-before the baseline. They share a budget of 10% of a comparable full S4 run,
-including startup. Hot switches skip both. Their private observations leave
-mandatory S2 evidence, S4 precision checks, selection and round counts unchanged.
+S0 and S2 run against one retained snapshot. One-shot projects and benchmarks
+keep their task evaluators. Managed services use the
+[S4 matrix](service-reuse-campaigns.md#s4-request-matrix) by default.
+Pre-check and measurement evidence stay separate within a single attempt.
+Only the final assessment can promote the candidate.
+
+Only multistage service baselines can trigger deferred
+[MindIE preparation](../../trace/mindie_screening/README.md).
+S1 estimates and S3 short measurements are advisory. They share a budget of
+10% of a comparable full S4 run, including startup. S3 also requires explicit
+device authorization. Hot Box switches skip S1 and S3 and retain
+`commands.precheck` and all required S2 evidence. Operator and graph changes
+still require their device proofs.
 
 The retained candidate goes through the host scanner once. S0 validates the
 attempt, snapshot, baseline, workload, rules and cutoff. A timely confirmed
